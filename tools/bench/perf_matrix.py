@@ -202,7 +202,12 @@ def long_context(server, chars, prompts, out_tokens):
             "decode": (statistics.median(decode), [min(decode), max(decode)])}
 
 
-def short_chat(server, concurrency, out_tokens):
+# Appended to every chat prompt by --long-answers: an engine that cannot ignore its stop tokens (Ollama)
+# then still writes the whole --out-tokens, so it does the same work as the engines that can.
+LONG_ANSWER = " Answer in detail, in at least 1500 words."
+
+
+def short_chat(server, concurrency, out_tokens, suffix=""):
     """(aggregate tok/s, each prompt's prompt and completion token counts in prompt order)."""
     server.chat("Say hello.", 16)  # warm-up
     server.take_speculation()
@@ -210,7 +215,7 @@ def short_chat(server, concurrency, out_tokens):
 
     def worker(indices):
         for i in indices:
-            prompt_tokens, completion, _ = server.chat(CHAT_PROMPTS[i], out_tokens, top_p=1.0)
+            prompt_tokens, completion, _ = server.chat(CHAT_PROMPTS[i] + suffix, out_tokens, top_p=1.0)
             with lock:
                 done[i] = (prompt_tokens, completion)
 
@@ -255,6 +260,9 @@ def main():
     ap.add_argument("--ignore-eos", action="store_true",
                     help="send ignore_eos with every request, so each answer is --out-tokens long "
                          "whatever the model would stop at (the same work on every engine)")
+    ap.add_argument("--long-answers", action="store_true",
+                    help="ask every short chat for a long answer (prompt set short_chat_20req_long), so an "
+                         "engine without ignore_eos also writes --out-tokens tokens")
     ap.add_argument("--served-model", help="the model id to request (default: the first one listed)")
     ap.add_argument("--extra-body", default="{}",
                     help="JSON object merged into every request body (an engine's own switches)")
@@ -301,12 +309,13 @@ def main():
                             "served_speculation": long_speculation})
     if not args.skip_chat:
         for c in (int(x) for x in args.concurrency.split(",")):
-            value, tokens = short_chat(server, c, args.out_tokens)
+            value, tokens = short_chat(server, c, args.out_tokens, LONG_ANSWER if args.long_answers else "")
             chat_speculation = server.take_speculation()
-            print(f"short_chat_20req C={c} aggregate={value:.1f} prompt_tokens={sum(tokens['prompt'])} "
+            prompt_set = "short_chat_20req_long" if args.long_answers else "short_chat_20req"
+            print(f"{prompt_set} C={c} aggregate={value:.1f} prompt_tokens={sum(tokens['prompt'])} "
                   f"completion_tokens={sum(tokens['completion'])}", flush=True)
             results.append({"metric": "decode_aggregate", "prompt_len": None,
-                            "prompt_set": "short_chat_20req", "concurrency": c, "repeats": 1,
+                            "prompt_set": prompt_set, "concurrency": c, "repeats": 1,
                             "value": round(value, 2), "spread": None, "tokens": tokens,
                             "served_speculation": chat_speculation})
     if args.jsonl:
