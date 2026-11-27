@@ -26,7 +26,7 @@ def main():
     gpus, models, rows, problems = perf.load()
     for p in problems:
         print(p, file=sys.stderr)
-    speed, _, _ = perf.collect(rows)
+    speed, _ = perf.collect(rows)
     lines = []
     for g in perf.sort_present(gpus, {k[0] for k in speed}):
         for m in perf.sort_present(models, {k[1] for k in speed if k[0] == g}):

@@ -24,6 +24,21 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `Qwen/Qwen3-8B-GGUF` Q4_K_M | off | auto | fast | 3,751 | 69.7 | 93.2 | 334 | 500 | 2026-10-19 |
 
+## Against other engines
+
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**Qwen3-8B-Q4_K_M** ([`unsloth/Qwen3-8B-GGUF`](https://huggingface.co/unsloth/Qwen3-8B-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
+|---|---:|---:|
+| Prefill 24K | 3,744 | 3,390 |
+| Decode @24K | 49.3 | 46.8 |
+| C=1 | 87.5 | 85.2 |
+| C=4 | 304 | 263 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx4070ti.md).
+
 ## Measurement
 
 - NVIDIA GeForce RTX 4070 Ti: driver 615.71.09, power limit 285 W.

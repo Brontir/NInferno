@@ -25,15 +25,20 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto | fast | 16,860 | 562 | 604 | 1,163 | 1,530 | 2026-11-08 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 16,877 | 325 | 346 | 798 | 1,072 | 2026-11-08 |
 
-## Against llama.cpp
+## Against other engines
 
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | UD-Q4_K_XL | off | Prefill 24K | 13,532 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_XL | off | Decode @24K | 205 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_XL | off | C=1 | 232 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_XL | off | C=4 | 547 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_XL | off | C=8 | 604 | 2026-11-08 |
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**gemma-4-26B-A4B-it-UD-Q4_K_XL** ([`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
+|---|---:|---:|
+| Prefill 24K | 13,640 | 6,092 |
+| Decode @24K | 205 | 194 |
+| C=1 | 233 | 218 |
+| C=4 | 545 | 387 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 
 ## Measurement
 
@@ -50,12 +55,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 --spec mtp --draft-tokens 5 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 131072 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 262144 -b 2048 -ub 2048    # llama.cpp b12198
 ```

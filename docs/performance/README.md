@@ -19,32 +19,14 @@ Tokens per second, models converted by `ninferno-serve` from Hugging Face as pub
 
 <sub>Measured 2026-10-19 – 2026-11-08 · NInferno 0.1.0 · [methodology](methodology.md)</sub>
 
-## Against llama.cpp
+## Against other engines
 
-NInferno's tokens per second over llama.cpp's, on the same GGUF file and GPU: our best setting over llama.cpp's best row (its own MTP where an MTP file of the model was cached, else plain).
+NInferno's tokens per second over other engines' on identical inputs: the same weights file, speculation and depth, KV width, prefill batch and prompts ([every comparison and the rules](compare/README.md)). Each cell: the median ratio, the lowest and highest, and how many NInferno wins of all.
 
-| GPU | Model | llama.cpp speculation | One stream | All streams |
-|---|---|---|---:|---:|
-| RTX 5090 | [Qwen3.8-27B](runs/rtx5090/qwen3.8-27b.md) | off | ×2.5 | ×3.0 |
-| RTX 5090 | [Qwen3.6-35B-A3B](runs/rtx5090/qwen3.6-35b-a3b.md) | mtp ×2 | ×1.8 | ×2.1 |
-| RTX 5090 | [Gemma 4 26B-A4B](runs/rtx5090/gemma-4-26b-a4b-it.md) | off | ×2.6 | ×2.5 |
-| RTX 5090 | [gpt-oss-20b](runs/rtx5090/gpt-oss-20b.md) | off | ×1.5 | ×2.2 |
-| RTX 5070 Ti | [Qwen3.6-35B-A3B](runs/rtx5070ti/qwen3.6-35b-a3b.md) | off | ×2.2 | ×1.9 |
-| RTX 5070 Ti | [Gemma 4 26B-A4B](runs/rtx5070ti/gemma-4-26b-a4b-it.md) | off | ×1.9 | ×2.2 |
-| RTX 5070 Ti | [gpt-oss-20b](runs/rtx5070ti/gpt-oss-20b.md) | off | ×1.3 | ×1.7 |
-| RTX 4070 Ti | [Qwen3.8-27B](runs/rtx4070ti/qwen3.8-27b.md) | off | ×2.0† | ×2.0 |
-| RTX 4070 Ti | [Qwen3.5-9B](runs/rtx4070ti/qwen3.5-9b.md) | mtp ×4 | ×1.4 | ×0.9 |
-| RTX 4070 Ti | [Qwen3.5-4B](runs/rtx4070ti/qwen3.5-4b.md) | mtp ×4 | ×1.5 | ×1.3 |
-| RTX 4060 Ti 16 GB | [Qwen3.8-27B](runs/rtx4060ti/qwen3.8-27b.md) | off | ×2.1† | ×1.9 |
-| RTX 4060 Ti 16 GB | [Qwen3.6-35B-A3B](runs/rtx4060ti/qwen3.6-35b-a3b.md) | off | ×2.1 | ×1.6 |
-| RTX 4060 Ti 16 GB | [Gemma 4 26B-A4B](runs/rtx4060ti/gemma-4-26b-a4b-it.md) | off | ×1.6† | ×1.4† |
-| RTX 4060 Ti 16 GB | [gpt-oss-20b](runs/rtx4060ti/gpt-oss-20b.md) | off | ×1.2 | ×1.8 |
-| RTX 3090 | [Qwen3.6-35B-A3B](runs/rtx3090/qwen3.6-35b-a3b.md) | mtp ×3 | ×1.4 | ×1.6 |
-| RTX 3090 | [gpt-oss-20b](runs/rtx3090/gpt-oss-20b.md) | off | ×1.2 | ×1.6 |
-| RTX 3060 | [Qwen3.5-9B](runs/rtx3060/qwen3.5-9b.md) | mtp ×3 / mtp ×4 | ×1.4 | ×1.1 |
-| RTX 3060 | [Qwen3.5-4B](runs/rtx3060/qwen3.5-4b.md) | off | ×2.1 | ×2.0 |
-| RTX 2080 Ti | [Qwen3.8-27B](runs/rtx2080ti/qwen3.8-27b.md) | off | ×2.0† | ×1.9 |
-| RTX 2080 Ti | [Qwen3.5-9B](runs/rtx2080ti/qwen3.5-9b.md) | mtp ×4 | ×1.6 | ×1.5 |
-| RTX 2080 Ti | [Qwen3.5-4B](runs/rtx2080ti/qwen3.5-4b.md) | mtp ×4 | ×1.7 | ×2.0 |
-
-† The NInferno row is from 2026-10-19, before the llama.cpp row; it has not been re-measured.
+| Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
+|---|---|---:|---:|---:|---:|---:|
+| [llama.cpp](compare/engines/llama.cpp.md) | off | ×1.11 (0.36–1.41) · 28/31 | ×1.21 (1.03–1.69) · 31/31 | ×1.15 (1.04–1.86) · 28/28 | ×1.40 (1.14–1.97) · 27/27 | ×1.59 (1.14–2.58) · 21/21 |
+| [llama.cpp](compare/engines/llama.cpp.md) | mtp ×3 | ×1.20 (0.38–1.51) · 20/22 | ×1.48 (0.77–1.78) · 20/22 | ×1.46 (1.16–1.80) · 22/22 | ×1.56 (1.09–2.43) · 22/22 | ×2.00 (0.54–3.08) · 18/20 |
+| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | off | ×1.35 (1.08–2.41) · 23/23 | ×1.22 (1.05–1.74) · 23/23 | ×1.19 (1.06–1.46) · 20/20 | ×2.51 (1.69–3.71) · 20/20 | ×3.76 (2.28–5.20) · 17/17 |
+| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | mtp ×3 | ×2.09 (1.43–3.64) · 16/16 | ×1.74 (1.38–2.26) · 16/16 | ×1.91 (1.42–2.40) · 16/16 | – | – |
+| [Ollama](compare/engines/ollama.md) | off | ×1.13 (0.38–1.41) · 28/31 | ×1.12 (1.03–1.66) · 31/31 | – | – | – |

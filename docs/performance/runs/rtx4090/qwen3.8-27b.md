@@ -28,6 +28,32 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto | fast | – | – | – | – | 366 | 2026-10-19 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto | fast | 3,376 | 48.7 | 50.5 | 156 | 234 | 2026-10-19 |
 
+## Against other engines
+
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**Qwen3.8-27B-UD-Q4_K_XL** ([`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 3,374 | 2,928 ×1.15 | 2,328 ×1.45 | 2,964 ×1.14 |
+| Decode @24K | 47.8 | 44.5 ×1.07 | 43.5 ×1.10 | 44.5 ×1.07 |
+| C=1 | 51.3 | 47.3 ×1.09 | 46.0 ×1.12 |  |
+| C=4 | 182 | 153 ×1.20 | 99.8 ×1.83 |  |
+| C=8 | 280 | 176 ×1.59 | 116 ×2.42 |  |
+
+**Qwen3.8-27B-UD-Q4_K_XL** ([`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) · speculation mtp ×3 · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
+|---|---:|---:|---:|
+| Prefill 24K | 3,359 | 2,796 ×1.20 | 1,872 ×1.79 |
+| Decode @24K | 123 | 105 ×1.17 | 88.7 ×1.38 |
+| C=1 | 126 | 101 ×1.25 | 89.0 ×1.42 |
+| C=4 | 368 | 272 ×1.35 |  |
+| C=8 | 565 | 358 ×1.58 |  |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
+
 ## Quality
 
 What each `--activations` mode gives: its speed (the fastest setting measured in it), perplexity (lower is better) on `ninferno-ppl-1m-v1/quick`, and how far it moves the next-token distribution from `exact`: mean KL divergence and the share of positions with the same top token.

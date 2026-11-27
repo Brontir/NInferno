@@ -25,17 +25,22 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto | fast | 1,688 | 112 | 104 | – | – | 2026-10-19 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto | fast | 1,713 | 52.5 | 59.2 | 187 | 241 | 2026-11-08 |
 
-## Against llama.cpp
+## Against other engines
 
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | UD-IQ2_XXS | off | Prefill 24K | 1,456 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ2_XXS | off | Decode @24K | 44.7 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ2_XXS | off | C=1 | 51.1 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ2_XXS | off | C=4 | 122 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ2_XXS | off | C=8‡ | 116 | 2026-11-08 |
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
 
-‡ llama.cpp ran out of memory at the default context; 2048 tokens per slot
+**Qwen3.8-27B-UD-IQ2_XXS** ([`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 1,658 | 1,473 ×1.13 | 1,357 ×1.22 | 1,468 ×1.13 |
+| Decode @24K | 48.7 | 40.4 ×1.21 | 37.8 ×1.29 | 44.7 ×1.09 |
+| C=1 | 56.9 | 49.6 ×1.15 | 47.0 ×1.21 |  |
+| C=1 long answers |  | 50.2 |  | 51.2 |
+| C=4 | 189 | 136 ×1.39 | 84.3 ×2.25 |  |
+| C=4 long answers |  | 134 |  | 109 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx4070ti.md).
 
 ## Measurement
 
@@ -50,12 +55,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec none 
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 16384 -b 2048 -ub 2048    # llama.cpp b12198
 ```

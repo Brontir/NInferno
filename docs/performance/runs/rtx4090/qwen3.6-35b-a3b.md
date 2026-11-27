@@ -27,6 +27,19 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto | exact | – | – | – | – | 714 | 2026-10-21 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto | fast | 13,777 | 235 | 258 | 612 | 799 | 2026-10-19 |
 
+## Against other engines
+
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**Qwen3.6-35B-A3B-UD-Q4_K_M** ([`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 15,752 | 12,124 ×1.30 | 7,421 ×2.12 | 11,694 ×1.35 |
+| Decode @24K | 227 | 170 ×1.34 | 159 ×1.43 | 167 ×1.36 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
+
 ## Quality
 
 What each `--activations` mode gives: its speed (the fastest setting measured in it), perplexity (lower is better) on `ninferno-ppl-1m-v1/quick`, and how far it moves the next-token distribution from `exact`: mean KL divergence and the share of positions with the same top token.

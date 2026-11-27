@@ -25,16 +25,6 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-IQ3_XXS | dflash ×7 | auto | fast | 4,031 | 164 | 180 | 339 | 325 | 2026-11-08 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-IQ3_XXS | off | auto | fast | 4,112 | 96.2 | 114 | 290 | 366 | 2026-11-08 |
 
-## Against llama.cpp
-
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | UD-IQ3_XXS | off | Prefill 24K | 3,478 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | Decode @24K | 73.9 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=1 | 84.1 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=4 | 212 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=8 | 223 | 2026-11-08 |
-
 ## Measurement
 
 - NVIDIA GeForce RTX 4060 Ti: driver 615.71.09, power limit 165 W.
@@ -50,12 +40,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 131072 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 65536 -b 2048 -ub 2048    # llama.cpp b12198
 ```

@@ -27,15 +27,19 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-IQ3_XXS | off | auto | exact | – | – | – | – | 702 | 2026-10-21 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-IQ3_XXS | off | auto | fast | 7,581 | 266 | 286 | 664 | 812 | 2026-11-08 |
 
-## Against llama.cpp
+## Against other engines
 
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | UD-IQ3_XXS | off | Prefill 24K | 7,073 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | Decode @24K | 164 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=1 | 179 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=4 | 439 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=8 | 422 | 2026-11-08 |
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**Qwen3.6-35B-A3B-UD-IQ3_XXS** ([`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 8,770 | 7,230 ×1.21 | 5,505 ×1.59 | 7,148 ×1.23 |
+| Decode @24K | 229 | 163 ×1.41 | 165 ×1.38 | 159 ×1.44 |
+| C=1 long answers |  | 177 |  | 172 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx5070ti.md).
 
 ## Quality
 
@@ -66,12 +70,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 8 --activations exact
 --max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 131072 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 65536 -b 2048 -ub 2048    # llama.cpp b12198
 ```

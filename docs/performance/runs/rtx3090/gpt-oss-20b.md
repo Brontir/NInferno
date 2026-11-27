@@ -27,16 +27,6 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 6,400 | 144 | 201 | 424 | – | 2026-10-19 |
 | `openai/gpt-oss-20b` | off | auto | fast | 6,476 | 160 | 170 | 361 | 453 | 2026-10-19 |
 
-## Against llama.cpp
-
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | Prefill 24K | 6,695 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | Decode @24K | 180 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | C=1 | 200 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | C=4 | 360 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | C=8 | 358 | 2026-11-08 |
-
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 580.159.03, CUDA 13.0, power limit 350 W.
@@ -57,12 +47,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 5 
 --max-context 32768 --max-concurrency 8 --spec none
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 131072 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 262144 -b 2048 -ub 2048    # llama.cpp b12198
 ```

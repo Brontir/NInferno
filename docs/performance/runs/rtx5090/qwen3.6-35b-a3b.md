@@ -25,25 +25,27 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto | fast | 18,950 | 633 | 680 | 1,177 | 1,412 | 2026-11-08 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto | fast | 19,395 | 381 | 410 | 1,053 | 1,361 | 2026-11-08 |
 
-## Against llama.cpp
+## Against other engines
 
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×2 | Prefill 24K | 11,902 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×3 | Prefill 24K | 11,904 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×2 | Decode @24K | 387 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×3 | Decode @24K | 368 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×2 | C=1 | 388 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×3 | C=1 | 351 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×2 | C=4 | 591 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×3 | C=4 | 605 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×2 | C=8 | 687 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | mtp ×3 | C=8 | 679 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | off | Prefill 24K | 15,187 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | off | Decode @24K | 246 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | off | C=1 | 264 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | off | C=4 | 548 | 2026-11-08 |
-| llama.cpp b12198 | UD-Q4_K_M | off | C=8 | 607 | 2026-11-08 |
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**Qwen3.6-35B-A3B-UD-Q4_K_M** ([`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 20,979 | 14,899 ×1.41 | 8,720 ×2.41 | 15,122 ×1.39 |
+| Decode @24K | 341 | 252 ×1.36 | 197 ×1.74 | 247 ×1.38 |
+| C=1 long answers |  | 262 |  | 262 |
+| C=4 long answers |  | 557 |  | 250 |
+
+**Qwen3.6-35B-A3B-UD-Q4_K_M** ([`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
+
+| Measurement | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
+|---|---:|---:|
+| Prefill 24K | 12,962 | 5,748 |
+| Decode @24K | 361 | 257 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 
 ## Measurement
 
@@ -60,18 +62,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048 --spec-type draft-mtp --spec-draft-n-max 2    # llama.cpp b12198
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048 --spec-type draft-mtp --spec-draft-n-max 3    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 131072 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 131072 -b 2048 -ub 2048 --spec-type draft-mtp --spec-draft-n-max 3    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 32768 -b 2048 -ub 2048 --spec-type draft-mtp --spec-draft-n-max 2    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 262144 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 262144 -b 2048 -ub 2048 --spec-type draft-mtp --spec-draft-n-max 3    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 65536 -b 2048 -ub 2048 --spec-type draft-mtp --spec-draft-n-max 2    # llama.cpp b12198
 ```

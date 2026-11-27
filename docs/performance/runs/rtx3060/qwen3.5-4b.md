@@ -25,15 +25,34 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.5-4B-GGUF` Q4_K_M | dflash ×7 | auto | fast | 3,208 | 173 | 185 | 291 | 439 | 2026-11-08 |
 | `unsloth/Qwen3.5-4B-GGUF` Q4_K_M | off | auto | fast | 3,303 | 92.4 | 102 | 274 | 442 | 2026-11-08 |
 
-## Against llama.cpp
+## Against other engines
 
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | Q4_K_M | off | Prefill 24K | 2,896 | 2026-11-08 |
-| llama.cpp b12198 | Q4_K_M | off | Decode @24K | 75.5 | 2026-11-08 |
-| llama.cpp b12198 | Q4_K_M | off | C=1 | 89.2 | 2026-11-08 |
-| llama.cpp b12198 | Q4_K_M | off | C=4 | 219 | 2026-11-08 |
-| llama.cpp b12198 | Q4_K_M | off | C=8 | 220 | 2026-11-08 |
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 3,112 | 2,923 ×1.06 | 2,561 ×1.22 | 2,903 ×1.07 |
+| Decode @24K | 84.8 | 56.6 ×1.50 | 74.8 ×1.13 | 75.0 ×1.13 |
+| C=1 | 103 | 88.8 ×1.16 | 88.0 ×1.17 |  |
+| C=1 long answers |  | 89.2 |  | 88.4 |
+| C=4 | 339 | 250 ×1.35 | 124 ×2.73 |  |
+| C=4 long answers |  | 256 |  | 155 |
+| C=8 | 508 | 340 ×1.50 | 134 ×3.80 |  |
+| C=8 long answers |  | 290 |  | 153 |
+
+**Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
+|---|---:|---:|---:|
+| Prefill 24K | 3,085 | 2,660 ×1.16 | 1,964 ×1.57 |
+| Decode @24K | 172 | 136 ×1.27 | 89.3 ×1.93 |
+| C=1 | 195 | 140 ×1.40 | 89.1 ×2.19 |
+| C=4 | 431 | 352 ×1.22 |  |
+| C=8 | 609 | 359 ×1.70 |  |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx3060.md).
 
 ## Measurement
 
@@ -50,12 +69,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 65536 -b 2048 -ub 2048    # llama.cpp b12198
 ```

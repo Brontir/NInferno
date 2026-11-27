@@ -25,15 +25,20 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto | fast | 869 | 47.5 | 49.0 | – | – | 2026-10-19 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | off | auto | fast | 981 | 24.6 | 25.6 | 79.7 | 115 | 2026-11-08 |
 
-## Against llama.cpp
+## Against other engines
 
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | UD-IQ3_XXS | off | Prefill 24K | 831 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | Decode @24K | 20.8 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=1 | 23.1 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=4 | 55.1 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=8 | 60.8 | 2026-11-08 |
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**Qwen3.8-27B-UD-IQ3_XXS** ([`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|
+| Prefill 24K | 942 | 826 ×1.14 | 835 ×1.13 |
+| Decode @24K | 21.8 | 20.7 ×1.05 | 20.7 ×1.05 |
+| C=1 | 24.5 | 23.1 ×1.06 |  |
+| C=4 | 84.4 | 70.4 ×1.20 |  |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx4060ti.md).
 
 ## Measurement
 
@@ -49,12 +54,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec none 
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 65536 -b 2048 -ub 2048    # llama.cpp b12198
 ```

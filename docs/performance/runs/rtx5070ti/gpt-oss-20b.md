@@ -27,15 +27,20 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 10,548 | 174 | 250 | 496 | 565 | 2026-11-08 |
 | `openai/gpt-oss-20b` | off | auto | fast | 10,838 | 180 | 191 | 426 | 569 | 2026-11-08 |
 
-## Against llama.cpp
+## Against other engines
 
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | Prefill 24K | 9,927 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | Decode @24K | 195 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | C=1 | 224 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | C=4 | 382 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | C=8 | 379 | 2026-11-08 |
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**gpt-oss-20b-MXFP4** ([`ggml-org/gpt-oss-20b-GGUF`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
+|---|---:|---:|
+| Prefill 24K | 10,330 | 7,472 |
+| Decode @24K | 197 | 192 |
+| C=1 | 228 | 226 |
+| C=4 | 436 | 351 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx5070ti.md).
 
 ## Measurement
 
@@ -53,12 +58,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 131072 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 65536 -b 2048 -ub 2048    # llama.cpp b12198
 ```

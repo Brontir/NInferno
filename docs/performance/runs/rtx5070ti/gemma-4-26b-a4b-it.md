@@ -25,15 +25,6 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×4 | auto | fast | 6,978 | 340 | 359 | 711 | 906 | 2026-11-08 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto | fast | 6,982 | 231 | 248 | 535 | 637 | 2026-11-08 |
 
-## Against llama.cpp
-
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | UD-IQ3_XXS | off | Prefill 24K | 6,264 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | Decode @24K | 153 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=1 | 185 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=4 | 405 | 2026-11-08 |
-
 ## Measurement
 
 - NVIDIA GeForce RTX 5070 Ti: driver 615.71.09, power limit 300 W.
@@ -49,11 +40,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
 ```
