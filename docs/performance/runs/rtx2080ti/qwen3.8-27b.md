@@ -37,7 +37,6 @@ Tokens per second on identical inputs ([rules](../../compare/README.md)); beside
 | Decode @24K | 40.3 | 23.8 ×1.69 | 24.3 ×1.66 |
 | C=1 | 46.4 | 25.0 ×1.86 |  |
 | C=4 | 119 | 60.1 ×1.97 |  |
-| C=4 long answers |  | 61.2 | 46.7 |
 
 All engines on this GPU: [comparisons](../../compare/gpus/rtx2080ti.md).
 

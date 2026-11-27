@@ -21,11 +21,8 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 21,291 | 17,485 ×1.22 | 11,640 ×1.83 | 17,157 ×1.24 |
 | Decode @24K | 354 | 276 ×1.28 | 248 ×1.43 | 276 ×1.28 |
 | C=1 | 414 | 318 ×1.30 | 284 ×1.46 |  |
-| C=1 long answers |  | 319 |  | 313 |
 | C=4 | 1,468 | 759 ×1.93 | 396 ×3.71 |  |
-| C=4 long answers |  | 787 |  | 205 |
 | C=8 | 2,217 | 880 ×2.52 | 426 ×5.20 |  |
-| C=8 long answers |  | 890 |  | 208 |
 
 **Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 
@@ -46,11 +43,8 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 10,743 | 9,373 ×1.15 | 7,254 ×1.48 | 9,289 ×1.16 |
 | Decode @24K | 205 | 170 ×1.21 | 168 ×1.22 | 168 ×1.22 |
 | C=1 | 247 | 201 ×1.23 | 195 ×1.27 |  |
-| C=1 long answers |  | 200 |  | 197 |
 | C=4 | 865 | 519 ×1.67 | 295 ×2.94 |  |
-| C=4 long answers |  | 546 |  | 185 |
 | C=8 | 1,246 | 616 ×2.02 | 309 ×4.03 |  |
-| C=8 long answers |  | 639 |  | 187 |
 
 **Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 
@@ -71,11 +65,8 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 17,426 | 13,942 ×1.25 | 9,247 ×1.88 | 13,681 ×1.27 |
 | Decode @24K | 226 | 185 ×1.22 | 175 ×1.29 | 185 ×1.22 |
 | C=1 | 271 | 215 ×1.26 | 204 ×1.33 |  |
-| C=1 long answers |  | 214 |  | 213 |
 | C=4 | 894 | 532 ×1.68 | 320 ×2.79 |  |
-| C=4 long answers |  | 535 |  | 204 |
 | C=8 | 1,334 | 684 ×1.95 | 349 ×3.82 |  |
-| C=8 long answers |  | 691 |  | 203 |
 
 **Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 
@@ -96,11 +87,8 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 9,086 | 7,532 ×1.21 | 5,958 ×1.53 | 7,481 ×1.21 |
 | Decode @24K | 122 | 109 ×1.13 | 108 ×1.14 | 108 ×1.13 |
 | C=1 | 150 | 131 ×1.15 | 127 ×1.18 |  |
-| C=1 long answers |  | 129 |  | 129 |
 | C=4 | 500 | 359 ×1.39 | 243 ×2.06 |  |
-| C=4 long answers |  | 366 |  | 189 |
 | C=8 | 742 | 495 ×1.50 | 272 ×2.73 |  |
-| C=8 long answers |  | 428 |  | 217 |
 
 **Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 
@@ -165,11 +153,8 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 3,112 | 2,923 ×1.06 | 2,561 ×1.22 | 2,903 ×1.07 |
 | Decode @24K | 84.8 | 56.6 ×1.50 | 74.8 ×1.13 | 75.0 ×1.13 |
 | C=1 | 103 | 88.8 ×1.16 | 88.0 ×1.17 |  |
-| C=1 long answers |  | 89.2 |  | 88.4 |
 | C=4 | 339 | 250 ×1.35 | 124 ×2.73 |  |
-| C=4 long answers |  | 256 |  | 155 |
 | C=8 | 508 | 340 ×1.50 | 134 ×3.80 |  |
-| C=8 long answers |  | 290 |  | 153 |
 
 **Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 
@@ -190,11 +175,8 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 3,459 | 3,270 ×1.06 | 2,931 ×1.18 | 3,267 ×1.06 |
 | Decode @24K | 119 | 82.6 ×1.44 | 89.9 ×1.32 | 106 ×1.12 |
 | C=1 | 150 | 121 ×1.23 | 116 ×1.29 |  |
-| C=1 long answers |  | 122 |  | 121 |
 | C=4 | 485 | 275 ×1.77 | 162 ×2.99 |  |
-| C=4 long answers |  | 273 |  | 275 |
 | C=8 | 719 | 279 ×2.58 | 168 ×4.27 |  |
-| C=8 long answers |  | 282 |  | 276 |
 
 **Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 

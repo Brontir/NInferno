@@ -22,7 +22,6 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Decode @24K | 40.3 | 23.8 ×1.69 | 24.3 ×1.66 |
 | C=1 | 46.4 | 25.0 ×1.86 |  |
 | C=4 | 119 | 60.1 ×1.97 |  |
-| C=4 long answers |  | 61.2 | 46.7 |
 
 ## [Qwen3.5-9B](../models/qwen3.5-9b.md)
 
@@ -33,11 +32,8 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 2,329 | 2,138 ×1.09 | 2,039 ×1.14 | 2,201 ×1.06 |
 | Decode @24K | 81.2 | 73.7 ×1.10 | 65.8 ×1.23 | 73.9 ×1.10 |
 | C=1 | 94.2 | 80.8 ×1.17 | 78.6 ×1.20 |  |
-| C=1 long answers |  | 81.0 |  | 80.5 |
 | C=4 | 305 | 191 ×1.60 | 120 ×2.55 |  |
-| C=4 long answers |  | 195 |  | 195 |
 | C=8 | 465 | 190 ×2.44 | 123 ×3.76 |  |
-| C=8 long answers |  | 214 |  | 212 |
 
 **Qwen3.5-9B-Q4_K_M** ([`unsloth/Qwen3.5-9B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 
@@ -58,11 +54,8 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 3,459 | 3,270 ×1.06 | 2,931 ×1.18 | 3,267 ×1.06 |
 | Decode @24K | 119 | 82.6 ×1.44 | 89.9 ×1.32 | 106 ×1.12 |
 | C=1 | 150 | 121 ×1.23 | 116 ×1.29 |  |
-| C=1 long answers |  | 122 |  | 121 |
 | C=4 | 485 | 275 ×1.77 | 162 ×2.99 |  |
-| C=4 long answers |  | 273 |  | 275 |
 | C=8 | 719 | 279 ×2.58 | 168 ×4.27 |  |
-| C=8 long answers |  | 282 |  | 276 |
 
 **Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 
@@ -73,22 +66,5 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | C=1 | 273 | 158 ×1.73 | 126 ×2.16 |
 | C=4 | 632 | 334 ×1.90 |  |
 | C=8 | 788 | 354 ×2.22 |  |
-
-## [Qwen3-8B](../models/qwen3-8b.md)
-
-**Qwen3-8B-Q4_K_M** ([`unsloth/Qwen3-8B-GGUF`](https://huggingface.co/unsloth/Qwen3-8B-GGUF)) · speculation off · KV 16 bits
-
-| Measurement | [llama.cpp](../engines/llama.cpp.md) | [ik_llama.cpp](../engines/ik_llama.cpp.md) |
-|---|---:|---:|
-| Prefill 24K | 1,627 | 1,627 |
-| Decode @24K | 60.1 | 53.8 |
-| C=1 | 91.0 | 90.4 |
-| C=4 | 224 | 188 |
-
-## Not comparable
-
-Measured, but the inputs or outputs differed, so no ratio is given:
-
-- Qwen3.8-27B, Qwen3.8-27B-UD-IQ2_XXS, speculation off, C=1 long answers: Ollama ended 1 of 20 answers before 512 tokens.
 
 <sub>Measured 2026-11-27 · [methodology](../../methodology.md)</sub>

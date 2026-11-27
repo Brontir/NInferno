@@ -25,19 +25,6 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto | fast | 4,340 | 195 | 193 | 432 | 668 | 2026-10-20 |
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto | fast | 4,405 | 91.0 | 93.9 | 300 | 485 | 2026-10-20 |
 
-## Against other engines
-
-Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
-
-**Muse-Glimmer-30B-UD-Q4_K_XL** ([`unsloth/Muse-Glimmer-30B-GGUF`](https://huggingface.co/unsloth/Muse-Glimmer-30B-GGUF)) · speculation off · KV 16 bits
-
-| Measurement | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
-|---|---:|---:|
-| Prefill 24K | 4,331 | 3,952 |
-| Decode @24K | 83.7 | 77.8 |
-
-All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
-
 ## Measurement
 
 - NVIDIA GeForce RTX 5090: driver 595.84, CUDA 13.2, power limit 575 W.

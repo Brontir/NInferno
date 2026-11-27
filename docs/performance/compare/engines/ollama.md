@@ -4,9 +4,9 @@
 
 Every comparison with this engine: NInferno's ratio over it per measurement (above 1 NInferno is faster, **bold** slower). Inputs identical within a row ([rules](../README.md)).
 
-| Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
-|---|---|---:|---:|---:|---:|---:|
-| [Ollama](../engines/ollama.md) | off | ×1.13 (0.38–1.41) · 28/31 | ×1.12 (1.03–1.66) · 31/31 | – | – | – |
+| Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
+|---|---:|---:|---:|---:|---:|
+| off | ×1.13 (0.38–1.41) · 28/31 | ×1.12 (1.03–1.66) · 31/31 | – | – | – |
 
 | GPU | Model | Weights | Speculation | KV | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|

@@ -36,11 +36,8 @@ Tokens per second on identical inputs ([rules](../../compare/README.md)); beside
 | Prefill 24K | 3,112 | 2,923 ×1.06 | 2,561 ×1.22 | 2,903 ×1.07 |
 | Decode @24K | 84.8 | 56.6 ×1.50 | 74.8 ×1.13 | 75.0 ×1.13 |
 | C=1 | 103 | 88.8 ×1.16 | 88.0 ×1.17 |  |
-| C=1 long answers |  | 89.2 |  | 88.4 |
 | C=4 | 339 | 250 ×1.35 | 124 ×2.73 |  |
-| C=4 long answers |  | 256 |  | 155 |
 | C=8 | 508 | 340 ×1.50 | 134 ×3.80 |  |
-| C=8 long answers |  | 290 |  | 153 |
 
 **Qwen3.5-4B-Q4_K_M** ([`unsloth/Qwen3.5-4B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 

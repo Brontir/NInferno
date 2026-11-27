@@ -21,11 +21,8 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 4,216 | 3,705 ×1.14 | 2,876 ×1.47 | 3,714 ×1.13 |
 | Decode @24K | 78.6 | 67.8 ×1.16 | 69.2 ×1.14 | 72.8 ×1.08 |
 | C=1 | 83.9 | 77.0 ×1.09 | 72.8 ×1.15 |  |
-| C=1 long answers |  | 77.6 |  | 76.7 |
 | C=4 | 302 | 252 ×1.20 | 136 ×2.22 |  |
-| C=4 long answers |  | 252 |  | 108 |
 | C=8 | 453 | 368 ×1.23 | 149 ×3.05 |  |
-| C=8 long answers |  | 372 |  | 116 |
 
 **Qwen3.8-27B-UD-Q4_K_XL** ([`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) · speculation mtp ×3 · KV 16 bits
 
@@ -46,9 +43,7 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 2,047 | 1,762 ×1.16 | 1,666 ×1.23 | 1,783 ×1.15 |
 | Decode @24K | 59.0 | 53.3 ×1.11 | 51.2 ×1.15 | 53.9 ×1.09 |
 | C=1 | 65.2 | 57.8 ×1.13 | 55.2 ×1.18 |  |
-| C=1 long answers |  | 58.3 |  | 58.5 |
 | C=4 | 225 | 154 ×1.46 | 91.5 ×2.46 |  |
-| C=4 long answers |  | 159 |  | 99.1 |
 
 **Qwen3.8-27B-UD-IQ3_XXS** ([`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) · speculation mtp ×3 · KV 16 bits
 
@@ -90,9 +85,7 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 1,658 | 1,473 ×1.13 | 1,357 ×1.22 | 1,468 ×1.13 |
 | Decode @24K | 48.7 | 40.4 ×1.21 | 37.8 ×1.29 | 44.7 ×1.09 |
 | C=1 | 56.9 | 49.6 ×1.15 | 47.0 ×1.21 |  |
-| C=1 long answers |  | 50.2 |  | 51.2 |
 | C=4 | 189 | 136 ×1.39 | 84.3 ×2.25 |  |
-| C=4 long answers |  | 134 |  | 109 |
 
 ## [RTX 4060 Ti 16 GB](../gpus/rtx4060ti.md)
 
@@ -135,9 +128,7 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 570 | 544 ×1.05 | 527 ×1.08 | 550 ×1.04 |
 | Decode @24K | 25.6 | 22.5 ×1.13 | 20.1 ×1.27 | 22.8 ×1.12 |
 | C=1 | 28.3 | 24.5 ×1.15 | 21.7 ×1.30 |  |
-| C=1 long answers |  | 24.8 |  | 24.7 |
 | C=4 | 94.5 | 54.4 ×1.74 | 33.9 ×2.79 |  |
-| C=4 long answers |  | 54.9 |  | 50.0 |
 
 ## [RTX 2080 Ti](../gpus/rtx2080ti.md)
 
@@ -149,7 +140,6 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Decode @24K | 40.3 | 23.8 ×1.69 | 24.3 ×1.66 |
 | C=1 | 46.4 | 25.0 ×1.86 |  |
 | C=4 | 119 | 60.1 ×1.97 |  |
-| C=4 long answers |  | 61.2 | 46.7 |
 
 ## [Quadro GV100](../gpus/quadro-gv100.md)
 
@@ -160,11 +150,5 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 410 | 895 **×0.46** | 881 **×0.47** |
 | Decode @24K | 27.9 | 20.1 ×1.39 | 25.6 ×1.09 |
 | C=1 | 28.7 | 25.0 ×1.15 |  |
-
-## Not comparable
-
-Measured, but the inputs or outputs differed, so no ratio is given:
-
-- RTX 2080 Ti, Qwen3.8-27B-UD-IQ2_XXS, speculation off, C=1 long answers: Ollama ended 1 of 20 answers before 512 tokens.
 
 <sub>Measured 2026-11-27 · [methodology](../../methodology.md)</sub>

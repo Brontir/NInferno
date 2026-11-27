@@ -11,7 +11,7 @@ decoding of the same weights (about 1.4 times on a typical page; on a V100 it ca
 depending on the model and the task ([measured](docs/performance/README.md)).
 
 <!-- perf-summary:begin -->
-**Against other engines on the same weights, speculation, KV width and batch** (median of NInferno's ratio): llama.cpp prefill ×1.15, one stream ×1.24, 4 and 8 streams ×1.59; ik_llama.cpp prefill ×1.59, one stream ×1.32, 4 and 8 streams ×2.83; Ollama prefill ×1.13 ([details](docs/performance/compare/README.md)).
+**Against other engines on the same weights, KV width and batch, no speculation** (median of NInferno's ratio): llama.cpp prefill ×1.11, one stream ×1.15, 8 streams ×1.62; ik_llama.cpp prefill ×1.35, one stream ×1.19, 8 streams ×3.76; Ollama prefill ×1.13 ([details, MTP too](docs/performance/compare/README.md)).
 <!-- perf-summary:end -->
 
 - **GPUs:** NVIDIA only: GeForce RTX 20 to 50, RTX PRO and workstation cards, V100, T4, A10, A100,

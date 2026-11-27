@@ -4,10 +4,10 @@
 
 Every comparison with this engine: NInferno's ratio over it per measurement (above 1 NInferno is faster, **bold** slower). Inputs identical within a row ([rules](../README.md)).
 
-| Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
-|---|---|---:|---:|---:|---:|---:|
-| [ik_llama.cpp](../engines/ik_llama.cpp.md) | off | ×1.35 (1.08–2.41) · 23/23 | ×1.22 (1.05–1.74) · 23/23 | ×1.19 (1.06–1.46) · 20/20 | ×2.51 (1.69–3.71) · 20/20 | ×3.76 (2.28–5.20) · 17/17 |
-| [ik_llama.cpp](../engines/ik_llama.cpp.md) | mtp ×3 | ×2.09 (1.43–3.64) · 16/16 | ×1.74 (1.38–2.26) · 16/16 | ×1.91 (1.42–2.40) · 16/16 | – | – |
+| Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
+|---|---:|---:|---:|---:|---:|
+| off | ×1.35 (1.08–2.41) · 23/23 | ×1.22 (1.05–1.74) · 23/23 | ×1.19 (1.06–1.46) · 20/20 | ×2.51 (1.69–3.71) · 20/20 | ×3.76 (2.28–5.20) · 17/17 |
+| mtp ×3 | ×2.09 (1.43–3.64) · 16/16 | ×1.74 (1.38–2.26) · 16/16 | ×1.91 (1.42–2.40) · 16/16 | – | – |
 
 | GPU | Model | Weights | Speculation | KV | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|

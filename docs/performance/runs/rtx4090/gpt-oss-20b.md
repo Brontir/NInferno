@@ -25,22 +25,6 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 13,748 | 184 | 261 | 592 | 865 | 2026-10-19 |
 | `openai/gpt-oss-20b` | off | auto | fast | 14,131 | 197 | 205 | 470 | 637 | 2026-10-19 |
 
-## Against other engines
-
-Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
-
-**gpt-oss-20b-MXFP4** ([`ggml-org/gpt-oss-20b-GGUF`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF)) · speculation off · KV 16 bits
-
-| Measurement | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
-|---|---:|---:|
-| Prefill 24K | 12,554 | 9,143 |
-| Decode @24K | 213 | 204 |
-| C=1 | 244 | 246 |
-| C=4 | 459 | 383 |
-| C=8 | 464 | 437 |
-
-All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
-
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 580.95.05, CUDA 13.0, power limit 450 W.

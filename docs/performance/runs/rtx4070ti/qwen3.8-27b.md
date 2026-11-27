@@ -36,9 +36,7 @@ Tokens per second on identical inputs ([rules](../../compare/README.md)); beside
 | Prefill 24K | 1,658 | 1,473 ×1.13 | 1,357 ×1.22 | 1,468 ×1.13 |
 | Decode @24K | 48.7 | 40.4 ×1.21 | 37.8 ×1.29 | 44.7 ×1.09 |
 | C=1 | 56.9 | 49.6 ×1.15 | 47.0 ×1.21 |  |
-| C=1 long answers |  | 50.2 |  | 51.2 |
 | C=4 | 189 | 136 ×1.39 | 84.3 ×2.25 |  |
-| C=4 long answers |  | 134 |  | 109 |
 
 All engines on this GPU: [comparisons](../../compare/gpus/rtx4070ti.md).
 

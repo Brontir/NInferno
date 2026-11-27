@@ -35,15 +35,9 @@ Tokens per second on identical inputs ([rules](../../compare/README.md)); beside
 |---|---:|---:|---:|---:|
 | Prefill 24K | 20,979 | 14,899 ×1.41 | 8,720 ×2.41 | 15,122 ×1.39 |
 | Decode @24K | 341 | 252 ×1.36 | 197 ×1.74 | 247 ×1.38 |
-| C=1 long answers |  | 262 |  | 262 |
-| C=4 long answers |  | 557 |  | 250 |
-
-**Qwen3.6-35B-A3B-UD-Q4_K_M** ([`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
-
-| Measurement | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
-|---|---:|---:|
-| Prefill 24K | 12,962 | 5,748 |
-| Decode @24K | 361 | 257 |
+| C=1 | 375 | 269 ×1.39 |  |  |
+| C=4 | 986 | 543 ×1.81 |  |  |
+| C=8 | 1,252 | 631 ×1.98 |  |  |
 
 All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 

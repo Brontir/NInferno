@@ -27,22 +27,6 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 19,274 | 298 | 409 | 952 | 1,281 | 2026-10-20 |
 | `openai/gpt-oss-20b` | off | auto | fast | 20,164 | 317 | 329 | 710 | 979 | 2026-10-20 |
 
-## Against other engines
-
-Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
-
-**gpt-oss-20b-MXFP4** ([`ggml-org/gpt-oss-20b-GGUF`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF)) · speculation off · KV 16 bits
-
-| Measurement | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) |
-|---|---:|---:|
-| Prefill 24K | 19,656 | 11,254 |
-| Decode @24K | 315 | 297 |
-| C=1 | 360 | 346 |
-| C=4 | 669 | 525 |
-| C=8 | 843 | 602 |
-
-All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
-
 ## Measurement
 
 - NVIDIA GeForce RTX 5090: driver 595.84, CUDA 13.2, power limit 575 W.

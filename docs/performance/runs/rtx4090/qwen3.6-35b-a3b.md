@@ -37,6 +37,8 @@ Tokens per second on identical inputs ([rules](../../compare/README.md)); beside
 |---|---:|---:|---:|---:|
 | Prefill 24K | 15,752 | 12,124 ×1.30 | 7,421 ×2.12 | 11,694 ×1.35 |
 | Decode @24K | 227 | 170 ×1.34 | 159 ×1.43 | 167 ×1.36 |
+| C=1 | 258 | 184 ×1.40 |  |  |
+| C=4 | 585 | 386 ×1.52 |  |  |
 
 All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 

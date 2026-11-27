@@ -553,8 +553,8 @@ def render():
     speed, quality = collect(rows)
     compare_rows, compare_problems = perf_compare.load(DATA / "compare.jsonl", gpus, models)
     problems += compare_problems
-    own_pages = {k[0] for k in speed} | {k[1] for k in speed}
-    pages, groups = perf_compare.pages(OUT, compare_rows, gpus, models, own_pages)
+    pages, groups = perf_compare.pages(OUT, compare_rows, gpus, models,
+                                       {k[0] for k in speed}, {k[1] for k in speed})
     pages[OUT / "README.md"] = page_index(gpus, models, speed, groups)
     for g in {k[0] for k in speed}:
         pages[OUT / "gpus" / f"{g}.md"] = page_gpu(g, gpus, models, speed)
