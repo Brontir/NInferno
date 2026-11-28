@@ -26,6 +26,9 @@ from collections import defaultdict
 
 OURS = "ninferno"
 BATCH = 2048  # the protocol's prefill batch; L4 groups at 512 are shown apart
+# the protocol's context per slot: 32768 for one stream (the 24K prompts), 8192 for C = 4 and 8; groups
+# run at a shorter context where a start did not fit (chats only) are shown apart
+CONTEXT = {1: 32768, 4: 8192, 8: 8192}
 ENGINES = {  # display name, project link; the order of the columns
     "ninferno": ("NInferno", "https://github.com/Brontir/NInferno"),
     "llama.cpp": ("llama.cpp", "https://github.com/ggml-org/llama.cpp"),
@@ -181,10 +184,26 @@ class Group:
         """What sets the group apart from the default protocol, for a summary row: ", long answers",
         ", KV 8 bits", ", batch 512" ("" for the 16-bit KV, 2048 batch, short answers)."""
         return ((", long answers" if self.long_answers else "") + (f", KV {self.kv} bits" if self.kv != 16 else "")
-                + (f", batch {self.batch}" if self.batch != BATCH else ""))
+                + (f", batch {self.batch}" if self.batch != BATCH else "")
+                + (f", context {self.context}" if self.context != CONTEXT.get(self.concurrency) else ""))
+
+    @property
+    def concurrency(self):
+        return int(self.what[1:]) if self.what.startswith("c") else 1
+
+    @property
+    def context(self):
+        """The context per slot the servers ran with."""
+        return self.shape[1]
+
+    @property
+    def default(self):
+        """The protocol's own setting: 16-bit KV, the 2048 batch, its context per slot."""
+        return self.kv == 16 and self.batch == BATCH and self.context == CONTEXT.get(self.concurrency)
 
     def label(self):
-        return HEAD[self.what] + (" long answers" if self.long_answers else "")
+        return (HEAD[self.what] + (" long answers" if self.long_answers else "")
+                + (f" (context {self.context})" if self.context != CONTEXT.get(self.concurrency) else ""))
 
 
 def strict_key(r):
@@ -374,14 +393,15 @@ def tables(groups, base):
     by = defaultdict(list)
     for g in groups:
         if g.comparable:
-            by[(g.weights, g.spec, g.draft, g.kv, g.batch)].append(g)
-    for (_, spec, draft, kv, chunk), gs in sorted(by.items(), key=lambda x: (x[0][0], x[0][1] != "none",
+            by[(g.weights, g.spec, g.draft, g.kv, g.batch, g.context != CONTEXT.get(g.concurrency))].append(g)
+    for (_, spec, draft, kv, chunk, short), gs in sorted(by.items(), key=lambda x: (x[0][0], x[0][1] != "none",
                                                                              str(x[0][2]), -(x[0][3] or 0),
                                                                              -(x[0][4] or 0))):
         r = gs[0].rows[OURS]
         lines += [f"**{file_label(r)}** ([`{repo_of(r)}`](https://huggingface.co/{repo_of(r)})) · speculation "
                   f"{spec_text(spec, draft)} · KV {kv} bits"
-                  + (f" · prefill batch {chunk}" if chunk != BATCH else ""),
+                  + (f" · prefill batch {chunk}" if chunk != BATCH else "")
+                  + (" · shorter context where the protocol's did not fit (chats only)" if short else ""),
                   "", *group_table(gs, base), ""]
     return lines
 
@@ -430,7 +450,7 @@ def per_gpu_matrix(groups, gpus, base):
     """GPU rows x engine columns: the median ratio over every comparison on that GPU (count)."""
     cells = defaultdict(list)
     for g, e, x in ratios_of(groups):
-        if g.kv == 16 and g.batch == BATCH:
+        if g.default:
             cells[(g.gpu, e)].append(x)
     engines = in_order({e for _, e in cells}, ENGINES)
     lines = ["| GPU | " + " | ".join(engine_link(e, base) for e in engines) + " |", "|---|" + "---:|" * len(engines)]
@@ -451,7 +471,7 @@ def page_index(groups, rows, gpus, models):
              "Each cell: the median ratio over all comparisons of that measurement, the lowest and highest, and how "
              "many NInferno wins of all.", "", *summary_table(groups, ""), "",
              "## By GPU", "",
-             "Median ratio over every comparison on the GPU with the 16-bit KV and the 2048 batch, all "
+             "Median ratio over every comparison on the GPU at the protocol's KV, batch and context, all "
              "measurements (number of comparisons).", "", *per_gpu_matrix(groups, gpus, ""), ""]
     lost = losses(groups, gpus, models, "")
     if lost:
@@ -550,7 +570,7 @@ def readme_line(groups, base):
     """The project README's summary: against each engine without speculation, the median ratios of the
     prefill, one stream and eight streams (Ollama's chats: the long-answer prompts it is compared on)."""
     parts = []
-    found = [(g, e, x) for g, e, x in ratios_of(groups) if g.spec == "none" and g.kv == 16 and g.batch == BATCH]
+    found = [(g, e, x) for g, e, x in ratios_of(groups) if g.spec == "none" and g.default]
     for e in in_order({e for _, e, _ in found}, ENGINES):
         mine = [(g, x) for g, f, x in found if f == e]
         standard = any(g.what.startswith("c") and not g.long_answers for g, _ in mine)
