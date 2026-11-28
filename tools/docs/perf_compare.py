@@ -25,6 +25,7 @@ import statistics
 from collections import defaultdict
 
 OURS = "ninferno"
+BATCH = 2048  # the protocol's prefill batch; L4 groups at 512 are shown apart
 ENGINES = {  # display name, project link; the order of the columns
     "ninferno": ("NInferno", "https://github.com/Brontir/NInferno"),
     "llama.cpp": ("llama.cpp", "https://github.com/ggml-org/llama.cpp"),
@@ -175,6 +176,12 @@ class Group:
         if engine not in self.others or not theirs["value"]:
             return None
         return self.rows[OURS]["value"] / theirs["value"]
+
+    def variant(self):
+        """What sets the group apart from the default protocol, for a summary row: ", long answers",
+        ", KV 8 bits", ", batch 512" ("" for the 16-bit KV, 2048 batch, short answers)."""
+        return ((", long answers" if self.long_answers else "") + (f", KV {self.kv} bits" if self.kv != 16 else "")
+                + (f", batch {self.batch}" if self.batch != BATCH else ""))
 
     def label(self):
         return HEAD[self.what] + (" long answers" if self.long_answers else "")
@@ -334,14 +341,15 @@ def summary_table(groups, base, engine=None):
     cells = defaultdict(list)
     for g, e, x in ratios_of(groups):
         if engine in (None, e):
-            cells[(e, spec_text(g.spec, g.draft), g.long_answers, g.what)].append(x)
+            cells[(e, spec_text(g.spec, g.draft), g.variant(), g.what)].append(x)
     present = sorted({k[:3] for k in cells}, key=lambda k: (list(ENGINES).index(k[0]), k[1] != "off", k[1], k[2]))
     first = [] if engine else ["Against"]
     lines = ["| " + " | ".join(first + ["Speculation"] + [HEAD[w] for w in MEASUREMENTS]) + " |",
              "|" + "---|" * (len(first) + 1) + "---:|" * len(MEASUREMENTS)]
-    for e, spec, long in present:
-        head = ([engine_link(e, base)] if not engine else []) + [spec + (", long answers" if long else "")]
-        lines.append("| " + " | ".join(head + [stats(cells.get((e, spec, long, w), [])) for w in MEASUREMENTS]) + " |")
+    for e, spec, variant in present:
+        head = ([engine_link(e, base)] if not engine else []) + [spec + variant]
+        values = [stats(cells.get((e, spec, variant, w), [])) for w in MEASUREMENTS]
+        lines.append("| " + " | ".join(head + values) + " |")
     return lines if present else []
 
 
@@ -366,11 +374,15 @@ def tables(groups, base):
     by = defaultdict(list)
     for g in groups:
         if g.comparable:
-            by[(g.weights, g.spec, g.draft, g.kv)].append(g)
-    for (_, spec, draft, kv), gs in sorted(by.items(), key=lambda x: (x[0][0], x[0][1] != "none", str(x[0][2]))):
+            by[(g.weights, g.spec, g.draft, g.kv, g.batch)].append(g)
+    for (_, spec, draft, kv, chunk), gs in sorted(by.items(), key=lambda x: (x[0][0], x[0][1] != "none",
+                                                                             str(x[0][2]), -(x[0][3] or 0),
+                                                                             -(x[0][4] or 0))):
         r = gs[0].rows[OURS]
         lines += [f"**{file_label(r)}** ([`{repo_of(r)}`](https://huggingface.co/{repo_of(r)})) · speculation "
-                  f"{spec_text(spec, draft)} · KV {kv} bits", "", *group_table(gs, base), ""]
+                  f"{spec_text(spec, draft)} · KV {kv} bits"
+                  + (f" · prefill batch {chunk}" if chunk != BATCH else ""),
+                  "", *group_table(gs, base), ""]
     return lines
 
 
@@ -408,7 +420,8 @@ def losses(groups, gpus, models, base):
     for x, g, e in lost:
         lines.append(f"| {times(x)} | {engine_link(e, base)} | [{gpus[g.gpu]['name']}]({base}gpus/{g.gpu}.md) | "
                      f"[{models[g.model]['name']}]({base}models/{g.model}.md) | {file_label(g.rows[e])} | "
-                     f"{spec_text(g.spec, g.draft)} | {g.label()} | {fmt(g.rows[OURS]['value'])} | "
+                     f"{spec_text(g.spec, g.draft)}{g.variant().replace(', long answers', '')} | {g.label()} | "
+                     f"{fmt(g.rows[OURS]['value'])} | "
                      f"{fmt(g.rows[e]['value'])} |")
     return lines
 
@@ -417,7 +430,8 @@ def per_gpu_matrix(groups, gpus, base):
     """GPU rows x engine columns: the median ratio over every comparison on that GPU (count)."""
     cells = defaultdict(list)
     for g, e, x in ratios_of(groups):
-        cells[(g.gpu, e)].append(x)
+        if g.kv == 16 and g.batch == BATCH:
+            cells[(g.gpu, e)].append(x)
     engines = in_order({e for _, e in cells}, ENGINES)
     lines = ["| GPU | " + " | ".join(engine_link(e, base) for e in engines) + " |", "|---|" + "---:|" * len(engines)]
     for gpu in in_order({k for k, _ in cells}, gpus):
@@ -436,8 +450,9 @@ def page_index(groups, rows, gpus, models):
              "## Summary", "",
              "Each cell: the median ratio over all comparisons of that measurement, the lowest and highest, and how "
              "many NInferno wins of all.", "", *summary_table(groups, ""), "",
-             "## By GPU", "", "Median ratio over every comparison on the GPU, all measurements (number of "
-             "comparisons).", "", *per_gpu_matrix(groups, gpus, ""), ""]
+             "## By GPU", "",
+             "Median ratio over every comparison on the GPU with the 16-bit KV and the 2048 batch, all "
+             "measurements (number of comparisons).", "", *per_gpu_matrix(groups, gpus, ""), ""]
     lost = losses(groups, gpus, models, "")
     if lost:
         lines += ["## Where NInferno is slower", "", *lost, ""]
@@ -501,14 +516,15 @@ def page_engine(engine, groups, rows, gpus, models):
     cells = defaultdict(dict)
     for g, e, x in ratios_of(groups):
         if e == engine:
-            cells[(g.gpu, g.model, g.weights, g.spec, g.draft, g.kv, g.long_answers)][g.what] = (x, g)
+            cells[(g.gpu, g.model, g.weights, g.spec, g.draft, g.kv, g.long_answers, g.batch)][g.what] = (x, g)
     for key in sorted(cells, key=lambda k: (list(gpus).index(k[0]), list(models).index(k[1]), k[2], k[3] != "none",
-                                            k[6])):
-        gpu, model, _, spec, draft, kv, long = key
+                                            k[6], -(k[5] or 0), -(k[7] or 0))):
+        gpu, model, _, spec, draft, kv, long, chunk = key
         d = cells[key]
         g = next(iter(d.values()))[1]
         lines.append(f"| [{gpus[gpu]['name']}](../gpus/{gpu}.md) | [{models[model]['name']}](../models/{model}.md) | "
-                     f"{file_label(g.rows[OURS])} | {spec_text(spec, draft)}{', long answers' if long else ''} | "
+                     f"{file_label(g.rows[OURS])} | "
+                     f"{spec_text(spec, draft)}{g.variant().replace(f', KV {kv} bits', '')} | "
                      f"{kv} | "
                      + " | ".join(times(d[w][0]) if w in d else "" for w in MEASUREMENTS) + " |")
     flags = sorted({r["flags"] for r in rows if r["engine"] == engine})
@@ -534,7 +550,7 @@ def readme_line(groups, base):
     """The project README's summary: against each engine without speculation, the median ratios of the
     prefill, one stream and eight streams (Ollama's chats: the long-answer prompts it is compared on)."""
     parts = []
-    found = [(g, e, x) for g, e, x in ratios_of(groups) if g.spec == "none"]
+    found = [(g, e, x) for g, e, x in ratios_of(groups) if g.spec == "none" and g.kv == 16 and g.batch == BATCH]
     for e in in_order({e for _, e, _ in found}, ENGINES):
         mine = [(g, x) for g, f, x in found if f == e]
         standard = any(g.what.startswith("c") and not g.long_answers for g, _ in mine)
