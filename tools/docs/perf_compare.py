@@ -43,6 +43,7 @@ ENGINES = {  # display name, project link; the order of the columns
     "vllm": ("vLLM", "https://github.com/vllm-project/vllm"),
     "sglang": ("SGLang", "https://github.com/sgl-project/sglang"),
     "ninfer-all": ("ninfer-all", "https://github.com/iamwavecut/ninfer-all"),
+    "ninfer": ("NInfer", "https://github.com/Neroued/ninfer"),
 }
 MEASUREMENTS = ["prefill", "decode", "c1", "c4", "c8"]
 HEAD = {"prefill": "Prefill 24K", "decode": "Decode @24K", "c1": "C=1", "c4": "C=4", "c8": "C=8"}
