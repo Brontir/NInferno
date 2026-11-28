@@ -25,12 +25,16 @@ import statistics
 from collections import defaultdict
 
 OURS = "ninferno"
+EXACT = "ninferno-exact"
 BATCH = 2048  # the protocol's prefill batch; L4 groups at 512 are shown apart
 # the protocol's context per slot: 32768 for one stream (the 24K prompts), 8192 for C = 4 and 8; groups
 # run at a shorter context where a start did not fit (chats only) are shown apart
 CONTEXT = {1: 32768, 4: 8192, 8: 8192}
 ENGINES = {  # display name, project link; the order of the columns
     "ninferno": ("NInferno", "https://github.com/Brontir/NInferno"),
+    # NInferno's quality preset (--activations exact, BF16 KV; the UI's "exact"): its rows are kept apart
+    # from the default's, so the two compare with each other and with every engine
+    "ninferno-exact": ("NInferno exact", "https://github.com/Brontir/NInferno/blob/master/docs/cli.md"),
     "llama.cpp": ("llama.cpp", "https://github.com/ggml-org/llama.cpp"),
     "ik_llama.cpp": ("ik_llama.cpp", "https://github.com/ikawrakow/ik_llama.cpp"),
     "ollama": ("Ollama", "https://github.com/ollama/ollama"),
@@ -173,6 +177,12 @@ class Group:
     def long_answers(self):
         return (self.prompt_set or "").endswith("_long")
 
+    def ratio_over(self, top, engine):
+        """`top`'s value over `engine`'s, both compared in the group (None otherwise)."""
+        if top not in self.others or engine not in self.others or not self.rows[engine]["value"]:
+            return None
+        return self.rows[top]["value"] / self.rows[engine]["value"]
+
     def ratio(self, engine):
         """NInferno's value over this engine's, None when the engine is not compared here."""
         theirs = self.rows.get(engine)
@@ -271,6 +281,8 @@ def load(path, gpus, models):
             problems.append(f"compare.jsonl:{n}: unknown metric {r['metric']!r}")
         else:
             r["_gpu"], r["_model"] = gpu, by_hf[r["model"].lower()]
+            if r["engine"] == OURS and r.get("activations") == "exact":
+                r["engine"] = EXACT
             rows.append(r)
     return rows, problems
 
@@ -461,6 +473,27 @@ def per_gpu_matrix(groups, gpus, base):
     return lines
 
 
+def exact_table(groups, base):
+    """NInferno's exact preset over every other engine (the protocol's own setting): rows engine and
+    speculation, columns the measurements."""
+    cells = defaultdict(list)
+    for g in groups:
+        if g.comparable and g.default and EXACT in g.others:
+            for e in g.others:
+                if e != EXACT and (x := g.ratio_over(EXACT, e)) is not None:
+                    cells[(e, spec_text(g.spec, g.draft), g.long_answers, g.what)].append(x)
+    present = sorted({k[:3] for k in cells}, key=lambda k: (list(ENGINES).index(k[0]), k[1] != "off", k[1], k[2]))
+    if not present:
+        return []
+    lines = ["| Against | Speculation | " + " | ".join(HEAD[w] for w in MEASUREMENTS) + " |",
+             "|---|---|" + "---:|" * len(MEASUREMENTS)]
+    for e, spec, long in present:
+        values = [stats(cells.get((e, spec, long, w), [])) for w in MEASUREMENTS]
+        label = spec + (", long answers" if long else "")
+        lines.append(f"| {engine_link(e, base)} | {label} | " + " | ".join(values) + " |")
+    return lines
+
+
 def page_index(groups, rows, gpus, models):
     n = len(ratios_of(groups))
     lines = ["# NInferno against other engines", "",
@@ -473,6 +506,13 @@ def page_index(groups, rows, gpus, models):
              "## By GPU", "",
              "Median ratio over every comparison on the GPU at the protocol's KV, batch and context, all "
              "measurements (number of comparisons).", "", *per_gpu_matrix(groups, gpus, ""), ""]
+    exact = exact_table(groups, "")
+    if exact:
+        lines += ["## NInferno's exact preset", "",
+                  "`--activations exact` with a BF16 KV cache (the UI's *exact* precision): every quantized linear "
+                  "keeps BF16 activations, so an answer does not depend on the load. Its tokens per second over "
+                  "each other engine's; the *NInferno exact* rows of the summary above give the default's speed "
+                  "over the exact preset's.", "", *exact, ""]
     lost = losses(groups, gpus, models, "")
     if lost:
         lines += ["## Where NInferno is slower", "", *lost, ""]
