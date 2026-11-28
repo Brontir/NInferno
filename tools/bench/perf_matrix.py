@@ -287,6 +287,8 @@ def main():
                                         "(rows compare only on the same weights)")
     rows.add_argument("--drafter", help="the drafter's identity and format when --spec drafts with one")
     rows.add_argument("--device", type=int, default=0, help="CUDA device for the machine record")
+    rows.add_argument("--repeat-of", help="this run repeats an earlier one to measure the noise (its rows say so and "
+                                          "do not replace the earlier rows)")
     args = ap.parse_args()
     if args.jsonl and not (args.model and args.recipe):
         ap.error("--jsonl needs --model and --recipe")
@@ -329,7 +331,7 @@ def main():
             common["version"] = args.version
         if args.ignore_eos:
             common["ignore_eos"] = True
-        for key in ("weights", "drafter"):
+        for key in ("weights", "drafter", "repeat_of"):
             if getattr(args, key):
                 common[key] = getattr(args, key)
         if json.loads(args.extra_body):
