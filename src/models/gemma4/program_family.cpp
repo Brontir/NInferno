@@ -667,8 +667,9 @@ private:
         };
     }
 
-    [[nodiscard]] static std::uint32_t widest_call(const SequencePlanImpl& plan) {
-        return qwen3_5::detail::ring_decoder_widest_call(plan);
+    [[nodiscard]] std::uint32_t widest_call(const SequencePlanImpl& plan) const {
+        return qwen3_5::detail::ring_widest_call(c_.splits_ring_calls() ? kRingCallTokens : 0U,
+                                                 plan);
     }
 
     // One binding per layer (ring_decoder_bindings): a full layer reads the paged pool through
@@ -843,6 +844,8 @@ void Gemma4Execution::mtp_bridge_and_propose(program::PrefillContext& state,
 
 } // namespace
 
+static_assert(kRingCallTokens == kGemma4RingCallTokens);
+
 StateShape state_shape(const Config& config, std::int32_t public_tokens) {
     // A layer that reads shared keys and values takes its source's place and adds none.
     StateShape out{
@@ -852,6 +855,7 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
         .sliding_kv_heads = config.sliding.kv_heads,
         .sliding_head_dim = config.sliding.head_dim,
         .window           = static_cast<std::uint32_t>(config.sliding_window),
+        .ring_call        = config.splits_ring_calls() ? kRingCallTokens : 0U,
         .hidden           = config.hidden_size,
         .output_rows      = config.vocab_size,
         .public_tokens    = public_tokens,

@@ -368,7 +368,7 @@ PersistentLayout gemma4_layout(const StateShape& shape, const SequencePlanImpl& 
                      .linear = {.layers = 0, .slot_count = slots},
                      .hidden = shape.hidden,
                      .rings  = {{.layers   = shape.sliding_layers,
-                                 .capacity = shape.window + ring_decoder_widest_call(plan) - 1U,
+                                 .capacity = shape.window + ring_widest_call(shape.ring_call, plan) - 1U,
                                  .kv_heads = shape.sliding_kv_heads,
                                  .head_dim = shape.sliding_head_dim,
                                  .fp8      = plan.ring_storage == KvCacheStorage::Fp8E4M3Row256,
@@ -813,6 +813,12 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held) {
 std::uint32_t ring_decoder_widest_call(const SequencePlanImpl& plan) noexcept {
     // A prefill chunk, or a speculative verify of the draft window.
     return std::max(std::min(plan.prefill_chunk, plan.capacity), plan.draft_window + 1U);
+}
+
+std::uint32_t ring_widest_call(std::uint32_t ring_call, const SequencePlanImpl& plan) noexcept {
+    const std::uint32_t widest = ring_decoder_widest_call(plan);
+    if (ring_call == 0 || plan.features.vision) return widest;
+    return std::max(std::min(widest, ring_call), plan.draft_window + 1U);
 }
 
 } // namespace ninferno::models::qwen3_5::detail
