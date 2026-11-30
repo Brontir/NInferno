@@ -1298,9 +1298,9 @@ struct CallLayout {
     int rows          = 0; // the call's output rows (SwiGLU: the gate's)
     int segments      = 1;
     Epilogue epilogue = Epilogue::Store;
+    std::optional<std::size_t> workspace_free;
     int row_begin     = 0; // the call's first weight row
     int up_offset     = 0; // SwiGLU: the up rows' offset from the gate's
-    std::optional<std::size_t> workspace_free;
 };
 
 // Why the route that runs is not the one asked for (the last step that changed it).
