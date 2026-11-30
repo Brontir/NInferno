@@ -1265,3 +1265,33 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   order at 8, 16 or 32 columns.
 - **A/B.** Not run yet.
 - **Decision.** Open.
+
+### Z. Volta BF16 KV prefill attention on mma.m8n8k4 (#1255)
+- **Regime.** Prefill attention over a BF16 cache on Volta (GV100), head dim 256, causal, the full
+  layers of the Qwen 3.5 / 3.6 / 3.8 hybrids. C1 comparison: prefill 2.1-2.8x behind llama.cpp
+  on the V100. Qwen3.5-9B Q4_K_M, one 21,283-token prompt: 1,311 tok/s, kernel time 16.8 s, of
+  which `bf16_kv_tiled_mma_kernel` 10.32 s (61 %).
+- **Law.** sm_70 has no m16n8k16 MMA: each of the tiled kernel's BF16 / F16 products runs as
+  `mma_bf16_fma_call` (FP32 FMAs over warp shuffles, ~100 instructions a product for 16 rows).
+  The 8 full layers' causal work (QK and PV, 2 FLOP a product, half the square) is 2 x
+  21,283^2 x 16 heads x 256 x 8 = ~3.0e13 FLOP;
+  3.0e13 / 10.3 s = 2.9 TFLOPS, against ~125 TFLOPS of HMMA.884 on the V100: the issue of the
+  emulated products binds.
+- **Variant.** A Volta kernel of the same partition (64 query rows a CTA, 4 warps of 16 rows,
+  32-key steps): Q held as f16 in shared memory, K and V staged from the BF16 / FP16 cache and K
+  converted to f16 there (padded rows, no swizzle); S = Q K^T on `mma.m8n8k4.row.col` (a warp's
+  16 x 32 scores as eight 8 x 8 tiles, two a quad-pair), the online softmax on the accumulators
+  (row reductions over lanes ^2 and ^8), P rounded to f16 through shared memory, O += P V on
+  `mma.m8n8k4.row.row` (FP32 accumulation, 16 x 256 a warp, 128 registers a lane).
+- **Prediction (frozen 30.11 18:40).** The 21,283-token prompt's attention 10.3 s -> 0.5-1.5 s
+  (20-60 TFLOPS effective: f16 operand loads from shared memory bind, not the HMMA pipe);
+  prefill 1,311 -> 2,600-3,300 tok/s.
+- **Acceptance / refutation (frozen with it).** Accept at >= +60 % prefill on that job (ABBA,
+  two runs a side). Under +30 % refutes the reading that the emulated products bind (then the
+  staging or the softmax is the next term, from ncu). No regression: decode keeps its kernels
+  (the key-major Volta decode, #877); other arches keep theirs (the kernel is sm_70 only).
+- **Byte rule.** Not exact against the emulated kernel (f16 K and Q operands instead of FP32
+  emulation of BF16; Qwen 3.5's q_norm / k_norm keep them in f16 range): the KLD bound on the
+  quick corpus, and `ninferno_softmax_attention_test`'s conformance points against FP64.
+- **A/B.** Not run yet.
+- **Decision.** Open.
