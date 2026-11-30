@@ -213,7 +213,7 @@ bool w4a8_width(const Ask& ask) {
 // W4A8 heuristic (route tables hold A16 schedules only: compute_class keys these formats as a16
 // whatever the policy), an R8 call likewise, and ggml's kernels stand in for the heuristic only.
 bool a8_wide_call(const Ask& ask, const Problem& problem, const Weight& weight) {
-    return w4a8_width(ask) && allows_w4a8(weight, problem.policy);
+    return ask.tokens >= kPrefillBandMinTokens && allows_w4a8(weight, problem.policy);
 }
 
 // The other int8 calls the tables stand aside for: ggml's vector kernel, R8, the MMQ verify rule.
