@@ -320,10 +320,10 @@ bool owned_decode_r8(const Weight& weight, LinearPolicy policy, std::int32_t tok
 }
 
 bool owned_prefill_w4a8(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
-    // Without tensor mma.sync the tiled route owns such a call, as in select_route, and the HMMA
-    // kernel through kVoltaHmmaMaxTokens.
-    const bool volta = !current_features().mma_tensor &&
-                       (tokens <= kVoltaHmmaMaxTokens || volta_tiled_route(weight, policy, tokens));
+    // Without tensor mma.sync Volta's generic path owns such a call, as in select_route: the
+    // tiled route, or the HMMA kernel through kVoltaHmmaMaxTokens (volta_generic_owns); below 17
+    // tokens the W4A8 rule does not act.
+    const bool volta = !current_features().mma_tensor && volta_generic_owns(weight, policy, tokens);
     const bool w4a8 = tokens >= kQ8PrefillA8Tokens && prefill_routes_active() &&
                       weight.qtype == QType::NVFP4 && supports(weight) &&
                       allows_w4a8(weight, policy) && !volta;
