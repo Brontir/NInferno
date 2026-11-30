@@ -1861,10 +1861,8 @@ int check_nvfp4_a8_routes() {
              (r8.family != generic::Family::TiledMma || r8p.family != generic::Family::TiledMma)) ||
             generic::owned_prefill_w4a8(dw.weight, a8, t) != wide) {
             std::cerr << "nvfp4 A8 T=" << t << ": speed " << generic::route_name(r8) << ", prefill "
-                      << generic::route_name(r8p)
-                      << "
-                         ";
-                ++failures;
+                      << generic::route_name(r8p) << "\n";
+            ++failures;
         }
         if (kNativeNvfp4 && (r4.family == generic::Family::W4a8Mma ||
                              generic::owned_prefill_w4a8(dw.weight, a4, t) ||
