@@ -5,7 +5,8 @@
 // tensor cores.
 //
 // This is a runtime-geometry relative of nvfp4_a4_mma_kernel (ops/linear/nvfp4/nvfp4_a4_mma.cuh):
-// the same staging, swizzle and fragment code, with K read at run time, K tiles of 64, and a row
+// the same fragment code (the 128x128 tile stages two K tiles at a time, with a wider swizzle,
+// W4a4Schedule::kKSteps), with K read at run time, K tiles of 64, and a row
 // map that also serves SwiGLU (gate and up rows interleaved in groups of eight so that one thread
 // holds both accumulators of an output) and segmented outputs. K tiles accumulate in order and no
 // schedule splits K, so every schedule sums an output element in the same order: a token's bytes
@@ -20,6 +21,7 @@
 
 #include <cstdint>
 
+// A/B knobs (lab builds); a release build takes the defaults.
 #ifndef NINFERNO_W4A4_KSTEPS
 #    define NINFERNO_W4A4_KSTEPS 2
 #endif
@@ -53,6 +55,9 @@ struct W4a4Schedule {
     static constexpr int kStageBytes =
         (BlockM + BlockN) * kStageRowBytes + (BlockM + BlockN) * 4 * kKSteps;
     static constexpr int kSharedBytes = kStages * kStageBytes;
+    // The segment swizzle permutes a row's segments only for a power-of-two K-step count.
+    static_assert(kKSteps >= 1 && (kKSteps & (kKSteps - 1)) == 0);
+    static_assert(kStages >= 1);
 };
 
 // One stage: A codes [BlockM][kStageRowBytes], B codes [BlockN][kStageRowBytes], A scales

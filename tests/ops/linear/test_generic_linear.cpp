@@ -2810,6 +2810,10 @@ int main() {
     if (kNativeNvfp4) {
         failures += check_invariance(nvfp4, Op::Linear, 256, 1024, ops::LinearPolicy::AllowA4, 47U);
         failures += check_invariance(nvfp4, Op::SwiGlu, 256, 1024, ops::LinearPolicy::AllowA4, 53U);
+        // K = 1088 (17 K tiles): the 128x128 tile's last stage holds one K tile of two (#1262),
+        // and 200 rows end inside a 128-row tile.
+        failures += check_invariance(nvfp4, Op::Linear, 200, 1088, ops::LinearPolicy::AllowA4, 67U);
+        failures += check_invariance(nvfp4, Op::SwiGlu, 200, 1088, ops::LinearPolicy::AllowA4, 71U);
     }
     // W4A8: every schedule each format is admitted to (the classic tiles and, for five formats,
     // the producer-warp ring of three stages) at K of ten 128-value tiles and at K of six, four,
