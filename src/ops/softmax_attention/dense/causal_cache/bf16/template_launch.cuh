@@ -154,7 +154,8 @@ void launch_bf16_kv_tiled_mma(const CausalAttentionOperands& p, Bf16KvReadView c
         throw std::invalid_argument("BF16 tiled attention requires a complete single-row query");
     const auto launch = [&]<class Metadata>(Metadata metadata) {
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 75
-        // Volta: the same partition on mma.m8n8k4 (tiled_volta.cuh, #1255).
+        // Volta: the same partition on mma.m8n8k4 (tiled_volta.cuh, #1255), 64 query rows a CTA
+        // whatever the plan's tile (Tiled128 included).
         if constexpr (Geometry::kHeadDim == 256) {
             static constexpr auto kernel = bf16_kv_tiled_volta_kernel<Geometry, Metadata>;
             const int bytes =
