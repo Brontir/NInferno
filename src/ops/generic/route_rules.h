@@ -843,7 +843,8 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      ""},
     {"w4a8_speed_narrow_tile: verify calls leave the 32-token tile", Basis::Measured,
      "route_authorities.cpp",
-     "return !ask.prefill() && bf16_mma_native() && w4a8_schedule_info(route.schedule).block_m <= 32;",
+     "return !ask.prefill() && bf16_mma_native() && w4a8_schedule_info(route.schedule).block_m <= "
+     "32;",
      32, "ad102:128sm, ga102:82sm", "RTX 4090, RTX 3090",
      "a speed-profile call (MTP / DFlash verify, a decode batch) leaves W4A8's 32-token tile where "
      "the BF16 MMA is native: its grid of one CTA a 128 rows left the RTX 4090 32 CTAs on a "

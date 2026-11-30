@@ -1825,15 +1825,14 @@ int check_mmq_code_sums(const Format& f) {
 // NVFP4 under a policy that allows A8 but not A4 (a W4A16 checkpoint under --activations int8):
 // the generic W4A8 from 17 tokens on every build under the prefill profile, under the speed profile
 // (a verify of 17 columns or more) past its 32-token tile or where the BF16 MMA is emulated
-// (route_authorities.cpp w4a8_speed_narrow_tile, #1253), the tiled route there without tensor mma.sync (Volta: volta_tiled_route),
-// decode and verify widths below 17 unchanged; the same
-// weight under AllowA4 (it carries its activation divisor) keeps W4A4 where the build has it and
-// is never W4A8's there, nor is it without a divisor (A16 then, as before). Through the public
-// entry points the shapes the native NVFP4 plans own (sm_120a: linear 1024x2816, linear_add
-// 5120x6144, linear_swiglu 34816x5120) leave their plans for it inside a prefill only: the call
-// quantizes x into the W4A8 planes of the workspace the capacity query sized, and answers against
-// the oracle of the int8 x; outside one (a verify of 17 columns or more) the plan runs and reads no
-// planes.
+// (route_authorities.cpp w4a8_speed_narrow_tile, #1253), the tiled route there without tensor
+// mma.sync (Volta: volta_tiled_route), decode and verify widths below 17 unchanged; the same weight
+// under AllowA4 (it carries its activation divisor) keeps W4A4 where the build has it and is never
+// W4A8's there, nor is it without a divisor (A16 then, as before). Through the public entry points
+// the shapes the native NVFP4 plans own (sm_120a: linear 1024x2816, linear_add 5120x6144,
+// linear_swiglu 34816x5120) leave their plans for it inside a prefill only: the call quantizes x
+// into the W4A8 planes of the workspace the capacity query sized, and answers against the oracle of
+// the int8 x; outside one (a verify of 17 columns or more) the plan runs and reads no planes.
 int check_nvfp4_a8_routes() {
     int failures          = 0;
     const Format& nvfp4   = format_of(QType::NVFP4);
