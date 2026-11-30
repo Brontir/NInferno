@@ -815,12 +815,30 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
                     u = lane == j ? acc[1][j] : u;
                 }
                 if (lane < cols) store(p.out, row0, lane, gate_of(p.out, g) * u);
+            } else if constexpr (TC != T) {
+                // The padded instances: each lane picks its sum (lane r * TC + j), then one store
+                // bounded by the call's columns (a bound per inlined store took 116-120 registers
+                // against T 8's 96, sm_86).
+                float v = 0.0F;
+#pragma unroll
+                for (int j = 0; j < TC; ++j) {
+#pragma unroll
+                    for (int r = 0; r < kRows; ++r) v = lane == r * TC + j ? acc[r][j] : v;
+                }
+                const int r = lane / TC, j = lane % TC;
+                if (lane < kRows * TC && j < cols && row0 + r < p.rows) {
+                    if (p.out.relu2 != 0) {
+                        v = fmaxf(v, 0.0F);
+                        v *= v;
+                    }
+                    store(p.out, row0 + r, j, v);
+                }
             } else {
 #pragma unroll
                 for (int j = 0; j < TC; ++j) {
 #pragma unroll
                     for (int r = 0; r < kRows; ++r) {
-                        if (lane == r * TC + j && j < cols && row0 + r < p.rows) {
+                        if (lane == r * TC + j && row0 + r < p.rows) {
                             float v = acc[r][j];
                             if (p.out.relu2 != 0) {
                                 v = fmaxf(v, 0.0F);
