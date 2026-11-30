@@ -762,7 +762,7 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
                 const float2 ds = __half22float2(p.ds[std::int64_t(jl) * slices + s]);
                 d[j]            = ds.x;
                 sum[j]          = ds.y;
-                const auto* q   = reinterpret_cast<const int4*>(p.qs + std::int64_t(jl) * k + 32 * s);
+                const auto* q = reinterpret_cast<const int4*>(p.qs + std::int64_t(jl) * k + 32 * s);
                 const int4 v0 = q[0], v1 = q[1];
                 a[j][0] = v0.x; a[j][1] = v0.y; a[j][2] = v0.z; a[j][3] = v0.w;
                 a[j][4] = v1.x; a[j][5] = v1.y; a[j][6] = v1.z; a[j][7] = v1.w;
