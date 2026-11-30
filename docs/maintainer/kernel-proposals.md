@@ -1240,7 +1240,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   not 2.2x. The binding term of the four producer warps (decode issue or the barrier wait) is
   not counted yet; ncu on that cell is the next step.
 - **Byte rule.** The conformance points of `ninferno_softmax_attention_test`.
-- **Law, counted after the A/B (#1273).** ncu on the RTX 4060 Ti / 4090 cell: one CTA an SM (255
+- **Law, counted after the A/B (#1273).** ncu on the RTX 4070 Ti (AD104): one CTA an SM (255
   registers, 98 KB of shared memory), so one consumer warp a scheduler; the tensor pipe is active
   33 % of the cycles. The kernel is latency-bound: the producer warps' issue is not the term
   (`__nanosleep` in their wait loop: 0.0 % on AD104 and AD106, -0.1 % on GA102), nor the MMA rate
