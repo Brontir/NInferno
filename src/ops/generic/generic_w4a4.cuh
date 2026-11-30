@@ -48,7 +48,7 @@ struct W4a4Schedule {
     static constexpr int kKSteps = (BlockM >= 128 && BlockN >= 128) ? NINFERNO_W4A4_KSTEPS : 1;
     // Two stages of kKSteps K tiles hold as many tiles in flight as three of one, in shared
     // memory that still fits two CTAs an SM.
-    static constexpr int kStages = kKSteps > 1 ? NINFERNO_W4A4_KSTAGES : Stages;
+    static constexpr int kStages        = kKSteps > 1 ? NINFERNO_W4A4_KSTAGES : Stages;
     static constexpr int kStageRowBytes = kCodeRowBytes * kKSteps;
     static constexpr int kStageBytes =
         (BlockM + BlockN) * kStageRowBytes + (BlockM + BlockN) * 4 * kKSteps;
@@ -107,16 +107,17 @@ __device__ __forceinline__ void w4a4_stage(const GemmArgs& a, W4a4Activation act
     const int k_bytes = a.k / 2;
     const int k_tiles = a.k / 64;
     const int tile0   = stage_tile * KS;
-    for (int task = static_cast<int>(threadIdx.x); task < S::kBlockM * 2 * KS; task += S::kThreads) {
+    for (int task = static_cast<int>(threadIdx.x); task < S::kBlockM * 2 * KS;
+         task += S::kThreads) {
         const int row   = task / (2 * KS);
         const int seg   = task - row * (2 * KS);
         const int token = token_begin + row;
         const bool ok   = token < a.tokens && tile0 + (seg >> 1) < k_tiles;
         const auto* src = act.codes + static_cast<std::int64_t>(ok ? token : 0) * k_bytes +
                           (ok ? tile0 * 32 + seg * 16 : 0);
-        cp_async_zfill<16, Cache::cg>(
-            sh.a_codes + row * S::kStageRowBytes + w4a4_stage_byte<S>(row, seg * 16), src,
-            ok ? 16 : 0);
+        cp_async_zfill<16, Cache::cg>(sh.a_codes + row * S::kStageRowBytes +
+                                          w4a4_stage_byte<S>(row, seg * 16),
+                                      src, ok ? 16 : 0);
     }
     for (int task = static_cast<int>(threadIdx.x); task < S::kBlockM * KS; task += S::kThreads) {
         const int row   = task / KS;
@@ -127,7 +128,8 @@ __device__ __forceinline__ void w4a4_stage(const GemmArgs& a, W4a4Activation act
                           (ok ? (tile0 + j) * 4 : 0);
         cp_async_zfill<4>(sh.a_scale4 + row * KS + j, src, ok ? 4 : 0);
     }
-    for (int task = static_cast<int>(threadIdx.x); task < S::kBlockN * 2 * KS; task += S::kThreads) {
+    for (int task = static_cast<int>(threadIdx.x); task < S::kBlockN * 2 * KS;
+         task += S::kThreads) {
         const int row   = task / (2 * KS);
         const int seg   = task - row * (2 * KS);
         const int local = w4a4_local_row<SwiGlu, S::kBlockN>(block_row, row);
@@ -136,9 +138,9 @@ __device__ __forceinline__ void w4a4_stage(const GemmArgs& a, W4a4Activation act
                          (SwiGlu && ((row >> 3) & 1) ? a.up_offset : 0);
         const auto* src =
             a.codes + static_cast<std::int64_t>(wrow) * k_bytes + (ok ? tile0 * 32 + seg * 16 : 0);
-        cp_async_zfill<16, Cache::cg>(
-            sh.b_codes + row * S::kStageRowBytes + w4a4_stage_byte<S>(row, seg * 16), src,
-            ok ? 16 : 0);
+        cp_async_zfill<16, Cache::cg>(sh.b_codes + row * S::kStageRowBytes +
+                                          w4a4_stage_byte<S>(row, seg * 16),
+                                      src, ok ? 16 : 0);
     }
     for (int task = static_cast<int>(threadIdx.x); task < S::kBlockN * KS; task += S::kThreads) {
         const int row   = task / KS;
@@ -148,11 +150,10 @@ __device__ __forceinline__ void w4a4_stage(const GemmArgs& a, W4a4Activation act
         const int wrow  = a.row_begin + (local < a.rows ? local : 0) +
                          (SwiGlu && ((row >> 3) & 1) ? a.up_offset : 0);
         const int r_in  = wrow & 127;
-        const auto* src = a.scales +
-                          (static_cast<std::int64_t>(wrow >> 7) * a.scale_tiles +
-                           (ok ? tile0 + j : 0)) *
-                              512 +
-                          (r_in & 31) * 16 + (r_in >> 5) * 4;
+        const auto* src =
+            a.scales +
+            (static_cast<std::int64_t>(wrow >> 7) * a.scale_tiles + (ok ? tile0 + j : 0)) * 512 +
+            (r_in & 31) * 16 + (r_in >> 5) * 4;
         cp_async_zfill<4>(sh.b_scale4 + row * KS + j, src, ok ? 4 : 0);
     }
 }
@@ -170,16 +171,16 @@ __global__ __launch_bounds__(S::kThreads) void w4a4_kernel(GemmArgs a, W4a4Activ
 #pragma unroll
     for (int stage = 0; stage < S::kStages; ++stage) {
         if (stage < stage_tiles)
-            w4a4_stage<S, kSwiGlu>(a, act, w4a4_stage_view<S>(w4a4_smem, stage), stage,
-                                   token_begin, block_row);
+            w4a4_stage<S, kSwiGlu>(a, act, w4a4_stage_view<S>(w4a4_smem, stage), stage, token_begin,
+                                   block_row);
         cp_commit();
     }
 
     float acc[S::kMmaM][S::kMmaN][4] = {};
-    const int lane          = static_cast<int>(threadIdx.x) & 31;
-    const int warp          = static_cast<int>(threadIdx.x) >> 5;
-    const int warp_m        = warp / S::kWarpsN;
-    const int warp_n        = warp - warp_m * S::kWarpsN;
+    const int lane                   = static_cast<int>(threadIdx.x) & 31;
+    const int warp                   = static_cast<int>(threadIdx.x) >> 5;
+    const int warp_m                 = warp / S::kWarpsN;
+    const int warp_n                 = warp - warp_m * S::kWarpsN;
     const int a_matrix      = lane >> 3;
     const int a_row_offset  = (lane & 7) + ((a_matrix & 1) << 3);
     const int a_column_byte = (a_matrix >> 1) * 16;
@@ -224,9 +225,8 @@ __global__ __launch_bounds__(S::kThreads) void w4a4_kernel(GemmArgs a, W4a4Activ
             for (int m = 0; m < S::kMmaM; ++m)
 #pragma unroll
                 for (int n = 0; n < S::kMmaN; ++n)
-                    mma_nvfp4_e4m3(acc[m][n][0], acc[m][n][1], acc[m][n][2], acc[m][n][3],
-                                   af[m][0], af[m][1], af[m][2], af[m][3], bf[n][0], bf[n][1],
-                                   as[m], bs[n]);
+                    mma_nvfp4_e4m3(acc[m][n][0], acc[m][n][1], acc[m][n][2], acc[m][n][3], af[m][0],
+                                   af[m][1], af[m][2], af[m][3], bf[n][0], bf[n][1], as[m], bs[n]);
         }
         __syncthreads();
         const int next = st + S::kStages;
