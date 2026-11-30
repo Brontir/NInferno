@@ -103,7 +103,8 @@ def server_shape(r):
 def weight_bits(r):
     """The weights' nominal width, from the file's name (a GGUF's quantization) or the checkpoint
     repository's name (its format: AWQ-4bit, NVFP4, FP8)."""
-    text = f"{file_label(r)} {flag(dict(flags=r.get('recipe', '')), r'--quant (\S+)') or ''}".upper()
+    quant = flag(dict(flags=r.get("recipe", "")), r"--quant (\S+)") or ""
+    text = f"{file_label(r)} {quant}".upper()
     for pattern, bits in ((r"Q8_|FP8|INT8|MXFP8", 8), (r"Q6_", 6), (r"Q5_", 5),
                           (r"Q4_|IQ4_|AWQ|GPTQ|NVFP4|MXFP4|INT4", 4), (r"Q3_|IQ3_", 3), (r"Q2_|IQ2_", 2),
                           (r"IQ1_", 1)):
