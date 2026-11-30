@@ -284,7 +284,8 @@ struct PlanModelFacts {
     std::uint32_t full_kv_heads_total = 0; // summed over the full layers
     std::uint32_t full_key_dim        = 0;
     std::uint32_t full_value_dim      = 0;
-    // Sliding-window layers (a ring of window + chunk - 1 rows per sequence).
+    // Sliding-window layers (a ring of window + the widest ring call - 1 rows per sequence:
+    // the chunk, or StateShape::ring_call where the family splits its sliding prefill).
     std::uint32_t sliding_layers         = 0;
     std::uint32_t sliding_kv_heads_total = 0;
     std::uint32_t sliding_key_dim        = 0;

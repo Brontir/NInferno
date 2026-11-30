@@ -76,7 +76,8 @@ std::unique_ptr<speculation::DraftRound> make_round(Target& target, DeviceContex
                                     std::to_string(widest - 1) + "]");
     }
     // The verify pass is one forward over k+1 columns: the workspace and the target's sliding
-    // rings (window + prefill_chunk slots) are sized for a chunk, so it must fit in one.
+    // rings (window + the ring call's width: the prefill chunk, or kRingCallTokens where the ring
+    // calls split) are sized for a chunk, so it must fit in one.
     if (k + 1 > options.prefill_chunk) {
         throw std::invalid_argument("gemma4 session: draft_tokens + 1 exceeds the prefill chunk");
     }
@@ -560,7 +561,8 @@ SessionFit fit_session(const Model& model, DeviceContext& device, SessionOptions
     for (const std::int32_t chunk : chunks) {
         // The largest multiple of kContextStep at most `cap` that fits. A context shorter than a
         // sliding window plus a chunk would clip the sliding layers' rings below what one chunk
-        // attends to, so the search starts above it.
+        // attends to, so the search starts above it (conservative where the ring calls split:
+        // those rings need window + kRingCallTokens).
         const std::int32_t floor = model.config().sliding_window + chunk;
         std::int32_t lo = std::max(1, (floor + kContextStep - 1) / kContextStep);
         std::int32_t hi = cap / kContextStep;

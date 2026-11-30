@@ -147,13 +147,13 @@ Target::Target(const Model& model, DeviceContext& device, DeviceArena& work,
         }
         const auto& g      = c.geometry(c.kinds[i]);
         const bool sliding = c.kinds[i] == LayerKind::Sliding;
-        // A sliding layer keeps a ring: a chunk of T queries reaches back window-1 keys before its
-        // first query, so window + chunk slots hold every key any of them can see. The ring keeps
-        // that size even when the context is shorter: the attention op needs window + T - 1
-        // slots for a T-token pass whatever the context (a 1024-token context with a 512 chunk
-        // failed its first prefill with a 1024-slot ring).
-        // A split prefill (Config::splits_ring_calls) writes and reads a sliding ring at most
-        // kRingCallTokens columns a call.
+        // A sliding layer keeps a ring: a call of T queries reaches back window-1 keys before its
+        // first query, so window + T - 1 slots hold every key any of them can see. T is the
+        // prefill chunk, or at most kRingCallTokens where the prefill splits its ring calls
+        // (Config::splits_ring_calls); the ring is one slot wider (window + T). It keeps that size
+        // even when the context is shorter: the attention op needs window + T - 1 slots for a
+        // T-token call whatever the context (a 1024-token context with a 512 chunk failed its
+        // first prefill with a 1024-slot ring).
         const std::int32_t ring_call =
             c.splits_ring_calls()
                 ? std::min(prefill_chunk, static_cast<std::int32_t>(kRingCallTokens))
@@ -361,7 +361,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                     // Near-equal steps of at most kRingCallTokens columns, every one wider than
                     // the decode widths (gemma4_attention takes its decode kernel at 16 columns
                     // or fewer, other bytes than the prefill kernel's): t > 256 makes each step
-                    // more than 128 columns.
+                    // at least 128 columns (t = 257: 129 and 128).
                     const std::int32_t steps = (t + split - 1) / split;
                     std::int32_t j           = 0;
                     for (std::int32_t step = 0; step < steps; ++step) {
