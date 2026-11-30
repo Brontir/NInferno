@@ -155,8 +155,9 @@ Target::Target(const Model& model, DeviceContext& device, DeviceArena& work,
         // A split prefill (Config::splits_ring_calls) writes and reads a sliding ring at most
         // kRingCallTokens columns a call.
         const std::int32_t ring_call =
-            c.splits_ring_calls() ? std::min(prefill_chunk, static_cast<std::int32_t>(kRingCallTokens))
-                                  : prefill_chunk;
+            c.splits_ring_calls()
+                ? std::min(prefill_chunk, static_cast<std::int32_t>(kRingCallTokens))
+                : prefill_chunk;
         const std::int32_t capacity = sliding ? c.sliding_window + ring_call : max_context;
         plane[i] = kv_.size();
         kv_.push_back(allocate_kv_planes(g.head_dim, capacity, g.kv_heads,
@@ -340,7 +341,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             // kRingCallTokens - 1 rows: each step's writes overwrite only keys older than the
             // window of its first query. An image block stays one call (its soft tokens see one
             // another), as does a batched call (T/B columns a row).
-            const auto split = static_cast<std::int32_t>(kRingCallTokens);
+            const auto split      = static_cast<std::int32_t>(kRingCallTokens);
             const bool split_ring = batch == 1 && !kv.image_block && c_.splits_ring_calls() &&
                                     layer.kind == LayerKind::Sliding && t > split;
             if (c_.owns_kv(i) && !split_ring) {
@@ -358,15 +359,14 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                     256)));
                 if (split_ring) {
                     for (std::int32_t j = 0; j < t; j += split) {
-                        const std::int32_t n = std::min(split, t - j);
-                        Tensor q_step       = q.slice(2, j, n);
-                        Tensor context_step = context.slice(2, j, n);
+                        const std::int32_t n  = std::min(split, t - j);
+                        Tensor q_step         = q.slice(2, j, n);
+                        Tensor context_step   = context.slice(2, j, n);
                         const Tensor pos_step = pos.slice(0, j, n);
-                        ops::gemma4_qkv_prepare(q_src.slice(1, j, n), k_src.slice(1, j, n),
-                                                v_src.slice(1, j, n), d, layer.query_norm,
-                                                layer.key_norm, eps, pos_step, g.rope_theta,
-                                                g.rotary_pairs, q_step, kv.layers[i], s,
-                                                j == 0 && qkv_released);
+                        ops::gemma4_qkv_prepare(
+                            q_src.slice(1, j, n), k_src.slice(1, j, n), v_src.slice(1, j, n), d,
+                            layer.query_norm, layer.key_norm, eps, pos_step, g.rope_theta,
+                            g.rotary_pairs, q_step, kv.layers[i], s, j == 0 && qkv_released);
                         ops::gemma4_attention(
                             q_step, pos_step, kv.layers[i], c_.attention_scale,
                             ops::Gemma4AttentionEnvelope{envelope.max_visible_keys, n}, scratch,

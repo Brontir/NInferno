@@ -364,16 +364,17 @@ PersistentLayout gemma4_layout(const StateShape& shape, const SequencePlanImpl& 
                      .plane_order   = PagedKVPlaneOrder::HeadMajor,
                  });
     out.state_images = qwen3_5::plan_state_image_device_pool(
-        builder, qwen3_5::StateImageSpec{
-                     .linear = {.layers = 0, .slot_count = slots},
-                     .hidden = shape.hidden,
-                     .rings  = {{.layers   = shape.sliding_layers,
-                                 .capacity = shape.window + ring_widest_call(shape.ring_call, plan) - 1U,
-                                 .kv_heads = shape.sliding_kv_heads,
-                                 .head_dim = shape.sliding_head_dim,
-                                 .fp8      = plan.ring_storage == KvCacheStorage::Fp8E4M3Row256,
-                                 .window   = shape.window}},
-                 });
+        builder,
+        qwen3_5::StateImageSpec{
+            .linear = {.layers = 0, .slot_count = slots},
+            .hidden = shape.hidden,
+            .rings  = {{.layers   = shape.sliding_layers,
+                        .capacity = shape.window + ring_widest_call(shape.ring_call, plan) - 1U,
+                        .kv_heads = shape.sliding_kv_heads,
+                        .head_dim = shape.sliding_head_dim,
+                        .fp8      = plan.ring_storage == KvCacheStorage::Fp8E4M3Row256,
+                        .window   = shape.window}},
+        });
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
     out.kv_payload_bytes = out.decoder.kv_payload_bytes();
     return out;

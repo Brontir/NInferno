@@ -66,6 +66,7 @@ struct Config {
     [[nodiscard]] bool owns_kv(std::int32_t layer) const noexcept {
         return kv_source[static_cast<std::size_t>(layer)] == layer;
     }
+
     // Whether no layer reads another's keys and values: then a prefill call runs each sliding
     // layer's cache writes and attention in calls of at most kRingCallTokens columns
     // (TargetPass::layers), and a lane's ring holds window + kRingCallTokens - 1 rows rather than
