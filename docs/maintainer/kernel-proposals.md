@@ -1181,6 +1181,11 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Prediction (session notes, 30.11 16:00, before the A/B).** RTX 5090 Qwen3-8B-FP8 long
   prefill 7588 -> >= 9500 tok/s (+25-35 %), GEMM ~1.9 s -> ~1.1 s.
 - **A/B** (master against the branch, two runs each, the C1 campaign's long-prefill job):
+  - Protocol (`c1ab.sh`, every C1 A/B of V-Z): fresh Release builds of master and the branch, then
+    four runs in the order master, branch, master, branch, each a new server process of the
+    campaign job's exact command: a warm-up pass (short chats; never the measured long prompt, so
+    no prefix-cache hit), then the measured pass (one ~24K-token prompt, prefill + 32 tokens)
+    under an nsys capture. The kernel times quoted are that capture's sums.
   - RTX 5090: 7611 / 7541 -> 12433 / 12304 (+63 %); GEMM 1.90 + 0.24 s -> ~0.8 s.
   - RTX 4090: 4510 / 4506 -> 8982 / 8970 (+99 %).
   - RTX 4060 Ti: 1540 / 1539 -> 2474 / 2473 (+61 %); GEMM 10.10 s -> 4.86 s (2.08x); decode
@@ -1210,7 +1215,8 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Prediction (session notes, before each measurement).** Gate/up 3389 us -> <= 2400 us with the
   MIO throttle under 10 cycles; then <= 1300 us with the weights read once; e2e long prefill
   5117 -> >= 6800 tok/s.
-- **A/B** (RTX 5090): gate/up 3389 -> 1756 us (MIO stall gone, IPC 0.35 -> 1.0, DRAM 70 %), then
+- **A/B** (RTX 5090; kernel times from ncu with `--clock-control none` on the branch and master
+  builds, e2e by `c1ab.sh` as under V): gate/up 3389 -> 1756 us (MIO stall gone, IPC 0.35 -> 1.0, DRAM 70 %), then
   1095 us (868 TFLOPS, L2 hit 97 %); 32 x 128 tile 11843 -> 3165 us, 64 x 128 6290 -> 2074 us;
   e2e 5083 / 5050 -> 7346 / 7318 tok/s (+44.7 %; vLLM 5919). Every prediction held.
 - **Byte rule.** Exact against the old tile: the per-element sums run in the same order
@@ -1234,7 +1240,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   kernels.
 - **Prediction (session notes, before the A/B).** RTX 3090 Qwen3.5-9B AWQ KV4 long prefill
   +10-15 % (attention 2.2x faster).
-- **A/B** (master against the branch, two runs each): RTX 3090 4259 / 4244 -> 4633 / 4618
+- **A/B** (master against the branch, two runs each, `c1ab.sh` as under V): RTX 3090 4259 / 4244 -> 4633 / 4618
   (+8.8 %), attention 1220 -> 809 ms (1.5x); RTX 4090 10433 / 10410 -> 11205 / 11206 (+7.5 %),
   attention 450 -> 321 ms. The prediction was wrong on the high side: attention gained 1.4-1.5x,
   not 2.2x. The binding term of the four producer warps (decode issue or the barrier wait) is
@@ -1275,7 +1281,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   prefill chunks above 32 keep the tiled route.
 - **Byte rule.** Exact per column: a token's bytes depend on its own column only, in the same
   order at 8, 16 or 32 columns.
-- **A/B** (master against the branch, ABBA, two runs a side): GV100 aggregate 185.0 / 183.2 ->
+- **A/B** (master against the branch, two runs a side, `c1ab.sh` as under V: the order was
+  master, branch, master, branch, not ABBA as the gate said; the C = 8 short-chat job, its warm-up
+  the same chats): GV100 aggregate 185.0 / 183.2 ->
   389.5 / 386.1 tok/s (+111 %). Accepted: past the +30 % bound.
 - **Decision.** Kept (PR #1274).
 
