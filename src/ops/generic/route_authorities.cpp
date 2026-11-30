@@ -93,18 +93,15 @@ std::optional<RouteAnswer> route_probe(const Ask& ask, const Problem& problem,
 std::optional<RouteAnswer> volta_tiled(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
     // From 17 tokens the HMMA kernel's formats keep it through kVoltaHmmaMaxTokens
-    // (volta_tiled_route), ahead of a pin as the tiled route (f16 activations too).
-    auto r                = volta_tiled_route(weight, problem.policy, ask.tokens);
-    const char* authority = "volta-tiled";
-    if (!r && ask.tokens >= kPrefillBandMinTokens) {
-        r         = volta_hmma_route(problem, weight, ask.tokens);
-        authority = "volta-hmma";
-    }
+    // (volta_tiled_route), ahead of a pin as the tiled route (f16 activations too); this
+    // authority answers for both (the route names the kernel).
+    auto r = volta_tiled_route(weight, problem.policy, ask.tokens);
+    if (!r && ask.tokens >= kPrefillBandMinTokens) r = volta_hmma_route(problem, weight, ask.tokens);
     if (!r) return std::nullopt;
     if (ask.tokens >= kPrefillPinMinTokens && route_pins().prefill != PrefillRoute::Auto) {
         note_prefill_pin(route_pins().prefill == PrefillRoute::A16, family_bit(PrefillRoute::A16));
     }
-    return by_rule(*r, authority);
+    return by_rule(*r, "volta-tiled");
 }
 
 // A maintainer's route pin (--prefill-route, --decode-route; ops/route_pins.h): the pinned family
