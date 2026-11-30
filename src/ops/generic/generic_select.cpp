@@ -2163,8 +2163,8 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     if (tokens < kPrefillBandMinTokens || current_features().mma_tensor || !supports(weight))
         return std::nullopt;
     // Through kVoltaHmmaMaxTokens a format the HMMA kernel reads keeps it (volta_hmma_route): it
-    // reads the quantized weight once, where the tiled route's copy writes and reads it again as f16
-    // (GV100 MTP3 C = 8 verify at T = 32: the copy and its GEMM 82 % of the step, #1260).
+    // reads the quantized weight once, where the tiled route's copy writes and reads it again as
+    // f16 (GV100 MTP3 C = 8 verify at T = 32: the copy and its GEMM 82 % of the step, #1260).
     if (tokens <= kVoltaHmmaMaxTokens && volta_hmma_codec(codec_of(weight)) &&
         weight.k % volta_hmma_k_multiple(codec_of(weight)) == 0) {
         return std::nullopt;

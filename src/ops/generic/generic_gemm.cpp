@@ -324,7 +324,7 @@ bool owned_prefill_w4a8(const Weight& weight, LinearPolicy policy, std::int32_t 
     // kernel through kVoltaHmmaMaxTokens.
     const bool volta = !current_features().mma_tensor &&
                        (tokens <= kVoltaHmmaMaxTokens || volta_tiled_route(weight, policy, tokens));
-    const bool w4a8  = tokens >= kQ8PrefillA8Tokens && prefill_routes_active() &&
+    const bool w4a8 = tokens >= kQ8PrefillA8Tokens && prefill_routes_active() &&
                       weight.qtype == QType::NVFP4 && supports(weight) &&
                       allows_w4a8(weight, policy) && !volta;
     // --prefill-route a16: the shape's own plan keeps the call on its A16 route.
