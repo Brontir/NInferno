@@ -8,7 +8,7 @@
 - Ratio = NInferno's tokens per second over the other engine's: above 1 NInferno is faster; **bold**, slower. A combination that does not fit an engine on a GPU (out of memory, unsupported format) has no row.
 - Protocol and measurements: [methodology](../methodology.md).
 
-7011 comparisons (one engine against NInferno in one measurement).
+7021 comparisons (one engine against NInferno in one measurement).
 
 ## Summary
 
@@ -18,9 +18,9 @@ Each cell: the median ratio over all comparisons of that measurement, the lowest
 |---|---|---:|---:|---:|---:|---:|
 | [NInferno exact](engines/ninferno-exact.md) | off | ×2.73 (0.40–12.56) · 134/135 | ×2.09 (1.03–15.66) · 135/135 | ×1.15 (1.01–6.68) · 135/135 | ×1.13 (1.01–4.48) · 114/114 | ×1.12 (1.00–3.44) · 111/111 |
 | [NInferno exact](engines/ninferno-exact.md) | off, long answers | – | – | ×1.18 (1.03–5.04) · 61/61 | ×1.17 (1.02–4.54) · 59/59 | ×1.15 (1.03–3.52) · 56/56 |
-| [NInferno exact](engines/ninferno-exact.md) | mtp ×3 | ×3.30 (1.72–5.77) · 43/43 | ×1.13 (1.02–3.19) · 43/43 | ×1.15 (1.01–4.63) · 43/43 | ×1.48 (0.90–4.32) · 35/39 | ×1.56 (0.72–2.20) · 32/39 |
+| [NInferno exact](engines/ninferno-exact.md) | mtp ×3 | ×3.30 (1.72–5.77) · 45/45 | ×1.13 (1.02–3.19) · 45/45 | ×1.15 (1.01–4.63) · 45/45 | ×1.48 (0.90–4.32) · 35/39 | ×1.56 (0.72–2.20) · 32/39 |
 | [NInferno int8](engines/ninferno-int8.md) | off | **×1.00** (0.57–2.31) · 40/115 | **×1.00** (0.99–1.08) · 34/115 | ×1.00 (0.99–1.10) · 37/115 | **×1.00** (0.98–1.06) · 29/100 | **×1.00** (0.98–1.05) · 46/100 |
-| [NInferno int8](engines/ninferno-int8.md) | off, long answers | – | – | ×1.00 (0.99–1.00) · 24/71 | **×1.00** (1.00–1.00) · 15/71 | **×1.00** (0.99–1.01) · 27/71 |
+| [NInferno int8](engines/ninferno-int8.md) | off, long answers | – | – | ×1.00 (0.99–1.02) · 28/75 | **×1.00** (1.00–1.00) · 15/71 | **×1.00** (0.99–1.01) · 27/71 |
 | [NInferno int8](engines/ninferno-int8.md) | mtp ×3 | **×1.00** (0.99–2.29) · 32/89 | **×1.00** (0.95–1.06) · 24/89 | **×1.00** (0.98–1.06) · 30/89 | ×1.00 (0.95–1.18) · 41/78 | ×1.00 (0.96–1.60) · 47/78 |
 | [llama.cpp](engines/llama.cpp.md) | off | ×1.09 (0.36–1.41) · 126/149 | ×1.12 (0.86–1.69) · 144/149 | ×1.13 (1.01–1.86) · 149/149 | ×1.32 (0.93–1.97) · 143/146 | ×1.51 (0.93–2.58) · 128/130 |
 | [llama.cpp](engines/llama.cpp.md) | off, KV 4 bits | **×0.95** (0.38–1.15) · 7/20 | ×1.24 (0.94–1.82) · 19/20 | ×1.18 (1.07–1.84) · 20/20 | ×1.47 (1.19–1.92) · 20/20 | ×1.68 (1.32–2.47) · 20/20 |
@@ -82,7 +82,7 @@ Median ratio over every comparison on the GPU at the protocol's KV, batch and co
 | [RTX 3090](gpus/rtx3090.md) | ×1.20 (151) | **×1.00** (147) | ×1.31 (239) | ×1.55 (114) | ×1.28 (109) | ×1.03 (70) | ×1.07 (45) | ×1.04 (18) |
 | [RTX 3060](gpus/rtx3060.md) | ×1.14 (77) | **×1.00** (127) | ×1.18 (108) | ×1.42 (60) | ×1.09 (42) | ×1.06 (12) | ×1.02 (19) |  |
 | [RTX 2080 Ti](gpus/rtx2080ti.md) | ×1.78 (64) | **×1.00** (116) | ×1.44 (97) | ×1.67 (51) | ×1.23 (41) | **×0.96** (7) |  |  |
-| [Quadro GV100](gpus/quadro-gv100.md) | ×4.70 (88) | **×1.00** (81) | ×1.11 (184) | ×1.27 (93) | ×1.12 (81) |  |  | **×0.93** (19) |
+| [Quadro GV100](gpus/quadro-gv100.md) | ×4.56 (94) | **×1.00** (85) | ×1.11 (184) | ×1.27 (93) | ×1.12 (81) |  |  | **×0.93** (19) |
 
 ## NInferno's exact preset
 
@@ -110,12 +110,12 @@ Median ratio over every comparison on the GPU at the protocol's KV, batch and co
 | Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---:|---:|---:|---:|---:|
 | [llama.cpp](engines/llama.cpp.md) | off | ×1.08 (0.36–1.41) · 68/80 | ×1.11 (1.02–1.71) · 80/80 | ×1.12 (1.03–1.86) · 80/80 | ×1.37 (1.07–1.98) · 71/71 | ×1.60 (1.14–2.61) · 64/64 |
-| [llama.cpp](engines/llama.cpp.md) | off, long answers | – | – | ×1.12 (1.03–1.83) · 71/71 | ×1.36 (1.07–1.93) · 71/71 | ×1.62 (1.15–2.56) · 64/64 |
+| [llama.cpp](engines/llama.cpp.md) | off, long answers | – | – | ×1.11 (1.00–1.83) · 75/75 | ×1.36 (1.07–1.93) · 71/71 | ×1.62 (1.15–2.56) · 64/64 |
 | [llama.cpp](engines/llama.cpp.md) | mtp ×3 | ×1.18 (0.38–1.61) · 64/74 | ×1.33 (0.73–1.78) · 65/74 | ×1.43 (1.11–1.86) · 74/74 | ×1.49 (1.08–2.44) · 66/66 | ×1.89 (1.28–3.04) · 57/57 |
 | [ik_llama.cpp](engines/ik_llama.cpp.md) | off | ×1.26 (0.98–2.41) · 74/76 | ×1.16 (1.04–1.74) · 76/76 | ×1.15 (1.03–1.57) · 70/70 | ×2.24 (1.60–3.71) · 62/62 | ×3.12 (2.07–5.18) · 55/55 |
 | [ik_llama.cpp](engines/ik_llama.cpp.md) | mtp ×3 | ×1.77 (1.20–3.64) · 67/67 | ×1.61 (0.92–2.43) · 65/67 | ×1.71 (1.24–2.40) · 65/65 | – | – |
 | [Ollama](engines/ollama.md) | off | ×1.08 (0.38–1.39) · 66/78 | ×1.11 (1.03–1.67) · 78/78 | – | – | – |
-| [Ollama](engines/ollama.md) | off, long answers | – | – | ×1.11 (1.04–1.59) · 65/65 | ×2.18 (1.35–7.15) · 65/65 | ×2.92 (1.57–10.63) · 57/57 |
+| [Ollama](engines/ollama.md) | off, long answers | – | – | ×1.12 (1.02–1.59) · 68/68 | ×2.18 (1.35–7.15) · 65/65 | ×2.92 (1.57–10.63) · 57/57 |
 | [vLLM](engines/vllm.md) | off | ×1.12 (0.27–3.78) · 14/21 | ×1.08 (0.99–1.75) · 19/21 | ×1.09 (0.98–1.40) · 19/21 | **×0.99** (0.93–1.23) · 9/21 | **×0.97** (0.62–1.18) · 5/21 |
 | [vLLM](engines/vllm.md) | mtp ×3 | **×0.81** (0.29–0.97) · 0/7 | ×2.32 (1.72–3.94) · 7/7 | ×1.39 (1.14–1.53) · 7/7 | ×1.15 (0.85–1.30) · 6/7 | **×0.87** (0.62–1.22) · 1/7 |
 | [SGLang](engines/sglang.md) | off | ×1.11 (0.27–1.24) · 12/16 | ×1.04 (0.97–1.20) · 13/16 | ×1.03 (0.95–1.21) · 12/16 | **×0.99** (0.93–1.79) · 7/18 | **×0.99** (0.92–2.81) · 8/18 |

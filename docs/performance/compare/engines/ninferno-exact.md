@@ -8,7 +8,7 @@ Every comparison with this engine: NInferno's ratio over it per measurement (abo
 |---|---:|---:|---:|---:|---:|
 | off | ×2.73 (0.40–12.56) · 134/135 | ×2.09 (1.03–15.66) · 135/135 | ×1.15 (1.01–6.68) · 135/135 | ×1.13 (1.01–4.48) · 114/114 | ×1.12 (1.00–3.44) · 111/111 |
 | off, long answers | – | – | ×1.18 (1.03–5.04) · 61/61 | ×1.17 (1.02–4.54) · 59/59 | ×1.15 (1.03–3.52) · 56/56 |
-| mtp ×3 | ×3.30 (1.72–5.77) · 43/43 | ×1.13 (1.02–3.19) · 43/43 | ×1.15 (1.01–4.63) · 43/43 | ×1.48 (0.90–4.32) · 35/39 | ×1.56 (0.72–2.20) · 32/39 |
+| mtp ×3 | ×3.30 (1.72–5.77) · 45/45 | ×1.13 (1.02–3.19) · 45/45 | ×1.15 (1.01–4.63) · 45/45 | ×1.48 (0.90–4.32) · 35/39 | ×1.56 (0.72–2.20) · 32/39 |
 
 | GPU | Model | Weights | Speculation | KV | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|
@@ -227,10 +227,12 @@ Every comparison with this engine: NInferno's ratio over it per measurement (abo
 | [RTX 2080 Ti](../gpus/rtx2080ti.md) | [Qwen3-8B](../models/qwen3-8b.md) | Qwen3-8B-Q4_K_M | off | 16 | ×2.35 | ×7.13 | ×1.32 | ×1.53 | ×1.81 |
 | [RTX 2080 Ti](../gpus/rtx2080ti.md) | [Qwen3-8B](../models/qwen3-8b.md) | Qwen3-8B-Q4_K_M | off, long answers | 16 |  |  | ×1.33 | ×1.57 | ×1.86 |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.8-27B](../models/qwen3.8-27b.md) | NVFP4 | off | 16 | ×5.60 | ×3.85 | ×3.40 |  |  |
+| [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.8-27B](../models/qwen3.8-27b.md) | NVFP4 | mtp ×3 | 16 | ×5.64 | ×2.29 | ×2.59 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.8-27B](../models/qwen3.8-27b.md) | Qwen3.8-27B-UD-Q4_K_XL | off | 16 | ×5.78 | ×5.41 | ×4.78 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.8-27B](../models/qwen3.8-27b.md) | Qwen3.8-27B-UD-Q4_K_XL | mtp ×3 | 16 | ×5.77 | ×2.95 | ×3.74 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.6-35B-A3B](../models/qwen3.6-35b-a3b.md) | AWQ | off | 16 | ×1.47 | ×2.82 | ×2.31 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.6-35B-A3B](../models/qwen3.6-35b-a3b.md) | NVFP4 | off | 16 | ×2.31 | ×2.61 | ×2.13 |  |  |
+| [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.6-35B-A3B](../models/qwen3.6-35b-a3b.md) | NVFP4 | mtp ×3 | 16 | ×2.32 | ×1.85 | ×1.97 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.6-35B-A3B](../models/qwen3.6-35b-a3b.md) | Qwen3.6-35B-A3B-UD-Q4_K_M | off | 16 | ×3.17 | ×3.63 | ×3.09 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.6-35B-A3B](../models/qwen3.6-35b-a3b.md) | Qwen3.6-35B-A3B-UD-Q4_K_M | mtp ×3 | 16 | ×3.19 | ×2.16 | ×2.65 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Gemma 4 31B](../models/gemma-4-31b-it.md) | NVFP4 | off | 16 | ×8.01 | ×6.69 | ×4.93 |  |  |
