@@ -10,6 +10,8 @@
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -90,8 +92,21 @@ std::optional<RouteAnswer> route_probe(const Ask& ask, const Problem& problem,
 // Volta's tiled route from 17 tokens (volta_tiled_route). Volta keeps it under a prefill pin (f16
 // activations: the a16 family's there), and the ledger notes it, so a pin no prefill call can
 // take is refused.
+// LAB ONLY (never merged): NINFERNO_LAB_VOLTA_VERIFY=hmma|mmq sends a speed-profile call of
+// 17..32 tokens (MTP / DFlash verify) past the decoded copy: hmma = the register MMA (Volta HMMA
+// tile), mmq = whatever the automatic walk gives (ggml's MMQ verify rule on a non-native BF16 MMA).
+const char* lab_volta_verify() {
+    static const char* v = std::getenv("NINFERNO_LAB_VOLTA_VERIFY");
+    return v != nullptr ? v : "";
+}
+bool lab_volta_verify_call(const Ask& ask) {
+    return !ask.prefill() && ask.tokens >= kPrefillBandMinTokens && ask.tokens <= 32 &&
+           (std::strcmp(lab_volta_verify(), "hmma") == 0 || std::strcmp(lab_volta_verify(), "mmq") == 0);
+}
+
 std::optional<RouteAnswer> volta_tiled(const Ask& ask, const Problem& problem,
                                        const Weight& weight) {
+    if (lab_volta_verify_call(ask)) return std::nullopt;
     const auto r = volta_tiled_route(weight, problem.policy, ask.tokens);
     if (!r) return std::nullopt;
     if (ask.tokens >= kPrefillPinMinTokens && route_pins().prefill != PrefillRoute::Auto) {
@@ -114,6 +129,12 @@ std::optional<RouteAnswer> route_pin(const Ask& ask, const Problem& problem, con
 // Volta's HMMA route of the verify widths (volta_hmma_route).
 std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
                                       const Weight& weight) {
+    if (lab_volta_verify_call(ask) && std::strcmp(lab_volta_verify(), "hmma") == 0 &&
+        !current_features().mma_tensor) {
+        const Route r{Family::RegisterMma,
+                      static_cast<std::uint8_t>(heuristic_rmma(problem, ask.tokens, false))};
+        if (route_admits(r, weight, problem.policy)) return by_rule(r, "volta-hmma-lab");
+    }
     if (const auto r = volta_hmma_route(problem, weight, ask.tokens)) {
         return by_rule(*r, "volta-hmma");
     }
