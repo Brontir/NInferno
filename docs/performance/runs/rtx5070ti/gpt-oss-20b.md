@@ -27,6 +27,48 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 10,548 | 174 | 250 | 496 | 565 | 2026-11-08 |
 | `openai/gpt-oss-20b` | off | auto | fast | 10,838 | 180 | 191 | 426 | 569 | 2026-11-08 |
 
+## Against other engines
+
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**gpt-oss-20b-MXFP4** ([`ggml-org/gpt-oss-20b-GGUF`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|---:|
+| Prefill 24K | 12,622 | 4,803 ×2.63 | 10,330 ×1.22 | 7,472 ×1.69 | 10,246 ×1.23 |
+| Decode @24K | 233 | 107 ×2.18 | 197 ×1.18 | 192 ×1.21 | 192 ×1.21 |
+| C=1 | 267 | 241 ×1.11 | 228 ×1.17 | 226 ×1.18 |  |
+| C=1 long answers | 267 | 240 ×1.11 | 228 ×1.17 |  | 220 ×1.21 |
+| C=4 | 531 | 485 ×1.10 | 436 ×1.22 | 351 ×1.51 |  |
+| C=4 long answers | 554 | 502 ×1.10 | 450 ×1.23 |  | 314 ×1.76 |
+| C=8 | 684 | 626 ×1.09 | 453 ×1.51 |  |  |
+| C=8 long answers | 727 | 655 ×1.11 | 523 ×1.39 |  | 332 ×2.19 |
+
+**gpt-oss-20b-MXFP4** ([`ggml-org/gpt-oss-20b-GGUF`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF)) · speculation off · KV 8 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 12,465 | 10,420 ×1.20 | 7,985 ×1.56 | 10,252 ×1.22 |
+| Decode @24K | 249 | 172 ×1.45 | 170 ×1.47 | 167 ×1.49 |
+| C=1 | 267 | 219 ×1.22 | 221 ×1.21 |  |
+| C=1 long answers | 267 | 221 ×1.21 |  | 213 ×1.25 |
+| C=4 | 532 | 421 ×1.26 | 344 ×1.55 |  |
+| C=4 long answers | 548 | 432 ×1.27 |  | 358 ×1.53 |
+| C=8 | 683 | 446 ×1.53 | 381 ×1.79 |  |
+| C=8 long answers | 719 | 457 ×1.57 |  | 378 ×1.90 |
+
+**MXFP4** ([`openai/gpt-oss-20b`](https://huggingface.co/openai/gpt-oss-20b)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) |
+|---|---:|---:|
+| Prefill 24K | 11,612 | 4,468 ×2.60 |
+| Decode @24K | 176 | 93.7 ×1.88 |
+| C=1 | 195 | 182 ×1.07 |
+| C=4 | 451 | 416 ×1.09 |
+| C=8 | 612 | 554 ×1.11 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx5070ti.md).
+
 ## Measurement
 
 - NVIDIA GeForce RTX 5070 Ti: driver 615.71.09, power limit 300 W.

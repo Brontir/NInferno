@@ -25,6 +25,25 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×7 | auto | fast | 937 | 44.7 | 45.9 | – | – | 2026-10-20 |
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto | fast | 957 | 21.1 | 21.3 | 77.5 | 120 | 2026-10-20 |
 
+## Against other engines
+
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**Muse-Glimmer-30B-UD-IQ3_XXS** ([`unsloth/Muse-Glimmer-30B-GGUF`](https://huggingface.co/unsloth/Muse-Glimmer-30B-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|---:|
+| Prefill 24K | 950 | 325 ×2.92 | 928 ×1.02 | 886 ×1.07 | 922 ×1.03 |
+| Decode @24K | 21.2 | 15.4 ×1.38 | 20.4 ×1.04 | 19.9 ×1.07 | 20.4 ×1.04 |
+| C=1 | 21.6 | 19.5 ×1.10 | 21.4 ×1.01 |  |  |
+| C=1 long answers | 21.6 | 19.5 ×1.11 | 21.3 ×1.01 |  | 21.3 ×1.01 |
+| C=4 | 80.0 | 70.3 ×1.14 | 76.1 ×1.05 |  |  |
+| C=4 long answers | 79.9 | 70.1 ×1.14 | 76.1 ×1.05 |  | 73.0 ×1.10 |
+| C=8 | 122 | 108 ×1.13 | 123 **×0.99** |  |  |
+| C=8 long answers | 122 | 107 ×1.14 | 122 ×1.00 |  | 114 ×1.07 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx4060ti.md).
+
 ## Measurement
 
 - NVIDIA GeForce RTX 4060 Ti: driver 570.211.01, CUDA 12.8, power limit 165 W.

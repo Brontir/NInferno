@@ -25,6 +25,38 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto | fast | 3,439 | 124 | 123 | 311 | 402 | 2026-10-20 |
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto | fast | 3,522 | 56.1 | 57.4 | 201 | 317 | 2026-10-20 |
 
+## Against other engines
+
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**Muse-Glimmer-30B-UD-IQ3_XXS** ([`unsloth/Muse-Glimmer-30B-GGUF`](https://huggingface.co/unsloth/Muse-Glimmer-30B-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 3,485 | 3,260 ×1.07 | 3,108 ×1.12 | 3,224 ×1.08 |
+| Decode @24K | 65.6 | 62.7 ×1.05 | 58.5 ×1.12 | 62.5 ×1.05 |
+| C=1 | 66.9 | 65.7 ×1.02 |  |  |
+| C=1 long answers | 67.0 | 65.7 ×1.02 |  | 65.1 ×1.03 |
+| C=4 | 240 | 218 ×1.10 |  |  |
+| C=4 long answers | 240 | 217 ×1.10 |  | 190 ×1.26 |
+| C=8 | 369 | 255 ×1.45 |  |  |
+| C=8 long answers | 368 | 253 ×1.46 |  | 217 ×1.70 |
+
+**Muse-Glimmer-30B-UD-Q4_K_XL** ([`unsloth/Muse-Glimmer-30B-GGUF`](https://huggingface.co/unsloth/Muse-Glimmer-30B-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|---:|
+| Prefill 24K | 3,611 | 1,071 ×3.37 | 3,399 ×1.06 | 3,135 ×1.15 | 3,386 ×1.07 |
+| Decode @24K | 57.0 | 29.9 ×1.91 | 52.4 ×1.09 | 49.8 ×1.14 | 52.4 ×1.09 |
+| C=1 | 58.0 | 53.0 ×1.09 | 54.4 ×1.07 |  |  |
+| C=1 long answers | 58.0 | 52.9 ×1.10 | 54.3 ×1.07 |  | 54.2 ×1.07 |
+| C=4 | 217 | 178 ×1.22 | 193 ×1.12 |  |  |
+| C=4 long answers | 216 | 177 ×1.22 | 193 ×1.12 |  | 171 ×1.26 |
+| C=8 | 343 | 260 ×1.32 | 231 ×1.48 |  |  |
+| C=8 long answers | 342 | 258 ×1.33 | 231 ×1.48 |  | 199 ×1.72 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
+
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 580.95.05, CUDA 13.0, power limit 450 W.

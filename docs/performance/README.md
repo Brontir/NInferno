@@ -25,8 +25,54 @@ NInferno's tokens per second over other engines' on identical inputs: the same w
 
 | Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---:|---:|---:|---:|---:|
-| [llama.cpp](compare/engines/llama.cpp.md) | off | ×1.11 (0.36–1.41) · 28/31 | ×1.21 (1.03–1.69) · 31/31 | ×1.15 (1.04–1.86) · 31/31 | ×1.44 (1.14–1.97) · 29/29 | ×1.62 (1.14–2.58) · 22/22 |
-| [llama.cpp](compare/engines/llama.cpp.md) | mtp ×3 | ×1.20 (0.38–1.51) · 20/22 | ×1.48 (0.77–1.78) · 20/22 | ×1.46 (1.16–1.80) · 22/22 | ×1.56 (1.09–2.43) · 22/22 | ×2.00 (0.54–3.08) · 18/20 |
-| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | off | ×1.35 (1.08–2.41) · 23/23 | ×1.22 (1.05–1.74) · 23/23 | ×1.19 (1.06–1.46) · 20/20 | ×2.51 (1.69–3.71) · 20/20 | ×3.76 (2.28–5.20) · 17/17 |
-| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | mtp ×3 | ×2.09 (1.43–3.64) · 16/16 | ×1.74 (1.38–2.26) · 16/16 | ×1.91 (1.42–2.40) · 16/16 | – | – |
-| [Ollama](compare/engines/ollama.md) | off | ×1.13 (0.38–1.41) · 28/31 | ×1.12 (1.03–1.66) · 31/31 | – | – | – |
+| [NInferno exact](compare/engines/ninferno-exact.md) | off | ×2.73 (1.36–12.56) · 133/133 | ×2.07 (1.03–15.66) · 133/133 | ×1.14 (1.01–6.68) · 133/133 | ×1.13 (1.01–4.48) · 114/114 | ×1.12 (1.00–3.44) · 111/111 |
+| [NInferno exact](compare/engines/ninferno-exact.md) | off, long answers | – | – | ×1.18 (1.03–5.04) · 61/61 | ×1.17 (1.02–4.54) · 59/59 | ×1.15 (1.03–3.52) · 56/56 |
+| [NInferno exact](compare/engines/ninferno-exact.md) | mtp ×3 | ×3.29 (1.72–4.09) · 39/39 | ×1.13 (1.02–2.65) · 39/39 | ×1.12 (1.01–4.18) · 39/39 | ×1.48 (0.90–4.32) · 35/39 | ×1.56 (0.72–2.20) · 32/39 |
+| [NInferno int8](compare/engines/ninferno-int8.md) | off | **×1.00** (0.57–2.31) · 40/115 | **×1.00** (0.99–1.08) · 34/115 | ×1.00 (0.99–1.10) · 37/115 | **×1.00** (0.98–1.06) · 29/100 | **×1.00** (0.98–1.05) · 46/100 |
+| [NInferno int8](compare/engines/ninferno-int8.md) | off, long answers | – | – | ×1.00 (0.99–1.00) · 24/71 | **×1.00** (1.00–1.00) · 15/71 | **×1.00** (0.99–1.01) · 27/71 |
+| [NInferno int8](compare/engines/ninferno-int8.md) | mtp ×3 | **×1.00** (0.99–2.29) · 32/89 | **×1.00** (0.95–1.06) · 24/89 | **×1.00** (0.98–1.06) · 30/89 | ×1.00 (0.95–1.18) · 41/78 | ×1.00 (0.96–1.60) · 47/78 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off | ×1.09 (0.36–1.41) · 126/149 | ×1.12 (0.86–1.69) · 144/149 | ×1.13 (1.01–1.86) · 149/149 | ×1.32 (0.93–1.97) · 143/146 | ×1.51 (0.93–2.58) · 128/130 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, KV 4 bits | **×0.95** (0.38–1.15) · 7/20 | ×1.24 (0.94–1.82) · 19/20 | ×1.18 (1.07–1.84) · 20/20 | ×1.47 (1.19–1.92) · 20/20 | ×1.68 (1.32–2.47) · 20/20 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, KV 8 bits | ×1.13 (0.89–1.34) · 25/27 | ×1.22 (1.01–1.91) · 27/27 | ×1.16 (1.05–1.85) · 27/27 | ×1.42 (1.10–1.93) · 27/27 | ×1.64 (1.09–2.52) · 25/25 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, batch 512 | – | – | – | – | ×1.25 (1.01–1.45) · 4/4 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, context 2048 | – | – | – | – | ×1.61 (1.32–2.27) · 10/10 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, context 8192 | – | – | ×1.18 (1.01–1.80) · 16/16 | – | – |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, long answers | – | – | ×1.12 (1.01–1.82) · 149/149 | ×1.32 (0.93–1.93) · 144/146 | ×1.55 (0.99–2.52) · 129/130 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, long answers, KV 4 bits | – | – | ×1.18 (1.07–1.83) · 20/20 | ×1.46 (1.19–1.91) · 20/20 | ×1.60 (1.21–2.49) · 20/20 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, long answers, KV 8 bits | – | – | ×1.16 (1.06–1.84) · 27/27 | ×1.42 (1.09–1.92) · 27/27 | ×1.57 (1.27–2.75) · 25/25 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, long answers, batch 512 | – | – | – | – | ×1.17 (1.02–1.72) · 4/4 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, long answers, context 2048 | – | – | – | – | ×1.48 (1.04–2.16) · 10/10 |
+| [llama.cpp](compare/engines/llama.cpp.md) | off, long answers, context 8192 | – | – | ×1.17 (1.01–1.80) · 16/16 | – | – |
+| [llama.cpp](compare/engines/llama.cpp.md) | mtp ×3 | ×1.18 (0.38–1.61) · 75/86 | ×1.34 (0.73–1.78) · 76/86 | ×1.42 (1.11–1.87) · 86/86 | ×1.45 (0.74–2.43) · 85/87 | ×1.79 (0.39–3.08) · 66/76 |
+| [llama.cpp](compare/engines/llama.cpp.md) | mtp ×3, batch 512 | – | – | – | – | ×1.80 (1.59–2.18) · 5/5 |
+| [llama.cpp](compare/engines/llama.cpp.md) | mtp ×3, context 2048 | – | – | ×1.31 · 1/1 | – | ×1.49 (1.20–1.91) · 9/9 |
+| [llama.cpp](compare/engines/llama.cpp.md) | mtp ×3, context 8192 | – | – | ×1.40 (1.19–1.65) · 8/8 | – | – |
+| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | off | ×1.28 (0.97–11.09) · 128/131 | ×1.18 (0.96–6.69) · 130/131 | ×1.15 (1.02–1.76) · 106/106 | ×2.20 (1.17–4.03) · 104/104 | ×3.03 (1.21–5.20) · 91/91 |
+| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | off, KV 4 bits | ×1.08 (0.91–1.47) · 12/18 | ×1.28 (1.13–1.87) · 18/18 | ×1.19 (1.08–1.83) · 17/17 | ×2.50 (1.80–3.09) · 17/17 | ×3.23 (2.41–4.52) · 16/16 |
+| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | off, KV 8 bits | ×1.24 (0.84–2.78) · 22/24 | ×1.26 (1.07–1.98) · 24/24 | ×1.19 (1.07–1.83) · 22/22 | ×2.41 (1.31–3.10) · 20/20 | ×3.16 (1.56–4.59) · 19/19 |
+| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | off, context 2048 | – | – | – | – | ×2.40 (1.48–2.89) · 6/6 |
+| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | off, context 8192 | – | – | ×1.37 (1.13–1.80) · 4/4 | – | – |
+| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | mtp ×3 | ×1.77 (1.19–3.64) · 77/77 | ×1.65 (0.92–2.51) · 75/77 | ×1.74 (1.24–3.20) · 72/72 | – | – |
+| [ik_llama.cpp](compare/engines/ik_llama.cpp.md) | mtp ×3, context 8192 | – | – | ×1.28 (1.26–1.65) · 3/3 | – | – |
+| [Ollama](compare/engines/ollama.md) | off | ×1.09 (0.38–1.72) · 128/148 | ×1.12 (0.86–2.13) · 143/148 | – | – | – |
+| [Ollama](compare/engines/ollama.md) | off, KV 4 bits | **×0.96** (0.40–1.17) · 8/20 | ×1.25 (0.95–1.84) · 19/20 | – | – | – |
+| [Ollama](compare/engines/ollama.md) | off, KV 8 bits | ×1.13 (0.89–1.39) · 25/27 | ×1.23 (1.00–1.93) · 26/27 | – | – | – |
+| [Ollama](compare/engines/ollama.md) | off, long answers | – | – | ×1.13 (1.01–2.21) · 141/141 | ×1.96 (0.93–7.15) · 135/137 | ×2.45 (1.05–10.62) · 123/123 |
+| [Ollama](compare/engines/ollama.md) | off, long answers, KV 4 bits | – | – | ×1.19 (1.08–1.84) · 17/17 | ×2.17 (1.36–5.20) · 18/18 | ×2.86 (1.64–7.66) · 15/15 |
+| [Ollama](compare/engines/ollama.md) | off, long answers, KV 8 bits | – | – | ×1.18 (1.06–1.84) · 27/27 | ×1.96 (1.22–5.22) · 22/22 | ×2.62 (1.37–7.61) · 19/19 |
+| [Ollama](compare/engines/ollama.md) | off, long answers, context 8192 | – | – | ×1.25 (1.02–1.80) · 13/13 | – | – |
+| [vLLM](compare/engines/vllm.md) | off | ×1.10 (0.50–3.77) · 26/40 | ×1.10 (0.99–1.75) · 39/40 | ×1.10 (0.98–1.57) · 39/40 | ×1.00 (0.91–1.29) · 23/44 | **×0.98** (0.58–1.18) · 16/44 |
+| [vLLM](compare/engines/vllm.md) | off, KV 8 bits | ×1.23 (0.49–1.35) · 8/10 | ×1.04 (0.99–1.10) · 9/10 | ×1.06 (0.99–1.13) · 9/10 | ×1.01 (1.00–1.07) · 7/10 | **×0.99** (0.96–1.06) · 3/10 |
+| [vLLM](compare/engines/vllm.md) | off, context 2048 | – | – | ×1.06 (1.00–1.10) · 5/6 | **×0.73** · 0/1 | – |
+| [vLLM](compare/engines/vllm.md) | off, context 8192 | – | – | ×1.08 (1.00–1.53) · 16/16 | – | – |
+| [vLLM](compare/engines/vllm.md) | dflash ×7 | ×1.13 (0.67–1.29) · 15/18 | ×2.44 (1.67–3.59) · 18/18 | ×1.21 (0.97–1.36) · 17/18 | **×0.95** (0.54–2.12) · 5/20 | **×0.94** (0.65–3.16) · 7/19 |
+| [vLLM](compare/engines/vllm.md) | mtp ×3 | **×0.97** (0.61–1.53) · 5/11 | ×2.10 (1.13–3.93) · 11/11 | ×1.37 (1.15–1.53) · 11/11 | ×1.07 (0.92–1.48) · 10/11 | **×0.96** (0.74–2.14) · 4/11 |
+| [vLLM](compare/engines/vllm.md) | mtp ×3, context 8192 | – | – | ×1.38 (1.15–1.53) · 6/6 | – | – |
+| [SGLang](compare/engines/sglang.md) | off | ×1.07 (0.44–11.41) · 22/35 | ×1.05 (0.98–1.78) · 31/35 | ×1.06 (0.98–1.85) · 30/35 | ×1.00 (0.91–3.44) · 20/40 | ×1.00 (0.90–5.43) · 20/40 |
+| [SGLang](compare/engines/sglang.md) | off, KV 8 bits | ×1.23 (0.58–1.36) · 9/11 | ×1.03 (0.99–1.10) · 8/11 | ×1.03 (0.99–1.10) · 8/11 | ×1.02 (0.96–1.84) · 9/12 | ×1.01 (0.95–2.94) · 7/12 |
+| [SGLang](compare/engines/sglang.md) | off, context 2048 | – | – | ×1.01 (0.98–1.10) · 6/9 | ×1.14 (0.96–1.79) · 3/5 | ×1.53 (0.95–2.81) · 3/5 |
+| [SGLang](compare/engines/sglang.md) | off, context 8192 | – | – | ×1.01 (0.98–1.10) · 6/9 | – | – |
+| [SGLang](compare/engines/sglang.md) | dflash ×7 | ×1.10 (0.67–11.15) · 11/13 | ×1.30 (1.12–3.98) · 13/13 | ×1.32 (1.19–1.54) · 13/13 | ×1.16 (0.87–1.98) · 11/14 | ×1.36 (0.90–2.60) · 13/14 |
+| [SGLang](compare/engines/sglang.md) | mtp ×3 | **×0.71** (0.67–0.75) · 0/2 | ×1.42 (1.41–1.42) · 2/2 | ×1.54 (1.51–1.56) · 2/2 | ×3.17 (1.39–4.96) · 2/2 | ×4.02 (1.22–6.82) · 2/2 |
+| [ninfer-all](compare/engines/ninfer-all.md) | off | **×0.96** (0.53–1.16) · 5/16 | ×1.03 (0.91–1.22) · 12/16 | ×1.02 (0.94–1.23) · 12/16 | ×1.01 (0.93–1.22) · 8/12 | ×1.09 (0.85–1.41) · 8/10 |
+| [ninfer-all](compare/engines/ninfer-all.md) | mtp ×3 | **×0.95** (0.52–0.96) · 0/4 | ×1.04 (0.81–1.08) · 3/4 | ×1.03 (1.03–1.07) · 4/4 | ×1.01 (0.61–1.03) · 3/6 | **×0.93** (0.30–0.99) · 0/4 |

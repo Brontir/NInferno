@@ -25,6 +25,48 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto | fast | 12,458 | 394 | 365 | 733 | 905 | 2026-10-20 |
 | `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto | fast | 13,173 | 253 | 264 | 601 | 751 | 2026-10-20 |
 
+## Against other engines
+
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**NVFP4** ([`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4`](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) | [vLLM](../../compare/engines/vllm.md) | [SGLang](../../compare/engines/sglang.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 11,463 | 8,050 ×1.42 | 14,965 **×0.77** | 17,007 **×0.67** |
+| Decode @24K | 281 | 104 ×2.70 | 252 ×1.12 | 250 ×1.12 |
+| C=1 | 288 | 280 ×1.03 | 253 ×1.14 | 252 ×1.14 |
+| C=4 | 628 | 608 ×1.03 | 587 ×1.07 | 438 ×1.43 |
+| C=8 | 784 | 749 ×1.05 | 775 ×1.01 | 444 ×1.77 |
+
+**NVFP4** ([`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4`](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4)) · speculation off · KV 16 bits · shorter context where the protocol's did not fit (chats only)
+
+| Measurement | NInferno | [vLLM](../../compare/engines/vllm.md) |
+|---|---:|---:|
+| C=1 (context 8192) | 287 | 253 ×1.14 |
+
+**NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-IQ3_XXS** ([`unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF`](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) | [llama.cpp](../../compare/engines/llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 15,832 | 7,364 ×2.15 | 13,739 ×1.15 | 13,196 ×1.20 |
+| Decode @24K | 261 | 101 ×2.58 | 222 ×1.18 | 222 ×1.18 |
+| C=1 | 270 | 263 ×1.03 | 226 ×1.19 |  |
+| C=1 long answers | 269 | 262 ×1.03 | 225 ×1.20 | 227 ×1.19 |
+| C=4 | 610 | 590 ×1.03 | 442 ×1.38 |  |
+| C=4 long answers | 611 | 590 ×1.04 | 440 ×1.39 | 249 ×2.46 |
+| C=8 | 758 | 731 ×1.04 | 475 ×1.59 |  |
+| C=8 long answers | 762 | 733 ×1.04 | 477 ×1.60 | 264 ×2.89 |
+
+**NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-IQ3_XXS** ([`unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF`](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF)) · speculation off · KV 16 bits · shorter context where the protocol's did not fit (chats only)
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|
+| C=1 (context 8192) | 271 | 225 ×1.20 |  |
+| C=1 long answers (context 8192) | 271 | 226 ×1.20 | 190 ×1.42 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
+
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 580.95.05, CUDA 13.0, power limit 450 W.
