@@ -21,7 +21,8 @@ target_link_libraries(ninferno_ops PUBLIC CUDA::cuda_driver)
 # Warp-specialized SM120 NVFP4 kernels use setmaxnreg to transfer registers from
 # producer to consumer warpgroups. RDC makes ptxas discard that contract. These
 # self-contained kernels therefore use a non-RDC archive and host launchers.
-# The Ada build drops every NVFP4 TU, so the archive has no sources and is not created.
+# Builds without the native NVFP4 family have no sources for it, so the archive is not created
+# (sm_80-89 compile the KV4 tiled kernel's 4-producer form, without setmaxnreg, in ninferno_ops).
 if(NINFERNO_WITH_NVFP4)
   add_library(ninferno_nvfp4_non_rdc STATIC)
   ninferno_internal_includes(ninferno_nvfp4_non_rdc)

@@ -93,11 +93,11 @@ __global__ __launch_bounds__(Schedule::kThreads, 1) void nvfp4_kv_tiled_mma_kern
     const int key_blocks            = max_query_abs / Bc + 1;
 
     if (tid == 0) {
-        cta_mbarrier_init(&barriers->k_full, 1);
-        cta_mbarrier_init(&barriers->k_empty, 1);
-        cta_mbarrier_init(&barriers->v_full, 1);
-        cta_mbarrier_init(&barriers->v_empty, 1);
-        cta_mbarrier_fence_init();
+        kv_mbarrier_init(&barriers->k_full, 1);
+        kv_mbarrier_init(&barriers->k_empty, 1);
+        kv_mbarrier_init(&barriers->v_full, 1);
+        kv_mbarrier_init(&barriers->v_empty, 1);
+        kv_mbarrier_fence_init();
     }
 
     for (int row = warp; row < Br; row += Schedule::kProducerWarps + Schedule::kConsumerWarps) {
@@ -119,32 +119,36 @@ __global__ __launch_bounds__(Schedule::kThreads, 1) void nvfp4_kv_tiled_mma_kern
     __syncthreads();
 
     if (tid < Schedule::kProducerThreads) {
+#ifndef NINFERNO_WITHOUT_NVFP4 // the native family's twelve producer warps (instances.h)
         asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;"
                      :
                      : "n"(Schedule::kProducerRegisters)
                      : "memory");
+#endif
         const int producer_tid = tid;
         for (int kb = 0; kb < key_blocks; ++kb) {
             const std::uint32_t empty_phase = 1U ^ static_cast<std::uint32_t>(kb & 1);
-            cta_mbarrier_wait(&barriers->k_empty, empty_phase);
+            kv_mbarrier_wait(&barriers->k_empty, empty_phase);
             nvfp4_kv_decode_tile<Geometry, Schedule>(k_f16, cache_k, cache_k_scale, block_table,
                                                      kv_head, kb * Bc, max_query_abs, producer_tid);
             asm volatile("bar.sync 1, %0;" : : "r"(Schedule::kProducerThreads) : "memory");
-            if (producer_tid == 0) { cta_mbarrier_arrive(&barriers->k_full); }
+            if (producer_tid == 0) { kv_mbarrier_arrive(&barriers->k_full); }
 
-            cta_mbarrier_wait(&barriers->v_empty, empty_phase);
+            kv_mbarrier_wait(&barriers->v_empty, empty_phase);
             nvfp4_kv_decode_tile<Geometry, Schedule>(v_f16, cache_v, cache_v_scale, block_table,
                                                      kv_head, kb * Bc, max_query_abs, producer_tid);
             asm volatile("bar.sync 1, %0;" : : "r"(Schedule::kProducerThreads) : "memory");
-            if (producer_tid == 0) { cta_mbarrier_arrive(&barriers->v_full); }
+            if (producer_tid == 0) { kv_mbarrier_arrive(&barriers->v_full); }
         }
         return;
     }
 
+#ifndef NINFERNO_WITHOUT_NVFP4 // the native family's twelve producer warps (instances.h)
     asm volatile("setmaxnreg.inc.sync.aligned.u32 %0;"
                  :
                  : "n"(Schedule::kConsumerRegisters)
                  : "memory");
+#endif
     const int consumer_tid  = tid - Schedule::kProducerThreads;
     const int consumer_warp = consumer_tid >> 5;
     const int gid           = lane >> 2;
@@ -186,7 +190,7 @@ __global__ __launch_bounds__(Schedule::kThreads, 1) void nvfp4_kv_tiled_mma_kern
     for (int kb = 0; kb < key_blocks; ++kb) {
         const int k0                   = kb * Bc;
         const std::uint32_t full_phase = static_cast<std::uint32_t>(kb & 1);
-        cta_mbarrier_wait(&barriers->k_full, full_phase);
+        kv_mbarrier_wait(&barriers->k_full, full_phase);
 
         float score[QKNt][4];
 #pragma unroll
@@ -227,7 +231,7 @@ __global__ __launch_bounds__(Schedule::kThreads, 1) void nvfp4_kv_tiled_mma_kern
         }
 
         asm volatile("bar.sync 2, 128;" : : : "memory");
-        if (consumer_tid == 0) { cta_mbarrier_arrive(&barriers->k_empty); }
+        if (consumer_tid == 0) { kv_mbarrier_arrive(&barriers->k_empty); }
 
         const int row0             = warp_row0 + gid;
         const int row1             = row0 + 8;
@@ -309,7 +313,7 @@ __global__ __launch_bounds__(Schedule::kThreads, 1) void nvfp4_kv_tiled_mma_kern
             acc[n][3] *= alpha1;
         }
 
-        cta_mbarrier_wait(&barriers->v_full, full_phase);
+        kv_mbarrier_wait(&barriers->v_full, full_phase);
         constexpr int PVHalf  = PVNt / 2;
         constexpr int PVLoads = PVKs * PVHalf;
         unsigned vf[2][4];
@@ -335,7 +339,7 @@ __global__ __launch_bounds__(Schedule::kThreads, 1) void nvfp4_kv_tiled_mma_kern
                     p_frag[k][1], p_frag[k][2], p_frag[k][3], vf[cur][2], vf[cur][3]);
         }
         asm volatile("bar.sync 2, 128;" : : : "memory");
-        if (consumer_tid == 0) { cta_mbarrier_arrive(&barriers->v_empty); }
+        if (consumer_tid == 0) { kv_mbarrier_arrive(&barriers->v_empty); }
     }
 
     l0                 = warp_sum<4>(l0, FullMask);

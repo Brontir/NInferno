@@ -48,7 +48,8 @@ struct Nvfp4KvSlabSchedule {
 };
 
 // Four consumer warps each own 16 query rows; producer warps decode K/V concurrently.
-// Register redistribution requires this kernel's non-RDC translation unit.
+// Register redistribution (the native NVFP4 family's 12-producer form) requires this kernel's
+// non-RDC translation unit; the 4-producer form of sm_80-89 builds has none.
 template <int Keys = 64, int ProducerWarps = 12, int ProducerRegisters = 40,
           int ConsumerRegisters = 232>
 struct Nvfp4KvTiledMmaSchedule {
