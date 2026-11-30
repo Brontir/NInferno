@@ -7,7 +7,7 @@
 #include "ops/generic/generic_gemm.h"
 #include "ninferno/ops/linear.h"
 
-#include <cuda_runtime.h>
+#include "core/cuda_stream.h"
 
 #include <cstddef>
 #include <cstdint>
