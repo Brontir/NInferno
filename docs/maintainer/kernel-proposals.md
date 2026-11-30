@@ -1285,6 +1285,13 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   master, branch, master, branch, not ABBA as the gate said; the C = 8 short-chat job, its warm-up
   the same chats): GV100 aggregate 185.0 / 183.2 ->
   389.5 / 386.1 tok/s (+111 %). Accepted: past the +30 % bound.
+- **Kernel predictions, measured after the A/B** (the A/B's own capture recorded no kernels: the
+  system nsys does not trace sm_70; re-run with nsys 2025.1.3 at f4dfaea84, the head with the band
+  under the speed profile only, `c1ab.sh` as under V): aggregate 167.6 / 168.8 -> 358.9 / 358.6 tok/s
+  (+113 %); the verify calls' copy route (`decode_rows` + CUTLASS) 49.9 s -> 4.0 s (the wider calls
+  that keep it), the HMMA kernel 5.1 -> 19.7 s: the verify widths now cost 14.6 s of HMMA against
+  the frozen <= 15 s; the gate/up verify call (`volta_hmma_kernel<HK45<4>, SwiGlu, 4, 1>`) 419 us
+  on average against <= 0.45 ms. Both held.
 - **Decision.** Kept (PR #1274).
 
 ### Z. Volta BF16 KV prefill attention on mma.m8n8k4 (#1255)
