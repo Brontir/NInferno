@@ -163,8 +163,11 @@ __global__ __launch_bounds__(S::kThreads) void w4a4_kernel(GemmArgs a, W4a4Activ
     constexpr bool kSwiGlu = E == Epilogue::SwiGlu;
     static_assert(!kSwiGlu || (S::kMmaN % 2) == 0);
     extern __shared__ __align__(128) std::uint8_t w4a4_smem[];
-    const int block_row   = static_cast<int>(blockIdx.x);
-    const int token_begin = static_cast<int>(blockIdx.y) * S::kBlockM;
+    // Token tiles fastest: the CTAs a wave holds share row blocks, so a weight block is read from
+    // DRAM once and from L2 by its token tiles (row-fast, every token tile streamed the weight:
+    // DRAM 70 % at 1.74 ms on Gemma 4 31B's gate_up, T 2048, RTX 5090).
+    const int block_row   = static_cast<int>(blockIdx.y);
+    const int token_begin = static_cast<int>(blockIdx.x) * S::kBlockM;
     const int k_tiles     = a.k / 64;
     const int stage_tiles = (k_tiles + S::kKSteps - 1) / S::kKSteps;
 

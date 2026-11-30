@@ -18,10 +18,10 @@ namespace {
 template <class S, Epilogue E>
 void launch_schedule(const GemmArgs& args, W4a4Activation act, cudaStream_t stream) {
     constexpr int kRowsPerBlock = E == Epilogue::SwiGlu ? S::kBlockN / 2 : S::kBlockN;
-    const dim3 grid((args.rows + kRowsPerBlock - 1) / kRowsPerBlock,
-                    (args.tokens + S::kBlockM - 1) / S::kBlockM);
+    const dim3 grid((args.tokens + S::kBlockM - 1) / S::kBlockM,
+                    (args.rows + kRowsPerBlock - 1) / kRowsPerBlock);
     if (grid.y > kMaxGridYZ)
-        throw std::invalid_argument("generic W4A4: token extent exceeds the grid");
+        throw std::invalid_argument("generic W4A4: row extent exceeds the grid");
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, (w4a4_kernel<S, E>)));
