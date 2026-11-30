@@ -40,7 +40,8 @@ endfunction()
 # target_sources with the carve-out of the native NVFP4 kernels: when NINFERNO_WITH_NVFP4 is OFF
 # (every architecture but 120a) the sm_120a NVFP4 families are dropped from the build instead of
 # failing to compile against Blackwell-only instructions: the native linear and fused projection
-# nvfp4/ directories, the warp-specialized NVFP4 KV prefill kernel (tiled_launch.cu), and the
+# nvfp4/ directories, the warp-specialized NVFP4 KV prefill kernel (tiled_launch.cu: below sm_80
+# only; sm_80-89 builds compile its 4-producer form without setmaxnreg, sources.cmake), and the
 # generic W4A4 and NVFP4-tiled routes. The generic register-MMA and grouped-MoE NVFP4 codecs stay:
 # they decode E2M1 on any tensor-core GPU, and ops/common/native_nvfp4.h sends NVFP4 weights to
 # them wherever the native Ops are absent. So do the NVFP4 KV append and the grouped KV attention,
