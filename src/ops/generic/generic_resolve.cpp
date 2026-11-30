@@ -252,12 +252,14 @@ std::string_view demotion_name(Demotion demotion) noexcept {
 
 Route workspace_free_route(Route selected, const Problem& problem, const Weight& weight,
                            std::int32_t tokens, bool prefill, bool workspace) {
-    if ((selected.family == Family::W4a4Mma || selected.family == Family::W4a8Mma ||
-         selected.family == Family::I8Mma || selected.family == Family::Fp8BlockMma) &&
-        !workspace) {
-        return heuristic_route(
-            Problem{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue},
-            weight, tokens, prefill);
+    if (workspace) return selected;
+    const Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue};
+    // The FP8 block tile's stand-in is the walk's A16 answer (tables and tuned bands included), as
+    // for its layout and short-workspace demotions (resolve_route's fp8_a16).
+    if (selected.family == Family::Fp8BlockMma) return auto_route(a16, weight, tokens, prefill);
+    if (selected.family == Family::W4a4Mma || selected.family == Family::W4a8Mma ||
+        selected.family == Family::I8Mma) {
+        return heuristic_route(a16, weight, tokens, prefill);
     }
     return selected;
 }

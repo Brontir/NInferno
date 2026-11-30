@@ -13,6 +13,7 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
+#include "ops/route_pins.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -136,11 +137,14 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
 } // namespace
 
 // The route planes, and a prefill call of a block-scaled FP8 weight on the E4M3 MMA (#1254): its
-// activation codes and scales (Fp8BlockMma's planes), sized wherever its rule can act.
+// activation codes and scales (Fp8BlockMma's planes), sized wherever its rule can act. Under
+// --prefill-route a16 the pinned walk never reaches that rule: no planes are reserved for it.
 std::size_t workspace_capacity_bytes(const Problem& problem, const Weight* weight,
                                      std::int32_t min_tokens, std::int32_t max_tokens) {
     const std::size_t planes = route_planes_capacity_bytes(problem, weight, min_tokens, max_tokens);
-    if (!fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, max_tokens)) return planes;
+    if (ops::route_pins().prefill == PrefillRoute::A16 ||
+        !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, max_tokens))
+        return planes;
     return std::max(planes,
                     route_workspace_bytes(Route{Family::Fp8BlockMma, 0}, problem.k, max_tokens));
 }
