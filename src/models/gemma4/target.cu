@@ -358,19 +358,27 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                         work_, batch, d, c_.query_heads, g.kv_heads, envelope, kv.layers[i].window),
                     256)));
                 if (split_ring) {
-                    for (std::int32_t j = 0; j < t; j += split) {
-                        const std::int32_t n  = std::min(split, t - j);
+                    // Near-equal steps of at most kRingCallTokens columns, every one wider than
+                    // the decode widths (gemma4_attention takes its decode kernel at 16 columns
+                    // or fewer, other bytes than the prefill kernel's): t > 256 makes each step
+                    // more than 128 columns.
+                    const std::int32_t steps = (t + split - 1) / split;
+                    std::int32_t j           = 0;
+                    for (std::int32_t step = 0; step < steps; ++step) {
+                        const std::int32_t n = t / steps + (step < t % steps ? 1 : 0);
                         Tensor q_step         = q.slice(2, j, n);
                         Tensor context_step   = context.slice(2, j, n);
                         const Tensor pos_step = pos.slice(0, j, n);
-                        ops::gemma4_qkv_prepare(
-                            q_src.slice(1, j, n), k_src.slice(1, j, n), v_src.slice(1, j, n), d,
-                            layer.query_norm, layer.key_norm, eps, pos_step, g.rope_theta,
-                            g.rotary_pairs, q_step, kv.layers[i], s, j == 0 && qkv_released);
+                        ops::gemma4_qkv_prepare(q_src.slice(1, j, n), k_src.slice(1, j, n),
+                                                v_src.slice(1, j, n), d, layer.query_norm,
+                                                layer.key_norm, eps, pos_step, g.rope_theta,
+                                                g.rotary_pairs, q_step, kv.layers[i], s,
+                                                step == 0 && qkv_released);
                         ops::gemma4_attention(
                             q_step, pos_step, kv.layers[i], c_.attention_scale,
                             ops::Gemma4AttentionEnvelope{envelope.max_visible_keys, n}, scratch,
                             context_step, s, ops::Gemma4AttentionMask::Causal);
+                        j += n;
                     }
                 } else if (batch == 1) {
                     const auto mask = kv.image_block && kv.layers[i].window > 0

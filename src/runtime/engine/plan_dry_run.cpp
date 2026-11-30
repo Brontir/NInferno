@@ -343,9 +343,10 @@ PlanRungBytes plan_rung_estimate(const PlanModelFacts& model, const PlanRung& ru
     out.states                    = sequences * plan_state_bytes(model, options.recurrent_state);
     if (model.sliding_layers != 0 && model.window != 0) {
         // A family that splits its sliding layers' prefill (StateShape::ring_call) holds that
-        // many columns beyond the window, never fewer than a decode round's.
+        // many columns beyond the window, never fewer than a decode round's; with vision a call
+        // holds a whole image, so the chunk (sequence_bytes.cpp ring_widest_call).
         const std::uint64_t ring_call =
-            model.state.ring_call != 0
+            model.state.ring_call != 0 && !options.enable_vision
                 ? std::max<std::uint64_t>(std::min<std::uint64_t>(chunk, model.state.ring_call),
                                           plan_round_tokens(options.speculative))
                 : chunk;
