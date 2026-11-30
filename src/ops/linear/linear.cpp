@@ -616,10 +616,12 @@ LinearPolicy verify_linear_policy(LinearPolicy recorded) noexcept {
 }
 
 LinearPolicy drafter_linear_policy(const Weight& weight, LinearPolicy recorded, DrafterOp op) {
-    // R8 takes an eight-token block of Q8 only (r8_verify_widest). A Q8 shape the table of the op
-    // that runs it owns keeps that table's A16 kernels at 2..8 tokens (the dispatcher sends only a
-    // one-token call of it to R8), so lifting its policy would change nothing; the segmented
-    // projection reads no table.
+    // The drafter lift is Q8's only: R8 takes its eight-token block on every chip
+    // (r8_verify_widest); Turing's R8 verify of U4 zero-point through eight tokens
+    // (R8VerifyWideTuring) lifts no drafter policy (not measured for a drafter). A Q8 shape the
+    // table of the op that runs it owns keeps that table's A16 kernels at 2..8 tokens (the
+    // dispatcher sends only a one-token call of it to R8), so lifting its policy would change
+    // nothing; the segmented projection reads no table.
     const bool owned = [&] {
         switch (op) {
         case DrafterOp::Linear:

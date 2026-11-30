@@ -341,7 +341,9 @@ inline constexpr std::int32_t kMmqMinTokens = 5;
 // lane per clock on every generation from Volta; the width at which that work takes as long as
 // reading the 1.0625 bytes per weight is 21 tokens on the A100 and H100, 37 on the RTX 3060, 40 on
 // the GV100 and 86 on the RTX 4090, well past eight. Measured: RTX 5090 and 5070 Ti (the bench),
-// RTX 4090 (Qwen3.5-9B Q8_0 spec-tune, dflash:7 229 -> 273 tok/s).
+// RTX 4090 (Qwen3.5-9B Q8_0 spec-tune, dflash:7 229 -> 273 tok/s). On Turing, whose BF16
+// register MMA is emulated, the formats of format_rules.h R8VerifyWideTuring reach eight tokens
+// too (Qwen3-8B AWQ on the RTX 2080 Ti, C = 8: 279 -> 370 tok/s, #1261).
 [[nodiscard]] std::int32_t r8_verify_widest(QType qtype);
 // The formats whose R8 codec has the verify-width form compiled: every R8 format but Q3_K and
 // Q2_K (PREQUANT false in compiled_codecs.h's R8 lists).
@@ -355,8 +357,9 @@ inline constexpr std::int32_t kMmqMinTokens = 5;
 // one): the rows a call reads (call_weight_rows), never the fused parent's a slice is cut from.
 [[nodiscard]] bool r8_verify_takes_shape(QType qtype, std::int64_t n, std::int64_t k);
 // Whether R8 takes a call of kR8VerifyTokens tokens of this weight under A8: its format verifies a
-// whole eight-token block on R8 (Q8, r8_verify_widest) and the generic path reads the weight.
-// A speculative drafter's A16Only projections take A8 there (ops::drafter_linear_policy).
+// whole eight-token block on R8 (Q8 on every chip; U4 zero-point on Turing, R8VerifyWideTuring;
+// r8_verify_widest) and the generic path reads the weight. A speculative drafter's A16Only
+// projections take A8 there for Q8 only (ops::drafter_linear_policy).
 [[nodiscard]] bool r8_takes_block(const Weight& weight);
 // Whether a weight format has a TiledMma codec on every build (then its prefill routes are the
 // tiled ones): NINFERNO_TILED_CODECS, compiled_codecs.h.
