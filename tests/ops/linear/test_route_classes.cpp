@@ -436,7 +436,8 @@ generic::ScheduleRefusal family_refusal(generic::Route r, const Weight& w, Linea
     case Family::GgmlMmq:
     case Family::GgmlVec: return generic::ggml_refusal(r.family, r.schedule, w, policy);
     case Family::I8Mma: return generic::i8_refusal(r.schedule, w, policy);
-    case Family::Fp8BlockMma: return generic::fp8_block_refusal(r.schedule, w, policy);
+    case Family::Fp8BlockMma:
+        return generic::fp8_block_refusal(r.schedule, w, policy);
     case Family::Scalar: break;
     }
     return generic::ScheduleRefusal::None;

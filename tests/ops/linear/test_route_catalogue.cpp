@@ -130,6 +130,7 @@ struct FamilyCount {
 };
 
 int one_schedule() { return 1; }
+
 int fp8_block_schedules() { return generic::fp8_block_schedule_count(); }
 
 const FamilyCount kCatalogue[] = {
