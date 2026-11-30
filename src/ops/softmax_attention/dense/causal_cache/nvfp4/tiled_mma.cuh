@@ -314,29 +314,53 @@ __global__ __launch_bounds__(Schedule::kThreads, 1) void nvfp4_kv_tiled_mma_kern
         }
 
         kv_mbarrier_wait(&barriers->v_full, full_phase);
+        // O += P V on the FP16-accumulate MMA, twice the f32-accumulate rate on GA10x, AD10x and
+        // sm_120a, as the BF16 tiled kernel (bf16/tiled_mma.cuh): the FP16 sums never leave one
+        // key block (a pair buffer from zero each block, folded into the f32 running output), so
+        // the running output is not rounded to ten mantissa bits once a block. The (n, k) space
+        // is walked n-outermost so one pair buffer is live; the next V fragment's transposed
+        // ldmatrix is issued while the current MMA pair runs.
         constexpr int PVHalf  = PVNt / 2;
         constexpr int PVLoads = PVKs * PVHalf;
         unsigned vf[2][4];
         ldmatrix_x4_t(vf[0][0], vf[0][1], vf[0][2], vf[0][3],
                       causal_swizzle_address(v_lane_base, 0U, v_as, v_r));
 #pragma unroll
-        for (int li = 0; li < PVLoads; ++li) {
-            const int k   = li / PVHalf;
-            const int n2  = (li % PVHalf) * 2;
-            const int cur = li & 1;
-            const int nxt = cur ^ 1;
-            if (li + 1 < PVLoads) {
-                const int k2       = (li + 1) / PVHalf;
-                const int n2b      = ((li + 1) % PVHalf) * 2;
-                const unsigned ckv = static_cast<unsigned>(n2b << 4);
-                ldmatrix_x4_t(vf[nxt][0], vf[nxt][1], vf[nxt][2], vf[nxt][3],
-                              causal_swizzle_address(v_lane_base + static_cast<unsigned>(k2 * 8192),
-                                                     ckv, v_as, v_r));
+        for (int np = 0; np < PVHalf; ++np) {
+            const int n2 = np * 2;
+            unsigned h0[2]{0U, 0U};
+            unsigned h1[2]{0U, 0U};
+#pragma unroll
+            for (int k = 0; k < PVKs; ++k) {
+                const int li  = np * PVKs + k;
+                const int cur = li & 1;
+                const int nxt = cur ^ 1;
+                if (li + 1 < PVLoads) {
+                    const int k2       = (li + 1) % PVKs;
+                    const int n2b      = ((li + 1) / PVKs) * 2;
+                    const unsigned ckv = static_cast<unsigned>(n2b << 4);
+                    ldmatrix_x4_t(
+                        vf[nxt][0], vf[nxt][1], vf[nxt][2], vf[nxt][3],
+                        causal_swizzle_address(v_lane_base + static_cast<unsigned>(k2 * 8192), ckv,
+                                               v_as, v_r));
+                }
+                mma_f16_acc16(h0[0], h0[1], p_frag[k][0], p_frag[k][1], p_frag[k][2], p_frag[k][3],
+                              vf[cur][0], vf[cur][1]);
+                mma_f16_acc16(h1[0], h1[1], p_frag[k][0], p_frag[k][1], p_frag[k][2], p_frag[k][3],
+                              vf[cur][2], vf[cur][3]);
             }
-            mma_f16(acc[n2][0], acc[n2][1], acc[n2][2], acc[n2][3], p_frag[k][0], p_frag[k][1],
-                    p_frag[k][2], p_frag[k][3], vf[cur][0], vf[cur][1]);
-            mma_f16(acc[n2 + 1][0], acc[n2 + 1][1], acc[n2 + 1][2], acc[n2 + 1][3], p_frag[k][0],
-                    p_frag[k][1], p_frag[k][2], p_frag[k][3], vf[cur][2], vf[cur][3]);
+            const float2 p0 = __half22float2(half2_from_bits(h0[0]));
+            const float2 p1 = __half22float2(half2_from_bits(h0[1]));
+            const float2 p2 = __half22float2(half2_from_bits(h1[0]));
+            const float2 p3 = __half22float2(half2_from_bits(h1[1]));
+            acc[n2][0] += p0.x;
+            acc[n2][1] += p0.y;
+            acc[n2][2] += p1.x;
+            acc[n2][3] += p1.y;
+            acc[n2 + 1][0] += p2.x;
+            acc[n2 + 1][1] += p2.y;
+            acc[n2 + 1][2] += p3.x;
+            acc[n2 + 1][3] += p3.y;
         }
         asm volatile("bar.sync 2, 128;" : : : "memory");
         if (consumer_tid == 0) { kv_mbarrier_arrive(&barriers->v_empty); }
