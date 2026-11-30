@@ -1968,11 +1968,11 @@ int check_nvfp4_a8_routes() {
 // notes the band as one that pin could not take, the A16 route the one it could.
 int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
                        bool in_prefill, std::uint32_t seed,
-                       ops::PrefillRoute pin = ops::PrefillRoute::Auto) {
+                       ninferno::PrefillRoute pin = ninferno::PrefillRoute::Auto) {
     const ops::ScopedPrefillRoutes prefill(in_prefill);
 
     struct PinScope {
-        explicit PinScope(ops::PrefillRoute p) {
+        explicit PinScope(ninferno::PrefillRoute p) {
             ops::RoutePins pins;
             pins.prefill = p;
             ops::set_route_pins(pins);
@@ -2017,7 +2017,7 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     const std::string label = std::string("fp8b128 A8 ") + op_name(op) + " [" +
                               std::to_string(rows_n) + "," + std::to_string(k) +
                               "] T=" + std::to_string(t) + (in_prefill ? " prefill" : " speed") +
-                              (pin == ops::PrefillRoute::Auto ? "" : " pinned");
+                              (pin == ninferno::PrefillRoute::Auto ? "" : " pinned");
     const auto run = [&](ops::LinearPolicy policy, std::vector<std::uint16_t>& bits) {
         DeviceBuffer out(residual.size() * 2);
         if (op == Op::Add) {
@@ -2049,16 +2049,16 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     run(ops::LinearPolicy::AllowA8, a8);
     const bool took   = generic::fp8_block_a8_call_count() != before;
     const bool expect = in_prefill && t >= generic::kPrefillBandMinTokens &&
-                        current_device_class().features.mma_fp8 && pin != ops::PrefillRoute::A16;
+                        current_device_class().features.mma_fp8 && pin != ninferno::PrefillRoute::A16;
     int failures = 0;
     if (took != expect) {
         std::cerr << label << ": FP8 tile " << (took ? "ran" : "did not run") << ", expected "
                   << (expect ? "to run" : "not to") << "\n";
         ++failures;
     }
-    if (took && pin != ops::PrefillRoute::Auto) {
+    if (took && pin != ninferno::PrefillRoute::Auto) {
         const ops::PinBand band = ops::route_pin_ledger().prefill;
-        if (!band.seen || band.took || band.could != ops::family_bit(ops::PrefillRoute::A16)) {
+        if (!band.seen || band.took || band.could != ops::family_bit(ninferno::PrefillRoute::A16)) {
             std::cerr << label << ": pin ledger seen " << band.seen << " took " << band.took
                       << " could " << band.could << ", expected a band the pin could not take\n";
             ++failures;
@@ -2956,8 +2956,8 @@ int main() {
     }
     // Under a pin: W4A8 has no kernel of the format (the tile runs, the ledger notes the band), A16
     // keeps the A16 route.
-    failures += check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 313U, ops::PrefillRoute::W4a8);
-    failures += check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 317U, ops::PrefillRoute::A16);
+    failures += check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 313U, ninferno::PrefillRoute::W4a8);
+    failures += check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 317U, ninferno::PrefillRoute::A16);
     // BF16 at a K the staged schedules admit: they join the register-MMA routes' bytes.
     failures += check_invariance(bf16, Op::Linear, 136, 1088, ops::LinearPolicy::A16Only, 59U);
     failures += check_invariance(bf16, Op::SwiGlu, 136, 1088, ops::LinearPolicy::A16Only, 61U);
