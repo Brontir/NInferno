@@ -6,6 +6,7 @@
 #include "ops/softmax_attention/dense/causal_cache/bf16/grouped_mma.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/key_major_volta.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/tiled_mma.cuh"
+#include "ops/softmax_attention/dense/causal_cache/bf16/tiled_volta.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/merge.cuh"
 #include "ops/common/arch_limits.h"
 #include "ops/softmax_attention/common/causal_merge_shape.h"
@@ -152,6 +153,19 @@ void launch_bf16_kv_tiled_mma(const CausalAttentionOperands& p, Bf16KvReadView c
     if (p.batch != 1)
         throw std::invalid_argument("BF16 tiled attention requires a complete single-row query");
     const auto launch = [&]<class Metadata>(Metadata metadata) {
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 75
+        // Volta: the same partition on mma.m8n8k4 (tiled_volta.cuh, #1255).
+        if constexpr (Geometry::kHeadDim == 256) {
+            static constexpr auto kernel = bf16_kv_tiled_volta_kernel<Geometry, Metadata>;
+            const int bytes =
+                bf16_kv_dynamic_shared<bf16_kv_volta_tiled_shared_bytes<Geometry>, kernel>();
+            const dim3 grid(div_up(p.width, kBf16KvVoltaTiledRows), Geometry::QHeads);
+            kernel<<<grid, kBf16KvVoltaTiledThreads, bytes, stream>>>(
+                p.q, cache.keys, cache.values, metadata, p.positions, p.scale, p.out, p.width);
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+#endif
         static constexpr auto kernel = bf16_kv_tiled_mma_kernel<Geometry, Schedule, Metadata>;
         const int bytes =
             bf16_kv_dynamic_shared<bf16_kv_tiled_shared_bytes<Geometry, Schedule>, kernel>();
