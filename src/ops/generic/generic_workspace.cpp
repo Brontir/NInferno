@@ -8,6 +8,7 @@
 #include "core/layout.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/format_traits.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_internal.h"
@@ -124,8 +125,23 @@ std::size_t volta_prefill_workspace_bytes(QType qtype, std::int32_t rows, std::i
     return volta_cutlass_workspace_bytes(rows, k, max_tokens, swiglu);
 }
 
+namespace {
+std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* weight,
+                                        std::int32_t min_tokens, std::int32_t max_tokens);
+} // namespace
+
+// The route planes, and a prefill call of a block-scaled FP8 weight on the E4M3 MMA (#1254): its
+// activation codes and scales (generic_fp8_block.h), which run() takes ahead of the route.
 std::size_t workspace_capacity_bytes(const Problem& problem, const Weight* weight,
                                      std::int32_t min_tokens, std::int32_t max_tokens) {
+    const std::size_t planes = route_planes_capacity_bytes(problem, weight, min_tokens, max_tokens);
+    if (!fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, max_tokens)) return planes;
+    return std::max(planes, fp8_block_a8_workspace_bytes(problem.k, max_tokens));
+}
+
+namespace {
+std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* weight,
+                                        std::int32_t min_tokens, std::int32_t max_tokens) {
     if (min_tokens <= 0 || max_tokens < min_tokens) {
         throw std::invalid_argument("generic linear workspace: invalid token interval");
     }
@@ -226,5 +242,6 @@ std::size_t workspace_capacity_bytes(const Problem& problem, const Weight* weigh
     return with_gather(std::max(
         {mmq, i8, route_workspace_bytes(Route{Family::W4a8Mma, 0}, problem.k, max_tokens)}));
 }
+} // namespace
 
 } // namespace ninferno::ops::detail::generic

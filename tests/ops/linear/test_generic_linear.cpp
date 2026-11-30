@@ -18,6 +18,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/r8_decode_table.h"
 #include "ops/generic/route_analyzer.h"
@@ -1948,6 +1949,93 @@ int check_nvfp4_a8_routes() {
     return failures;
 }
 
+// A prefill call of a block-scaled FP8 weight under AllowA8 on a chip with the E4M3 MMA takes the
+// FP8 tile (generic_fp8_block.cu, #1254): its output against the same call under A16Only (the
+// register MMA on the decoded codes) is within the E4M3 activation's rounding, every output is
+// written, and the route ran (fp8_block_a8_call_count). Outside the prefill profile, and on a chip
+// without the MMA, the call keeps the A16 route.
+int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
+                       bool in_prefill, std::uint32_t seed) {
+    const ops::ScopedPrefillRoutes prefill(in_prefill);
+    const std::int32_t rows_n        = gated(op) ? 2 * out_rows : out_rows;
+    const HostWeight host            = make_weight(QType::FP8_E4M3FN_B128_F32, rows_n, k, seed);
+    DeviceWeight device              = upload_weight(host);
+    const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
+                                       : op == Op::Add ? generic::Epilogue::AddResidual
+                                                       : generic::Epilogue::Store;
+    const auto activation = make_linear_activation(k, t, seed + 3U, ActivationCompute::A16);
+    DeviceBuffer x(activation.size() * 2);
+    x.copy_from_host(activation.data(), x.bytes);
+    std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * t);
+    {
+        std::mt19937 rng(seed + 11U);
+        std::uniform_real_distribution<float> u(-0.5F, 0.5F);
+        for (auto& v : residual) v = f32_to_bf16(u(rng));
+    }
+    const std::string label = std::string("fp8b128 A8 ") + op_name(op) + " [" +
+                              std::to_string(rows_n) + "," + std::to_string(k) +
+                              "] T=" + std::to_string(t) + (in_prefill ? " prefill" : " speed");
+    const auto run = [&](ops::LinearPolicy policy, std::vector<std::uint16_t>& bits) {
+        DeviceBuffer out(residual.size() * 2);
+        if (op == Op::Add) {
+            out.copy_from_host(residual.data(), out.bytes);
+        } else {
+            cuda_check(cudaMemset(out.p, 0xff, out.bytes), "poison");
+        }
+        const generic::Problem problem{QType::FP8_E4M3FN_B128_F32, policy, out_rows, k, epilogue};
+        DeviceArena workspace(std::max<std::size_t>(
+            generic::workspace_capacity_bytes(problem, &device.weight, t, t), 256));
+        Tensor tx(x.p, DType::BF16, {k, t});
+        Tensor tout(out.p, DType::BF16, {out_rows, t});
+        generic::Call call;
+        call.x               = &tx;
+        call.weight          = &device.weight;
+        call.rows            = out_rows;
+        call.up_offset       = gated(op) ? out_rows : 0;
+        call.epilogue        = epilogue;
+        call.out[0]          = &tout;
+        call.segment_rows[0] = out_rows;
+        generic::run(call, policy, &workspace, nullptr);
+        cuda_check(cudaDeviceSynchronize(), "run");
+        bits = download_bf16(out.p, residual.size());
+    };
+    std::vector<std::uint16_t> a16, a8;
+    run(ops::LinearPolicy::A16Only, a16);
+    const std::uint64_t before = generic::fp8_block_a8_call_count();
+    run(ops::LinearPolicy::AllowA8, a8);
+    const bool took = generic::fp8_block_a8_call_count() != before;
+    const bool expect =
+        in_prefill && t >= generic::kPrefillBandMinTokens && generic::current_features().mma_fp8;
+    int failures = 0;
+    if (took != expect) {
+        std::cerr << label << ": FP8 tile " << (took ? "ran" : "did not run") << ", expected "
+                  << (expect ? "to run" : "not to") << "\n";
+        ++failures;
+    }
+    double peak = 0.0, worst = 0.0, sq_ref = 0.0, sq_diff = 0.0;
+    for (std::size_t i = 0; i < a16.size(); ++i) {
+        if (a8[i] == 0xffffU) {
+            std::cerr << label << ": output " << i << " not written\n";
+            return failures + 1;
+        }
+        const double r = bf16_to_f32(a16[i]);
+        const double d = bf16_to_f32(a8[i]) - r;
+        peak           = std::max(peak, std::fabs(r));
+        worst          = std::max(worst, std::fabs(d));
+        sq_ref += r * r;
+        sq_diff += d * d;
+    }
+    // E4M3 keeps 3 mantissa bits: an activation value is off by up to 1/16 of itself, a sum of K
+    // products by a few percent of its size (A16 itself rounds the codes' BF16 products).
+    const double rel_rms = sq_ref > 0.0 ? std::sqrt(sq_diff / sq_ref) : 0.0;
+    if (!std::isfinite(worst) || rel_rms > 0.05 || worst > 0.2 * peak) {
+        std::cerr << label << ": A8 vs A16 relative rms " << rel_rms << ", largest difference "
+                  << worst << " of peak " << peak << "\n";
+        ++failures;
+    }
+    return failures;
+}
+
 int main() {
     if (!cuda_available()) {
         std::cout << "CUDA unavailable; skipping generic linear test\n";
@@ -2803,6 +2891,13 @@ int main() {
     if (plane_calls > 0) {
         std::cout << "group-sums plane: " << plane_taken << " of " << plane_calls
                   << " prefill calls read it, each within one BF16 ulp of the MMA with ones\n";
+    }
+    // Block-scaled FP8 at prefill widths on the E4M3 MMA (#1254): every epilogue, a partial token
+    // tile, two K blocks and more, and the speed profile keeping A16.
+    for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
+        failures += check_fp8_block_a8(op, 256, 512, 200, true, 301U);
+        failures += check_fp8_block_a8(op, 128, 256, 17, true, 307U);
+        failures += check_fp8_block_a8(op, 256, 512, 32, false, 311U);
     }
     // BF16 at a K the staged schedules admit: they join the register-MMA routes' bytes.
     failures += check_invariance(bf16, Op::Linear, 136, 1088, ops::LinearPolicy::A16Only, 59U);
