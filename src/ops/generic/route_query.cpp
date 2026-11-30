@@ -68,9 +68,10 @@ RouteAnswer workspace_free_answer(const RouteAnswer& selected, const Problem& pr
     // The route is workspace_free_route's own (the run path's); the evidence is that of the walk
     // it makes: the automatic A16 walk for the FP8 block tile, the A16 heuristic otherwise.
     const Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue};
-    const RouteAnswer walk = selected.route.family == Family::Fp8BlockMma
-                                 ? auto_answer(ask_below_profiles(tokens, prefill), a16, weight)
-                                 : heuristic_answer(ask_below_profiles(tokens, prefill), a16, weight);
+    const RouteAnswer walk =
+        selected.route.family == Family::Fp8BlockMma
+            ? auto_answer(ask_below_profiles(tokens, prefill), a16, weight)
+            : heuristic_answer(ask_below_profiles(tokens, prefill), a16, weight);
     return RouteAnswer{kept, walk.evidence};
 }
 
