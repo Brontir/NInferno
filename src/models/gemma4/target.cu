@@ -365,15 +365,14 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                     const std::int32_t steps = (t + split - 1) / split;
                     std::int32_t j           = 0;
                     for (std::int32_t step = 0; step < steps; ++step) {
-                        const std::int32_t n = t / steps + (step < t % steps ? 1 : 0);
+                        const std::int32_t n  = t / steps + (step < t % steps ? 1 : 0);
                         Tensor q_step         = q.slice(2, j, n);
                         Tensor context_step   = context.slice(2, j, n);
                         const Tensor pos_step = pos.slice(0, j, n);
-                        ops::gemma4_qkv_prepare(q_src.slice(1, j, n), k_src.slice(1, j, n),
-                                                v_src.slice(1, j, n), d, layer.query_norm,
-                                                layer.key_norm, eps, pos_step, g.rope_theta,
-                                                g.rotary_pairs, q_step, kv.layers[i], s,
-                                                step == 0 && qkv_released);
+                        ops::gemma4_qkv_prepare(
+                            q_src.slice(1, j, n), k_src.slice(1, j, n), v_src.slice(1, j, n), d,
+                            layer.query_norm, layer.key_norm, eps, pos_step, g.rope_theta,
+                            g.rotary_pairs, q_step, kv.layers[i], s, step == 0 && qkv_released);
                         ops::gemma4_attention(
                             q_step, pos_step, kv.layers[i], c_.attention_scale,
                             ops::Gemma4AttentionEnvelope{envelope.max_visible_keys, n}, scratch,
