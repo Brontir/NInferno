@@ -19,6 +19,28 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×6 | auto | fast | 1,051 | 79.8 | 89.8 | 2026-10-19 |
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 1,049 | 34.8 | 38.2 | 2026-10-19 |
 
+## Against other engines
+
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**gemma-4-31B_q4_0-it** ([`google/gemma-4-31B-it-qat-q4_0-gguf`](https://huggingface.co/google/gemma-4-31B-it-qat-q4_0-gguf)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) | [llama.cpp](../../compare/engines/llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) | [ninfer-all](../../compare/engines/ninfer-all.md) |
+|---|---:|---:|---:|---:|---:|
+| Prefill 24K | 1,162 | 498 ×2.33 | 1,190 **×0.98** | 1,210 **×0.96** | 1,298 **×0.90** |
+| Decode @24K | 39.6 | 17.7 ×2.24 | 34.9 ×1.13 | 35.0 ×1.13 | 37.1 ×1.07 |
+| C=1 | 44.0 | 39.6 ×1.11 | 41.1 ×1.07 |  | 42.3 ×1.04 |
+| C=1 long answers | 44.0 | 39.3 ×1.12 | 40.6 ×1.08 | 41.0 ×1.07 |  |
+
+**gemma-4-31B_q4_0-it** ([`google/gemma-4-31B-it-qat-q4_0-gguf`](https://huggingface.co/google/gemma-4-31B-it-qat-q4_0-gguf)) · speculation off · KV 16 bits · shorter context where the protocol's did not fit (chats only)
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|
+| C=1 (context 8192) | 44.0 | 41.3 ×1.06 |  |
+| C=1 long answers (context 8192) | 44.0 | 41.2 ×1.07 | 40.3 ×1.09 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
+
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 580.159.03, CUDA 13.0, power limit 350 W.

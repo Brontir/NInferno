@@ -27,15 +27,44 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 6,400 | 144 | 201 | 424 | – | 2026-10-19 |
 | `openai/gpt-oss-20b` | off | auto | fast | 6,476 | 160 | 170 | 361 | 453 | 2026-10-19 |
 
-## Against llama.cpp
+## Against other engines
 
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | Prefill 24K | 6,695 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | Decode @24K | 180 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | C=1 | 200 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | C=4 | 360 | 2026-11-08 |
-| llama.cpp b12198 | gpt-oss-20b-GGUF | off | C=8 | 358 | 2026-11-08 |
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
+
+**gpt-oss-20b-MXFP4** ([`ggml-org/gpt-oss-20b-GGUF`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) | [llama.cpp](../../compare/engines/llama.cpp.md) | [ik_llama.cpp](../../compare/engines/ik_llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|---:|
+| Prefill 24K | 7,799 | 3,963 ×1.97 | 6,818 ×1.14 | 5,606 ×1.39 | 6,844 ×1.14 |
+| Decode @24K | 210 | 78.4 ×2.68 | 180 ×1.17 | 179 ×1.17 | 181 ×1.16 |
+| C=1 | 235 | 201 ×1.17 | 202 ×1.16 | 208 ×1.13 |  |
+| C=1 long answers | 235 | 201 ×1.17 | 204 ×1.15 |  | 202 ×1.17 |
+| C=4 | 451 | 378 ×1.19 | 380 ×1.19 | 300 ×1.50 |  |
+| C=4 long answers | 463 | 394 ×1.17 | 387 ×1.20 |  | 358 ×1.29 |
+| C=8 | 547 | 483 ×1.13 | 381 ×1.44 | 327 ×1.67 |  |
+| C=8 long answers | 580 | 510 ×1.14 | 402 ×1.44 |  | 396 ×1.46 |
+
+**MXFP4** ([`openai/gpt-oss-20b`](https://huggingface.co/openai/gpt-oss-20b)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) | [vLLM](../../compare/engines/vllm.md) | [SGLang](../../compare/engines/sglang.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 7,480 | 3,713 ×2.01 | 5,884 ×1.27 | 661 ×11.32 |
+| Decode @24K | 167 | 71.4 ×2.33 | 150 ×1.11 | 110 ×1.52 |
+| C=1 | 181 | 161 ×1.12 | 174 ×1.04 | 125 ×1.45 |
+| C=4 | 397 | 339 ×1.17 | 400 **×0.99** | 278 ×1.43 |
+| C=8 | 492 | 441 ×1.12 | 560 **×0.88** | 381 ×1.29 |
+
+**MXFP4** ([`openai/gpt-oss-20b`](https://huggingface.co/openai/gpt-oss-20b)) · speculation dflash ×7 · KV 16 bits
+
+| Measurement | NInferno | [vLLM](../../compare/engines/vllm.md) | [SGLang](../../compare/engines/sglang.md) |
+|---|---:|---:|---:|
+| Prefill 24K | 7,347 | 5,733 ×1.28 | 659 ×11.15 |
+| Decode @24K | 180 | 108 ×1.67 | 55.8 ×3.23 |
+| C=1 | 208 | 215 **×0.97** | 158 ×1.32 |
+| C=4 | 434 | 571 **×0.76** | 397 ×1.09 |
+| C=8 | 543 | 831 **×0.65** | 509 ×1.07 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 
 ## Measurement
 
@@ -57,12 +86,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 5 
 --max-context 32768 --max-concurrency 8 --spec none
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 131072 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 262144 -b 2048 -ub 2048    # llama.cpp b12198
 ```

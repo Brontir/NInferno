@@ -57,10 +57,10 @@ answered with up to 512 tokens. C client workers send them concurrently, worker 
   the best ones and the server flags.
 - A blank matrix cell means the pair was not measured; a dash, that one workload was not, for
   example because the model does not fit.
-- Rows of other engines (`engine` `llama.cpp`, measured with `perf_matrix.py --engine llama.cpp`
-  on the same GGUF, GPU and prompts) and quality rows (`perplexity`, `acceptance`,
-  `greedy_match`; see [perplexity](../perplexity.md)) are shown where the data has them and never
-  enter the speed tables.
+- Quality rows (`perplexity`, `acceptance`, `greedy_match`; see [perplexity](../perplexity.md)) are
+  shown where the data has them and never enter the speed tables. Other engines' rows are in
+  [`data/compare.jsonl`](data/compare.jsonl) and appear only in the
+  [engine comparisons](compare/README.md).
 
 ## Speculation under load
 
@@ -70,23 +70,39 @@ choice forced (`--spec X --draft-tokens D`), and the page shows the faster of th
 that faster row is kept in `bench.jsonl`; the slower runs are in the measurement logs, not in the data.
 A cell with a footnote marker explains a result that needs one.
 
-## llama.cpp reference rows
+## Engine comparisons
 
-The reference rows run `llama-server` (release tag in the row's `version`) on the same GGUF file and GPU,
-with the same prompts, repeats and metrics, and the command-line flags listed on each run page:
+[NInferno against other engines](compare/README.md) compares engines only on identical inputs. Every
+row of [`data/compare.jsonl`](data/compare.jsonl) is taken by `perf_matrix.py` against each engine's
+OpenAI-compatible server with the protocol above, and a comparison holds the rows of one group:
 
-- `-ngl 99 -fa on -b 2048 -ub 2048`. 2048 was the best physical batch on the RTX 5090 (512: 15.7K, 1024:
-  18.0K, 2048: 18.9K, 4096: 16.9K tok/s prefill on gpt-oss-20b).
-- One slot per stream (`-np C`). The context is 32768 for one stream (the 24K-token prompts need it) and
-  8192 tokens per slot for C=4 and C=8 (the short chats need under 1K). When a start ran out of memory, the
-  batch was lowered (1024, 512, 256) and, for a few C=8 runs, the context to 2048 tokens per slot. A row
-  that needed either is marked on its run page.
-- Speculation: `--spec-type draft-mtp` only where an MTP GGUF of the model in the same quantization was
-  cached on the stand, with the `--spec-draft-n-max` that was fastest in a short sweep. Everywhere else
-  llama.cpp runs plain. The Speculation column of the index says which; the summary line keeps the two
-  groups apart. DFlash drafters were not converted for llama.cpp.
-- The ratio in the index divides our best setting by the best llama.cpp row of the same quantization. A
-  dagger marks a ratio whose NInferno row is older than the llama.cpp row.
+- **The same weights file**: repository, revision and sha256 in the row's `weights` (a GGUF for
+  NInferno, llama.cpp, ik_llama.cpp and Ollama; the same Hugging Face checkpoint for NInferno, vLLM
+  and SGLang; for ninfer-all, the source GGUF its published artifact keeps byte for byte).
+- **The same speculation method and depth**: none against none, MTP ×3 against MTP ×3, drafting the
+  full depth every round (llama.cpp `--spec-draft-n-min = --spec-draft-n-max`, ik_llama.cpp
+  `mtp:n_max=K,n_min=K,p_min=0`, NInferno `--draft-tokens K --ngram-draft-tokens 0`, vLLM and SGLang
+  their MTP with K speculative tokens).
+- **The same KV-cache width**: 16 bits (F16 or BF16, whichever the engine runs: NInferno, vLLM and
+  SGLang BF16, llama.cpp, ik_llama.cpp and Ollama F16), and in their own groups 8 and 4 bits.
+- **The same prefill batch**, 2048 tokens: llama.cpp and ik_llama.cpp `-b 2048 -ub 2048`, NInferno
+  `--prefill-chunk 2048`, vLLM `--max-num-batched-tokens 2048`, SGLang `--chunked-prefill-size 2048`,
+  Ollama `num_batch 2048`.
+- **The same server shape**: one slot per stream (`-np C`, `--max-concurrency C`, `--max-num-seqs C`,
+  `--max-running-requests C`, `OLLAMA_NUM_PARALLEL=C`), a fresh server for each concurrency, a context
+  of 32768 tokens for one stream and 8192 per slot for C=4 and C=8.
+- **The same requests**: greedy, thinking off (`chat_template_kwargs.enable_thinking=false`; Ollama
+  `reasoning_effort: none`), every answer exactly 512 tokens (`ignore_eos`). Ollama cannot ignore its
+  stop tokens, so its groups use the long-answer chat prompts (`perf_matrix.py --long-answers`, prompt
+  set `short_chat_20req_long`) for every engine of the group.
+
+A group is shown only when every engine's prompt token counts are identical and every answer has
+exactly 512 tokens; a group measured otherwise is listed as not comparable with the reason. What an
+engine does inside (kernels, activation precision, CUDA graphs, prefix caching, memory fractions) is
+its own choice. A combination that does not fit an engine on a GPU has no row. Ratios divide
+NInferno's tokens per second by the other engine's. A looser second level, on the model pages,
+compares one model's different weight formats of the same nominal width (a GGUF Q4 against AWQ
+4-bit or NVFP4).
 
 ## Reproducing a row
 

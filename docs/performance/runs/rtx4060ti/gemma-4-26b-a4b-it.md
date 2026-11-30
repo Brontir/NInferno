@@ -25,17 +25,45 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×5 | auto | fast | 3,158 | 119 | 127 | 294 | – | 2026-10-19 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto | fast | 3,658 | 85.3 | 93.2 | 217 | 264 | 2026-11-08 |
 
-## Against llama.cpp
+## Against other engines
 
-| Engine | Weights | Speculation | Measurement | tok/s | Measured |
-|---|---|---|---|---:|---|
-| llama.cpp b12198 | UD-IQ3_XXS | off | Prefill 24K | 3,131 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | Decode @24K | 63.0 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=1 | 80.8 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=4 | 197 | 2026-11-08 |
-| llama.cpp b12198 | UD-IQ3_XXS | off | C=8‡ | 216 | 2026-11-08 |
+Tokens per second on identical inputs ([rules](../../compare/README.md)); beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower).
 
-‡ llama.cpp ran out of memory at the default batch; physical batch 1024
+**gemma-4-26B_q4_0-it** ([`google/gemma-4-26B-A4B-it-qat-q4_0-gguf`](https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) | [ninfer-all](../../compare/engines/ninfer-all.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 4,012 | 3,287 ×1.22 | 2,898 ×1.38 | 3,472 ×1.16 |
+| Decode @24K | 84.1 | 66.9 ×1.26 | 59.1 ×1.42 | 82.7 ×1.02 |
+| C=1 | 102 | 88.0 ×1.16 |  | 95.1 ×1.07 |
+| C=1 long answers | 101 | 88.1 ×1.15 | 74.7 ×1.36 |  |
+
+**gemma-4-26B-A4B-it-UD-IQ3_XXS** ([`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF)) · speculation off · KV 16 bits · shorter context where the protocol's did not fit (chats only)
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|
+| C=1 (context 8192) | 92.3 | 81.0 ×1.14 |  |
+| C=1 long answers (context 8192) | 92.1 | 80.8 ×1.14 | 73.5 ×1.25 |
+
+**gemma-4-26B-A4B-it-UD-IQ3_XXS** ([`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../../compare/engines/ninferno-exact.md) | [llama.cpp](../../compare/engines/llama.cpp.md) | [Ollama](../../compare/engines/ollama.md) |
+|---|---:|---:|---:|---:|
+| Prefill 24K | 3,515 | 2,057 ×1.71 | 3,149 ×1.12 | 3,092 ×1.14 |
+| Decode @24K | 77.5 | 43.1 ×1.80 | 62.6 ×1.24 | 62.3 ×1.24 |
+| C=1 | 92.3 | 83.5 ×1.11 | 81.1 ×1.14 |  |
+| C=1 long answers | 92.1 | 83.2 ×1.11 | 80.8 ×1.14 | 80.2 ×1.15 |
+| C=4 | 221 | 196 ×1.13 | 195 ×1.13 |  |
+| C=4 long answers | 221 | 195 ×1.13 | 196 ×1.13 | 146 ×1.52 |
+
+**gemma-4-26B-A4B-it-UD-IQ3_XXS** ([`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF)) · speculation off · KV 16 bits · prefill batch 512
+
+| Measurement | NInferno | [llama.cpp](../../compare/engines/llama.cpp.md) |
+|---|---:|---:|
+| C=8 | 273 | 215 ×1.27 |
+| C=8 long answers | 275 | 250 ×1.10 |
+
+All engines on this GPU: [comparisons](../../compare/gpus/rtx4060ti.md).
 
 ## Measurement
 
@@ -52,12 +80,4 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 --spec none 
-```
-
-llama.cpp command-line flags of the reference rows (after `llama-server -m <GGUF>`):
-
-```
--ngl 99 -fa on -np 1 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 4 -c 32768 -b 2048 -ub 2048    # llama.cpp b12198
--ngl 99 -fa on -np 8 -c 65536 -b 1024 -ub 1024    # llama.cpp b12198
 ```
