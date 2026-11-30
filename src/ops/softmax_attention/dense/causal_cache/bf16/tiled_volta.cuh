@@ -27,10 +27,11 @@ namespace ninferno::ops::detail {
 inline constexpr int kBf16KvVoltaTiledRows    = 64; // query rows a CTA: four warps of 16
 inline constexpr int kBf16KvVoltaTiledKeys    = 32; // keys a step
 inline constexpr int kBf16KvVoltaTiledThreads = 128;
-inline constexpr int kBf16KvVoltaTiledPStride = 40; // halves a P row: 80 bytes, 8-byte aligned
-// Rows r and r + 8 sit 640 bytes apart (0 mod 128): the two row blocks of a P, Q or K read share
-// banks (2-way), as V's two key pairs do; the loads are also not overlapped with the MMAs (one
-// stage). Both are the next steps (#1278).
+inline constexpr int kBf16KvVoltaTiledPStride = 44; // halves a P row: 88 bytes, 8-byte aligned;
+// rows r and r + 8 sit 704 bytes apart (64 mod 128): the two row blocks read other banks (#1278)
+// The Q and K tiles' rows r and r + 8 still sit 0 mod 128 bytes apart (the shared swizzle XORs
+// three bits): their two row blocks share banks (2-way), as V's two key pairs do; the loads are
+// also not overlapped with the MMAs (one stage). Both are the next steps (#1278).
 
 template <class G>
 inline constexpr int bf16_kv_volta_tiled_shared_bytes =
