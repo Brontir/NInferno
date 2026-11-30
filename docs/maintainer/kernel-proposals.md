@@ -1161,3 +1161,107 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** The first form is kept, because it is exact, and because its numbers are
   qualified against llama.cpp mainline (`docs/maintainer/inkling2-model.md`). The packed
   projection waits for the A/B above.
+
+### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
+- **Process breach, stated first.** The tile was built and timed before this entry existed (codex
+  review of #1263). One prediction was written in the session notes before the first A/B (below);
+  it was not frozen here.
+- **Regime.** Linears of FP8 E4M3 checkpoints with 128 x 128 block scales
+  (`FP8_E4M3FN_B128_F32`, Qwen3-8B-FP8), prefill (T >= 17, K a multiple of 128), under a policy
+  that allows A8, on chips with FP8 `mma.sync` (AD10x, GB20x). C1 comparison: prefill 0.44-0.78x
+  of vLLM / SGLang.
+- **Law.** Today's route is the A16 register MMA with the `Fp8B128Decoder`: each weight byte is
+  decoded to BF16 in registers and multiplied at the BF16 tensor rate, half of the FP8 rate on
+  these chips, with the decode on the issue path (RTX 4060 Ti: GEMM 10.10 s of a long prefill).
+- **Variant.** Activations quantized to E4M3 per token x 128-value block (one activation scale a
+  block), then a 128 x 128 x 128 tile on `mma.sync` e4m3 (three stages, XOR swizzle), and the
+  per-K-block fold `acc += part * a_scale[token, kt] * w_scale[block, kt]`; Store, AddResidual
+  and SwiGLU epilogues through `store_output`.
+- **Prediction (session notes, 30.11 16:00, before the A/B).** RTX 5090 Qwen3-8B-FP8 long
+  prefill 7588 -> >= 9500 tok/s (+25-35 %), GEMM ~1.9 s -> ~1.1 s.
+- **A/B** (master against the branch, two runs each, the C1 campaign's long-prefill job):
+  - RTX 5090: 7611 / 7541 -> 12433 / 12304 (+63 %); GEMM 1.90 + 0.24 s -> ~0.8 s.
+  - RTX 4090: 4510 / 4506 -> 8982 / 8970 (+99 %).
+  - RTX 4060 Ti: 1540 / 1539 -> 2474 / 2473 (+61 %); GEMM 10.10 s -> 4.86 s (2.08x); decode
+    unchanged (24.71 tok/s).
+  - The prediction was wrong on the low side: the A16 register MMA was further from its peak at
+    prefill than the law assumed, and the FP8 tile runs 2.1-2.4x it.
+- **Byte rule.** Bounded error, not exact (E4M3 activations): `check_fp8_block_a8` bounds the
+  relative error at 0.05 (SwiGLU 0.07), activation magnitudes from 2^-4 to 2^4 a block.
+- **Decision.** Kept, as an intercept in `generic::run`; its route on the selector side (describe,
+  goldens, manifests) is #1265.
+
+### W. W4A4 128 x 128 tile: two K tiles a stage, token-fast grid (#1262, PR #1269): built before its entry
+- **Process breach, stated first.** The variant was built and timed before this entry existed
+  (codex review of #1269). Its predictions were written in the session notes before each
+  measurement (below); they were not frozen here.
+- **Regime.** The generic W4A4 tile at prefill on sm_120a (NVFP4 weights and activations), the
+  wide SwiGLU gate/up of Gemma 4 31B NVFP4 ([43008, 5376], T 2048) first. C1 comparison: RTX 5090
+  prefill 5117 tok/s against vLLM's 5919.
+- **Law.** ncu on the gate/up call (RTX 5090): 126 registers, occupancy 33 %, IPC 0.35, MIO
+  throttle 20.9 of 44.9 cycles a warp: shared-memory instruction issue binds, at 280 TFLOPS
+  against 1080-1405 for the native NVFP4 kernel on the same chip.
+- **Variant.** Two K tiles a stage (kKSteps = 2), two stages, 36.9 KB of dynamic shared memory,
+  the swizzle widened to the stage row; then a token-fast grid (blockIdx.x = token tiles) so the
+  CTAs that share a weight tile run together and read it from L2. Sums and bytes unchanged.
+- **Prediction (session notes, before each measurement).** Gate/up 3389 us -> <= 2400 us with the
+  MIO throttle under 10 cycles; then <= 1300 us with the weights read once; e2e long prefill
+  5117 -> >= 6800 tok/s.
+- **A/B** (RTX 5090): gate/up 3389 -> 1756 us (MIO stall gone, IPC 0.35 -> 1.0, DRAM 70 %), then
+  1095 us (868 TFLOPS, L2 hit 97 %); 32 x 128 tile 11843 -> 3165 us, 64 x 128 6290 -> 2074 us;
+  e2e 5083 / 5050 -> 7346 / 7318 tok/s (+44.7 %; vLLM 5919). Every prediction held.
+- **Byte rule.** Exact against the old tile: the per-element sums run in the same order
+  (invariance test at K = 1088, a partial last stage).
+- **Decision.** Kept.
+
+### X. KV4 tiled attention on sm_80-89 (#1256, PR #1268): built before its entry
+- **Process breach, stated first.** The variant was built and timed before this entry existed.
+  Its prediction was written in the session notes before the A/B; it was not frozen here.
+- **Regime.** Prefill attention over an NVFP4 (KV4) cache on GA10x and AD10x. C1 comparison: KV4
+  prefill 0.87-0.88x of the BF16-cache prefill on GA106 / AD106, the grouped KV4 kernel 2.2-2.3x
+  the BF16 tiled kernel's time.
+- **Law.** The grouped kernel decodes each KV4 block once a query group and runs its products on
+  register fragments; the BF16 tiled kernel streams keys and values through producer warps into
+  shared memory. The KV4 tiled kernel was built only with the native NVFP4 kernels (sm_90+), so
+  sm_80-89 had only the grouped one.
+- **Variant.** The tiled KV4 kernel on sm_80-89: four producer warps, `kv_mbarrier_*` helpers
+  that poll `mbarrier.test_wait.parity`, and `setmaxnreg` only in a tree with the native NVFP4
+  kernels.
+- **Prediction (session notes, before the A/B).** RTX 3090 Qwen3.5-9B AWQ KV4 long prefill
+  +10-15 % (attention 2.2x faster).
+- **A/B** (master against the branch, two runs each): RTX 3090 4259 / 4244 -> 4633 / 4618
+  (+8.8 %), attention 1220 -> 809 ms (1.5x); RTX 4090 10433 / 10410 -> 11205 / 11206 (+7.5 %),
+  attention 450 -> 321 ms. The prediction was wrong on the high side: attention gained 1.4-1.5x,
+  not 2.2x. The binding term of the four producer warps (decode issue or the barrier wait) is
+  not counted yet; ncu on that cell is the next step.
+- **Byte rule.** The conformance points of `ninferno_softmax_attention_test`.
+- **Decision.** Kept; the producer-warp law is open.
+
+### Y. Volta HMMA kernel at 32 columns (#1260)
+- **Regime.** Volta (GV100) speculative verify at T 17-32 of the formats the HMMA kernel reads
+  (Q4_K / Q5_K / Q6_K, Q8 G32, NVFP4): MTP3 at C = 8 and DFlash7 at C = 4 verify 32 columns. C1
+  comparison: Qwen3.5-9B Q4_K_M MTP3 C = 8 at 174.7 tok/s on the V100 (0.39-0.74x of the
+  reference engines; RTX 4090 1517).
+- **Law.** From 17 tokens these calls take the tiled route: the weight is decoded to an f16 copy
+  (`decode_rows`, 21.7 s of the job's kernel time) and a CUTLASS GEMM reads it again (25.5 s),
+  82 % of 57.5 s. A 4-bit weight costs about 0.56 bytes a value read once; the copy costs that
+  plus 2 bytes written and 2 bytes read, ~8x. The HMMA kernel at 16 columns reads it once and is
+  issue-bound (one superblock ahead, `vhmma` kernel facts).
+- **Variant.** `volta_hmma_kernel` with four column groups (NG = 4), run as two passes of two
+  column groups over each scale group (the partial sums of two groups live at a time; the weight
+  fragments are decoded once a pass). One superblock ahead whatever the grid. The selector keeps
+  the HMMA kernel through 32 tokens (`kVoltaHmmaMaxTokens`), ahead of the tiled route and of a
+  pin, as the tiled route. sm_70 registers (ptxas): Store / AddResidual 235-255, no spills;
+  SwiGLU at 255 with 28 bytes of spills (Q4_K), 172 (Q6_K), 216 (Q5_K).
+- **Prediction (frozen 30.11 18:30).** Qwen3.5-9B Q4_K_M MTP3 C = 8 on the GV100: aggregate
+  174.7 -> >= 260 tok/s; the verify calls' kernel time (decode_rows + CUTLASS, 47.2 s) -> <= 15 s
+  of HMMA; the gate/up verify call <= 0.45 ms.
+- **Acceptance / refutation (frozen with it).** Accept at >= +30 % aggregate (ABBA, two runs a
+  side). Under +15 % refutes the bytes reading: then the HMMA pass at 32 columns is issue-bound
+  past the copy's price, and the SwiGLU spills are the first term to count. No-regression bound:
+  decode (T 1-16) runs the same kernel instances (8 and 16 columns keep their code order);
+  prefill chunks above 32 keep the tiled route.
+- **Byte rule.** Exact per column: a token's bytes depend on its own column only, in the same
+  order at 8, 16 or 32 columns.
+- **A/B.** Not run yet.
+- **Decision.** Open.
