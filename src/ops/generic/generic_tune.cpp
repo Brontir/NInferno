@@ -258,7 +258,7 @@ bool timed_width(const Problem& problem, const Weight& weight, std::int32_t t) {
     const Route base = heuristic_route(problem, weight, t, false);
     return replaceable(base, weight.k, t) &&
            !answered_before_tuner(problem, weight, t, false, base) &&
-           !volta_fixed_route(problem, weight, t);
+           !volta_fixed_route(problem, weight, t, true);
 }
 
 bool replaceable(Route r, std::int32_t k, std::int32_t tokens) {
@@ -434,7 +434,7 @@ Tuned time_problem(const Problem& problem, const Call& model_call, cudaStream_t 
         // route-table authority stands aside for the call, #1018) falls to the tuner's entry or the
         // ranker: that width is timed, as a width no table holds (answered_before_tuner).
         if (replaceable(base, k, t) && !answered_before_tuner(problem, weight, t, false, base) &&
-            !volta_fixed_route(problem, weight, t)) {
+            !volta_fixed_route(problem, weight, t, true)) {
             const double base_us = bench.median_us(base, t);
             double best_us       = base_us;
             Route best           = base;
@@ -560,8 +560,9 @@ bool timed_band(const Problem& problem, const Weight& weight, std::int32_t t, Ro
     // kernels; with them, a policy that allows A8 but not A4). Only those bands are timed.
     if (weight.qtype == QType::NVFP4 && base.family != Family::W4a8Mma) return false;
     // Without tensor mma.sync (Volta) the tiled or the HMMA kernel takes the width before any band
-    // (volta_fixed_route): a band timed there is never dispatched.
-    if (volta_fixed_route(problem, weight, t)) return false;
+    // (volta_fixed_route, asked for the prefill profile: the bands' own, whatever scope this runs
+    // in): a band timed there is never dispatched.
+    if (volta_fixed_route(problem, weight, t, false)) return false;
     return prefill_candidates(base, weight, problem.policy).size() >= 2;
 }
 
