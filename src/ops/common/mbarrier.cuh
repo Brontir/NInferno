@@ -4,6 +4,10 @@
 
 #include <cstdint>
 
+#ifndef NINFERNO_LAB_KV_SLEEP_NS
+#    define NINFERNO_LAB_KV_SLEEP_NS 32
+#endif
+
 namespace ninferno::ops {
 
 // NINFERNO-SPECIAL(arch:sm89): transaction barriers serve the TMA routes, which are sm_90. Below
@@ -137,6 +141,8 @@ __device__ __forceinline__ void kv_mbarrier_wait(std::uint64_t* barrier, std::ui
                      : "=r"(done)
                      : "r"(smem_addr(barrier)), "r"(phase)
                      : "memory");
+        // LAB (never merge): back off so spinning waiters leave issue slots to the producers.
+        if (done == 0) __nanosleep(NINFERNO_LAB_KV_SLEEP_NS);
     } while (done == 0);
 #else
     cta_mbarrier_wait(barrier, phase);
