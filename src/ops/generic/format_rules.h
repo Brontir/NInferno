@@ -418,7 +418,7 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "pick at T = 3..4 (r8.w4r2)"},
 
     // --- r8_verify_wide_turing: Turing's verify R8 through eight tokens (#1261) ---
-    {Rule::R8VerifyWideTuring, Basis::Measured, FormatSet{Q::U4_G128_ZP_FP16}, 8, "tu102:68sm",
+    {Rule::R8VerifyWideTuring, Basis::Measured, FormatSet{Q::U4_G128_ZP_FP16}, 0, "tu102:68sm",
      "RTX 2080 Ti", Evidence::SingleCard,
      "#1261: c1ab.sh 75 tr8 (lab/tu-r8-verify8 against master 5c125cd83)", "2026-11-30",
      "Qwen3-8B AWQ (U4 G128 zero-point), serve --spec none, aggregate tok/s, master against R8 "
