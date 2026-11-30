@@ -69,9 +69,18 @@ void fail(const std::string& what) {
 }
 
 constexpr QType kFormats[] = {
-    QType::BF16,       QType::Q4_G64_FP16, QType::Q8_G32_FP16, QType::FP8_E4M3FN_ROW_BF16,
-    QType::NVFP4,      QType::GGML_Q4_K,   QType::GGML_Q6_K,   QType::GGML_Q3_K,
-    QType::GGML_IQ3_S, QType::GGML_IQ2_S,  QType::GGML_Q4_0,   QType::GGML_IQ4_XS,
+    QType::BF16,
+    QType::Q4_G64_FP16,
+    QType::Q8_G32_FP16,
+    QType::FP8_E4M3FN_ROW_BF16,
+    QType::NVFP4,
+    QType::GGML_Q4_K,
+    QType::GGML_Q6_K,
+    QType::GGML_Q3_K,
+    QType::GGML_IQ3_S,
+    QType::GGML_IQ2_S,
+    QType::GGML_Q4_0,
+    QType::GGML_IQ4_XS,
     QType::FP8_E4M3FN_B128_F32,
 };
 
