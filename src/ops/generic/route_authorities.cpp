@@ -95,9 +95,12 @@ std::optional<RouteAnswer> volta_tiled(const Ask& ask, const Problem& problem,
     // From 17 tokens the HMMA kernel's formats keep it through kVoltaHmmaMaxTokens
     // (volta_tiled_route), ahead of a pin as the tiled route (f16 activations too); this
     // authority answers for both (the route names the kernel).
-    auto r = volta_tiled_route(weight, problem.policy, ask.tokens);
+    // The band of the HMMA kernel follows the ask's profile: 17..32 tokens under the speed
+    // profile (verify), none inside a prefill or the invariant profile (prefill width invariance).
+    const bool speed = ask.profile == Profile::Speed;
+    auto r           = volta_tiled_route(weight, problem.policy, ask.tokens, speed);
     if (!r && ask.tokens >= kPrefillBandMinTokens)
-        r = volta_hmma_route(problem, weight, ask.tokens);
+        r = volta_hmma_route(problem, weight, ask.tokens, speed);
     if (!r) return std::nullopt;
     if (ask.tokens >= kPrefillPinMinTokens && route_pins().prefill != PrefillRoute::Auto) {
         note_prefill_pin(route_pins().prefill == PrefillRoute::A16, family_bit(PrefillRoute::A16));
@@ -120,7 +123,8 @@ std::optional<RouteAnswer> route_pin(const Ask& ask, const Problem& problem, con
 // Volta's HMMA route of the verify widths (volta_hmma_route).
 std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
                                       const Weight& weight) {
-    if (const auto r = volta_hmma_route(problem, weight, ask.tokens)) {
+    if (const auto r =
+            volta_hmma_route(problem, weight, ask.tokens, ask.profile == Profile::Speed)) {
         return by_rule(*r, "volta-hmma");
     }
     return std::nullopt;

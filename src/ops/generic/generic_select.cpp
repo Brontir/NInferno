@@ -2157,8 +2157,8 @@ namespace {
 
 // A call of 17..volta_hmma_max_tokens() tokens (none inside a prefill or the invariant profile) of
 // a format Volta's HMMA kernel reads (whole K runs).
-bool volta_hmma_band(const Weight& weight, std::int32_t tokens) {
-    return tokens >= kPrefillBandMinTokens && tokens <= volta_hmma_max_tokens() &&
+bool volta_hmma_band(const Weight& weight, std::int32_t tokens, bool speed) {
+    return tokens >= kPrefillBandMinTokens && tokens <= volta_hmma_max_tokens(speed) &&
            !current_features().mma_tensor && supports(weight) &&
            volta_hmma_codec(codec_of(weight)) &&
            weight.k % volta_hmma_k_multiple(codec_of(weight)) == 0;
@@ -2167,7 +2167,7 @@ bool volta_hmma_band(const Weight& weight, std::int32_t tokens) {
 } // namespace
 
 std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy,
-                                       std::int32_t tokens) {
+                                       std::int32_t tokens, bool speed) {
     // Without tensor mma.sync (Volta) every register-MMA, W4A8 and W4A4 tile runs on FP32 FMAs or
     // dp4a over warp shuffles (ops/common/mma.cuh), while the tiled kernel issues the tensor cores'
     // own mma.m8n8k4 (generic_tiled.cuh): a call of 17 tokens or more whose format has a tiled
@@ -2180,7 +2180,7 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // f16 (GV100 MTP3 C = 8 verify at T = 32: the copy and its GEMM 82 % of the step, #1260).
     // Only under the speed profile (verify): a prefill chunk (and the invariant profile) of 17
     // tokens or more takes the tiled route, so the prefill width invariance still starts at 17.
-    if (volta_hmma_band(weight, tokens)) return std::nullopt;
+    if (volta_hmma_band(weight, tokens, speed)) return std::nullopt;
     if (volta_cutlass_only(codec_of(weight))) {
         // From 17 tokens, as the tiled formats: a prefill token's bytes do not depend on its call's
         // width (a narrower call on another route summed in another order).
@@ -2196,8 +2196,10 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     return std::nullopt;
 }
 
-bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
-    return volta_tiled_route(weight, policy, tokens).has_value() || volta_hmma_band(weight, tokens);
+bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t tokens,
+                        bool speed) {
+    return volta_tiled_route(weight, policy, tokens, speed).has_value() ||
+           volta_hmma_band(weight, tokens, speed);
 }
 
 // Without tensor mma.sync (Volta) a call of 1..32 tokens of Q4_K / Q5_K / Q6_K, Q8 G32 or NVFP4
@@ -2215,8 +2217,8 @@ bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t 
 // of the vector kernel's time, except Q4_K gate/up at T = 5 (140 against 128 us); at T = 2..4 the
 // vector kernel was up to 1.4x faster.
 std::optional<Route> volta_hmma_route(const Problem& problem, const Weight& weight,
-                                      std::int32_t tokens) {
-    if (tokens < kVoltaHmmaMinTokens || tokens > volta_hmma_max_tokens() ||
+                                      std::int32_t tokens, bool speed) {
+    if (tokens < kVoltaHmmaMinTokens || tokens > volta_hmma_max_tokens(speed) ||
         current_features().mma_tensor || !supports(weight) || !volta_hmma_codec(codec_of(weight)) ||
         (weight.k % volta_hmma_k_multiple(codec_of(weight))) != 0) {
         return std::nullopt;

@@ -337,9 +337,10 @@ bool volta_gemv_takes(WeightCodec codec, const GemmArgs& args) {
     return codec == WeightCodec::Bf16 ? (args.k % 8) == 0 : (args.k % 256) == 0;
 }
 
-std::int32_t volta_hmma_max_tokens() noexcept {
-    return prefill_routes_active() || invariant_routes_active() ? kPrefillBandMinTokens - 1
-                                                                : kVoltaHmmaMaxTokens;
+bool volta_speed_profile() noexcept { return !prefill_routes_active() && !invariant_routes_active(); }
+
+std::int32_t volta_hmma_max_tokens(bool speed) noexcept {
+    return speed ? kVoltaHmmaMaxTokens : kPrefillBandMinTokens - 1;
 }
 
 bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args) {

@@ -207,7 +207,7 @@ inline constexpr std::int32_t kVoltaHmmaMaxTokens = 32;
 // 16 inside a prefill or the invariant profile, where a call of 17 tokens or more takes the tiled
 // route so a prefill token's bytes do not depend on its chunk's width from 17 tokens on (the
 // prefill width invariance the token-invariance tests hold; #1274).
-[[nodiscard]] std::int32_t volta_hmma_max_tokens() noexcept;
+[[nodiscard]] std::int32_t volta_hmma_max_tokens(bool speed = volta_speed_profile()) noexcept;
 bool volta_hmma_codec(WeightCodec codec);
 // The K multiple a row needs: whole superblocks, or for Q8 G32 and NVFP4 whole 64-value runs.
 int volta_hmma_k_multiple(WeightCodec codec);

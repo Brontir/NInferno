@@ -516,9 +516,9 @@ bool ggml_mmq_admits(const Weight& w, LinearPolicy policy) { return mmq_admits(w
 bool ggml_vec_admits(const Weight& w, LinearPolicy policy) { return vec_admits(w, policy); }
 
 std::optional<Route> volta_fixed_route(const Problem& problem, const Weight& weight,
-                                       std::int32_t tokens) {
-    if (const auto r = volta_tiled_route(weight, problem.policy, tokens)) return r;
-    return volta_hmma_route(problem, weight, tokens);
+                                       std::int32_t tokens, bool speed) {
+    if (const auto r = volta_tiled_route(weight, problem.policy, tokens, speed)) return r;
+    return volta_hmma_route(problem, weight, tokens, speed);
 }
 
 namespace {
