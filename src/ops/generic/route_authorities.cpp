@@ -240,7 +240,7 @@ std::optional<RouteAnswer> route_table_entry(const Ask& ask, const Problem& prob
         // decode batch) that only a8_wide_call sends past the table: the analyzer's predicted band,
         // priced among the A16 register MMA and the int8 ggml_mmq (pick.py does not price W4A8, so
         // the band never names it; the board's own W4A8 band still answers first, auto_answer,
-        // for the formats the cost model sends to W4A8 there; NVFP4 on a native-BF16 board leaves
+        // for the calls the heuristic sends to W4A8 there; NVFP4 on a native-BF16 board leaves
         // W4A8's 32-token tile at these widths, w4a8_speed_narrow_tile)
         // (#785: RTX 4070 Ti / 4090, T 24 / 32, mean regret
         // +2.0 / +4.1 % against the cost model's +27.1 / +19.9 %), ahead of the cost model. The
