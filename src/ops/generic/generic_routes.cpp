@@ -127,7 +127,8 @@ bool r8_verify_supports(QType qtype) {
 }
 
 std::int32_t r8_verify_widest(QType qtype) {
-    // LAB (#1261): on an emulated-BF16 device every R8 format's verify form reaches kR8VerifyTokens.
+    // LAB (#1261): on an emulated-BF16 device every R8 format's verify form reaches
+    // kR8VerifyTokens.
     bool emulated = false;
     try {
         emulated = !device_class().features.mma_bf16_native;
