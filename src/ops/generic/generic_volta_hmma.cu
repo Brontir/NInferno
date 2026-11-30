@@ -142,22 +142,8 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
         const __half* at = act[sb & 1] + q * kQuadStride<kNTok>;
 #    pragma unroll
         for (int gr = 0; gr < kGroups; ++gr) {
-            // The group's scale (and min) of the accumulators' rows, from the lanes holding them.
+            // The group's scale (and min) of the accumulators' rows (after the first half's MMAs).
             float ds0[kSets], ds2[kSets], dm0[kSets], dm2[kSets];
-#    pragma unroll
-            for (int s = 0; s < kSets; ++s) {
-                float ds, dm;
-                cur[s].scale(q, gr, ds, dm);
-                if constexpr (requires { F::kBias; }) dm = fmaf(F::kBias, ds, dm);
-                ds0[s] = __shfl_sync(0xffffffffU, ds, src_a);
-                ds2[s] = __shfl_sync(0xffffffffU, ds, src_a + 2);
-                dm0[s] = 0.0F;
-                dm2[s] = 0.0F;
-                if constexpr (F::kMin) {
-                    dm0[s] = __shfl_sync(0xffffffffU, dm, src_a);
-                    dm2[s] = __shfl_sync(0xffffffffU, dm, src_a + 2);
-                }
-            }
             // At most two column groups' partial sums at a time (kHalfGroups): 32 columns run as
             // two halves of sixteen over the same group, the weight fragments decoded once a half.
 #    pragma unroll
@@ -189,7 +175,20 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
                     }
                 }
 #    pragma unroll
-                for (int s = 0; s < kSets; ++s)
+                for (int s = 0; s < kSets; ++s) {
+                    if (h == 0) { // from the lanes holding those rows
+                        float ds, dm;
+                        cur[s].scale(q, gr, ds, dm);
+                        if constexpr (requires { F::kBias; }) dm = fmaf(F::kBias, ds, dm);
+                        ds0[s] = __shfl_sync(0xffffffffU, ds, src_a);
+                        ds2[s] = __shfl_sync(0xffffffffU, ds, src_a + 2);
+                        dm0[s] = 0.0F;
+                        dm2[s] = 0.0F;
+                        if constexpr (F::kMin) {
+                            dm0[s] = __shfl_sync(0xffffffffU, dm, src_a);
+                            dm2[s] = __shfl_sync(0xffffffffU, dm, src_a + 2);
+                        }
+                    }
 #    pragma unroll
                     for (int g = 0; g < kHalfGroups; ++g) {
                         const int cg = h * kHalfGroups + g; // the column group
@@ -205,6 +204,7 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
                             }
                         }
                     }
+                }
             }
         }
         if (more) stage_store<F, kNTok>(act[(sb + 1) & 1], sums[(sb + 1) & 1], xv);
