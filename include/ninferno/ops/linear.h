@@ -117,8 +117,8 @@ enum class DrafterOp { Linear, LinearAdd, LinearSwiGlu, Generic };
  * [5376,1024], [32768,1024], [65536,1024], [98304,1024], [131072,1024]}` at every positive T,
  * and the Gemma 4 DFlash drafter problems `{[2816,16896], [10240,2816], [6144,2816],
  * [11264,2816], [2816,5632], [5376,32256], [10240,5376], [21504,5376], [5376,10752]}` at every
- * positive T. Q6 registers the Gemma 4 vocabulary problems `[262144,2816]` and `[262144,5376]` at every
- * positive T. BF16 registers `[14336,5120]`,
+ * positive T. Q6 registers the Gemma 4 vocabulary problems `[262144,2816]` and `[262144,5376]` at
+ * every positive T. BF16 registers `[14336,5120]`,
  * `[5120,6144]`, and `[256,5120]` at every positive T. Text and MTP packed-weight problems accept
  * every positive column extent T. Registered Vision problems accept raw-patch P in
  * `{4,8,...,131072}` or merged-token V in `[1,32768]`; a matrix column does not inherently
@@ -148,7 +148,8 @@ enum class DrafterOp { Linear, LinearAdd, LinearSwiGlu, Generic };
  * quantization to NVFP4 at every positive T. The selected route depends only on the registered
  * problem, T and the route profile. A build without the native NVFP4 kernels runs every NVFP4
  * call on the generic path: A16, or under AllowA8/AllowA4 int8 activations (W4A8 from 17 tokens,
- * R8 at decode).
+ * R8 at decode). Where the BF16 MMA is native, a speed-profile call (decode batch, speculative
+ * verify) leaves W4A8's 32-token tile and keeps W4A8 only on its wider tiles.
  *
  * @par Workspace
  * `workspace` is caller-owned call-scoped transient storage sized by
