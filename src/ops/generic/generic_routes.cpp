@@ -12,6 +12,7 @@
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/codec_traits.h"
 #include "ops/generic/compiled_codecs.h"
+#include "ops/generic/format_requires.h"
 #include "ops/generic/format_rules.h"
 #include "ops/generic/format_traits.h"
 #include "ops/generic/generic_i8_schedules.h"
@@ -126,7 +127,16 @@ bool r8_verify_supports(QType qtype) {
 }
 
 std::int32_t r8_verify_widest(QType qtype) {
-    return qtype == QType::Q8_G32_FP16 ? kR8VerifyTokens : 4;
+    if (qtype == QType::Q8_G32_FP16) return kR8VerifyTokens;
+    // Turing's emulated BF16 register MMA: the formats measured faster on R8 through eight tokens
+    // (format_rules.h R8VerifyWideTuring, #1261).
+    if (format_rules::holds(format_rules::Rule::R8VerifyWideTuring, qtype)) {
+        try {
+            if (satisfied(format_requires::kR8VerifyTuring, current_arch_facts()))
+                return kR8VerifyTokens;
+        } catch (const std::exception&) {}
+    }
+    return 4;
 }
 
 bool r8_verify_compiled(QType qtype) { return compiled(Variant::R8Prequant, qtype); }

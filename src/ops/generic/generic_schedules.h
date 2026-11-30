@@ -36,7 +36,7 @@
     X(0, 32, 64, 2, 2, 4)                                                                          \
     X(1, 32, 128, 2, 4, 4)                                                                         \
     X(2, 64, 128, 4, 2, 4)                                                                         \
-    X(3, 128, 128, 4, 2, 3)
+    X(3, 128, 128, 4, 2, 3) /* stages: 2 of kKSteps K tiles (generic_w4a4.cuh) */
 
 // W4A8 (generic_w4a8.cuh): index, block_m (tokens), block_n (rows), warps_m, warps_n, producer
 // warps (0: every warp loads and multiplies).

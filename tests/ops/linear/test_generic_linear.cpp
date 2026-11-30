@@ -517,8 +517,13 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
                                    op == Op::Add ? generic::Epilogue::AddResidual
                                    : gated(op)   ? generic::Epilogue::SwiGlu
                                                  : generic::Epilogue::Store};
+    // The dispatch's profile: inside a ScopedPrefillRoutes (the owned NVFP4 shapes' prefill
+    // cases) the call takes the prefill route, which a speed-profile query does not give at
+    // 17..32 columns since the W4A8 verify rule (#1253: W4A8 under the prefill profile, the
+    // register MMA under the speed one where the BF16 MMA is native).
     const generic::Route taken =
-        route != nullptr ? *route : generic::select_route(problem, weight, t, false);
+        route != nullptr ? *route
+                         : generic::select_route(problem, weight, t, ops::prefill_routes_active());
     const bool mmq_route =
         taken.family == generic::Family::GgmlMmq || taken.family == generic::Family::GgmlVec;
     // The dispatch's route decides what it computes in: where it takes an int8 route the section
@@ -1846,7 +1851,7 @@ int check_nvfp4_a8_routes() {
     no_divisor.input_scale_divisor = 0.0F;
     const generic::Problem p8{QType::NVFP4, a8, 384, 1024, generic::Epilogue::Store};
     const generic::Problem p4{QType::NVFP4, a4, 384, 1024, generic::Epilogue::Store};
-    for (const std::int32_t t : {1, 4, 16, 17, 64, 200}) {
+    for (const std::int32_t t : {1, 4, 16, 17, 32, 33, 64, 200}) {
         const generic::Route r8  = generic::select_route(p8, dw.weight, t, false);
         const generic::Route r8p = generic::select_route(p8, dw.weight, t, true);
         const generic::Route r4  = generic::select_route(p4, dw.weight, t, false);
@@ -2300,8 +2305,9 @@ int main() {
     for (const Format& f : kFormats) {
         if (!on_build(f)) continue;
         const Weight w   = cached_weight(f.qtype, 333, 2560, 29U).device->weight;
-        const bool block = generic::r8_verify_widest(f.qtype) >= generic::kR8VerifyTokens &&
-                           generic::r8_takes_block(w);
+        // The drafter lift is Q8's alone (linear.cpp drafter_linear_policy): Turing's R8 verify
+        // of U4 zero-point through eight tokens (R8VerifyWideTuring) lifts no drafter policy.
+        const bool block             = f.qtype == QType::Q8_G32_FP16 && generic::r8_takes_block(w);
         const ops::LinearPolicy want = block ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
         if (ops::drafter_linear_policy(w, ops::LinearPolicy::A16Only, ops::DrafterOp::Linear) != want ||
             ops::drafter_linear_policy(w, ops::LinearPolicy::AllowA4, ops::DrafterOp::Linear) !=
@@ -2967,6 +2973,10 @@ int main() {
     if (kNativeNvfp4) {
         failures += check_invariance(nvfp4, Op::Linear, 256, 1024, ops::LinearPolicy::AllowA4, 47U);
         failures += check_invariance(nvfp4, Op::SwiGlu, 256, 1024, ops::LinearPolicy::AllowA4, 53U);
+        // K = 1088 (17 K tiles): the 128x128 tile's last stage holds one K tile of two (#1262),
+        // and 200 rows end inside a 128-row tile.
+        failures += check_invariance(nvfp4, Op::Linear, 200, 1088, ops::LinearPolicy::AllowA4, 67U);
+        failures += check_invariance(nvfp4, Op::SwiGlu, 200, 1088, ops::LinearPolicy::AllowA4, 71U);
     }
     // W4A8: every schedule each format is admitted to (the classic tiles and, for five formats,
     // the producer-warp ring of three stages) at K of ten 128-value tiles and at K of six, four,

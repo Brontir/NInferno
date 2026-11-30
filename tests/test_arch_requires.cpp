@@ -213,6 +213,17 @@ void turing_verify_rules(const std::string& board, const DeviceClass& d, QType q
                                                        std::to_string(rows));
         }
     }
+    {
+        // R8's verify width: kR8VerifyTokens for Q8 everywhere and for R8VerifyWideTuring's
+        // formats on Turing (#1261), four otherwise.
+        const std::int32_t widest =
+            q == QType::Q8_G32_FP16 || (turing && frule::holds(frule::Rule::R8VerifyWideTuring, q))
+                ? generic::kR8VerifyTokens
+                : 4;
+        expect(generic::r8_verify_widest(q) == widest,
+               what + ": r8_verify_widest " + std::to_string(generic::r8_verify_widest(q)) +
+                   ", expected " + std::to_string(widest));
+    }
     if (frule::holds(frule::Rule::R8VerifyEmulatedOff, q)) {
         const bool takes = !turing && !d.features.mma_bf16_native && generic::r8_verify_compiled(q);
         expect(generic::r8_verify_takes(q) == takes,
