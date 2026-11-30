@@ -412,7 +412,7 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& qkv, 
     // several rows summed a row's columns in another order than the row alone.
     if (invariant_routes_active() || detail::generic::owned_decode_r8(weight, policy, cols) ||
         detail::generic::q8_prefill_a8(weight, policy, cols) ||
-        detail::generic::volta_tiled_route(weight, policy, cols)) {
+        detail::generic::volta_generic_owns(weight, policy, cols)) {
         detail::generic::Call call;
         call.x               = &x;
         call.weight          = &weight;
@@ -436,7 +436,7 @@ bool volta_tiled_parent(const Tensor& x, const Weight& weight, std::initializer_
                         std::initializer_list<std::int32_t> rows,
                         std::initializer_list<std::int32_t> offsets, WorkspaceArena* workspace,
                         cudaStream_t stream) {
-    if (!detail::generic::volta_tiled_route(weight, LinearPolicy::A16Only, x.ne[1])) return false;
+    if (!detail::generic::volta_generic_owns(weight, LinearPolicy::A16Only, x.ne[1])) return false;
     detail::generic::Call call;
     call.x      = &x;
     call.weight = &weight;
@@ -863,8 +863,8 @@ void gdn_input_proj(const Tensor& x, const Weight& qk_weight, const Weight& valu
     require_rowsplit(value_z_weight, QType::Q5_G64_FP16, kParentRows, "value/z weight");
 
     if (pair_prefill_a8(x, qk_weight, value_z_weight, qkv, z, workspace, stream)) return;
-    if (detail::generic::volta_tiled_route(qk_weight, LinearPolicy::A16Only, cols) &&
-        detail::generic::volta_tiled_route(value_z_weight, LinearPolicy::A16Only, cols)) {
+    if (detail::generic::volta_generic_owns(qk_weight, LinearPolicy::A16Only, cols) &&
+        detail::generic::volta_generic_owns(value_z_weight, LinearPolicy::A16Only, cols)) {
         volta_tiled_parent(x, qk_weight, {&qkv}, {kQkRows}, {0}, workspace, stream);
         volta_tiled_parent(x, value_z_weight, {&qkv, &z}, {kValueRows, kZRows}, {kQkRows, 0},
                            workspace, stream);

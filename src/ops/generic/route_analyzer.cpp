@@ -874,7 +874,7 @@ VoltaKind volta_takes(QType q, int k, int T) {
     default:
         break;
     }
-    if (hk > 0 && T >= 1 && T <= 16 && k % hk == 0) return VoltaKind::Hmma;
+    if (hk > 0 && T >= 1 && T <= 32 && k % hk == 0) return VoltaKind::Hmma;
     if (gk > 0 && T >= 1 && T <= 4 && k % gk == 0) return VoltaKind::Gemv;
     return VoltaKind::None;
 }
@@ -919,9 +919,10 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
     if (kind == VoltaKind::Hmma) {
         warps = 4, rows_cta = kVoltaCtaRows;
         ctas                    = std::ceil(n / rows_cta);
-        const std::string ahead = ctas >= 2 * c.sms ? "1" : "2";
+        // NG = 4 (17..32 columns) always launches one stage ahead (launch_format).
+        const std::string ahead = T > 16 || ctas >= 2 * c.sms ? "1" : "2";
         r                       = section_row(c, "vhmma",
-                                              std::string(hf) + ' ' + E + ' ' + (T <= 8 ? "1" : "2") + ' ' + ahead);
+                                              std::string(hf) + ' ' + E + ' ' + (T <= 8 ? "1" : T <= 16 ? "2" : "4") + ' ' + ahead);
         depth                   = ahead == "1" ? 2.0 : 3.0;
     } else {
         const int R = ep == Epilogue::Store && std::ceil(n / 32) >= 4 * c.sms ? 4 : 1;

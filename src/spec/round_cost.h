@@ -205,9 +205,9 @@ struct CardRates {
     double eta_dram        = 0;
     // Whether its verify GEMMs run the tensor cores' mma.sync tiles (sm_75 on, not a board whose
     // mma.sync has no tensor cores: core/device_class.h mma_tensor), the tiles verify_tile_rows
-    // counts. Volta's verify of 17 tokens or more takes the tiled route's 128-token blocks
-    // (volta_tiled_route), Pascal has no MMA: there a joint verify past kPricedVerifyRows is not
-    // priced.
+    // counts. Volta's verify of 17-32 tokens takes the HMMA kernel and of 33 or more the tiled
+    // route's 128-token blocks (volta_tiled_route), Pascal has no MMA: there a joint verify past
+    // kPricedVerifyRows is not priced.
     bool mma_tiles = false;
 
     // A kernel launch's time as the bytes it would read in it (round cost's unit); 0 when unknown.

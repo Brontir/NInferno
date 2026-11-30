@@ -937,6 +937,12 @@ struct BuildManifest {
 // format with a tiled codec; nothing elsewhere (generic_select.cpp).
 [[nodiscard]] std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy,
                                                      std::int32_t tokens);
+// Whether Volta's generic path owns a call of 17 tokens or more: the tiled route
+// (volta_tiled_route), or the HMMA kernel of its formats through kVoltaHmmaMaxTokens
+// (volta_hmma_route). A shape's own plan (linear, linear_add, linear_swiglu, the fused input
+// projections) leaves such a call to it: the plans' MMA tiles run on FP32 FMAs there.
+[[nodiscard]] bool volta_generic_owns(const Weight& weight, LinearPolicy policy,
+                                      std::int32_t tokens);
 // The route Volta's own rules give a call before any tuned or tabled one (select_route):
 // volta_tiled_route, else the tensor-core route of the verify widths; none on GPUs with tensor mma.sync.
 [[nodiscard]] std::optional<Route> volta_fixed_route(const Problem& problem, const Weight& weight,

@@ -109,7 +109,8 @@ std::optional<RouteAnswer> volta_tiled(const Ask& ask, const Problem& problem,
 
 // A maintainer's route pin (--prefill-route, --decode-route; ops/route_pins.h): the pinned family
 // where it can compute the call, else the automatic route below. No pin: nothing here. It acts
-// before Volta's HMMA verify route, the automatic choice of that band, so an A/B can pin vec or
+// (below 17 tokens; from 17 the volta-tiled authority answers first) before Volta's HMMA verify
+// route, the automatic choice of that band, so an A/B can pin vec or
 // R8 against it.
 std::optional<RouteAnswer> route_pin(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (const auto r = pinned_route(problem, weight, ask.tokens, ask.prefill())) {
