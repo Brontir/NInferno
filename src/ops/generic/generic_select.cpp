@@ -1873,8 +1873,8 @@ ScheduleRefusal fp8_block_refusal(int index, const Weight& w, LinearPolicy polic
         return ScheduleRefusal::Instruction;
     }
     // The tile reads a 128-value K block of codes as 16-byte copies of rows in K order.
-    if (w.k_order != nullptr || w.codes == nullptr || w.scales == nullptr ||
-        !aligned_to(w.codes, 16)) {
+    if (w.k_order != nullptr || w.qdata == nullptr || w.scales == nullptr ||
+        !aligned_to(w.qdata, 16)) {
         return ScheduleRefusal::Alignment;
     }
     if (w.k <= 0 || (w.k % kFp8BlockK) != 0) return ScheduleRefusal::Extent;
