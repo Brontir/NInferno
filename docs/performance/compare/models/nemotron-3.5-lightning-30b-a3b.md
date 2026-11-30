@@ -6,7 +6,7 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 
 | Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---:|---:|---:|---:|---:|
-| [NInferno exact](../engines/ninferno-exact.md) | off | ×1.86 (1.42–5.61) · 7/7 | ×2.85 (2.58–6.17) · 7/7 | ×1.03 (1.01–2.93) · 7/7 | ×1.04 (1.03–1.10) · 6/6 | ×1.05 (1.04–1.07) · 6/6 |
+| [NInferno exact](../engines/ninferno-exact.md) | off | ×1.68 (0.40–5.61) · 7/8 | ×2.95 (2.58–6.17) · 8/8 | ×1.04 (1.01–2.93) · 8/8 | ×1.04 (1.03–1.10) · 6/6 | ×1.05 (1.04–1.07) · 6/6 |
 | [NInferno exact](../engines/ninferno-exact.md) | off, long answers | – | – | ×1.06 (1.03–1.09) · 3/3 | ×1.08 (1.04–1.10) · 3/3 | ×1.07 (1.04–1.08) · 3/3 |
 | [llama.cpp](../engines/llama.cpp.md) | off | ×1.07 (1.05–1.15) · 5/5 | ×1.18 (0.97–1.25) · 4/5 | ×1.19 (1.09–1.29) · 5/5 | ×1.38 (1.11–1.46) · 5/5 | ×1.50 (1.16–1.59) · 5/5 |
 | [llama.cpp](../engines/llama.cpp.md) | off, context 8192 | – | – | ×1.18 (1.08–1.29) · 4/4 | – | – |
@@ -142,6 +142,14 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 
 ## [Quadro GV100](../gpus/quadro-gv100.md)
 
+**NVFP4** ([`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4`](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../engines/ninferno-exact.md) |
+|---|---:|---:|
+| Prefill 24K | 234 | 592 **×0.40** |
+| Decode @24K | 54.1 | 17.8 ×3.04 |
+| C=1 | 54.6 | 41.7 ×1.31 |
+
 **NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q4_K_XL** ([`unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF`](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF)) · speculation off · KV 16 bits
 
 | Measurement | NInferno | [NInferno exact](../engines/ninferno-exact.md) | [llama.cpp](../engines/llama.cpp.md) | [Ollama](../engines/ollama.md) |
@@ -162,4 +170,4 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | C=1 (context 8192) | 129 | 119 ×1.08 |  |
 | C=1 long answers (context 8192) | 130 | 119 ×1.09 | 117 ×1.11 |
 
-<sub>Measured 2026-11-27 – 2026-11-29 · [methodology](../../methodology.md)</sub>
+<sub>Measured 2026-11-27 – 2026-11-30 · [methodology](../../methodology.md)</sub>

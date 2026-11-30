@@ -8,7 +8,7 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 |---|---|---:|---:|---:|---:|---:|
 | [NInferno exact](../engines/ninferno-exact.md) | off | ×2.54 (1.47–3.17) · 12/12 | ×1.22 (1.09–3.63) · 12/12 | ×1.20 (1.11–3.09) · 12/12 | ×1.18 (1.09–1.22) · 9/9 | ×1.12 (1.08–1.18) · 9/9 |
 | [NInferno exact](../engines/ninferno-exact.md) | off, long answers | – | – | ×1.18 (1.11–1.27) · 7/7 | ×1.18 (1.09–1.23) · 7/7 | ×1.13 (1.11–1.18) · 7/7 |
-| [NInferno exact](../engines/ninferno-exact.md) | mtp ×3 | ×2.53 (2.26–2.60) · 6/6 | ×1.14 (1.07–1.19) · 6/6 | ×1.17 (1.08–1.24) · 6/6 | ×1.61 (1.34–1.91) · 6/6 | ×1.70 (1.30–1.91) · 6/6 |
+| [NInferno exact](../engines/ninferno-exact.md) | mtp ×3 | ×2.55 (2.26–3.19) · 7/7 | ×1.15 (1.07–2.16) · 7/7 | ×1.18 (1.08–2.65) · 7/7 | ×1.61 (1.34–1.91) · 6/6 | ×1.70 (1.30–1.91) · 6/6 |
 | [NInferno int8](../engines/ninferno-int8.md) | off | **×1.00** (0.57–1.41) · 4/12 | **×1.00** (1.00–1.08) · 5/12 | **×1.00** (0.99–1.10) · 4/12 | ×1.00 (1.00–1.03) · 5/9 | ×1.00 (1.00–1.00) · 5/9 |
 | [NInferno int8](../engines/ninferno-int8.md) | off, long answers | – | – | **×1.00** (1.00–1.00) · 3/7 | **×1.00** (1.00–1.00) · 3/7 | ×1.00 (1.00–1.00) · 4/7 |
 | [NInferno int8](../engines/ninferno-int8.md) | mtp ×3 | **×1.00** (0.99–1.40) · 3/8 | **×1.00** (1.00–1.00) · 4/8 | ×1.00 (1.00–1.01) · 5/8 | **×1.00** (0.95–1.01) · 2/6 | ×1.00 (0.97–1.02) · 4/6 |
@@ -577,13 +577,13 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 
 **Qwen3.6-35B-A3B-UD-Q4_K_M** ([`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF)) · speculation mtp ×3 · KV 16 bits
 
-| Measurement | NInferno | [NInferno int8](../engines/ninferno-int8.md) | [llama.cpp](../engines/llama.cpp.md) | [ik_llama.cpp](../engines/ik_llama.cpp.md) |
-|---|---:|---:|---:|---:|
-| Prefill 24K | 1,361 | 1,364 **×1.00** | 2,819 **×0.48** | 1,121 ×1.21 |
-| Decode @24K | 114 | 113 ×1.00 | 145 **×0.79** | 101 ×1.13 |
-| C=1 | 163 | 163 **×1.00** | 145 ×1.12 |  |
-| C=4 | 245 |  | 249 **×0.99** |  |
-| C=8 | 219 |  | 280 **×0.78** |  |
+| Measurement | NInferno | [NInferno exact](../engines/ninferno-exact.md) | [NInferno int8](../engines/ninferno-int8.md) | [llama.cpp](../engines/llama.cpp.md) | [ik_llama.cpp](../engines/ik_llama.cpp.md) |
+|---|---:|---:|---:|---:|---:|
+| Prefill 24K | 1,361 | 426 ×3.19 | 1,364 **×1.00** | 2,819 **×0.48** | 1,121 ×1.21 |
+| Decode @24K | 114 | 52.6 ×2.16 | 113 ×1.00 | 145 **×0.79** | 101 ×1.13 |
+| C=1 | 163 | 61.4 ×2.65 | 163 **×1.00** | 145 ×1.12 |  |
+| C=4 | 245 |  |  | 249 **×0.99** |  |
+| C=8 | 219 |  |  | 280 **×0.78** |  |
 
 ## Not comparable
 

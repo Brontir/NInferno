@@ -25,9 +25,9 @@ NInferno's tokens per second over other engines' on identical inputs: the same w
 
 | Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---:|---:|---:|---:|---:|
-| [NInferno exact](compare/engines/ninferno-exact.md) | off | ×2.73 (1.36–12.56) · 133/133 | ×2.07 (1.03–15.66) · 133/133 | ×1.14 (1.01–6.68) · 133/133 | ×1.13 (1.01–4.48) · 114/114 | ×1.12 (1.00–3.44) · 111/111 |
+| [NInferno exact](compare/engines/ninferno-exact.md) | off | ×2.73 (0.40–12.56) · 134/135 | ×2.09 (1.03–15.66) · 135/135 | ×1.15 (1.01–6.68) · 135/135 | ×1.13 (1.01–4.48) · 114/114 | ×1.12 (1.00–3.44) · 111/111 |
 | [NInferno exact](compare/engines/ninferno-exact.md) | off, long answers | – | – | ×1.18 (1.03–5.04) · 61/61 | ×1.17 (1.02–4.54) · 59/59 | ×1.15 (1.03–3.52) · 56/56 |
-| [NInferno exact](compare/engines/ninferno-exact.md) | mtp ×3 | ×3.29 (1.72–4.09) · 39/39 | ×1.13 (1.02–2.65) · 39/39 | ×1.12 (1.01–4.18) · 39/39 | ×1.48 (0.90–4.32) · 35/39 | ×1.56 (0.72–2.20) · 32/39 |
+| [NInferno exact](compare/engines/ninferno-exact.md) | mtp ×3 | ×3.30 (1.72–5.77) · 43/43 | ×1.13 (1.02–3.19) · 43/43 | ×1.15 (1.01–4.63) · 43/43 | ×1.48 (0.90–4.32) · 35/39 | ×1.56 (0.72–2.20) · 32/39 |
 | [NInferno int8](compare/engines/ninferno-int8.md) | off | **×1.00** (0.57–2.31) · 40/115 | **×1.00** (0.99–1.08) · 34/115 | ×1.00 (0.99–1.10) · 37/115 | **×1.00** (0.98–1.06) · 29/100 | **×1.00** (0.98–1.05) · 46/100 |
 | [NInferno int8](compare/engines/ninferno-int8.md) | off, long answers | – | – | ×1.00 (0.99–1.00) · 24/71 | **×1.00** (1.00–1.00) · 15/71 | **×1.00** (0.99–1.01) · 27/71 |
 | [NInferno int8](compare/engines/ninferno-int8.md) | mtp ×3 | **×1.00** (0.99–2.29) · 32/89 | **×1.00** (0.95–1.06) · 24/89 | **×1.00** (0.98–1.06) · 30/89 | ×1.00 (0.95–1.18) · 41/78 | ×1.00 (0.96–1.60) · 47/78 |

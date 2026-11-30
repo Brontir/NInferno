@@ -6,7 +6,7 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 
 | Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---:|---:|---:|---:|---:|
-| [NInferno exact](../engines/ninferno-exact.md) | off | ×2.73 (2.33–9.03) · 5/5 | ×2.35 (2.01–7.83) · 5/5 | ×1.12 (1.10–6.19) · 5/5 | ×1.24 · 1/1 | – |
+| [NInferno exact](../engines/ninferno-exact.md) | off | ×2.73 (2.33–9.03) · 6/6 | ×2.43 (2.01–7.83) · 6/6 | ×1.12 (1.10–6.19) · 6/6 | ×1.24 · 1/1 | – |
 | [NInferno exact](../engines/ninferno-exact.md) | off, long answers | – | – | ×1.12 (1.11–1.13) · 3/3 | ×1.26 · 1/1 | – |
 | [llama.cpp](../engines/llama.cpp.md) | off | ×1.05 (0.94–1.21) · 2/4 | ×1.14 (0.96–1.17) · 3/4 | ×1.08 (1.01–1.12) · 4/4 | ×1.09 (0.93–1.26) · 1/2 | – |
 | [llama.cpp](../engines/llama.cpp.md) | off, batch 512 | – | – | – | – | ×1.01 · 1/1 |
@@ -95,6 +95,14 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 
 ## [Quadro GV100](../gpus/quadro-gv100.md)
 
+**NVFP4** ([`RedHatAI/gemma-4-31B-it-NVFP4`](https://huggingface.co/RedHatAI/gemma-4-31B-it-NVFP4)) · speculation off · KV 16 bits
+
+| Measurement | NInferno | [NInferno exact](../engines/ninferno-exact.md) |
+|---|---:|---:|
+| Prefill 24K | 542 | 67.8 ×8.01 |
+| Decode @24K | 19.9 | 3.0 ×6.69 |
+| C=1 | 22.7 | 4.6 ×4.93 |
+
 **gemma-4-31B_q4_0-it** ([`google/gemma-4-31B-it-qat-q4_0-gguf`](https://huggingface.co/google/gemma-4-31B-it-qat-q4_0-gguf)) · speculation off · KV 16 bits · shorter context where the protocol's did not fit (chats only)
 
 | Measurement | NInferno | [llama.cpp](../engines/llama.cpp.md) | [Ollama](../engines/ollama.md) |
@@ -135,4 +143,4 @@ A looser comparison: NInferno on one weights file against engines on another fil
 |---|---:|---|---|---|
 | RTX 5090 | 4 | off | C=4 | NInferno gemma-4-31B_q4_0-it 293; NInferno exact gemma-4-31B_q4_0-it 236; llama.cpp gemma-4-31B_q4_0-it 233; vLLM NVFP4 253; ninfer-all gemma-4-31B_q4_0-it 293 |
 
-<sub>Measured 2026-11-27 – 2026-11-29 · [methodology](../../methodology.md)</sub>
+<sub>Measured 2026-11-27 – 2026-11-30 · [methodology](../../methodology.md)</sub>

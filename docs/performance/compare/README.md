@@ -8,7 +8,7 @@
 - Ratio = NInferno's tokens per second over the other engine's: above 1 NInferno is faster; **bold**, slower. A combination that does not fit an engine on a GPU (out of memory, unsupported format) has no row.
 - Protocol and measurements: [methodology](../methodology.md).
 
-6993 comparisons (one engine against NInferno in one measurement).
+7011 comparisons (one engine against NInferno in one measurement).
 
 ## Summary
 
@@ -16,9 +16,9 @@ Each cell: the median ratio over all comparisons of that measurement, the lowest
 
 | Against | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---|---:|---:|---:|---:|---:|
-| [NInferno exact](engines/ninferno-exact.md) | off | ×2.73 (1.36–12.56) · 133/133 | ×2.07 (1.03–15.66) · 133/133 | ×1.14 (1.01–6.68) · 133/133 | ×1.13 (1.01–4.48) · 114/114 | ×1.12 (1.00–3.44) · 111/111 |
+| [NInferno exact](engines/ninferno-exact.md) | off | ×2.73 (0.40–12.56) · 134/135 | ×2.09 (1.03–15.66) · 135/135 | ×1.15 (1.01–6.68) · 135/135 | ×1.13 (1.01–4.48) · 114/114 | ×1.12 (1.00–3.44) · 111/111 |
 | [NInferno exact](engines/ninferno-exact.md) | off, long answers | – | – | ×1.18 (1.03–5.04) · 61/61 | ×1.17 (1.02–4.54) · 59/59 | ×1.15 (1.03–3.52) · 56/56 |
-| [NInferno exact](engines/ninferno-exact.md) | mtp ×3 | ×3.29 (1.72–4.09) · 39/39 | ×1.13 (1.02–2.65) · 39/39 | ×1.12 (1.01–4.18) · 39/39 | ×1.48 (0.90–4.32) · 35/39 | ×1.56 (0.72–2.20) · 32/39 |
+| [NInferno exact](engines/ninferno-exact.md) | mtp ×3 | ×3.30 (1.72–5.77) · 43/43 | ×1.13 (1.02–3.19) · 43/43 | ×1.15 (1.01–4.63) · 43/43 | ×1.48 (0.90–4.32) · 35/39 | ×1.56 (0.72–2.20) · 32/39 |
 | [NInferno int8](engines/ninferno-int8.md) | off | **×1.00** (0.57–2.31) · 40/115 | **×1.00** (0.99–1.08) · 34/115 | ×1.00 (0.99–1.10) · 37/115 | **×1.00** (0.98–1.06) · 29/100 | **×1.00** (0.98–1.05) · 46/100 |
 | [NInferno int8](engines/ninferno-int8.md) | off, long answers | – | – | ×1.00 (0.99–1.00) · 24/71 | **×1.00** (1.00–1.00) · 15/71 | **×1.00** (0.99–1.01) · 27/71 |
 | [NInferno int8](engines/ninferno-int8.md) | mtp ×3 | **×1.00** (0.99–2.29) · 32/89 | **×1.00** (0.95–1.06) · 24/89 | **×1.00** (0.98–1.06) · 30/89 | ×1.00 (0.95–1.18) · 41/78 | ×1.00 (0.96–1.60) · 47/78 |
@@ -82,7 +82,7 @@ Median ratio over every comparison on the GPU at the protocol's KV, batch and co
 | [RTX 3090](gpus/rtx3090.md) | ×1.20 (151) | **×1.00** (147) | ×1.31 (239) | ×1.55 (114) | ×1.28 (109) | ×1.03 (70) | ×1.07 (45) | ×1.04 (18) |
 | [RTX 3060](gpus/rtx3060.md) | ×1.14 (77) | **×1.00** (127) | ×1.18 (108) | ×1.42 (60) | ×1.09 (42) | ×1.06 (12) | ×1.02 (19) |  |
 | [RTX 2080 Ti](gpus/rtx2080ti.md) | ×1.78 (64) | **×1.00** (116) | ×1.44 (97) | ×1.67 (51) | ×1.23 (41) | **×0.96** (7) |  |  |
-| [Quadro GV100](gpus/quadro-gv100.md) | ×4.84 (70) | **×1.00** (81) | ×1.11 (184) | ×1.27 (93) | ×1.12 (81) |  |  | **×0.93** (19) |
+| [Quadro GV100](gpus/quadro-gv100.md) | ×4.70 (88) | **×1.00** (81) | ×1.11 (184) | ×1.27 (93) | ×1.12 (81) |  |  | **×0.93** (19) |
 
 ## NInferno's exact preset
 
@@ -92,9 +92,9 @@ Median ratio over every comparison on the GPU at the protocol's KV, batch and co
 |---|---|---:|---:|---:|---:|---:|
 | [llama.cpp](engines/llama.cpp.md) | off | **×0.36** (0.08–0.68) · 0/70 | **×0.57** (0.06–1.27) · 17/70 | **×0.96** (0.16–1.26) · 28/70 | ×1.10 (0.37–1.56) · 41/59 | ×1.35 (0.50–2.13) · 39/47 |
 | [llama.cpp](engines/llama.cpp.md) | off, long answers | – | – | **×0.97** (0.22–1.25) · 27/61 | ×1.09 (0.36–1.49) · 38/59 | ×1.34 (0.48–2.07) · 37/47 |
-| [llama.cpp](engines/llama.cpp.md) | mtp ×3 | **×0.36** (0.10–0.64) · 0/27 | ×1.31 (0.29–1.63) · 25/27 | ×1.33 (0.35–1.52) · 26/27 | **×0.92** (0.29–1.54) · 11/27 | ×1.22 (0.37–1.94) · 17/21 |
+| [llama.cpp](engines/llama.cpp.md) | mtp ×3 | **×0.35** (0.08–0.64) · 0/30 | ×1.26 (0.28–1.63) · 25/30 | ×1.32 (0.30–1.52) · 26/30 | **×0.92** (0.29–1.54) · 11/27 | ×1.22 (0.37–1.94) · 17/21 |
 | [ik_llama.cpp](engines/ik_llama.cpp.md) | off | **×0.40** (0.20–2.42) · 2/55 | **×0.80** (0.07–1.38) · 16/55 | **×0.97** (0.18–1.33) · 18/43 | ×1.67 (0.66–3.00) · 37/38 | ×2.56 (1.00–4.39) · 28/29 |
-| [ik_llama.cpp](engines/ik_llama.cpp.md) | mtp ×3 | **×0.56** (0.30–1.40) · 2/22 | ×1.50 (0.36–2.05) · 21/22 | ×1.60 (0.42–2.08) · 20/21 | – | – |
+| [ik_llama.cpp](engines/ik_llama.cpp.md) | mtp ×3 | **×0.51** (0.22–1.40) · 2/25 | ×1.43 (0.34–2.05) · 21/25 | ×1.59 (0.35–2.08) · 20/23 | – | – |
 | [Ollama](engines/ollama.md) | off | **×0.35** (0.08–0.69) · 0/68 | **×0.57** (0.06–1.30) · 13/68 | – | – | – |
 | [Ollama](engines/ollama.md) | off, long answers | – | – | **×0.98** (0.22–1.29) · 26/57 | ×1.64 (0.36–5.74) · 52/57 | ×2.40 (0.49–8.87) · 39/43 |
 | [vLLM](engines/vllm.md) | off | **×0.45** (0.19–0.88) · 0/39 | **×0.86** (0.18–1.08) · 5/39 | **×0.98** (0.44–1.27) · 15/39 | **×0.92** (0.38–1.14) · 8/43 | **×0.91** (0.36–1.08) · 6/43 |
@@ -131,6 +131,7 @@ Median ratio over every comparison on the GPU at the protocol's KV, batch and co
 | **×0.38** | [Ollama](engines/ollama.md) | [Quadro GV100](gpus/quadro-gv100.md) | [Qwen3.5-4B](models/qwen3.5-4b.md) | Qwen3.5-4B-Q4_K_M | off | Prefill 24K | 1,546 | 4,077 |
 | **×0.38** | [llama.cpp](engines/llama.cpp.md) | [Quadro GV100](gpus/quadro-gv100.md) | [Qwen3.5-9B](models/qwen3.5-9b.md) | Qwen3.5-9B-Q4_K_M | off, KV 4 bits | Prefill 24K | 1,131 | 2,970 |
 | **×0.39** | [llama.cpp](engines/llama.cpp.md) | [Quadro GV100](gpus/quadro-gv100.md) | [Qwen3.8-27B](models/qwen3.8-27b.md) | Qwen3.8-27B-UD-Q4_K_XL | mtp ×3 | C=8 | 50.5 | 130 |
+| **×0.40** | [NInferno exact](engines/ninferno-exact.md) | [Quadro GV100](gpus/quadro-gv100.md) | [Nemotron 3.5 Lightning 30B-A3B](models/nemotron-3.5-lightning-30b-a3b.md) | NVFP4 | off | Prefill 24K | 234 | 592 |
 | **×0.40** | [Ollama](engines/ollama.md) | [Quadro GV100](gpus/quadro-gv100.md) | [Qwen3.5-9B](models/qwen3.5-9b.md) | Qwen3.5-9B-Q4_K_M | off, KV 4 bits | Prefill 24K | 1,131 | 2,814 |
 | **×0.42** | [llama.cpp](engines/llama.cpp.md) | [Quadro GV100](gpus/quadro-gv100.md) | [Qwen3.8-27B](models/qwen3.8-27b.md) | Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp | mtp ×3 | C=8 | 50.9 | 120 |
 | **×0.43** | [llama.cpp](engines/llama.cpp.md) | [Quadro GV100](gpus/quadro-gv100.md) | [Qwen3.5-9B](models/qwen3.5-9b.md) | Qwen3.5-9B-Q8_0 | off | Prefill 24K | 1,300 | 3,015 |

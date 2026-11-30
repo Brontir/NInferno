@@ -11,7 +11,7 @@ decoding of the same weights (about 1.4 times on a typical page; on a V100 it ca
 depending on the model and the task ([measured](docs/performance/README.md)).
 
 <!-- perf-summary:begin -->
-**Against other engines on the same weights, KV width and batch, no speculation** (median of NInferno's ratio): NInferno exact prefill ×2.73, one stream ×1.14, 8 streams ×1.12; NInferno int8 prefill **×1.00**, one stream ×1.00, 8 streams **×1.00**; llama.cpp prefill ×1.09, one stream ×1.13, 8 streams ×1.51; ik_llama.cpp prefill ×1.28, one stream ×1.15, 8 streams ×3.03; Ollama prefill ×1.09, one stream ×1.13, 8 streams ×2.45; vLLM prefill ×1.10, one stream ×1.10, 8 streams **×0.98**; SGLang prefill ×1.07, one stream ×1.06, 8 streams ×1.00; ninfer-all prefill **×0.96**, one stream ×1.02, 8 streams ×1.09 ([details, MTP too](docs/performance/compare/README.md)).
+**Against other engines on the same weights, KV width and batch, no speculation** (median of NInferno's ratio): NInferno exact prefill ×2.73, one stream ×1.15, 8 streams ×1.12; NInferno int8 prefill **×1.00**, one stream ×1.00, 8 streams **×1.00**; llama.cpp prefill ×1.09, one stream ×1.13, 8 streams ×1.51; ik_llama.cpp prefill ×1.28, one stream ×1.15, 8 streams ×3.03; Ollama prefill ×1.09, one stream ×1.13, 8 streams ×2.45; vLLM prefill ×1.10, one stream ×1.10, 8 streams **×0.98**; SGLang prefill ×1.07, one stream ×1.06, 8 streams ×1.00; ninfer-all prefill **×0.96**, one stream ×1.02, 8 streams ×1.09 ([details, MTP too](docs/performance/compare/README.md)).
 <!-- perf-summary:end -->
 
 - **GPUs:** NVIDIA only: GeForce RTX 20 to 50, RTX PRO and workstation cards, V100, T4, A10, A100,
