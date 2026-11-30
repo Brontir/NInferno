@@ -2850,7 +2850,7 @@ int main() {
         }
     }
 
-    // 4b. Volta's tensor-core route: token invariance over 1..16 (sm_70 only).
+    // 4b. Volta's tensor-core route: token invariance over 1..32 (sm_70 only).
     if (!device_class().features.mma_tensor) {
         for (const Format& f : kFormats) {
             if (!on_build(f) || (f.qtype != QType::GGML_Q4_K && f.qtype != QType::GGML_Q5_K &&
