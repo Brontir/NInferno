@@ -1185,6 +1185,12 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
         if (fp8_block_a8_shape(args, call.epilogue) && free &&
             *free >= fp8_block_a8_workspace_bytes(problem.k, args.tokens)) {
             if (released != nullptr) *released = false;
+            // A pin of another family (fp8_block_a8_admits) cannot take this call: the ledger
+            // notes it as the selector's pinned walk does, the A16 route the one it could take.
+            if (args.tokens >= kPrefillPinMinTokens &&
+                route_pins().prefill != PrefillRoute::Auto) {
+                note_prefill_pin(false, family_bit(PrefillRoute::A16));
+            }
             launch_fp8_block_a8(call.epilogue, args, *workspace, stream);
             return;
         }

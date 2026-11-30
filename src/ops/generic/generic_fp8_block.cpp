@@ -28,7 +28,8 @@ void note_fp8_block_a8_call() noexcept { calls.fetch_add(1, std::memory_order_re
 
 bool fp8_block_a8_admits(QType qtype, LinearPolicy policy, std::int32_t k, std::int32_t tokens) {
     // --prefill-route a16 is what an A16Only weight takes (route_pins.h); a pin of another family
-    // this format cannot compute keeps the automatic route, the FP8 tile.
+    // this format cannot compute keeps the automatic route, the FP8 tile (generic::run notes it in
+    // the pin ledger).
     return qtype == QType::FP8_E4M3FN_B128_F32 && allows_a8(policy) && current_features().mma_fp8 &&
            route_probe_state.quantized_act != 0 && ops::route_pins().prefill != PrefillRoute::A16 &&
            !invariant_routes_active() && tokens >= kPrefillBandMinTokens && k > 0 &&
