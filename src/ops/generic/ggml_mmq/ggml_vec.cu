@@ -620,6 +620,7 @@ struct VecArgs {
     const std::int8_t* qs; // [columns][k]
     const half2* ds;       // [columns][k / 32]
     VecOut out;
+    int columns; // the call's columns (vec_kernel's padded T 6 / 7 instances read and store these)
 };
 
 // GELU's tanh form through the logistic, as the generic route computes it (generic_gelu_tanh): the
@@ -718,6 +719,14 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
     // (no overlap in the graph on sm_90+, where rmma's launches overlap ~4.5 us, #1219).
     if (threadIdx.x == 0) pdl::trigger_dependents();
     constexpr bool gated = Gated;
+    // T 6 and 7 run as eight columns (#1236): with six or seven, ptxas held the kernel to 80
+    // registers and split each slice's weight loads into dependent groups behind the activation
+    // loads (RTX 3060 q4k swiglu 12288 x 4096: long_scoreboard 75 % of the stalls, DRAM 56 %, 298
+    // us at T 6 against 39 %, 75 % and 223 us at T 8; the RTX 3090 104.8 against 82.0 us). The
+    // padded columns read zeros and store nothing; their bound is the call's (p.columns), not a
+    // constant, so the compiler keeps the eight-column schedule. A column's sums are its own.
+    constexpr int TC = (T == 6 || T == 7) ? 8 : T;
+    const int cols   = TC == T ? T : p.columns;
     const int warp   = threadIdx.x >> 5;
     const int lane   = threadIdx.x & 31;
     const int k      = KS != 0 ? KS : p.k;
@@ -733,18 +742,25 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
         base[0] = std::int64_t(row0) * p.blocks_per_row + lane / kPerBlock;
         base[1] = std::int64_t(gated ? row0 : min(row0 + 1, p.rows - 1)) * p.blocks_per_row +
                   lane / kPerBlock;
-        float acc[kRows][T];
+        float acc[kRows][TC];
 #pragma unroll
         for (int r = 0; r < kRows; ++r) {
 #pragma unroll
-            for (int j = 0; j < T; ++j) acc[r][j] = 0.0f;
+            for (int j = 0; j < TC; ++j) acc[r][j] = 0.0f;
         }
         const auto slice = [&](int it) {
             const int s = lane + 32 * it;
-            int a[T][8];
-            float d[T], sum[T];
+            int a[TC][8];
+            float d[TC], sum[TC];
 #pragma unroll
-            for (int j = 0; j < T; ++j) {
+            for (int j = 0; j < TC; ++j) {
+                if (TC != T && j >= cols) {
+                    d[j]   = 0.0f;
+                    sum[j] = 0.0f;
+#pragma unroll
+                    for (int v = 0; v < 8; ++v) a[j][v] = 0;
+                    continue;
+                }
                 const float2 ds = __half22float2(p.ds[std::int64_t(j) * slices + s]);
                 d[j]            = ds.x;
                 sum[j]          = ds.y;
@@ -759,7 +775,7 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
                 D::decode(r == 0 ? p.first : second, base[r] + std::int64_t(32 / kPerBlock) * it, sub,
                           table, sl);
 #pragma unroll
-                for (int j = 0; j < T; ++j) acc[r][j] += D::dot(sl, a[j], d[j], sum[j]);
+                for (int j = 0; j < TC; ++j) acc[r][j] += D::dot(sl, a[j], d[j], sum[j]);
             }
         };
         if constexpr (KS != 0) {
@@ -769,7 +785,7 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
         } else {
             for (int it = 0; lane + 32 * it < slices; ++it) slice(it);
         }
-        if constexpr (gated || kRows * T != 8) {
+        if constexpr (gated || kRows * TC != 8) {
             // T != 4 and the gated pair (#1044): five shuffles a value and 2T predicated stores, as
             // before. The transposed reduction below gave Q3_K at T = 2 104 registers, not 96
             // (sm_86: 4 CTAs a SM, not 5; RTX 3060 Q3_K_M C2 -2.2 %), and IQ4_XS at T = 3 lost (RTX
@@ -781,7 +797,7 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
 #pragma unroll
             for (int r = 0; r < kRows; ++r) {
 #pragma unroll
-                for (int j = 0; j < T; ++j) {
+                for (int j = 0; j < TC; ++j) {
 #pragma unroll
                     for (int o = 16; o > 0; o >>= 1)
                         acc[r][j] += __shfl_xor_sync(0xFFFFFFFFu, acc[r][j], o);
@@ -796,17 +812,17 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
                 // cannot count (#1179).
                 float g = 0.0F, u = 0.0F;
 #pragma unroll
-                for (int j = 0; j < T; ++j) {
+                for (int j = 0; j < TC; ++j) {
                     g = lane == j ? acc[0][j] : g;
                     u = lane == j ? acc[1][j] : u;
                 }
-                if (lane < T) store(p.out, row0, lane, gate_of(p.out, g) * u);
+                if (lane < cols) store(p.out, row0, lane, gate_of(p.out, g) * u);
             } else {
 #pragma unroll
-                for (int j = 0; j < T; ++j) {
+                for (int j = 0; j < TC; ++j) {
 #pragma unroll
                     for (int r = 0; r < kRows; ++r) {
-                        if (lane == r * T + j && row0 + r < p.rows) {
+                        if (lane == r * TC + j && j < cols && row0 + r < p.rows) {
                             float v = acc[r][j];
                             if (p.out.relu2 != 0) {
                                 v = fmaxf(v, 0.0F);
@@ -1426,6 +1442,7 @@ void vec_product(Type type, const Planes& weight, const Planes& up, int blocks_p
     args.ds             = reinterpret_cast<const half2*>(static_cast<const char*>(activation) +
                                                          vec_scales_offset(k, columns));
     args.out            = out;
+    args.columns        = columns;
     switch (type) {
     case Type::IQ4_XS: return detail::vec_launch<GGML_TYPE_IQ4_XS>(args, columns, stream);
     case Type::Q4_K: return detail::vec_launch<GGML_TYPE_Q4_K>(args, columns, stream);
@@ -1470,6 +1487,7 @@ void vec_mma_product(Type type, const Planes& weight, const Planes& up, int bloc
     args.ds             = reinterpret_cast<const half2*>(static_cast<const char*>(activation) +
                                                          vec_scales_offset(k, columns));
     args.out            = out;
+    args.columns        = columns;
     switch (type) {
     case Type::Q4_K:
         return detail::vec_mma_launch<GGML_TYPE_Q4_K>(args, columns, stream);
