@@ -1395,8 +1395,9 @@ struct LaunchOverlap {
 [[nodiscard]] LaunchOverlap launch_overlap(const ResolvedRoute& resolved, Epilogue epilogue,
                                            int tokens, bool join_asked, bool release_asked,
                                            bool pdl);
-// The route run() hands run_route for a call `selected` for: a quantized family that needs
-// workspace (W4A4, W4A8, I8) takes the A16 heuristic's route on a call without one.
+// The route run() hands run_route for a call `selected` for: on a call without workspace, a
+// quantized family that needs one takes the A16 heuristic's route (W4A4, W4A8, I8) or the
+// automatic A16 walk's (the FP8 block tile, as its other demotions).
 [[nodiscard]] Route workspace_free_route(Route selected, const Problem& problem,
                                          const Weight& weight, std::int32_t tokens, bool prefill,
                                          bool workspace);

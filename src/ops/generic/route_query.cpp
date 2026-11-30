@@ -56,21 +56,22 @@ void describe_weight(DescribedWeight& out, QType qtype, Epilogue epilogue, std::
 }
 
 // workspace_free_route with the evidence of the walk that gave the route it hands on: the
-// selection's own where the call keeps its route, the A16 heuristic's where a call without
-// workspace takes that heuristic's route instead (the walk workspace_free_route makes).
+// selection's own where the call keeps its route; for a call without workspace, the automatic
+// A16 walk's (the FP8 block tile) or the A16 heuristic's (W4A4, W4A8, I8), the walks
+// workspace_free_route makes.
 RouteAnswer workspace_free_answer(const RouteAnswer& selected, const Problem& problem,
                                   const Weight& weight, std::int32_t tokens, bool prefill,
                                   bool workspace) {
     const Route kept =
         workspace_free_route(selected.route, problem, weight, tokens, prefill, workspace);
     if (kept == selected.route) return selected;
-    // The route is workspace_free_route's own (the run path's), whatever walk it makes; the
-    // evidence is that of the A16 heuristic, which is the walk it makes today.
-    const RouteAnswer heuristic = heuristic_answer(
-        ask_below_profiles(tokens, prefill),
-        Problem{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue},
-        weight);
-    return RouteAnswer{kept, heuristic.evidence};
+    // The route is workspace_free_route's own (the run path's); the evidence is that of the walk
+    // it makes: the automatic A16 walk for the FP8 block tile, the A16 heuristic otherwise.
+    const Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue};
+    const RouteAnswer walk = selected.route.family == Family::Fp8BlockMma
+                                 ? auto_answer(ask_below_profiles(tokens, prefill), a16, weight)
+                                 : heuristic_answer(ask_below_profiles(tokens, prefill), a16, weight);
+    return RouteAnswer{kept, walk.evidence};
 }
 
 // The engine's call as route_query describes it: `n` rows, K-wide contiguous x unless `ldx` says.

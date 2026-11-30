@@ -113,7 +113,7 @@ struct RouteDescription {
     std::optional<KernelResources> kernel;
     // The authority and evidence of the route the call asked for (`resolved.asked`), from the
     // walk that gave that route (describe_call): select_answer's, or, for a call without workspace
-    // that takes the A16 heuristic's route (workspace_free_route), that heuristic's. Empty for
+    // that takes an A16 route (workspace_free_route), that A16 walk's. Empty for
     // describe_route, whose route is the caller's, not a selection. resolve_route can still demote
     // the asked route afterwards (`resolved.reason`); the evidence is of the asked route.
     std::optional<Evidence> evidence;
