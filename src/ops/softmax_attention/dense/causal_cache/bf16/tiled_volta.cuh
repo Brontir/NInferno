@@ -79,7 +79,7 @@ __launch_bounds__(kBf16KvVoltaTiledThreads, 1) __global__
     using Stage = Bf16KvVoltaTiledStage;
 
     extern __shared__ __align__(16) __half volta_smem[];
-    __half* q_s = volta_smem;  // [Br, D] swizzled, f16 after the conversion
+    __half* q_s = volta_smem;   // [Br, D] swizzled, f16 after the conversion
     __half* k_s = q_s + Br * D; // [Bc, D] swizzled, f16 after the conversion
     __half* v_s = k_s + Bc * D; // [Bc, D] swizzled
     __half* p_s = v_s + Bc * D; // [Br, PS]: a warp's 16 rows of P
@@ -113,11 +113,11 @@ __launch_bounds__(kBf16KvVoltaTiledThreads, 1) __global__
 
     // Stage Q once (BF16), then convert it in place.
     {
-        constexpr int VecPerRow  = D / 8;
-        constexpr int QRowStride = D * Geometry::QHeads;
+        constexpr int VecPerRow          = D / 8;
+        constexpr int QRowStride         = D * Geometry::QHeads;
         const __nv_bfloat16* q_block_src = q + causal_q_index<Geometry>(q_head, 0, q0);
         __nv_bfloat16* q_b               = reinterpret_cast<__nv_bfloat16*>(q_s);
-#pragma unroll 4
+#    pragma unroll 4
         for (int chunk = tid; chunk < Br * VecPerRow; chunk += Threads) {
             const int row    = chunk / VecPerRow;
             const int d      = (chunk % VecPerRow) * 8;
@@ -135,9 +135,9 @@ __launch_bounds__(kBf16KvVoltaTiledThreads, 1) __global__
     }
 
     float acc[DTiles][8];
-#pragma unroll
+#    pragma unroll
     for (int t = 0; t < DTiles; ++t) {
-#pragma unroll
+#    pragma unroll
         for (int i = 0; i < 8; ++i) { acc[t][i] = 0.0f; }
     }
     Bf16KvSoftmaxRow state0, state1; // rows ra and ra + 2 of the quad-pair's block
@@ -170,15 +170,15 @@ __launch_bounds__(kBf16KvVoltaTiledThreads, 1) __global__
 
         // S = Q K^T: two 8 x 8 tiles a quad-pair, eight K positions a load.
         float score[2][8];
-#pragma unroll
+#    pragma unroll
         for (int j = 0; j < 2; ++j) {
-#pragma unroll
+#    pragma unroll
             for (int i = 0; i < 8; ++i) { score[j][i] = 0.0f; }
         }
         const int q_row  = warp_row0 + row_block * 8 + f;
         const int k_row0 = (2 * key_pair) * 8 + f;
         const int k_row1 = k_row0 + 8;
-#pragma unroll 8
+#    pragma unroll 8
         for (int d = 0; d < D; d += 4) {
             const uint2 a  = bf16_volta_load4<D>(q_s, q_row, d);
             const uint2 b0 = bf16_volta_load4<D>(k_s, k_row0, d);
@@ -189,9 +189,9 @@ __launch_bounds__(kBf16KvVoltaTiledThreads, 1) __global__
 
         // The causal mask, then each row's maximum over its 32 keys (lanes ^2 and ^8).
         float bm0 = -CUDART_INF_F, bm1 = -CUDART_INF_F;
-#pragma unroll
+#    pragma unroll
         for (int j = 0; j < 2; ++j) {
-#pragma unroll
+#    pragma unroll
             for (int i = 0; i < 8; ++i) {
                 const int key = k0 + (2 * key_pair + j) * 8 + (i & 4) + (lane & 2) + (i & 1);
                 if constexpr (!FullTile) {
@@ -205,10 +205,10 @@ __launch_bounds__(kBf16KvVoltaTiledThreads, 1) __global__
                 }
             }
         }
-        bm0 = fmaxf(bm0, __shfl_xor_sync(0xffffffffU, bm0, 2));
-        bm0 = fmaxf(bm0, __shfl_xor_sync(0xffffffffU, bm0, 8));
-        bm1 = fmaxf(bm1, __shfl_xor_sync(0xffffffffU, bm1, 2));
-        bm1 = fmaxf(bm1, __shfl_xor_sync(0xffffffffU, bm1, 8));
+        bm0                = fmaxf(bm0, __shfl_xor_sync(0xffffffffU, bm0, 2));
+        bm0                = fmaxf(bm0, __shfl_xor_sync(0xffffffffU, bm0, 8));
+        bm1                = fmaxf(bm1, __shfl_xor_sync(0xffffffffU, bm1, 2));
+        bm1                = fmaxf(bm1, __shfl_xor_sync(0xffffffffU, bm1, 8));
         const float alpha0 = state0.update<!FullTile>(bm0, scale_l2);
         const float alpha1 = state1.update<!FullTile>(bm1, scale_l2);
         const float sm0    = state0.scaled_maximum;
@@ -216,17 +216,19 @@ __launch_bounds__(kBf16KvVoltaTiledThreads, 1) __global__
 
         // P = exp2(S - m) as f16 into the warp's rows of p_s; the lane's partial row sums.
         float bl0 = 0.0f, bl1 = 0.0f;
-#pragma unroll
+#    pragma unroll
         for (int j = 0; j < 2; ++j) {
-#pragma unroll
+#    pragma unroll
             for (int i = 0; i < 8; i += 2) {
                 const float m  = (i & 2) ? sm1 : sm0;
                 const float s0 = score[j][i];
                 const float s1 = score[j][i + 1];
-                const float p0 =
-                    (FullTile || s0 > -CUDART_INF_F) ? exp2_approx(__fmaf_rn(s0, scale_l2, -m)) : 0.0f;
-                const float p1 =
-                    (FullTile || s1 > -CUDART_INF_F) ? exp2_approx(__fmaf_rn(s1, scale_l2, -m)) : 0.0f;
+                const float p0 = (FullTile || s0 > -CUDART_INF_F)
+                                     ? exp2_approx(__fmaf_rn(s0, scale_l2, -m))
+                                     : 0.0f;
+                const float p1 = (FullTile || s1 > -CUDART_INF_F)
+                                     ? exp2_approx(__fmaf_rn(s1, scale_l2, -m))
+                                     : 0.0f;
                 if (i & 2) {
                     bl1 += p0 + p1;
                 } else {
@@ -239,19 +241,19 @@ __launch_bounds__(kBf16KvVoltaTiledThreads, 1) __global__
         }
         state0.accumulate(alpha0, bl0);
         state1.accumulate(alpha1, bl1);
-#pragma unroll
+#    pragma unroll
         for (int t = 0; t < DTiles; ++t) {
-#pragma unroll
+#    pragma unroll
             for (int i = 0; i < 8; ++i) { acc[t][i] *= (i & 2) ? alpha1 : alpha0; }
         }
         __syncwarp();
 
         // O += P V: four keys a product; B row (lane & 3) of the four, columns 4 hi .. + 3.
-#pragma unroll
+#    pragma unroll
         for (int kk = 0; kk < Bc; kk += 4) {
             const uint2 a  = *reinterpret_cast<const uint2*>(p_row + kk);
             const int vrow = kk + (lane & 3);
-#pragma unroll
+#    pragma unroll
             for (int t = 0; t < DTiles; ++t) {
                 const int col = (key_pair * DTiles + t) * 8 + 4 * hi;
                 const uint2 b = bf16_volta_load4<D>(v_s, vrow, col);
@@ -270,9 +272,9 @@ __launch_bounds__(kBf16KvVoltaTiledThreads, 1) __global__
     state1.sum += __shfl_xor_sync(0xffffffffU, state1.sum, 2);
     state1.sum += __shfl_xor_sync(0xffffffffU, state1.sum, 8);
 
-#pragma unroll
+#    pragma unroll
     for (int t = 0; t < DTiles; ++t) {
-#pragma unroll
+#    pragma unroll
         for (int i = 0; i < 8; i += 2) {
             const int token = q0 + warp_row0 + row_block * 8 + ra + (i & 2);
             if (token >= tokens) continue;
