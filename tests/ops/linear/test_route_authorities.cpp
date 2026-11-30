@@ -72,6 +72,7 @@ constexpr QType kFormats[] = {
     QType::BF16,       QType::Q4_G64_FP16, QType::Q8_G32_FP16, QType::FP8_E4M3FN_ROW_BF16,
     QType::NVFP4,      QType::GGML_Q4_K,   QType::GGML_Q6_K,   QType::GGML_Q3_K,
     QType::GGML_IQ3_S, QType::GGML_IQ2_S,  QType::GGML_Q4_0,   QType::GGML_IQ4_XS,
+    QType::FP8_E4M3FN_B128_F32,
 };
 
 struct Shape {
@@ -540,6 +541,10 @@ void check_known() {
         {"rtx4090", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
         {"rtx4090", QType::GGML_IQ3_S, big, LinearPolicy::AllowA8, 512, true, 0,
             "mmq-prefill-gate"},
+        // the block-scaled FP8 tile of a prefill call on a board with the E4M3 MMA (#1265); A16Only
+        // keeps the register MMA
+        {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 0,
+            "fp8-block-rule"},
     };
     for (const KnownCase& c : cases) {
         const std::string got  = known_source(c);
