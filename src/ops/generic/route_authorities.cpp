@@ -208,7 +208,6 @@ bool w4a8_speed_narrow_tile(const Ask& ask, Route route) {
     return !ask.prefill() && bf16_mma_native() && w4a8_schedule_info(route.schedule).block_m <= 32;
 }
 
-
 // The int8 calls the route tables stand aside for: a W4A8 problem of 17 tokens or more takes the
 // W4A8 heuristic (route tables hold A16 schedules only: compute_class keys these formats as a16
 // whatever the policy), an R8 call likewise, and ggml's kernels stand in for the heuristic only.
