@@ -341,7 +341,9 @@ inline constexpr std::int32_t kMmqMinTokens = 5;
 // lane per clock on every generation from Volta; the width at which that work takes as long as
 // reading the 1.0625 bytes per weight is 21 tokens on the A100 and H100, 37 on the RTX 3060, 40 on
 // the GV100 and 86 on the RTX 4090, well past eight. Measured: RTX 5090 and 5070 Ti (the bench),
-// RTX 4090 (Qwen3.5-9B Q8_0 spec-tune, dflash:7 229 -> 273 tok/s).
+// RTX 4090 (Qwen3.5-9B Q8_0 spec-tune, dflash:7 229 -> 273 tok/s). On Turing, whose BF16
+// register MMA is emulated, the formats of format_rules.h R8VerifyWideTuring reach eight tokens
+// too (Qwen3-8B AWQ on the RTX 2080 Ti, C = 8: 279 -> 370 tok/s, #1261).
 [[nodiscard]] std::int32_t r8_verify_widest(QType qtype);
 // The formats whose R8 codec has the verify-width form compiled: every R8 format but Q3_K and
 // Q2_K (PREQUANT false in compiled_codecs.h's R8 lists).

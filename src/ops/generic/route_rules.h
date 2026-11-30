@@ -322,14 +322,14 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "values, C = 4: RTX 4090 +15.7 %, RTX 3090 +26 %) and loses on a small one (Gemma 4 26B QAT, "
      "at most 12M: -0.7 %, -2.7 %, its MTP verify -1.1 %); nothing between 12M and 44M measured",
      ""},
-    {"r8_verify_widest: four tokens", Basis::Measured, "generic_routes.cpp",
-     "return qtype == QType::Q8_G32_FP16 ? kR8VerifyTokens : 4;", 4, "gb202:170sm, gb203:84sm",
-     "RTX 5090, RTX 5080",
+    {"r8_verify_widest: four tokens", Basis::Measured, "generic_routes.cpp", "return 4;", 4,
+     "gb202:170sm, gb203:84sm", "RTX 5090, RTX 5080",
      "the verify form takes four tokens for every R8 format but Q8 (kR8VerifyTokens for Q8): past "
      "four tokens the other formats' R8 lost (Q4_K 1.48-1.89, IQ3_XXS 1.49-1.80, IQ4_XS 1.19-1.53 "
      "of the register MMA's 1.07-1.62, the bench on the RTX 5090); at T = 8 the median is 1.35 "
      "(RTX 5080), so no format other than Q8 takes it; a bare 4 in the code, not defined from "
-     "kR8MaxTokens",
+     "kR8MaxTokens; on Turing the formats of format_rules.h R8VerifyWideTuring take eight "
+     "(#1261)",
      ""},
     {"kRmmaQ6kFourWarpBytes", Basis::PlacedBetweenMeasured, "generic_select.cpp",
      "inline constexpr double kRmmaQ6kFourWarpBytes = 4.0;", 4.0,

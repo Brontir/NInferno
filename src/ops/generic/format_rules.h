@@ -78,6 +78,7 @@ enum class Rule : std::uint8_t {
                            // Blackwell (a cap a row, kVecCapScopes)
     R8VerifyEmulatedOff,   // r8_verify_takes: formats R8 leaves at verify widths on Turing
     R8VerifyTwoRowsTuring, // rules_r8: formats whose Turing verify R8 takes two rows a warp
+    R8VerifyWideTuring,    // r8_verify_widest: formats whose Turing verify R8 reaches eight tokens
     VecCapTuring,          // vec_rule_max_tokens: the vector kernel's caps on Turing
     VecCapGa10x,           // vec_rule_max_tokens: the vector kernel's caps on GA10x alone
     VecCapAda,             // vec_rule_max_tokens: the vector kernel's caps on Ada
@@ -95,6 +96,7 @@ inline constexpr std::array kAllRules = {Rule::LightStep,
                                          Rule::VecCapGa10xGb20x,
                                          Rule::R8VerifyEmulatedOff,
                                          Rule::R8VerifyTwoRowsTuring,
+                                         Rule::R8VerifyWideTuring,
                                          Rule::VecCapTuring,
                                          Rule::VecCapGa10x,
                                          Rule::VecCapAda,
@@ -116,6 +118,8 @@ constexpr std::string_view rule_name(Rule rule) {
         return "r8_verify_emulated_off";
     case Rule::R8VerifyTwoRowsTuring:
         return "r8_verify_two_rows_turing";
+    case Rule::R8VerifyWideTuring:
+        return "r8_verify_wide_turing";
     case Rule::R8VerifyQ40MinValues:
         return "kR8VerifyQ40MinValues";
     case Rule::MmqVerifyMinTokens:
@@ -412,6 +416,16 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "declines a call, under NINFERNO_LAB_NO_VEC_RULE and in the dense tuner's R8 candidate; for "
      "Q4_0 vec stops at T = 2 on Turing (vec_cap_turing, #1160), so this rule makes the shipped "
      "pick at T = 3..4 (r8.w4r2)"},
+
+    // --- r8_verify_wide_turing: Turing's verify R8 through eight tokens (#1261) ---
+    {Rule::R8VerifyWideTuring, Basis::Measured, FormatSet{Q::U4_G128_ZP_FP16}, 8, "tu102:68sm",
+     "RTX 2080 Ti", Evidence::SingleCard,
+     "#1261: c1ab.sh 75 tr8 (lab/tu-r8-verify8 against master 5c125cd83)", "2026-11-30",
+     "Qwen3-8B AWQ (U4 G128 zero-point), serve --spec none, aggregate tok/s, master against R8 "
+     "through eight tokens: C = 8 278.4 / 280.3 -> 370.1 / 369.2 (+32 %), C = 4 303.1 / 303.4 -> "
+     "303.3 / 303.0 (four tokens: R8 already); the emulated BF16 register MMA (U4Zp rmma 68 % of "
+     "the C = 8 step, ~3x the weight bytes' time) is the costlier path at five to eight tokens "
+     "too. Not timed: the other R8 formats past four tokens on Turing, which keep four"},
 
     // --- vec_cap_turing: the vec band stops at two tokens on Turing (#1038) ---
     {Rule::VecCapTuring, Basis::Measured, FormatSet{Q::GGML_Q4_K, Q::GGML_Q6_K}, 2, "tu102:68sm",
