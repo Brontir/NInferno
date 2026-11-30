@@ -2005,7 +2005,7 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     run(ops::LinearPolicy::AllowA8, a8);
     const bool took = generic::fp8_block_a8_call_count() != before;
     const bool expect =
-        in_prefill && t >= generic::kPrefillBandMinTokens && generic::current_features().mma_fp8;
+        in_prefill && t >= generic::kPrefillBandMinTokens && current_device_class().features.mma_fp8;
     int failures = 0;
     if (took != expect) {
         std::cerr << label << ": FP8 tile " << (took ? "ran" : "did not run") << ", expected "
