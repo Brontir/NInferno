@@ -299,7 +299,9 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
             launch_i8(route.schedule, i8_bits(w.qtype), epilogue, args, nullptr, nullptr, nullptr,
                       nullptr);
             break;
-        case Family::Fp8BlockMma: launch_fp8_block_a8(epilogue, args, nullptr, nullptr); break;
+        case Family::Fp8BlockMma:
+            launch_fp8_block_a8(epilogue, args, nullptr, nullptr);
+            break;
 #ifndef NINFERNO_WITHOUT_NVFP4
         case Family::W4a4Mma:
             launch_w4a4(route.schedule, epilogue, args, w.input_scale_divisor, nullptr, nullptr,

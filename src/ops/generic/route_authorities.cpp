@@ -437,7 +437,8 @@ std::optional<RouteAnswer> mmq_prefill_gate(const Ask& ask, const Problem& probl
 // (a verify round) keeps the register MMA: its widths were not measured on the tile.
 std::optional<RouteAnswer> fp8_block_rule(const Ask& ask, const Problem& problem,
                                           const Weight& weight) {
-    if (!ask.prefill() || !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens))
+    if (!ask.prefill() ||
+        !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens))
         return std::nullopt;
     const Route r{Family::Fp8BlockMma, 0};
     if (!route_admits(r, weight, problem.policy)) return std::nullopt;

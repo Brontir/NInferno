@@ -33,7 +33,8 @@ const char* family_key(Family family) {
     case Family::GgmlMmq: return "ggml_mmq";
     case Family::GgmlVec: return "ggml_vec";
     case Family::I8Mma: return "i8";
-    case Family::Fp8BlockMma: return "fp8b";
+    case Family::Fp8BlockMma:
+        return "fp8b";
     }
     return "unknown";
 }
