@@ -1176,7 +1176,8 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     tune_dense(problem, call, stream);
     // A prefill call of a block-scaled FP8 weight on the E4M3 MMA (#1254): the activation
     // quantized per 128 values, ahead of the A16 route the selector names for the format.
-    if (prefill_routes_active() && workspace != nullptr && call.weight->k_order == nullptr &&
+    if (prefill_routes_active() && workspace != nullptr && supports(*call.weight) &&
+        call.weight->k_order == nullptr &&
         fp8_block_a8_admits(problem.qtype, policy, problem.k, call.x->ne[1])) {
         validate_call(call);
         const GemmArgs args = make_args(call);

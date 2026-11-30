@@ -22,6 +22,8 @@ src/ops/generic/generic_ggml_internal.h
 src/ops/generic/generic_schedules.h
 src/ops/generic/generic_tune.cpp
 src/ops/generic/generic_coverage.cpp
+src/ops/generic/generic_fp8_block.cpp
+src/ops/generic/generic_fp8_block.h
 src/ops/generic/generic_workspace.cpp
 src/ops/generic/r8_decode_table.h
 src/ops/generic/format_traits.h

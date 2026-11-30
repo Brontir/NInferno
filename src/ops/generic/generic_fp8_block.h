@@ -14,6 +14,10 @@
 
 namespace ninferno::ops::detail::generic {
 
+// One scale block of K, and the weight rows of one tile (SwiGLU: half of them gate, half up).
+inline constexpr int kFp8BlockK    = 128;
+inline constexpr int kFp8BlockRows = 128;
+
 // A call of this format, policy, K and token count takes the route: block-scaled FP8 under a
 // policy that allows int8/FP8 activations, a chip with the E4M3 MMA (DeviceFeatures::mma_fp8),
 // no route probe forcing A16, outside the invariant profile, K whole 128-value blocks and a
@@ -31,6 +35,7 @@ namespace ninferno::ops::detail::generic {
 
 // The calls that took the route since the process started (tests: the route ran, not the A16 one).
 [[nodiscard]] std::uint64_t fp8_block_a8_call_count() noexcept;
+void note_fp8_block_a8_call() noexcept;
 
 // Quantizes the activation into `workspace` and runs the tile kernel (Store, AddResidual, SwiGlu).
 void launch_fp8_block_a8(Epilogue epilogue, const GemmArgs& args, WorkspaceArena& workspace,

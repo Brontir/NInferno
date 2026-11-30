@@ -1963,7 +1963,22 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
                                        : op == Op::Add ? generic::Epilogue::AddResidual
                                                        : generic::Epilogue::Store;
-    const auto activation = make_linear_activation(k, t, seed + 3U, ActivationCompute::A16);
+    // Each (token, 128-value block) its own magnitude, 2^-4 .. 2^4: a token scale or K block
+    // read at the wrong index moves the output by far more than the E4M3 rounding.
+    auto activation = make_linear_activation(k, t, seed + 3U, ActivationCompute::A16);
+    {
+        std::mt19937 rng(seed + 5U);
+        std::uniform_int_distribution<int> e(-4, 4);
+        for (std::int32_t tok = 0; tok < t; ++tok) {
+            for (std::int32_t blk = 0; blk < k / 128; ++blk) {
+                const float m = std::ldexp(1.0F, e(rng));
+                for (std::int32_t c = 0; c < 128; ++c) {
+                    auto& v = activation[static_cast<std::size_t>(tok) * k + blk * 128 + c];
+                    v       = f32_to_bf16(bf16_to_f32(v) * m);
+                }
+            }
+        }
+    }
     DeviceBuffer x(activation.size() * 2);
     x.copy_from_host(activation.data(), x.bytes);
     std::vector<std::uint16_t> residual(static_cast<std::size_t>(out_rows) * t);

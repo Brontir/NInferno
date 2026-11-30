@@ -15,32 +15,29 @@
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm.cuh"
 #include "ops/generic/generic_gemm_internal.h"
-#include "ops/generic/generic_select_internal.h"
-#include "ops/common/route_probe.h"
-#include "ninferno/ops/prefill_routes.h"
 
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
 
-#include <atomic>
 #include <cstdint>
 #include <stdexcept>
 
 namespace ninferno::ops::detail::generic {
 namespace {
 
-constexpr int kBM      = 128; // tokens a CTA
-constexpr int kBN      = 128; // weight rows a CTA (SwiGLU: 64 gate and 64 up rows, eight by eight)
-constexpr int kBK      = 128; // one scale block
-constexpr int kStages  = 3;
-constexpr int kWarpsT  = 2;
-constexpr int kWarpsR  = 4;
-constexpr int kWT      = kBM / kWarpsT; // 64 tokens a warp
-constexpr int kWR      = kBN / kWarpsR; // 32 weight rows a warp
-constexpr int kMT      = kWT / 16;
-constexpr int kMR      = kWR / 8;
-constexpr int kKSteps  = kBK / 32;
-constexpr int kThreads = kWarpsT * kWarpsR * 32;
+constexpr int kBM = 128; // tokens a CTA
+constexpr int kBN =
+    kFp8BlockRows; // weight rows a CTA (SwiGLU: 64 gate and 64 up rows, eight by eight)
+constexpr int kBK         = kFp8BlockK; // one scale block
+constexpr int kStages     = 3;
+constexpr int kWarpsT     = 2;
+constexpr int kWarpsR     = 4;
+constexpr int kWT         = kBM / kWarpsT; // 64 tokens a warp
+constexpr int kWR         = kBN / kWarpsR; // 32 weight rows a warp
+constexpr int kMT         = kWT / 16;
+constexpr int kMR         = kWR / 8;
+constexpr int kKSteps     = kBK / 32;
+constexpr int kThreads    = kWarpsT * kWarpsR * 32;
 constexpr int kSmemBytes  = kStages * (kBM + kBN) * kBK;
 constexpr int kQuantWarps = 8;
 
@@ -268,35 +265,7 @@ void launch_fp8_block_tile(const GemmArgs& a, const std::uint8_t* xq, const floa
     CUDA_CHECK(cudaGetLastError());
 }
 
-std::atomic<std::uint64_t> calls{0};
-
-std::size_t aligned256(std::size_t bytes) {
-    return (bytes + 255U) & ~static_cast<std::size_t>(255U);
-}
-
 } // namespace
-
-std::uint64_t fp8_block_a8_call_count() noexcept { return calls.load(std::memory_order_relaxed); }
-
-bool fp8_block_a8_admits(QType qtype, LinearPolicy policy, std::int32_t k, std::int32_t tokens) {
-    return qtype == QType::FP8_E4M3FN_B128_F32 && allows_a8(policy) && current_features().mma_fp8 &&
-           route_probe_state.quantized_act != 0 && !invariant_routes_active() &&
-           tokens >= kPrefillBandMinTokens && k > 0 && (k % kBK) == 0;
-}
-
-std::size_t fp8_block_a8_workspace_bytes(std::int32_t k, std::int32_t tokens) {
-    const auto t  = static_cast<std::size_t>(tokens);
-    const auto kk = static_cast<std::size_t>(k);
-    return aligned256(t * kk) + aligned256(t * (kk / kBK) * sizeof(float)) + 256U;
-}
-
-bool fp8_block_a8_shape(const GemmArgs& a, Epilogue epilogue) {
-    const int row_align = epilogue == Epilogue::SwiGlu ? kBN / 2 : kBN;
-    return a.k > 0 && (a.k % kBK) == 0 && a.scale_tiles == a.k / kBK && a.rows > 0 &&
-           (a.rows % row_align) == 0 && (a.row_begin % row_align) == 0 &&
-           (epilogue != Epilogue::SwiGlu || (a.up_offset % row_align) == 0) && (a.ldx % 4) == 0 &&
-           (reinterpret_cast<std::uintptr_t>(a.x) % 8) == 0 && a.tokens > 0;
-}
 
 void launch_fp8_block_a8(Epilogue epilogue, const GemmArgs& a, WorkspaceArena& workspace,
                          cudaStream_t stream) {
@@ -313,7 +282,7 @@ void launch_fp8_block_a8(Epilogue epilogue, const GemmArgs& a, WorkspaceArena& w
                                     kQuantWarps * 32, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, xq, xs);
         CUDA_CHECK(cudaGetLastError());
-        calls.fetch_add(1, std::memory_order_relaxed);
+        note_fp8_block_a8_call();
     }
     switch (epilogue) {
     case Epilogue::Store:
