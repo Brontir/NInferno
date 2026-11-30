@@ -1824,8 +1824,8 @@ int check_mmq_code_sums(const Format& f) {
 
 // NVFP4 under a policy that allows A8 but not A4 (a W4A16 checkpoint under --activations int8):
 // the generic W4A8 from 17 tokens on every build under the prefill profile, under the speed profile
-// (a verify of 17 columns or more) only where the BF16 MMA is emulated (route_authorities.cpp
-// w4a8_width, #1253), the tiled route there without tensor mma.sync (Volta: volta_tiled_route),
+// (a verify of 17 columns or more) past its 32-token tile or where the BF16 MMA is emulated
+// (route_authorities.cpp w4a8_speed_narrow_tile, #1253), the tiled route there without tensor mma.sync (Volta: volta_tiled_route),
 // decode and verify widths below 17 unchanged; the same
 // weight under AllowA4 (it carries its activation divisor) keeps W4A4 where the build has it and
 // is never W4A8's there, nor is it without a divisor (A16 then, as before). Through the public
@@ -1852,8 +1852,10 @@ int check_nvfp4_a8_routes() {
         const generic::Route r0  = generic::select_route(p4, no_divisor, t, false);
         const bool tiled         = generic::volta_tiled_route(dw.weight, a8, t).has_value();
         const bool wide          = t >= 17 && !tiled;
-        // A speed-profile call takes W4A8 only where the BF16 MMA is emulated (#1253).
-        const bool speed_w4a8 = wide && !ninferno::device_class().features.mma_bf16_native;
+        // A speed-profile call leaves W4A8's 32-token tile (T <= 32) where the BF16 MMA is
+        // native (#1253).
+        const bool speed_w4a8 =
+            wide && (t > 32 || !ninferno::device_class().features.mma_bf16_native);
         const ops::ScopedPrefillRoutes prefill(true);
         if ((r8.family == generic::Family::W4a8Mma) != speed_w4a8 ||
             (r8p.family == generic::Family::W4a8Mma) != wide ||

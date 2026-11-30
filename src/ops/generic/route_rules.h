@@ -841,18 +841,17 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "one board, no weight size between the two sets is recorded, so the half-L2 line itself has "
      "no measurement behind it",
      ""},
-    {"w4a8_width: speed calls keep the decode family", Basis::Measured, "route_authorities.cpp",
-     "return ask.tokens >= kPrefillBandMinTokens && (ask.prefill() || !bf16_mma_native());", 17,
-     "ad102:128sm, ga102:82sm", "RTX 4090, RTX 3090",
-     "the W4A8 rule answers a speed-profile call of 17 tokens or more (MTP / DFlash verify, a "
-     "decode batch) only where the BF16 MMA is emulated (the cost model still prices W4A8 among "
-     "its own routes for the GGUF formats); measured at T = 32: with a native BF16 MMA the "
-     "32x128 tile's grid of one CTA a 128 rows left the "
-     "RTX 4090 32 CTAs on a 4096-row NVFP4 projection, 105.7 us a call at T = 32 against the "
-     "register MMA's 35.0 (24576 rows, 192 CTAs: 114.6 against 88.8); Qwen3.5-9B NVFP4 "
-     "--activations fast against exact (W4A8 against the register MMA at every verify call), "
-     "aggregate tok/s: MTP3 C = 8 RTX 4090 940.9 / 1256.2, DFlash7 C = 4 RTX 3090 453.5 / 616.4 "
-     "(#1253)",
+    {"w4a8_speed_narrow_tile: verify calls leave the 32-token tile", Basis::Measured,
+     "route_authorities.cpp",
+     "return !ask.prefill() && bf16_mma_native() && w4a8_schedule_info(route.schedule).block_m <= 32;",
+     32, "ad102:128sm, ga102:82sm", "RTX 4090, RTX 3090",
+     "a speed-profile call (MTP / DFlash verify, a decode batch) leaves W4A8's 32-token tile where "
+     "the BF16 MMA is native: its grid of one CTA a 128 rows left the RTX 4090 32 CTAs on a "
+     "4096-row NVFP4 projection, 105.7 us a call at T = 32 against the register MMA's 35.0 "
+     "(24576 rows, 192 CTAs: 114.6 against 88.8); Qwen3.5-9B NVFP4 --activations fast against "
+     "exact, aggregate tok/s: MTP3 C = 8 RTX 4090 940.9 / 1256.2, DFlash7 C = 4 RTX 3090 "
+     "453.5 / 616.4 (#1253); the prefill profile and the wider tiles keep W4A8, and the cost "
+     "model prices W4A8 on its own for the formats it prices",
      ""},
     // The other literals of route_authorities.cpp's rules. The bare 1 of the R8 table's gate and
     // the 9 / 16 below are NOT renamed to kR8DecodeTokens or a format constant: heuristic_r8 in
