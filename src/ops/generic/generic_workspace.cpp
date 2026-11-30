@@ -47,6 +47,11 @@ ActivationPlanes activation_planes(Route route, std::int32_t k, std::int32_t tok
         const auto t = static_cast<std::size_t>(tokens);
         return {t * static_cast<std::size_t>(k / 2), t * static_cast<std::size_t>(k / 16), 0};
     }
+    case Family::Fp8BlockMma: { // an E4M3 code a value, an FP32 scale a 128 (generic_fp8_block.cu)
+        const auto t = static_cast<std::size_t>(tokens);
+        return {t * static_cast<std::size_t>(k),
+                t * static_cast<std::size_t>(k / kFp8BlockK) * sizeof(float), 0};
+    }
     default:
         return {};
     }
@@ -59,7 +64,7 @@ std::size_t route_workspace_bytes(Route route, std::int32_t k, std::int32_t toke
     const bool r8_verify =
         route.family == Family::R8Mma && tokens >= 2 && tokens <= kR8VerifyTokens;
     if (route.family != Family::I8Mma && route.family != Family::W4a8Mma &&
-        route.family != Family::W4a4Mma && !r8_verify) {
+        route.family != Family::W4a4Mma && route.family != Family::Fp8BlockMma && !r8_verify) {
         return 0;
     }
     const ActivationPlanes planes = activation_planes(route, k, tokens);
@@ -131,12 +136,13 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
 } // namespace
 
 // The route planes, and a prefill call of a block-scaled FP8 weight on the E4M3 MMA (#1254): its
-// activation codes and scales (generic_fp8_block.h), which run() takes ahead of the route.
+// activation codes and scales (Fp8BlockMma's planes), sized wherever its rule can act.
 std::size_t workspace_capacity_bytes(const Problem& problem, const Weight* weight,
                                      std::int32_t min_tokens, std::int32_t max_tokens) {
     const std::size_t planes = route_planes_capacity_bytes(problem, weight, min_tokens, max_tokens);
     if (!fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, max_tokens)) return planes;
-    return std::max(planes, fp8_block_a8_workspace_bytes(problem.k, max_tokens));
+    return std::max(planes,
+                    route_workspace_bytes(Route{Family::Fp8BlockMma, 0}, problem.k, max_tokens));
 }
 
 namespace {

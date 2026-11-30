@@ -180,6 +180,9 @@ enum class Family : std::uint8_t {
     // generic_i8.cu: Q4 G64 weights with int8 activations scaled per 64 values, the code as the
     // MMA's unsigned operand, from 17 tokens (AllowA8).
     I8Mma,
+    // generic_fp8_block.cu: FP8 E4M3 weights with 128 x 128 block scales times E4M3 activations
+    // scaled per token and 128 values, on the E4M3 MMA (sm_89 on), prefill calls (AllowA8, #1254).
+    Fp8BlockMma,
 };
 
 struct Route {
@@ -205,6 +208,8 @@ bool operator==(Route a, Route b);
         return kGgmlMmqFacts;
     case Family::I8Mma:
         return kI8MmaFacts;
+    case Family::Fp8BlockMma:
+        return kFp8BlockMmaFacts;
     default:
         return {};
     }
@@ -656,6 +661,12 @@ struct R8Coverage {
 // A8); instruction; alignment (the codes or scales off 16 bytes, a Q5 high plane off 8, a Q6 one
 // off 16); extent (K or the padded K not whole 512-value runs).
 [[nodiscard]] ScheduleRefusal i8_refusal(int index, const Weight& weight, LinearPolicy policy);
+// The block-scaled FP8 tile (Fp8BlockMma, one schedule): an FP8_E4M3FN_B128_F32 weight in its
+// natural K order, K whole 128-value blocks, a policy that allows A8 (E4M3 activations), the E4M3
+// MMA, no route probe forcing A16 activations.
+[[nodiscard]] int fp8_block_schedule_count() noexcept;
+[[nodiscard]] ScheduleRefusal fp8_block_refusal(int index, const Weight& weight,
+                                                LinearPolicy policy);
 // The I8 family's coverage of a call of `tokens` tokens (#307): every schedule with its refusal
 // (compiled: every schedule for Q4 / Q5 / Q6 G64), and the family's pick, the tile with the
 // fewest weighted waves of those that fit the build (i8_route takes it where the weight is
@@ -1287,6 +1298,8 @@ struct CallLayout {
     int rows          = 0; // the call's output rows (SwiGLU: the gate's)
     int segments      = 1;
     Epilogue epilogue = Epilogue::Store;
+    int row_begin     = 0; // the call's first weight row
+    int up_offset     = 0; // SwiGLU: the up rows' offset from the gate's
     std::optional<std::size_t> workspace_free;
 };
 
@@ -1303,6 +1316,8 @@ enum class Demotion : std::uint8_t {
     KStep,         // the register MMA asked with K off its kernel's step: the scalar kernel
     GroupSums,     // a min-term register-MMA call without room for its group-sums plane: the same
                    // route with the MMA with ones (other bytes; ResolvedRoute::group_sums)
+    Fp8Layout,     // the FP8 block tile: rows, first row or up offset off its 128-row tiles (SwiGLU
+                   // 64), or x off 8 bytes / its stride off 4 values: the A16 route
 };
 [[nodiscard]] std::string_view demotion_name(Demotion demotion) noexcept;
 

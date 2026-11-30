@@ -75,6 +75,15 @@ FamilyCoverage other_family_coverage(Family family, const Weight& w, LinearPolic
     FamilyCoverage c;
     const bool nvfp4 = w.qtype == QType::NVFP4;
     switch (family) {
+    case Family::Fp8BlockMma:
+        c.declared = fp8_block_schedule_count();
+        for (int i = 0; i < c.declared; ++i) {
+            const ScheduleRefusal why = fp8_block_refusal(i, w, policy);
+            c.schedules.push_back({i, why});
+            c.compiled += w.qtype == QType::FP8_E4M3FN_B128_F32;
+            c.legal += why == ScheduleRefusal::None;
+        }
+        return c;
     case Family::W4a4Mma:
         c.declared = w4a4_schedule_names();
         for (int i = 0; i < c.declared; ++i) {
@@ -230,6 +239,11 @@ BuildManifest build_manifest() {
                 }
             });
     }
+    // generic_fp8_block.cu: the E4M3 MMA from sm_89 on; below it the build's tile never runs.
+    add(Family::Fp8BlockMma, fp8_block_schedule_count(), [&](int, ManifestSchedule& s) {
+        s.compiled     = m.arch == 0 || m.arch >= 89;
+        s.only_formats = {QType::FP8_E4M3FN_B128_F32};
+    });
     // generic_i8.cu compiles its kernels from sm_80 on (NINFERNO_I8_KERNELS); below, empty bodies.
     add(Family::I8Mma, i8_schedule_count(), [&](int i, ManifestSchedule& s) {
         s.compiled = m.arch == 0 || m.arch >= 80;

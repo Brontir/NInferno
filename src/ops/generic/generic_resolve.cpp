@@ -1,4 +1,5 @@
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/format_traits.h"
 
 #include "core/layout.h"
@@ -214,6 +215,8 @@ std::optional<RouteTile> route_tile(Route route, Epilogue epilogue, std::int32_t
         const auto s = i8_schedule_info(route.schedule);
         return RouteTile{s.block_n / sets, s.block_m, 1};
     }
+    case Family::Fp8BlockMma: // 128 weight rows (SwiGLU: 64 gate and 64 up) by 128 tokens
+        return RouteTile{kFp8BlockRows / sets, 128, 1};
     default:
         return std::nullopt;
     }
@@ -241,6 +244,8 @@ std::string_view demotion_name(Demotion demotion) noexcept {
         return "k_step";
     case Demotion::GroupSums:
         return "group_sums";
+    case Demotion::Fp8Layout:
+        return "fp8_layout";
     }
     return "none";
 }
@@ -248,7 +253,7 @@ std::string_view demotion_name(Demotion demotion) noexcept {
 Route workspace_free_route(Route selected, const Problem& problem, const Weight& weight,
                            std::int32_t tokens, bool prefill, bool workspace) {
     if ((selected.family == Family::W4a4Mma || selected.family == Family::W4a8Mma ||
-         selected.family == Family::I8Mma) &&
+         selected.family == Family::I8Mma || selected.family == Family::Fp8BlockMma) &&
         !workspace) {
         return heuristic_route(
             Problem{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue},
@@ -329,11 +334,22 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
         demote(a16(), staged ? Demotion::R8Fit : Demotion::Alignment);
     }
     if (route.family != Family::R8Mma) out.r8_prequantized = false;
+    // The FP8 block tile stores whole 128-row tiles (SwiGLU: 64 gate and 64 up rows) from a
+    // tile-aligned first row and up offset, and quantizes x in 8-byte words of a token stride of
+    // whole 4-value runs (fp8_block_a8_shape); another call runs A16.
+    if (route.family == Family::Fp8BlockMma) {
+        const int align = call.epilogue == Epilogue::SwiGlu ? kFp8BlockRows / 2 : kFp8BlockRows;
+        if (call.rows <= 0 || (call.rows % align) != 0 || (call.row_begin % align) != 0 ||
+            (call.epilogue == Epilogue::SwiGlu && (call.up_offset % align) != 0) ||
+            call.segments != 1 || !x16 || (call.ldx % 4) != 0) {
+            demote(a16(), Demotion::Fp8Layout);
+        }
+    }
     // The quantized-activation families take their planes from the workspace: given less than
     // they need, the call runs A16 (said as a demotion) instead of failing to allocate at the
     // launch. Without any workspace run() already took A16 (workspace_free_route).
     if ((route.family == Family::W4a4Mma || route.family == Family::W4a8Mma ||
-         route.family == Family::I8Mma) &&
+         route.family == Family::I8Mma || route.family == Family::Fp8BlockMma) &&
         call.workspace_free &&
         *call.workspace_free <
             executed_workspace_bytes(route, false, w.k, call.rows, call.epilogue, call.tokens)) {

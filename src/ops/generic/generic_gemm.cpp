@@ -730,6 +730,8 @@ std::vector<FamilyAlternative> family_alternatives(const Problem& problem, const
     take(Family::R8Mma, r8.family, r8.call);
     take(Family::W4a8Mma, w4a8_coverage(problem, w, tokens), R8CallRefusal::None);
     take(Family::I8Mma, i8_coverage(problem, w, tokens), R8CallRefusal::None);
+    take(Family::Fp8BlockMma, other_family_coverage(Family::Fp8BlockMma, w, problem.policy),
+         R8CallRefusal::None);
     take(Family::TiledMma, tiled_coverage(w), R8CallRefusal::None);
     take(Family::StagedMma, staged_coverage(w), R8CallRefusal::None);
     for (const Family f :
@@ -894,7 +896,9 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
                                  .rows           = call.rows,
                                  .segments       = args.segments,
                                  .epilogue       = call.epilogue,
-                                 .workspace_free = workspace_free(workspace)});
+                                 .workspace_free = workspace_free(workspace),
+                                 .row_begin      = call.row_begin,
+                                 .up_offset      = call.up_offset});
     route             = resolved.executed;
     const bool r8_pre = resolved.r8_prequantized;
     // A caller that sized its workspace short of ggml's route (said below, with every other
@@ -1135,6 +1139,12 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
                     stream);
         return;
     }
+    case Family::Fp8BlockMma:
+        if (workspace == nullptr) {
+            throw std::invalid_argument("generic FP8 block requires caller workspace");
+        }
+        launch_fp8_block_a8(call.epilogue, args, workspace, stream);
+        return;
     case Family::I8Mma: {
         if (workspace == nullptr) {
             throw std::invalid_argument("generic I8 requires caller workspace");
@@ -1174,26 +1184,6 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
     tune_dense(problem, call, stream);
-    // A prefill call of a block-scaled FP8 weight on the E4M3 MMA (#1254): the activation
-    // quantized per 128 values, ahead of the A16 route the selector names for the format.
-    if (prefill_routes_active() && workspace != nullptr && supports(*call.weight) &&
-        call.weight->k_order == nullptr &&
-        fp8_block_a8_admits(problem.qtype, policy, problem.k, call.x->ne[1])) {
-        validate_call(call);
-        const GemmArgs args = make_args(call);
-        const auto free     = workspace_free(workspace);
-        if (fp8_block_a8_shape(args, call.epilogue) && free &&
-            *free >= fp8_block_a8_workspace_bytes(problem.k, args.tokens)) {
-            if (released != nullptr) *released = false;
-            // A pin of another family (fp8_block_a8_admits) cannot take this call: the ledger
-            // notes it as the selector's pinned walk does, the A16 route the one it could take.
-            if (args.tokens >= kPrefillPinMinTokens && route_pins().prefill != PrefillRoute::Auto) {
-                note_prefill_pin(false, family_bit(PrefillRoute::A16));
-            }
-            launch_fp8_block_a8(call.epilogue, args, *workspace, stream);
-            return;
-        }
-    }
     const Route route =
         workspace_free_route(select_route(problem, *call.weight, call.x->ne[1], prefill_routes_active()),
                              problem, *call.weight, call.x->ne[1], prefill_routes_active(),

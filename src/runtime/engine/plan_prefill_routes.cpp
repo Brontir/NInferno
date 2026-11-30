@@ -26,6 +26,7 @@ PlanPrefillKernel kernel_of(generic::Family family) {
     case generic::Family::W4a8Mma:
         return PlanPrefillKernel::W4a8;
     case generic::Family::I8Mma:
+    case generic::Family::Fp8BlockMma:
     case generic::Family::R8Mma:
     case generic::Family::GgmlVec:
     case generic::Family::W4a4Mma:
