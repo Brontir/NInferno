@@ -1,6 +1,7 @@
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/format_traits.h"
 #include "ops/generic/format_requires.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/common/native_nvfp4.h"
 
 #include "core/device_class.h"
@@ -1173,6 +1174,26 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
     tune_dense(problem, call, stream);
+    // A prefill call of a block-scaled FP8 weight on the E4M3 MMA (#1254): the activation
+    // quantized per 128 values, ahead of the A16 route the selector names for the format.
+    if (prefill_routes_active() && workspace != nullptr && supports(*call.weight) &&
+        call.weight->k_order == nullptr &&
+        fp8_block_a8_admits(problem.qtype, policy, problem.k, call.x->ne[1])) {
+        validate_call(call);
+        const GemmArgs args = make_args(call);
+        const auto free     = workspace_free(workspace);
+        if (fp8_block_a8_shape(args, call.epilogue) && free &&
+            *free >= fp8_block_a8_workspace_bytes(problem.k, args.tokens)) {
+            if (released != nullptr) *released = false;
+            // A pin of another family (fp8_block_a8_admits) cannot take this call: the ledger
+            // notes it as the selector's pinned walk does, the A16 route the one it could take.
+            if (args.tokens >= kPrefillPinMinTokens && route_pins().prefill != PrefillRoute::Auto) {
+                note_prefill_pin(false, family_bit(PrefillRoute::A16));
+            }
+            launch_fp8_block_a8(call.epilogue, args, *workspace, stream);
+            return;
+        }
+    }
     const Route route =
         workspace_free_route(select_route(problem, *call.weight, call.x->ne[1], prefill_routes_active()),
                              problem, *call.weight, call.x->ne[1], prefill_routes_active(),
