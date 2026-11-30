@@ -32,7 +32,7 @@ if(NINFERNO_WITH_NVFP4)
     "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
   )
 elseif(NINFERNO_BUILD_ARCH GREATER_EQUAL 80)
-  # sm_80-89: the tiled KV4 kernel without the register transfer (instances.h), in the ops
+  # From sm_80 without the NVFP4 family: the tiled KV4 kernel without the register transfer (instances.h), in the ops
   # library (no setmaxnreg contract for RDC to break).
   ninferno_target_sources(ninferno_ops PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"

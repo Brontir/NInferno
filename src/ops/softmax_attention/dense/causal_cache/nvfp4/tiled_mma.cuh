@@ -119,7 +119,7 @@ __global__ __launch_bounds__(Schedule::kThreads, 1) void nvfp4_kv_tiled_mma_kern
     __syncthreads();
 
     if (tid < Schedule::kProducerThreads) {
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
+#ifndef NINFERNO_WITHOUT_NVFP4 // the native family's twelve producer warps (instances.h)
         asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;"
                      :
                      : "n"(Schedule::kProducerRegisters)
@@ -143,7 +143,7 @@ __global__ __launch_bounds__(Schedule::kThreads, 1) void nvfp4_kv_tiled_mma_kern
         return;
     }
 
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
+#ifndef NINFERNO_WITHOUT_NVFP4 // the native family's twelve producer warps (instances.h)
     asm volatile("setmaxnreg.inc.sync.aligned.u32 %0;"
                  :
                  : "n"(Schedule::kConsumerRegisters)

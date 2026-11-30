@@ -10,10 +10,10 @@
 namespace ninferno::ops::detail {
 namespace {
 constexpr int kGroupedPrefillMaxWidth = 192;
-// The warp-specialized tiled kernel is built with the native NVFP4 family (setmaxnreg) and on
-// sm_80-89 (four producer warps, mbarrier handoff; #1256: the grouped kernel ran 2.2-2.3x the BF16
-// tiled kernel's time there); Volta and Turing keep the parallel grouped tiles past the grouped
-// token tile.
+// The warp-specialized tiled kernel is built with the native NVFP4 family (setmaxnreg) and on any
+// other tree from sm_80 (four producer warps, mbarrier handoff; #1256: the grouped kernel
+// ran 2.2-2.3x the BF16 tiled kernel's time there); Volta and Turing keep the parallel grouped
+// tiles past the grouped token tile.
 constexpr bool kTiledKernel = kNativeNvfp4 || NINFERNO_BUILD_ARCH >= 80;
 } // namespace
 
