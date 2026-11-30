@@ -2049,7 +2049,8 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     run(ops::LinearPolicy::AllowA8, a8);
     const bool took   = generic::fp8_block_a8_call_count() != before;
     const bool expect = in_prefill && t >= generic::kPrefillBandMinTokens &&
-                        current_device_class().features.mma_fp8 && pin != ninferno::PrefillRoute::A16;
+                        current_device_class().features.mma_fp8 &&
+                        pin != ninferno::PrefillRoute::A16;
     int failures = 0;
     if (took != expect) {
         std::cerr << label << ": FP8 tile " << (took ? "ran" : "did not run") << ", expected "
@@ -2956,8 +2957,10 @@ int main() {
     }
     // Under a pin: W4A8 has no kernel of the format (the tile runs, the ledger notes the band), A16
     // keeps the A16 route.
-    failures += check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 313U, ninferno::PrefillRoute::W4a8);
-    failures += check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 317U, ninferno::PrefillRoute::A16);
+    failures +=
+        check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 313U, ninferno::PrefillRoute::W4a8);
+    failures +=
+        check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 317U, ninferno::PrefillRoute::A16);
     // BF16 at a K the staged schedules admit: they join the register-MMA routes' bytes.
     failures += check_invariance(bf16, Op::Linear, 136, 1088, ops::LinearPolicy::A16Only, 59U);
     failures += check_invariance(bf16, Op::SwiGlu, 136, 1088, ops::LinearPolicy::A16Only, 61U);
