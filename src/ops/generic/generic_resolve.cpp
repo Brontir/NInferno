@@ -334,11 +334,12 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
         demote(a16(), staged ? Demotion::R8Fit : Demotion::Alignment);
     }
     if (route.family != Family::R8Mma) out.r8_prequantized = false;
-    // The FP8 block tile's A16 stand-in: the prefill band's register MMA (the walk's answer for
-    // the A16Only problem under the prefill profile, one route a problem whatever the chunk).
+    // The FP8 block tile's A16 stand-in: the walk's answer for the A16Only problem under the
+    // prefill profile (auto_route, as --prefill-route a16 and an A16Only weight take it; tables
+    // and tuned bands included), one route a problem whatever the chunk.
     const auto fp8_a16 = [&] {
         const Problem problem{w.qtype, LinearPolicy::A16Only, call.rows, w.k, call.epilogue};
-        return x16 ? heuristic_route(problem, w, call.tokens, true) : Route{Family::Scalar, 0};
+        return x16 ? auto_route(problem, w, call.tokens, true) : Route{Family::Scalar, 0};
     };
     // The FP8 block tile stores whole 128-row tiles (SwiGLU: 64 gate and 64 up rows) from a
     // tile-aligned first row and up offset (segments through store_output), and quantizes x in

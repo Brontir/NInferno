@@ -88,6 +88,8 @@ const char* catalogue_family_name(Family f) {
         return "ggml-vec";
     case Family::I8Mma:
         return "i8";
+    case Family::Fp8BlockMma:
+        return "fp8b";
     }
     return "?";
 }
@@ -102,6 +104,7 @@ Activation activation_of(Family f) {
     case Family::GgmlMmq:
     case Family::GgmlVec:
     case Family::I8Mma:
+    case Family::Fp8BlockMma:
         return Activation::A8;
     case Family::RegisterMma:
     case Family::Scalar:
@@ -259,6 +262,7 @@ void check_invariance(const std::vector<Route>& routes, const std::string& board
         case Family::Scalar:
         case Family::GgmlVec:
         case Family::I8Mma:
+        case Family::Fp8BlockMma:
             if (!invariant)
                 fail(where + ": a family whose sums are a token's own is not invariant");
             break;
@@ -287,6 +291,7 @@ void check_workspace(const std::vector<Route>& routes, const std::string& board)
             case Family::W4a8Mma:
             case Family::I8Mma:
             case Family::GgmlVec:
+            case Family::Fp8BlockMma:
                 if (bytes == 0 && t >= 2) {
                     fail(where + " T=" + std::to_string(t) + ": an A8/A4 route with no workspace");
                 }
