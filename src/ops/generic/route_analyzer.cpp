@@ -922,7 +922,11 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
         // NG = 4 (17..32 columns) always launches one stage ahead (launch_format).
         const std::string ahead = T > 16 || ctas >= 2 * c.sms ? "1" : "2";
         r                       = section_row(c, "vhmma",
-                                              std::string(hf) + ' ' + E + ' ' + (T <= 8 ? "1" : T <= 16 ? "2" : "4") + ' ' + ahead);
+                                              std::string(hf) + ' ' + E + ' ' +
+                                                  (T <= 8    ? "1"
+                                                   : T <= 16 ? "2"
+                                                             : "4") +
+                                                  ' ' + ahead);
         depth                   = ahead == "1" ? 2.0 : 3.0;
     } else {
         const int R = ep == Epilogue::Store && std::ceil(n / 32) >= 4 * c.sms ? 4 : 1;
