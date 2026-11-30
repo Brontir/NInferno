@@ -2155,9 +2155,10 @@ std::optional<Route> staged_speed_route(const Problem& problem, const Weight& we
 
 namespace {
 
-// A call of 17..kVoltaHmmaMaxTokens tokens of a format Volta's HMMA kernel reads (whole K runs).
+// A call of 17..volta_hmma_max_tokens() tokens (none inside a prefill or the invariant profile) of
+// a format Volta's HMMA kernel reads (whole K runs).
 bool volta_hmma_band(const Weight& weight, std::int32_t tokens) {
-    return tokens >= kPrefillBandMinTokens && tokens <= kVoltaHmmaMaxTokens &&
+    return tokens >= kPrefillBandMinTokens && tokens <= volta_hmma_max_tokens() &&
            !current_features().mma_tensor && supports(weight) &&
            volta_hmma_codec(codec_of(weight)) &&
            weight.k % volta_hmma_k_multiple(codec_of(weight)) == 0;
@@ -2177,8 +2178,8 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // Through kVoltaHmmaMaxTokens a format the HMMA kernel reads keeps it (volta_hmma_route): it
     // reads the quantized weight once, where the tiled route's copy writes and reads it again as
     // f16 (GV100 MTP3 C = 8 verify at T = 32: the copy and its GEMM 82 % of the step, #1260).
-    // A prefill chunk of those widths sums in the HMMA kernel's order, a chunk of 33 tokens or
-    // more in the tiled route's: for these formats the prefill width invariance starts at 33.
+    // Only under the speed profile (verify): a prefill chunk (and the invariant profile) of 17
+    // tokens or more takes the tiled route, so the prefill width invariance still starts at 17.
     if (volta_hmma_band(weight, tokens)) return std::nullopt;
     if (volta_cutlass_only(codec_of(weight))) {
         // From 17 tokens, as the tiled formats: a prefill token's bytes do not depend on its call's
@@ -2215,7 +2216,7 @@ bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t 
 // vector kernel was up to 1.4x faster.
 std::optional<Route> volta_hmma_route(const Problem& problem, const Weight& weight,
                                       std::int32_t tokens) {
-    if (tokens < kVoltaHmmaMinTokens || tokens > kVoltaHmmaMaxTokens ||
+    if (tokens < kVoltaHmmaMinTokens || tokens > volta_hmma_max_tokens() ||
         current_features().mma_tensor || !supports(weight) || !volta_hmma_codec(codec_of(weight)) ||
         (weight.k % volta_hmma_k_multiple(codec_of(weight))) != 0) {
         return std::nullopt;

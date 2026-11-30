@@ -203,6 +203,11 @@ void launch_volta_gemv(WeightCodec codec, Epilogue epilogue, const GemmArgs& arg
 // where an int8 route takes it (volta_hmma_route), as at two to four.
 inline constexpr std::int32_t kVoltaHmmaMinTokens = 1;
 inline constexpr std::int32_t kVoltaHmmaMaxTokens = 32;
+// The widest call the HMMA kernel takes now: kVoltaHmmaMaxTokens under the speed profile (verify);
+// 16 inside a prefill or the invariant profile, where a call of 17 tokens or more takes the tiled
+// route so a prefill token's bytes do not depend on its chunk's width from 17 tokens on (the
+// prefill width invariance the token-invariance tests hold; #1274).
+[[nodiscard]] std::int32_t volta_hmma_max_tokens() noexcept;
 bool volta_hmma_codec(WeightCodec codec);
 // The K multiple a row needs: whole superblocks, or for Q8 G32 and NVFP4 whole 64-value runs.
 int volta_hmma_k_multiple(WeightCodec codec);
