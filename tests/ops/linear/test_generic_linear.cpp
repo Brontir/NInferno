@@ -1970,16 +1970,20 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
                        bool in_prefill, std::uint32_t seed,
                        ops::PrefillRoute pin = ops::PrefillRoute::Auto) {
     const ops::ScopedPrefillRoutes prefill(in_prefill);
+
     struct PinScope {
         explicit PinScope(ops::PrefillRoute p) {
             ops::RoutePins pins;
             pins.prefill = p;
             ops::set_route_pins(pins);
         }
+
         ~PinScope() { ops::set_route_pins(ops::RoutePins{}); }
+
         PinScope(const PinScope&)            = delete;
         PinScope& operator=(const PinScope&) = delete;
     } const pin_scope(pin);
+
     const std::int32_t rows_n        = gated(op) ? 2 * out_rows : out_rows;
     const HostWeight host            = make_weight(QType::FP8_E4M3FN_B128_F32, rows_n, k, seed);
     DeviceWeight device              = upload_weight(host);
