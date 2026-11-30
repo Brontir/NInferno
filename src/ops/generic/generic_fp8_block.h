@@ -21,7 +21,8 @@ inline constexpr int kFp8BlockRows = 128;
 // A call of this format, policy, K and token count takes the route: block-scaled FP8 under a
 // policy that allows int8/FP8 activations, a chip with the E4M3 MMA (DeviceFeatures::mma_fp8),
 // no route probe forcing A16, outside the invariant profile, K whole 128-value blocks and a
-// prefill-band width (kPrefillBandMinTokens). run() adds the prefill profile and the shape.
+// prefill-band width (kPrefillBandMinTokens), no --prefill-route a16 pin. run() adds the prefill
+// profile and the shape.
 [[nodiscard]] bool fp8_block_a8_admits(QType qtype, LinearPolicy policy, std::int32_t k,
                                        std::int32_t tokens);
 

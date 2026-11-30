@@ -2043,7 +2043,10 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     // E4M3 keeps 3 mantissa bits: an activation value is off by up to 1/16 of itself, a sum of K
     // products by a few percent of its size (A16 itself rounds the codes' BF16 products).
     const double rel_rms = sq_ref > 0.0 ? std::sqrt(sq_diff / sq_ref) : 0.0;
-    if (!std::isfinite(worst) || rel_rms > 0.05 || worst > 0.2 * peak) {
+    // SwiGLU adds the gate's and the up's errors and SiLU's slope: 0.05 * sqrt(2) there (a numpy
+    // model of the fixture: Store 2.6 % mean, SwiGLU 3.6 % mean, 4.9 % worst of 300 draws).
+    const double bound = op == Op::SwiGlu ? 0.07 : 0.05;
+    if (!std::isfinite(worst) || rel_rms > bound || worst > 0.2 * peak) {
         std::cerr << label << ": A8 vs A16 relative rms " << rel_rms << ", largest difference "
                   << worst << " of peak " << peak << "\n";
         ++failures;

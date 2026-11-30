@@ -195,6 +195,7 @@ NOT_DECIDING = {
     "src/ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_simt.cuh", "src/ops/gdn_input_proj/gdn_conv.cuh",
     "src/ops/gdn_input_proj/gdn_projected_conv.cu", "src/ops/gdn_input_proj/gdn_projected_conv.h",
     "src/ops/generic/segmented_gating.cu",  # kernel
+    "src/ops/generic/generic_fp8_block.cu",  # the FP8 tile's kernels; admission: generic_fp8_block.cpp
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,

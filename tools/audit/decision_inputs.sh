@@ -54,6 +54,7 @@ decision_patterns=(
   src/ops/generic/generic_rmma_decoders.h
   src/ops/generic/generic_rmma_describe.cpp
   src/ops/generic/generic_shared_bytes.h
+  src/ops/generic/generic_fp8_block.cpp
   src/ops/generic/generic_workspace.cpp
   src/ops/generic/ggml_mmq_host.cpp
   src/ops/generic/generic_ggml_host.cpp
