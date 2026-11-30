@@ -7,7 +7,7 @@ Every comparison with this engine: NInferno's ratio over it per measurement (abo
 | Speculation | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
 |---|---:|---:|---:|---:|---:|
 | off | **×1.00** (0.57–2.31) · 40/115 | **×1.00** (0.99–1.08) · 34/115 | ×1.00 (0.99–1.10) · 37/115 | **×1.00** (0.98–1.06) · 29/100 | **×1.00** (0.98–1.05) · 46/100 |
-| off, long answers | – | – | ×1.00 (0.99–1.00) · 24/71 | **×1.00** (1.00–1.00) · 15/71 | **×1.00** (0.99–1.01) · 27/71 |
+| off, long answers | – | – | ×1.00 (0.99–1.02) · 28/75 | **×1.00** (1.00–1.00) · 15/71 | **×1.00** (0.99–1.01) · 27/71 |
 | mtp ×3 | **×1.00** (0.99–2.29) · 32/89 | **×1.00** (0.95–1.06) · 24/89 | **×1.00** (0.98–1.06) · 30/89 | ×1.00 (0.95–1.18) · 41/78 | ×1.00 (0.96–1.60) · 47/78 |
 
 | GPU | Model | Weights | Speculation | KV | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 |
@@ -264,6 +264,7 @@ Every comparison with this engine: NInferno's ratio over it per measurement (abo
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.8-27B](../models/qwen3.8-27b.md) | NVFP4 | off | 16 | **×0.99** | ×1.00 | ×1.00 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.8-27B](../models/qwen3.8-27b.md) | NVFP4 | mtp ×3 | 16 | **×0.99** | ×1.00 | **×0.99** |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.8-27B](../models/qwen3.8-27b.md) | Qwen3.8-27B-UD-Q4_K_XL | off | 16 | **×0.99** | ×1.00 | **×0.99** |  |  |
+| [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.8-27B](../models/qwen3.8-27b.md) | Qwen3.8-27B-UD-Q4_K_XL | off, long answers | 16 |  |  | ×1.02 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.8-27B](../models/qwen3.8-27b.md) | Qwen3.8-27B-UD-Q4_K_XL | mtp ×3 | 16 | **×0.99** | **×1.00** | ×1.00 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.6-35B-A3B](../models/qwen3.6-35b-a3b.md) | AWQ | off | 16 | **×0.57** | **×1.00** | **×1.00** |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.6-35B-A3B](../models/qwen3.6-35b-a3b.md) | NVFP4 | off | 16 | **×0.99** | **×1.00** | **×1.00** |  |  |
@@ -274,12 +275,14 @@ Every comparison with this engine: NInferno's ratio over it per measurement (abo
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | NVFP4 | mtp ×3 | 16 | **×0.99** | ×1.00 | **×1.00** |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | AWQ | off | 16 | **×0.99** | ×1.00 | **×1.00** |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q4_K_M | off | 16 | **×0.99** | **×1.00** | **×1.00** |  |  |
+| [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q4_K_M | off, long answers | 16 |  |  | ×1.00 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q4_K_M | mtp ×3 | 16 | **×0.99** | **×1.00** | **×1.00** |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q4_K_S | off | 16 | **×1.00** | ×1.00 | ×1.00 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q4_K_S | mtp ×3 | 16 | ×1.00 | **×1.00** | ×1.00 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q6_K | off | 16 | **×1.00** | **×1.00** | **×1.00** |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q6_K | mtp ×3 | 16 | **×0.99** | **×1.00** | **×1.00** |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q8_0 | off | 16 | **×1.00** | ×1.00 | ×1.00 |  |  |
+| [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q8_0 | off, long answers | 16 |  |  | ×1.00 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-Q8_0 | mtp ×3 | 16 | **×1.00** | ×1.00 | ×1.00 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-UD-IQ2_M | off | 16 | **×1.00** | **×1.00** | **×1.00** |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-UD-IQ2_M | mtp ×3 | 16 | **×1.00** | **×1.00** | **×1.00** |  |  |
@@ -287,9 +290,10 @@ Every comparison with this engine: NInferno's ratio over it per measurement (abo
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-9B](../models/qwen3.5-9b.md) | Qwen3.5-9B-UD-Q4_K_XL | mtp ×3 | 16 | **×1.00** | **×1.00** | **×1.00** |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-4B](../models/qwen3.5-4b.md) | AWQ | off | 16 | **×1.00** | ×1.00 | ×1.00 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-4B](../models/qwen3.5-4b.md) | Qwen3.5-4B-Q4_K_M | off | 16 | **×1.00** | **×1.00** | **×1.00** |  |  |
+| [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-4B](../models/qwen3.5-4b.md) | Qwen3.5-4B-Q4_K_M | off, long answers | 16 |  |  | ×1.00 |  |  |
 | [Quadro GV100](../gpus/quadro-gv100.md) | [Qwen3.5-4B](../models/qwen3.5-4b.md) | Qwen3.5-4B-Q4_K_M | mtp ×3 | 16 | **×1.00** | **×1.00** | **×1.00** |  |  |
 
-<sub>Measured 2026-11-28 – 2026-11-29 · [methodology](../../methodology.md)</sub>
+<sub>Measured 2026-11-28 – 2026-11-30 · [methodology](../../methodology.md)</sub>
 
 <details><summary>Server flags of every row</summary>
 

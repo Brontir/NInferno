@@ -8,9 +8,9 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 |---|---|---:|---:|---:|---:|---:|
 | [NInferno exact](../engines/ninferno-exact.md) | off | ×3.67 (1.72–5.78) · 13/13 | ×1.26 (1.06–5.41) · 13/13 | ×1.29 (1.08–4.78) · 13/13 | ×1.15 (1.02–1.64) · 11/11 | ×1.12 (1.06–1.25) · 11/11 |
 | [NInferno exact](../engines/ninferno-exact.md) | off, long answers | – | – | ×1.34 (1.16–2.11) · 8/8 | ×1.29 (1.15–1.65) · 8/8 | ×1.21 (1.11–1.27) · 8/8 |
-| [NInferno exact](../engines/ninferno-exact.md) | mtp ×3 | ×3.73 (1.72–5.77) · 9/9 | ×1.12 (1.02–2.95) · 9/9 | ×1.15 (1.03–3.74) · 9/9 | ×1.45 (0.93–1.81) · 7/8 | ×1.55 (0.81–1.95) · 6/8 |
+| [NInferno exact](../engines/ninferno-exact.md) | mtp ×3 | ×3.74 (1.72–5.77) · 10/10 | ×1.12 (1.02–2.95) · 10/10 | ×1.15 (1.03–3.74) · 10/10 | ×1.45 (0.93–1.81) · 7/8 | ×1.55 (0.81–1.95) · 6/8 |
 | [NInferno int8](../engines/ninferno-int8.md) | off | **×1.00** (0.99–2.10) · 4/13 | ×1.00 (0.99–1.02) · 4/13 | ×1.00 (0.99–1.02) · 6/13 | **×1.00** (0.99–1.01) · 3/11 | **×1.00** (0.99–1.02) · 5/11 |
-| [NInferno int8](../engines/ninferno-int8.md) | off, long answers | – | – | ×1.00 (0.99–1.00) · 1/8 | **×1.00** (1.00–1.00) · 3/8 | **×1.00** (1.00–1.00) · 2/8 |
+| [NInferno int8](../engines/ninferno-int8.md) | off, long answers | – | – | ×1.00 (0.99–1.02) · 2/9 | **×1.00** (1.00–1.00) · 3/8 | **×1.00** (1.00–1.00) · 2/8 |
 | [NInferno int8](../engines/ninferno-int8.md) | mtp ×3 | **×1.00** (0.99–2.09) · 3/10 | **×1.00** (0.99–1.01) · 3/10 | **×1.00** (0.98–1.01) · 4/10 | ×1.00 (1.00–1.18) · 5/8 | ×1.01 (0.99–1.35) · 6/8 |
 | [llama.cpp](../engines/llama.cpp.md) | off | ×1.13 (0.46–1.18) · 21/23 | ×1.12 (1.03–1.69) · 23/23 | ×1.13 (1.04–1.86) · 23/23 | ×1.38 (1.15–1.97) · 23/23 | ×1.43 (1.12–1.80) · 17/17 |
 | [llama.cpp](../engines/llama.cpp.md) | off, KV 4 bits | **×0.97** (0.91–1.13) · 1/4 | ×1.30 (1.23–1.82) · 4/4 | ×1.14 (1.13–1.84) · 4/4 | ×1.64 (1.47–1.92) · 4/4 | ×1.54 (1.43–1.97) · 4/4 |
@@ -726,11 +726,11 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 
 **NVFP4** ([`nvidia/Qwen3.8-27B-NVFP4`](https://huggingface.co/nvidia/Qwen3.8-27B-NVFP4)) · speculation mtp ×3 · KV 16 bits
 
-| Measurement | NInferno | [NInferno int8](../engines/ninferno-int8.md) |
-|---|---:|---:|
-| Prefill 24K | 401 | 405 **×0.99** |
-| Decode @24K | 33.1 | 33.0 ×1.00 |
-| C=1 | 39.1 | 39.6 **×0.99** |
+| Measurement | NInferno | [NInferno exact](../engines/ninferno-exact.md) | [NInferno int8](../engines/ninferno-int8.md) |
+|---|---:|---:|---:|
+| Prefill 24K | 401 | 71.0 ×5.64 | 405 **×0.99** |
+| Decode @24K | 33.1 | 14.4 ×2.29 | 33.0 ×1.00 |
+| C=1 | 39.1 | 15.1 ×2.59 | 39.6 **×0.99** |
 
 **Qwen3.8-27B-UD-Q4_K_XL** ([`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) · speculation off · KV 16 bits
 
@@ -739,7 +739,7 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 | Prefill 24K | 410 | 71.0 ×5.78 | 413 **×0.99** | 895 **×0.46** | 348 ×1.18 | 881 **×0.47** |
 | Decode @24K | 27.9 | 5.2 ×5.41 | 27.9 ×1.00 | 20.1 ×1.39 | 24.8 ×1.12 | 25.6 ×1.09 |
 | C=1 | 28.7 | 6.0 ×4.78 | 29.0 **×0.99** | 25.0 ×1.15 | 28.1 ×1.02 |  |
-| C=1 long answers | 29.0 |  |  | 28.3 ×1.02 |  | 28.0 ×1.04 |
+| C=1 long answers | 29.0 |  | 28.4 ×1.02 | 28.3 ×1.02 |  | 28.0 ×1.04 |
 | C=4 | 85.9 |  |  | 72.7 ×1.18 | 44.6 ×1.93 |  |
 | C=4 long answers | 85.8 |  |  | 79.5 ×1.08 |  | 78.2 ×1.10 |
 | C=8 | 121 |  |  | 85.2 ×1.42 | 46.9 ×2.58 |  |

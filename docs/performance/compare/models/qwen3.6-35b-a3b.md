@@ -8,7 +8,7 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 |---|---|---:|---:|---:|---:|---:|
 | [NInferno exact](../engines/ninferno-exact.md) | off | ×2.54 (1.47–3.17) · 12/12 | ×1.22 (1.09–3.63) · 12/12 | ×1.20 (1.11–3.09) · 12/12 | ×1.18 (1.09–1.22) · 9/9 | ×1.12 (1.08–1.18) · 9/9 |
 | [NInferno exact](../engines/ninferno-exact.md) | off, long answers | – | – | ×1.18 (1.11–1.27) · 7/7 | ×1.18 (1.09–1.23) · 7/7 | ×1.13 (1.11–1.18) · 7/7 |
-| [NInferno exact](../engines/ninferno-exact.md) | mtp ×3 | ×2.55 (2.26–3.19) · 7/7 | ×1.15 (1.07–2.16) · 7/7 | ×1.18 (1.08–2.65) · 7/7 | ×1.61 (1.34–1.91) · 6/6 | ×1.70 (1.30–1.91) · 6/6 |
+| [NInferno exact](../engines/ninferno-exact.md) | mtp ×3 | ×2.53 (2.26–3.19) · 8/8 | ×1.15 (1.07–2.16) · 8/8 | ×1.18 (1.08–2.65) · 8/8 | ×1.61 (1.34–1.91) · 6/6 | ×1.70 (1.30–1.91) · 6/6 |
 | [NInferno int8](../engines/ninferno-int8.md) | off | **×1.00** (0.57–1.41) · 4/12 | **×1.00** (1.00–1.08) · 5/12 | **×1.00** (0.99–1.10) · 4/12 | ×1.00 (1.00–1.03) · 5/9 | ×1.00 (1.00–1.00) · 5/9 |
 | [NInferno int8](../engines/ninferno-int8.md) | off, long answers | – | – | **×1.00** (1.00–1.00) · 3/7 | **×1.00** (1.00–1.00) · 3/7 | ×1.00 (1.00–1.00) · 4/7 |
 | [NInferno int8](../engines/ninferno-int8.md) | mtp ×3 | **×1.00** (0.99–1.40) · 3/8 | **×1.00** (1.00–1.00) · 4/8 | ×1.00 (1.00–1.01) · 5/8 | **×1.00** (0.95–1.01) · 2/6 | ×1.00 (0.97–1.02) · 4/6 |
@@ -556,11 +556,11 @@ Tokens per second; beside each other engine, NInferno's ratio over it (above 1 N
 
 **NVFP4** ([`nvidia/Qwen3.6-35B-A3B-NVFP4`](https://huggingface.co/nvidia/Qwen3.6-35B-A3B-NVFP4)) · speculation mtp ×3 · KV 16 bits
 
-| Measurement | NInferno | [NInferno int8](../engines/ninferno-int8.md) |
-|---|---:|---:|
-| Prefill 24K | 1,007 | 1,014 **×0.99** |
-| Decode @24K | 93.5 | 93.5 **×1.00** |
-| C=1 | 117 | 117 ×1.00 |
+| Measurement | NInferno | [NInferno exact](../engines/ninferno-exact.md) | [NInferno int8](../engines/ninferno-int8.md) |
+|---|---:|---:|---:|
+| Prefill 24K | 1,007 | 434 ×2.32 | 1,014 **×0.99** |
+| Decode @24K | 93.5 | 50.4 ×1.85 | 93.5 **×1.00** |
+| C=1 | 117 | 59.1 ×1.97 | 117 ×1.00 |
 
 **Qwen3.6-35B-A3B-UD-Q4_K_M** ([`unsloth/Qwen3.6-35B-A3B-MTP-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF)) · speculation off · KV 16 bits
 
