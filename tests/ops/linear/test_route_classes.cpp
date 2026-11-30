@@ -436,6 +436,7 @@ generic::ScheduleRefusal family_refusal(generic::Route r, const Weight& w, Linea
     case Family::GgmlMmq:
     case Family::GgmlVec: return generic::ggml_refusal(r.family, r.schedule, w, policy);
     case Family::I8Mma: return generic::i8_refusal(r.schedule, w, policy);
+    case Family::Fp8BlockMma: return generic::fp8_block_refusal(r.schedule, w, policy);
     case Family::Scalar: break;
     }
     return generic::ScheduleRefusal::None;
@@ -504,6 +505,7 @@ void check_manifest_lists(const generic::BuildManifest& manifest, Fail&& fail) {
         {Family::GgmlMmq, 1},
         {Family::GgmlVec, generic::ggml_vec_schedule_count()},
         {Family::I8Mma, generic::i8_schedule_count()},
+        {Family::Fp8BlockMma, generic::fp8_block_schedule_count()},
     };
     for (const auto& [family, count] : declared) {
         if (seen[family] != count) {
@@ -726,6 +728,7 @@ int run_summation_orders() {
         {generic::Family::StagedMma, generic::staged_schedule_count()},
         {generic::Family::R8Mma, generic::r8_schedule_count()},
         {generic::Family::I8Mma, generic::i8_schedule_count()},
+        {generic::Family::Fp8BlockMma, generic::fp8_block_schedule_count()},
         {generic::Family::Nvfp4TiledMma, generic::nvfp4_tiled_schedule_count()},
         {generic::Family::GgmlMmq, 1},
         {generic::Family::GgmlVec, generic::ggml_vec_schedule_count()},

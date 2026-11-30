@@ -130,6 +130,7 @@ struct FamilyCount {
 };
 
 int one_schedule() { return 1; }
+int fp8_block_schedules() { return generic::fp8_block_schedule_count(); }
 
 const FamilyCount kCatalogue[] = {
     {Family::RegisterMma, 20, generic::rmma_schedule_count},
@@ -143,10 +144,11 @@ const FamilyCount kCatalogue[] = {
     {Family::GgmlMmq, 1, one_schedule},
     {Family::GgmlVec, 2, generic::ggml_vec_schedule_count},
     {Family::I8Mma, 3, generic::i8_schedule_count},
+    {Family::Fp8BlockMma, 1, fp8_block_schedules},
 };
 
 // The last family is the last of the enumeration: a family added makes this fail to compile.
-static_assert(static_cast<std::size_t>(Family::I8Mma) + 1 == std::size(kCatalogue));
+static_assert(static_cast<std::size_t>(Family::Fp8BlockMma) + 1 == std::size(kCatalogue));
 
 // Every (family, schedule) of this build, after the pinned counts have been compared with the
 // implementation's.
