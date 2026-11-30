@@ -1306,5 +1306,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Byte rule.** Not exact against the emulated kernel (f16 K and Q operands instead of FP32
   emulation of BF16; Qwen 3.5's q_norm / k_norm keep them in f16 range): the KLD bound on the
   quick corpus, and `ninferno_softmax_attention_test`'s conformance points against FP64.
-- **A/B.** Not run yet.
-- **Decision.** Open.
+- **A/B** (master 29b6db1e0 against b4b076ed1, ABBA, the C1 long-prefill job on the GV100):
+  prefill 1311 / 1251 -> 2543 / 2536 tok/s (+98 %). Accepted: past the +60 % bound; the
+  prediction's lower bound (2600) was 2 % high.
+- **Decision.** Kept (PR #1277).
