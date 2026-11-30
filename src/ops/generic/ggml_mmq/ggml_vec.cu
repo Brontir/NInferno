@@ -757,7 +757,8 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
 #pragma unroll
             for (int j = 0; j < TC; ++j) {
                 // A padded column reads the plane at its eight-column offset (vec_activation_bytes
-                // holds it) and is never stored: the loads are T 8's, constant offsets unpredicated.
+                // holds it) and is never stored: the loads are T 8's, constant offsets
+                // unpredicated.
                 const float2 ds = __half22float2(p.ds[std::int64_t(j) * slices + s]);
                 d[j]            = ds.x;
                 sum[j]          = ds.y;

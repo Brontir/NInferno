@@ -55,12 +55,15 @@ std::size_t activation_bytes(int k, int columns) {
 }
 
 std::size_t vec_activation_bytes(int k, int columns) {
-    const std::size_t bytes = vec_scales_offset(k, columns) + std::size_t(columns) * (k / 32) * kHalf2Bytes;
+    const std::size_t bytes =
+        vec_scales_offset(k, columns) + std::size_t(columns) * (k / 32) * kHalf2Bytes;
     // The vector kernel runs 6 and 7 columns as 8 (ggml_vec.cu vec_kernel, #1236): its padded
-    // columns read codes and scales at the eight-column offsets, never stored; the plane holds them.
+    // columns read codes and scales at the eight-column offsets, never stored; the plane holds
+    // them.
     if (columns != 6 && columns != 7) return bytes;
-    return std::max(bytes, std::max(std::size_t(k) * 8,
-                                    vec_scales_offset(k, columns) + std::size_t(8) * (k / 32) * kHalf2Bytes));
+    return std::max(bytes,
+                    std::max(std::size_t(k) * 8, vec_scales_offset(k, columns) +
+                                                     std::size_t(8) * (k / 32) * kHalf2Bytes));
 }
 
 std::size_t fixup_bound(int columns) {
