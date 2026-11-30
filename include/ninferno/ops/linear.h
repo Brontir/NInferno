@@ -149,7 +149,7 @@ enum class DrafterOp { Linear, LinearAdd, LinearSwiGlu, Generic };
  * problem, T and the route profile. A build without the native NVFP4 kernels runs every NVFP4
  * call on the generic path: A16, or under AllowA8/AllowA4 int8 activations (W4A8 from 17 tokens,
  * R8 at decode). Where the BF16 MMA is native, a speed-profile call (decode batch, speculative
- * verify) leaves W4A8's 32-token tile and keeps W4A8 only on its wider tiles.
+ * verify) of 17-32 tokens runs the A16 register MMA, and W4A8 from 33 tokens.
  *
  * @par Workspace
  * `workspace` is caller-owned call-scoped transient storage sized by

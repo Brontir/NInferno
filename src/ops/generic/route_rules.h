@@ -849,13 +849,14 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "RTX 4090, RTX 4070 Ti, RTX 4060 Ti, RTX 3090, RTX 3060",
      "a speed-profile call (MTP / DFlash verify, a decode batch) leaves W4A8's 32-token tile where "
      "the BF16 MMA is native: its grid of one CTA a 128 rows left the RTX 4090 32 CTAs on a "
-     "4096-row NVFP4 projection, 105.7 us a call at T = 32 against the register MMA's 35.0 "
+     "4096-row NVFP4 projection, 105.7 us a call at T = 32 against the register MMA's tile under "
+     "--activations exact, 35.0 "
      "(24576 rows, 192 CTAs: 114.6 against 88.8); Qwen3.5-9B NVFP4 --activations fast against "
      "exact, aggregate tok/s: MTP3 C = 8 RTX 4090 940.9 / 1256.2, DFlash7 C = 4 RTX 3090 "
      "453.5 / 616.4 (#1253); master against the rule, aggregate tok/s: RTX 3090 DFlash7 C = 4 "
      "454.3 -> 692.0, RTX 3060 MTP3 C = 8 309.6 -> 403.0, RTX 4060 Ti DFlash7 C = 4 327.9 -> "
-     "369.7, "
-     "RTX 4070 Ti MTP3 C = 8 588.0 -> 628.3 (the 34-SM chip gains too: 32 CTAs a wave there); "
+     "369.7 (the 34-SM chip gains too: 32 CTAs a wave there), "
+     "RTX 4070 Ti MTP3 C = 8 588.0 -> 628.3; "
      "the prefill profile and the wider tiles keep W4A8, and the cost "
      "model prices W4A8 on its own for the formats it prices",
      ""},

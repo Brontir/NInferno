@@ -1844,7 +1844,7 @@ int check_nvfp4_a8_routes() {
     no_divisor.input_scale_divisor = 0.0F;
     const generic::Problem p8{QType::NVFP4, a8, 384, 1024, generic::Epilogue::Store};
     const generic::Problem p4{QType::NVFP4, a4, 384, 1024, generic::Epilogue::Store};
-    for (const std::int32_t t : {1, 4, 16, 17, 64, 200}) {
+    for (const std::int32_t t : {1, 4, 16, 17, 32, 33, 64, 200}) {
         const generic::Route r8  = generic::select_route(p8, dw.weight, t, false);
         const generic::Route r8p = generic::select_route(p8, dw.weight, t, true);
         const generic::Route r4  = generic::select_route(p4, dw.weight, t, false);
