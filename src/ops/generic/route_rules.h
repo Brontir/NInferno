@@ -419,11 +419,12 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "FP32 GEMV and the same token in a wider call the HMMA kernel (test_moe)",
      ""},
     {"kVoltaHmmaMaxTokens", Basis::Measured, "generic_gemm_internal.h",
-     "inline constexpr std::int32_t kVoltaHmmaMaxTokens = 16;", 16, "gv100:80sm", "V100",
-     "the verify widths (Q4_K / Q5_K / Q6_K, Q8 G32 and NVFP4); Quadro GV100 Qwen3.8 27B "
-     "UD-Q4_K_XL: the "
+     "inline constexpr std::int32_t kVoltaHmmaMaxTokens = 32;", 32, "gv100:80sm", "V100",
+     "the verify widths (Q4_K / Q5_K / Q6_K, Q8 G32 and NVFP4) up to 32 columns, the kernel's "
+     "widest (four column groups, two at a time); Quadro GV100 Qwen3.8 27B UD-Q4_K_XL: the "
      "register MMA at T = 5..16 about 0.5 ms a call against 0.08 for the vector kernel at T = 4; "
-     "C8 aggregate 37.3 tok/s against C4 86.3",
+     "C8 aggregate 37.3 tok/s against C4 86.3; Qwen3.5-9B Q4_K_M MTP3 C = 8 (verify T = 32): "
+     "the tiled route's f16 copy and its GEMM 82 % of the kernel time, 174.7 tok/s (#1260)",
      ""},
     // --- The vector kernel's verify widths ---
     {"kVecRuleMaxTokens", Basis::PlacedBetweenMeasured, "generic_select.cpp",

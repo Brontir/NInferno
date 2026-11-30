@@ -559,9 +559,9 @@ bool timed_band(const Problem& problem, const Weight& weight, std::int32_t t, Ro
     // A8 prefill of a weight W4A4 does not take (every NVFP4 weight without the native NVFP4
     // kernels; with them, a policy that allows A8 but not A4). Only those bands are timed.
     if (weight.qtype == QType::NVFP4 && base.family != Family::W4a8Mma) return false;
-    // Without tensor mma.sync (Volta) the tiled kernel takes the width before any band
-    // (volta_tiled_route): a band timed there is never dispatched.
-    if (volta_tiled_route(weight, problem.policy, t)) return false;
+    // Without tensor mma.sync (Volta) the tiled or the HMMA kernel takes the width before any band
+    // (volta_fixed_route): a band timed there is never dispatched.
+    if (volta_fixed_route(problem, weight, t)) return false;
     return prefill_candidates(base, weight, problem.policy).size() >= 2;
 }
 

@@ -2159,9 +2159,16 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // dp4a over warp shuffles (ops/common/mma.cuh), while the tiled kernel issues the tensor cores'
     // own mma.m8n8k4 (generic_tiled.cuh): a call of 17 tokens or more whose format has a tiled
     // codec takes it whatever the policy allows (f16 activations, not int8 ones). Decode and verify
-    // (T <= 16) keep their routes, so the switch is at T = 17.
+    // (T <= 16) keep their routes, so the switch is at T = 17; the HMMA kernel's formats at 33.
     if (tokens < kPrefillBandMinTokens || current_features().mma_tensor || !supports(weight))
         return std::nullopt;
+    // Through kVoltaHmmaMaxTokens a format the HMMA kernel reads keeps it (volta_hmma_route): it
+    // reads the quantized weight once, where the tiled route's copy writes and reads it again as f16
+    // (GV100 MTP3 C = 8 verify at T = 32: the copy and its GEMM 82 % of the step, #1260).
+    if (tokens <= kVoltaHmmaMaxTokens && volta_hmma_codec(codec_of(weight)) &&
+        weight.k % volta_hmma_k_multiple(codec_of(weight)) == 0) {
+        return std::nullopt;
+    }
     if (volta_cutlass_only(codec_of(weight))) {
         // From 17 tokens, as the tiled formats: a prefill token's bytes do not depend on its call's
         // width (a narrower call on another route summed in another order).
@@ -2177,7 +2184,7 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     return std::nullopt;
 }
 
-// Without tensor mma.sync (Volta) a call of 1..16 tokens of Q4_K / Q5_K / Q6_K, Q8 G32 or NVFP4
+// Without tensor mma.sync (Volta) a call of 1..32 tokens of Q4_K / Q5_K / Q6_K, Q8 G32 or NVFP4
 // takes the HMMA kernel (generic_volta_hmma.cu): it runs as a register-MMA route (run_route
 // launches it in place of the emulated tiles, volta_hmma_takes), f16 activations as the tiled
 // route's from 17 tokens. Its alternatives grow with T on Volta's CUDA cores: the register MMA's
