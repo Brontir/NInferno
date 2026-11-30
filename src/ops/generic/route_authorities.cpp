@@ -99,9 +99,11 @@ const char* lab_volta_verify() {
     static const char* v = std::getenv("NINFERNO_LAB_VOLTA_VERIFY");
     return v != nullptr ? v : "";
 }
+
 bool lab_volta_verify_call(const Ask& ask) {
     return !ask.prefill() && ask.tokens >= kPrefillBandMinTokens && ask.tokens <= 32 &&
-           (std::strcmp(lab_volta_verify(), "hmma") == 0 || std::strcmp(lab_volta_verify(), "mmq") == 0);
+           (std::strcmp(lab_volta_verify(), "hmma") == 0 ||
+            std::strcmp(lab_volta_verify(), "mmq") == 0);
 }
 
 std::optional<RouteAnswer> volta_tiled(const Ask& ask, const Problem& problem,
