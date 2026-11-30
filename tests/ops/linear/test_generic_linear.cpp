@@ -1032,8 +1032,8 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
         return 1;
     }
     const std::pair<std::int32_t, std::int32_t> windows[] = {
-        {0, 1}, {6, 1}, {0, 2}, {3, 2}, {0, 3}, {5, 4}, {0, 7}, {9, 8}, {0, 9}, {1, 13}, {7, 15},
-        {0, 16}, {3, 17}, {5, 24}, {8, 31}, {0, 32}, {8, 32}};
+        {0, 1},  {6, 1},  {0, 2},  {3, 2},  {0, 3},  {5, 4},  {0, 7},  {9, 8}, {0, 9},
+        {1, 13}, {7, 15}, {0, 16}, {3, 17}, {5, 24}, {8, 31}, {0, 32}, {8, 32}};
     for (const auto [offset, t] : windows) {
         // A call with an int8 route keeps it through four tokens (volta_hmma_route).
         if (policy == ops::LinearPolicy::AllowA8 && t <= 4) continue;
