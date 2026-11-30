@@ -2,6 +2,7 @@
 #include "ops/generic/generic_w4a4.cuh"
 
 #include "core/device.h"
+#include "core/per_device.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/common/arch_limits.h"
 #include "ops/generic/generic_schedules.h"
@@ -24,10 +25,12 @@ void launch_schedule(const GemmArgs& args, W4a4Activation act, cudaStream_t stre
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, (w4a4_kernel<S, E>)));
-        describe_kernel(*described, attributes, grid, S::kThreads, 0, false);
+        describe_kernel(*described, attributes, grid, S::kThreads, S::kSharedBytes, false);
         return;
     }
-    w4a4_kernel<S, E><<<grid, S::kThreads, 0, stream>>>(args, act);
+    static ::ninferno::PerDevice<bool> sized;
+    ::ninferno::allow_dynamic_smem(sized, w4a4_kernel<S, E>, S::kSharedBytes);
+    w4a4_kernel<S, E><<<grid, S::kThreads, S::kSharedBytes, stream>>>(args, act);
     CUDA_CHECK(cudaGetLastError());
 }
 
