@@ -40,6 +40,10 @@ struct DrafterStateShape {
     friend bool operator==(const DrafterStateShape&, const DrafterStateShape&) = default;
 };
 
+// Gemma 4's split prefill width (gemma4::kRingCallTokens, held equal by a static_assert in
+// models/gemma4/program_family.cpp): the planners outside the family read it from here.
+inline constexpr std::uint32_t kGemma4RingCallTokens = 256;
+
 struct StateShape {
     StateFamily family = StateFamily::Qwen35;
     // Full-attention layers with keys and values of their own (one geometry for all of them).
@@ -51,6 +55,10 @@ struct StateShape {
     std::int32_t sliding_kv_heads = 0;
     std::int32_t sliding_head_dim = 0;
     std::uint32_t window          = 0;
+    // The widest call a sliding ring takes from a prefill chunk where the family splits its sliding
+    // layers' prefill into calls of at most this many columns (Gemma 4, gemma4::kRingCallTokens);
+    // 0: the whole chunk (ring_widest_call).
+    std::uint32_t ring_call = 0;
     // Recurrent mixers: GatedDeltaNet (value heads x value width, key heads x key width) or Mamba2
     // (heads x head width; key_heads the groups, key_dim the state), and GatedDeltaNet's
     // convolution kernel (Mamba2's layout keeps its own three rows: 0).

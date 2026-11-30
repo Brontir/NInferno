@@ -152,7 +152,13 @@ Target::Target(const Model& model, DeviceContext& device, DeviceArena& work,
         // that size even when the context is shorter: the attention op needs window + T - 1
         // slots for a T-token pass whatever the context (a 1024-token context with a 512 chunk
         // failed its first prefill with a 1024-slot ring).
-        const std::int32_t capacity = sliding ? c.sliding_window + prefill_chunk : max_context;
+        // A split prefill (Config::splits_ring_calls) writes and reads a sliding ring at most
+        // kRingCallTokens columns a call.
+        const std::int32_t ring_call =
+            c.splits_ring_calls()
+                ? std::min(prefill_chunk, static_cast<std::int32_t>(kRingCallTokens))
+                : prefill_chunk;
+        const std::int32_t capacity = sliding ? c.sliding_window + ring_call : max_context;
         plane[i] = kv_.size();
         kv_.push_back(allocate_kv_planes(g.head_dim, capacity, g.kv_heads,
                                          sliding ? c.sliding_window : 0,
@@ -236,6 +242,12 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
     }
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
     const std::int32_t row_tokens = t / batch;
+    // A split prefill's rings hold kRingCallTokens columns beyond the window (Config::
+    // splits_ring_calls); only a one-row call splits, so a batched call must fit them whole.
+    if (batch > 1 && c_.splits_ring_calls() &&
+        row_tokens > static_cast<std::int32_t>(kRingCallTokens)) {
+        throw std::logic_error("Gemma 4 forward: a batched call wider than the sliding rings hold");
+    }
     const Tensor attention_pos    = batch == 1 ? pos : pos.view({row_tokens, batch});
     const auto eps       = c_.rms_norm_eps;
     const bool dump      = dumping(s);
@@ -324,7 +336,15 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             }
             // Norms, RoPE and v_norm in one launch; keys and values land in this layer's cache
             // slots directly.
-            if (c_.owns_kv(i)) {
+            // A sliding layer of a split prefill (Config::splits_ring_calls) prepares and attends
+            // kRingCallTokens columns at a time below, so its ring holds window +
+            // kRingCallTokens - 1 rows: each step's writes overwrite only keys older than the
+            // window of its first query. An image block stays one call (its soft tokens see one
+            // another), as does a batched call (T/B columns a row).
+            const auto split      = static_cast<std::int32_t>(kRingCallTokens);
+            const bool split_ring = batch == 1 && !kv.image_block && c_.splits_ring_calls() &&
+                                    layer.kind == LayerKind::Sliding && t > split;
+            if (c_.owns_kv(i) && !split_ring) {
                 ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, layer.query_norm, layer.key_norm,
                                         eps, pos, g.rope_theta, g.rotary_pairs, q, kv.layers[i], s,
                                         qkv_released);
@@ -337,7 +357,29 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                     ops::gemma4_attention_batch_workspace_bytes(
                         work_, batch, d, c_.query_heads, g.kv_heads, envelope, kv.layers[i].window),
                     256)));
-                if (batch == 1) {
+                if (split_ring) {
+                    // Near-equal steps of at most kRingCallTokens columns, every one wider than
+                    // the decode widths (gemma4_attention takes its decode kernel at 16 columns
+                    // or fewer, other bytes than the prefill kernel's): t > 256 makes each step
+                    // more than 128 columns.
+                    const std::int32_t steps = (t + split - 1) / split;
+                    std::int32_t j           = 0;
+                    for (std::int32_t step = 0; step < steps; ++step) {
+                        const std::int32_t n  = t / steps + (step < t % steps ? 1 : 0);
+                        Tensor q_step         = q.slice(2, j, n);
+                        Tensor context_step   = context.slice(2, j, n);
+                        const Tensor pos_step = pos.slice(0, j, n);
+                        ops::gemma4_qkv_prepare(
+                            q_src.slice(1, j, n), k_src.slice(1, j, n), v_src.slice(1, j, n), d,
+                            layer.query_norm, layer.key_norm, eps, pos_step, g.rope_theta,
+                            g.rotary_pairs, q_step, kv.layers[i], s, step == 0 && qkv_released);
+                        ops::gemma4_attention(
+                            q_step, pos_step, kv.layers[i], c_.attention_scale,
+                            ops::Gemma4AttentionEnvelope{envelope.max_visible_keys, n}, scratch,
+                            context_step, s, ops::Gemma4AttentionMask::Causal);
+                        j += n;
+                    }
+                } else if (batch == 1) {
                     const auto mask = kv.image_block && kv.layers[i].window > 0
                                           ? ops::Gemma4AttentionMask::Block
                                           : ops::Gemma4AttentionMask::Causal;
