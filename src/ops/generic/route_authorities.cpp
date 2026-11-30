@@ -195,6 +195,19 @@ Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight)
     return out;
 }
 
+// The W4A8 tile a speed-profile call (a speculative verify round, a decode batch) leaves where the
+// BF16 MMA is native: the 32-token tile, whose grid is one CTA a 128 rows. A 4096-row projection
+// gives a 128-SM RTX 4090 32 CTAs (105.7 us a call at T = 32 against the register MMA's 35.0 us;
+// 24576 rows, 192 CTAs: 114.6 against 88.8). End to end, Qwen3.5-9B NVFP4 under --activations
+// fast took it at every verify call and lost to the register MMA's --activations exact: MTP3 at
+// C = 8 (T 32) on the RTX 4090 940.9 against 1256.2 tok/s, DFlash7 at C = 4 on the RTX 3090 453.5
+// against 616.4 (#1253). The tile's own evidence (heuristic_w4a8: 17..32, RTX 5080) ranks it
+// against 64x64 only: both were 1.05-1.57x the best of the seven routes timed there. The prefill
+// profile, the wider tiles and an emulated BF16 MMA (Volta, Turing) keep W4A8.
+bool w4a8_speed_narrow_tile(const Ask& ask, Route route) {
+    return !ask.prefill() && bf16_mma_native() && w4a8_schedule_info(route.schedule).block_m <= 32;
+}
+
 // The int8 calls the route tables stand aside for: a W4A8 problem of 17 tokens or more takes the
 // W4A8 heuristic (route tables hold A16 schedules only: compute_class keys these formats as a16
 // whatever the policy), an R8 call likewise, and ggml's kernels stand in for the heuristic only.
@@ -429,7 +442,10 @@ std::optional<RouteAnswer> i8_rule(const Ask& ask, const Problem& problem, const
 std::optional<RouteAnswer> w4a8_rule(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (ask.tokens < kPrefillBandMinTokens || !allows_w4a8(weight, problem.policy))
         return std::nullopt;
-    if (const auto r = w4a8_route(problem, weight, ask.tokens)) return by_rule(*r, "w4a8-rule");
+    if (const auto r = w4a8_route(problem, weight, ask.tokens)) {
+        if (w4a8_speed_narrow_tile(ask, *r)) return std::nullopt;
+        return by_rule(*r, "w4a8-rule");
+    }
     return std::nullopt;
 }
 

@@ -1824,15 +1824,16 @@ int check_mmq_code_sums(const Format& f) {
 }
 
 // NVFP4 under a policy that allows A8 but not A4 (a W4A16 checkpoint under --activations int8):
-// the generic W4A8 from 17 tokens on every build, the tiled route there without tensor mma.sync
-// (Volta: volta_tiled_route), decode and verify widths unchanged; the same
-// weight under AllowA4 (it carries its activation divisor) keeps W4A4 where the build has it and
-// is never W4A8's there, nor is it without a divisor (A16 then, as before). Through the public
-// entry points the shapes the native NVFP4 plans own (sm_120a: linear 1024x2816, linear_add
-// 5120x6144, linear_swiglu 34816x5120) leave their plans for it inside a prefill only: the call
-// quantizes x into the W4A8 planes of the workspace the capacity query sized, and answers against
-// the oracle of the int8 x; outside one (a verify of 17 columns or more) the plan runs and reads no
-// planes.
+// the generic W4A8 from 17 tokens on every build under the prefill profile, under the speed profile
+// (a verify of 17 columns or more) past its 32-token tile or where the BF16 MMA is emulated
+// (route_authorities.cpp w4a8_speed_narrow_tile, #1253), the tiled route there without tensor
+// mma.sync (Volta: volta_tiled_route), decode and verify widths below 17 unchanged; the same weight
+// under AllowA4 (it carries its activation divisor) keeps W4A4 where the build has it and is never
+// W4A8's there, nor is it without a divisor (A16 then, as before). Through the public entry points
+// the shapes the native NVFP4 plans own (sm_120a: linear 1024x2816, linear_add 5120x6144,
+// linear_swiglu 34816x5120) leave their plans for it inside a prefill only: the call quantizes x
+// into the W4A8 planes of the workspace the capacity query sized, and answers against the oracle of
+// the int8 x; outside one (a verify of 17 columns or more) the plan runs and reads no planes.
 int check_nvfp4_a8_routes() {
     int failures          = 0;
     const Format& nvfp4   = format_of(QType::NVFP4);
@@ -1845,16 +1846,24 @@ int check_nvfp4_a8_routes() {
     const generic::Problem p8{QType::NVFP4, a8, 384, 1024, generic::Epilogue::Store};
     const generic::Problem p4{QType::NVFP4, a4, 384, 1024, generic::Epilogue::Store};
     for (const std::int32_t t : {1, 4, 16, 17, 64, 200}) {
-        const generic::Route r8 = generic::select_route(p8, dw.weight, t, false);
-        const generic::Route r4 = generic::select_route(p4, dw.weight, t, false);
-        const generic::Route r0 = generic::select_route(p4, no_divisor, t, false);
-        const bool tiled        = generic::volta_tiled_route(dw.weight, a8, t).has_value();
-        const bool wide         = t >= 17 && !tiled;
+        const generic::Route r8  = generic::select_route(p8, dw.weight, t, false);
+        const generic::Route r8p = generic::select_route(p8, dw.weight, t, true);
+        const generic::Route r4  = generic::select_route(p4, dw.weight, t, false);
+        const generic::Route r0  = generic::select_route(p4, no_divisor, t, false);
+        const bool tiled         = generic::volta_tiled_route(dw.weight, a8, t).has_value();
+        const bool wide          = t >= 17 && !tiled;
+        // A speed-profile call leaves W4A8's 32-token tile (T <= 32) where the BF16 MMA is
+        // native (#1253).
+        const bool speed_w4a8 =
+            wide && (t > 32 || !ninferno::device_class().features.mma_bf16_native);
         const ops::ScopedPrefillRoutes prefill(true);
-        if ((r8.family == generic::Family::W4a8Mma) != wide ||
-            (tiled && r8.family != generic::Family::TiledMma) ||
+        if ((r8.family == generic::Family::W4a8Mma) != speed_w4a8 ||
+            (r8p.family == generic::Family::W4a8Mma) != wide ||
+            (tiled &&
+             (r8.family != generic::Family::TiledMma || r8p.family != generic::Family::TiledMma)) ||
             generic::owned_prefill_w4a8(dw.weight, a8, t) != wide) {
-            std::cerr << "nvfp4 A8 T=" << t << ": " << generic::route_name(r8) << "\n";
+            std::cerr << "nvfp4 A8 T=" << t << ": speed " << generic::route_name(r8) << ", prefill "
+                      << generic::route_name(r8p) << "\n";
             ++failures;
         }
         if (kNativeNvfp4 && (r4.family == generic::Family::W4a8Mma ||

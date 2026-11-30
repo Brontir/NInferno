@@ -88,8 +88,9 @@ struct MoeWeights {
     Weight shared_gate;
     /// The shared expert's projections run on the generic projection path under this policy (the
     /// artifact's, where both of them allow it; moe_policy). Under AllowA8 an NVFP4 projection
-    /// takes the generic int8 W4A8 from 17 tokens on every build (the generic path does not tell a
-    /// prefill from a wide verify), R8 at decode only without the native NVFP4 kernels. Under
+    /// takes the generic int8 W4A8 from 17 tokens on every build, except that a speed-profile call
+    /// (decode batch, speculative verify) where the BF16 MMA is native leaves W4A8's 32-token tile;
+    /// R8 at decode only without the native NVFP4 kernels. Under
     /// AllowA4 (either projection recorded for A4) they run as under AllowA8, except an NVFP4
     /// projection where the build has the W4A4 kernels (sm_120a), which runs A16 at every width
     /// (moe.cpp shared_projection_policy).

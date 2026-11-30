@@ -109,4 +109,10 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held);
 // speculative verify of the draft window.
 [[nodiscard]] std::uint32_t ring_decoder_widest_call(const SequencePlanImpl& plan) noexcept;
 
+// The same with a family's split prefill (StateShape::ring_call, nonzero): the chunk capped at
+// ring_call, never below a verify of the draft window. A vision plan keeps the whole chunk (an
+// image's soft tokens attend one another in one call).
+[[nodiscard]] std::uint32_t ring_widest_call(std::uint32_t ring_call,
+                                             const SequencePlanImpl& plan) noexcept;
+
 } // namespace ninferno::models::qwen3_5::detail
