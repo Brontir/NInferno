@@ -59,7 +59,8 @@ automatic_cached_device_states(std::uint32_t concurrency) noexcept {
 }
 
 // The narrowest prefill chunk the ladder's chunk rungs go to (the smallest the Program accepts: a
-// Gemma 4 sliding ring holds window + chunk - 1 rows per slot), and the multiple every chunk is.
+// Gemma 4 sliding ring holds window + the widest ring call - 1 rows per slot, the call the chunk
+// or the model's split width), and the multiple every chunk is.
 inline constexpr std::uint32_t kNarrowestAutomaticPrefillChunk = 128;
 inline constexpr std::uint32_t kPrefillChunkQuantum            = 128;
 
