@@ -723,8 +723,10 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
     // registers and split each slice's weight loads into dependent groups behind the activation
     // loads (RTX 3060 q4k swiglu 12288 x 4096: long_scoreboard 75 % of the stalls, DRAM 56 %, 298
     // us at T 6 against 39 %, 75 % and 223 us at T 8; the RTX 3090 104.8 against 82.0 us). The
-    // padded columns read zeros and store nothing; their bound is the call's (p.columns), not a
-    // constant, so the compiler keeps the eight-column schedule. A column's sums are its own.
+    // padded columns read the call's last column again and store nothing; their bound is the
+    // call's (p.columns), not a constant, so the compiler keeps the eight-column schedule (zeroing
+    // them behind a branch on the bound split the loads again: RTX 3060 q4k store 4096 x 4096 T 6
+    // 88.3 us against T 8's 48.7). A column's sums are its own.
     constexpr int TC = (T == 6 || T == 7) ? 8 : T;
     const int cols   = TC == T ? T : p.columns;
     const int warp   = threadIdx.x >> 5;
@@ -754,17 +756,13 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
             float d[TC], sum[TC];
 #pragma unroll
             for (int j = 0; j < TC; ++j) {
-                if (TC != T && j >= cols) {
-                    d[j]   = 0.0f;
-                    sum[j] = 0.0f;
-#pragma unroll
-                    for (int v = 0; v < 8; ++v) a[j][v] = 0;
-                    continue;
-                }
-                const float2 ds = __half22float2(p.ds[std::int64_t(j) * slices + s]);
+                // A padded column reads the call's last one again (an L1 hit, never stored):
+                // unpredicated loads keep the eight-column schedule's load batching.
+                const int jl    = TC == T ? j : min(j, cols - 1);
+                const float2 ds = __half22float2(p.ds[std::int64_t(jl) * slices + s]);
                 d[j]            = ds.x;
                 sum[j]          = ds.y;
-                const auto* q   = reinterpret_cast<const int4*>(p.qs + std::int64_t(j) * k + 32 * s);
+                const auto* q   = reinterpret_cast<const int4*>(p.qs + std::int64_t(jl) * k + 32 * s);
                 const int4 v0 = q[0], v1 = q[1];
                 a[j][0] = v0.x; a[j][1] = v0.y; a[j][2] = v0.z; a[j][3] = v0.w;
                 a[j][4] = v1.x; a[j][5] = v1.y; a[j][6] = v1.z; a[j][7] = v1.w;
