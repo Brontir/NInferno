@@ -6,6 +6,7 @@
 // ninferno_ops_host with no CUDA runtime.
 
 #include "ops/generic/generic_gemm.h"
+#include "core/device_class.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_shared_bytes.h"
 #include "ops/common/arch_limits.h"
@@ -126,7 +127,12 @@ bool r8_verify_supports(QType qtype) {
 }
 
 std::int32_t r8_verify_widest(QType qtype) {
-    return qtype == QType::Q8_G32_FP16 ? kR8VerifyTokens : 4;
+    // LAB (#1261): on an emulated-BF16 device every R8 format's verify form reaches kR8VerifyTokens.
+    bool emulated = false;
+    try {
+        emulated = !device_class().features.mma_bf16_native;
+    } catch (const std::exception&) {}
+    return qtype == QType::Q8_G32_FP16 || emulated ? kR8VerifyTokens : 4;
 }
 
 bool r8_verify_compiled(QType qtype) { return compiled(Variant::R8Prequant, qtype); }
