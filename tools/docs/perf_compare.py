@@ -514,7 +514,10 @@ def page_index(groups, rows, gpus, models):
              "`--activations exact` with a BF16 KV cache (the UI's *exact* precision): every quantized linear keeps "
              "BF16 activations, so an answer does not depend on the load."),
             ("ninferno-int8", "NInferno's int8 activations",
-             "`--activations int8` (Qwen families): int8 activations also on the sites the artifact kept BF16.")):
+             "`--activations int8` (Qwen families): int8 activations also on the sites the artifact kept BF16. On "
+             "GGUF K-quants the default (`fast`) already takes int8 activations on its wide calls, so the two "
+             "mostly run at one speed there (the ×1.00 of the summary); they part on checkpoints whose "
+             "artifact kept BF16 or 4-bit activations (AWQ, NVFP4).")):
         table = preset_table(groups, "", preset)
         if table:
             lines += [f"## {title}", "", text + f" Its tokens per second over each other engine's; the "
