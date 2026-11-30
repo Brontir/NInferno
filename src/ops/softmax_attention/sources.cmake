@@ -27,9 +27,17 @@ ninferno_target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/gemma4/volta_decode.cu"
 )
 
-ninferno_target_sources(ninferno_nvfp4_non_rdc PRIVATE
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
-)
+if(NINFERNO_WITH_NVFP4)
+  ninferno_target_sources(ninferno_nvfp4_non_rdc PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
+  )
+elseif(NINFERNO_BUILD_ARCH GREATER_EQUAL 80)
+  # sm_80-89: the tiled KV4 kernel without the register transfer (instances.h), in the ops
+  # library (no setmaxnreg contract for RDC to break).
+  ninferno_target_sources(ninferno_ops PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
+  )
+endif()
 
 # Volta prefill attention over the INT8 cache on the vendored split-D flash kernel (CuTe), on the
 # sm_70 tree alone: its include directory and namespace stay private to this translation unit.

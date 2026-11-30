@@ -161,10 +161,11 @@ void slab_resources(std::vector<Nvfp4KvSlabKernelResources>& out) {
     }
 }
 
-// The plan picks the tiled family only where its kernel (the non-RDC archive) is built.
+// The plan picks the tiled family only where its kernel is built (the non-RDC archive with the
+// native NVFP4 family, the ops library on sm_80-89).
 void tiled([[maybe_unused]] const CausalAttentionOperands& p,
            [[maybe_unused]] Nvfp4KvReadView cache, [[maybe_unused]] cudaStream_t stream) {
-#ifdef NINFERNO_WITHOUT_NVFP4
+#if defined(NINFERNO_WITHOUT_NVFP4) && NINFERNO_BUILD_ARCH < 80
     throw std::logic_error("NVFP4 KV plan chose the tiled kernel on a build without it");
 #else
     nvfp4_kv_tiled_attention(p, cache, stream);

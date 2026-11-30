@@ -23,5 +23,12 @@ struct Nvfp4KvGroupedInstance {
     using Merge    = Nvfp4KvMergeSchedule;
 };
 
+// The native NVFP4 build moves registers from twelve producer warps to the four consumers
+// (setmaxnreg, sm_90 on); sm_80-89 runs four producer warps, 256 threads, where every thread may
+// hold the consumers' registers without a transfer.
+#ifdef NINFERNO_WITHOUT_NVFP4
+using Nvfp4KvTiledInstance = Nvfp4KvTiledMmaSchedule<64, 4>;
+#else
 using Nvfp4KvTiledInstance = Nvfp4KvTiledMmaSchedule<64, 12>;
+#endif
 } // namespace ninferno::ops::detail
