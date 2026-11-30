@@ -2156,8 +2156,9 @@ int main() {
     for (const Format& f : kFormats) {
         if (!on_build(f)) continue;
         const Weight w   = cached_weight(f.qtype, 333, 2560, 29U).device->weight;
-        const bool block = generic::r8_verify_widest(f.qtype) >= generic::kR8VerifyTokens &&
-                           generic::r8_takes_block(w);
+        // The drafter lift is Q8's alone (linear.cpp drafter_linear_policy): Turing's R8 verify
+        // of U4 zero-point through eight tokens (R8VerifyWideTuring) lifts no drafter policy.
+        const bool block             = f.qtype == QType::Q8_G32_FP16 && generic::r8_takes_block(w);
         const ops::LinearPolicy want = block ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
         if (ops::drafter_linear_policy(w, ops::LinearPolicy::A16Only, ops::DrafterOp::Linear) != want ||
             ops::drafter_linear_policy(w, ops::LinearPolicy::AllowA4, ops::DrafterOp::Linear) !=
