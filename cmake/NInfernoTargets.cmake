@@ -57,7 +57,13 @@ function(ninferno_target_sources target)
   set(filtered)
   foreach(src IN LISTS args)
     if(NOT NINFERNO_WITH_NVFP4 AND src MATCHES
-       "/(linear|linear_add|linear_swiglu|gdn_input_proj|attn_input_proj)/nvfp4/|/causal_cache/nvfp4/tiled_launch\\.cu$|generic_w4a4\\.cu$|generic_nvfp4_tiled\\.cu$")
+       "/(linear|linear_add|linear_swiglu|gdn_input_proj|attn_input_proj)/nvfp4/|generic_w4a4\\.cu$|generic_nvfp4_tiled\\.cu$")
+      continue()
+    endif()
+    # The KV4 tiled attention: the non-RDC archive with the native NVFP4 family, the ops library on
+    # sm_80-89 (no register transfer there, #1256); Volta and Turing have no tile of it.
+    if(NOT NINFERNO_WITH_NVFP4 AND NINFERNO_BUILD_ARCH LESS 80 AND
+       src MATCHES "/causal_cache/nvfp4/tiled_launch\\.cu$")
       continue()
     endif()
     list(APPEND filtered "${src}")
