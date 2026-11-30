@@ -195,9 +195,10 @@ Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight)
     return out;
 }
 
-// The calls a W4A8 tile answers: the prefill profile's of 17 tokens or more, and a speed-profile
+// The calls the W4A8 rule answers: the prefill profile's of 17 tokens or more, and a speed-profile
 // call of those widths (a speculative verify round, a decode batch) only where the BF16 MMA is
-// emulated. With a native BF16 MMA a verify call keeps the decode family: the 32x128 tile's grid is
+// emulated (the cost model, ahead of the rule, still prices W4A8 among its routes for the formats
+// it prices). With a native BF16 MMA a verify call keeps the decode family: the 32x128 tile's grid is
 // one CTA a 128 rows, so a 4096-row projection gives a 128-SM RTX 4090 32 CTAs (105.7 us a call at
 // T = 32 against the register MMA's 35.0 us; 24576 rows, 192 CTAs: 114.6 against 88.8). End to
 // end, Qwen3.5-9B NVFP4 under --activations fast took W4A8 at every verify call and lost to the

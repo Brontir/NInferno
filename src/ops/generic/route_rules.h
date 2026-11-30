@@ -841,11 +841,13 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "one board, no weight size between the two sets is recorded, so the half-L2 line itself has "
      "no measurement behind it",
      ""},
-    {"w4a8_width: verify calls keep the decode family", Basis::Measured, "route_authorities.cpp",
+    {"w4a8_width: speed calls keep the decode family", Basis::Measured, "route_authorities.cpp",
      "return ask.tokens >= kPrefillBandMinTokens && (ask.prefill() || !bf16_mma_native());", 17,
      "ad102:128sm, ga102:82sm", "RTX 4090, RTX 3090",
-     "a speed-profile call of 17-32 tokens (MTP / DFlash verify) takes W4A8 only where the BF16 "
-     "MMA is emulated: with a native one the 32x128 tile's grid of one CTA a 128 rows left the "
+     "the W4A8 rule answers a speed-profile call of 17 tokens or more (MTP / DFlash verify, a "
+     "decode batch) only where the BF16 MMA is emulated (the cost model still prices W4A8 among "
+     "its own routes for the GGUF formats); measured at T = 32: with a native BF16 MMA the "
+     "32x128 tile's grid of one CTA a 128 rows left the "
      "RTX 4090 32 CTAs on a 4096-row NVFP4 projection, 105.7 us a call at T = 32 against the "
      "register MMA's 35.0 (24576 rows, 192 CTAs: 114.6 against 88.8); Qwen3.5-9B NVFP4 "
      "--activations fast against exact (W4A8 against the register MMA at every verify call), "
