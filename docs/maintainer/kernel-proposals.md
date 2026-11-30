@@ -1165,7 +1165,8 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex
   review of #1263). One prediction was written in the session notes before the first A/B (below);
-  it was not frozen here.
+  it was not frozen here. No acceptance or refutation criterion existed before the runs, and none
+  can be frozen now: the decision below rests on the A/B against master alone.
 - **Regime.** Linears of FP8 E4M3 checkpoints with 128 x 128 block scales
   (`FP8_E4M3FN_B128_F32`, Qwen3-8B-FP8), prefill (T >= 17, K a multiple of 128), under a policy
   that allows A8, on chips with FP8 `mma.sync` (AD10x, GB20x). C1 comparison: prefill 0.44-0.78x
@@ -1194,7 +1195,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 ### W. W4A4 128 x 128 tile: two K tiles a stage, token-fast grid (#1262, PR #1269): built before its entry
 - **Process breach, stated first.** The variant was built and timed before this entry existed
   (codex review of #1269). Its predictions were written in the session notes before each
-  measurement (below); they were not frozen here.
+  measurement (below); they were not frozen here. No acceptance or refutation criterion existed
+  before the runs, and none can be frozen now: the decision below rests on the A/B against master
+  alone.
 - **Regime.** The generic W4A4 tile at prefill on sm_120a (NVFP4 weights and activations), the
   wide SwiGLU gate/up of Gemma 4 31B NVFP4 ([43008, 5376], T 2048) first. C1 comparison: RTX 5090
   prefill 5117 tok/s against vLLM's 5919.
@@ -1216,7 +1219,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 
 ### X. KV4 tiled attention on sm_80-89 (#1256, PR #1268): built before its entry
 - **Process breach, stated first.** The variant was built and timed before this entry existed.
-  Its prediction was written in the session notes before the A/B; it was not frozen here.
+  Its prediction was written in the session notes before the A/B; it was not frozen here. No
+  acceptance or refutation criterion existed before the runs, and none can be frozen now: the
+  decision below rests on the A/B against master alone.
 - **Regime.** Prefill attention over an NVFP4 (KV4) cache on GA10x and AD10x. C1 comparison: KV4
   prefill 0.87-0.88x of the BF16-cache prefill on GA106 / AD106, the grouped KV4 kernel 2.2-2.3x
   the BF16 tiled kernel's time.
@@ -1235,7 +1240,14 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   not 2.2x. The binding term of the four producer warps (decode issue or the barrier wait) is
   not counted yet; ncu on that cell is the next step.
 - **Byte rule.** The conformance points of `ninferno_softmax_attention_test`.
-- **Decision.** Kept; the producer-warp law is open.
+- **Law, counted after the A/B (#1273).** ncu on the RTX 4060 Ti / 4090 cell: one CTA an SM (255
+  registers, 98 KB of shared memory), so one consumer warp a scheduler; the tensor pipe is active
+  33 % of the cycles. The kernel is latency-bound: the producer warps' issue is not the term
+  (`__nanosleep` in their wait loop: 0.0 % on AD104 and AD106, -0.1 % on GA102), nor the MMA rate
+  (P V on the FP16-accumulate MMA, twice the rate: kernel -2 % on AD104, e2e -0.6 % on the RTX
+  4090). The next variant raises the consumer warps a scheduler (#1273).
+- **Decision.** Kept on its A/B (+7.5-8.8 % on both chips, no regressed cell); the latency term
+  is counted and its variant is #1273's.
 
 ### Y. Volta HMMA kernel at 32 columns (#1260)
 - **Regime.** Volta (GV100) speculative verify at T 17-32 of the formats the HMMA kernel reads
@@ -1263,8 +1275,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   prefill chunks above 32 keep the tiled route.
 - **Byte rule.** Exact per column: a token's bytes depend on its own column only, in the same
   order at 8, 16 or 32 columns.
-- **A/B.** Not run yet.
-- **Decision.** Open.
+- **A/B** (master against the branch, ABBA, two runs a side): GV100 aggregate 185.0 / 183.2 ->
+  389.5 / 386.1 tok/s (+111 %). Accepted: past the +30 % bound.
+- **Decision.** Kept (PR #1274).
 
 ### Z. Volta BF16 KV prefill attention on mma.m8n8k4 (#1255)
 - **Regime.** Prefill attention over a BF16 cache on Volta (GV100), head dim 256, causal, the full
