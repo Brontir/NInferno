@@ -517,8 +517,13 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
                                    op == Op::Add ? generic::Epilogue::AddResidual
                                    : gated(op)   ? generic::Epilogue::SwiGlu
                                                  : generic::Epilogue::Store};
+    // The dispatch's profile: inside a ScopedPrefillRoutes (the owned NVFP4 shapes' prefill
+    // cases) the call takes the prefill route, which a speed-profile query does not give at
+    // 17..32 columns since the W4A8 verify rule (#1253: W4A8 under the prefill profile, the
+    // register MMA under the speed one where the BF16 MMA is native).
     const generic::Route taken =
-        route != nullptr ? *route : generic::select_route(problem, weight, t, false);
+        route != nullptr ? *route
+                         : generic::select_route(problem, weight, t, ops::prefill_routes_active());
     const bool mmq_route =
         taken.family == generic::Family::GgmlMmq || taken.family == generic::Family::GgmlVec;
     // The dispatch's route decides what it computes in: where it takes an int8 route the section
