@@ -648,8 +648,8 @@ class StaticSchedule(unittest.TestCase):
         self.assertEqual(sc.global_waits(body, control, range(6), 1), 2)
 
     def test_weight_wait_gaps(self):
-        # One weight load waited on 3 + 1 + 4 stall clocks after its issue: one exposed wait, gap 8.
-        # An activation load (no .EF) on another scoreboard exposes no weight wait.
+        # One weight load waited on 3 + 1 + 4 stall clocks after its issue: one exposed wait, gap 8
+        # (the function counts the loads its predicate takes: here the streamed ones).
         C = sc.Control
         body = [(0, False, "LDG.E.EF.128", "R8, [R2.64]", None),
                 (16, False, "LDG.E.128", "R16, [R4.64]", None),
