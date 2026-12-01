@@ -70,8 +70,8 @@ struct Config {
     // Whether no layer reads another's keys and values: then a prefill call whose sliding ring
     // is too short for it (TargetPass::layers, ring_short: a vision plan's chunk-wide rings are
     // not) runs each sliding layer's cache writes and attention in calls of at most
-    // kRingCallTokens columns, and a lane's ring needs window + kRingCallTokens - 1 rows rather than
-    // window + the prefill chunk - 1 (the session Target allocates one more, window + the call
+    // kRingCallTokens columns, and a lane's ring needs window + kRingCallTokens - 1 rows rather
+    // than window + the prefill chunk - 1 (the session Target allocates one more, window + the call
     // width, as for an unsplit chunk). A layer that read a source's ring after the source had
     // stepped through the whole chunk would find its early rows overwritten, so a model with KV
     // sharing keeps the chunk-wide ring.

@@ -356,10 +356,10 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             // prepares and attends near-equal steps of at most kRingCallTokens columns below
             // (the layouts give a split ring window + kRingCallTokens - 1 rows at least; a
             // shorter one fails the attention's check): each step's writes overwrite only keys
-            // older than the window of its first query. Only a model whose layers read no other layer's ring splits
-            // (Config::splits_ring_calls: a reader would find the source's early rows
-            // overwritten). An image block stays one call (its soft tokens see one another), as
-            // does a batched call (T/B columns a row).
+            // older than the window of its first query. Only a model whose layers read no other
+            // layer's ring splits (Config::splits_ring_calls: a reader would find the source's
+            // early rows overwritten). An image block stays one call (its soft tokens see one
+            // another), as does a batched call (T/B columns a row).
             const auto split      = static_cast<std::int32_t>(kRingCallTokens);
             const bool split_ring = batch == 1 && !kv.image_block && c_.splits_ring_calls() &&
                                     layer.kind == LayerKind::Sliding && t > split &&
