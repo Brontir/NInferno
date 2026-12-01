@@ -30,9 +30,6 @@ left alone. With --repeat (needs --evidence) a move stands only where the second
 entry tuned on another board class (tuned_on) moves but gets no rows of this board. The grid must be
 the table's board's: route_tune --routes-out on the same card, at the same master. Prints one line a
 moved count; writes the table in place.
-Past T = 8 the loader reads a speed band by width class (the route of the band reaching widest into
-the class): run tools/bench/route_table_classes.py on the table afterwards (its ctest requires the class
-form), and re-time a class at its top (16, 32, 64, 128); a move below a class's widest timed width is not read.
 """
 import argparse
 import csv

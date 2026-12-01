@@ -19,34 +19,27 @@ namespace ninferno::ops::detail::generic {
 // The generic path computes in A16 or A4; A8 is a shape-owned FP8 table's class only.
 using ComputeClass = RouteCompute;
 
-// The width classes above the analyzer's widths (T 1-8, route_analyzer.h kMaxTokens): 9-16,
-// 17-32, 33-64 and 65 up. Past T = 8 a call of the speed profile (a speculative verify round of
-// one to eight sequences, a decode batch; a prefill call below T = 17 too) takes its class's route:
-// the route its table holds at the class's top width (16, 32, 64, and 128 for every wider call),
-// else at the widest width of the class a band reaches (route_table.cpp speed_band; a claiming
-// entry keeps its exact widths). The classes follow the column tiles of the
-// kernels that serve these widths (ggml's MMQ takes its J tile of 16, 32, 64 or 128 columns by
-// the same edges, route_analyzer.cpp mmq_j; the register MMA's n1 / n2 / n4 tiles hold 8, 16 and
-// 32 columns), so a
-// route's tile grid barely moves inside a class and the route measured at the top is the class's
-// route. The tuner times the tops alone (route_tune decode_points / wide_points) and writes one
-// band a class; the loader reads any table, an older finer one too, by class. The target
-// is one to eight sequences: a verify round there is C x (drafts + 1) tokens, up to 64 for eight
-// sequences of seven drafts; the class above it is one band.
-inline constexpr std::int32_t kWidthClassTops[] = {16, 32, 64, 128};
+// The speed widths past the analyzer's (T 1-8, route_analyzer.h kMaxTokens). The target is one
+// card with one to eight sequences: a speculative verify round there is C x (drafts + 1) tokens, up
+// to 64 for eight sequences of seven drafts. Through T = 64 a speed band answers at the call's own
+// width, as measured: the measured winners turn inside what a tile-width class would merge (RTX
+// 4070 Ti, Qwen3.5-9B: rmma n2 / n1 at T 9-15, ggml_mmq or n4 at T 16; reading T 12 at 16 lost
+// 2.9 % end to end at MTP3 C3, decision 104). Past T = 64, outside the target, one class: a call
+// takes the route its table holds at T = 128, else at the widest width of 65-128 a band reaches
+// (route_table.cpp speed_band; a claiming entry keeps its exact widths). The tuner times no width
+// above 128 (route_tune wide_points) and writes one band for the class; the loader reads any
+// table, an older finer one too, the same way.
+inline constexpr std::int32_t kExactMaxTokens   = 64;
+inline constexpr std::int32_t kWidthClassTops[] = {128};
 
-// T itself through T = 8; above it the class top (16, 32, 64, 128) the call's route is read at.
+// T itself through T = 64; above it the class top, 128.
 [[nodiscard]] constexpr std::int32_t width_class_top(std::int32_t tokens) noexcept {
-    if (tokens <= 8) return tokens;
-    for (const std::int32_t top : kWidthClassTops) {
-        if (tokens <= top) return top;
-    }
-    return kWidthClassTops[3];
+    return tokens <= kExactMaxTokens ? tokens : kWidthClassTops[0];
 }
 
-// The first width of the class whose top `top` is (9, 17, 33, 65).
-[[nodiscard]] constexpr std::int32_t width_class_first(std::int32_t top) noexcept {
-    return top == kWidthClassTops[0] ? 9 : top / 2 + 1;
+// The first width of the class past the exact widths (65).
+[[nodiscard]] constexpr std::int32_t width_class_first(std::int32_t) noexcept {
+    return kExactMaxTokens + 1;
 }
 
 struct RouteBand {

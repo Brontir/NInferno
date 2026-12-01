@@ -987,7 +987,7 @@ std::vector<std::int32_t> route_table_breakpoints(std::int32_t from) {
     };
     const auto table = active_table();
     if (!table) return out;
-    // Past T = 8 a speed band answers by width class (speed_band): a class's first width is an
+    // Past T = 64 a speed band answers by width class (speed_band): the class's first width is an
     // edge too where a band reaches into the class (a band of 100-200 answers T 65-99 as well).
     const auto add_classes = [&](const RouteBand& band) {
         for (const std::int32_t top : detail::generic::kWidthClassTops) {
@@ -1170,14 +1170,14 @@ std::string format_label(QType q) {
            ")";
 }
 
-// The speed band a call of `tokens` takes (route_table.h width_class_top). Through T = 8, and for
-// an entry read at its exact widths (`by_class` false: a claim), the band that holds the width.
-// Past T = 8 the class's band: of the bands that reach into the call's class, the one that reaches
-// widest in it (the class's top where a band holds it), so the route measured at the class's widest
-// timed width answers the whole class. A table in the class form has one band a class.
+// The speed band a call of `tokens` takes (route_table.h width_class_top). Through T = 64, and
+// for an entry read at its exact widths (`by_class` false: a claim), the band that holds the width.
+// Past T = 64 the class's band: of the bands that reach into 65-128, the one that reaches widest in
+// it (T = 128 where a band holds it), so the route measured at the class's widest timed width
+// answers every wider call. A table in the class form has one band past T = 64.
 static const RouteBand* speed_band(const std::vector<RouteBand>& bands, std::int32_t tokens,
                                    bool by_class) {
-    if (tokens <= 8 || !by_class) {
+    if (tokens <= kExactMaxTokens || !by_class) {
         for (const auto& band : bands) {
             if (tokens >= band.t_min && tokens <= band.t_max) return &band;
         }

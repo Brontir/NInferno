@@ -154,12 +154,12 @@ bool a8_sweep_format(QType qtype) {
            generic::r8_supports(qtype);
 }
 
-// The widths the speed bands are timed at: every width the analyzer prices (T 1-8) and the top of
-// each width class above it (route_table.h width_class_top: 16, 32, 64, 128), whose route is the
-// class's.
-std::vector<std::int32_t> decode_points() { return {1, 2, 3, 4, 5, 6, 7, 8, 16}; }
+// The widths the speed bands are timed at: T 1-8, the verify widths of one to eight sequences
+// through T = 64, and the one class past them at T = 128 (route_table.h width_class_top; no wider
+// width is timed: a call past 64 takes the class's route).
+std::vector<std::int32_t> decode_points() { return {1, 2, 3, 4, 5, 6, 7, 8, 12, 16}; }
 
-std::vector<std::int32_t> wide_points() { return {32, 64, 128}; }
+std::vector<std::int32_t> wide_points() { return {24, 32, 48, 64, 128}; }
 
 } // namespace
 
@@ -818,13 +818,11 @@ int route_tune_main(int argc, char** argv) {
                             generic::epilogue_name(p.epilogue), p.n, p.k, t,
                             generic::route_name(best_route).c_str(), best);
             }
-            // A width of T 1-8 starts its band; past T = 8 the widest timed width of a class
-            // (9-16, 17-32, 33-64, 65 up: width_class_top) starts the class's band, the other
-            // widths of the class are not tabled (the loader reads a class as one route). A band
-            // runs to the next one's start, the last to every wider call, as before the classes.
-            // The points in order, once each (a --points list may repeat or not be sorted); a
-            // class takes the winner at its top where the top was timed, else at its widest
-            // timed width (route_table.cpp speed_band reads a class the same way).
+            // A width through T = 64 starts its band; past it the class (65 up: width_class_top)
+            // takes the winner at its top where the top was timed, else at its widest timed width
+            // (route_table.cpp speed_band reads it the same way), the class's other widths not
+            // tabled. A band runs to the next one's start, the last to every wider call. The
+            // points in order, once each (a --points list may repeat or not be sorted).
             std::sort(winners.begin(), winners.end(),
                       [](const auto& a, const auto& b) { return a.first < b.first; });
             winners.erase(
@@ -834,7 +832,7 @@ int route_tune_main(int argc, char** argv) {
             std::vector<std::pair<std::int32_t, generic::Route>> starts;
             for (std::size_t i = 0; i < winners.size(); ++i) {
                 const std::int32_t t = winners[i].first;
-                if (t <= 8) {
+                if (t <= generic::kExactMaxTokens) {
                     starts.push_back({t, winners[i].second});
                     continue;
                 }
