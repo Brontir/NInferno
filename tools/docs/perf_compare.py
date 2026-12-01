@@ -618,24 +618,40 @@ def pair_section(gpu, model, groups, base):
 
 
 def readme_line(groups, base):
-    """The project README's summary: against each engine without speculation, the median ratios of the
-    prefill, one stream and eight streams (Ollama's chats: the long-answer prompts it is compared on)."""
-    parts = []
+    """The project README's summary: a table of the other engines without speculation, the median of
+    NInferno's ratio over each at prefill, one stream and eight streams (Ollama's chats: the long-answer
+    prompts it is compared on), and one line on what NInferno's own exact mode costs against its
+    default. The modes (PRESETS) are NInferno itself, so they are not rows of the engines' table."""
     found = [(g, e, x) for g, e, x in ratios_of(groups) if g.spec == "none" and g.default]
-    for e in in_order({e for _, e, _ in found}, ENGINES):
+    own = set(PRESETS.values())
+
+    def medians(e):
         mine = [(g, x) for g, f, x in found if f == e]
         standard = any(g.what.startswith("c") and not g.long_answers for g, _ in mine)
         chats = [(g, x) for g, x in mine if g.what.startswith("c") and g.long_answers != standard]
-        bits = [f"{label} {times(statistics.median(v))}" for label, v in (
-            ("prefill", [x for g, x in mine if g.what == "prefill"]),
-            ("one stream", [x for g, x in chats if g.what == "c1"]),
-            ("8 streams", [x for g, x in chats if g.what == "c8"])) if v]
-        if bits:
-            parts.append(f"{ENGINES[e][0]} {', '.join(bits)}")
-    if not parts:
+        return [statistics.median(v) if v else None for v in (
+            [x for g, x in mine if g.what == "prefill"],
+            [x for g, x in chats if g.what == "c1"],
+            [x for g, x in chats if g.what == "c8"])]
+
+    rows = []
+    for e in in_order({e for _, e, _ in found} - own, ENGINES):
+        m = medians(e)
+        if any(v is not None for v in m):
+            rows.append(f"| {ENGINES[e][0]} | " + " | ".join(times(v) if v is not None else "–" for v in m) + " |")
+    if not rows:
         return []
-    return [f"**Against other engines on the same weights, KV width and batch, no speculation** (median of "
-            f"NInferno's ratio): {'; '.join(parts)} ([details, MTP too]({base}compare/README.md))."]
+    lines = ["**Against other engines** on the same weights, KV width and batch, no speculation: the median of "
+             "NInferno's speed over theirs (above ×1.00 NInferno is faster, **bold** slower).", "",
+             "| Engine | Prefill | One stream | 8 streams |", "|---|---:|---:|---:|", *rows]
+    exact = PRESETS.get("exact")
+    if exact in {e for _, e, _ in found}:
+        m = medians(exact)
+        if m[0] is not None and m[1] is not None:
+            lines += ["", f"Exact mode (`--activations exact`), the same tokens whatever the load: the default runs "
+                          f"prefill ×{m[0]:.2f} and one stream ×{m[1]:.2f} as fast as it."]
+    lines += ["", f"[Details, MTP too]({base}compare/README.md)."]
+    return lines
 
 
 def pages(out, rows, gpus, models, own_gpus, own_models):
