@@ -49,7 +49,10 @@ public:
         if (const std::string* substitute = substituted_device_class_key()) {
             const int device      = current_device_ordinal_or_none();
             const std::string key = std::to_string(device) + '|' + *substitute;
-            std::lock_guard lock(substituted_mutex_);
+            // Spelled out: nvcc (12.8 and 13.4) with MSVC as the host compiler rejects a deduced
+            // lock declared in a member of a class template (C2955, the Windows release build);
+            // deduction elsewhere in CUDA files is fine.
+            std::lock_guard<std::mutex> lock(substituted_mutex_);
             auto it = substituted_.find(key);
             if (it == substituted_.end()) {
                 it = substituted_.emplace(key, make(device < 0 ? 0 : device)).first;

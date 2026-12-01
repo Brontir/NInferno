@@ -53,7 +53,10 @@ hours into the build. `package.sh` checks for this before it starts building.
 ## The Windows machine
 
 Visual Studio 2022 Build Tools (C++), the CUDA toolkits of the same patch levels (13.4.92, and 12.8.93
-for Volta: `-Cuda70`), CMake, Ninja and vcpkg; `package-native.ps1`'s header has the details.
+for Volta: `-Cuda70`), CMake, Ninja and vcpkg; `package-native.ps1`'s header has the details. A
+toolkit put together from NVIDIA's redistributable archives instead of the installer needs
+`cuda_cuxxfilt` too: the kernel-facts check demangles the engine's kernels with `cu++filt`, and
+stops the release without it ("the sm_120a kernels differ from their snapshot").
 
 ## The checklist
 
