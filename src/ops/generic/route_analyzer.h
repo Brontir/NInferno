@@ -172,8 +172,20 @@ struct Priced {
 // within the gate's -1 %.
 inline constexpr std::string_view kHeldChips[] = {"ad102", "ga106", "tu102", "tu104", "tu106"};
 
-// The widths the analyzer answers: decode and verify calls.
-inline constexpr std::int32_t kMaxTokens = 8;
+// The decode widths: one call a stream of the target's one to eight streams on one card.
+inline constexpr std::int32_t kDecodeMaxTokens = 8;
+
+// The widest call the analyzer answers: the speculative verify of those streams, rows x (depth +
+// 1) tokens of the profile's depth under its load bounds (speculation_load.h), up to 32 (eight
+// rows of three drafts). The shipped profiles' verify steps at one to eight rows fall 18 % at T
+// 1-8, 20 % at 9-16, 35 % at 17-32 and 27 % past 32 (owner 02.12: the analyzer covers them up to
+// 32); past it the tables, the tuner and the ranker answer (#1229).
+inline constexpr std::int32_t kMaxTokens = 32;
+
+// The chips whose verify widths (kDecodeMaxTokens + 1 to kMaxTokens) the analyzer answers: its
+// exam at those widths (the t32 grids, each width weighted by the shipped profiles' verify steps)
+// at or below the tables', and the end-to-end MTP bar. The others keep the tables past T 8.
+inline constexpr std::string_view kVerifyChips[] = {"ad104"};
 
 // The engine's question (route_authorities.cpp analyzer_entry): the analyzer's routes of a decode
 // or verify call on this thread's device (device_class()), cheapest first, cut after the first

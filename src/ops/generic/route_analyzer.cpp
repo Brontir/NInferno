@@ -523,7 +523,11 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
         std::min(resident, std::ceil(nt * std::max(1.0, std::ceil(k / 256.0)) / launch.units));
     const double l2_ns     = resident * (4096.0 * bits + j * 288.0) / (c.l2bpc * resident * clk);
     const double load      = std::max(4096.0 * bits * weight_tiles / bus, l2_ns) + c.dramlat / clk;
-    const double unit      = per * (issue + load);
+    // A tile's load and its MMAs overlap across the CTA's eight warps: a unit costs the larger
+    // side (02.12: T 9-16 exam of eight dies, mean regret 6.6 -> 4.5 %, every die at or below the
+    // tables; the sum over-priced mmq 5-28 % against rmma). Turing's mmq (IMMA.8816) measures
+    // nearer the sum at T 5-8 (cvk2080 4.4 -> 5.9 %): its chips are held at T 1-8.
+    const double unit      = per * std::max(issue, load);
     const double epi_bytes = n * T * (4.0 * sets + 2.0 + (ep == Epilogue::AddResidual ? 2.0 : 0.0));
     const double epi =
         launch_ns(c, s, std::ceil(n / 1024.0) * T) + epi_bytes / (c.l2bpc * sms * clk);
@@ -1388,6 +1392,9 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     const DeviceClass& d = *dp;
     for (const std::string_view chip : kHeldChips)
         if (d.chip == chip) return {};
+    if (tokens > kDecodeMaxTokens && std::find(std::begin(kVerifyChips), std::end(kVerifyChips),
+                                               d.chip) == std::end(kVerifyChips))
+        return {};
     // The architectures the switch scored (sm_75, sm_86, sm_89, sm_120a) on boards with tensor
     // cores. Volta keeps its HMMA authority: the analyzer prices its substitutes, but they are not
     // scored yet (the GV100's HMMA priced 11.8 us where it takes 20, the sealed exam 25.11).

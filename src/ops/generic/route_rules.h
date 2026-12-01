@@ -287,12 +287,18 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "class read at T = 128. Measured that a coarser class loses inside it (decision 104: the "
      "RTX 4070 Ti read T 12 at 16, -2.9 % end to end); a structural width, no margin recorded",
      ""},
+    {"kDecodeMaxTokens", Basis::Structural, "route_analyzer.h",
+     "inline constexpr std::int32_t kDecodeMaxTokens = 8;", 8, kUnknown, kUnknown,
+     "the decode widths the analyzer answers on every chip off kHeldChips: T 1-8, one call a "
+     "stream of the target's one to eight streams; a design width (structural_roots), no margin "
+     "recorded",
+     ""},
     {"kMaxTokens", Basis::Structural, "route_analyzer.h",
-     "inline constexpr std::int32_t kMaxTokens = 8;", 8, kUnknown, kUnknown,
-     "the last width the engine's analyzer answers (route_analyzer.cpp device_routes): T 1-8, "
-     "the decode and verify widths of one card it was scored on (the same-SHA exam); past it "
-     "the tables, the tuner and the ranker answer (#1229); a design width (structural_roots), "
-     "no margin recorded",
+     "inline constexpr std::int32_t kMaxTokens = 32;", 32, kUnknown, kUnknown,
+     "the last width the engine's analyzer answers (route_analyzer.cpp device_routes): the "
+     "speculative verify of the target's streams, rows x (depth + 1) up to 32, on the chips of "
+     "kVerifyChips; past it the tables, the tuner and the ranker answer (#1229); a design width "
+     "(structural_roots), no margin recorded",
      ""},
     {"kQ8PrefillA8Tokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kQ8PrefillA8Tokens = kPrefillBandMinTokens;", 17,

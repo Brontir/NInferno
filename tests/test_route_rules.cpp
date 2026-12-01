@@ -941,10 +941,13 @@ const std::map<std::string_view, std::string_view>& structural_roots() {
          "(8 x (7 + 1)); route_table.h width_class_top reads every call through it at its own "
          "width "
          "(decision 104)"},
-        {"kMaxTokens",
+        {"kDecodeMaxTokens",
          "a design width: the target's one to eight streams on one card, a decode call a stream "
-         "(v0.1.0); the analyzer answers them and, past it, the tables, the tuner and the ranker "
-         "(#1229)"},
+         "(v0.1.0); the analyzer answers them on every chip off kHeldChips"},
+        {"kMaxTokens",
+         "a design width: the widest speculative verify the analyzer answers, eight rows of three "
+         "drafts (8 x (3 + 1)), the owner's bound (02.12); past it the tables, the tuner and the "
+         "ranker (#1229)"},
         {"kDecodePinMaxTokens",
          "the one definition of the widest speculative verify (a design width): "
          "kPrefillPinMinTokens is defined from it and held to 17 by a static_assert in "
