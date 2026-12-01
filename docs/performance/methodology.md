@@ -108,11 +108,13 @@ compares one model's different weight formats of the same nominal width (a GGUF 
 
 ```bash
 ./build/apps/ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters \
-  --max-context 32768 --max-concurrency 1 &
-python3 tools/bench/perf_matrix.py --port 8080 --concurrency 1 \
+  --max-context 32768 --max-concurrency 1 > serve.log 2>&1 &
+python3 tools/bench/perf_matrix.py --port 8080 --concurrency 1 --server-log serve.log \
   --jsonl docs/performance/data/bench.jsonl --model Qwen/Qwen3.6-35B-A3B \
   --recipe "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL" --spec dflash --kv auto \
   --flags "--max-context 32768 --max-concurrency 1"
+# --server-log: with --kv auto each row records the KV format the server runs (kv_chosen), and the
+# page's KV column reads "auto (bf16)"
 # then a fresh server with --max-concurrency 4 and --skip-long --concurrency 4, and with 8
 python3 tools/docs/gen_performance.py          # rewrites docs/performance/** and the README blocks
 python3 tools/docs/gen_performance.py --check  # fails when a page differs from the data

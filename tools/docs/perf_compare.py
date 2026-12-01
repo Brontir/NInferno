@@ -76,6 +76,8 @@ def kv_format(r):
     follows their --dtype."""
     k = flag(r, r"-ctk (\S+)", r"--kv-dtype (\S+)", r"OLLAMA_KV_CACHE_TYPE=(\S+)", r"--kv-cache-dtype (\S+)")
     v = flag(r, r"-ctv (\S+)")
+    if (k is None or k == "auto") and r.get("kv_chosen"):  # the format NInferno's auto took (perf_matrix.py)
+        k = r["kv_chosen"]
     if k == "auto" and "--dtype bfloat16" in r["flags"]:
         k = "bf16"
     if v and v != k:
