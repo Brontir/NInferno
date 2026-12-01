@@ -190,7 +190,7 @@ add_executable(ninferno_route_analyzer_host
   "${PROJECT_SOURCE_DIR}/src/core/per_device_nodevice.cpp"
   "${PROJECT_SOURCE_DIR}/src/ops/generic/generic_nodevice.cpp")
 target_link_libraries(ninferno_route_analyzer_host PRIVATE ninferno_ops_host)
-target_include_directories(ninferno_route_analyzer_host PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(ninferno_route_analyzer_host PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
 target_compile_definitions(ninferno_route_analyzer_host PRIVATE NINFERNO_HOST_ONLY)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_route_analyzer_host)
 add_test(NAME ninferno_route_analyzer_parity_host_test
