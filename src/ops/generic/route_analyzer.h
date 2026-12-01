@@ -15,13 +15,15 @@
 // build architecture's snapshot).
 //
 // The price (ns):
-//   rmma      launch + rounds of the CTAs the SMs hold; a round = hypot(SM side, DRAM side).
-//             SM side = K trips x tau + the code outside the loop + the wave term (each warp's K
-//             step waits one K step's bytes of every row of the round at the bus rate, / warps_k);
-//             tau = the warp's chain (its DRAM round trips, each a window of the bytes it keeps in
-//             flight, + the loop's static stall clocks + an emulated MMA's latency on sm_70) or an
-//             issue bound. DRAM side = the round's bytes / bus x (rows open on the busiest SM /
-//             L1) ^ G.
+//   rmma      launch + rounds of the CTAs the SMs hold (#1291 step 3, the round law). A round =
+//             its weight bytes / (x x bus) + the code outside the loop over the CTAs an SM holds.
+//             x, the share of the bus the round holds, is the fixed point x = min(the die's read
+//             ceiling, the round's demand / bus): each resident warp keeps one K trip's weight
+//             bytes b in flight, so the round's SMs ask SMs x CTAs an SM x warps x b / trip a ns;
+//             trip = max(the warp's chain: its static stall clocks + its exposed weight waits x
+//             the die's loaded DRAM latency L(x) - their load-to-wait gap (kernel facts
+//             wglb_waits, wglb_gap), the SM's issue bound, the SM's DRAM rate P); L(x) is the
+//             die's latload curve (core/dram_latency_facts.h). Nothing fitted.
 //   r8        launch + pre-pass + the longer of two bounds. The chain bound: rounds of
 //             hypot(the warp's chain: dp4a loop stall clocks + a DRAM window per global-wait
 //             generation, the quantizer's loop at T 1, the code outside over the CTAs an SM holds;
@@ -38,7 +40,7 @@
 //             moving them to it is the one-law work (#1280).
 //   sm_70     every rmma.* route is the Volta substitute the launch takes (HMMA before GEMV),
 //             priced from its own counted kernel (sections vhmma / vgemv / vgemvr).
-// FITTED: Settings::g alone. Not priced: the W4A8, tiled and staged tiles.
+// Nothing fitted. Not priced: the W4A8, tiled and staged tiles.
 //
 // This is the law's one copy: the lab's exams price cells through `ninferno-serve route-analyzer`
 // (ninferno_route_analyzer_host on a CPU), and ninferno_route_analyzer_host_test checks every
@@ -64,12 +66,11 @@ namespace ninferno::ops::route_analyzer {
 // graph), or the same under a stream launch (route_tune times stream launches: the exam).
 enum class LaunchMode : std::uint8_t { Graph, Stream };
 
-// The analyzer's settings: the one fitted number and the launch mode. The forms the lab once
+// The analyzer's settings: the launch mode. The forms the lab once
 // switched (the vector kernel's round and SM side, the narrow-load rule, the second kernel's
 // launch, Volta's substitutes) are fixed in the law (#1291); a form to try is a branch, not a
 // setting.
 struct Settings {
-    double g = 0.1240; // FITTED (round 9): rmma's DRAM slowdown exponent, rows open on an SM
     LaunchMode launch = LaunchMode::Stream;
 };
 
@@ -95,6 +96,13 @@ struct Card {
     int nr_bank = 0;
     // the die's DRAM read ceiling, a fraction of the nominal bus (rowprobe, kDramCeiling)
     double ceil = 0;
+    // The round law's facts (#1291 step 3): the die's loaded DRAM latency, [share, ns]
+    // (core/dram_latency_facts.h; a die without a run reads its architecture's measured die with
+    // the nearest SM count), and P, the most DRAM bytes one SM moves a ns (sm_rate_facts' P at
+    // this board's clock).
+    std::vector<std::pair<double, double>> latency;
+    double p_sm = 0;
+    [[nodiscard]] double latency_ns(double share) const;
 
     // The cluster facts by cluster size (sm_90+, isa_facts' cluster entry, #1228): one
     // cluster.sync() and rank 0's read of one other rank's partial of 1 / 2 weight sets (ns),
