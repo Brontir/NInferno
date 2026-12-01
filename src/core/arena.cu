@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstdio>
 #include <limits>
 #include <new>
@@ -147,15 +148,19 @@ DeviceArena::DeviceArena(std::size_t capacity_bytes) {
         throw std::invalid_argument("DeviceArena capacity must be nonzero");
     }
 
+    // exp #1299: NINFERNO_ARENA_PAD bytes (rounded to 256) before an owning arena's first
+    // allocation: every tensor of the arena shifts by it, nothing else changes.
+    const char* pad_env   = std::getenv("NINFERNO_ARENA_PAD");
+    const std::size_t pad = pad_env ? (std::strtoull(pad_env, nullptr, 10) + 255) / 256 * 256 : 0;
     void* ptr             = nullptr;
-    const cudaError_t err = cudaMalloc(&ptr, capacity_bytes);
+    const cudaError_t err = cudaMalloc(&ptr, capacity_bytes + pad);
     if (err != cudaSuccess) {
         throw std::runtime_error(cuda_error_message("cudaMalloc failed", err));
     }
 
     base_ = ptr;
-    cap_  = capacity_bytes;
-    off_  = 0;
+    cap_  = capacity_bytes + pad;
+    off_  = pad;
 
     void* page                 = nullptr;
     const cudaError_t page_err = cudaMalloc(&page, kArenaTicketInts * sizeof(int));
