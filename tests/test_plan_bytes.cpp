@@ -37,6 +37,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -688,7 +689,8 @@ void test_bytes(const std::vector<Subject>& all) {
                                                                       RecurrentStateStorage::FP16}
                                  : std::vector<RecurrentStateStorage>{
                                        RecurrentStateStorage::FP32}) {
-                            for (const std::uint32_t context : {4096U, 32768U, 131072U}) {
+                            for (const std::uint32_t context :
+                                 {1024U, 2048U, 4096U, 32768U, 131072U}) {
                                 for (const std::uint32_t chunk : {1024U, 2048U}) {
                                     for (const std::uint32_t cached : {0U, 3U}) {
                                         EngineOptions o =
@@ -1703,12 +1705,56 @@ void test_gptoss_drafter_rings() {
     }
 }
 
+// The approximate estimate's rings at a context narrower than an MTP copy round (codex on #1283):
+// the layout sizes a ring for window + its widest call - 1, the call never narrower than the
+// draft window + 1 with the automatic copy window resolved (15 drafts: 16 columns), while the
+// chunk is only 16 columns here. The estimate must not count fewer ring bytes than the planner.
+void test_estimate_rings_copy_round(const std::vector<Subject>& all) {
+    int checked = 0;
+    for (const Subject& s : all) {
+        if (!s.facts.offline_bytes || s.facts.window == 0 || s.facts.sliding_layers == 0) {
+            continue;
+        }
+        if (std::find(s.spec.begin(), s.spec.end(), SpeculativeBackend::Mtp) == s.spec.end()) {
+            continue;
+        }
+        EngineOptions o =
+            pr::launch_options({.max_context = 32768, .max_concurrency = 1, .spec = "mtp"}).options;
+        const EngineOptions shaped =
+            options_of(1, SpeculativeBackend::Mtp, s.kv.front(), s.rings.front(),
+                       s.recurrent ? RecurrentStateStorage::FP16 : RecurrentStateStorage::FP32);
+        o.kv_cache                  = shaped.kv_cache;
+        o.kv_cache_automatic        = false;
+        o.sliding_kv_cache          = shaped.sliding_kv_cache;
+        o.recurrent_state           = shaped.recurrent_state;
+        o.recurrent_state_automatic = false;
+        o.speculative.draft_tokens  = 3;
+        o.max_context               = 16;
+        o.prefill_chunk             = 16;
+        const rt::PlanRung rung{.max_context   = 16,
+                                .kv_pages      = rt::plan_context_pages(16),
+                                .cached_states = 0,
+                                .prefill_chunk = 16};
+        rt::PlanModelFacts approximate   = s.facts;
+        approximate.offline_bytes        = false;
+        const rt::PlanRungBytes planner  = rt::plan_rung_bytes(s.facts, rung, o, 1, false);
+        const rt::PlanRungBytes estimate = rt::plan_rung_estimate(approximate, rung, o, 1);
+        check(estimate.rings >= planner.rings,
+              s.name + ": the estimate's rings at a 16-token context under MTP (" +
+                  std::to_string(estimate.rings) + ") cover the planner's (" +
+                  std::to_string(planner.rings) + ")");
+        ++checked;
+    }
+    check(checked > 0, "a sliding-window family with MTP was checked");
+}
+
 int main() {
     const std::vector<Subject> all = subjects();
     test_shapes(all);
     test_bytes(all);
     test_kv_rows_int8(all);
     test_default_copy_window(all);
+    test_estimate_rings_copy_round(all);
     test_what_the_estimate_missed();
     test_dry_run_basis();
     test_fits_instead();
