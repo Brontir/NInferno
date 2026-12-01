@@ -106,8 +106,7 @@ q6k p1 store 1024x4096 speed T=1 r8.w4r1 ws=0
 q6k p1 store 1024x4096 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q6k p1 store 1024x4096 speed T=9..12 rmma.m1.n1.w1x4 ws=0
 q6k p1 store 1024x4096 speed T=16 rmma.m1.n2.w1x4 ws=0
-q6k p1 store 1024x4096 speed T=17..24 rmma.m1.n1.w2x2 ws=0
-q6k p1 store 1024x4096 speed T=32 rmma.m1.n4.w1x4 ws=0
+q6k p1 store 1024x4096 speed T=17..32 rmma.m1.n4.w1x8 ws=0
 q6k p1 store 1024x4096 speed T=48..192 ggml_mmq ws=0
 q6k p1 store 1024x4096 speed T=256 w4a8.128x64 ws=1310720
 q6k p1 store 1024x4096 speed T=512..2048 ggml_mmq ws=0
@@ -400,7 +399,8 @@ q6k p1 store 5120x17408 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q6k p1 add 5120x17408 speed T=1 r8.w8r1 ws=0
 q6k p1 add 5120x17408 speed T=2 r8.w4r2 ws=43520
 q6k p1 add 5120x17408 speed T=3..8 rmma.m1.n1.w1x16 ws=0
-q6k p1 add 5120x17408 speed T=9..2048 ggml_mmq ws=0
+q6k p1 add 5120x17408 speed T=9..16 rmma.m1.n2.w1x4 ws=0
+q6k p1 add 5120x17408 speed T=17..2048 ggml_mmq ws=0
 q6k p1 add 5120x17408 prefill T=17..2048 ggml_mmq ws=0
 q6k p1 add 5120x17408 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 q6k p1 add 5120x17408 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
