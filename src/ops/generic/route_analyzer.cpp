@@ -510,7 +510,10 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     };
     const auto sides = [&](double cps, double nc, double o) {
         const double x = share_of(cps, nc);
-        return std::pair{nc * bcta * pattern(cps) / (x * bus), o / std::max(cps, 1.0)};
+        // The round's fill: its CTAs start together, so each one's first weight load (the
+        // prologue's) is exposed at the loaded latency, nothing to overlap it.
+        return std::pair{nc * bcta * pattern(cps) / (x * bus),
+                         o / std::max(cps, 1.0) + c.latency_ns(x)};
     };
     const auto rnd = [&](double cps, double nc, double o) {
         const auto [bytes, outside] = sides(cps, nc, o);
