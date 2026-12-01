@@ -53,8 +53,8 @@ void dump_tensor(const Tensor& tensor, std::int32_t t, long long p0, std::int32_
 
 // Whether a sliding layer's ring is too short for `tokens` columns in one call: its binding (a
 // ring of k.ne[1] rows: the session Target's planes or a state image's) holds fewer than
-// window + tokens - 1 rows, so a
-// call's writes would overwrite keys inside its first query's window. The binding says it, not
+// window + tokens - 1 rows, so a call's writes would overwrite keys inside its first query's
+// window. The binding says it, not
 // the allocator's convention (#1266): a ring sized for the whole chunk (a vision plan's) never
 // splits, and the planner and the pass cannot disagree. A paged or full binding holds no ring.
 bool ring_short(const ops::Gemma4KvLayer& binding, std::int32_t tokens) {
@@ -362,7 +362,8 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             // another), as does a batched call (T/B columns a row).
             const auto split      = static_cast<std::int32_t>(kRingCallTokens);
             const bool split_ring = batch == 1 && !kv.image_block && c_.splits_ring_calls() &&
-                                    layer.kind == LayerKind::Sliding && t > split &&
+                                    layer.kind == LayerKind::Sliding &&
+                                    std::max(t, envelope.max_tokens) > split &&
                                     ring_short(kv.layers[i], std::max(t, envelope.max_tokens));
             if (c_.owns_kv(i) && !split_ring) {
                 ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, layer.query_norm, layer.key_norm,
