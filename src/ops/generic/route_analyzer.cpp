@@ -367,6 +367,23 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
     if (!lat) return std::nullopt;
     for (const DramLatencyPoint& p : lat->points) c.latency.emplace_back(p.share, p.ns);
     c.p_sm = rate->bytes_per_clock_free * c.clk;
+    {
+        // exp (#1291): few/kslice/out/kslice_<die>*.out full grids, frag32 medians (C1NOTES 22:40).
+        struct VisitCurve {
+            const char* chip;
+            double f32, f64, f128;
+        };
+
+        static const VisitCurve kVisit[] = {
+            {"ad102", 0.24, 0.48, 0.86}, {"ad103", 0.40, 0.73, 0.97}, {"ad104", 0.26, 0.51, 0.91},
+            {"ad106", 0.58, 0.97, 0.98}, {"ga102", 0.25, 0.48, 0.88}, {"ga106", 0.31, 0.60, 0.96},
+            {"gb202", 0.34, 0.68, 0.96}, {"gb203", 0.39, 0.74, 0.97}, {"tu102", 0.62, 0.63, 0.97},
+            {"gv100", 0.77, 0.80, 0.95},
+        };
+        for (const VisitCurve& v : kVisit)
+            if (chip == v.chip)
+                c.visit = {{0.0, 0.0}, {32.0, v.f32}, {64.0, v.f64}, {128.0, v.f128}, {256.0, 1.0}};
+    }
     if (isa->cluster && isa->cluster->sms > 0) {
         for (const int C : {2, 8}) {
             const IsaClusterSize* f = isa->cluster->size(C);
@@ -482,8 +499,25 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // The rows a round's SMs keep open (the pattern's DRAM penalty, g) and a K step's wait for
     // its bytes of every row of the round at the bus rate over the warps on K (the wave term) stay
     // as they were priced: the round law replaces the composition only.
+    // exp (#1291 visit law): NINFERNO_LAW_VISIT caps the ceiling at the die's rate for the bytes
+    // of a row the CTA's K warps visit together (B x a quad's 4 lanes x a lane's load bytes, the
+    // SASS wldg facts); NINFERNO_LAW_G0 drops the pattern term.
+    static const bool visit_on = std::getenv("NINFERNO_LAW_VISIT") != nullptr;
+    static const bool g0       = std::getenv("NINFERNO_LAW_G0") != nullptr;
+    double visit_frac          = 1.0;
+    if (visit_on && !c.visit.empty() && r.loop->stream->loads > 0) {
+        const double lane = static_cast<double>(r.loop->stream->bytes) / r.loop->stream->loads;
+        const double vb   = std::min(256.0, B * 4.0 * lane);
+        for (std::size_t i = 1; i < c.visit.size(); ++i)
+            if (vb <= c.visit[i].first) {
+                const auto &p = c.visit[i - 1], &q = c.visit[i];
+                visit_frac =
+                    p.second + (q.second - p.second) * (vb - p.first) / (q.first - p.first);
+                break;
+            }
+    }
     const auto pattern = [&](double cps) {
-        return std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
+        return g0 ? 1.0 : std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
     };
     const auto trip_at = [&](double cps, double nc, double x) {
         const double b   = bcta / (trips * warps); // a warp's weight bytes a trip
@@ -499,11 +533,12 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     };
     const auto share_of = [&](double cps, double nc) {
         const double b   = bcta / (trips * warps);
+        const double cap = c.ceil * visit_frac;
         const auto gives = [&](double x) {
-            return std::min(c.ceil, (nc / cps) * cps * warps * b * pattern(cps) /
-                                        trip_at(cps, nc, x) / bus);
+            return std::min(cap, (nc / cps) * cps * warps * b * pattern(cps) / trip_at(cps, nc, x) /
+                                     bus);
         };
-        double lo = 0.0, hi = c.ceil;
+        double lo = 0.0, hi = cap;
         if (gives(hi) >= hi) return hi;
         for (int i = 0; i < 48; ++i) {
             const double mid              = 0.5 * (lo + hi);

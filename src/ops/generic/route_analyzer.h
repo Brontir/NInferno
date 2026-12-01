@@ -106,6 +106,10 @@ struct Card {
     // this board's clock).
     std::vector<std::pair<double, double>> latency;
     double p_sm = 0;
+    // exp (#1291 visit law, NINFERNO_LAW_VISIT): the die's rate when a weight row is visited b
+    // bytes at a time, [b, rate / the full-line rate] (lineprobe frag32 F 1/2/4/8 = 32/64/128/256 B
+    // a row a visit, wk 4-8, cps 3-4; the medians). Empty: no measured die.
+    std::vector<std::pair<double, double>> visit;
 
     // The loaded latency at `share` of the bus: linear between the curve's rows, clamped at both
     // ends.
