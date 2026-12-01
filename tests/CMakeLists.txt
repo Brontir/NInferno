@@ -214,6 +214,13 @@ add_test(NAME ninferno_rowprobe_ceilings_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/rowprobe/ceilings.py --check)
 set_tests_properties(ninferno_rowprobe_ceilings_test PROPERTIES LABELS host)
 
+# src/core/data/dram_latency_facts.json equals the latload probe runs it is read from
+# (tools/bench/latload/curves.py; the round law's loaded DRAM latency, #1291), no GPU.
+add_test(NAME ninferno_dram_latency_facts_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/latload/curves.py --check)
+set_tests_properties(ninferno_dram_latency_facts_test PROPERTIES LABELS host)
+
+
 # routes/*.json: evidence_us / tuned_on provenance (#634), no GPU.
 add_test(NAME ninferno_route_table_evidence_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_route_table_evidence.py)

@@ -1,0 +1,24 @@
+gpu Quadro GV100 sms 80 peak_bus_gbs 870 full_streamers 474 hops 100000
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 390.0
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 372.9
+streamers 2 stream_gbs 42 dram_share 0.05 chase_ns_hop 371.2
+streamers 2 stream_gbs 42 dram_share 0.05 chase_ns_hop 370.8
+streamers 4 stream_gbs 83 dram_share 0.10 chase_ns_hop 376.7
+streamers 4 stream_gbs 84 dram_share 0.10 chase_ns_hop 372.9
+streamers 8 stream_gbs 169 dram_share 0.19 chase_ns_hop 368.9
+streamers 8 stream_gbs 169 dram_share 0.19 chase_ns_hop 369.3
+streamers 12 stream_gbs 243 dram_share 0.28 chase_ns_hop 380.7
+streamers 12 stream_gbs 243 dram_share 0.28 chase_ns_hop 380.7
+streamers 16 stream_gbs 317 dram_share 0.36 chase_ns_hop 384.5
+streamers 16 stream_gbs 319 dram_share 0.37 chase_ns_hop 382.3
+streamers 24 stream_gbs 432 dram_share 0.50 chase_ns_hop 411.9
+streamers 24 stream_gbs 431 dram_share 0.50 chase_ns_hop 411.7
+streamers 32 stream_gbs 513 dram_share 0.59 chase_ns_hop 451.3
+streamers 32 stream_gbs 511 dram_share 0.59 chase_ns_hop 451.8
+streamers 48 stream_gbs 595 dram_share 0.68 chase_ns_hop 557.0
+streamers 48 stream_gbs 594 dram_share 0.68 chase_ns_hop 555.4
+streamers 64 stream_gbs 634 dram_share 0.73 chase_ns_hop 686.5
+streamers 64 stream_gbs 633 dram_share 0.73 chase_ns_hop 686.9
+streamers 474 stream_gbs 667 dram_share 0.77 chase_ns_hop 6850.0
+streamers 474 stream_gbs 667 dram_share 0.77 chase_ns_hop 6844.6
+LATDONE
