@@ -7,7 +7,7 @@ nightly development builds. Each has its own place:
 |---|---|---|
 | development | `master` | every pull request merges here; the nightly build is made from it |
 | a release | tag `v<VERSION>` (`v0.1.0`, `v0.1.0-beta.1`, `v0.2.0-rc1`) | the installers and the update check |
-| the released code | `main` | what a visitor sees first on GitHub; the install one-liner reads `install.sh` from it |
+| the released code | `main` (made at the first release) | what a visitor sees first on GitHub, once it is the default branch |
 | a fix to a release | `release/<MAJOR.MINOR>` (made only when needed) | the next patch release |
 
 ## `master`: development
@@ -18,16 +18,23 @@ nightly development builds. Each has its own place:
 - The nightly build, `tools/release/nightly.sh`, packages the head of `master` with
   `tools/release/package.sh` on the Linux build machine of [release.md](release.md). It is versioned `<NEXT>-dev.<YYYYMMDD>` (for example
   `0.1.0-dev.20261202`) and is not published to the update manifest: a nightly must never reach a
-  user of a release through `ninferno-update`. Testers install it with `NINFERNO_ARCHIVE` from the
-  build machine.
+  user of a release through `ninferno-update`. Testers unpack the archive and run its
+  `bin/ninferno-serve` (or `bin/ninferno-ui`) in place: `install.sh` installs only an archive the
+  signed release manifest names, which a nightly never is. A nightly's version (`dev`) sorts above
+  the pre-releases of the same number (`0.1.0-dev.D > 0.1.0-beta.2`), so its update check never
+  offers them; testers go back to a release with the installer.
 
 ## `main`: the released code
 
 - `main` only moves at a release, and only forward: once the tag is pushed,
   `git push origin v<VERSION>^{commit}:refs/heads/main`. Nobody commits to it directly.
-- It is the GitHub default branch, so the README a visitor reads matches the release they can
-  download, and `https://raw.githubusercontent.com/Brontir/NInferno/main/tools/release/install.sh`
-  is the installer of that release.
+- It is meant to be the GitHub default branch, so the README a visitor reads matches the release
+  they can download. Until `main` exists, `master` is the default and the README's install one-liner
+  reads `install.sh` from `master` (it installs only what the signed release manifest names, so it
+  installs the newest release either way).
+- Making it so, once, at the first release: push `main` (above), then
+  `gh repo edit Brontir/NInferno --default-branch main`, and point the one-liner in README.md,
+  `tools/release/install.sh`'s header and the release notes at `.../NInferno/main/tools/release/install.sh`.
 
 ## Versions and labels
 

@@ -106,7 +106,7 @@ for Volta: `-Cuda70`), CMake, Ninja and vcpkg; `package-native.ps1`'s header has
 10. **Move `main` to the release:** `git push origin v<VERSION>^{commit}:refs/heads/main` (only
     forward; [branches.md](branches.md)).
 11. **Check both destinations on clean machines.**
-    - Linux: `curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/main/tools/release/install.sh | sh`
+    - Linux: `curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh`
       installs `<VERSION>`, and `ninferno-update --check` on the release before says it is available.
     - Windows: the GitHub release's `NInferno-Setup.exe` installs it.
 12. **The kit's release manifest.** A user's measurement is accepted only from a published

@@ -97,7 +97,8 @@ on your own card. If something does not hold up, please open an issue.
 
 ### Network access
 
-There is no telemetry. A release build checks in the background, at start and then once a day, whether a
+There is no telemetry. A release build checks in the background, at start (at most once a day; the local page every six
+hours), whether a
 newer release exists: two small requests to `ninferno.brontir.com` (the manifest and its signature), carrying only the
 product name and version in the user agent. On Windows the tray launcher and the server check separately, so a start there can make
 two such pairs. It logs a notice and installs nothing. `NINFERNO_UPDATE_CHECK=0` turns the check off. Models
@@ -194,7 +195,7 @@ later); the installer refuses an older one. It needs `openssl`, and `curl` for i
 `NINFERNO_ARCHIVE` downloads nothing).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/main/tools/release/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh
 ```
 
 The installer checks your GPUs, then installs only what the release manifest names, and only with a

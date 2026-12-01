@@ -3,8 +3,9 @@
 `ninferno-serve` loads one model and serves OpenAI- and Anthropic-compatible HTTP
 endpoints from one resident NInferno Engine on one NVIDIA GPU.
 
-The commands below are an installed release's (`ninferno-serve` on the PATH); in a source build it is
-`./build/apps/ninferno-serve`.
+The commands below are an installed release's: `ninferno-serve` is on the PATH after the Linux
+installer; on Windows it is in the install folder's `bin` (the Start-menu entry opens the local page
+instead); in a source build it is `./build/apps/ninferno-serve`.
 
 - GPUs: Volta `sm_70` through Blackwell `sm_120`. NVFP4 weights run natively on `sm_120` (RTX 50); older GPUs run them on slower generic kernels, where a GGUF or FP8 checkpoint is usually the faster choice.
 - Models: only original Hugging Face checkpoints. NInferno publishes no prebuilt model files. The
