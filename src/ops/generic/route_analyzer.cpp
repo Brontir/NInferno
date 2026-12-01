@@ -566,7 +566,10 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     const auto& curve          = quad ? c.lines_q4k : c.lines_frag;
     const auto line_frac       = [&](double nc) {
         if (!lines_on || curve.empty()) return 1.0;
-        const double L = nc * warps * (bcta / (trips * warps)) / 128.0;
+        // Fable r3: distinct lines at the SASS peak, loads in flight x 8 rows a load, two loads a
+        // line (the frag decoders' 32 B a row a load); the quad decoders carry no peak (wldg 0).
+        if (wl.loads <= 0 || quad) return 1.0;
+        const double L = nc * warps * wl.loads * 8.0 / 2.0;
         if (L <= curve.front().first) return curve.front().second;
         for (std::size_t i = 1; i < curve.size(); ++i)
             if (L <= curve[i].first) {
