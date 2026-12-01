@@ -3430,3 +3430,28 @@ A cap at three keeps the C4 part (RTX 3060 +8.5 %, 4070 Ti +1.4 %, 5070 Ti +1.1 
 **Decision.** Rows of decision 102's table, cap 2 for Q4_0: `vec_cap_ga10x` (two cards), `vec_cap_turing` (one card) and a new scope `vec_cap_ada` (sm_89, three cards, small gains). The new scope is one rule and one line in `kVecCapScopes`.
 
 **Not taken.** Consumer Blackwell: the two cards split (RTX 5070 Ti +1.1 %, RTX 5090 -4.0 %), so vec keeps T 3..4 there. Volta: not measured for Q4_0, and vec leads at T 3..4 there for the K-quants (#1153). The Turing row rests on one card (the lab's only Turing board), as the other `vec_cap_turing` rows do: a second Turing card re-checks it.
+
+## 104. Past T = 8 a route table answers by width class: 9-16, 17-32, 33-64, 65 up (01.12, structural)
+
+**Question.** The product targets one card with one to eight sequences. The analyzer decides T 1-8. Wider calls are
+speculative verify rounds (C x (drafts + 1): MTP3 C8 = 32, DFlash7 C8 = 64) and prefill chunks. The route tables still
+held a band for every width the tuner had timed up to 512 (12, 24, 48, 96, 192, 256, 512) and finer slices left from
+older grids (8-9, 10-11, 12-13): 9.0k speed bands past T = 8 over 13 tables. Many of them alternated between routes
+whose timings were within the noise.
+
+**Decision.** Above T = 8 there are four width classes, 9-16, 17-32, 33-64 and 65 up. A speed-profile call takes the
+route its table (or the routes/pick overlay) holds at its class's top width, 16, 32, 64 or 128
+(`route_table.h width_class_top`). The edges are the kernels' own column tiles: ggml's MMQ takes its J tile of 16, 32,
+64 or 128 by the same edges, and the register MMA's n1 / n2 / n4 tiles are 8, 16 and 32 columns. Inside a class a
+route's tile grid barely moves. The tuner times T 1-8 and the four tops and writes one band per class. The tables were
+rewritten to that form by `tools/bench/route_table_classes.py`, whose ctest keeps them there. Each table answers every
+width as the loader read it before, at the class top. That leaves 4.6k speed bands past T = 8.
+
+**Evidence.** Selector goldens on 70 / 75 / 86 / 120a: nothing changes at T 1-8, at the tops or under the prefill
+profile. Only the widths between the tops move (T 9, 12, 17, 24, 48, 96, 192-2048 of the speed profile). The routes/pick
+regeneration changed 0 of its 3256 class-top answers. End to end at the moved widths: the e2e A/B of PR (this
+change), MTP3 at C3 (T 12) and C6 (T 24).
+
+**Not changed.** The prefill profile's bands and routes. R8 and MoE plan bands. The dense tuner's entries. The rules
+and the cost model at T >= 17, whose constants `route_cost_constants.h` lists as Fitted, as is pick.py's law behind
+routes/pick (#1229).
