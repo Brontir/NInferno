@@ -747,11 +747,12 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
             float d[T], sum[T];
 #pragma unroll
             for (int j = 0; j < T; ++j) {
-                const int jc    = j < p.columns ? j : p.columns - 1; // a padded column re-reads the last
+                const int jc =
+                    j < p.columns ? j : p.columns - 1; // a padded column re-reads the last
                 const float2 ds = __half22float2(p.ds[std::int64_t(jc) * slices + s]);
                 d[j]            = ds.x;
                 sum[j]          = ds.y;
-                const auto* q   = reinterpret_cast<const int4*>(p.qs + std::int64_t(jc) * k + 32 * s);
+                const auto* q = reinterpret_cast<const int4*>(p.qs + std::int64_t(jc) * k + 32 * s);
                 const int4 v0 = q[0], v1 = q[1];
                 a[j][0] = v0.x; a[j][1] = v0.y; a[j][2] = v0.z; a[j][3] = v0.w;
                 a[j][4] = v1.x; a[j][5] = v1.y; a[j][6] = v1.z; a[j][7] = v1.w;
@@ -1337,8 +1338,8 @@ template <ggml_type type>
 void vec_launch(const VecArgs& args_in, int columns, cudaStream_t stream) {
     VecArgs args = args_in;
     args.columns = columns;
-    // #1236 lab: NINFERNO_VEC_T8PAD=1 runs 6 and 7 columns on the T 8 instance (loads clamped, extra
-    // columns not stored), whose load schedule waits half as often on GA10x.
+    // #1236 lab: NINFERNO_VEC_T8PAD=1 runs 6 and 7 columns on the T 8 instance (loads clamped,
+    // extra columns not stored), whose load schedule waits half as often on GA10x.
     static const bool pad = [] {
         const char* e = std::getenv("NINFERNO_VEC_T8PAD");
         return e != nullptr && e[0] == '1';
