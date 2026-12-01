@@ -1684,7 +1684,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         if (router_simt) {
             // The route ticket is zero in stream order when the router starts: the workspace's
             // bytes are another op's in between (#882).
-            if (route_in_router && page == nullptr) {
+            if (route_in_router) {  // exp #1299: the memset node back, page or not
                 CUDA_CHECK(cudaMemsetAsync(route_ticket, 0, sizeof(int), stream));
             }
             launch_router_simt(args, stream, route_in_router ? &select : nullptr, &plan,
