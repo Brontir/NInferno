@@ -432,7 +432,8 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, bool l
             std::max({own, red * cps * warps * iint / kPartitions / clk + (1.0 - red) * own,
                       issue ? cps * warps * tot / kPartitions / clk : 0.0,
                       emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0});
-        // exp: the code outside the loop runs under the other resident CTAs' loops (r8's rule, #1219)
+        // exp: the code outside the loop runs under the other resident CTAs' loops (r8's rule,
+        // #1219)
         const double here = std::max(1.0, std::min(std::ceil(nc / sms), occ));
         const double sm   = trips * tau + o / here + nc * bcta / bus / static_cast<double>(B);
         return std::sqrt(sm * sm + dram * dram);
