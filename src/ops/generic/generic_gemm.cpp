@@ -891,6 +891,7 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
     const ResolvedRoute resolved =
         resolve_route(route, w,
                       CallLayout{.x_aligned16    = aligned_to(args.x, 16),
+                                 .x_aligned8     = aligned_to(args.x, 8),
                                  .ldx            = args.ldx,
                                  .tokens         = args.tokens,
                                  .rows           = call.rows,

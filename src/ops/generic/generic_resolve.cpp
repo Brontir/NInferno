@@ -345,13 +345,13 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
     };
     // The FP8 block tile stores whole 128-row tiles (SwiGLU: 64 gate and 64 up rows) from a
     // tile-aligned first row and up offset (segments through store_output), and quantizes x in
-    // 16-byte reads of a token stride of whole 4-value runs (fp8_block_a8_shape); another call
+    // 8-byte reads of a token stride of whole 4-value runs (fp8_block_a8_shape); another call
     // runs the prefill band's A16 route.
     if (route.family == Family::Fp8BlockMma) {
         const int align = call.epilogue == Epilogue::SwiGlu ? kFp8BlockRows / 2 : kFp8BlockRows;
         if (call.rows <= 0 || (call.rows % align) != 0 || (call.row_begin % align) != 0 ||
-            (call.epilogue == Epilogue::SwiGlu && (call.up_offset % align) != 0) || !x16 ||
-            (call.ldx % 4) != 0) {
+            (call.epilogue == Epilogue::SwiGlu && (call.up_offset % align) != 0) ||
+            !call.x_aligned8 || (call.ldx % 4) != 0) {
             demote(fp8_a16(), Demotion::Fp8Layout);
         }
     }

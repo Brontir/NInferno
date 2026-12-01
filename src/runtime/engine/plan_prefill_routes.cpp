@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -72,12 +73,16 @@ void register_plan_prefill_route_query() {
                                              ? ops::LinearPolicy::A16Only
                                              : ops::LinearPolicy::AllowA8;
         try {
-            const std::optional<generic::Route> route =
-                generic::route_query(class_of(device), *qtype, policy,
-                                     gated ? generic::Epilogue::SwiGlu : generic::Epilogue::Store,
-                                     static_cast<std::int32_t>(rows), static_cast<std::int32_t>(k),
-                                     static_cast<std::int32_t>(tokens), true);
-            return route ? kernel_of(route->family) : PlanPrefillKernel::Unknown;
+            // The kernel the call runs, not the one it asks (codex on #1276): the selector's route
+            // as run_route resolves it for the engine's contiguous, aligned call with the workspace
+            // it needs (the plan sizes it), so a layout demotion (an FP8 tile's rows off its 128-row
+            // tiles) prices the A16 route the call takes.
+            const std::optional<generic::ResolvedRoute> resolved = generic::resolved_route_query(
+                class_of(device), *qtype, policy,
+                gated ? generic::Epilogue::SwiGlu : generic::Epilogue::Store,
+                static_cast<std::int32_t>(rows), static_cast<std::int32_t>(k),
+                static_cast<std::int32_t>(tokens), std::numeric_limits<std::size_t>::max(), true);
+            return resolved ? kernel_of(resolved->executed.family) : PlanPrefillKernel::Unknown;
         } catch (const std::exception&) {
             // A shape the described layout cannot hold, or a refusal of the selector's.
             return PlanPrefillKernel::Unknown;
