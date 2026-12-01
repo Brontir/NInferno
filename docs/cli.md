@@ -354,7 +354,8 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   two builds alternated A B B A, mean of each side's two runs)
   ([#1296](https://github.com/Brontir/NInferno/issues/1296)). For mostly long-context work pass the
   narrower codec yourself: `--kv-dtype int8` for Qwen 3.5/3.6/3.8, `--kv-dtype fp8` for the dense
-  decoders and Gemma 4. The `choice |` line names what `auto` took and why.
+  decoders and, on `sm_89` and up, Gemma 4 (on `sm_75` to `sm_88` Gemma 4's `fp8` is int8 codes that
+  save memory but can run slower, below). The `choice |` line names what `auto` took and why.
 - Gemma 4 takes `bf16` or `fp8`. With `fp8`, the full-attention layers' page pool holds one-byte codes
   (E4M3; int8 on `sm_75` to `sm_88`, below)
   with an FP32 scale per position and KV head (any head size). The sliding-window rings follow the
