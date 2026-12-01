@@ -1334,4 +1334,10 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   below the 20-60 assumed). The prefill gate holds (+110 % against +60 %); the attention bound did
   not: the kernel is 6x faster, not 7-20x (#1278 lists its remaining terms: a stale price, 2-way
   bank conflicts, one-stage loads, spills).
+- **Accuracy (the byte rule's two checks).** FP64 conformance: `ninferno_softmax_attention_test`
+  holds its points in the full sm_70 ctest at 13240a263 on the GV100 (440/440). KLD on the quick
+  corpus (Qwen3.5-9B Q4_K_M, KV BF16, context 4096 / stride 2048), against master e94eb2e30's
+  exact route as the reference: master fast 0.001168 (top-1 99.130 %); Z exact 0.000000
+  (top-1 100 %: the same logits as master's exact route); Z fast 0.001057
+  (top-1 99.135 %, PPL ratio 1.0001). Within the bound: Z's f16 operands add no measurable error.
 - **Decision.** Kept (PR #1277).
