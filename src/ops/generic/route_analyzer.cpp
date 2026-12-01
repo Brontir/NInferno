@@ -517,21 +517,21 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     }
     const double rounds = std::ceil(ctas / slots);
     const double last   = ctas - (rounds - 1) * slots;
-    // The code outside the loop once a CTA, but with several CTAs an SM one CTA's epilogue runs
-    // under the others' loops: a round's chain carries out / (the CTAs the round puts on an SM, at
-    // most the occupancy) (#1207, #1219).
     // A round's weights at the bus and its warps' activation L1 requests, one wavefront each on the
     // SMs the round fills.
     const auto dram = [&](double nc) { return nc * Wp * R * pitch / bus; };
     const auto l1   = [&](double nc) {
         return nc * Wp * trips * act * c.nr_wf / (std::min(nc, sms) * clk);
     };
+    // The code outside the loop once a CTA, but with several CTAs an SM one CTA's epilogue runs
+    // under the others' loops: a round's chain carries out / (the CTAs the round puts on an SM, at
+    // most the occupancy) (#1207, #1219).
     const auto rnd = [&](double nc) {
         const double here = std::max(1.0, std::min(std::ceil(nc / sms), slots / sms));
         return std::hypot(chain + out / here, dram(nc));
     };
     // Two bounds (#1287): the warps' chain against the weights, round by round; and the load path,
-    // where the weights' DRAM bytes and the activation's L1 requests share the LSU: their totals
+    // which the weights' DRAM bytes and the activation's L1 requests share: their totals
     // over the launch compose by hypot (ncu, GA102 / AD104 at T 2 / 4: each one's busy share of the
     // call is its hypot share, e.g. RTX 3090 T 2 DRAM 72 % with L1 65 %).
     const double lat = (rounds - 1) * rnd(slots) + rnd(last);
