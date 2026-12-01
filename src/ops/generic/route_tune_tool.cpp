@@ -819,12 +819,13 @@ int route_tune_main(int argc, char** argv) {
                             generic::route_name(best_route).c_str(), best);
             }
             // A width through T = 64 starts its band; past it the class (65 up: width_class_top)
-            // takes the winner at its top where the top was timed, else at its widest timed width
-            // (route_table.cpp speed_band reads it the same way), the class's other widths not
-            // tabled. A band runs to the next one's start, the last to every wider call. The
-            // points in order, once each (a --points list may repeat or not be sorted).
-            std::sort(winners.begin(), winners.end(),
-                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            // takes the winner at the widest timed width up to its top, 128 (route_table.cpp
+            // speed_band reads a finer table the same way), else at the narrowest timed width
+            // above it, the class's other widths not tabled. A band runs to the next one's start,
+            // the last to every wider call. The points in order, once each, the first timing of
+            // a repeated point kept (a --points list may repeat or not be sorted).
+            std::stable_sort(winners.begin(), winners.end(),
+                             [](const auto& a, const auto& b) { return a.first < b.first; });
             winners.erase(
                 std::unique(winners.begin(), winners.end(),
                             [](const auto& a, const auto& b) { return a.first == b.first; }),
@@ -842,7 +843,7 @@ int route_tune_main(int argc, char** argv) {
                 while (i + 1 < winners.size() &&
                        generic::width_class_top(winners[i + 1].first) == top) {
                     ++i;
-                    if (winners[pick].first != top) pick = i;
+                    if (winners[i].first <= top) pick = i;
                 }
                 starts.push_back({first, winners[pick].second});
             }

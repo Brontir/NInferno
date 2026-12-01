@@ -1174,15 +1174,18 @@ std::string format_label(QType q) {
 // for an entry read at its exact widths (`by_class` false: a claim), the band that holds the width.
 // Past T = 64 the class's band: of the bands that reach into 65-128, the one that reaches widest in
 // it (T = 128 where a band holds it), so the route measured at the class's widest timed width
-// answers every wider call. A table in the class form has one band past T = 64.
+// answers every wider call. A table in the class form has one band past T = 64. An older table
+// whose bands past 64 all start above 128 (a sweep of 256 and 512 only) reaches no width of the
+// class: there the band that holds the width answers, as before the class.
 static const RouteBand* speed_band(const std::vector<RouteBand>& bands, std::int32_t tokens,
                                    bool by_class) {
-    if (tokens <= kExactMaxTokens || !by_class) {
+    const auto exact = [&]() -> const RouteBand* {
         for (const auto& band : bands) {
             if (tokens >= band.t_min && tokens <= band.t_max) return &band;
         }
         return nullptr;
-    }
+    };
+    if (tokens <= kExactMaxTokens || !by_class) return exact();
     const std::int32_t top   = width_class_top(tokens);
     const std::int32_t first = width_class_first(top);
     const RouteBand* best    = nullptr;
@@ -1190,7 +1193,7 @@ static const RouteBand* speed_band(const std::vector<RouteBand>& bands, std::int
         if (band.t_max < first || band.t_min > top) continue;
         if (!best || std::min(band.t_max, top) > std::min(best->t_max, top)) best = &band;
     }
-    return best;
+    return best ? best : exact();
 }
 
 std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32_t tokens,

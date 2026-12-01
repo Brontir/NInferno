@@ -43,8 +43,8 @@ def lookup(bands, t):
 
 
 def class_band(bands, t):
-    """The loader's band past T = 8 (route_table.cpp speed_band): of the bands reaching into t's class, the one
-    reaching widest in it (the class's top where a band holds it)."""
+    """The loader's band past T = 64 (route_table.cpp speed_band): of the bands reaching into 65-128, the one
+    reaching widest in it (T = 128 where a band holds it); where none reaches the class, the band holding t."""
     top = class_top(t)
     first = class_first(top) if t > EXACT else t
     best = None
@@ -53,11 +53,11 @@ def class_band(bands, t):
             continue
         if best is None or min(b[1], top) > min(best[1], top):
             best = b
-    return best[2] if best else None
+    return best[2] if best else lookup(bands, t)
 
 
 def read(bands, t, claim=False):
-    """The route the loader answers at width t: the exact band through T = 8 and for a claim, else the class's."""
+    """The route the loader answers at width t: the exact band through T = 64 and for a claim, else the class's."""
     return lookup(bands, t) if t <= EXACT or claim else class_band(bands, t)
 
 

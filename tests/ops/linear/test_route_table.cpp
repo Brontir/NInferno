@@ -1250,6 +1250,26 @@ int main(int argc, char** argv) {
         (void)ninferno::ops::load_route_table(write_file("good", good));
     }
 
+    // An older table whose bands past T = 64 all start above 128 reaches no width of the class:
+    // the band holding the width answers, as before the class (route_table.cpp speed_band).
+    {
+        const generic::Problem bf16{ninferno::QType::BF16, ninferno::ops::LinearPolicy::A16Only,
+                                    3072, 4096, generic::Epilogue::Store};
+        const auto s = ninferno::ops::load_route_table(write_file(
+            "wide_only",
+            table(gpu,
+                  R"({"format": "bf16", "compute": "a16", "epilogue": "store", "n": 3072, "k": 4096,
+                     "bands": [[1, 8, "rmma.m1.n1.w1x8"], [256, 511, "rmma.m1.n2.w1x4"],
+                               [512, 16777216, "rmma.m1.n4.w1x4"]]})")));
+        failures += check(s.loaded, "the wide-only table loads: " + s.message);
+        failures +=
+            check(route_or_none(generic::table_route(bf16, 300, false)) == "rmma.m1.n2.w1x4" &&
+                      route_or_none(generic::table_route(bf16, 600, false)) == "rmma.m1.n4.w1x4" &&
+                      !generic::table_route(bf16, 100, false).has_value(),
+                  "bands past 128 alone answer at their own widths");
+        (void)ninferno::ops::load_route_table(write_file("good", good));
+    }
+
     // Refusals. Chunk invariance first: a prefill route with a K split (not token-invariant), and
     // a route_as band that would ask a table about fewer tokens than the band's calls have.
     failures += check(refused(gpu, "splitk", R"({"format": "q8", "compute": "a16", "epilogue": "store",
@@ -1574,9 +1594,10 @@ int main(int argc, char** argv) {
     // the widths it covers (bands, or its prefill route under the prefill profile); an entry
     // without it never does; a claim on a fused epilogue is refused.
     {
-        const std::string claims = table(
-            gpu, R"({"format": "fp8", "compute": "a16", "n": 14336, "k": 5120, "claim": true,
-                     "bands": [[64, 16777216, "rmma.m1.n4.w4x1"]], "prefill": "rmma.m1.n8.w4x1"},
+        const std::string claims =
+            table(gpu, R"({"format": "fp8", "compute": "a16", "n": 14336, "k": 5120, "claim": true,
+                     "bands": [[64, 99, "rmma.m1.n4.w4x1"], [100, 16777216, "rmma.m1.n8.w4x1"]],
+                     "prefill": "rmma.m1.n8.w4x1"},
                     {"format": "fp8", "compute": "a16", "n": 16384, "k": 5120,
                      "bands": [[1, 16777216, "rmma.m1.n1.w1x8"]]})");
         const auto loaded = ninferno::ops::load_route_table(write_file("claims", claims));
@@ -1592,6 +1613,11 @@ int main(int argc, char** argv) {
                               generic::table_claims(fp8(14336, a16), 512, false) &&
                               generic::table_claims(fp8(14336, a16), 17, true),
                           "a claiming entry takes the widths it covers");
+        failures += check(route_or_none(generic::table_route(fp8(14336, a16), 80, false)) ==
+                                  "rmma.m1.n4.w4x1" &&
+                              route_or_none(generic::table_route(fp8(14336, a16), 128, false)) ==
+                                  "rmma.m1.n8.w4x1",
+                          "a claiming entry answers at its exact widths past T = 64 too");
         failures += check(!generic::table_claims(fp8(14336, ninferno::ops::LinearPolicy::AllowA8),
                                                  512, false),
                           "a claim is A16Only: a policy that allows quantized activations keeps "
