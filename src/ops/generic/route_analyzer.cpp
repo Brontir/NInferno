@@ -523,6 +523,9 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         note("ctas", ctas);
         note("ctas an SM", occ);
         note("warp chain (stall clocks)", chain);
+        note("K trips a warp", trips);
+        note("weight bytes a warp a trip", bcta / (trips * warps));
+        note("weight bytes a CTA", bcta);
         note("exposed weight waits a trip", wl.waits);
         note("their load-to-wait gap (ns)", gap);
         note("code outside the loop", out);
