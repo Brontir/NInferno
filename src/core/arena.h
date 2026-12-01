@@ -115,6 +115,7 @@ public:
 
 private:
     void* base_       = nullptr;
+    void* raw_                = nullptr; // exp #1299: the cudaMalloc pointer under a padded base_
     std::size_t cap_  = 0;
     std::size_t off_  = 0;
     std::size_t peak_ = 0;

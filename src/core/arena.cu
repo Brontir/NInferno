@@ -158,14 +158,18 @@ DeviceArena::DeviceArena(std::size_t capacity_bytes) {
         throw std::runtime_error(cuda_error_message("cudaMalloc failed", err));
     }
 
-    base_ = ptr;
-    cap_  = capacity_bytes + pad;
-    off_  = pad;
+    raw_  = ptr;
+    base_ = static_cast<unsigned char*>(ptr) + pad;
+    cap_  = capacity_bytes;
+    off_  = 0;
 
     void* page                 = nullptr;
     const cudaError_t page_err = cudaMalloc(&page, kArenaTicketInts * sizeof(int));
     if (page_err != cudaSuccess) {
-        free_device(base_);
+        {
+            void* r = raw_ ? raw_ : base_;
+            free_device(r);
+        }
         base_ = nullptr;
         throw std::runtime_error(
             cuda_error_message("cudaMalloc of the ticket page failed", page_err));
@@ -177,7 +181,10 @@ DeviceArena::DeviceArena(std::size_t capacity_bytes) {
     if (zero_err == cudaSuccess) zero_err = cudaStreamSynchronize(nullptr);
     if (zero_err != cudaSuccess) {
         free_device(page);
-        free_device(base_);
+        {
+            void* r = raw_ ? raw_ : base_;
+            free_device(r);
+        }
         base_ = nullptr;
         throw std::runtime_error(cuda_error_message("zeroing the ticket page failed", zero_err));
     }
@@ -194,7 +201,12 @@ DeviceArena::DeviceArena(DeviceSpan storage)
 }
 
 DeviceArena::~DeviceArena() {
-    if (owns_) { free_device(base_); }
+    if (owns_) {
+        {
+            void* r = raw_ ? raw_ : base_;
+            free_device(r);
+        }
+    }
     if (owns_tickets_) {
         void* page = tickets_;
         free_device(page);
@@ -202,10 +214,11 @@ DeviceArena::~DeviceArena() {
 }
 
 DeviceArena::DeviceArena(DeviceArena&& other) noexcept
-    : base_(other.base_), cap_(other.cap_), off_(other.off_), peak_(other.peak_),
+    : base_(other.base_), raw_(other.raw_), cap_(other.cap_), off_(other.off_), peak_(other.peak_),
       generation_(other.generation_), owns_(other.owns_), tickets_(other.tickets_),
       owns_tickets_(other.owns_tickets_) {
     other.base_         = nullptr;
+    other.raw_          = nullptr;
     other.cap_          = 0;
     other.off_          = 0;
     other.peak_         = 0;
@@ -217,12 +230,18 @@ DeviceArena::DeviceArena(DeviceArena&& other) noexcept
 DeviceArena& DeviceArena::operator=(DeviceArena&& other) noexcept {
     if (this == &other) { return *this; }
 
-    if (owns_) { free_device(base_); }
+    if (owns_) {
+        {
+            void* r = raw_ ? raw_ : base_;
+            free_device(r);
+        }
+    }
     if (owns_tickets_) {
         void* page = tickets_;
         free_device(page);
     }
     base_         = other.base_;
+    raw_          = other.raw_;
     cap_          = other.cap_;
     off_          = other.off_;
     peak_         = other.peak_;
@@ -232,6 +251,7 @@ DeviceArena& DeviceArena::operator=(DeviceArena&& other) noexcept {
     owns_tickets_ = other.owns_tickets_;
 
     other.base_         = nullptr;
+    other.raw_          = nullptr;
     other.cap_          = 0;
     other.off_          = 0;
     other.peak_         = 0;
