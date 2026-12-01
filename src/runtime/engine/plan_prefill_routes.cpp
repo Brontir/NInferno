@@ -75,8 +75,8 @@ void register_plan_prefill_route_query() {
         try {
             // The kernel the call runs, not the one it asks (codex on #1276): the selector's route
             // as run_route resolves it for the engine's contiguous, aligned call with the workspace
-            // it needs (the plan sizes it), so a layout demotion (an FP8 tile's rows off its 128-row
-            // tiles) prices the A16 route the call takes.
+            // it needs (the plan sizes it), so a layout demotion (an FP8 tile's rows off its
+            // 128-row tiles) prices the A16 route the call takes.
             const std::optional<generic::ResolvedRoute> resolved = generic::resolved_route_query(
                 class_of(device), *qtype, policy,
                 gated ? generic::Epilogue::SwiGlu : generic::Epilogue::Store,

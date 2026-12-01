@@ -1296,7 +1296,7 @@ void clear_dense_tune();
 // it will make (route_query's contiguous, aligned activation); run_route the call it is given.
 struct CallLayout {
     bool x_aligned16  = true;
-    bool x_aligned8   = true; // the FP8 tile's quantizer reads x in 8-byte words (fp8_block_a8_shape)
+    bool x_aligned8 = true; // the FP8 tile's quantizer reads x in 8-byte words (fp8_block_a8_shape)
     int ldx           = 0; // BF16 values from one token to the next (the call's k: contiguous)
     int tokens        = 1;
     int rows          = 0; // the call's output rows (SwiGLU: the gate's)
