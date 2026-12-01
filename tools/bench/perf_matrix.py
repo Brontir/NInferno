@@ -246,13 +246,14 @@ def machine(device):
 
 
 def kv_chosen(log):
-    """The KV format NInferno's automatic choice took, from its startup line
-    ("choice | KV bf16, activations fast, ..."); None where the log holds no such line."""
+    """The KV format NInferno runs, from its startup log: the capacity line ("capacity | KV 32,768 tokens,
+    bf16, ...", every start), else the automatic choice's ("choice | KV bf16, activations fast, ...");
+    None where the log holds neither."""
     try:
         text = log.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    m = re.search(r"choice \| KV ([^,\s]+),", text)
+    m = re.search(r"capacity \| KV [^|]*? tokens, ([^,\s|]+)", text) or re.search(r"choice \| KV ([^,\s]+),", text)
     return m.group(1) if m else None
 
 
@@ -286,8 +287,8 @@ def main():
     rows.add_argument("--draft-tokens", type=int)
     rows.add_argument("--kv", default="auto", help="the server's --kv-dtype")
     rows.add_argument("--server-log", type=Path,
-                      help="the NInferno server's log: with --kv auto the rows record the KV format its "
-                           "choice line names (kv_chosen)")
+                      help="the NInferno server's log: with --kv auto the rows record the KV format it "
+                           "runs (kv_chosen, from its capacity or choice line)")
     rows.add_argument("--activations", default="fast", help="the server's --activations mode")
     rows.add_argument("--flags", default="", help="the server flags, as on the pair's page")
     rows.add_argument("--version", help="the NInferno release or public commit (with --engine, that engine's build)")
