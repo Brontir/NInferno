@@ -406,9 +406,7 @@ def price_other(c, P, fam, r, n, k, T, bits, sets, Wp=0, R=0, ep='store', act=0.
     trips = k / max(_num(r['k_iter']), 1.0)
     gw = _num(r.get('glb_waits'))
     trip = _num(r['stall_sum']) / clk + gw * window(c, P, _num(r['ldg_bytes']) / max(gw, 1.0))
-    # The code outside the loop (`out`) once a CTA, but with slots / sms CTAs an SM one CTA's epilogue runs under the
-    # others' loops: a round's chain carries out / (CTAs an SM) of it (#1207, #1219).
-    chain = trips * trip + out / (slots / sms)
+    chain = trips * trip
     if T <= 1:                                             # the CTA quantizes the activation: its loads are L2 latencies
         chain += k / 1024.0 / Wp * (_num(r.get('pro_stall')) / clk + _num(r.get('pro_glb_waits')) * c['l2lat_ns'])
     rounds = math.ceil(ctas / slots)
@@ -416,8 +414,11 @@ def price_other(c, P, fam, r, n, k, T, bits, sets, Wp=0, R=0, ep='store', act=0.
     # A round's memory side: its weights at the bus, or its warps' activation L1 requests (act a warp's trip, a
     # pre-quantized call: ncu shows that call L1-bound, 85 % of the L1/TEX throughput, its L2 traffic below T 1's), one
     # wavefront each on the SMs the round fills, whichever is longer.
-    rnd = lambda nc: math.hypot(chain, max(nc * Wp * R * pitch / bus,
-                                           nc * Wp * trips * act * c['die']['nr']['wf'] / (min(nc, sms) * clk)))
+    # The code outside the loop (`out`) once a CTA, but with several CTAs an SM one CTA's epilogue runs under the others'
+    # loops: a round's chain carries out / (the CTAs the round puts on an SM, at most the occupancy) (#1207, #1219).
+    here = lambda nc: max(1.0, min(math.ceil(nc / sms), slots / sms))
+    rnd = lambda nc: math.hypot(chain + out / here(nc), max(nc * Wp * R * pitch / bus,
+                                                            nc * Wp * trips * act * c['die']['nr']['wf'] / (min(nc, sms) * clk)))
     return launch_ns(c, P, ctas) + (0.0 if T <= 1 else pre) + (rounds - 1) * rnd(slots) + rnd(last)
 
 

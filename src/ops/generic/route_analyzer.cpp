@@ -509,9 +509,7 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     const double gw    = pro(r, &PrologueCounts::loop_global_waits);
     const double trip  = sched(r, &StaticSchedule::stall_sum) / clk +
                         gw * window(c, loop_z(r, &LoopCounts::ldg_bytes) / std::max(gw, 1.0));
-    // The code outside the loop once a CTA, but with slots / sms CTAs an SM one CTA's epilogue runs
-    // under the others' loops: a round's chain carries out / (CTAs an SM) of it (#1207, #1219).
-    double chain = trips * trip + out / (slots / sms);
+    double chain = trips * trip;
     if (T <= 1) {
         chain += k / 1024.0 / Wp *
                  (pro(r, &PrologueCounts::stall_sum) / clk +
@@ -519,8 +517,12 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     }
     const double rounds = std::ceil(ctas / slots);
     const double last   = ctas - (rounds - 1) * slots;
-    const auto rnd      = [&](double nc) {
-        return std::hypot(chain,
+    // The code outside the loop once a CTA, but with several CTAs an SM one CTA's epilogue runs
+    // under the others' loops: a round's chain carries out / (the CTAs the round puts on an SM, at
+    // most the occupancy) (#1207, #1219).
+    const auto rnd = [&](double nc) {
+        const double here = std::max(1.0, std::min(std::ceil(nc / sms), slots / sms));
+        return std::hypot(chain + out / here,
                                std::max(nc * Wp * R * pitch / bus,
                                         nc * Wp * trips * act * c.nr_wf / (std::min(nc, sms) * clk)));
     };
