@@ -63,7 +63,7 @@ int main() {
             for (int rc : rcs)
                 for (int c : cs) {
                     const int w = rc * p / 512;
-                    if (w < 1 || w > 32 || w * c > 64 || c * 1 > 32) continue;
+                    if (w < 1 || w > 32 || w * c > 64) continue;
                     if (pitch % p != 0) continue;
                     const long long rows = (long long)(bytes / pitch) / rc * rc;
                     const int blocks     = int(rows / rc);

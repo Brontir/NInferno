@@ -9,8 +9,8 @@
 // Inputs, all compiled-in facts: the board's SMs, reference clock and DRAM bus (machine facts);
 // its architecture's register, thread, block and shared-memory limits (arch_registry); the DRAM
 // latency L0 and a warp's fill rate (sm_rate_facts); the launch facts; the MMA latency and cycles,
-// ALU latencies and the L1 / L2 / shared latencies (isa_facts); the narrow-load facts (below);
-// each kernel's registers, K step, MMAs, loads and their bytes, instruction counts and static
+// ALU latencies and the L1 / L2 / shared latencies (isa_facts); the narrow-load facts and the
+// die's DRAM read ceiling (rowprobe, route_analyzer.cpp kDramCeiling); each kernel's registers, K step, MMAs, loads and their bytes, instruction counts and static
 // stall clocks (kernel_facts, the build architecture's snapshot).
 //
 // The price (ns):
@@ -23,12 +23,14 @@
 //             L1) ^ G.
 //   r8        launch + pre-pass + rounds; a round = hypot(the warp's chain: dp4a loop stall clocks
 //             + a DRAM window per global-wait generation, the quantizer's loop at T 1, the code
-//             outside; the round's bytes / bus).
+//             outside over the CTAs an SM holds; the round's bytes / bus).
 //   ggml_mmq  launch + pre-pass + waves of 128-row tiles; a unit = max(its MMA issue, its loop's
 //             stall clocks) + bytes / bus; the stream-k fixup where it runs; the epilogue kernel.
 //   ggml_vec  two launches (quantizer, product) + L0 + rounds of the persistent grid; a round =
 //             hypot(SM side: the loop's chain, the issue bound and the load unit by the
-//             narrow-load rule; the round's bytes / bus).
+//             narrow-load rule; the round's bytes / (bus x the die's read ceiling)). The ceiling
+//             is on vec alone: rmma's G and r8's chain were set against the nominal bus, and
+//             moving them to it is the one-law work (#1280).
 //   sm_70     every rmma.* route is the Volta substitute the launch takes (HMMA before GEMV),
 //             priced from its own counted kernel (sections vhmma / vgemv / vgemvr).
 // FITTED: Settings::g alone. Not priced: the W4A8, tiled and staged tiles.
@@ -57,7 +59,7 @@ namespace ninferno::ops::route_analyzer {
 // graph), or the same under a stream launch (route_tune times stream launches: the exam).
 enum class LaunchMode : std::uint8_t { Graph, Stream };
 
-// ggml_vec's round: hypot(SM side, bytes / bus), their sum or their max.
+// ggml_vec's round: hypot(SM side, bytes / (bus x ceiling)), their sum or their max.
 enum class RoundForm : std::uint8_t { Hypot, Sum, Max };
 
 // The analyzer's settings. Every field but `g` chooses a form, no number; the defaults are the
