@@ -58,8 +58,8 @@ int main() {
                    chip + ": row " + std::to_string(i));
         }
     }
-    for (const char* chip :
-         {"ad102", "ad103", "ad104", "ga102", "ga106", "gb202", "gb203", "gv100", "tu102"}) {
+    for (const char* chip : {"ad102", "ad103", "ad104", "ad106", "ga102", "ga106", "gb202", "gb203",
+                             "gv100", "tu102"}) {
         expect(dram_latency_row(chip).has_value(), std::string("the lab measured ") + chip);
     }
     expect(!dram_latency_row("gh100").has_value(), "a die nobody measured is unknown");

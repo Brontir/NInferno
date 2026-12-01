@@ -189,8 +189,9 @@ INFLIGHT_FIELDS = ("ldg_peak", "ldg_peak_bytes")
 # over the K loop's streamed loads only (LDG .EF, the decoders' ld.global.cs; the activations
 # load cached, out of L1 and L2). Times 32 lanes, a warp's weight bytes in flight; over the warp's
 # rows and its CTA's K-interleaved warps, the contiguous run of a weight row in flight. Then the
-# waits of the iteration that expose a weight load's latency, one per generation of weight loads
-# (global_waits' rule over the streamed loads), and the static stall clocks from each such
+# waits of the iteration that expose a global load's latency, one per generation of global loads
+# (global_waits' rule; the ggml decoders' weight loads are plain LDG, and an activation load of a
+# trip shares its generation with the weights), and the static stall clocks from each such
 # generation's first load to its wait, summed (weight_wait_gaps): what of the DRAM latency the
 # warp's own schedule covers (#1291 step 3, the round law: a wait exposes max(0, L - gap)).
 STREAM_FIELDS = ("wldg_peak", "wldg_peak_bytes", "wglb_waits", "wglb_gap")
@@ -958,7 +959,11 @@ def schedule_counts(body, control, iteration, outside):
     streamed = lambda opcode: base_opcode(opcode) in GLOBAL_LOADS and ".EF" in opcode
     out["wldg_peak"], out["wldg_peak_bytes"] = peak_loads_in_flight(
         body, control, iteration, 2, streamed)
-    out["wglb_waits"], out["wglb_gap"] = weight_wait_gaps(body, control, iteration, 2, streamed)
+    # The waits on any global load: the ggml decoders read their weights with a plain LDG (no
+    # .EF), and an activation load issued with a trip's weights returns in the same generation,
+    # so the generation's one wait exposes the weights' DRAM latency either way.
+    out["wglb_waits"], out["wglb_gap"] = weight_wait_gaps(
+        body, control, iteration, 2, lambda opcode: base_opcode(opcode) in GLOBAL_LOADS)
     for i in iteration:
         out["stall_sum"] += control[i].stall
         out["sb_waits"] += control[i].wait_mask != 0
