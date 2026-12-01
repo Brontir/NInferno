@@ -647,6 +647,27 @@ class StaticSchedule(unittest.TestCase):
         control = [C(w) for w in words]
         self.assertEqual(sc.global_waits(body, control, range(6), 1), 2)
 
+    def test_weight_wait_gaps(self):
+        # One weight load waited on 3 + 1 + 4 stall clocks after its issue: one exposed wait, gap 8.
+        # An activation load (no .EF) on another scoreboard exposes no weight wait.
+        C = sc.Control
+        body = [(0, False, "LDG.E.EF.128", "R8, [R2.64]", None),
+                (16, False, "LDG.E.128", "R16, [R4.64]", None),
+                (32, False, "IADD3", "R5, R6, R7", None),
+                (48, False, "HMMA.16816.F32.BF16", "R20, R8, R16, R20", None)]
+        words = [high_word(3, write=0), high_word(1, write=1), high_word(4),
+                 high_word(1, wait=(1 << 0) | (1 << 1))]
+        control = [C(w) for w in words]
+        ef = lambda opcode: sc.base_opcode(opcode) in sc.GLOBAL_LOADS and ".EF" in opcode  # noqa
+        self.assertEqual(sc.weight_wait_gaps(body, control, range(4), 1, ef), (1, 8))
+        # A ring: the load for the next trip is issued after the wait, so in the second walk
+        # its wait comes an iteration later: the gap is the stall from the load to the next
+        # walk's wait (3 + 4 = 7).
+        ring = [body[3], body[0], body[2]]
+        rwords = [high_word(1, wait=1 << 0), high_word(3, write=0), high_word(4)]
+        self.assertEqual(sc.weight_wait_gaps(ring, [C(w) for w in rwords], range(3), 2, ef),
+                         (1, 7))
+
     def test_local_wait_needs_the_ldl(self):
         # The same scoreboard set by a shared load is no local wait; a wait in between clears it.
         lds = [(o, "LDS R26, [R1] ;" if o == 0x1c0 else t) for o, t in SCHEDULED]
@@ -735,8 +756,8 @@ class StaticSchedule(unittest.TestCase):
 class Snapshot(unittest.TestCase):
     KEY = ("Bf16Decoder", 1, 4, 1, 1, 1, 0, 0, 0)
 
-    def rows(self):
-        c = sc.loop_counts(body_of(KERNEL), tiles=1)
+    def rows(self, streamed=True):
+        c = sc.loop_counts(body_of(KERNEL), tiles=1).with_streamed(streamed)
         return {self.KEY: (48, 0, 0, 1536, c)}
 
     def test_render_and_parse(self):
@@ -745,7 +766,38 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(header["arch"], "89")
         self.assertEqual(rows, self.rows())
         self.assertIn("columns " + kernel_facts.COLUMNS, text)
+        self.assertIn("schema 5", text)
         self.assertEqual(sum(1 for l in text.splitlines() if not l.startswith("#")), 6 + 1)
+        # Rows of a schema 4 file (an --update of another family keeps them) render as schema 4
+        # and read back; rows of both schemas in one file are refused (#1196).
+        old = kernel_facts.render("89", self.rows(False), "13.4.92", "-O3", "abc")
+        self.assertIn("schema 4", old)
+        self.assertNotIn("wldg_peak", old)
+        self.assertEqual(kernel_facts.parse_snapshot(old)[1], self.rows(False))
+        mixed = {**self.rows(False), self.KEY[:-1] + (1,): self.rows()[self.KEY]}
+        with self.assertRaises(SystemExit):
+            kernel_facts.render("89", mixed, "13.4.92", "-O3", "abc")
+
+    def test_weight_loads_in_flight_are_the_streamed_ones(self):
+        # The register-MMA rows count the streamed (.EF, ld.global.cs) loads in flight only: the
+        # weights; an activation load (cached) beside them is no weight load (#1196).
+        lines = [(0x00, "LDG.E.EF.128 R8, [R2.64] ;"), (0x10, "LDG.E.EF.128 R12, [R2.64+0x10] ;"),
+                 (0x20, "LDG.E.128 R16, [R4.64] ;"),
+                 (0x30, "HMMA.16816.F32.BF16 R20, R8, R16, R20 ;"),
+                 (0x40, "HMMA.16816.F32.BF16 R24, R12, R18, R24 ;"),
+                 (0x50, "IADD3 R2, R2, 0x400, RZ ;"), (0x60, "@!P0 BRA 0x0 ;")]
+        iteration = range(len(lines))
+        body = body_of(lines)
+        ef = lambda opcode: sc.base_opcode(opcode) in sc.GLOBAL_LOADS and ".EF" in opcode  # noqa
+        self.assertEqual(sc.peak_loads_in_flight(body, None, iteration, 2, ef), (2, 32))
+        every = lambda opcode: sc.base_opcode(opcode) in sc.GLOBAL_LOADS  # noqa: E731
+        self.assertEqual(sc.peak_loads_in_flight(body, None, iteration, 2, every), (3, 48))
+        c = sc.loop_counts(body_of(KERNEL), tiles=1).with_streamed()
+        c.wldg_peak, c.wldg_peak_bytes, c.wglb_waits, c.wglb_gap = 2, 32, 1, 40
+        self.assertEqual(c.columns()[-4:], sc.STREAM_FIELDS)
+        self.assertEqual(sc.LoopCounts.from_row(c.row()), c)
+        with self.assertRaises(AssertionError):
+            sc.LoopCounts().with_pipes().with_streamed()  # a section row carries no weight loads
 
     def test_replica_l1_latency_per_arch(self):
         # The replica prices a spill at the arch's isa_probe L1 hit latency, as the engine's
