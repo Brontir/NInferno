@@ -352,3 +352,11 @@ std::size_t PinnedHostBuffer::size() const noexcept { return size_; }
 std::size_t pinned_host_bytes() noexcept { return g_pinned_bytes.load(); }
 
 } // namespace ninferno
+
+// exp #1299: an unused kernel that only shifts the binary's code layout (A/B of layout noise).
+__global__ void ninferno_layout_pad_kernel(int* p, int n) {
+    int acc = 0;
+#pragma unroll 64
+    for (int i = 0; i < 4096; ++i) acc += (p[(i * 7 + threadIdx.x) % n] ^ i) * (i | 1);
+    p[threadIdx.x] = acc;
+}
