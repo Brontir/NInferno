@@ -202,8 +202,7 @@ int run_board(const PinBoard& b) {
             // band of 17..32 tokens is the speed profile's, a prefill case takes the tiled route).
             const bool volta =
                 c.tokens >= generic::kPrefillBandMinTokens &&
-                generic::volta_fixed_route(item.problem, item.w, c.tokens, !c.prefill)
-                    .has_value();
+                generic::volta_fixed_route(item.problem, item.w, c.tokens, !c.prefill).has_value();
             const auto expected =
                 band && !volta
                     ? generic::pinned_family_route(pin, item.problem, item.w, c.tokens, c.prefill)
