@@ -397,6 +397,7 @@ constexpr std::int32_t kPredictedMaxTokens = 32;
 static_assert(kPredictedMinTokens > 8 && kPredictedMinTokens <= kPredictedMaxTokens,
               "a predicted band starts above the vec and R8 widths (T <= 8), which pick.py does "
               "not price, and ends at the widest verify");
+
 // The engine's analyzer prices T 1-8 at the call (route_analyzer.h), below the predicted bands.
 // exp/an32: the analyzer answers T 9-32 first (select authorities run before the predicted band).
 
