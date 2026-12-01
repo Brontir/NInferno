@@ -117,3 +117,8 @@ python3 tools/bench/perf_matrix.py --port 8080 --concurrency 1 \
 python3 tools/docs/gen_performance.py          # rewrites docs/performance/** and the README blocks
 python3 tools/docs/gen_performance.py --check  # fails when a page differs from the data
 ```
+
+To measure a whole GPU again on a new build (before a release), `tools/bench/perf_refresh.py plan
+--gpu "RTX 4090" --version <VERSION>` writes the script that starts the server with each setting
+bench.jsonl holds for that GPU and runs `perf_matrix.py` on it, the README's rows first;
+`perf_refresh.py merge --new <its rows>` then replaces each row measured again, faster or slower.

@@ -48,7 +48,8 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
 - **Start:** a model with the measured speculation and its precision (exact output or the
   faster default), then a chat window on it, or its OpenAI-compatible address for other apps.
 - **Calibrate (⚙):** measures speculation for a converted model on the chosen GPU
-  (`ninferno spec-tune`, about two minutes) and writes `<model>.ninferno.spec_profile.json` beside
+  (`ninferno-serve spec-tune`, about two minutes; a Gemma 4 model needs `ninferno-gemma4` from a
+  source build, and the page says so without it) and writes `<model>.ninferno.spec_profile.json` beside
   it. A measurement of your machine is never used by itself: the page's Start does not use it,
   and a start names it (`--spec-profile`) only when it asks for it (`POST /api/launch` with
   `"spec_profile": true`). Asked for, a tune that does not serve on that GPU (made for another

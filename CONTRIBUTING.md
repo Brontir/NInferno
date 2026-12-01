@@ -18,7 +18,8 @@ Open an issue before writing code for a bug, a performance opportunity, a featur
 change. Wait for a maintainer to confirm the scope and direction; a pull request without a
 confirmed issue may be closed unread. Typos, broken links and obvious one-line fixes need no issue.
 
-**Bug report.** Include the NInferno commit, GPU model, driver and CUDA version, the source
+**Bug report.** Include `ninferno-serve --version` and how NInferno is installed (Windows, WSL 2,
+Linux or a source build: then its commit), GPU model and driver, the source
 checkpoint and conversion command, the full command or request that fails (smallest reproduction),
 expected versus observed behavior, logs as text, and how often it happens.
 
@@ -27,6 +28,12 @@ baseline and candidate under the same conditions: workload, commands, GPU, toolc
 repetitions. Note costs such as memory, numerical quality and effects on other GPUs. An end-to-end
 number does not isolate an operator change; an operator proposal needs an operator benchmark and a
 correctness check.
+
+## Branches
+
+Open pull requests against `master`, the development branch. `main` holds the code of the newest
+release and moves only at a release; [branches](docs/maintainer/branches.md) explains branches, tags
+and builds.
 
 ## Build
 

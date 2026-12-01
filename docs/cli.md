@@ -3,6 +3,10 @@
 `build/apps/ninferno` runs one request against one converted `.ninferno` model on one NVIDIA GPU
 (Volta `sm_70` through Blackwell `sm_120`).
 
+`ninferno` is a tool of a source build ([building](building.md)); the release ships `ninferno-serve`
+and `ninferno-ui` instead ([serving](serving.md), [the local page](ui.md)). The choices below
+(precision, KV cache, routes) are the same flags there.
+
 Before you start:
 
 1. Build NInferno ([project README](../README.md)).
@@ -334,7 +338,8 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
 - The artifact describes its model configuration and weight representations. `--kv-dtype` chooses
   runtime KV storage independently.
 - `--kv-dtype auto` takes the [configuration choice](maintainer/configuration-choice.md) on a GPU
-  generation with lab constants (Ada today), and the model family's choice elsewhere:
+  generation with lab constants (Ada: KV and activations; RTX 50: the KV codec), and the model
+  family's choice elsewhere:
   - `int8` for Qwen 3.5/3.6/3.8;
   - `fp8` for the dense decoders (gpt-oss, Llama, Mistral, Granite, Muse Glimmer, ...) on GPUs that
     convert FP8 in hardware (`sm_89` and up: Ada, Hopper, Blackwell); `bf16` below that;

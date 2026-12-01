@@ -13,7 +13,7 @@ body:
     id: command
     attributes:
       label: Command
-      description: The exact ninferno / ninferno-serve command line, and the request if it is a server issue.
+      description: The exact ninferno-serve / ninferno-ui command line (or what you clicked in the page), and the request if it is a server issue.
       render: bash
     validations:
       required: true
@@ -28,21 +28,25 @@ body:
   - type: input
     id: gpu
     attributes:
-      label: GPU, driver, CUDA
-      description: From `nvidia-smi` and `nvcc --version`.
-      placeholder: RTX 4090, driver 580.95, CUDA 13.1
+      label: GPU and driver
+      description: From `nvidia-smi`.
+      placeholder: RTX 4090, driver 580.95
     validations:
       required: true
-  - type: input
-    id: commit
+  - type: textarea
+    id: version
     attributes:
-      label: NInferno commit
-      description: "`git rev-parse --short HEAD` of the build, and CMAKE_CUDA_ARCHITECTURES."
+      label: NInferno version
+      description: >-
+        The output of `ninferno-serve --version`, and how it is installed: Windows (NInferno-Setup.exe),
+        WSL 2 or Linux (install.sh), or a source build (then also `git rev-parse --short HEAD` and
+        CMAKE_CUDA_ARCHITECTURES).
+      render: text
     validations:
       required: true
   - type: textarea
     id: log
     attributes:
       label: Log
-      description: The server or CLI output around the failure (`--log-level debug` helps).
+      description: The startup log and the output around the failure (`--log-level debug` helps).
       render: text

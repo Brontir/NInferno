@@ -417,15 +417,30 @@ void test_launch() {
         std::ofstream(artifact) << "x";
         const auto qwen = make_tune(
             options, {.artifact = ninferno::utf8_path(artifact), .engine = "qwen3_5", .gpu = 0});
-        check(qwen.argv.size() >= 3 && same_path(qwen.argv[0], "/opt/ninferno/bin/ninferno") &&
+        check(qwen.argv.size() >= 3 && same_path(qwen.argv[0], options.serve_binary.string()) &&
                   qwen.argv[1] == "spec-tune" && qwen.argv[2] == ninferno::utf8_path(artifact) &&
                   qwen.kind == "tune",
-              "tune: ninferno spec-tune");
-        const auto gemma = make_tune(
-            options, {.artifact = ninferno::utf8_path(artifact), .engine = "gemma4", .gpu = 0});
-        check(same_path(gemma.argv[0], "/opt/ninferno/bin/ninferno-gemma4") &&
-                  gemma.argv[2] == "spec-tune",
-              "tune: ninferno-gemma4 <artifact> spec-tune");
+              "tune: ninferno-serve spec-tune");
+        // Gemma 4's tune needs ninferno-gemma4 beside ninferno-serve (a source build); without it
+        // the request is refused with the reason, not started.
+        try {
+            (void)make_tune(
+                options, {.artifact = ninferno::utf8_path(artifact), .engine = "gemma4", .gpu = 0});
+            check(false, "tune: Gemma 4 without ninferno-gemma4 accepted");
+        } catch (const std::invalid_argument&) {}
+        {
+            UiOptions source                = options;
+            source.serve_binary             = scratch.path() / "ninferno-serve";
+            std::filesystem::path gemma_bin = scratch.path() / "ninferno-gemma4";
+#ifdef _WIN32
+            gemma_bin += ".exe";
+#endif
+            std::ofstream(gemma_bin) << "x";
+            const auto gemma = make_tune(
+                source, {.artifact = ninferno::utf8_path(artifact), .engine = "gemma4", .gpu = 0});
+            check(same_path(gemma.argv[0], gemma_bin.string()) && gemma.argv[2] == "spec-tune",
+                  "tune: ninferno-gemma4 <artifact> spec-tune");
+        }
         try {
             (void)make_tune(options, {.artifact = "/etc/passwd", .engine = "", .gpu = 0});
             check(false, "tune: a non-artifact accepted");
