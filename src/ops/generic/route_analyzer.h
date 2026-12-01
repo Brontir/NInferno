@@ -23,7 +23,10 @@
 //             trip = max(the warp's chain: its static stall clocks + its exposed weight waits x
 //             the die's loaded DRAM latency L(x) - their load-to-wait gap (kernel facts
 //             wglb_waits, wglb_gap), the SM's issue bound, the SM's DRAM rate P); L(x) is the
-//             die's latload curve (core/dram_latency_facts.h). Nothing fitted.
+//             die's latload curve (core/dram_latency_facts.h). Two terms stay from the old law:
+//             the rows a round keeps open slow the DRAM by (rows x pitch / L1)^g (Settings::g,
+//             FITTED, round 9: the one fitted constant left), and a K step's wait for its bytes of
+//             the round's rows at the bus rate (the wave term).
 //   r8        launch + pre-pass + the longer of two bounds. The chain bound: rounds of
 //             hypot(the warp's chain: dp4a loop stall clocks + a DRAM window per global-wait
 //             generation, the quantizer's loop at T 1, the code outside over the CTAs an SM holds;
@@ -40,7 +43,7 @@
 //             moving them to it is the one-law work (#1280).
 //   sm_70     every rmma.* route is the Volta substitute the launch takes (HMMA before GEMV),
 //             priced from its own counted kernel (sections vhmma / vgemv / vgemvr).
-// Nothing fitted. Not priced: the W4A8, tiled and staged tiles.
+// Fitted: rmma's g alone (above). Not priced: the W4A8, tiled and staged tiles.
 //
 // This is the law's one copy: the lab's exams price cells through `ninferno-serve route-analyzer`
 // (ninferno_route_analyzer_host on a CPU), and ninferno_route_analyzer_host_test checks every
