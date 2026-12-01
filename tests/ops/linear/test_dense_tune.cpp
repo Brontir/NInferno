@@ -154,7 +154,7 @@ int check_case(const Case& c, cudaStream_t stream) {
         tuned[t] = generic::tuned_dense_route(problem, t);
         // Volta's own rules route a call before the heuristic (select_route), and the tuner
         // leaves those widths.
-        const auto heuristic = generic::volta_fixed_route(problem, d.weight, t)
+        const auto heuristic = generic::volta_fixed_route(problem, d.weight, t, true)
                                    .value_or(generic::heuristic_route(problem, d.weight, t, false));
         const auto chosen    = generic::select_route(problem, d.weight, t, false);
         if (!tuned[t]) {
