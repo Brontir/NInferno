@@ -287,7 +287,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "structural width, no margin recorded",
      ""},
     {"kMaxTokens", Basis::Structural, "route_analyzer.h",
-     "inline constexpr std::int32_t kMaxTokens = 32;", 32, kUnknown, kUnknown,
+     "inline constexpr std::int32_t kMaxTokens = 16;", 16, kUnknown, kUnknown,
      "the last width the engine's analyzer answers (route_analyzer.cpp device_routes): T 1-8, "
      "the decode and verify widths of one card it was scored on (the same-SHA exam), below the "
      "predicted bands; held by a static_assert against kPredictedMinTokens; a structural width, "
