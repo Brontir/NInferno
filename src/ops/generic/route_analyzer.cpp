@@ -957,6 +957,23 @@ std::optional<double> price_vec_mma(const Card& c, const Settings& s, QType q, E
             trips * (loop_i(r, &LoopCounts::ldg) + loop_i(r, &LoopCounts::lds)) * c.l1cyc);
         return std::hypot(sm, d);
     };
+    if (g_terms != nullptr) {
+        note("launch (product)", launch_ns(c, s, ctas));
+        note("launch (quantizer)", launch_ns(c, s, std::ceil(k / 256.0) * T));
+        note("second kernel", second_kernel(c));
+        note("DRAM latency L0", c.l0);
+        const auto noted = [&](const char* kind, double count, double nc) {
+            const double d  = nc * bc / c.bus;
+            const double sm = sm_side(
+                c, false, loop_i(r, &LoopCounts::total), sched(r, &StaticSchedule::stall_sum),
+                sched(r, &StaticSchedule::outside_total), sched(r, &StaticSchedule::outside_stall),
+                trips, std::min(std::ceil(nc / c.sms), occ), trips, bw,
+                trips * (loop_i(r, &LoopCounts::ldg) + loop_i(r, &LoopCounts::lds)) * c.l1cyc);
+            note_round(kind, count, sm, d, std::hypot(sm, d));
+        };
+        noted("round (full)", rounds - 1, slots);
+        noted("round (last)", 1, last);
+    }
     return launch_ns(c, s, ctas) + launch_ns(c, s, std::ceil(k / 256.0) * T) + second_kernel(c) +
            c.l0 + (rounds - 1) * rnd(slots) + rnd(last);
 }
@@ -1070,6 +1087,15 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
         const double chain = (tot + stall) / c.clk;
         const double dram  = nc * warps * bytes_iter / c.bus;
         t += iters * kloops * std::max({issue, chain, c.l0 / depth + dram / kloops});
+        if (g_terms != nullptr && (rounds == 1 || left - nc <= 0)) {
+            // The first and the last round's sides over the K loop: issue, the dependent chain,
+            // and the bytes behind L0 / depth; a round costs the largest.
+            const std::string head = "round " + std::to_string(rounds) + " (" +
+                                     std::to_string(static_cast<long long>(nc)) + " CTAs)";
+            note(head + " issue", iters * kloops * issue);
+            note(head + " chain", iters * kloops * chain);
+            note(head + " L0 / depth + DRAM", iters * kloops * (c.l0 / depth + dram / kloops));
+        }
         left -= nc;
     }
     note("rounds (each K-loop iters x max(issue, chain, L0 / depth + DRAM))", rounds);
