@@ -154,10 +154,14 @@ struct Priced {
 
 // The chips whose decode calls the analyzer does not answer yet (the switch's gate: no card below
 // -1 % end to end against the rules it replaces). AD102: rmma priced 12-16 % below its time at
-// T 2-4 (#1211). AD106 / GA106: w2x2 priced 8-19 % above its time, w1x8 1-18 % below (the wave
-// term, #1224). TU102 / TU104 / TU106: the activation-ring latency kernel priced 1.2-1.3x (#1183).
-inline constexpr std::string_view kHeldChips[] = {"ad102", "ad106", "ga106",
-                                                  "tu102", "tu104", "tu106"};
+// T 2-4 (#1211). GA106: w2x2 priced 8-19 % above its time, w1x8 1-18 % below (the wave term,
+// #1224). TU102 / TU104 / TU106: the activation-ring latency kernel priced 1.2-1.3x (#1183).
+// AD106 left the list on 01.12 (#1224, #1286): the analyzer against the rules on the RTX 4060 Ti,
+// Qwen3.5-9B, ABBA on one binary with the die ceiling (#1284): q4km C 1 -0.2 %, C 4 -0.3 %, MTP3
+// C 8 +0.05 %; NVFP4 C 4 +0.1 %, C 8 +0.1 %; and the plain decode that had held it (q4km C 6 / C 8,
+// -0.7 to -1.1 % before #1284), on this change's binary: C 6 -0.04 %, C 8 -0.57 % (ABAB): all
+// within the gate's -1 %.
+inline constexpr std::string_view kHeldChips[] = {"ad102", "ga106", "tu102", "tu104", "tu106"};
 
 // The widths the analyzer answers: decode and verify calls.
 inline constexpr std::int32_t kMaxTokens = 8;

@@ -51,10 +51,10 @@ kernels take is priced, a model no table lists included; nothing is read from `r
 prefill call and a list with no admitted route fall through to the older authorities.
 
 `route_analyzer::kHeldChips` lists the chips it does not answer yet (the switch's gate: no card below -1 % end to
-end against master): AD102 (rmma priced 12-16 % below its time at T 2-4, #1211), AD106 / GA106 (w2x2 priced 8-19 %
+end against the rules): AD102 (rmma priced 12-16 % below its time at T 2-4, #1211), GA106 (w2x2 priced 8-19 %
 above its time, w1x8 1-18 % below, the wave term of #1224; Qwen3.5-9B Q4_K_M at C 5-8 on the RTX 3060 -1.1 to
--2.1 %, on the RTX 4060 Ti -0.7 to -1.1 %) and TU102 / TU104 / TU106 (the activation-ring latency kernel sm_75
-launches is priced 1.2-1.3x its time, #1183).
+-2.1 %) and TU102 / TU104 / TU106 (the activation-ring latency kernel sm_75 launches is priced 1.2-1.3x its time,
+#1183). AD106 left the list on 01.12 (#1286), its end-to-end runs in route_analyzer.h.
 
 `ninferno-serve route-analyzer` prices cells of facts-table boards on a CPU (the lab's exams). `analyzer.py` stays
 the lab's copy: `ninferno_route_analyzer_parity_test` holds the two equal (the same candidates, order and prices
