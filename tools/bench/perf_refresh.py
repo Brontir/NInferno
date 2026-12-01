@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""perf_refresh.py: the plan that measures again, on a new build, every speed setting bench.jsonl holds
+for one GPU, the same way (docs/performance/methodology.md), so the published numbers belong to that
+build.
+
+    perf_refresh.py plan --gpu "RTX 5090" [--jsonl docs/performance/data/bench.jsonl]
+                         [--serve ninferno-serve] [--port 8080] [--out new.jsonl] [--version 0.1.0-beta.1]
+        prints a bash script: for each server setting (recipe and server flags), start ninferno-serve,
+        wait until it answers, run tools/bench/perf_matrix.py with the setting's labels at its
+        concurrencies, stop the server. Settings the README table shows (a GPU x model pair's
+        fastest one stream and fastest all-streams row) come first, so a night that ends early
+        still refreshes what readers see first.
+    perf_refresh.py merge --new new.jsonl [--jsonl docs/performance/data/bench.jsonl]
+        replaces, in bench.jsonl, every speed row the new file measures again (same GPU, model,
+        recipe, speculation, drafts, KV, activations, flags, concurrency, prompt set and metric) by
+        the new row, slower or faster, and appends the rest. Quality rows (perplexity, kld) stay.
+
+A row's flags are the server flags it was measured with; speculation is named explicitly
+(--spec, --draft-tokens) where the row's flags left it to the server's default, so a changed default
+does not change the setting. Only NInferno's own rows (engine "ninferno") are planned.
+"""
+import argparse
+import json
+import shlex
+import sys
+from collections import OrderedDict, defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEED = ("prefill", "decode", "decode_aggregate")
+
+
+def load(path):
+    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def key(r):
+    """The setting a speed row measures; a new row with the same key replaces it."""
+    return (r.get("machine", {}).get("gpu_name"), r.get("model"), r.get("recipe"), r.get("spec", "none"),
+            r.get("draft_tokens"), r.get("kv", "auto"), r.get("activations") or "fast", (r.get("flags") or "").strip(),
+            r.get("concurrency"), r.get("prompt_set"), r.get("metric"))
+
+
+def server_flags(r):
+    flags = shlex.split(r.get("flags") or "")
+    spec = r.get("spec") or "none"
+    if "--spec" not in flags and spec != "none":
+        flags += ["--spec", spec]
+        if r.get("draft_tokens"):
+            flags += ["--draft-tokens", str(r["draft_tokens"])]
+    if "--kv-dtype" not in flags and (r.get("kv") or "auto") != "auto":
+        flags += ["--kv-dtype", r["kv"]]
+    if "--activations" not in flags and (r.get("activations") or "fast") != "fast":
+        flags += ["--activations", r["activations"]]
+    return flags
+
+
+def readme_first(rows):
+    """The (recipe, flags) of each model's fastest one-stream and fastest all-streams chat row."""
+    best = {}
+    for r in rows:
+        if r.get("metric") != "decode_aggregate":
+            continue
+        c = r.get("concurrency") or 1
+        slot = (r.get("model"), "one" if c == 1 else "all")
+        if slot not in best or r["value"] > best[slot]["value"]:
+            best[slot] = r
+    return {(r.get("recipe"), (r.get("flags") or "").strip()) for r in best.values()}
+
+
+def plan(args):
+    rows = [r for r in load(args.jsonl)
+            if r.get("metric") in SPEED and (r.get("engine") or "ninferno") == "ninferno"
+            and args.gpu in (r.get("machine", {}).get("gpu_name") or "")]
+    if not rows:
+        sys.exit(f"perf_refresh.py: no speed rows for a GPU named like {args.gpu!r}")
+    groups = OrderedDict()
+    for r in rows:
+        groups.setdefault((r.get("recipe"), (r.get("flags") or "").strip()), []).append(r)
+    first = readme_first(rows)
+    order = sorted(groups, key=lambda g: (g not in first, g[0] or "", g[1]))
+    out = [
+        "#!/usr/bin/env bash",
+        f"# perf_refresh.py plan for {args.gpu}: {len(order)} server settings, {len(rows)} rows; "
+        f"rows appended to {args.out}",
+        "set -u",
+        f"SERVE=${{SERVE:-{args.serve}}}",
+        f"PORT=${{PORT:-{args.port}}}",
+        f"OUT=${{OUT:-{args.out}}}",
+        "ROOT=${ROOT:-.}  # a checkout of the repository: perf_matrix.py and its prompts",
+        "wait_ready() { for _ in $(seq 1 900); do curl -sf \"http://127.0.0.1:$PORT/v1/models\" >/dev/null && return 0; "
+        "kill -0 \"$1\" 2>/dev/null || return 1; sleep 2; done; return 1; }",
+        "",
+    ]
+    for i, g in enumerate(order, 1):
+        rs = groups[g]
+        r0 = rs[0]
+        flags = server_flags(r0)
+        conc = sorted({r.get("concurrency") or 1 for r in rs if r["metric"] == "decode_aggregate"})
+        long_ = any(r["metric"] in ("prefill", "decode") for r in rs)
+        long_answers = any((r.get("prompt_set") or "").endswith("_long") for r in rs)
+        source = shlex.split(r0["recipe"] or r0["model"])
+        bench = [args.python or "python3", "$ROOT/tools/bench/perf_matrix.py", "--port", "$PORT",
+                 "--jsonl", "$OUT", "--model", r0["model"], "--recipe", r0["recipe"] or r0["model"],
+                 "--spec", r0.get("spec") or "none", "--kv", r0.get("kv") or "auto",
+                 "--activations", r0.get("activations") or "fast", "--flags", r0.get("flags") or "",
+                 "--concurrency", ",".join(map(str, conc or [1]))]
+        if r0.get("draft_tokens"):
+            bench += ["--draft-tokens", str(r0["draft_tokens"])]
+        if args.version:
+            bench += ["--version", args.version]
+        if not long_:
+            bench.append("--skip-long")
+        if not conc:
+            bench.append("--skip-chat")
+        if long_answers:
+            bench.append("--long-answers")
+        q = lambda xs: " ".join(x if x.startswith("$") else shlex.quote(x) for x in xs)
+        mark = " (README)" if g in first else ""
+        out += [f"echo \"== {i}/{len(order)}{mark}: {r0['model']} {' '.join(flags)}\"",
+                f"\"$SERVE\" {q(source)} {q(flags)} --host 127.0.0.1 --port \"$PORT\" > \"refresh_{i}.log\" 2>&1 &",
+                "PID=$!",
+                f"if wait_ready $PID; then {q(bench)} || echo \"perf_matrix failed: {i}\"; "
+                f"else echo \"server did not start: {i} (refresh_{i}.log)\"; fi",
+                "kill $PID 2>/dev/null; wait $PID 2>/dev/null", ""]
+    out.append("echo REFRESHDONE")
+    print("\n".join(out))
+
+
+def merge(args):
+    old = load(args.jsonl)
+    new = [r for r in load(args.new) if r.get("metric") in SPEED]
+    fresh = {key(r): r for r in new}
+    kept, replaced = [], 0
+    for r in old:
+        if r.get("metric") in SPEED and key(r) in fresh:
+            replaced += 1
+            continue
+        kept.append(r)
+    added = list(fresh.values())
+    Path(args.jsonl).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept + added),
+                                encoding="utf-8", newline="\n")
+    print(f"perf_refresh.py: {replaced} rows replaced, {len(added) - replaced} new, {len(kept) + len(added)} rows")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("plan")
+    p.add_argument("--gpu", required=True, help="a part of nvidia-smi's GPU name, e.g. 'RTX 5090'")
+    p.add_argument("--jsonl", default=str(ROOT / "docs/performance/data/bench.jsonl"))
+    p.add_argument("--serve", default="ninferno-serve")
+    p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--out", default="refresh.jsonl")
+    p.add_argument("--version")
+    p.add_argument("--python", help="the interpreter for perf_matrix.py (default: python3)")
+    m = sub.add_parser("merge")
+    m.add_argument("--new", required=True)
+    m.add_argument("--jsonl", default=str(ROOT / "docs/performance/data/bench.jsonl"))
+    args = ap.parse_args()
+    plan(args) if args.cmd == "plan" else merge(args)
+
+
+if __name__ == "__main__":
+    main()
