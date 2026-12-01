@@ -52,7 +52,8 @@ void dump_tensor(const Tensor& tensor, std::int32_t t, long long p0, std::int32_
 }
 
 // Whether a sliding layer's ring is too short for `tokens` columns in one call: its binding (a
-// state-image ring, [head_dim, rows, kv_heads]) holds fewer than window + tokens - 1 rows, so a
+// ring of k.ne[1] rows: the session Target's planes or a state image's) holds fewer than
+// window + tokens - 1 rows, so a
 // call's writes would overwrite keys inside its first query's window. The binding says it, not
 // the allocator's convention (#1266): a ring sized for the whole chunk (a vision plan's) never
 // splits, and the planner and the pass cannot disagree. A paged or full binding holds no ring.
@@ -350,17 +351,19 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             }
             // Norms, RoPE and v_norm in one launch; keys and values land in this layer's cache
             // slots directly.
-            // A sliding layer whose ring is too short for the call (ring_short: its binding holds
-            // fewer than window + T - 1 rows) prepares and attends kRingCallTokens columns at a
-            // time below: each step's writes overwrite only keys older than the window of its
-            // first query. Only a model whose layers read no other layer's ring splits
+            // A sliding layer whose ring is too short for the call's envelope (ring_short: its
+            // binding holds fewer than window + max_tokens - 1 rows, the attention's own check)
+            // prepares and attends near-equal steps of at most kRingCallTokens columns below
+            // (the layouts give a split ring window + kRingCallTokens - 1 rows at least; a
+            // shorter one fails the attention's check): each step's writes overwrite only keys
+            // older than the window of its first query. Only a model whose layers read no other layer's ring splits
             // (Config::splits_ring_calls: a reader would find the source's early rows
             // overwritten). An image block stays one call (its soft tokens see one another), as
             // does a batched call (T/B columns a row).
             const auto split      = static_cast<std::int32_t>(kRingCallTokens);
             const bool split_ring = batch == 1 && !kv.image_block && c_.splits_ring_calls() &&
                                     layer.kind == LayerKind::Sliding && t > split &&
-                                    ring_short(kv.layers[i], t);
+                                    ring_short(kv.layers[i], std::max(t, envelope.max_tokens));
             if (c_.owns_kv(i) && !split_ring) {
                 ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, layer.query_norm, layer.key_norm,
                                         eps, pos, g.rope_theta, g.rotary_pairs, q, kv.layers[i], s,

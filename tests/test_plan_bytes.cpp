@@ -688,7 +688,7 @@ void test_bytes(const std::vector<Subject>& all) {
                                                                       RecurrentStateStorage::FP16}
                                  : std::vector<RecurrentStateStorage>{
                                        RecurrentStateStorage::FP32}) {
-                            for (const std::uint32_t context : {4096U, 32768U, 131072U}) {
+                            for (const std::uint32_t context : {1024U, 2048U, 4096U, 32768U, 131072U}) {
                                 for (const std::uint32_t chunk : {1024U, 2048U}) {
                                     for (const std::uint32_t cached : {0U, 3U}) {
                                         EngineOptions o =

@@ -349,8 +349,7 @@ PlanRungBytes plan_rung_estimate(const PlanModelFacts& model, const PlanRung& ru
         // The ring is window + that call - 1 rows whatever the context, as the layout allocates
         // it (the attention requires them, #1266).
         const std::uint64_t round = plan_round_tokens(options.speculative);
-        const std::uint64_t widest =
-            std::max<std::uint64_t>(std::min<std::uint64_t>(chunk, rung.max_context), round);
+        const std::uint64_t widest = std::max<std::uint64_t>(chunk, round); // chunk <= context
         const std::uint64_t ring_call =
             model.state.ring_call != 0 && !options.enable_vision
                 ? std::max<std::uint64_t>(std::min<std::uint64_t>(widest, model.state.ring_call),
