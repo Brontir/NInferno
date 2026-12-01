@@ -523,8 +523,8 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     const auto rnd = [&](double nc) {
         const double here = std::max(1.0, std::min(std::ceil(nc / sms), slots / sms));
         return std::hypot(chain + out / here,
-                               std::max(nc * Wp * R * pitch / bus,
-                                        nc * Wp * trips * act * c.nr_wf / (std::min(nc, sms) * clk)));
+                          std::max(nc * Wp * R * pitch / bus,
+                                   nc * Wp * trips * act * c.nr_wf / (std::min(nc, sms) * clk)));
     };
     return launch_ns(c, s, ctas) + (T <= 1 ? 0.0 : pre) + (rounds - 1) * rnd(slots) + rnd(last);
 }
