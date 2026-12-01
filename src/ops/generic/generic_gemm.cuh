@@ -287,7 +287,7 @@ struct Nvfp4Decoder {
         const __nv_bfloat162 half_scale =
             __float2bfloat162_rn(0.5F * static_cast<float>(block_scale));
 #    else
-        const __nv_bfloat162 half_scale = __float2bfloat162_rn(0.5F * e4m3_value(r.scale & 0xffU));
+        const __nv_bfloat162 half_scale = __float2bfloat162_rn(0.5F * e4m3_value(bits));
 #    endif
         unsigned doubled_lo, doubled_hi;
         e2m1x2_bf16(word >> shift, doubled_lo, doubled_hi);
