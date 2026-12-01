@@ -3,6 +3,10 @@
 `build/apps/ninferno` runs one request against one converted `.ninferno` model on one NVIDIA GPU
 (Volta `sm_70` through Blackwell `sm_120`).
 
+`ninferno` is a tool of a source build ([building](building.md)); the release ships `ninferno-serve`
+and `ninferno-ui` instead ([serving](serving.md), [the local page](ui.md)). The choices below
+(precision, KV cache, routes) are the same flags there.
+
 Before you start:
 
 1. Build NInferno ([project README](../README.md)).

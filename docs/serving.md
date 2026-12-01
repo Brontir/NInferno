@@ -1,9 +1,12 @@
 # HTTP serving
 
-`build/apps/ninferno-serve` loads one model and serves OpenAI- and Anthropic-compatible HTTP
+`ninferno-serve` loads one model and serves OpenAI- and Anthropic-compatible HTTP
 endpoints from one resident NInferno Engine on one NVIDIA GPU.
 
-- GPUs: Volta `sm_70` through Blackwell `sm_120`. NVFP4 weights run natively on `sm_120` (RTX 50); older GPUs run them on slower generic kernels (not yet measured), where a GGUF or FP8 checkpoint is the measured choice.
+The commands below are an installed release's (`ninferno-serve` on the PATH); in a source build it is
+`./build/apps/ninferno-serve`.
+
+- GPUs: Volta `sm_70` through Blackwell `sm_120`. NVFP4 weights run natively on `sm_120` (RTX 50); older GPUs run them on slower generic kernels, where a GGUF or FP8 checkpoint is usually the faster choice.
 - Models: only original Hugging Face checkpoints. NInferno publishes no prebuilt model files. The
   server converts the checkpoint into a `.ninferno` file on first start and reuses it afterwards.
 - Speeds per GPU and model: [performance matrix](performance/README.md).
@@ -28,7 +31,7 @@ codes) is in the [serving reference](reference/serving.md).
 One command starts a model from the Hub:
 
 ```bash
-./build/apps/ninferno-serve Qwen/Qwen3-1.7B            # or org/name@revision
+ninferno-serve Qwen/Qwen3-1.7B            # or org/name@revision
 ```
 
 The model argument can be:
@@ -101,7 +104,7 @@ streams on this GPU's free memory (the same plan the start makes), with `--quant
 A fuller example for a converted file:
 
 ```bash
-./build/apps/ninferno-serve models/qwen3_8_27b_nvfp4.ninferno \
+ninferno-serve models/qwen3_8_27b_nvfp4.ninferno \
   --host 127.0.0.1 --port 8080 \
   --max-context 240000 --kv-capacity 240000 \
   --max-concurrency 2 --kv-dtype fp8 \
@@ -112,7 +115,7 @@ A fuller example for a converted file:
 
 You need none of these flags to start. Context, KV capacity and the Host cache are chosen
 automatically, and the startup log states each choice (`context | ...`, `capacity | ...`,
-`context cache | ...`). Run `./build/apps/ninferno-serve --help` for the exact option list.
+`context cache | ...`). Run `ninferno-serve --help` for the exact option list.
 
 ## Important options
 
