@@ -367,6 +367,63 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
     if (!lat) return std::nullopt;
     for (const DramLatencyPoint& p : lat->points) c.latency.emplace_back(p.share, p.ns);
     c.p_sm = rate->bytes_per_clock_free * c.clk;
+    {
+        // exp (#1291): few/kslice/linecurve.py over out/kslice_*nsm.out (lineprobe KS_NSM, F 4).
+        struct LineCurve {
+            const char* chip;
+            std::vector<std::pair<double, double>> frag, q4k;
+        };
+
+        static const LineCurve kLines[] = {
+            {"ad102",
+             {{192, 1.00}, {24576, 1.00}, {32768, 0.78}},
+             {{1024, 1.00},
+              {40960, 1.00},
+              {43008, 0.93},
+              {49152, 0.93},
+              {57344, 0.88},
+              {71680, 0.88},
+              {81920, 0.87},
+              {86016, 0.87},
+              {98304, 0.83}}},
+            {"ad104",
+             {{192, 1.00},
+              {10240, 1.00},
+              {11520, 0.99},
+              {12288, 0.97},
+              {12800, 0.89},
+              {15360, 0.75},
+              {19200, 0.39}},
+             {{1024, 1.00},
+              {24576, 1.00},
+              {32768, 0.95},
+              {40960, 0.88},
+              {49152, 0.82},
+              {61440, 0.79}}},
+            {"ga102",
+             {{192, 1.00}, {20480, 1.00}, {20992, 0.99}, {25600, 0.95}, {26240, 0.94}},
+             {{1024, 1.00},
+              {40960, 1.00},
+              {49152, 0.98},
+              {65536, 0.90},
+              {81920, 0.85},
+              {83968, 0.84}}},
+            {"ga106", {{192, 1.00}, {7680, 1.00}, {8960, 0.99}}, {{1024, 1.00}}},
+            {"gb203",
+             {{192, 1.00}, {20480, 1.00}, {22400, 0.99}},
+             {{1024, 1.00},
+              {32768, 1.00},
+              {40960, 0.99},
+              {49152, 0.98},
+              {65536, 0.90},
+              {71680, 0.83}}},
+        };
+        for (const LineCurve& lc : kLines)
+            if (chip == lc.chip) {
+                c.lines_frag = lc.frag;
+                c.lines_q4k  = lc.q4k;
+            }
+    }
     if (isa->cluster && isa->cluster->sms > 0) {
         for (const int C : {2, 8}) {
             const IsaClusterSize* f = isa->cluster->size(C);
@@ -427,7 +484,7 @@ bool latency_launched(const Card& c, Epilogue ep, int A, int B, int M, double n,
 
 double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
                   double T, double pitch, int M, int N, int A, int B, int C, bool issue,
-                  double sets) {
+                  double sets, bool quad) {
     const double sms = c.sms, clk = c.clk, bus = c.bus;
     const double passes   = std::ceil(T / (8.0 * N));
     const double rows_cta = 16.0 * M * A, warps = A * B;
@@ -503,13 +560,29 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
             cps * warps * b / (e1 ? c.p_sm * c.latency_ns(0.0) / c.latency_ns(x) : c.p_sm);
         return std::max({tau, issued, sm_rate});
     };
+    // exp (#1291 line law): the round's lines in flight (its resident warps' trip bytes / 128)
+    // read the die's measured rate fraction; the ceiling falls by it.
+    static const bool lines_on = std::getenv("NINFERNO_LAW_LINES") != nullptr;
+    const auto& curve          = quad ? c.lines_q4k : c.lines_frag;
+    const auto line_frac       = [&](double nc) {
+        if (!lines_on || curve.empty()) return 1.0;
+        const double L = nc * warps * (bcta / (trips * warps)) / 128.0;
+        if (L <= curve.front().first) return curve.front().second;
+        for (std::size_t i = 1; i < curve.size(); ++i)
+            if (L <= curve[i].first) {
+                const auto &p = curve[i - 1], &q = curve[i];
+                return p.second + (q.second - p.second) * (L - p.first) / (q.first - p.first);
+            }
+        return curve.back().second;
+    };
     const auto share_of = [&](double cps, double nc) {
         const double b   = bcta / (trips * warps);
+        const double cap = c.ceil * line_frac(nc);
         const auto gives = [&](double x) {
-            return std::min(c.ceil, (nc / cps) * cps * warps * b * pattern(cps) /
-                                        trip_at(cps, nc, x) / bus);
+            return std::min(cap, (nc / cps) * cps * warps * b * pattern(cps) / trip_at(cps, nc, x) /
+                                     bus);
         };
-        double lo = 0.0, hi = c.ceil;
+        double lo = 0.0, hi = cap;
         if (gives(hi) >= hi) return hi;
         for (int i = 0; i < 48; ++i) {
             const double mid              = 0.5 * (lo + hi);
@@ -1253,7 +1326,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
             if (latency_launched(c, ep, m->A, m->B, m->M, n, *r, lr, m->C)) r = lr;
         }
         return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
-                          issue, sets);
+                          issue, sets, dec.rfind("Ggml", 0) == 0);
     }
     if (const auto m = parse_r8(route)) {
         const auto [Wp, R] = *m;

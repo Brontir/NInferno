@@ -106,6 +106,11 @@ struct Card {
     // this board's clock).
     std::vector<std::pair<double, double>> latency;
     double p_sm = 0;
+    // exp (#1291 line law, NINFERNO_LAW_LINES): the die's DRAM rate against the lines a round
+    // keeps in flight (its resident warps' in-flight weight bytes / 128), as the lineprobe's
+    // KS_NSM sweep measured it: [lines, rate / the bus-saturated peak], for the register-MMA
+    // fragment layouts (frag) and the Q4_K / Q5_K quad layout (q4k). Empty: no measured die.
+    std::vector<std::pair<double, double>> lines_frag, lines_q4k;
 
     // The loaded latency at `share` of the bus: linear between the curve's rows, clamped at both
     // ends.
