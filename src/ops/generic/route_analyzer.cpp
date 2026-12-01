@@ -1,5 +1,5 @@
-// The route analyzer (route_analyzer.h). Every formula is tools/route_pick/analyzer.py's, term
-// for term, so ninferno_route_analyzer_parity_host_test can hold the two equal; the comments name
+// The route analyzer (route_analyzer.h): the one copy of the law, the engine's at T 1-8 and the
+// lab's exams' (`ninferno-serve route-analyzer`, ninferno_route_analyzer_host); the comments name
 // the source each input mirrors.
 #include "ops/generic/route_analyzer.h"
 
@@ -91,8 +91,8 @@ constexpr Narrow kNarrow[] = {{"70", 1.621, 1.027, 8},
 
 // The die's DRAM read ceiling per architecture: the most GB/s of any point of the rowprobe run on
 // the architecture's reference card over that card's nominal bus (bus_bits x gbps / 8), to 4
-// places (tools/bench/rowprobe/runs/rowprobe_<arch>.txt; analyzer_facts.py dram_ceilings computes
-// it from the runs and tests/test_route_analyzer_parity.py holds the two prices equal). GDDR dies
+// places (tools/bench/rowprobe/runs/rowprobe_<arch>.txt; tools/bench/rowprobe/ceilings.py computes
+// it from the runs, its --check ctest holds this table equal to them). GDDR dies
 // stream at 0.95 of the bus, GV100's HBM2 at 0.76 (#1219).
 struct DramCeiling {
     std::string_view arch;
@@ -102,7 +102,7 @@ struct DramCeiling {
 constexpr DramCeiling kDramCeiling[] = {
     {"70", 0.7608}, {"75", 0.9494}, {"86", 0.9518}, {"89", 0.9499}, {"120a", 0.9467}};
 
-// The bits a weight value of a format takes (analyzer.py FORMATS), its rmma latency-variant
+// The bits a weight value of a format takes (format_facts.h), its rmma latency-variant
 // threshold class and the formats the law prices.
 struct FormatRow {
     QType q;
@@ -616,7 +616,7 @@ struct VecRow {
 std::optional<VecRow> vec_row(const Card& c, QType q, Epilogue ep, int k, int T, bool bounded,
                               std::string_view inst) {
     const FormatFacts& ff = format_facts(q);
-    if (ff.ggml_type < 0) return std::nullopt; // analyzer.py MMQ_TYPE: the format's ggml type
+    if (ff.ggml_type < 0) return std::nullopt; // the format's ggml type: mmq's and vec's
     const int ks = vec_ks(ep, k, inst);
     const auto r = kf::vec_facts(
         c.arch, kf::VecKernelKey{ff.ggml_type, T, ks, ep == Epilogue::SwiGlu, bounded});

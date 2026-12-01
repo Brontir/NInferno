@@ -224,7 +224,7 @@ struct SnapshotHeader {
 //             (generic_volta_gemv.cu; "Q8G32 0 1", "K6 0 4 4"). One iteration is one 256-value
 //             superblock of the warp's rows; k_iter the HMMA's m16n8-equivalent work (128 NG
 //             sets), 0 for the GEMVs, whose SwiGLU rows hold two K loops (loops 2, the heavier
-//             counted). The analyzer (tools/route_pick) prices
+//             counted). The route analyzer (route_analyzer.cpp) prices
 //             sm_70's rmma.* routes as the kernel the launch substitutes.
 inline constexpr std::string_view kSectionFamilies[] = {"mmq",    "w4a8",  "gemma4",  "r8",
                                                         "i8",     "moer8", "moegemm", "vec",

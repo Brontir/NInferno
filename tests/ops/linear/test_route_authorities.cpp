@@ -539,7 +539,7 @@ void check_known() {
         // device_routes), ahead of the table and the rules (analyzer_entry). At T 1 the list leads
         // with an A8 route (r8.w4r1): A16Only admits none, so the walk takes the list's register
         // MMA; AllowA8 takes its head. At T 4 the head is an A16 route, rmma.m1.n1.w1x8, which both
-        // policies take: it leads vec by ~1.9 % of the price (8224 vs 8381 ns, analyzer.py on the
+        // policies take: it leads vec by ~1.9 % of the price (8224 vs 8381 ns, the analyzer on the
         // RTX 5090 row), since vec reads at the die's DRAM ceiling (#1284), and the 5090 grids
         // agree (w1x8 8.5 us, vec 8.7-9.0 us). A change to either route's facts or price may swap
         // them, which these cases then report.
