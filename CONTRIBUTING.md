@@ -28,6 +28,12 @@ repetitions. Note costs such as memory, numerical quality and effects on other G
 number does not isolate an operator change; an operator proposal needs an operator benchmark and a
 correctness check.
 
+## Branches
+
+Open pull requests against `master`, the development branch. `main` holds the code of the newest
+release and moves only at a release; [branches](docs/maintainer/branches.md) explains branches, tags
+and builds.
+
 ## Build
 
 Requirements are in the [README](README.md#build-it-yourself). Build for your GPU architecture:

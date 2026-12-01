@@ -3,7 +3,7 @@
 # (one archive with an engine for every GPU generation) and installs it for the current user.
 # Nothing is compiled.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/main/tools/release/install.sh | sh
 #   sh install.sh                      install the newest release (on a GPU NInferno does not
 #                                      support, such as the GTX 16 series, it asks first)
 #   sh install.sh --yes                the same without asking (ninferno-update)

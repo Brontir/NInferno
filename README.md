@@ -2,6 +2,11 @@
 
 **Fast LLM inference on the NVIDIA GPU you already own.**
 
+> **Public beta (0.1.0-beta).** NInferno runs every day on the cards in our lab, but this is its
+> first public release: expect rough edges on other cards and setups. If something breaks or runs
+> slower than the tables below say, please [open an issue](https://github.com/Brontir/NInferno/issues)
+> with `ninferno-serve --version` and the startup log.
+
 NInferno is an inference server for a single NVIDIA GPU, from a GeForce RTX 20 or a V100 up to an
 RTX 5090. It ships with settings measured on real cards of each generation: which quantization fits,
 which drafter to speculate with and how deep, which kernel runs each layer. You name a model on
@@ -68,8 +73,7 @@ takes code or ideas from.
 Almost all of the code in this repository was written by AI models, under the direction of one
 maintainer ([Michael Dementii](https://github.com/MichaelDementii)), starting in mid-August 2026.
 Claude Code writes the code and runs the experiments on our lab's GPUs; OpenAI's Codex reviews every
-pull request, and a second Claude model reviews it independently. In about two and a half months that
-took tokens worth roughly $40,000 at API list prices.
+pull request, and a second Claude model reviews it independently.
 
 So don't take our word for it: changes are checked against bit-exact reference outputs (selector goldens, exact-mode
 tests) and against our exact mode by perplexity and KL divergence, and kernel or selection changes
@@ -166,9 +170,8 @@ One release for every NVIDIA GPU from the RTX 20 series and V100 on, home, works
 cards alike, several of them in one machine too; no compiler needed. It wants NVIDIA driver 580 or
 newer (570 for a V100).
 
-**Windows:** download
-[NInferno-Setup.exe](https://github.com/Brontir/NInferno/releases/latest/download/NInferno-Setup.exe) and
-run it. It needs no administrator rights, installs the native engine, and adds NInferno to the Start
+**Windows:** download `NInferno-Setup.exe` from the newest
+[release](https://github.com/Brontir/NInferno/releases) and run it. It needs no administrator rights, installs the native engine, and adds NInferno to the Start
 menu; it updates itself. [Windows](docs/windows.md) has the details.
 
 **Linux** (or WSL 2): x86-64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and
@@ -177,7 +180,7 @@ later); the installer refuses an older one. It needs `openssl`, and `curl` for i
 `NINFERNO_ARCHIVE` downloads nothing).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/main/tools/release/install.sh | sh
 ```
 
 The installer checks your GPUs, then installs only what the release manifest names, and only with a

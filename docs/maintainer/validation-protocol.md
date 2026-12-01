@@ -77,7 +77,7 @@ A result file (schema `ninferno-user-run/1.4`) records the build that measured:
 `tools/kit/releases.json` lists every published release: its commit and the SHA-256 of each
 engine, by platform and tag. The validator accepts a file only when its version, its commit and
 its engine's SHA-256 are one release's entry (rule P1). The entry is added after each release
-([release.md](release.md), step 11) and never changed.
+([release.md](release.md), step 12) and never changed.
 
 P1 catches honest mistakes: a build of one's own, a modified engine, a `-dirty` commit, a file from
 an older kit. It is not proof of anything. The file is written by the user, who can copy a

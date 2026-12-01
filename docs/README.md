@@ -44,6 +44,7 @@ reference; the others own narrower contracts:
 | [Kernel proposals](maintainer/kernel-proposals.md) | the register of proposed kernels: regime, counted law, the prediction frozen before the build, the A/B and the decision |
 | [Engine architecture](maintainer/engine-architecture.md) | model/config/weight ownership, loading-to-execution flow, requests, scheduling, transactions and graphs |
 | [Making a release](maintainer/release.md) | the pinned build machine (Ubuntu 24.04, CUDA 13.4.92 and 12.8.93), the checklist from the tag to the release server and the GitHub release |
+| [Branches, tags and builds](maintainer/branches.md) | `master` for development and nightly builds, `main` for the released code, version labels (beta, rc), fixing a release |
 | [Build system](maintainer/build-system.md) | CMake targets, source ownership, CUDA compilation boundaries, presets and developer configuration |
 | [Artifact container](maintainer/artifact-container.md) | the `.ninferno` directory, objects, logical bindings, uses, resources and file framing |
 | [Numeric formats](maintainer/tensor-formats.md) | represented values, codes and scales, conversion arithmetic |

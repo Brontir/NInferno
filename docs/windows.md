@@ -2,7 +2,7 @@
 
 ## Install
 
-Download [**NInferno-Setup.exe**](https://github.com/Brontir/NInferno/releases/latest/download/NInferno-Setup.exe)
+Download **NInferno-Setup.exe** from the newest [release](https://github.com/Brontir/NInferno/releases)
 and run it. It needs no administrator rights and builds nothing:
 
 1. It reads your GPUs (`nvidia-smi`) and shows them. An NVIDIA driver must be installed

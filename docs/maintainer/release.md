@@ -74,7 +74,8 @@ for Volta: `-Cuda70`), CMake, Ninja and vcpkg; `package-native.ps1`'s header has
    #1047). The Windows path (`%LOCALAPPDATA%\NInferno\converted`) has no such test yet.
 2. **Release notes.** Write `docs/release-notes/v<VERSION>.md` and merge it.
 3. **Tag.** Push the tag: `git tag -a v<VERSION> -m "NInferno <VERSION>" && git push origin v<VERSION>`.
-   Everything below is built from a checkout of that tag.
+   Everything below is built from a checkout of that tag. Branches, version labels and nightly
+   builds: [branches.md](branches.md).
 4. **The Linux archive.** On the Linux build machine:
    `CUDACXX=/usr/local/cuda-13.4/bin/nvcc NINFERNO_VERSION=<VERSION> NINFERNO_PACKAGE_CLEAN=1 tools/release/package.sh dist`.
    It builds every generation and checks each engine against its kernel-facts snapshot. Where a
@@ -102,11 +103,13 @@ for Volta: `-Cuda70`), CMake, Ninja and vcpkg; `package-native.ps1`'s header has
    - It makes a draft release with the notes and the three Windows files plus their `.sha256`.
    - Look the draft over, then publish it: `gh release edit v<VERSION> --draft=false`.
    - A version with a label (0.2.0-rc1) is marked a pre-release.
-10. **Check both destinations on clean machines.**
-    - Linux: `curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh`
+10. **Move `main` to the release:** `git push origin v<VERSION>^{commit}:refs/heads/main` (only
+    forward; [branches.md](branches.md)).
+11. **Check both destinations on clean machines.**
+    - Linux: `curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/main/tools/release/install.sh | sh`
       installs `<VERSION>`, and `ninferno-update --check` on the release before says it is available.
     - Windows: the GitHub release's `NInferno-Setup.exe` installs it.
-11. **The kit's release manifest.** A user's measurement is accepted only from a published
+12. **The kit's release manifest.** A user's measurement is accepted only from a published
     release's engines ([validation-protocol.md](validation-protocol.md)). For each archive, unpack
     it and run, from a checkout of master:
     `python3 tools/kit/releases.py add --version <VERSION> --commit $(git rev-parse v<VERSION>^{commit}) --platform linux-x86_64 <unpacked>/bin`
