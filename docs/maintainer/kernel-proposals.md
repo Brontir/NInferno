@@ -1161,3 +1161,201 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** The first form is kept, because it is exact, and because its numbers are
   qualified against llama.cpp mainline (`docs/maintainer/inkling2-model.md`). The packed
   projection waits for the A/B above.
+
+### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
+- **Process breach, stated first.** The tile was built and timed before this entry existed (codex
+  review of #1263). One prediction was written in the session notes before the first A/B (below);
+  it was not frozen here. No acceptance or refutation criterion existed before the runs, and none
+  can be frozen now: the decision below rests on the A/B against master alone.
+- **Regime.** Linears of FP8 E4M3 checkpoints with 128 x 128 block scales
+  (`FP8_E4M3FN_B128_F32`, Qwen3-8B-FP8), prefill (T >= 17, K a multiple of 128), under a policy
+  that allows A8, on chips with FP8 `mma.sync` (AD10x, GB20x). C1 comparison: prefill 0.44-0.78x
+  of vLLM / SGLang.
+- **Law.** Today's route is the A16 register MMA with the `Fp8B128Decoder`: each weight byte is
+  decoded to BF16 in registers and multiplied at the BF16 tensor rate, half of the FP8 rate on
+  these chips, with the decode on the issue path (RTX 4060 Ti: GEMM 10.10 s of a long prefill).
+- **Variant.** Activations quantized to E4M3 per token x 128-value block (one activation scale a
+  block), then a 128 x 128 x 128 tile on `mma.sync` e4m3 (three stages, XOR swizzle), and the
+  per-K-block fold `acc += part * a_scale[token, kt] * w_scale[block, kt]`; Store, AddResidual
+  and SwiGLU epilogues through `store_output`.
+- **Prediction (session notes, 30.11 16:00, before the A/B).** RTX 5090 Qwen3-8B-FP8 long
+  prefill 7588 -> >= 9500 tok/s (+25-35 %), GEMM ~1.9 s -> ~1.1 s.
+- **A/B** (master against the branch, two runs each, the C1 campaign's long-prefill job):
+  - Protocol (`c1ab.sh`, every C1 A/B of V-Z): fresh Release builds of master and the branch, then
+    four runs in the order master, branch, master, branch, each a new server process of the
+    campaign job's exact command: a warm-up pass (short chats; never the measured long prompt, so
+    no prefix-cache hit), then the measured pass (one ~24K-token prompt, prefill + 32 tokens)
+    under an nsys capture. The kernel times quoted are that capture's sums.
+  - V, W and X ran ABAB, not the ABBA the page asks for (`c1ab.sh` defaulted to it; ABBA is its
+    default since 01.12); Y and Z were re-run ABBA. Drift is bounded by the spread of the two
+    runs a side, at most 1 % in V and W, against their gains of +44 to +99 %. X's +7.5 to
+    +8.8 % is re-measured ABBA (under X).
+  - RTX 5090: 7611 / 7541 -> 12433 / 12304 (+63 %); GEMM 1.90 + 0.24 s -> ~0.8 s.
+  - RTX 4090: 4510 / 4506 -> 8982 / 8970 (+99 %).
+  - RTX 4060 Ti: 1540 / 1539 -> 2474 / 2473 (+61 %); GEMM 10.10 s -> 4.86 s (2.08x); decode
+    unchanged (24.71 tok/s).
+  - The prediction was wrong on the low side: the A16 register MMA was further from its peak at
+    prefill than the law assumed, and the FP8 tile runs 2.1-2.4x it.
+- **Byte rule.** Bounded error, not exact (E4M3 activations): `check_fp8_block_a8` bounds the
+  relative error at 0.05 (SwiGLU 0.07), activation magnitudes from 2^-4 to 2^4 a block. KLD of
+  the model on the quick corpus (`ninferno-perplexity`, Qwen3-8B-FP8, context 4096, stride
+  2048; RTX 4060 Ti at 56589ea44, this tile against the exact reference): mean KLD 0.0031,
+  median 0.0008, p99 0.035; top-1 agreement 97.8 %; PPL ratio 1.0011.
+- **Decision.** Kept, as an intercept in `generic::run`; its route on the selector side (describe,
+  goldens, manifests) is #1265.
+
+### W. W4A4 128 x 128 tile: two K tiles a stage, token-fast grid (#1262, PR #1269): built before its entry
+- **Process breach, stated first.** The variant was built and timed before this entry existed
+  (codex review of #1269). Its predictions were written in the session notes before each
+  measurement (below); they were not frozen here. No acceptance or refutation criterion existed
+  before the runs, and none can be frozen now: the decision below rests on the A/B against master
+  alone.
+- **Regime.** The generic W4A4 tile at prefill on sm_120a (NVFP4 weights and activations), the
+  wide SwiGLU gate/up of Gemma 4 31B NVFP4 ([43008, 5376], T 2048) first. C1 comparison: RTX 5090
+  prefill 5117 tok/s against vLLM's 5919.
+- **Law.** ncu on the gate/up call (RTX 5090): 126 registers, occupancy 33 %, IPC 0.35, MIO
+  throttle 20.9 of 44.9 cycles a warp: shared-memory instruction issue binds, at 280 TFLOPS
+  against 1080-1405 for the native NVFP4 kernel on the same chip.
+- **Variant.** Two K tiles a stage (kKSteps = 2), two stages, 36.9 KB of dynamic shared memory,
+  the swizzle widened to the stage row; then a token-fast grid (blockIdx.x = token tiles) so the
+  CTAs that share a weight tile run together and read it from L2. Sums and bytes unchanged.
+- **Prediction (session notes, before each measurement).** Gate/up 3389 us -> <= 2400 us with the
+  MIO throttle under 10 cycles; then <= 1300 us with the weights read once; e2e long prefill
+  5117 -> >= 6800 tok/s.
+- **A/B** (RTX 5090; kernel times from ncu with `--clock-control none` on the branch and master
+  builds, e2e by `c1ab.sh` as under V): gate/up 3389 -> 1756 us (MIO stall gone, IPC 0.35 -> 1.0, DRAM 70 %), then
+  1095 us (868 TFLOPS, L2 hit 97 %); 32 x 128 tile 11843 -> 3165 us, 64 x 128 6290 -> 2074 us;
+  e2e 5083 / 5050 -> 7346 / 7318 tok/s (+44.7 %; vLLM 5919). Every prediction held.
+- **Byte rule.** Exact against the old tile: the per-element sums run in the same order
+  (invariance test at K = 1088, a partial last stage).
+- **Decision.** Kept.
+
+### X. KV4 tiled attention on sm_80-89 (#1256, PR #1268): built before its entry
+- **Process breach, stated first.** The variant was built and timed before this entry existed.
+  Its prediction was written in the session notes before the A/B; it was not frozen here. No
+  acceptance or refutation criterion existed before the runs, and none can be frozen now: the
+  decision below rests on the A/B against master alone.
+- **Regime.** Prefill attention over an NVFP4 (KV4) cache on GA10x and AD10x. C1 comparison: KV4
+  prefill 0.87-0.88x of the BF16-cache prefill on GA106 / AD106, the grouped KV4 kernel 2.2-2.3x
+  the BF16 tiled kernel's time.
+- **Law.** The grouped kernel decodes each KV4 block once a query group and runs its products on
+  register fragments; the BF16 tiled kernel streams keys and values through producer warps into
+  shared memory. The KV4 tiled kernel was built only with the native NVFP4 kernels (sm_90+), so
+  sm_80-89 had only the grouped one.
+- **Variant.** The tiled KV4 kernel on sm_80-89: four producer warps, `kv_mbarrier_*` helpers
+  that poll `mbarrier.test_wait.parity`, and `setmaxnreg` only in a tree with the native NVFP4
+  kernels.
+- **Prediction (session notes, before the A/B).** RTX 3090 Qwen3.5-9B AWQ KV4 long prefill
+  +10-15 % (attention 2.2x faster).
+- **A/B** (master against the branch, two runs each, `c1ab.sh` as under V): RTX 3090 4259 / 4244 -> 4633 / 4618
+  (+8.8 %), attention 1220 -> 809 ms (1.5x); RTX 4090 10433 / 10410 -> 11205 / 11206 (+7.5 %),
+  attention 450 -> 321 ms. The prediction was wrong on the high side: attention gained 1.4-1.5x,
+  not 2.2x. The binding term of the four producer warps (decode issue or the barrier wait) is
+  not counted yet; ncu on that cell is the next step.
+- **Byte rule.** The conformance points of `ninferno_softmax_attention_test`: passed in the full
+  sm_89 ctest of master 9fdbce5cb, which holds X, on the RTX 4090, and in its full sm_86 ctest on
+  the RTX 3060 (440/440 each).
+- **Law, counted after the A/B (#1273).** ncu on the RTX 4070 Ti (AD104): one CTA an SM (255
+  registers, 98 KB of shared memory), so one consumer warp a scheduler; the tensor pipe is active
+  33 % of the cycles. The kernel is latency-bound: the producer warps' issue is not the term
+  (`__nanosleep` in their wait loop: 0.0 % on AD104 and AD106, -0.1 % on GA102), nor the MMA rate
+  (P V on the FP16-accumulate MMA, twice the rate: kernel -2 % on AD104, e2e -0.6 % on the RTX
+  4090). The next variant raises the consumer warps a scheduler (#1273).
+- **A/B re-run, ABBA** (01.12, master 3fb4ba45d before #1268 against its merge eb299f3bf, the
+  Qwen3.5-9B Q4_K_M KV4 long-prefill job): RTX 3090 4340 / 4324 -> 4696 / 4696 tok/s (+8.4 %);
+  RTX 4090 10385 / 10389 -> 11176 / 11171 (+7.6 %). The ABAB result holds.
+- **Decision.** Kept on its A/B (+7.6-8.4 % ABBA on both chips, no regressed cell); the latency
+  term is counted and its variant is #1273's.
+
+### Y. Volta HMMA kernel at 32 columns (#1260)
+- **Regime.** Volta (GV100) speculative verify at T 17-32 of the formats the HMMA kernel reads
+  (Q4_K / Q5_K / Q6_K, Q8 G32, NVFP4): MTP3 at C = 8 and DFlash7 at C = 4 verify 32 columns. C1
+  comparison: Qwen3.5-9B Q4_K_M MTP3 C = 8 at 174.7 tok/s on the V100 (0.39-0.74x of the
+  reference engines; RTX 4090 1517).
+- **Law.** From 17 tokens these calls take the tiled route: the weight is decoded to an f16 copy
+  (`decode_rows`, 21.7 s of the job's kernel time) and a CUTLASS GEMM reads it again (25.5 s),
+  82 % of 57.5 s. A 4-bit weight costs about 0.56 bytes a value read once; the copy costs that
+  plus 2 bytes written and 2 bytes read, ~8x. The HMMA kernel at 16 columns reads it once and is
+  issue-bound (one superblock ahead, `vhmma` kernel facts).
+- **Variant.** `volta_hmma_kernel` with four column groups (NG = 4), run as two passes of two
+  column groups over each scale group (the partial sums of two groups live at a time; the weight
+  fragments are decoded once a pass). One superblock ahead whatever the grid. The selector keeps
+  the HMMA kernel through 32 tokens (`kVoltaHmmaMaxTokens`), ahead of the tiled route and of a
+  pin, as the tiled route. sm_70 registers (ptxas): Store / AddResidual 235-255, no spills;
+  SwiGLU at 255 with 28 bytes of spills (Q4_K), 172 (Q6_K), 216 (Q5_K).
+- **Prediction (frozen 30.11 18:30).** Qwen3.5-9B Q4_K_M MTP3 C = 8 on the GV100: aggregate
+  174.7 -> >= 260 tok/s; the verify calls' kernel time (decode_rows + CUTLASS, 47.2 s) -> <= 15 s
+  of HMMA; the gate/up verify call <= 0.45 ms.
+- **Acceptance / refutation (frozen with it).** Accept at >= +30 % aggregate (ABBA, two runs a
+  side). Under +15 % refutes the bytes reading: then the HMMA pass at 32 columns is issue-bound
+  past the copy's price, and the SwiGLU spills are the first term to count. No-regression bound:
+  decode (T 1-16) runs the same kernel instances (8 and 16 columns keep their code order);
+  prefill chunks above 32 keep the tiled route.
+- **Byte rule.** Exact per column: a token's bytes depend on its own column only, in the same
+  order at 8, 16 or 32 columns. Checked by `check_volta_hmma_invariance`
+  (`ninferno_linear_generic_test`): the T = 32 call (NG = 4, two passes of 16 columns) is the
+  reference, run twice equal, its first 16 tokens byte-equal to the T = 16 call's (NG = 2), and
+  every window of 1..32 columns at offsets 0..8 byte-equal to it, for Q4_K / Q5_K / Q6_K / Q8 on
+  Add and SwiGLU, A16 and A8 policies. The 32-column path thus gives the bytes of the 8 / 16-column
+  paths that the FP64-oracle checks validate. Passed in the full sm_70 ctest at e0182becc (#1274)
+  on the GV100 (440/440).
+- **A/B** (master against the branch, two runs a side, `c1ab.sh` as under V: the order was
+  master, branch, master, branch, not ABBA as the gate said; the C = 8 short-chat job, its warm-up
+  the same chats): GV100 aggregate 185.0 / 183.2 ->
+  389.5 / 386.1 tok/s (+111 %). Accepted: past the +30 % bound.
+- **Kernel predictions, measured after the A/B** (the A/B's own capture recorded no kernels: the
+  system nsys does not trace sm_70; re-run with nsys 2025.1.3 at f4dfaea84, the head with the band
+  under the speed profile only, `c1ab.sh` as under V): aggregate 167.6 / 168.8 -> 358.9 / 358.6 tok/s
+  (+113 %); the verify calls' copy route (`decode_rows` + CUTLASS) 49.9 s -> 4.0 s (the wider calls
+  that keep it), the HMMA kernel 5.1 -> 19.7 s: the verify widths now cost 14.6 s of HMMA against
+  the frozen <= 15 s; the gate/up verify call (`volta_hmma_kernel<HK45<4>, SwiGlu, 4, 1>`) 419 us
+  on average against <= 0.45 ms. Both held.
+- **ABBA re-run** (the frozen order, after the first A/B's master-branch-master-branch order;
+  master 944cb142a against e0182becc, the merged head, nsys 2025.1.3, the same job): aggregate
+  163.8 / 166.9 -> 360.9 / 365.4 tok/s (+120 %). Accepted under the frozen gate.
+- **Decision.** Kept (PR #1274, merged).
+
+### Z. Volta BF16 KV prefill attention on mma.m8n8k4 (#1255)
+- **Regime.** Prefill attention over a BF16 cache on Volta (GV100), head dim 256, causal, the full
+  layers of the Qwen 3.5 / 3.6 / 3.8 hybrids. C1 comparison: prefill 2.1-2.8x behind llama.cpp
+  on the V100. Qwen3.5-9B Q4_K_M, one 21,283-token prompt: 1,311 tok/s, kernel time 16.8 s, of
+  which `bf16_kv_tiled_mma_kernel` 10.32 s (61 %).
+- **Law.** sm_70 has no m16n8k16 MMA: each of the tiled kernel's BF16 / F16 products runs as
+  `mma_bf16_fma_call` (FP32 FMAs over warp shuffles, ~100 instructions a product for 16 rows).
+  The 8 full layers' causal work (QK and PV, 2 FLOP a product, half the square) is 2 x
+  21,283^2 x 16 heads x 256 x 8 = ~3.0e13 FLOP;
+  3.0e13 / 10.3 s = 2.9 TFLOPS, against ~125 TFLOPS of HMMA.884 on the V100: the issue of the
+  emulated products binds.
+- **Variant.** A Volta kernel of the same partition (64 query rows a CTA, 4 warps of 16 rows,
+  32-key steps): Q held as f16 in shared memory, K and V staged from the BF16 / FP16 cache and K
+  converted to f16 there (padded rows, no swizzle); S = Q K^T on `mma.m8n8k4.row.col` (a warp's
+  16 x 32 scores as eight 8 x 8 tiles, two a quad-pair), the online softmax on the accumulators
+  (row reductions over lanes ^2 and ^8), P rounded to f16 through shared memory, O += P V on
+  `mma.m8n8k4.row.row` (FP32 accumulation, 16 x 256 a warp, 128 registers a lane).
+- **Prediction (frozen 30.11 18:40).** The 21,283-token prompt's attention 10.3 s -> 0.5-1.5 s
+  (20-60 TFLOPS effective: f16 operand loads from shared memory bind, not the HMMA pipe);
+  prefill 1,311 -> 2,600-3,300 tok/s.
+- **Acceptance / refutation (frozen with it).** Accept at >= +60 % prefill on that job (ABBA,
+  two runs a side). Under +30 % refutes the reading that the emulated products bind (then the
+  staging or the softmax is the next term, from ncu). No regression: decode keeps its kernels
+  (the key-major Volta decode, #877); other arches keep theirs (the kernel is sm_70 only).
+- **Byte rule.** Not exact against the emulated kernel (f16 K and Q operands instead of FP32
+  emulation of BF16; Qwen 3.5's q_norm / k_norm keep them in f16 range): the KLD bound on the
+  quick corpus, and `ninferno_softmax_attention_test`'s conformance points against FP64.
+- **A/B** (master 29b6db1e0 against b4b076ed1, ABBA, the C1 long-prefill job on the GV100):
+  prefill 1311 / 1251 -> 2543 / 2536 tok/s (+98 %). Accepted: past the +60 % bound; the
+  prediction's lower bound (2600) was 2 % high.
+- **Attention prediction, measured** (ABBA re-run with nsys 2025.1.3: master da2f736f0 against
+  13240a263, the same job): prefill 1159 / 1241 -> 2523 / 2522 tok/s (+110 %); attention kernel
+  time 11.50 s (`bf16_kv_tiled_mma_kernel`, two runs) -> 1.91 s (`bf16_kv_tiled_volta_kernel`)
+  against the frozen 0.5-1.5 s: missed, 0.4 s above the upper bound (about 15.8 TFLOPS effective,
+  below the 20-60 assumed). The prefill gate holds (+110 % against +60 %); the attention bound did
+  not: the kernel is 6x faster, not 7-20x (#1278 lists its remaining terms: a stale price, 2-way
+  bank conflicts, one-stage loads, spills).
+- **Accuracy (the byte rule's two checks).** FP64 conformance: `ninferno_softmax_attention_test`
+  holds its points in the full sm_70 ctest at 13240a263 on the GV100 (440/440). KLD on the quick
+  corpus (Qwen3.5-9B Q4_K_M, KV BF16, context 4096 / stride 2048), against master e94eb2e30's
+  exact route as the reference: master fast 0.001168 (top-1 99.130 %); Z exact 0.000000
+  (top-1 100 %: the same logits as master's exact route); Z fast 0.001057
+  (top-1 99.135 %, PPL ratio 1.0001). Within the bound: Z's f16 operands add no measurable error.
+- **Decision.** Kept (PR #1277).
