@@ -346,7 +346,7 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   - `fp8` for Gemma 4's full-attention layers on `sm_89` and up, `bf16` below that;
   - `bf16` for Nemotron-H.
 - The configuration choice weighs a mix of 20 short requests (2,048-token prompts) and 6 long ones
-  (the context asked, up to 24K tokens), and where its speed estimate cannot tell two codecs apart
+  (a prompt of the context asked less the 512-token answer, at most 24K tokens), and where its speed estimate cannot tell two codecs apart
   (within the estimate's resolution, about 2 %) it keeps the more accurate one. On Ada and RTX 50 it
   can therefore keep BF16 where a narrower KV decodes faster on long prompts (Qwen3-8B, Qwen3.5-9B).
   On an RTX 4070 Ti, Qwen3.5-9B Q4_K_M with `int8` KV (and an f16 state) against the BF16 that
