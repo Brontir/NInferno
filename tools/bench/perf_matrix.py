@@ -21,6 +21,7 @@ With --jsonl, one row per metric is appended in the schema of docs/performance/d
 import argparse
 import datetime
 import json
+import re
 import statistics
 import subprocess
 import sys
@@ -244,6 +245,17 @@ def machine(device):
             "power_limit_w": float(power), "driver": driver, "cuda": cuda}
 
 
+def kv_chosen(log):
+    """The KV format NInferno's automatic choice took, from its startup line
+    ("choice | KV bf16, activations fast, ..."); None where the log holds no such line."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(r"choice \| KV ([^,\s]+),", text)
+    return m.group(1) if m else None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -273,6 +285,9 @@ def main():
     rows.add_argument("--spec", default="none", help="none, mtp, dflash or dflash2")
     rows.add_argument("--draft-tokens", type=int)
     rows.add_argument("--kv", default="auto", help="the server's --kv-dtype")
+    rows.add_argument("--server-log", type=Path,
+                      help="the NInferno server's log: with --kv auto the rows record the KV format its "
+                           "choice line names (kv_chosen)")
     rows.add_argument("--activations", default="fast", help="the server's --activations mode")
     rows.add_argument("--flags", default="", help="the server flags, as on the pair's page")
     rows.add_argument("--version", help="the NInferno release or public commit (with --engine, that engine's build)")
@@ -329,6 +344,9 @@ def main():
                   "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         if args.version:
             common["version"] = args.version
+        chosen = kv_chosen(args.server_log) if args.kv == "auto" and args.server_log else None
+        if chosen:
+            common["kv_chosen"] = chosen
         if args.ignore_eos:
             common["ignore_eos"] = True
         for key in ("weights", "drafter", "repeat_of"):

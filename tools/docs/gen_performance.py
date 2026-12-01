@@ -16,7 +16,8 @@ Three levels, each one deeper than the last:
 Inputs (docs/performance/data/):
   bench.jsonl   one measurement per line: machine {gpu_name, sm, vram_gb, power_limit_w, driver,
                 cuda}, model (Hugging Face id or name), recipe ("org/repo --quant LABEL"), spec,
-                draft_tokens, kv, activations (--activations, default "fast"), metric, prompt_len, prompt_set, concurrency, context, repeats,
+                draft_tokens, kv, kv_chosen (the format kv auto took, when recorded),
+                activations (--activations, default "fast"), metric, prompt_len, prompt_set, concurrency, context, repeats,
                 value, spread, unit, date, version, flags, engine (default "ninferno"), out_tokens
                 (completion tokens per request, default 512), commit
                 (the NInferno git commit of the build, when known; tools/spec_gate.py reads it)
@@ -193,6 +194,13 @@ def command(r, concurrency):
     if concurrency > 1:
         parts.append(f"--max-concurrency {concurrency}")
     return " ".join(parts)
+
+
+def kv_label(kv, recs):
+    """The KV column: the asked format, and for "auto" the format(s) the server's choice took where the rows
+    recorded it (kv_chosen, perf_matrix.py --server-log), as "auto (bf16)"."""
+    chosen = sorted({r["kv_chosen"] for r in recs if r.get("kv_chosen")})
+    return f"{kv} ({'/'.join(chosen)})" if kv == "auto" and chosen else kv
 
 
 # --- collecting ---------------------------------------------------------------------------------
@@ -445,7 +453,7 @@ def page_run(g, m, gpus, models, speed, groups, quality):
     notes = Notes()
     for s in sorted(settings):
         recs = settings[s].values()
-        lines.append("| " + " | ".join([weights(s[0], link=False), s[1], s[2], s[3]]
+        lines.append("| " + " | ".join([weights(s[0], link=False), s[1], kv_label(s[2], recs), s[3]]
                                         + [fmt(settings[s][c]["value"]) + notes.mark(settings[s][c].get("note"))
                                            if c in settings[s] else "–" for c in cells]
                                         + [max(day(r) for r in recs)]) + " |")

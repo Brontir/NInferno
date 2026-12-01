@@ -104,6 +104,7 @@ def plan(args):
                  "--jsonl", "$OUT", "--model", r0["model"], "--recipe", r0["recipe"] or r0["model"],
                  "--spec", r0.get("spec") or "none", "--kv", r0.get("kv") or "auto",
                  "--activations", r0.get("activations") or "fast", "--flags", r0.get("flags") or "",
+                 "--server-log", f"refresh_{i}.log",
                  "--concurrency", ",".join(map(str, conc or [1]))]
         if r0.get("draft_tokens"):
             bench += ["--draft-tokens", str(r0["draft_tokens"])]
