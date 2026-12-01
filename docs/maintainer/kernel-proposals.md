@@ -1292,7 +1292,10 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   that keep it), the HMMA kernel 5.1 -> 19.7 s: the verify widths now cost 14.6 s of HMMA against
   the frozen <= 15 s; the gate/up verify call (`volta_hmma_kernel<HK45<4>, SwiGlu, 4, 1>`) 419 us
   on average against <= 0.45 ms. Both held.
-- **Decision.** Kept (PR #1274).
+- **ABBA re-run** (the frozen order, after the first A/B's master-branch-master-branch order;
+  master 944cb142a against e0182becc, the merged head, nsys 2025.1.3, the same job): aggregate
+  163.8 / 166.9 -> 360.9 / 365.4 tok/s (+120 %). Accepted under the frozen gate.
+- **Decision.** Kept (PR #1274, merged).
 
 ### Z. Volta BF16 KV prefill attention on mma.m8n8k4 (#1255)
 - **Regime.** Prefill attention over a BF16 cache on Volta (GV100), head dim 256, causal, the full
@@ -1324,4 +1327,11 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **A/B** (master 29b6db1e0 against b4b076ed1, ABBA, the C1 long-prefill job on the GV100):
   prefill 1311 / 1251 -> 2543 / 2536 tok/s (+98 %). Accepted: past the +60 % bound; the
   prediction's lower bound (2600) was 2 % high.
+- **Attention prediction, measured** (ABBA re-run with nsys 2025.1.3: master da2f736f0 against
+  13240a263, the same job): prefill 1159 / 1241 -> 2523 / 2522 tok/s (+110 %); attention kernel
+  time 11.50 s (`bf16_kv_tiled_mma_kernel`, two runs) -> 1.91 s (`bf16_kv_tiled_volta_kernel`)
+  against the frozen 0.5-1.5 s: missed, 0.4 s above the upper bound (about 15.8 TFLOPS effective,
+  below the 20-60 assumed). The prefill gate holds (+110 % against +60 %); the attention bound did
+  not: the kernel is 6x faster, not 7-20x (#1278 lists its remaining terms: a stale price, 2-way
+  bank conflicts, one-stage loads, spills).
 - **Decision.** Kept (PR #1277).
