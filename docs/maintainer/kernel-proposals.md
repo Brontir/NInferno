@@ -1289,7 +1289,13 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   decode (T 1-16) runs the same kernel instances (8 and 16 columns keep their code order);
   prefill chunks above 32 keep the tiled route.
 - **Byte rule.** Exact per column: a token's bytes depend on its own column only, in the same
-  order at 8, 16 or 32 columns.
+  order at 8, 16 or 32 columns. Checked by `check_volta_hmma_invariance`
+  (`ninferno_linear_generic_test`): the T = 32 call (NG = 4, two passes of 16 columns) is the
+  reference, run twice equal, its first 16 tokens byte-equal to the T = 16 call's (NG = 2), and
+  every window of 1..32 columns at offsets 0..8 byte-equal to it, for Q4_K / Q5_K / Q6_K / Q8 on
+  Add and SwiGLU, A16 and A8 policies. The 32-column path thus gives the bytes of the 8 / 16-column
+  paths that the FP64-oracle checks validate. Passed in the full sm_70 ctest at e0182becc (#1274)
+  on the GV100 (440/440).
 - **A/B** (master against the branch, two runs a side, `c1ab.sh` as under V: the order was
   master, branch, master, branch, not ABBA as the gate said; the C = 8 short-chat job, its warm-up
   the same chats): GV100 aggregate 185.0 / 183.2 ->
