@@ -417,9 +417,15 @@ def price_other(c, P, fam, r, n, k, T, bits, sets, Wp=0, R=0, ep='store', act=0.
     # The code outside the loop (`out`) once a CTA, but with several CTAs an SM one CTA's epilogue runs under the others'
     # loops: a round's chain carries out / (the CTAs the round puts on an SM, at most the occupancy) (#1207, #1219).
     here = lambda nc: max(1.0, min(math.ceil(nc / sms), slots / sms))
-    rnd = lambda nc: math.hypot(chain + out / here(nc), max(nc * Wp * R * pitch / bus,
-                                                            nc * Wp * trips * act * c['die']['nr']['wf'] / (min(nc, sms) * clk)))
-    return launch_ns(c, P, ctas) + (0.0 if T <= 1 else pre) + (rounds - 1) * rnd(slots) + rnd(last)
+    dram = lambda nc: nc * Wp * R * pitch / bus
+    l1 = lambda nc: nc * Wp * trips * act * c['die']['nr']['wf'] / (min(nc, sms) * clk)
+    rnd = lambda nc: math.hypot(chain + out / here(nc), dram(nc))
+    # Two bounds (#1287): the warps' chain against the weights, round by round; and the load path, where the weights'
+    # DRAM bytes and the activation's L1 requests share the LSU: their totals over the launch compose by hypot (ncu,
+    # GA102 / AD104 at T 2 / 4: each one's busy share of the call is its hypot share, RTX 3090 T 2 DRAM 72 % with L1 65 %).
+    lat = (rounds - 1) * rnd(slots) + rnd(last)
+    mem = math.hypot((rounds - 1) * dram(slots) + dram(last), (rounds - 1) * l1(slots) + l1(last))
+    return launch_ns(c, P, ctas) + (0.0 if T <= 1 else pre) + max(lat, mem)
 
 
 VEC_WARPS = 4                      # ggml_vec.cu kVecWarps
@@ -795,7 +801,7 @@ def _price(gpu, F, shape, route, P, issue=False):
             a1 = r if nt2 == nt else kf_row(kf, 'r8', codec=R8_CODEC.get(fmt), warps=Wp, rows=R, nt=nt2, epilogue=EPI.get(ep, '0'), pre=1)
             a0 = kf_row(kf, 'r8', codec=R8_CODEC.get(fmt), warps=Wp, rows=R, nt=nt2, epilogue=EPI.get(ep, '0'), pre=0)
             if a1 is not None and a0 is not None:
-                twin = (a1, a0, nt / float(nt2))
+                twin = (a1, a0, T / float(nt2))    # the activation's loads run for the call's tokens only (n < a.tokens)
                 break
         if r is not None and twin is not None:
             a1, a0, scale = twin

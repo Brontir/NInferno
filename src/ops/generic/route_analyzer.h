@@ -22,9 +22,13 @@
 //             flight, + the loop's static stall clocks + an emulated MMA's latency on sm_70) or an
 //             issue bound. DRAM side = the round's bytes / bus x (rows open on the busiest SM /
 //             L1) ^ G.
-//   r8        launch + pre-pass + rounds; a round = hypot(the warp's chain: dp4a loop stall clocks
-//             + a DRAM window per global-wait generation, the quantizer's loop at T 1, the code
-//             outside over the CTAs an SM holds; the round's bytes / bus).
+//   r8        launch + pre-pass + the longer of two bounds. The chain bound: rounds of
+//             hypot(the warp's chain: dp4a loop stall clocks + a DRAM window per global-wait
+//             generation, the quantizer's loop at T 1, the code outside over the CTAs an SM holds;
+//             the round's bytes / bus). The load-path bound: hypot(the launch's weight bytes /
+//             bus, its activation L1 requests at a wavefront each), the two sharing the load path
+//             (ncu: each one's busy share of the call is its hypot share, #1287); the activation's
+//             requests counted for the call's T, not the tile's.
 //   ggml_mmq  launch + pre-pass + waves of 128-row tiles; a unit = max(its MMA issue, its loop's
 //             stall clocks) + bytes / bus; the stream-k fixup where it runs; the epilogue kernel.
 //   ggml_vec  two launches (quantizer, product) + L0 + rounds of the persistent grid; a round =
