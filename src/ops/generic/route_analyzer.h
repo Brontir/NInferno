@@ -160,7 +160,7 @@ inline constexpr std::string_view kHeldChips[] = {"ad102", "ad106", "ga106",
                                                   "tu102", "tu104", "tu106"};
 
 // The widths the analyzer answers: decode and verify calls.
-inline constexpr std::int32_t kMaxTokens = 8;
+inline constexpr std::int32_t kMaxTokens = 32;
 
 // The engine's question (route_authorities.cpp analyzer_entry): the analyzer's routes of a decode
 // or verify call on this thread's device (device_class()), cheapest first, cut after the first
