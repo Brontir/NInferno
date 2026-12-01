@@ -1687,7 +1687,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             if (route_in_router && page == nullptr) {
                 CUDA_CHECK(cudaMemsetAsync(route_ticket, 0, sizeof(int), stream));
             }
-            launch_router_simt(args, stream, route_in_router ? &select : nullptr, &plan,
+            // exp: the router never overlaps its predecessor (the memset node before it did that).
+            auto rargs = args;
+            rargs.pdl  = 0;
+            launch_router_simt(rargs, stream, route_in_router ? &select : nullptr, &plan,
                                route_ticket);
         } else if (router_hmma) {
             launch_moe_volta_hmma(generic::WeightCodec::Bf16, false, Stage::Router, args,
