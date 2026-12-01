@@ -821,7 +821,7 @@ int route_tune_main(int argc, char** argv) {
             // A width through T = 64 starts its band; past it the class (65 up: width_class_top)
             // takes the winner at the widest timed width up to its top, 128, as route_table.cpp
             // speed_band reads a finer table (with none in 65-128, the last exact band runs on;
-            // with no exact band either, the narrowest timed width above 128 answers), the
+            // with no exact band either, each wide width keeps its own band), the
             // class's other widths not tabled. A band runs to the next one's start,
             // the last to every wider call. The points in order, once each, the first timing of
             // a repeated point kept (a --points list may repeat or not be sorted).
@@ -846,10 +846,15 @@ int route_tune_main(int argc, char** argv) {
                     ++i;
                     if (winners[i].first <= top) pick = i;
                 }
-                // No width of 65-128 timed: a finer table's band holding T = 128 is the last
-                // exact width's, so that band runs on (no class band); with no exact width either,
-                // the narrowest timed width above 128 answers.
-                if (winners[pick].first > top && !starts.empty()) continue;
+                // No width of 65-128 timed: no band reaches the class, so speed_band answers
+                // exactly. The last exact band runs on, or (no exact width) each wide width
+                // starts its own band, as a finer table holds them.
+                if (winners[pick].first > top) {
+                    if (starts.empty()) {
+                        for (std::size_t j = pick; j <= i; ++j) starts.push_back(winners[j]);
+                    }
+                    continue;
+                }
                 starts.push_back({first, winners[pick].second});
             }
             for (std::size_t i = 0; i < starts.size(); ++i) {
