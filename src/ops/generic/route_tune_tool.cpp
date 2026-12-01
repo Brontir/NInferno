@@ -822,19 +822,29 @@ int route_tune_main(int argc, char** argv) {
             // (9-16, 17-32, 33-64, 65 up: width_class_top) starts the class's band, the other
             // widths of the class are not tabled (the loader reads a class as one route). A band
             // runs to the next one's start, the last to every wider call, as before the classes.
+            // The points in order, once each (a --points list may repeat or not be sorted); a
+            // class takes the winner at its top where the top was timed, else at its widest
+            // timed width (route_table.cpp speed_band reads a class the same way).
+            std::sort(winners.begin(), winners.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            winners.erase(std::unique(winners.begin(), winners.end(),
+                                      [](const auto& a, const auto& b) { return a.first == b.first; }),
+                          winners.end());
             std::vector<std::pair<std::int32_t, generic::Route>> starts;
             for (std::size_t i = 0; i < winners.size(); ++i) {
                 const std::int32_t t = winners[i].first;
-                if (t > 8) {
-                    const std::int32_t top = generic::width_class_top(t);
-                    if (i + 1 < winners.size() &&
-                        generic::width_class_top(winners[i + 1].first) == top) {
-                        continue;
-                    }
-                    starts.push_back({generic::width_class_first(top), winners[i].second});
-                } else {
+                if (t <= 8) {
                     starts.push_back({t, winners[i].second});
+                    continue;
                 }
+                const std::int32_t top   = generic::width_class_top(t);
+                const std::int32_t first = generic::width_class_first(top);
+                std::size_t pick         = i;
+                while (i + 1 < winners.size() && generic::width_class_top(winners[i + 1].first) == top) {
+                    ++i;
+                    if (winners[pick].first != top) pick = i;
+                }
+                starts.push_back({first, winners[pick].second});
             }
             for (std::size_t i = 0; i < starts.size(); ++i) {
                 const std::int32_t hi = i + 1 < starts.size() ? starts[i + 1].first - 1 : 1 << 24;

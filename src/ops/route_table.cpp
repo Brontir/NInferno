@@ -987,14 +987,19 @@ std::vector<std::int32_t> route_table_breakpoints(std::int32_t from) {
     };
     const auto table = active_table();
     if (!table) return out;
-    // Past T = 8 a speed band answers by width class (speed_band): the classes' first widths are
-    // edges too, wherever a band reaches past T = 8 (a table not in the class form has others).
-    bool past_eight = false;
+    // Past T = 8 a speed band answers by width class (speed_band): a class's first width is an
+    // edge too where a band reaches into the class (a band of 100-200 answers T 65-99 as well).
+    const auto add_classes = [&](const RouteBand& band) {
+        for (const std::int32_t top : detail::generic::kWidthClassTops) {
+            const std::int32_t first = detail::generic::width_class_first(top);
+            if (band.t_max >= first && band.t_min <= top) add(first);
+        }
+    };
     for (const auto& entry : table->generic | std::views::values) {
         for (const RouteBand& band : entry.bands) {
             add(band.t_min);
             add(static_cast<std::int64_t>(band.t_max) + 1);
-            past_eight = past_eight || band.t_max > 8;
+            if (!entry.claim) add_classes(band);
         }
         for (const RouteBand& band : entry.prefill_bands) {
             add(band.t_min);
@@ -1005,12 +1010,7 @@ std::vector<std::int32_t> route_table_breakpoints(std::int32_t from) {
         for (const RouteBand& band : bands) {
             add(band.t_min);
             add(static_cast<std::int64_t>(band.t_max) + 1);
-            past_eight = past_eight || band.t_max > 8;
-        }
-    }
-    if (past_eight) {
-        for (const std::int32_t top : detail::generic::kWidthClassTops) {
-            add(detail::generic::width_class_first(top));
+            add_classes(band);
         }
     }
     for (const auto& bands : table->route_as | std::views::values) {

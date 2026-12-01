@@ -7,7 +7,8 @@ of the band that reaches widest into the class, the one at the class's top where
 (route_table.cpp speed_band). This tool rewrites each "bands" list as the loader answers it: the
 bands of T 1-8 as they are (cut at T = 8), then one band a class, adjacent bands of one route
 merged; the loader answers every width the same before and after. A claiming entry ("claim") keeps
-its exact widths, as the loader reads it. evidence_us rows stay: a row past T = 8 at a width
+its exact widths, as the loader reads it (route_tune writes class-form bands: a claim re-tuned keeps
+the exact widths its claim was measured at, or it covers whole classes again). evidence_us rows stay: a row past T = 8 at a width
 between the class tops may have timed a route the class no longer runs there (route_table_prune.py
 reads them only as the entry's gain). Prefill bands, "prefill" routes,
 R8 and MoE bands are not speed bands of the generic path and stay as they are. The predicted
