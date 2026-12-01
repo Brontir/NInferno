@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -28,6 +29,7 @@ DramLatencyRow parse_row(const std::string& chip, const Json& j) {
     }
     if (row.points.empty()) throw std::runtime_error("no rows");
     if (j.contains("visit")) {
+        if (!j.at("visit").is_array()) throw std::runtime_error("visit is not an array");
         for (const Json& p : j.at("visit")) {
             if (!p.is_array() || p.size() != 2)
                 throw std::runtime_error("a visit is not [bytes, share]");
@@ -60,6 +62,7 @@ double DramLatencyRow::visit_at(double bytes) const { return visit_share(visit, 
 
 double visit_share(std::span<const std::pair<double, double>> visit, double bytes) {
     if (visit.empty()) return 1.0;
+    bytes = std::max(bytes, 0.0);
     std::pair<double, double> a{0.0, 0.0};
     for (const auto& b : visit) {
         if (bytes <= b.first)

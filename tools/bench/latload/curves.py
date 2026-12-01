@@ -74,8 +74,8 @@ def visit(path):
             peak = max(peak, gbps)
         elif name == 'frag32' and wk in (4, 8) and cps in (3, 4) and F in (1, 2, 4):
             frag.setdefault(F, []).append(gbps)
-    if peak <= 0 or sorted(frag) != [1, 2, 4]:
-        raise ValueError('%s: no run512 rows or frag32 F 1 / 2 / 4 rows' % path)
+    if peak <= 0 or sorted(frag) != [1, 2, 4] or any(len(v) != 4 for v in frag.values()):
+        raise ValueError('%s: not the full grid (run512 rows, frag32 F 1 / 2 / 4 at WK 4 / 8 x CPS 3 / 4)' % path)
     out = []
     for F in (1, 2, 4):
         v = sorted(frag[F])

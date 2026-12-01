@@ -91,6 +91,16 @@ int main() {
                v.visit_at(4096) == 1.0,
            "the visit curve: to 1 at twice the last row's bytes, 1 past it");
     expect(r.visit_at(8) == 1.0, "no visit curve: every visit at the full rate");
+    expect(v.visit_at(0) == 0.0 && v.visit_at(-8) == 0.0,
+           "the visit curve: 0 at 0 bytes and below");
+    expect(
+        refused(
+            R"({"schema": 1, "chips": {"x": {"card": "c", "rows": [[0.0, 1]], "visit": null}}})"),
+        "a visit that is not an array is refused");
+    expect(
+        refused(
+            R"({"schema": 1, "chips": {"x": {"card": "c", "rows": [[0.0, 1]], "visit": [[0, 0.5]]}}})"),
+        "visit bytes of 0 are refused");
     expect(
         refused(
             R"({"schema": 1, "chips": {"x": {"card": "c", "rows": [[0.0, 1]], "visit": [[64, 0.5], [32, 0.2]]}}})"),
