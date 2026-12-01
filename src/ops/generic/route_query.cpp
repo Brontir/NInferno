@@ -79,7 +79,10 @@ RouteAnswer workspace_free_answer(const RouteAnswer& selected, const Problem& pr
 CallLayout engine_call(std::int32_t n, std::int32_t k, std::int32_t tokens, Epilogue epilogue,
                        std::optional<std::size_t> workspace_free, bool x_aligned16, int ldx,
                        int segments) {
+    // An x the caller says is off 16 bytes may be off 8 too: the FP8 tile's rule takes the
+    // conservative answer (review on #1276).
     return CallLayout{.x_aligned16    = x_aligned16,
+                      .x_aligned8     = x_aligned16,
                       .ldx            = ldx != 0 ? ldx : k,
                       .tokens         = tokens,
                       .rows           = n,
