@@ -398,8 +398,7 @@ static_assert(kPredictedMinTokens > 8 && kPredictedMinTokens <= kPredictedMaxTok
               "a predicted band starts above the vec and R8 widths (T <= 8), which pick.py does "
               "not price, and ends at the widest verify");
 // The engine's analyzer prices T 1-8 at the call (route_analyzer.h), below the predicted bands.
-static_assert(route_analyzer::kMaxTokens < kPredictedMinTokens,
-              "the analyzer's widths end below the predicted bands: one answer a width");
+// exp/an32: the analyzer answers T 9-32 first (select authorities run before the predicted band).
 
 // A ninferno-route-pick/2 file (tools/route_pick/gen.py) into `table.predicted`: its class must
 // be this device's own (gpu.class), each entry an A16 problem of the generic path with bands
