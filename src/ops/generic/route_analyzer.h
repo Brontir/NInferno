@@ -161,7 +161,7 @@ struct Priced {
 // C 8 +0.05 %; NVFP4 C 4 +0.1 %, C 8 +0.1 %; and the plain decode that had held it (q4km C 6 / C 8,
 // -0.7 to -1.1 % before #1284), on this change's binary: C 6 -0.04 %, C 8 -0.57 % (ABAB): all
 // within the gate's -1 %.
-inline constexpr std::string_view kHeldChips[] = {"ad102", "ga106", "tu102", "tu104", "tu106"};
+inline constexpr std::string_view kHeldChips[] = {"ga106", "tu102", "tu104", "tu106"};
 
 // The widths the analyzer answers: decode and verify calls.
 inline constexpr std::int32_t kMaxTokens = 8;
