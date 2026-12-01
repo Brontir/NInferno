@@ -35,6 +35,7 @@
 #include "core/machine_facts.h"
 #include "ninferno/option_enums.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
@@ -434,12 +435,14 @@ void check_cell(const DeviceClass& d, const Cell& c, const std::string& at,
         ++tally.kept_mmq_boundary;
         return;
     }
-    // T 1-8 outside a prefill under evidence: the analyzer's ranked list (route_authorities.cpp
-    // analyzer_entry) answers ahead of every authority but the pins, the
+    // T 1-8 outside a prefill under evidence, and the verify widths up to kMaxTokens on the chips
+    // of kVerifyChips (route_analyzer.cpp device_routes): the analyzer's ranked list
+    // (route_authorities.cpp analyzer_entry) answers ahead of every authority but the pins, the
     // probe, the profile and Volta's rules, whatever legacy's answer was: the one decision source
     // at these widths. Legacy reads no list. A move like any other below.
     const bool analyzer = ee.kind == Kind::Predicted && ee.source == "analyzer" &&
-                          ee.demoted_source.empty() && c.tokens <= 8 && !c.prefill;
+                          ee.demoted_source.empty() &&
+                          c.tokens <= ninferno::ops::route_analyzer::kMaxTokens && !c.prefill;
     if (analyzer) {
         ++tally.analyzer;
     } else if (auto_list && generic::policy_demotes(RoutePolicy::Evidence, le.kind)) {
@@ -811,7 +814,7 @@ int main(int argc, char** argv) {
                 }
                 std::cout << ", " << t.demoted_same_route << " demoted to the same route, "
                           << t.kept_mmq_boundary << " kept at the MMQ boundary, " << t.analyzer
-                          << " answered by the analyzer's list (T 1-8)\n";
+                          << " answered by the analyzer's list (T 1-8; verify chips to T 32)\n";
                 if (std::string_view(b.own_build_set) == kBuildSet) {
                     written[std::string(b.name) + "/" + tables] = board_json(b, tables, t);
                 }
