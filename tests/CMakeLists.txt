@@ -208,12 +208,6 @@ add_test(NAME ninferno_route_table_retime_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_route_table_retime.py)
 set_tests_properties(ninferno_route_table_retime_test PROPERTIES LABELS host)
 
-# The route analyzer's prices on every table shape at T 1-8: ninferno_route_analyzer_host_test
-# (tests/cmake/DecisionTests.cmake, every tree). Its DRAM ceilings equal the rowprobe runs, no GPU.
-add_test(NAME ninferno_rowprobe_ceilings_test
-  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/rowprobe/ceilings.py --check)
-set_tests_properties(ninferno_rowprobe_ceilings_test PROPERTIES LABELS host)
-
 # routes/*.json: evidence_us / tuned_on provenance (#634), no GPU.
 add_test(NAME ninferno_route_table_evidence_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_route_table_evidence.py)

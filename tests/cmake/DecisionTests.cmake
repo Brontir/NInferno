@@ -184,7 +184,7 @@ cmake_language(DEFER CALL ninferno_assert_host_only ninferno_arch_requires_test)
 # The route analyzer's command line on the host library (#1291): `ninferno-serve route-analyzer`
 # with no CUDA, for the exam and lab scripts on any machine. Its check: on one board of every chip
 # with facts, every A16 table shape and a new model's shapes at T 1-8 get positive finite prices,
-# cheapest first, and a priced route off Volta, in every tree, the decisions build included.
+# cheapest first, a priced route off Volta, and the product's refusals, in every tree.
 add_executable(ninferno_route_analyzer_host
   "${PROJECT_SOURCE_DIR}/src/ops/generic/route_analyzer_host_main.cpp"
   "${PROJECT_SOURCE_DIR}/src/core/device_class_nodevice.cpp"
@@ -198,3 +198,7 @@ add_test(NAME ninferno_route_analyzer_host_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_analyzer.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)
 ninferno_label_tests(ninferno_route_analyzer_host_test LABELS host)
+# The analyzer's DRAM ceilings (kDramCeiling) equal the rowprobe runs (tools/bench/rowprobe), no GPU.
+add_test(NAME ninferno_rowprobe_ceilings_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/rowprobe/ceilings.py --check)
+ninferno_label_tests(ninferno_rowprobe_ceilings_test LABELS host)

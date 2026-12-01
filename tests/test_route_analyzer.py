@@ -1,33 +1,52 @@
-"""The engine's route analyzer (src/ops/generic/route_analyzer.cpp, `ninferno-serve route-analyzer`) on the repo's facts:
-for one board of every chip the analyzer prices (sm_70, sm_75, sm_86, sm_89, sm_120a), every A16 shape the route
-tables list (store, add, SwiGLU) and a set of shapes no table lists (a new model's), at T 1-8: every price is a
-positive finite number of nanoseconds, cheapest first, and off Volta (whose substitutes price only the formats their
-kernel facts hold) every table shape's cell has at least one priced route (a new shape may have none: Q6_K at K 2880
-is not a whole number of its 256-value blocks).
+"""The engine's route analyzer (src/ops/generic/route_analyzer.cpp, `ninferno-serve route-analyzer`) on the repo's facts.
+
+For one board of every chip the analyzer prices (sm_70, sm_75, sm_86, sm_89, sm_120a), every A16 shape the route tables
+list (store, add, SwiGLU) and a set of shapes no table lists (a new model's), at T 1-8:
+- every price is a positive finite number of nanoseconds, cheapest first;
+- off Volta every table shape's cell has a priced route, and on Volta every board prices each format its substitute
+  kernels hold (Q4_K, Q6_K, BF16) on a table shape;
+- no new shape is left unpriced but the ones listed in UNPRICED;
+- no cluster route (`.cN`) below sm_90.
+Then the product's refusals the prices must keep, cell by cell: an rmma route at a K off its codec's step, a K off the
+format's superblock (no route at all), R8 at a K off its own step and past its shared-memory activation at T 1, and an
+sm_80 board (no kernel facts) priced nowhere.
 
     python3 tests/test_route_analyzer.py <ninferno_route_analyzer_host or ninferno-serve>"""
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRICED_CC = (70, 75, 86, 89, 120)
-ROUTED_CC = (75, 86, 89, 120)  # every cell priced
-# The formats the analyzer prices (route_analyzer.cpp kFormats, format_of_name).
-FORMATS = ('q4k', 'q5k', 'q6k', 'q8', 'q3k', 'q2k', 'iq4xs', 'iq4nl', 'iq3s', 'iq3xxs', 'iq2s', 'iq2xs', 'iq2xxs',
-           'iq1s', 'iq1m', 'q40', 'q41', 'q50', 'q51', 'bf16', 'fp8', 'fp8r32', 'nvfp4', 'q4', 'q5', 'q6')
+ROUTED_CC = (75, 86, 89, 120)  # every table cell priced
+VOLTA_FORMATS = ('q4k', 'q6k', 'bf16')  # the Volta substitutes' kernel facts (vhmma / vgemv)
 # Shapes no route table lists (Inkling-2-Mini's decode projections, #1221; a long-K and a tiny-n call).
 NEW_SHAPES = [('q8', 'store', 3072, 2304), ('q8', 'store', 1024, 2304), ('q8', 'store', 2304, 3072),
               ('q8', 'store', 384, 2304), ('q8', 'swiglu', 3072, 2304), ('bf16', 'store', 24, 2304),
               ('bf16', 'store', 2304, 64), ('bf16', 'store', 64, 4608), ('q4k', 'store', 7168, 18432),
               ('q6k', 'add', 2880, 2880), ('iq4xs', 'swiglu', 8192, 3072), ('q40', 'store', 4096, 4096),
               ('nvfp4', 'store', 5120, 5120)]
+# New shapes no route loads: Q6_K at K 2880 is not a whole number of its 256-value blocks.
+UNPRICED = {('q6k', 'add', 2880, 2880)}
+CLUSTER = re.compile(r'\.c\d+$')
 
 
-def table_shapes():
+def formats():
+    """The formats the analyzer prices: route_analyzer.cpp kFormats' names."""
+    with open(os.path.join(ROOT, 'src', 'ops', 'generic', 'route_analyzer.cpp'), encoding='utf-8') as f:
+        src = f.read()
+    body = re.search(r'kFormats\[\]\s*=\s*\{(.*?)\n\};', src, re.S)
+    names = re.findall(r'\{QType::\w+,\s*"(\w+)"', body.group(1)) if body else []
+    if not names:
+        sys.exit('FAIL route_analyzer.cpp: kFormats not found')
+    return set(names)
+
+
+def table_shapes(fmts):
     seen = set()
     routes = os.path.join(ROOT, 'routes')
     for fn in sorted(os.listdir(routes)):
@@ -35,18 +54,21 @@ def table_shapes():
             continue
         with open(os.path.join(routes, fn), encoding='utf-8') as f:
             for e in json.load(f).get('entries', []):
-                if e.get('compute') == 'a16' and e['format'] in FORMATS:
+                if e.get('compute') == 'a16' and e['format'] in fmts:
                     seen.add((e['format'], e.get('epilogue', 'store'), int(e['n']), int(e['k'])))
     return seen
 
 
-def boards():
-    """The first desktop row (else the first row) of each chip of PRICED_CC in gpu_facts.json."""
+def gpu_rows():
     with open(os.path.join(ROOT, 'src', 'core', 'data', 'gpu_facts.json'), encoding='utf-8') as f:
-        rows = json.load(f)['gpus']
+        return json.load(f)['gpus']
+
+
+def boards(rows, ccs):
+    """The first desktop row (else the first row) of each chip of `ccs` in gpu_facts.json."""
     out = {}
     for row in rows:
-        if not row.get('cc') or int(row['cc']) not in PRICED_CC or row.get('mma_slow'):
+        if not row.get('cc') or int(row['cc']) not in ccs or row.get('mma_slow'):
             continue
         chip = row['chip']
         if chip not in out or (row.get('form') == 'desktop' and out[chip].get('form') != 'desktop'):
@@ -54,47 +76,99 @@ def boards():
     return [out[c] for c in sorted(out)]
 
 
-def main():
-    serve = sys.argv[1]
-    rows = boards()
-    tabled = table_shapes()
-    shapes = sorted(tabled | set(NEW_SHAPES))
-    cells = [(row, fmt, ep, n, k, T) for row in rows for fmt, ep, n, k in shapes for T in range(1, 9)]
+def price(serve, cells):
+    """{(id, fmt, ep, n, k, T): [(route, ns), ...]} for every cell asked, as the binary answers."""
     with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False, newline='\n') as f:
-        for row, fmt, ep, n, k, T in cells:
-            f.write('%s %s %s %d %d %d\n' % (row['id'], fmt, ep, n, k, T))
+        for c in cells:
+            f.write('%s %s %s %d %d %d\n' % c)
         path = f.name
     try:
-        out = subprocess.run([serve, 'route-analyzer', '--cells', path], capture_output=True, text=True,
-                             check=True).stdout
+        run = subprocess.run([serve, 'route-analyzer', '--cells', path], capture_output=True, text=True)
     finally:
         os.unlink(path)
+    if run.returncode != 0:
+        sys.stderr.write(run.stderr)
+        sys.exit('FAIL %s route-analyzer exited %d' % (serve, run.returncode))
     got = {}
-    for ln in out.splitlines():
+    for ln in run.stdout.splitlines():
         q = ln.split()
         key = (q[0].lower(), q[1], q[2], int(q[3]), int(q[4]), int(q[5]))
         got.setdefault(key, [])
         if q[6] != '-':
             got[key].append((q[6], float(q[7])))
+    return got
+
+
+def refusals(serve, rows, bad):
+    """The product's refusals, on the sm_89 board and an sm_80 one (no kernel facts)."""
+    sm89 = boards(rows, (89,))[0]['id'].lower()
+    sm80 = boards(rows, (80,))
+    cells = {
+        'odd_k': (sm89, 'q4k', 'store', 4096, 5200, 4),     # off Q4_K's rmma step (32): no rmma route
+        'even_k': (sm89, 'q4k', 'store', 4096, 4096, 4),    # on it: rmma priced
+        'off_block': (sm89, 'q4k', 'store', 4096, 5216, 4),  # whole steps, not whole superblocks: no route
+        'r8_odd': (sm89, 'q4', 'store', 4096, 4112, 2),      # off R8's K step (32): no r8
+        'r8_even': (sm89, 'q4', 'store', 4096, 4096, 2),     # on it: r8 priced
+        'r8_big': (sm89, 'q4', 'store', 4096, 49152, 1),     # T 1 activation past 48 KB of shared memory: no r8
+    }
+    if sm80:
+        cells['no_facts'] = (sm80[0]['id'].lower(), 'q4k', 'store', 4096, 4096, 1)
+    got = price(serve, cells.values())
+    routes = {name: [r for r, _ in got.get(c, [])] for name, c in cells.items()}
+    checks = [
+        ('odd_k', not any(r.startswith('rmma.') for r in routes['odd_k'])),
+        ('even_k', 'rmma.m1.n1.w1x8' in routes['even_k']),
+        ('off_block', routes['off_block'] == []),
+        ('r8_odd', 'r8.w4r1' not in routes['r8_odd']),
+        ('r8_even', 'r8.w4r1' in routes['r8_even']),
+        ('r8_big', 'r8.w4r1' not in routes['r8_big']),
+    ]
+    if sm80:
+        checks.append(('no_facts', routes['no_facts'] == []))
+    for name, ok in checks:
+        if not ok:
+            bad.append('refusal %s %s: routes %s' % (name, cells[name][1:], routes[name][:8]))
+
+
+def main():
+    serve = sys.argv[1]
+    rows = gpu_rows()
+    priced_boards = boards(rows, PRICED_CC)
+    tabled = table_shapes(formats())
+    shapes = sorted(tabled | set(NEW_SHAPES))
+    cells = [(row, fmt, ep, n, k, T) for row in priced_boards for fmt, ep, n, k in shapes for T in range(1, 9)]
+    got = price(serve, [(row['id'], fmt, ep, n, k, T) for row, fmt, ep, n, k, T in cells])
     bad, priced = [], 0
+    volta_formats = {}
     for row, fmt, ep, n, k, T in cells:
+        cc = int(row['cc'])
         key = (str(row['id']).lower(), fmt, ep, n, k, T)
         have = got.get(key)
         if not have:
-            if int(row['cc']) not in ROUTED_CC or (fmt, ep, n, k) not in tabled:
+            if (fmt, ep, n, k) in UNPRICED or (cc not in ROUTED_CC and (fmt, ep, n, k) in tabled):
                 continue
             bad.append('%s %s: no priced route' % (row['name'], key[1:]))
             continue
+        if cc == 70 and (fmt, ep, n, k) in tabled:
+            volta_formats.setdefault(row['name'], set()).add(fmt)
         prices = [p for _, p in have]
         priced += len(prices)
         if not all(math.isfinite(p) and p > 0 for p in prices):
             bad.append('%s %s: a price not positive and finite: %s' % (row['name'], key[1:], have[:4]))
         elif prices != sorted(prices):
             bad.append('%s %s: not cheapest first: %s' % (row['name'], key[1:], have[:4]))
+        if cc < 90 and any(CLUSTER.search(r) for r, _ in have):
+            bad.append('%s %s: a cluster route below sm_90: %s' % (row['name'], key[1:], have[:4]))
+    for row in priced_boards:
+        if int(row['cc']) == 70:
+            missing = set(VOLTA_FORMATS) - volta_formats.get(row['name'], set())
+            if missing:
+                bad.append('%s: no priced table cell of %s' % (row['name'], sorted(missing)))
+    refusals(serve, rows, bad)
     for b in bad[:40]:
         print('FAIL ' + b)
-    print('%d boards x %d shapes x T 1-8: %d cells, %d prices, %d failures' % (len(rows), len(shapes), len(cells),
-                                                                              priced, len(bad)))
+    print('%d boards x %d shapes x T 1-8: %d cells, %d prices, %d failures' % (len(priced_boards), len(shapes),
+                                                                              len(cells), priced, len(bad)))
     sys.exit(1 if bad else 0)
 
 
