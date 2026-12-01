@@ -342,16 +342,21 @@ PlanRungBytes plan_rung_estimate(const PlanModelFacts& model, const PlanRung& ru
     const std::uint64_t sequences = static_cast<std::uint64_t>(concurrency) + rung.cached_states;
     out.states                    = sequences * plan_state_bytes(model, options.recurrent_state);
     if (model.sliding_layers != 0 && model.window != 0) {
-        // A family that splits its sliding layers' prefill (StateShape::ring_call) holds that
-        // many columns beyond the window, never fewer than a decode round's; with vision a call
-        // holds a whole image, so the chunk (sequence_bytes.cpp ring_widest_call).
+        // The widest ring call as the layout takes it (sequence_bytes.cpp ring_decoder_widest_call
+        // and ring_widest_call): the chunk, at most the context, never fewer columns than a
+        // decode round's; a family that splits its sliding layers' prefill (StateShape::
+        // ring_call) holds at most that many, except with vision (a call holds a whole image).
+        // The ring is window + that call - 1 rows whatever the context, as the layout allocates
+        // it (the attention requires them, #1266).
+        const std::uint64_t round  = plan_round_tokens(options.speculative);
+        const std::uint64_t widest = std::max<std::uint64_t>(
+            std::min<std::uint64_t>(chunk, rung.max_context), round);
         const std::uint64_t ring_call =
             model.state.ring_call != 0 && !options.enable_vision
-                ? std::max<std::uint64_t>(std::min<std::uint64_t>(chunk, model.state.ring_call),
-                                          plan_round_tokens(options.speculative))
-                : chunk;
-        const std::uint64_t rows =
-            std::min<std::uint64_t>(model.window + ring_call - 1, rung.max_context);
+                ? std::max<std::uint64_t>(std::min<std::uint64_t>(widest, model.state.ring_call),
+                                          round)
+                : widest;
+        const std::uint64_t rows = model.window + ring_call - 1;
         out.rings = sequences * rows * plan_ring_bytes_per_token(model, options.sliding_kv_cache);
     }
     out.workspace = plan_workspace_estimate(model, rung, options, concurrency, nullptr,
