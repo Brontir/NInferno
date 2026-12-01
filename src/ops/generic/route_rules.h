@@ -291,8 +291,8 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "inline constexpr std::int32_t kMaxTokens = 8;", 8, kUnknown, kUnknown,
      "the last width the engine's analyzer answers (route_analyzer.cpp device_routes): T 1-8, "
      "the decode and verify widths of one card it was scored on (the same-SHA exam); past it "
-     "the tables, the tuner and the ranker answer (#1229); a structural width, no margin "
-     "recorded",
+     "the tables, the tuner and the ranker answer (#1229); a design width (structural_roots), "
+     "no margin recorded",
      ""},
     {"kQ8PrefillA8Tokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kQ8PrefillA8Tokens = kPrefillBandMinTokens;", 17,
