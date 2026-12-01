@@ -154,8 +154,12 @@ bool a8_sweep_format(QType qtype) {
            generic::r8_supports(qtype);
 }
 
+// The widths the speed bands are timed at: T 1-8, the verify widths of one to eight sequences
+// through T = 64, and the one class past them at T = 128 (route_table.h width_class_top; no wider
+// width is timed: a call past 64 takes the class's route).
 std::vector<std::int32_t> decode_points() { return {1, 2, 3, 4, 5, 6, 7, 8, 12, 16}; }
-std::vector<std::int32_t> wide_points() { return {24, 32, 48, 64, 96, 128, 192, 256, 512}; }
+
+std::vector<std::int32_t> wide_points() { return {24, 32, 48, 64, 128}; }
 
 } // namespace
 
@@ -814,13 +818,51 @@ int route_tune_main(int argc, char** argv) {
                             generic::epilogue_name(p.epilogue), p.n, p.k, t,
                             generic::route_name(best_route).c_str(), best);
             }
+            // A width through T = 64 starts its band; past it the class (65 up: width_class_top)
+            // takes the winner at the widest timed width up to its top, 128, as route_table.cpp
+            // speed_band reads a finer table (with none in 65-128, the last exact band runs on;
+            // with no exact band either, each wide width keeps its own band), the
+            // class's other widths not tabled. A band runs to the next one's start,
+            // the last to every wider call. The points in order, once each, the first timing of
+            // a repeated point kept (a --points list may repeat or not be sorted).
+            std::stable_sort(winners.begin(), winners.end(),
+                             [](const auto& a, const auto& b) { return a.first < b.first; });
+            winners.erase(
+                std::unique(winners.begin(), winners.end(),
+                            [](const auto& a, const auto& b) { return a.first == b.first; }),
+                winners.end());
+            std::vector<std::pair<std::int32_t, generic::Route>> starts;
             for (std::size_t i = 0; i < winners.size(); ++i) {
-                const std::int32_t lo = winners[i].first;
-                const std::int32_t hi = i + 1 < winners.size() ? winners[i + 1].first - 1 : 1 << 24;
-                if (!entry.bands.empty() && entry.bands.back().route == winners[i].second) {
+                const std::int32_t t = winners[i].first;
+                if (t <= generic::kExactMaxTokens) {
+                    starts.push_back({t, winners[i].second});
+                    continue;
+                }
+                const std::int32_t top   = generic::width_class_top(t);
+                const std::int32_t first = generic::width_class_first(top);
+                std::size_t pick         = i;
+                while (i + 1 < winners.size() &&
+                       generic::width_class_top(winners[i + 1].first) == top) {
+                    ++i;
+                    if (winners[i].first <= top) pick = i;
+                }
+                // No width of 65-128 timed: no band reaches the class, so speed_band answers
+                // exactly. The last exact band runs on, or (no exact width) each wide width
+                // starts its own band, as a finer table holds them.
+                if (winners[pick].first > top) {
+                    if (starts.empty()) {
+                        for (std::size_t j = pick; j <= i; ++j) starts.push_back(winners[j]);
+                    }
+                    continue;
+                }
+                starts.push_back({first, winners[pick].second});
+            }
+            for (std::size_t i = 0; i < starts.size(); ++i) {
+                const std::int32_t hi = i + 1 < starts.size() ? starts[i + 1].first - 1 : 1 << 24;
+                if (!entry.bands.empty() && entry.bands.back().route == starts[i].second) {
                     entry.bands.back().t_max = hi;
                 } else {
-                    entry.bands.push_back({lo, hi, winners[i].second});
+                    entry.bands.push_back({starts[i].first, hi, starts[i].second});
                 }
             }
             // The prefill candidates and bands are timed as the prefill profile runs them (a

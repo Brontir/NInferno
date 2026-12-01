@@ -936,6 +936,11 @@ const std::vector<NotRule>& not_rules() {
 // that only a comment calls structural does not pass as one.
 const std::map<std::string_view, std::string_view>& structural_roots() {
     static const std::map<std::string_view, std::string_view> m = {
+        {"kExactMaxTokens",
+         "a design width: the target's widest speculative verify, eight sequences of seven drafts "
+         "(8 x (7 + 1)); route_table.h width_class_top reads every call through it at its own "
+         "width "
+         "(decision 104)"},
         {"kDecodePinMaxTokens",
          "the one definition of the widest speculative verify (a design width): "
          "kPrefillPinMinTokens is defined from it and held to 17 by a static_assert in "

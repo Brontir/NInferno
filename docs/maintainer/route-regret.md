@@ -13,7 +13,8 @@ rows left out.
   passes (N = 1, 2, 3), on a release build of the commit. Each pass writes every candidate's
   median and the production pick. The ten shapes are the golden shapes of the two lab models'
   q4_K and q6_K matrices (store and SwiGLU), at the tool's default widths: 190 scored cases per
-  board, T 1..512 (1-8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 512). The 1024-8192 rows
+  board, T 1..512 (1-8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 512; the default widths since decision 104
+  are 1-8, 12, 16, 24, 32, 48, 64 and 128). The 1024-8192 rows
   belong to the prefill profile and are left out of the scoring. A decode or verify
   sample (T <= 16) is one call on each of ceil(max(2 x L2, 128 MiB) / the shape's weight bytes)
   weight copies (`--rotate`, on by default), clamped to 1..64, so the count differs by shape; the
@@ -23,7 +24,8 @@ rows left out.
 - Regret is the extra time of the pick over the best observed route, summed over a band's cases
   (time-weighted). "Best observed" is the best qualified candidate in the sweep, not a global
   optimum.
-- Bands (T): decode 1-8, verify 9-16, narrow 17-32, wide 33-128, batch129 129+.
+- Bands (T): decode 1-8, verify 9-16, narrow 17-32, wide 33-128, batch129 129+ (batch129 is empty in a run at the tool's
+  default widths since decision 104: the widest is 128).
 - Scoring, per board:
   - `regret_bands.py --routes routes_p1.csv routes_p2.csv routes_p3.csv --selected sel_p1.csv
     --board <board> --qualified <text> --pick selected|model --json ...` gives the band tables;

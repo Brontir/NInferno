@@ -987,10 +987,19 @@ std::vector<std::int32_t> route_table_breakpoints(std::int32_t from) {
     };
     const auto table = active_table();
     if (!table) return out;
+    // Past T = 64 a speed band answers by width class (speed_band): the class's first width is an
+    // edge too where a band reaches into the class (a band of 100-200 answers T 65-99 as well).
+    const auto add_classes = [&](const RouteBand& band) {
+        for (const std::int32_t top : detail::generic::kWidthClassTops) {
+            const std::int32_t first = detail::generic::width_class_first(top);
+            if (band.t_max >= first && band.t_min <= top) add(first);
+        }
+    };
     for (const auto& entry : table->generic | std::views::values) {
         for (const RouteBand& band : entry.bands) {
             add(band.t_min);
             add(static_cast<std::int64_t>(band.t_max) + 1);
+            if (!entry.claim) add_classes(band);
         }
         for (const RouteBand& band : entry.prefill_bands) {
             add(band.t_min);
@@ -1001,6 +1010,7 @@ std::vector<std::int32_t> route_table_breakpoints(std::int32_t from) {
         for (const RouteBand& band : bands) {
             add(band.t_min);
             add(static_cast<std::int64_t>(band.t_max) + 1);
+            add_classes(band);
         }
     }
     for (const auto& bands : table->route_as | std::views::values) {
@@ -1160,6 +1170,32 @@ std::string format_label(QType q) {
            ")";
 }
 
+// The speed band a call of `tokens` takes (route_table.h width_class_top). Through T = 64, and
+// for an entry read at its exact widths (`by_class` false: a claim), the band that holds the width.
+// Past T = 64 the class's band: of the bands that reach into 65-128, the one that reaches widest in
+// it (T = 128 where a band holds it), so the route measured at the class's widest timed width
+// answers every wider call. A table in the class form has one band past T = 64. An older table
+// whose bands past 64 all start above 128 (a sweep of 256 and 512 only) reaches no width of the
+// class: there the band that holds the width answers, as before the class.
+static const RouteBand* speed_band(const std::vector<RouteBand>& bands, std::int32_t tokens,
+                                   bool by_class) {
+    const auto exact = [&]() -> const RouteBand* {
+        for (const auto& band : bands) {
+            if (tokens >= band.t_min && tokens <= band.t_max) return &band;
+        }
+        return nullptr;
+    };
+    if (tokens <= kExactMaxTokens || !by_class) return exact();
+    const std::int32_t top   = width_class_top(tokens);
+    const std::int32_t first = width_class_first(top);
+    const RouteBand* best    = nullptr;
+    for (const auto& band : bands) {
+        if (band.t_max < first || band.t_min > top) continue;
+        if (!best || std::min(band.t_max, top) > std::min(best->t_max, top)) best = &band;
+    }
+    return best ? best : exact();
+}
+
 std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32_t tokens,
                                               bool prefill, bool with_predicted) {
     DeviceTables& d = here();
@@ -1168,6 +1204,7 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
     }
     const auto table = active_table(d);
     if (!table) return std::nullopt;
+    const bool prefill_width = prefill && tokens >= kPrefillMinTokens;
     const auto compute = compute_class(problem.qtype, problem.policy);
     auto it =
         table->generic.find(key_of(problem.qtype, compute, problem.epilogue, problem.n, problem.k));
@@ -1184,8 +1221,7 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
     // past kCarryDistance (where it is Transferred or Borrowed), and in the table's gaps within it
     // (#1068, below). Not under the Legacy policy: there the table answers as it did before the
     // overlay, the switch back for a regression report.
-    if (with_predicted && !(prefill && tokens >= kPrefillMinTokens) &&
-        route_policy() != RoutePolicy::Legacy) {
+    if (with_predicted && !prefill_width && route_policy() != RoutePolicy::Legacy) {
         auto p = table->predicted.find(
             key_of(problem.qtype, compute, problem.epilogue, problem.n, problem.k));
         // The same fp8 row-F32 fallback as the measured entries below.
@@ -1198,18 +1234,13 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
         // this width; a gap (no entry, one borrowed from another board's table by fill_from, or
         // an own entry with no band at this width) takes the predicted band before the borrowed
         // one or the ranker (#1068: RTX 3090, Qwen3-8B add linears, +4 %).
-        const bool own_covers =
-            it != table->generic.end() && it->second.lender.empty() &&
-            std::any_of(it->second.bands.begin(), it->second.bands.end(), [&](const auto& band) {
-                return tokens >= band.t_min && tokens <= band.t_max;
-            });
+        const bool own_covers = it != table->generic.end() && it->second.lender.empty() &&
+                                speed_band(it->second.bands, tokens, !it->second.claim);
         const bool gap = table->distance > measured::kCarryDistance || !own_covers;
         if (p != table->predicted.end() && gap) {
-            for (const auto& band : p->second) {
-                if (tokens >= band.t_min && tokens <= band.t_max) {
-                    return TableAnswer{band.route, table->distance, table->status.gpu_class, {}, 0,
-                                       true};
-                }
+            if (const RouteBand* band = speed_band(p->second, tokens, true)) {
+                return TableAnswer{band->route, table->distance, table->status.gpu_class, {}, 0,
+                                   true};
             }
         }
     }
@@ -1219,16 +1250,16 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
         return TableAnswer{route, table->distance, table->status.gpu_class, e.lender,
                            e.lender_distance};
     };
-    if (prefill && tokens >= kPrefillMinTokens) {
+    if (prefill_width) {
         for (const auto& band : e.prefill_bands) {
             if (tokens >= band.t_min && tokens <= band.t_max) return answer(band.route);
         }
         if (e.prefill) return answer(*e.prefill);
         return std::nullopt;
     }
-    for (const auto& band : e.bands) {
-        if (tokens >= band.t_min && tokens <= band.t_max) return answer(band.route);
-    }
+    // A claiming entry keeps its exact widths: past them the shape's own kernel runs, which the
+    // claim was measured against only where its bands reach (#1290 review).
+    if (const RouteBand* band = speed_band(e.bands, tokens, !e.claim)) return answer(band->route);
     return std::nullopt;
 }
 
@@ -1253,10 +1284,8 @@ std::optional<TableAnswer> table_predicted_answer(const Problem& problem, std::i
             key_of(QType::FP8_E4M3FN_ROW_BF16, compute, problem.epilogue, problem.n, problem.k));
     }
     if (p == table->predicted.end()) return std::nullopt;
-    for (const auto& band : p->second) {
-        if (tokens >= band.t_min && tokens <= band.t_max) {
-            return TableAnswer{band.route, table->distance, table->status.gpu_class, {}, 0, true};
-        }
+    if (const RouteBand* band = speed_band(p->second, tokens, true)) {
+        return TableAnswer{band->route, table->distance, table->status.gpu_class, {}, 0, true};
     }
     return std::nullopt;
 }

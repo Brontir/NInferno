@@ -399,10 +399,7 @@ iq3xxs p0 add 5120x17408 speed T=9..17 rmma.m1.n1.w1x8 ws=0
 iq3xxs p0 add 5120x17408 speed T=24..32 rmma.m1.n4.w1x4 ws=0
 iq3xxs p0 add 5120x17408 speed T=48 rmma.m1.n2.w4x1 ws=0
 iq3xxs p0 add 5120x17408 speed T=64 rmma.m1.n4.w1x4 ws=0
-iq3xxs p0 add 5120x17408 speed T=96 rmma.m2.n4.w4x1 ws=0
-iq3xxs p0 add 5120x17408 speed T=128 rmma.m1.n4.w4x1 ws=0
-iq3xxs p0 add 5120x17408 speed T=192..256 rmma.m2.n4.w4x1 ws=0
-iq3xxs p0 add 5120x17408 speed T=512..2048 rmma.m1.n8.w4x1 ws=0
+iq3xxs p0 add 5120x17408 speed T=96..2048 rmma.m1.n4.w4x1 ws=0
 iq3xxs p0 add 5120x17408 prefill T=17..48 rmma.m1.n2.w4x1 ws=0
 iq3xxs p0 add 5120x17408 prefill T=64..192 rmma.m1.n4.w4x1 ws=0
 iq3xxs p0 add 5120x17408 prefill T=256..2048 rmma.m2.n4.w4x1 ws=0

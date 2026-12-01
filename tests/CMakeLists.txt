@@ -285,6 +285,13 @@ add_test(NAME ninferno_route_table_prune_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_route_table_prune.py)
 ninferno_label_tests(ninferno_route_table_prune_test LABELS host)
 
+# The measured route tables answer at the exact widths through T = 64 and hold one speed band past
+# it (route_table.h width_class_top: the loader reads the class at T = 128, else the band reaching
+# widest into 65-128; tools/bench/route_table_classes.py).
+add_test(NAME ninferno_route_table_classes_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/route_table_classes.py --check)
+ninferno_label_tests(ninferno_route_table_classes_test LABELS host)
+
 # The analyzer's predicted bands (routes/pick, tools/route_pick/gen.py) are what the committed
 # facts and the tool give now: a kernel-facts, gpu-facts or route-table change regenerates them.
 add_test(NAME ninferno_route_pick_fresh_test

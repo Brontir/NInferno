@@ -3430,3 +3430,28 @@ A cap at three keeps the C4 part (RTX 3060 +8.5 %, 4070 Ti +1.4 %, 5070 Ti +1.1 
 **Decision.** Rows of decision 102's table, cap 2 for Q4_0: `vec_cap_ga10x` (two cards), `vec_cap_turing` (one card) and a new scope `vec_cap_ada` (sm_89, three cards, small gains). The new scope is one rule and one line in `kVecCapScopes`.
 
 **Not taken.** Consumer Blackwell: the two cards split (RTX 5070 Ti +1.1 %, RTX 5090 -4.0 %), so vec keeps T 3..4 there. Volta: not measured for Q4_0, and vec leads at T 3..4 there for the K-quants (#1153). The Turing row rests on one card (the lab's only Turing board), as the other `vec_cap_turing` rows do: a second Turing card re-checks it.
+
+## 104. Past T = 64 a route table answers by one class, 65 up; through 64 at the measured widths (01.12, measured)
+
+**Question.** The product targets one card with one to eight sequences. The analyzer decides T 1-8. Wider calls are
+speculative verify rounds (C x (drafts + 1): MTP3 C8 = 32, DFlash7 C8 = 64) and prefill chunks. The route tables held a
+band for every width the tuner had timed up to 512 and finer slices left from older grids: 3.8k speed bands past T = 64
+over 13 tables, outside any width the target runs.
+
+**Tried first: four tile-width classes (9-16, 17-32, 33-64, 65 up), each read at its top.** The edges are the kernels'
+column tiles (MMQ's J of 16 / 32 / 64 / 128; rmma's n1 / n2 / n4 of 8 / 16 / 32), so a class looked like one route. End
+to end (ABBA, Qwen3.5-9B MTP3, the widths between the tops) it held on GA106, AD103, GB202 and GV100 (-0.7 to +1.0 %) and
+**lost 2.9 % on the RTX 4070 Ti at C3 (T 12)**: the 4070 Ti table measures rmma n2 / n1 at T 9-15 and ggml_mmq or n4 only
+at T 16 (q4k 12288x4096 and 9216x4096, the q6k lm_head 248320x4096 n2 -> n4). The measured winners turn inside a tile
+class; refuted.
+
+**Decision.** Through T = 64 a speed band answers at the call's own width, as measured. Past T = 64 one class: a call
+takes the route its table holds at T = 128, else the band that reaches widest into 65-128 (`route_table.h
+width_class_top`, `route_table.cpp speed_band`); a claiming entry keeps its exact widths. The tuner times T 1-8, 12, 16,
+24, 32, 48, 64 and 128 (no 96, 192, 256, 512) and writes one band for the class. The tables were rewritten by
+`tools/bench/route_table_classes.py` (a ctest keeps the form): every width through 64 answers as on master, the widths
+past it by the class, 3.8k -> 0.96k speed bands past T = 64.
+
+**Not changed.** The prefill profile's bands and routes; R8 and MoE plan bands; the dense tuner's entries; the rules and
+the cost model at T >= 17 (its constants listed as Fitted in `route_cost_constants.h`); routes/pick (pick.py's fitted
+law, #1229).
