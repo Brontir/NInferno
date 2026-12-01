@@ -280,6 +280,13 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "prefill route profile makes token-invariant', the same width as kPrefillPinMinTokens, from "
      "which it is defined",
      ""},
+    {"kExactMaxTokens", Basis::Structural, "route_table.h",
+     "inline constexpr std::int32_t kExactMaxTokens   = 64;", 64, kUnknown, kUnknown,
+     "the widest call a route table's speed band answers at its own width: the target's widest "
+     "speculative verify, eight sequences of seven drafts (8 x (7 + 1) tokens); past it one "
+     "class read at T = 128. Measured that a coarser class loses inside it (decision 104: the "
+     "RTX 4070 Ti read T 12 at 16, -2.9 % end to end); a structural width, no margin recorded",
+     ""},
     {"kPredictedMinTokens", Basis::Structural, "../route_table.cpp",
      "constexpr std::int32_t kPredictedMinTokens = 9;", 9, kUnknown, kUnknown,
      "the first width a routes/pick band may hold: the analyzer's pick (tools/route_pick) prices "
