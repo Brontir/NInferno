@@ -176,8 +176,10 @@ DeviceArena::DeviceArena(std::size_t capacity_bytes) {
         base_ = nullptr;
         throw std::runtime_error(cuda_error_message("zeroing the ticket page failed", zero_err));
     }
-    tickets_      = static_cast<int*>(page);
-    owns_tickets_ = true;
+    // exp #1299: no ticket page (every call zeroes its own workspace ticket, as before #898).
+    free_device(page);
+    tickets_      = nullptr;
+    owns_tickets_ = false;
 }
 
 DeviceArena::DeviceArena(DeviceSpan storage)
