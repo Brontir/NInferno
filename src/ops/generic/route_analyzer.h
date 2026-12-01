@@ -156,8 +156,9 @@ struct Priced {
 // -1 % end to end against the rules it replaces). AD102: rmma priced 12-16 % below its time at
 // T 2-4 (#1211). GA106: w2x2 priced 8-19 % above its time, w1x8 1-18 % below (the wave term,
 // #1224). TU102 / TU104 / TU106: the activation-ring latency kernel priced 1.2-1.3x (#1183).
-// AD106 left the list on 01.12 (#1224): the analyzer against the rules on the RTX 4060 Ti, five
-// workloads of Qwen3.5-9B (q4km MTP3 C 8, q4km C 4; NVFP4 C 4, C 8, DFlash7 C 4), +0.1..+0.5 %.
+// AD106 left the list on 01.12 (#1224, #1286): the analyzer against the rules on the RTX 4060 Ti,
+// Qwen3.5-9B, ABBA on one binary with the die ceiling (#1284): q4km C 1 -0.2 %, C 4 -0.3 %, MTP3
+// C 8 +0.05 %; NVFP4 C 4 +0.1 %, C 8 +0.1 %: within the gate's -1 %.
 inline constexpr std::string_view kHeldChips[] = {"ad102", "ga106", "tu102", "tu104", "tu106"};
 
 // The widths the analyzer answers: decode and verify calls.
