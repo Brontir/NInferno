@@ -71,6 +71,7 @@ enum class LaunchMode : std::uint8_t { Graph, Stream };
 // launch, Volta's substitutes) are fixed in the law (#1291); a form to try is a branch, not a
 // setting.
 struct Settings {
+    double g = 0.1240; // FITTED (round 9): rmma's DRAM slowdown exponent, rows open on an SM
     LaunchMode launch = LaunchMode::Stream;
 };
 

@@ -476,10 +476,17 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     const kf::StreamCounts& wl = *r.loop->stream;
     const double chain         = st + w_lat;
     const double gap           = wl.gap / clk;
-    const auto trip_at         = [&](double cps, double x) {
+    // The rows a round's SMs keep open (the pattern's DRAM penalty, g) and a K step's wait for
+    // its bytes of every row of the round at the bus rate over the warps on K (the wave term) stay
+    // as they were priced: the round law replaces the composition only.
+    const auto pattern = [&](double cps) {
+        return std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
+    };
+    const auto trip_at = [&](double cps, double nc, double x) {
         const double b   = bcta / (trips * warps); // a warp's weight bytes a trip
         const double cm  = std::max(cps, 1.0);
-        const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap);
+        const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap) +
+                           nc * bcta / bus / static_cast<double>(B) / trips;
         const double issued =
             std::max({red * cps * warps * iint / kPartitions / clk,
                       issue ? cps * warps * tot / kPartitions / clk : 0.0,
@@ -490,7 +497,8 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     const auto share_of = [&](double cps, double nc) {
         const double b   = bcta / (trips * warps);
         const auto gives = [&](double x) {
-            return std::min(c.ceil, (nc / cps) * cps * warps * b / trip_at(cps, x) / bus);
+            return std::min(c.ceil, (nc / cps) * cps * warps * b * pattern(cps) /
+                                        trip_at(cps, nc, x) / bus);
         };
         double lo = 0.0, hi = c.ceil;
         if (gives(hi) >= hi) return hi;
@@ -502,7 +510,7 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     };
     const auto sides = [&](double cps, double nc, double o) {
         const double x = share_of(cps, nc);
-        return std::pair{nc * bcta / (x * bus), o / std::max(cps, 1.0)};
+        return std::pair{nc * bcta * pattern(cps) / (x * bus), o / std::max(cps, 1.0)};
     };
     const auto rnd = [&](double cps, double nc, double o) {
         const auto [bytes, outside] = sides(cps, nc, o);
@@ -523,7 +531,7 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
             const auto [bytes, outside] = sides(cps, nc, out);
             note(std::string(kind) + " share of the bus", x);
             note(std::string(kind) + " loaded latency (ns)", c.latency_ns(x));
-            note(std::string(kind) + " warp trip (ns)", trip_at(cps, x));
+            note(std::string(kind) + " warp trip (ns)", trip_at(cps, nc, x));
             note_round(kind, count, outside, bytes, bytes + outside);
         };
         if (nfull < 1) {
