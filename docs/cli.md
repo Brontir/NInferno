@@ -345,13 +345,15 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
     convert FP8 in hardware (`sm_89` and up: Ada, Hopper, Blackwell); `bf16` below that;
   - `fp8` for Gemma 4's full-attention layers on `sm_89` and up, `bf16` below that;
   - `bf16` for Nemotron-H.
-- The configuration choice weighs a mix of short and long requests, and where its speed estimate
-  cannot tell two codecs apart (within the estimate's resolution, about 2 %) it keeps the more
-  accurate one. On Ada it can therefore keep BF16 where a narrower KV decodes faster on long
-  prompts: Qwen3-8B on an RTX 4070 Ti decodes 22 % faster with `fp8` at 21K tokens of context, and
-  Qwen3.5-9B 3.3 % faster with `int8` (and an f16 state) at 24K ([#1296](https://github.com/Brontir/NInferno/issues/1296)).
-  For mostly long-context work pass `--kv-dtype int8` (or `fp8` where the family offers it); the
-  `choice |` line names what `auto` took and why.
+- The configuration choice weighs a mix of 20 short requests (2,048-token prompts) and 6 long ones
+  (the context asked, up to 24K tokens), and where its speed estimate cannot tell two codecs apart
+  (within the estimate's resolution, about 2 %) it keeps the more accurate one. On Ada and RTX 50 it
+  can therefore keep BF16 where a narrower KV decodes faster on long prompts: on an RTX 4070 Ti,
+  Qwen3-8B decodes 22 % faster with `fp8` at 21K tokens of context, and Qwen3.5-9B 3.3 % faster with
+  `int8` (and an f16 state) at 24K, measured against the build that chose it
+  ([#1296](https://github.com/Brontir/NInferno/issues/1296)). For mostly long-context work pass the
+  narrower codec yourself: `--kv-dtype int8` for Qwen 3.5/3.6/3.8, `--kv-dtype fp8` for the dense
+  decoders and Gemma 4. The `choice |` line names what `auto` took and why.
 - Gemma 4 takes `bf16` or `fp8`. With `fp8`, the full-attention layers' page pool holds one-byte codes
   (E4M3; int8 on `sm_75` to `sm_88`, below)
   with an FP32 scale per position and KV head (any head size). The sliding-window rings follow the
