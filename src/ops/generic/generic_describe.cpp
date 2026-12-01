@@ -7,6 +7,7 @@
 #include "core/tensor.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_internal.h"
@@ -241,6 +242,7 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
     case Family::StagedMma:
     case Family::W4a8Mma:
     case Family::I8Mma:
+    case Family::Fp8BlockMma:
     case Family::W4a4Mma:
     case Family::Nvfp4TiledMma:
     case Family::GgmlMmq:
@@ -296,6 +298,9 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
         case Family::I8Mma:
             launch_i8(route.schedule, i8_bits(w.qtype), epilogue, args, nullptr, nullptr, nullptr,
                       nullptr);
+            break;
+        case Family::Fp8BlockMma:
+            launch_fp8_block_a8(epilogue, args, nullptr, nullptr);
             break;
 #ifndef NINFERNO_WITHOUT_NVFP4
         case Family::W4a4Mma:

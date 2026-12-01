@@ -18,11 +18,11 @@ namespace ninferno::ops::detail::generic {
 inline constexpr int kFp8BlockK    = 128;
 inline constexpr int kFp8BlockRows = 128;
 
-// A call of this format, policy, K and token count takes the route: block-scaled FP8 under a
-// policy that allows int8/FP8 activations, a chip with the E4M3 MMA (DeviceFeatures::mma_fp8),
-// no route probe forcing A16, outside the invariant profile, K whole 128-value blocks and a
-// prefill-band width (kPrefillBandMinTokens), no --prefill-route a16 pin. run() adds the prefill
-// profile and the shape.
+// A call of this format, policy, K and token count can take the route (Fp8BlockMma): block-scaled
+// FP8 under a policy that allows int8/FP8 activations, a chip with the E4M3 MMA
+// (DeviceFeatures::mma_fp8), no route probe forcing A16, outside the invariant profile, K whole
+// 128-value blocks and a prefill-band width (kPrefillBandMinTokens). The selector's rule adds the
+// prefill profile (route_authorities.cpp fp8_block_rule) and resolve_route the call's layout.
 [[nodiscard]] bool fp8_block_a8_admits(QType qtype, LinearPolicy policy, std::int32_t k,
                                        std::int32_t tokens);
 
@@ -39,7 +39,8 @@ inline constexpr int kFp8BlockRows = 128;
 void note_fp8_block_a8_call() noexcept;
 
 // Quantizes the activation into `workspace` and runs the tile kernel (Store, AddResidual, SwiGlu).
-void launch_fp8_block_a8(Epilogue epilogue, const GemmArgs& args, WorkspaceArena& workspace,
+// Under a kernel describe (kernel_describe_target) it only describes the tile: no workspace then.
+void launch_fp8_block_a8(Epilogue epilogue, const GemmArgs& args, WorkspaceArena* workspace,
                          cudaStream_t stream);
 
 } // namespace ninferno::ops::detail::generic

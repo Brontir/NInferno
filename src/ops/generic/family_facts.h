@@ -63,6 +63,17 @@ inline constexpr FamilyFacts kW4a8MmaFacts{.step_k            = 4 * 32,
 inline constexpr FamilyFacts kI8MmaFacts{
     .stage_k = 64, .stage_row_bytes = 64 / 2, .stage_token_bytes = 64 + 4 + 4};
 
+// Fp8BlockMma (generic_fp8_block.cu): a stage is one 128-value scale block of E4M3 codes, one
+// byte a value, for every weight row and token of the 128 x 128 tile; three stages; the MMA is
+// m16n8k32 E4M3, its K steps four a stage. The per-token activation scale is a float in global
+// memory, read at the fold.
+inline constexpr FamilyFacts kFp8BlockMmaFacts{.mma_k             = 32,
+                                               .step_k            = 128,
+                                               .stage_k           = 128,
+                                               .stage_row_bytes   = 128,
+                                               .stage_token_bytes = 128,
+                                               .stages            = 3,
+                                               .tile_rows         = 128};
 // GgmlMmq (third_party ggml mul_mat_q): a step is MMQ_ITER_K values; every tile is I = 128 weight
 // rows by J token columns, J a multiple of 8, in the config table the served architectures read
 // (sm_75 and up: ggml's Ampere table, which Blackwell falls back to outside the native FP4 types;

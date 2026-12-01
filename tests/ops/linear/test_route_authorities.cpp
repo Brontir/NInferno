@@ -69,9 +69,19 @@ void fail(const std::string& what) {
 }
 
 constexpr QType kFormats[] = {
-    QType::BF16,       QType::Q4_G64_FP16, QType::Q8_G32_FP16, QType::FP8_E4M3FN_ROW_BF16,
-    QType::NVFP4,      QType::GGML_Q4_K,   QType::GGML_Q6_K,   QType::GGML_Q3_K,
-    QType::GGML_IQ3_S, QType::GGML_IQ2_S,  QType::GGML_Q4_0,   QType::GGML_IQ4_XS,
+    QType::BF16,
+    QType::Q4_G64_FP16,
+    QType::Q8_G32_FP16,
+    QType::FP8_E4M3FN_ROW_BF16,
+    QType::NVFP4,
+    QType::GGML_Q4_K,
+    QType::GGML_Q6_K,
+    QType::GGML_Q3_K,
+    QType::GGML_IQ3_S,
+    QType::GGML_IQ2_S,
+    QType::GGML_Q4_0,
+    QType::GGML_IQ4_XS,
+    QType::FP8_E4M3FN_B128_F32,
 };
 
 struct Shape {
@@ -441,7 +451,9 @@ struct KnownCase {
     LinearPolicy policy;
     std::int32_t tokens;
     bool prefill;
-    int profile; // 0 speed, 1 invariant, 2 probe (A16 forced), 3 decode pin A16, 4 prefill pin A16
+    // 0 speed, 1 invariant, 2 probe (A16 forced), 3 decode pin A16, 4 prefill pin A16, 5 probe (A8
+    // forced)
+    int profile;
     std::string_view source;
     // When given: the evidence's kind ("measured"), or the answer it demoted under the route
     // policy ("demoted=route-table:borrowed"), checked besides the source.
@@ -469,6 +481,7 @@ std::string known_source(const KnownCase& c) {
     if (c.profile == 1) invariant.emplace();
     std::optional<ops::detail::RouteProbe> probe;
     if (c.profile == 2) probe.emplace(0, std::int8_t{0});
+    if (c.profile == 5) probe.emplace(0, std::int8_t{1});
 
     struct PinReset {
         ~PinReset() { ops::set_route_pins({}); }
@@ -540,6 +553,13 @@ void check_known() {
         {"rtx4090", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
         {"rtx4090", QType::GGML_IQ3_S, big, LinearPolicy::AllowA8, 512, true, 0,
             "mmq-prefill-gate"},
+        // the block-scaled FP8 tile of a prefill call on a board with the E4M3 MMA (#1265); A16Only
+        // keeps the register MMA
+        {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 0,
+            "fp8-block-rule"},
+        // a route probe forcing quantized activations times that tile too, not the register MMA
+        {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 5,
+            "route-probe", "", "fp8b.128x128"},
     };
     for (const KnownCase& c : cases) {
         const std::string got  = known_source(c);

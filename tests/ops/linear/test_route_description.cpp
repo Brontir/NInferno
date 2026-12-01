@@ -254,6 +254,33 @@ int main() {
               "the demotion's name");
     }
 
+    // The FP8 block tile's quantizer reads x in 8-byte words (fp8_block_a8_shape): an activation
+    // 8-byte aligned but not 16 keeps the tile; one off 8 bytes takes the A16 stand-in, said as an
+    // fp8 layout demotion (codex on #1276).
+    {
+        const ScopedDeviceClass substitute(device);
+        const auto host =
+            quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_B128_F32, n, k, 7U, {});
+        const Weight w = host.device_weight(payload);
+        const generic::Route fp8{generic::Family::Fp8BlockMma, 0};
+        generic::CallLayout layout{.x_aligned16    = false,
+                                   .x_aligned8     = true,
+                                   .ldx            = k,
+                                   .tokens         = 256,
+                                   .rows           = n,
+                                   .segments       = 1,
+                                   .epilogue       = generic::Epilogue::Store,
+                                   .workspace_free = std::size_t{1} << 30};
+        const auto kept = generic::resolve_route(fp8, w, layout);
+        check(kept.executed == fp8 && kept.reason == generic::Demotion::None,
+              "FP8 tile: an 8-byte aligned activation keeps the tile");
+        layout.x_aligned8 = false;
+        const auto took   = generic::resolve_route(fp8, w, layout);
+        check(took.executed.family != generic::Family::Fp8BlockMma &&
+                  took.reason == generic::Demotion::Fp8Layout,
+              "FP8 tile: an activation off 8 bytes takes the A16 stand-in (fp8 layout)");
+    }
+
     if (failures == 0) std::cout << "route description: all checks passed\n";
     return failures == 0 ? 0 : 1;
 }
