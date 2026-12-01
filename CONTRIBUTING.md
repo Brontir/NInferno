@@ -18,7 +18,8 @@ Open an issue before writing code for a bug, a performance opportunity, a featur
 change. Wait for a maintainer to confirm the scope and direction; a pull request without a
 confirmed issue may be closed unread. Typos, broken links and obvious one-line fixes need no issue.
 
-**Bug report.** Include the NInferno commit, GPU model, driver and CUDA version, the source
+**Bug report.** Include `ninferno-serve --version` and how NInferno is installed (Windows, WSL 2,
+Linux or a source build: then its commit), GPU model and driver, the source
 checkpoint and conversion command, the full command or request that fails (smallest reproduction),
 expected versus observed behavior, logs as text, and how often it happens.
 
