@@ -56,4 +56,6 @@ When a release needs a fix that `master` cannot ship yet:
 2. Fix it there through a pull request against `release/0.1`, with the same checks as on `master`.
 3. Tag `v0.1.1` on `release/0.1`, build and publish it as any release ([release.md](release.md)),
    and move `main` to it.
-4. Bring the fix to `master` (cherry-pick or a merge of `release/0.1`).
+4. Merge `release/0.1` into `master` (a merge, not a cherry-pick): the tagged fix must stay in
+   `master`'s history, or the next release's tag is not a descendant of `main` and `main` cannot
+   move forward to it.
