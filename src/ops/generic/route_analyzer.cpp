@@ -531,12 +531,12 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
         return std::hypot(chain + out / here, dram(nc));
     };
     // Two bounds (#1287): the warps' chain against the weights, round by round; and the load path,
-    // where the weights' DRAM bytes and the activation's L1 requests share the LSU: their totals over
-    // the launch compose by hypot (ncu, GA102 / AD104 at T 2 / 4: each one's busy share of the call
-    // is its hypot share, e.g. RTX 3090 T 2 DRAM 72 % with L1 65 %).
+    // where the weights' DRAM bytes and the activation's L1 requests share the LSU: their totals
+    // over the launch compose by hypot (ncu, GA102 / AD104 at T 2 / 4: each one's busy share of the
+    // call is its hypot share, e.g. RTX 3090 T 2 DRAM 72 % with L1 65 %).
     const double lat = (rounds - 1) * rnd(slots) + rnd(last);
-    const double mem = std::hypot((rounds - 1) * dram(slots) + dram(last),
-                                  (rounds - 1) * l1(slots) + l1(last));
+    const double mem =
+        std::hypot((rounds - 1) * dram(slots) + dram(last), (rounds - 1) * l1(slots) + l1(last));
     return launch_ns(c, s, ctas) + (T <= 1 ? 0.0 : pre) + std::max(lat, mem);
 }
 
