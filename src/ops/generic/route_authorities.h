@@ -40,11 +40,11 @@
 //
 // The analyzer at T 1-8 (the switch to one decision source, #1227 and #1291). Its
 // ranked lists (route_analyzer.cpp device_routes) answer every decode and verify call of T 1-8
-// outside the prefill profile, on the board the file was priced for, at any distance from a
+// outside the prefill profile, priced at the call from this board's facts, at any distance from a
 // table: the select list's last authority ("analyzer", after the pins and Volta's fixed routes)
 // takes the first route of the call's list that its policy, profile and build admit, as Predicted.
-// The route tables, the dense tuner and the rules answer those widths only where the board has no
-// file, the problem no list, or no route of the list is admitted.
+// The route tables, the dense tuner and the rules answer those widths only where the analyzer
+// prices no list (a held chip, sm_80, Volta, an A4 call), or no route of the list is admitted.
 //
 // Past T = 8 (a verify round of several sequences, a decode batch): a table's bands answer at
 // the call's width through T = 64, the verify widths of one to eight sequences; past it one class,
