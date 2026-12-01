@@ -647,8 +647,8 @@ void old_columns_refused() {
     const std::string stream = " wldg_peak wldg_peak_bytes wglb_waits wglb_gap";
     expect(kf::snapshot_text_accepted(text(resources + loop + schedule + stream)),
            "the schema 5 columns line is read");
-    expect(!kf::snapshot_text_accepted(
-               text(resources + loop + schedule + " wldg_peak_bytes wldg_peak")),
+    expect(!kf::snapshot_text_accepted(text(resources + loop + schedule +
+                                            " wldg_peak_bytes wldg_peak wglb_waits wglb_gap")),
            "the schema 5 names in another order are refused");
     std::string values;
     for (int i = 0; i < 30; ++i) values += i == 4 ? " -" : " 1";

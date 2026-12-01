@@ -1351,7 +1351,7 @@ def parse_section(family, section):
 
 def parse_snapshot(text):
     """(header, {key: (registers, stack, local, shared, LoopCounts or None)}) of a snapshot's
-    register-MMA kernels, schema 4, or a schema 1 file (resources only), which parses with None
+    register-MMA kernels, schema 5, or a schema 1 file (resources only), which parses with None
     for the loop; its sections (parse_sections) are parsed and checked too. Any other columns
     line fails: regenerate the file. A schedule no kernel can have
     (LoopCounts.schedule_problems) fails."""

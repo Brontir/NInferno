@@ -125,8 +125,9 @@ struct ProducerCounts {
 // STREAM_FIELDS): the most streamed (LDG .EF, the decoders' ld.global.cs) loads the SASS keeps in
 // flight at once over the iteration walked twice, and the most bytes they hold. Times 32 lanes, a
 // warp's weight bytes in flight; the activations' cached loads are not counted. Then the
-// iteration's waits that expose a weight load (one per generation of weight loads) and the static
-// stall clocks from each such generation's first load to its wait, summed (weight_wait_gaps).
+// iteration's waits on any global load (the ggml decoders' weights are plain LDG; activations too)
+// and the static stall clocks from each such generation's first load to its wait, summed
+// (weight_wait_gaps).
 struct StreamCounts {
     int loads = 0;
     int bytes = 0;

@@ -469,9 +469,11 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // plus what its exposed weight waits leave of the loaded DRAM latency: a wait whose load was
     // issued `gap` stall clocks before it exposes L(x) - gap (kernel facts wglb_waits, wglb_gap);
     // the SM's issue and its DRAM rate P bound the trip too. The round's SMs then ask
-    // S x cps x W x b / trip bytes a ns, which the die serves up to its ceiling; the latency L
-    // rises with the share x the round holds (the die's latload curve), so the share is the
-    // fixed point x = min(ceil, demand(x) / bus), one root, found by bisection. The round takes
+    // S x cps x W x b x pattern(cps) / trip bytes a ns, which the die serves up to its ceiling;
+    // the latency L rises with the share x the round holds (the die's latload curve), so the
+    // share is the fixed point x = min(ceil, demand(x) / bus), found by bisection (one root while
+    // the demand falls with x faster than x rises: the curves' small dips keep it so). The round
+    // takes
     // its bytes at that share, and the code outside the loop once a CTA, hidden under the other
     // resident CTAs' loops but one CTA's (r8's rule, #1207).
     const kf::StreamCounts& wl = *r.loop->stream;

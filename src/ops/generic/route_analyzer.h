@@ -69,7 +69,7 @@ namespace ninferno::ops::route_analyzer {
 // graph), or the same under a stream launch (route_tune times stream launches: the exam).
 enum class LaunchMode : std::uint8_t { Graph, Stream };
 
-// The analyzer's settings: the launch mode. The forms the lab once
+// The analyzer's settings: the launch mode, and g, the one fitted term left. The forms the lab once
 // switched (the vector kernel's round and SM side, the narrow-load rule, the second kernel's
 // launch, Volta's substitutes) are fixed in the law (#1291); a form to try is a branch, not a
 // setting.
