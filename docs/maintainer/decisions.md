@@ -3454,4 +3454,30 @@ past it by the class, 3.8k -> 0.96k speed bands past T = 64.
 
 **Not changed.** The prefill profile's bands and routes; R8 and MoE plan bands; the dense tuner's entries; the rules and
 the cost model at T >= 17 (its constants listed as Fitted in `route_cost_constants.h`). routes/pick (pick.py's fitted
-law) went in decision 105.
+law): decision 105.
+
+## 105. The analyzer's T 9-32 bands are read nowhere; routes/pick removed (#1229, 01.12, measured)
+
+**Question.** The engine read `routes/pick/<class>.json`, the T 9-32 bands of `tools/route_pick/pick.py` (fitted
+constants: `FAMILY_W`, `P`), over its route tables' gaps, ahead of a table past `kCarryDistance`, and for the int8 calls
+of T 17-32 ahead of the cost model. The product targets T 1-8, which the engine analyzer prices from facts (#1227).
+GB202 missed the release bar by its bands: auto against legacy -1.0 % at q4km MTP3 C8, of which the lm_head (Q6_K
+248320x4096) band at T 9-32 took m2.n4.w4x1 (698-805 us) where the table's m1.n4.w4x1 runs 610-674 us (#1282).
+
+**Measured.** The bands never read (exp/nobands-m), ABBA against master e61797793, Qwen3.5-9B Q4_K_M MTP 3, aggregate
+tok/s:
+
+| Board | C8 | C4 |
+|---|---|---|
+| RTX 5090 (GB202) | 2250.1 -> 2270.9 (+0.9 %) | 1684.2 -> 1704.9 (+1.2 %) |
+| RTX 4090 (AD102) | 1517.1 -> 1521.5 (+0.3 %) | |
+| RTX 3090 (GA102) | 1097.4 -> 1092.4 (-0.5 %, master's two runs 1.4 % apart) | |
+| RTX 3060 (GA106) | 474.4 -> 476.3 (+0.4 %) | |
+
+On the GB202 the auto selection without the bands is +0.4 % over legacy (2270.9 against 2261.9).
+
+**Decision.** Past T = 8 the route tables, the dense tuner and the ranker answer, as under `--route-policy legacy`; an
+int8 call goes past the table to the cost model and its own tuned W4A8 band. `routes/pick/` and `tools/route_pick/`
+are deleted, and with them the loader, the tuner's path over a band and their tests. The selector goldens move at
+T 9-32 only (none at T <= 8).
+
