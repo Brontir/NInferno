@@ -75,6 +75,14 @@ def classes(bands):
 
     for t in range(1, EXACT + 1):
         add(t, t, lookup(bands, t))
+    reach = [b for b in bands if b[1] >= class_first(TOPS[0]) and b[0] <= TOPS[0]]
+    if not reach:
+        # No band reaches 65-128: the loader reads the widths past 64 at their own bands (speed_band's
+        # fallback), so they stay as they are.
+        for lo, hi, route in bands:
+            if hi > EXACT:
+                add(max(lo, EXACT + 1), hi, route)
+        return out
     for top in TOPS:
         hi = WIDEST if top == TOPS[-1] else top
         add(class_first(top), hi, class_band(bands, top))
