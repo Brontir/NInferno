@@ -1,4 +1,5 @@
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/format_traits.h"
 
 #include "core/layout.h"
@@ -214,6 +215,8 @@ std::optional<RouteTile> route_tile(Route route, Epilogue epilogue, std::int32_t
         const auto s = i8_schedule_info(route.schedule);
         return RouteTile{s.block_n / sets, s.block_m, 1};
     }
+    case Family::Fp8BlockMma: // 128 weight rows (SwiGLU: 64 gate and 64 up) by 128 tokens
+        return RouteTile{kFp8BlockRows / sets, 128, 1};
     default:
         return std::nullopt;
     }
@@ -241,18 +244,22 @@ std::string_view demotion_name(Demotion demotion) noexcept {
         return "k_step";
     case Demotion::GroupSums:
         return "group_sums";
+    case Demotion::Fp8Layout:
+        return "fp8_layout";
     }
     return "none";
 }
 
 Route workspace_free_route(Route selected, const Problem& problem, const Weight& weight,
                            std::int32_t tokens, bool prefill, bool workspace) {
-    if ((selected.family == Family::W4a4Mma || selected.family == Family::W4a8Mma ||
-         selected.family == Family::I8Mma) &&
-        !workspace) {
-        return heuristic_route(
-            Problem{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue},
-            weight, tokens, prefill);
+    if (workspace) return selected;
+    const Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k, problem.epilogue};
+    // The FP8 block tile's stand-in is the walk's A16 answer (tables and tuned bands included), as
+    // for its layout and short-workspace demotions (resolve_route's fp8_a16).
+    if (selected.family == Family::Fp8BlockMma) return auto_route(a16, weight, tokens, prefill);
+    if (selected.family == Family::W4a4Mma || selected.family == Family::W4a8Mma ||
+        selected.family == Family::I8Mma) {
+        return heuristic_route(a16, weight, tokens, prefill);
     }
     return selected;
 }
@@ -329,15 +336,34 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
         demote(a16(), staged ? Demotion::R8Fit : Demotion::Alignment);
     }
     if (route.family != Family::R8Mma) out.r8_prequantized = false;
+    // The FP8 block tile's A16 stand-in: the walk's answer for the A16Only problem under the
+    // prefill profile (auto_route, as --prefill-route a16 and an A16Only weight take it; tables
+    // and tuned bands included), one route a problem whatever the chunk.
+    const auto fp8_a16 = [&] {
+        const Problem problem{w.qtype, LinearPolicy::A16Only, call.rows, w.k, call.epilogue};
+        return x16 ? auto_route(problem, w, call.tokens, true) : Route{Family::Scalar, 0};
+    };
+    // The FP8 block tile stores whole 128-row tiles (SwiGLU: 64 gate and 64 up rows) from a
+    // tile-aligned first row and up offset (segments through store_output), and quantizes x in
+    // 8-byte reads of a token stride of whole 4-value runs (fp8_block_a8_shape); another call
+    // runs the prefill band's A16 route.
+    if (route.family == Family::Fp8BlockMma) {
+        const int align = call.epilogue == Epilogue::SwiGlu ? kFp8BlockRows / 2 : kFp8BlockRows;
+        if (call.rows <= 0 || (call.rows % align) != 0 || (call.row_begin % align) != 0 ||
+            (call.epilogue == Epilogue::SwiGlu && (call.up_offset % align) != 0) ||
+            !call.x_aligned8 || (call.ldx % 4) != 0) {
+            demote(fp8_a16(), Demotion::Fp8Layout);
+        }
+    }
     // The quantized-activation families take their planes from the workspace: given less than
     // they need, the call runs A16 (said as a demotion) instead of failing to allocate at the
     // launch. Without any workspace run() already took A16 (workspace_free_route).
     if ((route.family == Family::W4a4Mma || route.family == Family::W4a8Mma ||
-         route.family == Family::I8Mma) &&
+         route.family == Family::I8Mma || route.family == Family::Fp8BlockMma) &&
         call.workspace_free &&
         *call.workspace_free <
             executed_workspace_bytes(route, false, w.k, call.rows, call.epilogue, call.tokens)) {
-        demote(a16(), Demotion::Workspace);
+        demote(route.family == Family::Fp8BlockMma ? fp8_a16() : a16(), Demotion::Workspace);
     }
     // ggml's matrix kernel needs its planes in the workspace and x in 8-byte words; a call it
     // cannot take runs A16 (the same route the heuristic gives without the band).

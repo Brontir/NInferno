@@ -88,6 +88,8 @@ const char* catalogue_family_name(Family f) {
         return "ggml-vec";
     case Family::I8Mma:
         return "i8";
+    case Family::Fp8BlockMma:
+        return "fp8b";
     }
     return "?";
 }
@@ -102,6 +104,7 @@ Activation activation_of(Family f) {
     case Family::GgmlMmq:
     case Family::GgmlVec:
     case Family::I8Mma:
+    case Family::Fp8BlockMma:
         return Activation::A8;
     case Family::RegisterMma:
     case Family::Scalar:
@@ -131,6 +134,8 @@ struct FamilyCount {
 
 int one_schedule() { return 1; }
 
+int fp8_block_schedules() { return generic::fp8_block_schedule_count(); }
+
 const FamilyCount kCatalogue[] = {
     {Family::RegisterMma, 20, generic::rmma_schedule_count},
     {Family::Scalar, 1, one_schedule},
@@ -143,10 +148,11 @@ const FamilyCount kCatalogue[] = {
     {Family::GgmlMmq, 1, one_schedule},
     {Family::GgmlVec, 2, generic::ggml_vec_schedule_count},
     {Family::I8Mma, 3, generic::i8_schedule_count},
+    {Family::Fp8BlockMma, 1, fp8_block_schedules},
 };
 
 // The last family is the last of the enumeration: a family added makes this fail to compile.
-static_assert(static_cast<std::size_t>(Family::I8Mma) + 1 == std::size(kCatalogue));
+static_assert(static_cast<std::size_t>(Family::Fp8BlockMma) + 1 == std::size(kCatalogue));
 
 // Every (family, schedule) of this build, after the pinned counts have been compared with the
 // implementation's.
@@ -256,6 +262,7 @@ void check_invariance(const std::vector<Route>& routes, const std::string& board
         case Family::Scalar:
         case Family::GgmlVec:
         case Family::I8Mma:
+        case Family::Fp8BlockMma:
             if (!invariant)
                 fail(where + ": a family whose sums are a token's own is not invariant");
             break;
@@ -284,6 +291,7 @@ void check_workspace(const std::vector<Route>& routes, const std::string& board)
             case Family::W4a8Mma:
             case Family::I8Mma:
             case Family::GgmlVec:
+            case Family::Fp8BlockMma:
                 if (bytes == 0 && t >= 2) {
                     fail(where + " T=" + std::to_string(t) + ": an A8/A4 route with no workspace");
                 }

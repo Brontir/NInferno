@@ -267,35 +267,39 @@ void launch_fp8_block_tile(const GemmArgs& a, const std::uint8_t* xq, const floa
 
 } // namespace
 
-void launch_fp8_block_a8(Epilogue epilogue, const GemmArgs& a, WorkspaceArena& workspace,
+void launch_fp8_block_a8(Epilogue epilogue, const GemmArgs& a, WorkspaceArena* workspace,
                          cudaStream_t stream) {
-    auto scope         = workspace.scope();
+    const auto tile = [&](const std::uint8_t* xq, const float* xs) {
+        switch (epilogue) {
+        case Epilogue::Store:
+            launch_fp8_block_tile<Epilogue::Store>(a, xq, xs, stream);
+            return;
+        case Epilogue::AddResidual:
+            launch_fp8_block_tile<Epilogue::AddResidual>(a, xq, xs, stream);
+            return;
+        case Epilogue::SwiGlu:
+            launch_fp8_block_tile<Epilogue::SwiGlu>(a, xq, xs, stream);
+            return;
+        }
+        throw std::invalid_argument("fp8 block A8: unknown epilogue");
+    };
+    // A kernel describe reads the tile's launch only: no planes, no quantization.
+    if (kernel_describe_target() != nullptr) return tile(nullptr, nullptr);
+    if (workspace == nullptr) throw std::invalid_argument("fp8 block A8: no workspace");
+    auto scope         = workspace->scope();
     const auto t       = static_cast<std::size_t>(a.tokens);
-    const DeviceSpan c = workspace.alloc_bytes(t * static_cast<std::size_t>(a.k), 256);
+    const DeviceSpan c = workspace->alloc_bytes(t * static_cast<std::size_t>(a.k), 256);
     const DeviceSpan s =
-        workspace.alloc_bytes(t * static_cast<std::size_t>(a.k / kBK) * sizeof(float), 256);
+        workspace->alloc_bytes(t * static_cast<std::size_t>(a.k / kBK) * sizeof(float), 256);
     auto* xq        = static_cast<std::uint8_t*>(c.data);
     auto* xs        = static_cast<float*>(s.data);
     const int tasks = a.tokens * (a.k / kBK);
-    if (kernel_describe_target() == nullptr) {
-        fp8_block_quantize_kernel<<<static_cast<unsigned>((tasks + kQuantWarps - 1) / kQuantWarps),
-                                    kQuantWarps * 32, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, xq, xs);
-        CUDA_CHECK(cudaGetLastError());
-        note_fp8_block_a8_call();
-    }
-    switch (epilogue) {
-    case Epilogue::Store:
-        launch_fp8_block_tile<Epilogue::Store>(a, xq, xs, stream);
-        return;
-    case Epilogue::AddResidual:
-        launch_fp8_block_tile<Epilogue::AddResidual>(a, xq, xs, stream);
-        return;
-    case Epilogue::SwiGlu:
-        launch_fp8_block_tile<Epilogue::SwiGlu>(a, xq, xs, stream);
-        return;
-    }
-    throw std::invalid_argument("fp8 block A8: unknown epilogue");
+    fp8_block_quantize_kernel<<<static_cast<unsigned>((tasks + kQuantWarps - 1) / kQuantWarps),
+                                kQuantWarps * 32, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, xq, xs);
+    CUDA_CHECK(cudaGetLastError());
+    note_fp8_block_a8_call();
+    tile(xq, xs);
 }
 
 } // namespace ninferno::ops::detail::generic

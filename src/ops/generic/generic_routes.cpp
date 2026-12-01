@@ -220,6 +220,8 @@ std::string route_name(Route route) {
         const auto s = i8_schedule_info(route.schedule);
         return "i8." + std::to_string(s.block_m) + "x" + std::to_string(s.block_n);
     }
+    case Family::Fp8BlockMma:
+        return "fp8b.128x128";
     }
     return "unknown";
 }
@@ -248,6 +250,8 @@ std::string_view family_name(Family family) noexcept {
         return "ggml_vec";
     case Family::I8Mma:
         return "i8";
+    case Family::Fp8BlockMma:
+        return "fp8b";
     }
     return "unknown";
 }
@@ -257,6 +261,7 @@ std::optional<Route> parse_route(std::string_view name) {
     if (name == "ggml_mmq") return Route{Family::GgmlMmq, 0};
     if (name == "ggml_vec") return Route{Family::GgmlVec, 0};
     if (name == "ggml_vec.mma") return Route{Family::GgmlVec, 1};
+    if (name == "fp8b.128x128") return Route{Family::Fp8BlockMma, 0};
     for (int i = 0; i < rmma_schedule_count(); ++i) {
         const Route r{Family::RegisterMma, static_cast<std::uint8_t>(i)};
         if (route_name(r) == name) return r;
@@ -395,6 +400,8 @@ std::optional<RouteTraffic> route_traffic(Route route, const Weight& weight, con
     } else if (route.family == Family::I8Mma) {
         x_bytes = 1.0 + 8.0 / 64.0;
         x_t     = i8_padded_tokens(tokens);
+    } else if (route.family == Family::Fp8BlockMma) {
+        x_bytes = 1.0 + 4.0 / 128.0; // an E4M3 code a value, an FP32 scale a 128
     }
     const double weight_reads = cdiv(t, tile->tokens);
     // The register MMA holds its operands in registers: each of a CTA's row warps loads the
@@ -418,6 +425,8 @@ std::optional<PreparedRule> prepared_rule(const ResolvedRoute& route, const Weig
         return PreparedRule{R::W4a8Blocks, weight.k};
     case Family::I8Mma:
         return PreparedRule{R::I8Blocks64};
+    case Family::Fp8BlockMma: // quantized at its launch
+        return std::nullopt;
     case Family::GgmlMmq:
         return PreparedRule{R::GgmlQ8_1Mmq, 0, static_cast<std::int32_t>(weight.qtype)};
     case Family::W4a4Mma:

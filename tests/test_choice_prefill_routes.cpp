@@ -456,6 +456,14 @@ int main() {
         // reads a 16-bit weight.
         check(query(rtx4090, "bf16", 4096, 4096, false, 1024, fast) == rt::PlanPrefillKernel::A16,
               "a BF16 linear under fast activations: a 16-bit kernel");
+        // The kernel the call runs, not the one it asks (#1276): an FP8 B128 call on whole
+        // 128-row tiles takes the block-scaled FP8 tile; one whose rows leave a part tile is
+        // demoted to the A16 route (Fp8Layout) and priced as that.
+        check(query(rtx4090, "fp8_e4m3fn_b128_f32", 4096, 4096, false, 1024, fast) ==
+                      rt::PlanPrefillKernel::OtherA8 &&
+                  query(rtx4090, "fp8_e4m3fn_b128_f32", 4160, 4096, false, 1024, fast) ==
+                      rt::PlanPrefillKernel::A16,
+              "FP8 B128: the tile on whole 128-row tiles, the A16 route on a part tile");
     }
     production_choices_replay(fixture);
     measured_points(fixture);

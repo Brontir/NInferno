@@ -4,6 +4,7 @@
 #include "core/measured_boards.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/route_probe.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_analyzer.h"
@@ -71,6 +72,15 @@ std::optional<RouteAnswer> route_probe(const Ask& ask, const Problem& problem,
     if (forced == 1 && allows_w4a4(weight, problem.policy)) {
         const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(
                                            heuristic_w4a4(problem.n, ask.tokens, prefill_band))};
+        if (route_admits(r, weight, problem.policy)) return by_pin(r, "route-probe");
+    }
+    // The block-scaled FP8 tile where the rule would take it (fp8_block_rule): a sweep forcing
+    // quantized activations times the FP8 tile, not the register MMA's A16 decode. Under an A16
+    // prefill pin the workspace holds no FP8 planes (workspace_capacity_bytes), so the probe keeps
+    // the register MMA there.
+    if (forced == 1 && ask.prefill() && route_pins().prefill != PrefillRoute::A16 &&
+        fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens)) {
+        const Route r{Family::Fp8BlockMma, 0};
         if (route_admits(r, weight, problem.policy)) return by_pin(r, "route-probe");
     }
     if (forced == 1 && r8_call(problem, weight, ask.tokens)) {
@@ -442,6 +452,20 @@ std::optional<RouteAnswer> mmq_prefill_gate(const Ask& ask, const Problem& probl
     return RouteAnswer{Route{Family::GgmlMmq, 0}, std::move(e)};
 }
 
+// The block-scaled FP8 tile of a prefill call (#1254, kernel-proposals entry V): the E4M3 MMA at
+// twice the BF16 rate, where the register MMA decodes each code to BF16 on the issue path (C1
+// long prefill +61 % on the RTX 4060 Ti, +63 % on the 5090, +99 % on the 4090). The speed profile
+// (a verify round) keeps the register MMA: its widths were not measured on the tile.
+std::optional<RouteAnswer> fp8_block_rule(const Ask& ask, const Problem& problem,
+                                          const Weight& weight) {
+    if (!ask.prefill() ||
+        !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens))
+        return std::nullopt;
+    const Route r{Family::Fp8BlockMma, 0};
+    if (!route_admits(r, weight, problem.policy)) return std::nullopt;
+    return by_rule(r, "fp8-block-rule");
+}
+
 // The I8 tile of a call from 17 tokens (i8_route: the cost rule over its tiles).
 std::optional<RouteAnswer> i8_rule(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (ask.tokens < kPrefillBandMinTokens) return std::nullopt;
@@ -551,6 +575,7 @@ std::optional<RouteAnswer> scalar_fallback(const Ask&, const Problem&, const Wei
 }
 
 constexpr NamedAuthority kRuleAuthorities[] = {
+    {"fp8-block-rule", fp8_block_rule},
     {"w4a4-rule", w4a4_rule},
     {"vec-rule", vec_kernel_rule},
     {"cost-model", cost_model},

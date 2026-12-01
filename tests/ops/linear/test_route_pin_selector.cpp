@@ -197,10 +197,13 @@ int run_board(const PinBoard& b) {
                                    ? c.tokens >= ops::kPrefillPinMinTokens
                                    : c.tokens <= ops::kDecodePinMaxTokens;
             // Volta's fixed route (tiled, or the HMMA kernel through 32 tokens) acts before a
-            // prefill pin; below 17 tokens a decode pin acts before the HMMA kernel.
+            // prefill pin; below 17 tokens a decode pin acts before the HMMA kernel. The selector
+            // asks it under the case's own profile (route_authorities.cpp volta_tiled: the HMMA
+            // band of 17..32 tokens is the speed profile's; a prefill case takes the tiled route
+            // where its format has one in this build, else the pin acts).
             const bool volta =
                 c.tokens >= generic::kPrefillBandMinTokens &&
-                generic::volta_fixed_route(item.problem, item.w, c.tokens).has_value();
+                generic::volta_fixed_route(item.problem, item.w, c.tokens, !c.prefill).has_value();
             const auto expected =
                 band && !volta
                     ? generic::pinned_family_route(pin, item.problem, item.w, c.tokens, c.prefill)

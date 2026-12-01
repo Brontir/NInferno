@@ -25,6 +25,7 @@
 #include "ops/generic/codec_traits.h"
 #include "ops/generic/compiled_codecs.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/generic_i8_schedules.h"
@@ -1695,6 +1696,11 @@ DeviceFeatures route_requires(Route route) {
         f.mma_bf16        = true;
         f.mma_bf16_native = true;
         return f;
+    case Family::Fp8BlockMma: // m16n8k32 E4M3, cp.async: sm_89 on
+        f.mma_bf16        = true;
+        f.mma_bf16_native = true;
+        f.mma_fp8         = true;
+        return f;
     }
     return f;
 }
@@ -1855,6 +1861,26 @@ ScheduleRefusal staged_refusal(int index, const Weight& w) {
     return ScheduleRefusal::None;
 }
 
+int fp8_block_schedule_count() noexcept { return 1; }
+
+ScheduleRefusal fp8_block_refusal(int index, const Weight& w, LinearPolicy policy) {
+    if (index < 0 || index >= fp8_block_schedule_count()) return ScheduleRefusal::NotDeclared;
+    if (!supports(w) || w.qtype != QType::FP8_E4M3FN_B128_F32) return ScheduleRefusal::Format;
+    // --activations exact, or a probe of the A16 path: the E4M3 activations are not the policy's.
+    if (!allows_a8(policy) || route_probe_state.quantized_act == 0) return ScheduleRefusal::Policy;
+    const Route route{Family::Fp8BlockMma, static_cast<std::uint8_t>(index)};
+    if (!has_features(current_features(), route_requires(route))) {
+        return ScheduleRefusal::Instruction;
+    }
+    // The tile reads a 128-value K block of codes as 16-byte copies of rows in K order.
+    if (w.k_order != nullptr || w.qdata == nullptr || w.scales == nullptr ||
+        !aligned_to(w.qdata, 16)) {
+        return ScheduleRefusal::Alignment;
+    }
+    if (w.k <= 0 || (w.k % kFp8BlockK) != 0) return ScheduleRefusal::Extent;
+    return ScheduleRefusal::None;
+}
+
 ScheduleRefusal i8_refusal(int index, const Weight& w, LinearPolicy policy) {
     if (index < 0 || index >= i8_schedule_count()) return ScheduleRefusal::NotDeclared;
     if (!supports(w) || !i8_format(w.qtype)) return ScheduleRefusal::Format;
@@ -1979,6 +2005,9 @@ bool route_admits(Route route, const Weight& w, LinearPolicy policy) {
     if (route.family == Family::I8Mma) {
         return i8_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
+    if (route.family == Family::Fp8BlockMma) {
+        return fp8_block_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
+    }
     if (route.family == Family::W4a4Mma) {
         return w4a4_refusal(route.schedule, w, policy) == ScheduleRefusal::None;
     }
@@ -2028,6 +2057,8 @@ bool route_is_token_invariant(Route route) {
     case Family::GgmlVec: // a lane's slices and one butterfly per token, whatever T
         return true;
     case Family::I8Mma: // K groups ascending, never split: a token's sums are its own
+        return true;
+    case Family::Fp8BlockMma: // a token's E4M3 codes and scales are its own, K blocks ascending
         return true;
     }
     return false;
