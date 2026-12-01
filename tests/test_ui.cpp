@@ -424,13 +424,13 @@ void test_launch() {
         // Gemma 4's tune needs ninferno-gemma4 beside ninferno-serve (a source build); without it
         // the request is refused with the reason, not started.
         try {
-            (void)make_tune(options, {.artifact = ninferno::utf8_path(artifact), .engine = "gemma4",
-                                      .gpu = 0});
+            (void)make_tune(
+                options, {.artifact = ninferno::utf8_path(artifact), .engine = "gemma4", .gpu = 0});
             check(false, "tune: Gemma 4 without ninferno-gemma4 accepted");
         } catch (const std::invalid_argument&) {}
         {
-            UiOptions source = options;
-            source.serve_binary = scratch.path() / "ninferno-serve";
+            UiOptions source                = options;
+            source.serve_binary             = scratch.path() / "ninferno-serve";
             std::filesystem::path gemma_bin = scratch.path() / "ninferno-gemma4";
 #ifdef _WIN32
             gemma_bin += ".exe";

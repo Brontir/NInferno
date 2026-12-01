@@ -607,7 +607,8 @@ LaunchSpec make_tune(const UiOptions& options, const TuneRequest& request, const
         }
         spec.argv = {gemma.string(), request.artifact, "spec-tune", "--budget-seconds", "120"};
     } else {
-        // ninferno-serve's own spec-tune (a release's ninferno-serve passes it to the GPU's engine).
+        // ninferno-serve's own spec-tune (a release's ninferno-serve passes it to the GPU's
+        // engine).
         spec.argv = {options.serve_binary.string(), "spec-tune", request.artifact,
                      "--budget-seconds", "120"};
     }
