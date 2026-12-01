@@ -349,7 +349,7 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
   cannot tell two codecs apart (within the estimate's resolution, about 2 %) it keeps the more
   accurate one. On Ada it can therefore keep BF16 where a narrower KV decodes faster on long
   prompts: Qwen3-8B on an RTX 4070 Ti decodes 22 % faster with `fp8` at 21K tokens of context, and
-  Qwen3.5-9B 3.3 % faster with `int8` at 24K ([#1296](https://github.com/Brontir/NInferno/issues/1296)).
+  Qwen3.5-9B 3.3 % faster with `int8` (and an f16 state) at 24K ([#1296](https://github.com/Brontir/NInferno/issues/1296)).
   For mostly long-context work pass `--kv-dtype int8` (or `fp8` where the family offers it); the
   `choice |` line names what `auto` took and why.
 - Gemma 4 takes `bf16` or `fp8`. With `fp8`, the full-attention layers' page pool holds one-byte codes
