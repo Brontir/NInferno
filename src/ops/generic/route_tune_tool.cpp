@@ -827,9 +827,10 @@ int route_tune_main(int argc, char** argv) {
             // timed width (route_table.cpp speed_band reads a class the same way).
             std::sort(winners.begin(), winners.end(),
                       [](const auto& a, const auto& b) { return a.first < b.first; });
-            winners.erase(std::unique(winners.begin(), winners.end(),
-                                      [](const auto& a, const auto& b) { return a.first == b.first; }),
-                          winners.end());
+            winners.erase(
+                std::unique(winners.begin(), winners.end(),
+                            [](const auto& a, const auto& b) { return a.first == b.first; }),
+                winners.end());
             std::vector<std::pair<std::int32_t, generic::Route>> starts;
             for (std::size_t i = 0; i < winners.size(); ++i) {
                 const std::int32_t t = winners[i].first;
@@ -840,7 +841,8 @@ int route_tune_main(int argc, char** argv) {
                 const std::int32_t top   = generic::width_class_top(t);
                 const std::int32_t first = generic::width_class_first(top);
                 std::size_t pick         = i;
-                while (i + 1 < winners.size() && generic::width_class_top(winners[i + 1].first) == top) {
+                while (i + 1 < winners.size() &&
+                       generic::width_class_top(winners[i + 1].first) == top) {
                     ++i;
                     if (winners[pick].first != top) pick = i;
                 }
