@@ -502,12 +502,18 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // exp (#1291 visit law): NINFERNO_LAW_VISIT caps the ceiling at the die's rate for the bytes
     // of a row the CTA's K warps visit together (B x a quad's 4 lanes x a lane's load bytes, the
     // SASS wldg facts); NINFERNO_LAW_G0 drops the pattern term.
-    static const bool visit_on = std::getenv("NINFERNO_LAW_VISIT") != nullptr;
-    static const bool g0       = std::getenv("NINFERNO_LAW_G0") != nullptr;
-    double visit_frac          = 1.0;
-    if (visit_on && !c.visit.empty() && r.loop->stream->loads > 0) {
-        const double lane = static_cast<double>(r.loop->stream->bytes) / r.loop->stream->loads;
-        const double vb   = std::min(256.0, B * 4.0 * lane);
+    static const bool visit_on    = std::getenv("NINFERNO_LAW_VISIT") != nullptr;
+    static const bool g0          = std::getenv("NINFERNO_LAW_G0") != nullptr;
+    double visit_frac             = 1.0;
+    static const bool visit_kiter = std::getenv("NINFERNO_LAW_VISIT_K") != nullptr;
+    if (visit_on && !c.visit.empty() && (visit_kiter ? kiter > 0 : r.loop->stream->loads > 0)) {
+        // a warp's bytes of a row an iteration (K values x bytes a K value of a row), or a quad's
+        // load bytes (4 lanes x a lane's wldg bytes); B warps on K take adjacent iterations
+        const double lane = r.loop->stream->loads > 0
+                                ? static_cast<double>(r.loop->stream->bytes) / r.loop->stream->loads
+                                : 0.0;
+        const double vb =
+            std::min(256.0, visit_kiter ? B * kiter * pitch / (sets * k) : B * 4.0 * lane);
         for (std::size_t i = 1; i < c.visit.size(); ++i)
             if (vb <= c.visit[i].first) {
                 const auto &p = c.visit[i - 1], &q = c.visit[i];
