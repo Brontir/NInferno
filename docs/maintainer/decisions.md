@@ -3453,5 +3453,5 @@ width_class_top`, `route_table.cpp speed_band`); a claiming entry keeps its exac
 past it by the class, 3.8k -> 0.96k speed bands past T = 64.
 
 **Not changed.** The prefill profile's bands and routes; R8 and MoE plan bands; the dense tuner's entries; the rules and
-the cost model at T >= 17 (its constants listed as Fitted in `route_cost_constants.h`); routes/pick (pick.py's fitted
-law, #1229).
+the cost model at T >= 17 (its constants listed as Fitted in `route_cost_constants.h`). routes/pick (pick.py's fitted
+law) went in decision 105.

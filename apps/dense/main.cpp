@@ -227,7 +227,7 @@ int main(int argc, char** argv) {
             }
             std::sort(prefill_s.begin(), prefill_s.end());
             std::sort(decode_s.begin(), decode_s.end());
-            // The route table the run read (its file, what it borrowed, the predicted bands):
+            // The route table the run read (its file, what it borrowed, the predicted MoE plans):
             // which data an A/B arm of another --route-dir actually ran.
             std::string routes = ninferno::ops::route_table_status().message;
             std::string escaped;

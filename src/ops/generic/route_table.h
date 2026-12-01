@@ -94,23 +94,10 @@ struct TableAnswer {
     std::string gpu_class;
     std::string lender;
     double lender_distance = 0;
-    // A band of the analyzer's predicted overlay (RouteTableStatus::predicted_path), not a
-    // measured table's: its evidence kind is Predicted.
-    bool predicted = false;
 };
 
-// `with_predicted` false: the table's own or borrowed entry only, the overlay's band skipped (the
-// route-table authority's retry when the band's route is not admitted here, #1068).
 [[nodiscard]] std::optional<TableAnswer> table_route_answer(const Problem& problem,
-                                                            std::int32_t tokens, bool prefill,
-                                                            bool with_predicted = true);
-
-// The analyzer's predicted band alone (routes/pick, T 9-32), whatever this board's table holds: for
-// the int8 calls of T 17-32 the table stands aside for (route_authorities a8_wide_call), whose
-// route the cost model chose among both activation classes; the file's band was priced among both
-// too, and a measured entry holds A16 schedules only (#785). None under the Legacy policy.
-[[nodiscard]] std::optional<TableAnswer> table_predicted_answer(const Problem& problem,
-                                                                std::int32_t tokens);
+                                                            std::int32_t tokens, bool prefill);
 
 // Whether a claiming entry (RouteEntry::claim) holds the exact problem and a route for this call
 // under an A16Only policy: then the generic path computes it even though its shape has a

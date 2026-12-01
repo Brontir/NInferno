@@ -714,12 +714,7 @@ const std::map<std::string_view, std::string_view> kUnreached = {
                    "(tuned_dense_route: substituted_foreign_class) and no tune runs here"},
     {"dense-tune-prefill-band", "the same tuner's bands, the same refusal for a substituted board"},
 };
-const std::map<std::string_view, std::string_view> kUnreachedKinds = {
-    {"predicted",
-     "a routes/pick band answers on a board past kCarryDistance of every table, which no "
-     "kFactsBoards board is, or in a gap of a tabled board's own table, which the walk's "
-     "shapes need not hit (test_route_table --shipped-picks reads each file, #1068)"},
-};
+const std::map<std::string_view, std::string_view> kUnreachedKinds = {};
 
 // What this build leaves unreached on top of kUnreached, read from the build and never from an arch
 // number: the W4A4 rule answers only where a W4A4 MMA kernel is compiled in (w4a4_schedule_count
@@ -909,24 +904,6 @@ int run_board(const generic::FactsBoard& b, const std::set<std::string_view>& na
 
 } // namespace
 
-// The tuner keeps a predicted band's route unless the timed best beats that route's own time by
-// the margin (#1074): a 1 % win within noise keeps it, a 5 % one replaces it.
-void check_tuned_over_prediction() {
-    constexpr generic::Route predicted{generic::Family::RegisterMma, 1};
-    constexpr generic::Route other{generic::Family::RegisterMma, 2};
-    constexpr double kMargin = 0.97;
-    if (!(generic::tuned_over_prediction(predicted, 100.0, other, 99.0, kMargin) == predicted)) {
-        fail("tuned_over_prediction: a 1 % win replaced the predicted route");
-    }
-    if (!(generic::tuned_over_prediction(predicted, 100.0, other, 95.0, kMargin) == other)) {
-        fail("tuned_over_prediction: a 5 % win kept the predicted route");
-    }
-    if (!(generic::tuned_over_prediction(predicted, 100.0, predicted, 100.0, kMargin) ==
-          predicted)) {
-        fail("tuned_over_prediction: the predicted route itself not kept");
-    }
-}
-
 int main() {
     try {
         const auto names = listed_sources();
@@ -936,7 +913,6 @@ int main() {
         check_known();
         check_analyzer_walk();
         check_incomplete_gate();
-        check_tuned_over_prediction();
         for (const generic::FactsBoard& b : generic::kFactsBoards) run_board(b, names);
         check_coverage(names);
     } catch (const std::exception& error) {

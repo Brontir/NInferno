@@ -308,7 +308,7 @@ SWEEP_STAGES = ("rmma.m1.n1.w1x4", "rmma.m1.n1.w1x8", "rmma.m1.n1.w2x2", "rmma.m
 # passed a sealed grid against production auto under the rule mean < auto and max <= auto + 2 points (the frozen
 # grids and their scores: the issue's comments). A board or a geometry joins only after its own sealed grid passes.
 # "class" is the board's device class id (DeviceClass::id(), the route lookup's route_gpu_class), so a cut-down
-# chip names its SM count; the file name spells its ':' as '-' (route_table_file_name), as routes/pick does.
+# chip names its SM count; the file name spells its ':' as '-' (route_table_file_name), as routes/*.json do.
 # The product's mixed expert banks (gate/up : down) of the K-quant mixes, Q4_K in fragment order (q4_kf).
 MIXED_FRAG = (("q3_k", "q4_kf"), ("q4_kf", "q6_k"), ("q5_k", "q6_k"))
 PICKS = {

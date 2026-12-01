@@ -92,8 +92,6 @@ struct Table {
     std::unordered_set<std::uint64_t> problems;                           // every entry's key
     std::unordered_map<std::uint64_t, RouteEntry> generic;                // bands / prefill
     std::unordered_map<std::uint64_t, std::vector<RouteAsBand>> route_as; // shape-owned tables
-    // The analyzer's predicted bands (routes/pick/<class>.json; read_predicted), per problem.
-    std::unordered_map<std::uint64_t, std::vector<RouteBand>> predicted;
     // The expert-call law's MoE picks (routes/moe_pick/<class>.json; read_moe_predicted), per
     // layer and the banks' layouts it priced (gate/up, down in ggml_frag_v1): decode bands only
     // (T 1-8).
@@ -386,109 +384,6 @@ std::shared_ptr<Table> parse_table(const std::string& path) {
     return table;
 }
 
-// The widths an overlay band may hold: the T 9-32 calls the analyzer's pick was scored on (the
-// left-out cards' decode and verify widths, and the narrow prefill chunks of T 17-32 on the compute
-// capabilities pick.py's VERIFIED_T17 names, tools/route_pick/README.md; #785).
-// The band starts above the widths pick.py does not price (T <= 8: vec, R8) and ends with the
-// narrow band, below which the cost model answered the T 17-32 calls 15-27 % slow on Ada (#785).
-constexpr std::int32_t kPredictedMinTokens = 9;
-constexpr std::int32_t kPredictedMaxTokens = 32;
-// 8: the widest vec and R8 call pick.py leaves out (generic_gemm.h kGgmlVecMaxTokens).
-static_assert(kPredictedMinTokens > 8 && kPredictedMinTokens <= kPredictedMaxTokens,
-              "a predicted band starts above the vec and R8 widths (T <= 8), which pick.py does "
-              "not price, and ends at the widest verify");
-// The engine's analyzer prices T 1-8 at the call (route_analyzer.h), below the predicted bands.
-static_assert(route_analyzer::kMaxTokens < kPredictedMinTokens,
-              "the analyzer's widths end below the predicted bands: one answer a width");
-
-// A ninferno-route-pick/2 file (tools/route_pick/gen.py) into `table.predicted`: its class must
-// be this device's own (gpu.class), each entry an A16 problem of the generic path with bands
-// inside T 9-32 (no prefill route, no claim, no route_as, no ranked list: T 1-8 is the engine's
-// analyzer), routes this build names. A refused file is an error: it is this device's own file.
-void read_predicted(const std::string& path, Table& table) {
-    std::ifstream in(path_from_utf8(path), std::ios::binary);
-    if (!in) throw std::runtime_error("route pick: cannot open " + path);
-    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (in.bad()) throw std::runtime_error("route pick: cannot read " + path);
-    try {
-        const Json root = Json::parse(bytes);
-        if (!root.is_object() || root.value("schema", std::string{}) != "ninferno-route-pick/2") {
-            throw std::runtime_error("route pick: " + path + " is not ninferno-route-pick/2");
-        }
-        const std::string cls = root.at("gpu").at("class").get<std::string>();
-        if (cls != route_gpu_class()) {
-            throw std::runtime_error("route pick: " + path + " is for " + cls +
-                                     ", this device is " + route_gpu_class());
-        }
-        // The board the bands were priced for (gpu.pci_id's registry row). A class holds boards of
-        // other memory too (the RTX A4000 beside the 3070 Ti, the Tesla T4 beside the 2070 SUPER):
-        // those read none of the bands, which pick.py priced over another board's facts.
-        const std::string id = root.at("gpu").at("pci_id").get<std::string>();
-        const auto pci       = parse_pci_id(id);
-        if (!pci) {
-            throw std::runtime_error("route pick: " + path + ": gpu.pci_id \"" + id +
-                                     "\" is not a PCI product id");
-        }
-        const auto priced = measured::find_board_of_pci(*pci);
-        if (!priced) {
-            throw std::runtime_error("route pick: " + path + ": gpu.pci_id " + id +
-                                     " is no board of the registry");
-        }
-        const Board here = board_of(device_class());
-        if (!(here.dram_gbps > 0) || !(priced->dram_gbps > 0) ||
-            board_distance(here, *priced) != 0.0) {
-            table.status.predicted_skipped = path + " (priced for " + id + ", another board)";
-            return;
-        }
-        std::size_t entries = 0;
-        std::unordered_set<std::uint64_t> seen;
-        for (const Json& e : root.at("entries")) {
-            const std::string where = path + " entry " + e.dump();
-            const auto q            = parse_qtype(e.at("format").get<std::string>());
-            const auto compute      = parse_compute(e.at("compute").get<std::string>());
-            const auto epi          = parse_epilogue(e.value("epilogue", std::string("store")));
-            const auto n            = e.at("n").get<std::int32_t>();
-            const auto k            = e.at("k").get<std::int32_t>();
-            if (!q || !compute || !epi || n < 1 || k < 1) refuse("a bad key", where);
-            if (*compute != RouteCompute::A16) refuse("a predicted entry that is not a16", where);
-            if (e.contains("prefill") || e.contains("prefill_bands") || e.contains("claim") ||
-                e.contains("route_as")) {
-                refuse("a predicted entry holds bands only", where);
-            }
-            if (e.contains("ranked")) {
-                refuse("a ranked list: T 1-8 is priced by the engine (route_analyzer.cpp), not "
-                       "read from a file",
-                       where);
-            }
-            if (!e.contains("bands")) refuse("a predicted entry without bands", where);
-            const auto key = key_of(*q, *compute, *epi, n, k);
-            if (!seen.insert(key).second) refuse("a duplicate problem", where);
-            {
-                std::vector<RouteBand> bands;
-                for (const Json& b : e.at("bands")) {
-                    bands.push_back({b.at(0).get<std::int32_t>(), b.at(1).get<std::int32_t>(),
-                                     require_route(b.at(2), where)});
-                }
-                check_bands(bands, where);
-                for (const RouteBand& b : bands) {
-                    if (b.t_min < kPredictedMinTokens || b.t_max > kPredictedMaxTokens) {
-                        refuse("a predicted band outside T " + std::to_string(kPredictedMinTokens) +
-                                   "-" + std::to_string(kPredictedMaxTokens),
-                               where);
-                    }
-                }
-                if (!bands.empty()) table.predicted.emplace(key, std::move(bands));
-            }
-            ++entries;
-        }
-        table.status.predicted_entries = entries;
-        table.status.predicted_path    = path;
-        table.status.predicted_sha256  = sha256_hex(std::string_view(bytes));
-    } catch (const nlohmann::json::exception& e) {
-        throw std::runtime_error("route pick: " + path + ": " + e.what());
-    }
-}
-
 // A ninferno-moe-pick/1 file (tools/bench/moe_expert_law.py pick, #987) into
 // `table.moe_predicted`: its class must be this device's own and its gpu.pci_id a board whose facts
 // are this one's (board distance 0: another board of the class reads none of it, the law priced
@@ -759,8 +654,7 @@ DeviceTables& here() {
 void publish_locked(DeviceTables& d, std::shared_ptr<const Table> table) {
     d.table = std::move(table);
     d.has_route_as.store(d.table && !d.table->route_as.empty(), std::memory_order_release);
-    d.has_generic.store(d.table && (!d.table->generic.empty() || !d.table->predicted.empty()),
-                        std::memory_order_release);
+    d.has_generic.store(d.table && !d.table->generic.empty(), std::memory_order_release);
     d.has_moe.store(d.table && (!d.table->moe.empty() || !d.table->moe_predicted.empty()),
                     std::memory_order_release);
     d.settled.store(true, std::memory_order_release);
@@ -782,15 +676,6 @@ RouteTableStatus publish_loaded_locked(DeviceTables& d, std::shared_ptr<Table> t
              : "; " + std::to_string(table->status.borrowed_entries) + " problems and " +
                    std::to_string(table->status.borrowed_moe_layers) +
                    " MoE layers it lacks from the next nearest (" + table->status.borrowed_from +
-                   ")") +
-        (table->status.predicted_skipped.empty()
-             ? ""
-             : "; no predicted bands: " + table->status.predicted_skipped) +
-        (table->status.predicted_path.empty()
-             ? ""
-             : "; " + std::to_string(table->status.predicted_entries) + " problems' T " +
-                   std::to_string(kPredictedMinTokens) + "-" + std::to_string(kPredictedMaxTokens) +
-                   " bands predicted from this board's facts (" + table->status.predicted_path +
                    ")") +
         (table->status.moe_predicted_skipped.empty()
              ? ""
@@ -840,18 +725,6 @@ void ensure_default_locked(DeviceTables& d) {
                 auto nearest = std::move(tables.front());
                 tables.erase(tables.begin());
                 fill_from(*nearest, tables);
-                // The analyzer's file for this board class, where tools/route_pick wrote it
-                // (routes/pick/<class>.json): its bands (T 9-32). Past kCarryDistance the bands
-                // answer ahead of the nearest table (whose answers would all be Transferred or
-                // Borrowed); within it, only the table's gaps: a problem it holds no entry of its
-                // own for, one borrowed by fill_from, or a width its own entry has no band at
-                // (#1068, table_route_answer).
-                const auto pick = path_from_utf8(dir) / "pick" /
-                                  path_from_utf8(route_table_file_name(route_gpu_class()));
-                std::error_code missing;
-                if (std::filesystem::is_regular_file(pick, missing)) {
-                    read_predicted(utf8_path(pick), *nearest);
-                }
                 // The expert-call law's MoE picks for this board (routes/moe_pick/<class>.json,
                 // #987), at any distance: they answer a width the table's entry of the layer does
                 // not, or one an entry lent by another table or a far table answers (moe.cpp
@@ -1004,13 +877,6 @@ std::vector<std::int32_t> route_table_breakpoints(std::int32_t from) {
         for (const RouteBand& band : entry.prefill_bands) {
             add(band.t_min);
             add(static_cast<std::int64_t>(band.t_max) + 1);
-        }
-    }
-    for (const auto& bands : table->predicted | std::views::values) {
-        for (const RouteBand& band : bands) {
-            add(band.t_min);
-            add(static_cast<std::int64_t>(band.t_max) + 1);
-            add_classes(band);
         }
     }
     for (const auto& bands : table->route_as | std::views::values) {
@@ -1197,7 +1063,7 @@ static const RouteBand* speed_band(const std::vector<RouteBand>& bands, std::int
 }
 
 std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32_t tokens,
-                                              bool prefill, bool with_predicted) {
+                                              bool prefill) {
     DeviceTables& d = here();
     if (d.settled.load(std::memory_order_acquire) && !d.has_generic.load(std::memory_order_acquire)) {
         return std::nullopt;
@@ -1216,34 +1082,6 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
         it = table->generic.find(
             key_of(QType::FP8_E4M3FN_ROW_BF16, compute, problem.epilogue, problem.n, problem.k));
     }
-    // The analyzer's predicted band, where the overlay holds one for this problem and width (its
-    // bands lie inside T 9-32; none is read at a prefill width): ahead of the nearest table's entry
-    // past kCarryDistance (where it is Transferred or Borrowed), and in the table's gaps within it
-    // (#1068, below). Not under the Legacy policy: there the table answers as it did before the
-    // overlay, the switch back for a regression report.
-    if (with_predicted && !prefill_width && route_policy() != RoutePolicy::Legacy) {
-        auto p = table->predicted.find(
-            key_of(problem.qtype, compute, problem.epilogue, problem.n, problem.k));
-        // The same fp8 row-F32 fallback as the measured entries below.
-        if (p == table->predicted.end() && problem.qtype == QType::FP8_E4M3FN_ROW_F32) {
-            p = table->predicted.find(key_of(QType::FP8_E4M3FN_ROW_BF16, compute, problem.epilogue,
-                                             problem.n, problem.k));
-        }
-        // Within kCarryDistance the table's own entry (the one the measured path below answers
-        // with, after its fp8 fallback) stands above a prediction where one of its bands covers
-        // this width; a gap (no entry, one borrowed from another board's table by fill_from, or
-        // an own entry with no band at this width) takes the predicted band before the borrowed
-        // one or the ranker (#1068: RTX 3090, Qwen3-8B add linears, +4 %).
-        const bool own_covers = it != table->generic.end() && it->second.lender.empty() &&
-                                speed_band(it->second.bands, tokens, !it->second.claim);
-        const bool gap = table->distance > measured::kCarryDistance || !own_covers;
-        if (p != table->predicted.end() && gap) {
-            if (const RouteBand* band = speed_band(p->second, tokens, true)) {
-                return TableAnswer{band->route, table->distance, table->status.gpu_class, {}, 0,
-                                   true};
-            }
-        }
-    }
     if (it == table->generic.end()) return std::nullopt;
     const RouteEntry& e = it->second;
     const auto answer   = [&](Route route) {
@@ -1260,33 +1098,6 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
     // A claiming entry keeps its exact widths: past them the shape's own kernel runs, which the
     // claim was measured against only where its bands reach (#1290 review).
     if (const RouteBand* band = speed_band(e.bands, tokens, !e.claim)) return answer(band->route);
-    return std::nullopt;
-}
-
-std::optional<TableAnswer> table_predicted_answer(const Problem& problem, std::int32_t tokens) {
-    if (tokens < kPredictedMinTokens || tokens > kPredictedMaxTokens ||
-        route_policy() == RoutePolicy::Legacy) {
-        return std::nullopt;
-    }
-    DeviceTables& d = here();
-    if (d.settled.load(std::memory_order_acquire) &&
-        !d.has_generic.load(std::memory_order_acquire)) {
-        return std::nullopt;
-    }
-    const auto table = active_table(d);
-    if (!table) return std::nullopt;
-    const auto compute = compute_class(problem.qtype, problem.policy);
-    auto p             = table->predicted.find(
-        key_of(problem.qtype, compute, problem.epilogue, problem.n, problem.k));
-    // The same fp8 row-F32 fallback as table_route_answer.
-    if (p == table->predicted.end() && problem.qtype == QType::FP8_E4M3FN_ROW_F32) {
-        p = table->predicted.find(
-            key_of(QType::FP8_E4M3FN_ROW_BF16, compute, problem.epilogue, problem.n, problem.k));
-    }
-    if (p == table->predicted.end()) return std::nullopt;
-    if (const RouteBand* band = speed_band(p->second, tokens, true)) {
-        return TableAnswer{band->route, table->distance, table->status.gpu_class, {}, 0, true};
-    }
     return std::nullopt;
 }
 
@@ -1310,8 +1121,7 @@ bool table_claims(const Problem& problem, std::int32_t tokens, bool prefill) {
         table->generic.find(key_of(problem.qtype, compute, problem.epilogue, problem.n, problem.k));
     if (it == table->generic.end() || !it->second.claim) return false;
     const auto answer = table_route_answer(problem, tokens, prefill);
-    // A predicted band never claims: it was not compared with the shape's own kernel anywhere.
-    if (!answer || answer->predicted) return false;
+    if (!answer) return false;
     // --route-policy evidence (#614 F1): a claim measured on another board (a Transferred nearest
     // table; a Borrowed entry, which fill_from never lets claim) does not move the call off its
     // shape's own kernel. Its route was compared with that kernel on the other board only, and
@@ -1324,8 +1134,6 @@ bool table_claims(const Problem& problem, std::int32_t tokens, bool prefill) {
 bool table_route_kept(const Problem& problem, std::int32_t tokens, bool prefill, Route ranked) {
     const auto answer = table_route_answer(problem, tokens, prefill);
     if (!answer) return false;
-    // A Predicted band (routes/pick) yields to the tuner's entry: the tuner times the width.
-    if (answer->predicted) return false;
     return !policy_demotes(route_policy(),
                            table_evidence_kind(!answer->lender.empty(), answer->distance)) ||
            keeps_mmq_boundary(answer->route, ranked, tokens);

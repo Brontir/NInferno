@@ -9,8 +9,7 @@ the loader answers it: the bands through T = 64 as they are (cut at 64), then on
 class, adjacent bands of one route merged; the loader answers every width the same before and
 after. A claiming entry ("claim") keeps its exact widths, as the loader reads it. evidence_us rows
 stay (route_table_prune.py reads them only as the entry's gain). Prefill bands, "prefill" routes,
-R8 and MoE bands are not speed bands of the generic path and stay as they are; the predicted
-overlays (routes/pick, T 9-32) are exact widths already.
+R8 and MoE bands are not speed bands of the generic path and stay as they are.
 
     route_table_classes.py [--check] [FILE ...]   (default: routes/*.json)
 

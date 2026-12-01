@@ -156,9 +156,7 @@ record.
 `ninferno-serve route-tune`) sets the generic selector's precedence over evidence (#614 F1,
 `src/ops/generic/route_authorities.h`). `evidence`, the default since #614 F2, is the release's
 selection (`ninferno_selector_golden_test` holds it); `legacy` is the selection before F2: the
-first authority that answers decides, and the analyzer's predicted bands (`routes/pick`, #1066) are
-not read, so a board of a pick-file class answers from its nearest table as before them. Nor are the
-expert-call law's MoE plans (`routes/moe_pick/<class>.json`, written by
+first authority that answers decides, and the expert-call law's MoE plans (`routes/moe_pick/<class>.json`, written by
 `tools/bench/moe_expert_law.py pick`, #987): under `evidence` they answer a grouped MoE layer at
 decode widths (T 1-8) where the board's table holds no entry for the layer measured on this board
 or a near one (an entry lent by another table, or of a far table, yields to them), for the banks'
