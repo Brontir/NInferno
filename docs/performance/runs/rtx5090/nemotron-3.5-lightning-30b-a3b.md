@@ -23,7 +23,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | mtp ×3 | auto | fast | 14,587 | 547 | 488 | 860 | 1,077 | 2026-10-21 |
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | off | auto | fast | 15,404 | 356 | 377 | 807 | 973 | 2026-10-21 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | off | auto | fast | 19,508 | 400 | 421 | 883 | 1,036 | 2026-12-01 |
 
 ## Against other engines
 
@@ -77,7 +77,8 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5090: driver 595.84, CUDA 13.2, power limit 575 W.
-- NInferno 0.1.0.
+- NVIDIA GeForce RTX 5090: driver 615.71.09, power limit 575 W.
+- NInferno 0.1.0, 0.1.0-dev.20261201.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

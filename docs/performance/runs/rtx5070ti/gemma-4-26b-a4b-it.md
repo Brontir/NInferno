@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 359 tok/s:
+One stream, 362 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 4
 ```
 
-8 concurrent chats, 906 tok/s over all streams:
+8 concurrent chats, 897 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 4 --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×4 | auto | fast | 6,978 | 340 | 359 | 711 | 906 | 2026-11-08 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto | fast | 6,982 | 231 | 248 | 535 | 637 | 2026-11-08 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×4 | auto | fast | 7,858 | 340 | 362 | 678 | 897 | 2026-12-01 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto | fast | 7,851 | 228 | 246 | 552 | 644 | 2026-12-01 |
 
 ## Against other engines
 
@@ -79,7 +79,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5070ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5070 Ti: driver 615.71.09, power limit 300 W.
-- NInferno 0.1.0.
+- NInferno 0.1.0-dev.20261201.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

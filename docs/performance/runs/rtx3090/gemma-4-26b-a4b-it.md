@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 234 tok/s:
+One stream, 271 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 6
 ```
 
-4 concurrent chats, 497 tok/s over all streams:
+4 concurrent chats, 533 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 6 --max-concurrency 4
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×6 | auto | fast | 5,210 | 223 | 234 | 497 | – | 2026-10-19 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 5,169 | 155 | 174 | 341 | 440 | 2026-10-19 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×6 | auto | fast | 5,537 | 253 | 271 | 533 | – | 2026-12-01 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 5,468 | 163 | 181 | 386 | 481 | 2026-12-01 |
 
 ## Against other engines
 
@@ -105,8 +105,8 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 3090: driver 580.159.03, CUDA 13.0, power limit 350 W.
-- NInferno 0.1.0.
+- NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
+- NInferno 0.1.0-dev.20261201.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

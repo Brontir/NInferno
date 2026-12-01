@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 86.1 tok/s:
+One stream, 98.5 tok/s:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash --draft-tokens 7
 ```
 
-8 concurrent chats, 262 tok/s over all streams:
+8 concurrent chats, 269 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto | fast | 1,528 | 89.4 | 86.1 | 196 | 262 | 2026-10-20 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto | fast | 1,563 | 48.6 | 49.9 | 139 | 213 | 2026-10-20 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto | fast | 1,570 | 98.9 | 98.5 | 227 | 269 | 2026-12-01 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto | fast | 1,599 | 50.5 | 51.6 | 160 | 243 | 2026-12-01 |
 
 ## Against other engines
 
@@ -59,8 +59,8 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 3090: driver 580.159.03, CUDA 13.0, power limit 350 W.
-- NInferno 0.1.0.
+- NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
+- NInferno 0.1.0-dev.20261201.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

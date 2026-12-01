@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 151 tok/s:
+One stream, 204 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 10
 ```
 
-8 concurrent chats, 416 tok/s over all streams:
+8 concurrent chats, 620 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 10 --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto | fast | 3,078 | 133 | 151 | 416 | 416 | 2026-10-19 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 3,048 | 71.3 | 76.3 | 217 | 313 | 2026-10-19 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto | fast | 3,171 | 184 | 204 | 494 | 620 | 2026-12-01 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 3,149 | 73.2 | 77.2 | 244 | 368 | 2026-12-01 |
 
 ## Against other engines
 
@@ -66,8 +66,8 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 5090: driver 595.84, CUDA 13.2, power limit 575 W.
-- NInferno 0.1.0.
+- NVIDIA GeForce RTX 5090: driver 615.71.09, power limit 575 W.
+- NInferno 0.1.0-dev.20261201.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
