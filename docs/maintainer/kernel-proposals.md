@@ -1197,7 +1197,10 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - The prediction was wrong on the low side: the A16 register MMA was further from its peak at
     prefill than the law assumed, and the FP8 tile runs 2.1-2.4x it.
 - **Byte rule.** Bounded error, not exact (E4M3 activations): `check_fp8_block_a8` bounds the
-  relative error at 0.05 (SwiGLU 0.07), activation magnitudes from 2^-4 to 2^4 a block.
+  relative error at 0.05 (SwiGLU 0.07), activation magnitudes from 2^-4 to 2^4 a block. KLD of
+  the model on the quick corpus (`ninferno-perplexity`, Qwen3-8B-FP8, context 4096, stride
+  2048; RTX 4060 Ti at 56589ea44, this tile against the exact reference): mean KLD 0.0031,
+  median 0.0008, p99 0.035; top-1 agreement 97.8 %; PPL ratio 1.0011.
 - **Decision.** Kept, as an intercept in `generic::run`; its route on the selector side (describe,
   goldens, manifests) is #1265.
 
