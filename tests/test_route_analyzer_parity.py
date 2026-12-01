@@ -4,7 +4,7 @@ route tables list (store, add, SwiGLU) and a set of shapes no table lists (a new
 same candidate routes in the same order and every price within 1e-9 relative. The C++ law is the product's; the
 Python stays the lab's copy until the exam tools read the C++ one.
 
-    python3 tests/test_route_analyzer_parity.py <ninferno-serve>"""
+    python3 tests/test_route_analyzer_parity.py <ninferno_route_analyzer_host or ninferno-serve>"""
 import json
 import math
 import os
