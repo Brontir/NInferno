@@ -557,6 +557,30 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
             if (tail > 0) noted("round (tail)", 1, part(tail), tail);
         }
     }
+    // exp (#1291, NINFERNO_LAW_PIPE): the SMs drift apart over the rounds, so one SM's code outside
+    // the loop overlaps the others' streams: the launch takes the larger of the rounds' bytes and
+    // an SM's CTA lives (its K trips at the round's trip plus the code outside the loop), summed.
+    static const int pipe =
+        std::getenv("NINFERNO_LAW_PIPE") ? std::atoi(std::getenv("NINFERNO_LAW_PIPE")) : 0;
+    if (pipe > 0) {
+        double bytes_sum = 0, life_sum = 0, add_sum = 0;
+        const auto acc = [&](double cps, double nc, double times) {
+            const double x              = share_of(cps, nc);
+            const auto [bytes, outside] = sides(cps, nc, out);
+            bytes_sum += times * bytes;
+            life_sum += times * (trips * trip_at(cps, nc, x) + out);
+            add_sum += times * (bytes + outside);
+        };
+        if (nfull < 1) {
+            acc(part(ctas), tail, 1.0);
+        } else {
+            acc(occ, slots, nfull);
+            if (tail > 0) acc(part(tail), tail, 1.0);
+        }
+        // pipe 1: max(bytes, lives); pipe 2: never above the synchronized sum
+        const double t = std::max(bytes_sum, life_sum);
+        return ln + (pipe == 2 ? std::min(t, add_sum) : t);
+    }
     if (nfull < 1) return ln + rnd(part(ctas), tail, out);
     return ln + rnd(occ, slots, out) + (nfull - 1.0) * rnd(occ, slots, out) +
            (tail > 0 ? rnd(part(tail), tail, out) : 0.0);
