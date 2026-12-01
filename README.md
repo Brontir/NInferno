@@ -2,7 +2,7 @@
 
 **Fast LLM inference on the NVIDIA GPU you already own.**
 
-> **Public beta (0.1.0-beta).** NInferno runs every day on the cards in our lab, but this is its
+> **Public beta (0.1.0-beta.1).** NInferno runs every day on the cards in our lab, but this is its
 > first public release: expect rough edges on other cards and setups. If something breaks or runs
 > slower than the tables below say, please [open an issue](https://github.com/Brontir/NInferno/issues)
 > with `ninferno-serve --version` and the startup log.
@@ -22,7 +22,7 @@ depending on the model and the task ([measured](docs/performance/README.md)).
 - **GPUs:** NVIDIA only: GeForce RTX 20 to 50, RTX PRO and workstation cards, V100, T4, A10, A100,
   L4, L40S. H100, H200, B200 and B300 have their own engines in the release, but nobody has run
   them on those cards yet.
-- **Models:** Qwen3.5, 3.6 and 3.8, Gemma 4, gpt-oss, Nemotron 3.5 and Muse Glimmer, and fine-tunes of those
+- **Models:** Qwen3.5, 3.6 and 3.8, Gemma 4, gpt-oss, Nemotron 3.5, Muse Glimmer and Inkling 2, and fine-tunes of those
   architectures with their weights merged, as published on Hugging Face: GGUF, NVFP4, MXFP4, FP8, AWQ,
   GPTQ. Llama, Mistral, Qwen2/3, Phi-3, Gemma 3 and similar decoders run on a generic path that is
   less tuned; other architectures are refused at start.
@@ -77,7 +77,7 @@ pull request, and a second Claude model reviews it independently.
 
 So don't take our word for it: changes are checked against bit-exact reference outputs (selector goldens, exact-mode
 tests) and against our exact mode by perplexity and KL divergence, and kernel or selection changes
-are measured end to end on the GPUs they affect, out of the nine cards of six generations in our lab,
+are measured end to end on the GPUs they affect, on the cards of five generations (Volta to Blackwell) in our lab,
 before they are merged. Measurements are published with the commands that
 produced them, and the [measurement kit](docs/maintainer/user-measurement-kit.md) lets you check them
 on your own card. If something does not hold up, please open an issue.
@@ -113,6 +113,7 @@ are downloaded from Hugging Face only when you name one.
 | gpt-oss | gpt-oss-20b (MoE) | DFlash | text |
 | Nemotron 3.5 | Nemotron 3.5 Lightning 30B-A3B (MoE) | MTP | text |
 | Muse Glimmer | Muse Glimmer 30B | DFlash | text |
+| Inkling 2 | Inkling-2-Mini (MoE) | none yet | text |
 
 - **Weights:** each model runs as published on Hugging Face (GGUF, NVFP4, MXFP4, FP8, AWQ,
   GPTQ), and so do its fine-tunes. A quantization the engine cannot read is refused at start,
@@ -123,7 +124,7 @@ are downloaded from Hugging Face only when you name one.
 - **Speculative decoding:** the full model checks every drafted token. `--activations exact`
   makes the output identical whatever the load, batch or draft, at some speed
   ([quality checks](docs/perplexity.md)).
-- **KV cache:** BF16 or FP8 for every family; Qwen also INT8, NVFP4 and K8V4 (8-bit keys, 4-bit
+- **KV cache:** BF16 or FP8 for every family but Inkling 2 (BF16 only); Qwen also INT8, NVFP4 and K8V4 (8-bit keys, 4-bit
   values).
 
 ### By GPU generation
@@ -285,8 +286,8 @@ ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters \
 
 ### 5. Precision: fast or exact
 
-Left to itself, NInferno picks **fast** unless exact costs under about 11 % of a typical request's time
-(and it picks exact on a GPU generation it has no lab measurements for). Fast means: on wide calls (prompt processing, batched speculative verify) it
+Left to itself, NInferno runs **fast**; on Ada cards (RTX 40, L4, L40S) it weighs what exact would
+cost for the model and takes exact where that cost is small. Fast means: on wide calls (prompt processing, batched speculative verify) it
 encodes activations to 8 bits, or 4 bits for NVFP4 weights, and takes an 8-bit or smaller KV cache where
 that leaves room for more context. The output is close to the reference but not bit-identical, and it
 can change slightly with the load. **Exact** keeps 16-bit activations: the same
@@ -296,11 +297,12 @@ prompt gives the same tokens whatever else is running, at some cost in speed and
   everywhere" or Auto before Start; "What another value would change"
   shows the speed, context and accuracy (KLD) each choice gives on your GPU.
 - **Command line:** `--activations exact` (with `--kv-dtype bf16` for the cache), or
-  `--activations int8` for a middle ground on Qwen. [CLI: activation precision](docs/cli.md#activation-precision)
+  `--activations int8` (8 bits everywhere: between exact and fast for NVFP4 checkpoints, the same
+  speed as fast on K-quants). [CLI: activation precision](docs/cli.md#activation-precision)
   has the details.
 - **The quantization** matters more than either mode. On a small card the automatic choice may take
   a 2- or 3-bit quant (UD-IQ2_XXS, UD-IQ3_XXS) to fit the model at all; pass `--quant` for a larger one
-  and a shorter context. [Perplexity evaluation](docs/perplexity.md) shows how to measure the
+  and a shorter context. [Perplexity evaluation](docs/perplexity.md) (a source build's `ninferno-perplexity`) shows how to measure the
   difference on your own prompts.
 
 ### Build it yourself

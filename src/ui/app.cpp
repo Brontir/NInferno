@@ -595,11 +595,21 @@ LaunchSpec make_tune(const UiOptions& options, const TuneRequest& request, const
     spec.model = fs::path(request.artifact).filename().string();
     spec.gpu   = request.gpu;
     if (request.engine == "gemma4") {
-        spec.argv = {(bin / "ninferno-gemma4").string(), request.artifact, "spec-tune",
-                     "--budget-seconds", "120"};
+        // Gemma 4's tune is ninferno-gemma4's, a program only a source build has: a release ships
+        // ninferno-serve alone, so the page says so instead of starting a missing program.
+        fs::path gemma = bin / "ninferno-gemma4";
+#ifdef _WIN32
+        gemma += ".exe";
+#endif
+        if (!fs::is_regular_file(gemma, ec)) {
+            throw std::invalid_argument("calibrating a Gemma 4 model needs ninferno-gemma4, which "
+                                        "only a source build has");
+        }
+        spec.argv = {gemma.string(), request.artifact, "spec-tune", "--budget-seconds", "120"};
     } else {
-        spec.argv = {(bin / "ninferno").string(), "spec-tune", request.artifact, "--budget-seconds",
-                     "120"};
+        // ninferno-serve's own spec-tune (a release's ninferno-serve passes it to the GPU's engine).
+        spec.argv = {options.serve_binary.string(), "spec-tune", request.artifact,
+                     "--budget-seconds", "120"};
     }
     if (request.gpu >= 0) { bind_gpu(spec, request.gpu, gpu); }
     return spec;
