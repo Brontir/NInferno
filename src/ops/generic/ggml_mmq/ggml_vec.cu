@@ -17,6 +17,7 @@
 #include "ops/generic/kernel_facts.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -620,6 +621,7 @@ struct VecArgs {
     const std::int8_t* qs; // [columns][k]
     const half2* ds;       // [columns][k / 32]
     VecOut out;
+    int columns = 8; // the call's columns (<= T): a T 8 instance run for 6 / 7 columns (#1236 lab)
 };
 
 // GELU's tanh form through the logistic, as the generic route computes it (generic_gelu_tanh): the
@@ -745,10 +747,11 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
             float d[T], sum[T];
 #pragma unroll
             for (int j = 0; j < T; ++j) {
-                const float2 ds = __half22float2(p.ds[std::int64_t(j) * slices + s]);
+                const int jc    = j < p.columns ? j : p.columns - 1; // a padded column re-reads the last
+                const float2 ds = __half22float2(p.ds[std::int64_t(jc) * slices + s]);
                 d[j]            = ds.x;
                 sum[j]          = ds.y;
-                const auto* q   = reinterpret_cast<const int4*>(p.qs + std::int64_t(j) * k + 32 * s);
+                const auto* q   = reinterpret_cast<const int4*>(p.qs + std::int64_t(jc) * k + 32 * s);
                 const int4 v0 = q[0], v1 = q[1];
                 a[j][0] = v0.x; a[j][1] = v0.y; a[j][2] = v0.z; a[j][3] = v0.w;
                 a[j][4] = v1.x; a[j][5] = v1.y; a[j][6] = v1.z; a[j][7] = v1.w;
@@ -800,13 +803,13 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
                     g = lane == j ? acc[0][j] : g;
                     u = lane == j ? acc[1][j] : u;
                 }
-                if (lane < T) store(p.out, row0, lane, gate_of(p.out, g) * u);
+                if (lane < T && lane < p.columns) store(p.out, row0, lane, gate_of(p.out, g) * u);
             } else {
 #pragma unroll
                 for (int j = 0; j < T; ++j) {
 #pragma unroll
                     for (int r = 0; r < kRows; ++r) {
-                        if (lane == r * T + j && row0 + r < p.rows) {
+                        if (lane == r * T + j && row0 + r < p.rows && j < p.columns) {
                             float v = acc[r][j];
                             if (p.out.relu2 != 0) {
                                 v = fmaxf(v, 0.0F);
@@ -1331,7 +1334,16 @@ void vec_launch_k(const VecArgs& args, cudaStream_t stream) {
 }
 
 template <ggml_type type>
-void vec_launch(const VecArgs& args, int columns, cudaStream_t stream) {
+void vec_launch(const VecArgs& args_in, int columns, cudaStream_t stream) {
+    VecArgs args = args_in;
+    args.columns = columns;
+    // #1236 lab: NINFERNO_VEC_T8PAD=1 runs 6 and 7 columns on the T 8 instance (loads clamped, extra
+    // columns not stored), whose load schedule waits half as often on GA10x.
+    static const bool pad = [] {
+        const char* e = std::getenv("NINFERNO_VEC_T8PAD");
+        return e != nullptr && e[0] == '1';
+    }();
+    if (pad && (columns == 6 || columns == 7)) return vec_launch_k<type, 8>(args, stream);
     switch (columns) {
     case 1: return vec_launch_k<type, 1>(args, stream);
     case 2: return vec_launch_k<type, 2>(args, stream);
