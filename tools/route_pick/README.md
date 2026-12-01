@@ -17,13 +17,7 @@ Nothing is measured on the card.
   inputs.
 - `facts.py` reads the inputs: `gpu_facts.json`, `isa_facts.json` (isa_probe), `sm_rate_facts.json`, and the
   kernel facts `sm_<arch>.txt`.
-- `analyzer.py` (with `analyzer_facts.py`) is the analyzer of T 1-8, rounds 15-20: the same inputs plus the launch,
-  DRAM-latency and narrow-load facts, one price per route of ggml_vec, r8, ggml_mmq and every rmma schedule, and on
-  sm_70 the Volta substitutes once their kernel facts (sections vhmma / vgemv / vgemvr of `sm_70.txt`) are committed;
-  until then those routes have no price there. `rank()` lists the priced routes cheapest first; `gen.py` writes its
-  lists (T 1-8, below), which the engine answers those widths by.
-  `tests/test_route_analyzer.py` (ctest `ninferno_route_analyzer_test`) checks that every A16 release shape at
-  T 1-8 has a priced route on sm_75, sm_86, sm_89 and sm_120a.
+- The analyzer of T 1-8 is not here: it is the engine's `src/ops/generic/route_analyzer.cpp` (below), its one copy.
 - `gen.py` writes the files. `gen.py --check` exits 1 when a file differs from what the facts give now; it runs as
   the `ninferno_route_pick_fresh_test` ctest. After a kernel-facts, gpu-facts or route-table change, run
   `python3 tools/route_pick/gen.py` and commit `routes/pick`.
@@ -40,8 +34,8 @@ never demoted and never claims a shape-owned problem. An explicit `--route-table
 and `--route-policy legacy` reads none either (the lookup answers as before the overlay).
 
 ## T 1-8: the analyzer inside the engine
-Decode and verify calls (T 1-8) are priced by the engine itself: `src/ops/generic/route_analyzer.cpp` is `analyzer.py`
-in C++, term for term, over the compiled-in facts (machine facts, arch limits, isa / sm_rate / launch facts, the build's
+Decode and verify calls (T 1-8) are priced by the engine itself: `src/ops/generic/route_analyzer.cpp`, over the
+compiled-in facts (machine facts, arch limits, isa / sm_rate / launch facts, the build's
 kernel facts). The select list's authority `analyzer` (route_authorities.cpp `analyzer_entry`, after the route probe,
 the pins and Volta's fixed routes) asks `route_analyzer::device_routes` at the call: every route it prices for the
 call, cheapest first, cut after the first register-MMA schedule, memoized per board, kernel snapshot and call. It
@@ -56,10 +50,12 @@ above its time, w1x8 1-18 % below, the wave term of #1224; Qwen3.5-9B Q4_K_M at 
 -2.1 %) and TU102 / TU104 / TU106 (the activation-ring latency kernel sm_75 launches is priced 1.2-1.3x its time,
 #1183). AD106 left the list on 01.12 (#1286), its end-to-end runs in route_analyzer.h.
 
-`ninferno-serve route-analyzer` prices cells of facts-table boards on a CPU (the lab's exams). `analyzer.py` stays
-the lab's copy: `ninferno_route_analyzer_parity_host_test` (on `ninferno_route_analyzer_host`, the same command
-line with no CUDA) holds the two equal (the same candidates, order and prices
-within 1e-9) on one board of every chip, every A16 table shape and a new model's shapes.
+`ninferno-serve route-analyzer` prices cells of facts-table boards on a CPU, and `--explain` lists each price's
+terms (the lab's exams; `ninferno_route_analyzer_host` is the same command line with no CUDA). Its ctest
+`ninferno_route_analyzer_host_test` (`tests/test_route_analyzer.py`) checks that on one board of every chip, every A16
+table shape and a new model's shapes at T 1-8 get positive finite prices, cheapest first, and a priced route off Volta.
+The Python copy of the law (`analyzer.py`, `analyzer_facts.py`) was removed on 01.12 (#1291 step 2); the DRAM
+ceilings it derived from the rowprobe runs are `tools/bench/rowprobe/ceilings.py`.
 
 ## T 17-32 on sm_89 (#785)
 On compute capability 8.9 (`NARROW_CC`) every class's file also holds the bands of T 17-32 (`NARROW_HI`), on tabled

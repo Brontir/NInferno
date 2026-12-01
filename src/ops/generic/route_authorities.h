@@ -43,8 +43,8 @@
 // table's A16 entries, takes the band (sm_89 files only) whatever the table holds, ahead of the
 // cost model and below this board's own tuned W4A8 band of the width (auto_answer).
 //
-// The analyzer at T 1-8 (the switch to one decision source, tools/route_pick/README.md). The same
-// file's ranked lists (tools/route_pick/analyzer.py) answer every decode and verify call of T 1-8
+// The analyzer at T 1-8 (the switch to one decision source, tools/route_pick/README.md). Its
+// ranked lists (route_analyzer.cpp device_routes) answer every decode and verify call of T 1-8
 // outside the prefill profile, on the board the file was priced for, at any distance from a
 // table: the select list's last authority ("analyzer", after the pins and Volta's fixed routes)
 // takes the first route of the call's list that its policy, profile and build admit, as Predicted.
@@ -245,7 +245,7 @@ struct NamedAuthority {
 
 // The analyzer authority's walk over a call's ranked list (route_analyzer::device_routes): the
 // first route the call's policy, profile and build admit. An R8 route of a decode call whose
-// activation does not fit one CTA (r8_call_refusal DecodeFit; analyzer.py refuses it too, r8_fits)
+// activation does not fit one CTA (r8_call_refusal DecodeFit; the analyzer refuses it too, r8_fits)
 // is passed over, so the list's next route answers rather than the resolver demoting R8 to
 // heuristic_rmma (#1214). A guard: device_routes already drops an R8 route that cannot fit at
 // T 1 (route_analyzer.cpp), so with its lists the skip fires only where the two fit tests differ.

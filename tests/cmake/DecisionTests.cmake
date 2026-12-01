@@ -182,10 +182,9 @@ target_compile_definitions(ninferno_arch_requires_test PRIVATE NINFERNO_HOST_ONL
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_arch_requires_test)
 
 # The route analyzer's command line on the host library (#1291): `ninferno-serve route-analyzer`
-# with no CUDA, for the exam and lab scripts on any machine. Its parity with
-# tools/route_pick/analyzer.py: the same candidates in the same order and every price within 1e-9,
-# on one board of every chip with facts, every A16 table shape and a new model's shapes, T 1-8 (about
-# 1.6M prices, 90 s), in every tree, the decisions build included.
+# with no CUDA, for the exam and lab scripts on any machine. Its check: on one board of every chip
+# with facts, every A16 table shape and a new model's shapes at T 1-8 get positive finite prices,
+# cheapest first, and a priced route off Volta, in every tree, the decisions build included.
 add_executable(ninferno_route_analyzer_host
   "${PROJECT_SOURCE_DIR}/src/ops/generic/route_analyzer_host_main.cpp"
   "${PROJECT_SOURCE_DIR}/src/core/device_class_nodevice.cpp"
@@ -195,7 +194,7 @@ target_link_libraries(ninferno_route_analyzer_host PRIVATE ninferno_ops_host)
 target_include_directories(ninferno_route_analyzer_host PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
 target_compile_definitions(ninferno_route_analyzer_host PRIVATE NINFERNO_HOST_ONLY)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_route_analyzer_host)
-add_test(NAME ninferno_route_analyzer_parity_host_test
-  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_analyzer_parity.py
+add_test(NAME ninferno_route_analyzer_host_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_analyzer.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)
-ninferno_label_tests(ninferno_route_analyzer_parity_host_test LABELS host slow)
+ninferno_label_tests(ninferno_route_analyzer_host_test LABELS host)

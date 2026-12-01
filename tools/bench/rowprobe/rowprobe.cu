@@ -8,8 +8,9 @@
 // (rowprobe_<arch>.txt the architecture's reference card, rowprobe_<arch>_<card>.txt another card
 // of it), first line the card and its idle clocks (nvidia-smi), last line RPDONE. The die's read
 // ceiling, the most GB/s of any point over the card's nominal bus (bus_bits x gbps / 8), is a fact
-// the route analyzer reads (tools/route_pick/analyzer_facts.py dram_ceilings, route_analyzer.cpp
-// kDramCeiling). Build and run: nvcc -O3 -arch=native rowprobe.cu -o rowprobe && ./rowprobe
+// the route analyzer reads (route_analyzer.cpp kDramCeiling, held equal to the runs by
+// tools/bench/rowprobe/ceilings.py --check). Build and run: nvcc -O3 -arch=native rowprobe.cu -o
+// rowprobe && ./rowprobe
 #include <cstdio>
 #include <cuda_runtime.h>
 
