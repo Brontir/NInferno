@@ -1,11 +1,11 @@
-// Volta's decode and speculative-verify widths (T = 1..16) on its tensor cores. sm_70 has no
+// Volta's decode and speculative-verify widths (T = 1..32) on its tensor cores. sm_70 has no
 // mma.sync of the shapes the register-MMA tiles issue (m16n8k16 BF16/F16, m16n8k32 s8): there those
 // tiles run on FP32 FMAs over warp shuffles (ops/common/mma.cuh) and ggml's vector kernel re-reads
 // the activation for every column on dp4a, so both grow with T and neither streams the weight at
 // the DRAM rate (GV100, Qwen3.5-9B Q4_K_M, dflash:7 round: Q6_K LM head 163 GB/s, target verify
 // 176-312 GB/s, of 870). Volta's one tensor-core shape is mma.m8n8k4 with f16 operands
 // (HMMA.884): this kernel turns each weight code into f16 once, straight from the lane's own loads
-// into an A fragment, and multiplies it against eight (or sixteen) token columns.
+// into an A fragment, and multiplies it against eight, sixteen or 32 token columns.
 //
 // The m8n8k4 fragments (PTX ISA): a warp runs four independent products, one per quad-pair q
 // (lanes 4q..4q+3 and 16+4q..16+4q+3). Lane f of a quad-pair (f = lane % 4, + 4 for the high
@@ -78,6 +78,10 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
     constexpr int kNTok   = 8 * NG;
     constexpr int kGroups = F::kGroups;
     constexpr int kSteps  = 16 / kGroups; // MMAs a scale group
+    // Column groups whose partial sums a pass holds, and the passes over a scale group's MMAs.
+    constexpr int kHalfGroups = NG < 2 ? NG : 2;
+    constexpr int kHalves     = NG / kHalfGroups;
+    static_assert(NG == 1 || NG == 2 || NG == 4, "volta_hmma_kernel: 8, 16 or 32 columns");
     __shared__ __align__(16) __half act[2][4 * kQuadStride<kNTok>];
     __shared__ float sums[2][F::kMin ? kNTok * 8 : 1];
 
@@ -138,56 +142,69 @@ __global__ __launch_bounds__(kWarps * 32) void volta_hmma_kernel(GemmArgs a) {
         const __half* at = act[sb & 1] + q * kQuadStride<kNTok>;
 #    pragma unroll
         for (int gr = 0; gr < kGroups; ++gr) {
-            float part[kSets][NG][8];
+            // The group's scale (and min) of the accumulators' rows (after the first half's MMAs).
+            float ds0[kSets], ds2[kSets], dm0[kSets], dm2[kSets];
+            // At most two column groups' partial sums at a time (kHalfGroups): 32 columns run as
+            // two halves of sixteen over the same group, the weight fragments decoded once a half.
 #    pragma unroll
-            for (int s = 0; s < kSets; ++s)
+            for (int h = 0; h < kHalves; ++h) {
+                float part[kSets][kHalfGroups][8];
 #    pragma unroll
-                for (int g = 0; g < NG; ++g)
+                for (int s = 0; s < kSets; ++s)
 #    pragma unroll
-                    for (int i = 0; i < 8; ++i) part[s][g][i] = 0.0F;
+                    for (int g = 0; g < kHalfGroups; ++g)
 #    pragma unroll
-            for (int st = 0; st < kSteps; ++st) {
-                const int m = gr * kSteps + st;
-                uint2 bf[NG];
+                        for (int i = 0; i < 8; ++i) part[s][g][i] = 0.0F;
 #    pragma unroll
-                for (int g = 0; g < NG; ++g) {
-                    bf[g] = *reinterpret_cast<const uint2*>(
-                        at + (m * kNTok + token_slot<kNTok>(m, 8 * g + f)) * 4);
+                for (int st = 0; st < kSteps; ++st) {
+                    const int m = gr * kSteps + st;
+                    uint2 bf[kHalfGroups];
+#    pragma unroll
+                    for (int g = 0; g < kHalfGroups; ++g) {
+                        bf[g] = *reinterpret_cast<const uint2*>(
+                            at +
+                            (m * kNTok + token_slot<kNTok>(m, 8 * (h * kHalfGroups + g) + f)) * 4);
+                    }
+#    pragma unroll
+                    for (int s = 0; s < kSets; ++s) {
+                        unsigned a0, a1;
+                        cur[s].fragment(m, q, a0, a1);
+#    pragma unroll
+                        for (int g = 0; g < kHalfGroups; ++g)
+                            mma_m8n8k4_f16(part[s][g], a0, a1, bf[g].x, bf[g].y);
+                    }
                 }
 #    pragma unroll
                 for (int s = 0; s < kSets; ++s) {
-                    unsigned a0, a1;
-                    cur[s].fragment(m, q, a0, a1);
-#    pragma unroll
-                    for (int g = 0; g < NG; ++g)
-                        mma_m8n8k4_f16(part[s][g], a0, a1, bf[g].x, bf[g].y);
-                }
-            }
-            // The group's scale (and min) of the accumulators' rows, from the lanes holding them.
-#    pragma unroll
-            for (int s = 0; s < kSets; ++s) {
-                float ds, dm;
-                cur[s].scale(q, gr, ds, dm);
-                if constexpr (requires { F::kBias; }) dm = fmaf(F::kBias, ds, dm);
-                const float ds0 = __shfl_sync(0xffffffffU, ds, src_a);
-                const float ds2 = __shfl_sync(0xffffffffU, ds, src_a + 2);
-                float dm0 = 0.0F, dm2 = 0.0F;
-                if constexpr (F::kMin) {
-                    dm0 = __shfl_sync(0xffffffffU, dm, src_a);
-                    dm2 = __shfl_sync(0xffffffffU, dm, src_a + 2);
-                }
-#    pragma unroll
-                for (int g = 0; g < NG; ++g)
-#    pragma unroll
-                    for (int i = 0; i < 8; ++i) {
-                        const float d = (i & 2) ? ds2 : ds0;
-                        acc[s][g][i]  = fmaf(d, part[s][g][i], acc[s][g][i]);
+                    if (h == 0) { // from the lanes holding those rows
+                        float ds, dm;
+                        cur[s].scale(q, gr, ds, dm);
+                        if constexpr (requires { F::kBias; }) dm = fmaf(F::kBias, ds, dm);
+                        ds0[s] = __shfl_sync(0xffffffffU, ds, src_a);
+                        ds2[s] = __shfl_sync(0xffffffffU, ds, src_a + 2);
+                        dm0[s] = 0.0F;
+                        dm2[s] = 0.0F;
                         if constexpr (F::kMin) {
-                            const int token = 8 * g + (i & 4) + (lane & 2) + (i & 1);
-                            const float xs  = sums[sb & 1][token * 8 + 2 * q + gr];
-                            acc[s][g][i]    = fmaf(-((i & 2) ? dm2 : dm0), xs, acc[s][g][i]);
+                            dm0[s] = __shfl_sync(0xffffffffU, dm, src_a);
+                            dm2[s] = __shfl_sync(0xffffffffU, dm, src_a + 2);
                         }
                     }
+#    pragma unroll
+                    for (int g = 0; g < kHalfGroups; ++g) {
+                        const int cg = h * kHalfGroups + g; // the column group
+#    pragma unroll
+                        for (int i = 0; i < 8; ++i) {
+                            const float d = (i & 2) ? ds2[s] : ds0[s];
+                            acc[s][cg][i] = fmaf(d, part[s][g][i], acc[s][cg][i]);
+                            if constexpr (F::kMin) {
+                                const int token = 8 * cg + (i & 4) + (lane & 2) + (i & 1);
+                                const float xs  = sums[sb & 1][token * 8 + 2 * q + gr];
+                                acc[s][cg][i] =
+                                    fmaf(-((i & 2) ? dm2[s] : dm0[s]), xs, acc[s][cg][i]);
+                            }
+                        }
+                    }
+                }
             }
         }
         if (more) stage_store<F, kNTok>(act[(sb + 1) & 1], sums[(sb + 1) & 1], xv);
@@ -251,6 +268,10 @@ void launch_format(const GemmArgs& args, cudaStream_t stream) {
         } else {
             volta_hmma_kernel<F, E, 1, 2><<<blocks, kWarps * 32, 0, stream>>>(args);
         }
+    } else if (args.tokens > 16) {
+        // 32 columns: one superblock ahead whatever the grid (the accumulators of 32 columns hold
+        // the registers a second one would take).
+        volta_hmma_kernel<F, E, 4, 1><<<blocks, kWarps * 32, 0, stream>>>(args);
     } else if (one_ahead) {
         volta_hmma_kernel<F, E, 2, 1><<<blocks, kWarps * 32, 0, stream>>>(args);
     } else {

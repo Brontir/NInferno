@@ -149,7 +149,7 @@ LinearDecision linear_decision(const Weight& w, LinearPolicy policy, std::int32_
         d.claim = LinearClaim::PrefillA8;
     } else if (generic::owned_prefill_w4a8(w, d.policy, tokens)) {
         d.claim = LinearClaim::OwnedPrefillW4a8;
-    } else if (generic::volta_tiled_route(w, d.policy, tokens)) {
+    } else if (generic::volta_generic_owns(w, d.policy, tokens)) {
         d.claim = LinearClaim::VoltaTiled;
     } else if (generic::table_claims({w.qtype, d.policy, w.n, w.k, generic::Epilogue::Store},
                                      tokens, prefill_routes_active())) {

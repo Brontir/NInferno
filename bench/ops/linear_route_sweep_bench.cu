@@ -418,7 +418,7 @@ int main(int argc, char** argv) {
                     !ops::detail::linear_shape_registered(w.qtype, w.n, w.k) ||
                     generic::owned_decode_r8(w, policy, t) || prefill_a8 ||
                     generic::owned_prefill_w4a8(w, policy, t) ||
-                    generic::volta_tiled_route(w, policy, t).has_value() ||
+                    generic::volta_generic_owns(w, policy, t) ||
                     generic::table_claims(problem, t, ops::prefill_routes_active());
                 const std::string chosen =
                     generic_claims && generic::supports(w)

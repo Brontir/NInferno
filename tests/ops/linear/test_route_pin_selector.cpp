@@ -196,7 +196,11 @@ int run_board(const PinBoard& b) {
             const bool band  = std::is_same_v<decltype(pin), PrefillRoute>
                                    ? c.tokens >= ops::kPrefillPinMinTokens
                                    : c.tokens <= ops::kDecodePinMaxTokens;
-            const bool volta = generic::volta_tiled_route(item.w, c.policy, c.tokens).has_value();
+            // Volta's fixed route (tiled, or the HMMA kernel through 32 tokens) acts before a
+            // prefill pin; below 17 tokens a decode pin acts before the HMMA kernel.
+            const bool volta =
+                c.tokens >= generic::kPrefillBandMinTokens &&
+                generic::volta_fixed_route(item.problem, item.w, c.tokens).has_value();
             const auto expected =
                 band && !volta
                     ? generic::pinned_family_route(pin, item.problem, item.w, c.tokens, c.prefill)

@@ -7,6 +7,7 @@
 
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_shared_bytes.h"
 #include "ops/common/arch_limits.h"
 #include "ops/common/native_nvfp4.h"
@@ -346,13 +347,21 @@ bool volta_gemv_takes(WeightCodec codec, const GemmArgs& args) {
     return codec == WeightCodec::Bf16 ? (args.k % 8) == 0 : (args.k % 256) == 0;
 }
 
+bool volta_speed_profile() noexcept {
+    return !prefill_routes_active() && !invariant_routes_active();
+}
+
+std::int32_t volta_hmma_max_tokens(bool speed) noexcept {
+    return speed ? kVoltaHmmaMaxTokens : kPrefillBandMinTokens - 1;
+}
+
 bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args) {
     // A join (Call::join_previous) needs programmatic dependent launch, which sm_70 does not have;
     // the segmented chain asks for one only after a call that released, so a later part of a
     // segmented projection takes this kernel (and the lane-local GEMV, which refuses a join) as a
     // separate call does.
     if (args.lane_local == 0 || args.tokens < kVoltaHmmaMinTokens ||
-        args.tokens > kVoltaHmmaMaxTokens) {
+        args.tokens > volta_hmma_max_tokens()) {
         return false;
     }
     // Whole superblocks, or for Q8 G32 whole pairs of groups (gpt-oss's K = 2880: its LM head ran

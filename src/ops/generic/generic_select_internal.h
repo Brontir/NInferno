@@ -177,10 +177,11 @@ bool bf16_mma_native();
 // token tiles or more whose tiles give every SM at least one CTA; nullopt otherwise.
 std::optional<Route> nvfp4_tiled_route(const Problem& problem, const Weight& weight, int classes,
                                        std::int32_t tokens);
-// Volta's HMMA route of the verify widths (1..16 tokens of Q4_K / Q5_K / Q6_K or Q8 G32 without
-// tensor mma.sync, outside the vector kernel's and R8's widths); nullopt elsewhere.
+// Volta's HMMA route of the verify widths (1..volta_hmma_max_tokens(speed) tokens of Q4_K / Q5_K /
+// Q6_K, Q8 G32 or NVFP4 without tensor mma.sync, outside the vector kernel's and R8's widths);
+// nullopt elsewhere. `speed`: the call's profile (32 under the speed profile, 16 otherwise).
 std::optional<Route> volta_hmma_route(const Problem& problem, const Weight& weight,
-                                      std::int32_t tokens);
+                                      std::int32_t tokens, bool speed = volta_speed_profile());
 // The maintainer's route pin for the call's band (ops/route_pins.h), where its family can compute
 // the call; notes the pin ledger. nullopt: no pin, or the band's pin cannot compute it.
 std::optional<Route> pinned_route(const Problem& problem, const Weight& weight, std::int32_t tokens,

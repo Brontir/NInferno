@@ -321,10 +321,13 @@ bool owned_decode_r8(const Weight& weight, LinearPolicy policy, std::int32_t tok
 }
 
 bool owned_prefill_w4a8(const Weight& weight, LinearPolicy policy, std::int32_t tokens) {
-    // Without tensor mma.sync the tiled route owns such a call, as in select_route.
-    const bool w4a8 = tokens >= kQ8PrefillA8Tokens && prefill_routes_active() &&
+    // Without tensor mma.sync Volta's generic path owns such a call, as in select_route: the
+    // tiled route, or the HMMA kernel through kVoltaHmmaMaxTokens (volta_generic_owns); below 17
+    // tokens the W4A8 rule does not act.
+    const bool volta = !current_features().mma_tensor && volta_generic_owns(weight, policy, tokens);
+    const bool w4a8  = tokens >= kQ8PrefillA8Tokens && prefill_routes_active() &&
                       weight.qtype == QType::NVFP4 && supports(weight) &&
-                      allows_w4a8(weight, policy) && !volta_tiled_route(weight, policy, tokens);
+                      allows_w4a8(weight, policy) && !volta;
     // --prefill-route a16: the shape's own plan keeps the call on its A16 route.
     if (w4a8 && route_pins().prefill == PrefillRoute::A16) {
         note_prefill_pin(true, family_bit(PrefillRoute::A16) | family_bit(PrefillRoute::W4a8));
@@ -514,9 +517,9 @@ bool ggml_mmq_admits(const Weight& w, LinearPolicy policy) { return mmq_admits(w
 bool ggml_vec_admits(const Weight& w, LinearPolicy policy) { return vec_admits(w, policy); }
 
 std::optional<Route> volta_fixed_route(const Problem& problem, const Weight& weight,
-                                       std::int32_t tokens) {
-    if (const auto r = volta_tiled_route(weight, problem.policy, tokens)) return r;
-    return volta_hmma_route(problem, weight, tokens);
+                                       std::int32_t tokens, bool speed) {
+    if (const auto r = volta_tiled_route(weight, problem.policy, tokens, speed)) return r;
+    return volta_hmma_route(problem, weight, tokens, speed);
 }
 
 namespace {

@@ -190,7 +190,7 @@ void linear_swiglu(const Tensor& x, const Weight& gate_up_weight, Tensor& out, L
         shape_plan_runs(gate_up_weight.qtype, gate_up_weight.n, gate_up_weight.k, policy) &&
         (gate_up_weight.layout != QuantLayout::RowSplit ||
          gate_up_weight.padded_shape[1] == gate_up_weight.k) &&
-        !prefill_a8 && !w4a8 && !detail::generic::volta_tiled_route(gate_up_weight, policy, t);
+        !prefill_a8 && !w4a8 && !detail::generic::volta_generic_owns(gate_up_weight, policy, t);
     if (!registered && detail::generic::supports(gate_up_weight)) {
         if (w4a8) {
             detail::generic::record_projection_route("linear_swiglu", "w4a8", t, gate_up_weight.n,

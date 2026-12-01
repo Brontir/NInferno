@@ -116,9 +116,24 @@ std::size_t rmma_group_sums_bytes(WeightCodec codec, std::int32_t k, std::int32_
     return layout.peak_bytes(1);
 }
 
+namespace {
+// Every width of an interval up to max_tokens runs the HMMA kernel, which reads the quantized
+// weight itself (no FP16 copy): a format it reads, whole K runs, and the speed profile's widths
+// (volta_hmma_max_tokens; inside a prefill a call of 17 tokens or more takes the tiled route).
+bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
+    if (max_tokens > volta_hmma_max_tokens() || current_features().mma_tensor) return false;
+    Weight w{};
+    w.qtype = qtype;
+    try {
+        const WeightCodec codec = codec_of(w);
+        return volta_hmma_codec(codec) && (k % volta_hmma_k_multiple(codec)) == 0;
+    } catch (const std::exception&) { return false; }
+}
+} // namespace
+
 std::size_t volta_prefill_workspace_bytes(QType qtype, std::int32_t rows, std::int32_t k,
                                           std::int32_t max_tokens, bool swiglu) {
-    if (max_tokens < kPrefillBandMinTokens ||
+    if (max_tokens < kPrefillBandMinTokens || volta_hmma_interval(qtype, k, max_tokens) ||
         !volta_cutlass_runs(volta_cutlass_only_qtype(qtype), max_tokens) ||
         !volta_cutlass_qtype(qtype))
         return 0;
@@ -221,6 +236,7 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
                                         : volta_cutlass_only_qtype(problem.qtype);
     const std::size_t volta =
         volta_cutlass_runs(only, max_tokens) &&
+                !volta_hmma_interval(problem.qtype, problem.k, max_tokens) &&
                 (weight == nullptr || tiled_takes(codec_of(*weight)) || only)
             ? volta_cutlass_workspace_bytes(problem.n, problem.k, max_tokens,
                                             problem.epilogue == Epilogue::SwiGlu)

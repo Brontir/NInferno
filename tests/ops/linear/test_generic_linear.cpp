@@ -391,10 +391,11 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
         weight.k_order = order_buffer.p;
     }
     // Without tensor mma.sync (Volta) the activation route of an AllowA8 call follows the device:
-    // from 17 tokens a tiled format takes the tiled tensor-core route with f16 activations
-    // (volta_tiled_route). A pinned route keeps the compute its caller states.
+    // from 17 tokens a tiled format takes the tiled tensor-core route, an HMMA format the HMMA
+    // kernel through 32 tokens, both with f16 activations (volta_generic_owns). A pinned route
+    // keeps the compute its caller states.
     if (route == nullptr && policy == ops::LinearPolicy::AllowA8 &&
-        compute == ActivationCompute::A8 && generic::volta_tiled_route(weight, policy, t)) {
+        compute == ActivationCompute::A8 && generic::volta_generic_owns(weight, policy, t)) {
         compute = ActivationCompute::A16;
     }
     // The A4 criterion is stated for the hashed activation pattern the A4 suites use.
@@ -976,7 +977,7 @@ bool volta_hmma_runs(const Weight& w, const void* x, std::int32_t tokens) {
 }
 
 // Volta's tensor-core verify route (volta_hmma_route, generic_volta_hmma.cu): the dispatch takes it
-// for Q4_K / Q5_K / Q6_K / Q8 at 1..16 tokens (5..16 with an int8 route), and a token's output
+// for Q4_K / Q5_K / Q6_K / Q8 at 1..32 tokens (5..32 with an int8 route), and a token's output
 // bytes equal those of the same token in a call of any other width there (at any start), repeated
 // run to run: its sums read the token's own activation in one order.
 int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, std::int32_t k,
@@ -1026,16 +1027,20 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
         bits = download_bf16(out.p, static_cast<std::size_t>(out_rows) * t);
         return true;
     };
-    std::vector<std::uint16_t> reference, again;
+    // The reference is the T = 32 call (two passes of 16 columns, NG = 4): its first 16 tokens
+    // equal the T = 16 call's (NG = 2), every window's tokens the reference's.
+    std::vector<std::uint16_t> reference, again, sixteen;
     int failures = 0;
-    if (!run(0, 16, reference) || !run(0, 16, again) || reference != again) {
-        std::cerr << f.name << " " << op_name(op) << " Volta HMMA: T=16 not Volta's HMMA kernel"
-                  << " or not repeatable\n";
+    if (!run(0, 32, reference) || !run(0, 32, again) || reference != again ||
+        !run(0, 16, sixteen) ||
+        std::memcmp(sixteen.data(), reference.data(), sixteen.size() * 2) != 0) {
+        std::cerr << f.name << " " << op_name(op) << " Volta HMMA: T=32 not Volta's HMMA kernel,"
+                  << " not repeatable or its first 16 tokens not the T=16 call's\n";
         return 1;
     }
     const std::pair<std::int32_t, std::int32_t> windows[] = {
-        {0, 1}, {6, 1}, {0, 2}, {3, 2}, {0, 3}, {5, 4}, {0, 7}, {9, 8}, {0, 9}, {1, 13}, {7, 15},
-        {0, 16}};
+        {0, 1},  {6, 1},  {0, 2},  {3, 2},  {0, 3},  {5, 4},  {0, 7},  {9, 8}, {0, 9},
+        {1, 13}, {7, 15}, {0, 16}, {3, 17}, {5, 24}, {8, 31}, {0, 32}, {8, 32}};
     for (const auto [offset, t] : windows) {
         // A call with an int8 route keeps it through four tokens (volta_hmma_route).
         if (policy == ops::LinearPolicy::AllowA8 && t <= 4) continue;
@@ -1047,12 +1052,12 @@ int check_volta_hmma_invariance(const Format& f, Op op, std::int32_t out_rows, s
             continue;
         }
         for (std::int32_t token = 0; token < t; ++token) {
-            if (offset + token >= 16) break;
+            if (offset + token >= 32) break;
             if (std::memcmp(bits.data() + static_cast<std::size_t>(token) * out_rows,
                             reference.data() + static_cast<std::size_t>(offset + token) * out_rows,
                             static_cast<std::size_t>(out_rows) * 2) != 0) {
                 std::cerr << f.name << " " << op_name(op) << " Volta HMMA: window " << offset << "+"
-                          << t << " token " << token << " differs from the T=16 call\n";
+                          << t << " token " << token << " differs from the T=32 call\n";
                 ++failures;
                 break;
             }
@@ -1856,8 +1861,14 @@ int check_nvfp4_a8_routes() {
         const generic::Route r8p = generic::select_route(p8, dw.weight, t, true);
         const generic::Route r4  = generic::select_route(p4, dw.weight, t, false);
         const generic::Route r0  = generic::select_route(p4, no_divisor, t, false);
-        const bool tiled         = generic::volta_tiled_route(dw.weight, a8, t).has_value();
-        const bool wide          = t >= 17 && !tiled;
+        // Volta's fixed route of each profile: the speed profile's (NVFP4 at 17..32 tokens the HMMA
+        // kernel) and the prefill profile's (the tiled one from 17).
+        const auto fixed =
+            t >= 17 ? generic::volta_fixed_route(p8, dw.weight, t, true) : std::nullopt;
+        const auto fixed_prefill =
+            t >= 17 ? generic::volta_fixed_route(p8, dw.weight, t, false) : std::nullopt;
+        const bool tiled = fixed.has_value() && fixed_prefill.has_value();
+        const bool wide  = t >= 17 && !tiled;
         // A speed-profile call leaves W4A8's 32-token tile (T <= 32) where the BF16 MMA is
         // native (#1253).
         const bool speed_w4a8 =
@@ -1865,8 +1876,7 @@ int check_nvfp4_a8_routes() {
         const ops::ScopedPrefillRoutes prefill(true);
         if ((r8.family == generic::Family::W4a8Mma) != speed_w4a8 ||
             (r8p.family == generic::Family::W4a8Mma) != wide ||
-            (tiled &&
-             (r8.family != generic::Family::TiledMma || r8p.family != generic::Family::TiledMma)) ||
+            (tiled && (!(r8 == *fixed) || !(r8p == *fixed_prefill))) ||
             generic::owned_prefill_w4a8(dw.weight, a8, t) != wide) {
             std::cerr << "nvfp4 A8 T=" << t << ": speed " << generic::route_name(r8) << ", prefill "
                       << generic::route_name(r8p) << "\n";
@@ -2919,10 +2929,14 @@ int main() {
         failures += check_invariance(f, Op::SwiGlu, 136, k, ops::LinearPolicy::A16Only, 81U,
                                      &rmma_routes, true, &narrow);
         const Windows decode{{0, 1}, {3, 5}, {0, 8}, {8, 8}, {2, 13}};
+        // Outside the profiles Volta's HMMA kernel takes a verify format's call of 1..32 tokens
+        // (volta_hmma_max_tokens of the speed profile) in place of the register MMA's tiles, so
+        // there a route's own invariance is checked from 33 tokens.
+        const Windows outside{{0, 33}, {0, 64}, {0, 65}, {0, 129}, {100, 200}, {1, 299}};
         for (const generic::Route r : rmma_routes) {
             const std::vector<generic::Route> one{r};
             failures += check_invariance(f, Op::Linear, 136, k, ops::LinearPolicy::A16Only, 71U,
-                                         &one, false);
+                                         &one, false, volta_verify ? &outside : nullptr);
             failures += check_invariance(f, Op::Linear, 136, k, ops::LinearPolicy::A16Only, 73U,
                                          &one, false, &decode, 16);
         }
@@ -3002,7 +3016,7 @@ int main() {
         }
     }
 
-    // 4b. Volta's tensor-core route: token invariance over 1..16 (sm_70 only).
+    // 4b. Volta's tensor-core route: token invariance over 1..32 (sm_70 only).
     if (!device_class().features.mma_tensor) {
         for (const Format& f : kFormats) {
             if (!on_build(f) || (f.qtype != QType::GGML_Q4_K && f.qtype != QType::GGML_Q5_K &&
