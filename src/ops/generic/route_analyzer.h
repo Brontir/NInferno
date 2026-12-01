@@ -65,8 +65,9 @@ namespace ninferno::ops::route_analyzer {
 enum class LaunchMode : std::uint8_t { Graph, Stream };
 
 // The analyzer's settings: the one fitted number and the launch mode. The forms the lab once
-// switched (the vector kernel's round and SM side, the narrow-load rule, the second kernel's launch,
-// Volta's substitutes) are fixed in the law (#1291); a form to try is a branch, not a setting.
+// switched (the vector kernel's round and SM side, the narrow-load rule, the second kernel's
+// launch, Volta's substitutes) are fixed in the law (#1291); a form to try is a branch, not a
+// setting.
 struct Settings {
     double g = 0.1240; // FITTED (round 9): rmma's DRAM slowdown exponent, rows open on an SM
     LaunchMode launch = LaunchMode::Stream;

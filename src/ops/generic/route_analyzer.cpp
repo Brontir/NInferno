@@ -41,7 +41,8 @@ void note(std::string name, double ns) {
 // A round kind's two sides and their composition, `count` times.
 void note_round(const char* kind, double count, double sm, double mem, double round) {
     if (g_terms == nullptr || count <= 0) return;
-    const std::string head = std::string(kind) + " x" + std::to_string(static_cast<long long>(count));
+    const std::string head =
+        std::string(kind) + " x" + std::to_string(static_cast<long long>(count));
     note(head + " sm", sm);
     note(head + " mem", mem);
     note(head + " round", round);
@@ -377,9 +378,7 @@ double launch_ns(const Card& c, const Settings& s, double ctas) {
     return base + std::max(f - fl.front().second, 0.0);
 }
 
-double second_kernel(const Card& c) {
-    return c.stream ? *c.stream : c.node;
-}
+double second_kernel(const Card& c) { return c.stream ? *c.stream : c.node; }
 
 double window(const Card& c, double bw) {
     return c.l0 + std::max(bw - 512.0, 0.0) / c.fill / c.clk;
@@ -906,8 +905,8 @@ std::optional<double> price_vec(const Card& c, const Settings& s, QType q, Epilo
     const auto rnd = [&](double nc) {
         const double d   = nc * bg / (c.bus * c.ceil);
         const double cps = std::ceil(nc / c.sms);
-        const double sm  = sm_side(c, true, tot, stall, o_tot,
-                                    o_stall, trips, cps, k / 1024.0, bw, ld);
+        const double sm =
+            sm_side(c, true, tot, stall, o_tot, o_stall, trips, cps, k / 1024.0, bw, ld);
         return std::hypot(sm, d);
     };
     if (g_terms != nullptr) {
@@ -918,15 +917,15 @@ std::optional<double> price_vec(const Card& c, const Settings& s, QType q, Epilo
         const auto noted = [&](const char* kind, double count, double nc) {
             const double d   = nc * bg / (c.bus * c.ceil);
             const double cps = std::ceil(nc / c.sms);
-            const double sm  = sm_side(c, true, tot, stall, o_tot, o_stall, trips, cps,
-                                       k / 1024.0, bw, ld);
+            const double sm =
+                sm_side(c, true, tot, stall, o_tot, o_stall, trips, cps, k / 1024.0, bw, ld);
             note_round(kind, count, sm, d, std::hypot(sm, d));
         };
         noted("round (full)", rounds - 1, L->ctas);
         noted("round (last)", 1, last);
     }
-    return launch_ns(c, s, L->ctas) + launch_ns(c, s, std::ceil(k / 256.0) * T) +
-           second_kernel(c) + c.l0 + (rounds - 1) * rnd(L->ctas) + rnd(last);
+    return launch_ns(c, s, L->ctas) + launch_ns(c, s, std::ceil(k / 256.0) * T) + second_kernel(c) +
+           c.l0 + (rounds - 1) * rnd(L->ctas) + rnd(last);
 }
 
 std::optional<double> price_vec_mma(const Card& c, const Settings& s, QType q, Epilogue ep,
@@ -948,12 +947,11 @@ std::optional<double> price_vec_mma(const Card& c, const Settings& s, QType q, E
     const double last     = ctas - (rounds - 1) * slots;
     const auto rnd        = [&](double nc) {
         const double d = nc * bc / c.bus;
-        const double sm =
-            sm_side(c, false, loop_i(r, &LoopCounts::total),
-                           sched(r, &StaticSchedule::stall_sum), sched(r, &StaticSchedule::outside_total),
-                           sched(r, &StaticSchedule::outside_stall), trips,
-                           std::min(std::ceil(nc / c.sms), occ), trips, bw,
-                           trips * (loop_i(r, &LoopCounts::ldg) + loop_i(r, &LoopCounts::lds)) * c.l1cyc);
+        const double sm = sm_side(
+            c, false, loop_i(r, &LoopCounts::total), sched(r, &StaticSchedule::stall_sum),
+            sched(r, &StaticSchedule::outside_total), sched(r, &StaticSchedule::outside_stall),
+            trips, std::min(std::ceil(nc / c.sms), occ), trips, bw,
+            trips * (loop_i(r, &LoopCounts::ldg) + loop_i(r, &LoopCounts::lds)) * c.l1cyc);
         return std::hypot(sm, d);
     };
     return launch_ns(c, s, ctas) + launch_ns(c, s, std::ceil(k / 256.0) * T) + second_kernel(c) +
