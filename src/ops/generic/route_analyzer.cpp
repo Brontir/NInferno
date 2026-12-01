@@ -34,8 +34,8 @@ namespace {
 // price function names its parts here; nothing in a price reads them.
 thread_local std::vector<Term>* g_terms = nullptr;
 
-void note(std::string name, double ns) {
-    if (g_terms != nullptr) g_terms->push_back({std::move(name), ns});
+void note(std::string_view name, double ns) {
+    if (g_terms != nullptr) g_terms->push_back({std::string(name), ns});
 }
 
 // A round kind's two sides and their composition, `count` times.
@@ -462,7 +462,7 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, bool l
         note("launch", ln);
         note("ctas", ctas);
         note("ctas an SM", occ);
-        note("tau (warp's K step)", own);
+        note("own chain (a warp's K step before the issue bounds)", own);
         note("code outside the loop", out);
         const auto noted = [&](const char* kind, double count, double cps, double nc) {
             const auto [sm, dram] = sides(cps, nc, out);
@@ -528,15 +528,18 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
     const double epi =
         launch_ns(c, s, std::ceil(n / 1024.0) * T) + epi_bytes / (c.l2bpc * sms * clk);
     const double fix = mmq_fixup_ns(c, s, launch, j);
-    note("pre-pass (quantizer)", pre);
-    note("launch", launch_ns(c, s, ctas));
-    note("waves", std::ceil(ctas / sms));
-    note("unit: issue", issue);
-    note("unit: load", load);
-    note("units a wave", per);
-    note("code outside the loop", out);
-    note("stream-k fixup", fix);
-    note("epilogue kernel", epi);
+    if (g_terms != nullptr) {
+        note("pre-pass (quantizer)", pre);
+        note("weight sets (a launch each)", sets);
+        note("launch", launch_ns(c, s, ctas));
+        note("waves", std::ceil(ctas / sms));
+        note("unit: issue", issue);
+        note("unit: load", load);
+        note("units a wave", per);
+        note("code outside the loop", out);
+        note("stream-k fixup", fix);
+        note("epilogue kernel", epi);
+    }
     return pre +
            sets * (launch_ns(c, s, ctas) + fix + std::ceil(ctas / sms) * (unit / sets + out)) + epi;
 }
@@ -1055,8 +1058,12 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
         kind == VoltaKind::Hmma ? 1.0 : std::max(loop_i(*r, &LoopCounts::loops), 1.0);
     double t    = launch_ns(c, s, ctas) + c.l0;
     note("launch + L0", t);
+    note("ctas", ctas);
+    note("ctas an SM", occ);
     double left = ctas;
+    int rounds = 0;
     while (left > 0) {
+        ++rounds;
         const double nc    = std::min(left, occ * c.sms);
         const double w_sm  = std::ceil(nc / c.sms) * warps;
         const double issue = w_sm * tot / kPartitions / c.clk;
@@ -1065,6 +1072,7 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
         t += iters * kloops * std::max({issue, chain, c.l0 / depth + dram / kloops});
         left -= nc;
     }
+    note("rounds (each K-loop iters x max(issue, chain, L0 / depth + DRAM))", rounds);
     return t;
 }
 
@@ -1261,10 +1269,14 @@ std::optional<double> price_ns(const Card& card, const Call& call, std::string_v
     // The pair (round 11): q8 n4.w1x8 = the price of n2.w1x4 x the ratio of the two with the
     // issue bound.
     if (route == "rmma.m1.n4.w1x8" && call.qtype == QType::Q8_G32_FP16) {
-        note("q8 pair: n2.w1x4's price x (this / n2.w1x4 with the issue bound); their terms follow",
+        note("q8 pair: a x b / ai (a = n2.w1x4, b = this route with the issue bound, ai = n2.w1x4 "
+             "with it); their terms follow",
              0.0);
-        const auto a  = price(card, call, "rmma.m1.n2.w1x4", s, false);
-        const auto b  = price(card, call, route, s, true);
+        note("-- a: rmma.m1.n2.w1x4", 0.0);
+        const auto a = price(card, call, "rmma.m1.n2.w1x4", s, false);
+        note("-- b: rmma.m1.n4.w1x8 with the issue bound", 0.0);
+        const auto b = price(card, call, route, s, true);
+        note("-- ai: rmma.m1.n2.w1x4 with the issue bound", 0.0);
         const auto ai = price(card, call, "rmma.m1.n2.w1x4", s, true);
         if (a && b && ai && *ai > 0) {
             const double t = *a * *b / *ai;
@@ -1279,10 +1291,14 @@ std::optional<double> price_ns(const Card& card, const Call& call, std::string_v
 std::optional<double> explain_ns(const Card& card, const Call& call, std::string_view route,
                                  std::vector<Term>& terms, const Settings& s) {
     terms.clear();
-    g_terms      = &terms;
-    const auto t = price_ns(card, call, route, s);
-    g_terms      = nullptr;
-    return t;
+    // Reset on every way out, a throw included: no later price on this thread writes to `terms`.
+    struct Sink {
+        explicit Sink(std::vector<Term>* t) { g_terms = t; }
+        ~Sink() { g_terms = nullptr; }
+        Sink(const Sink&)            = delete;
+        Sink& operator=(const Sink&) = delete;
+    } sink(&terms);
+    return price_ns(card, call, route, s);
 }
 
 std::vector<std::string> candidates(const Card& card, const Call& call, const Settings& s) {
