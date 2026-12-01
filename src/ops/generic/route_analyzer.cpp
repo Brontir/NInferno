@@ -517,16 +517,27 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     }
     const double rounds = std::ceil(ctas / slots);
     const double last   = ctas - (rounds - 1) * slots;
+    // A round's weights at the bus and its warps' activation L1 requests, one wavefront each on the
+    // SMs the round fills.
+    const auto dram = [&](double nc) { return nc * Wp * R * pitch / bus; };
+    const auto l1   = [&](double nc) {
+        return nc * Wp * trips * act * c.nr_wf / (std::min(nc, sms) * clk);
+    };
     // The code outside the loop once a CTA, but with several CTAs an SM one CTA's epilogue runs
     // under the others' loops: a round's chain carries out / (the CTAs the round puts on an SM, at
     // most the occupancy) (#1207, #1219).
     const auto rnd = [&](double nc) {
         const double here = std::max(1.0, std::min(std::ceil(nc / sms), slots / sms));
-        return std::hypot(chain + out / here,
-                          std::max(nc * Wp * R * pitch / bus,
-                                   nc * Wp * trips * act * c.nr_wf / (std::min(nc, sms) * clk)));
+        return std::hypot(chain + out / here, dram(nc));
     };
-    return launch_ns(c, s, ctas) + (T <= 1 ? 0.0 : pre) + (rounds - 1) * rnd(slots) + rnd(last);
+    // Two bounds (#1287): the warps' chain against the weights, round by round; and the load path,
+    // which the weights' DRAM bytes and the activation's L1 requests share: their totals
+    // over the launch compose by hypot (ncu, GA102 / AD104 at T 2 / 4: each one's busy share of the
+    // call is its hypot share, e.g. RTX 3090 T 2 DRAM 72 % with L1 65 %).
+    const double lat = (rounds - 1) * rnd(slots) + rnd(last);
+    const double mem =
+        std::hypot((rounds - 1) * dram(slots) + dram(last), (rounds - 1) * l1(slots) + l1(last));
+    return launch_ns(c, s, ctas) + (T <= 1 ? 0.0 : pre) + std::max(lat, mem);
 }
 
 // ---- ggml_vec ----
@@ -1083,7 +1094,9 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
                 const auto a0 = r8_row(c, codec, Wp, R, nt2, ep, false);
                 if (a1 && a0) {
                     if (r) {
-                        const double scale = nt / static_cast<double>(nt2);
+                        // The activation's loads run for the call's tokens only (generic_r8.cuh
+                        // compute_block: n < a.tokens), not the tile's nt.
+                        const double scale = T / static_cast<double>(nt2);
                         const double n_add =
                             std::max(loop_i(*a1, &LoopCounts::ldg) - loop_i(*a0, &LoopCounts::ldg),
                                      0.0) *

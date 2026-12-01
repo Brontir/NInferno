@@ -19,9 +19,10 @@ The price (ns):
             sm_70) or an issue bound. DRAM side = the round's bytes / bus x (rows open on the busiest SM / L1) ^ G.
             A cN (K split over a C-CTA cluster, sm_90+): the CTAs an SM held capped at the cluster slots, and the
             epilogue's reduce outside the loop, 2 cluster.sync() + (C - 1) rank reads (isa_probe's cluster facts, #1228).
-  r8        launch + pre-pass + rounds; a round = hypot(the warp's chain: dp4a loop stall clocks + a DRAM window per
-            global-wait generation, the quantizer's loop at T 1, the code outside over the CTAs an SM holds; the
-            round's bytes / bus).
+  r8        launch + pre-pass + the longer of two bounds: the chain bound, rounds of hypot(the warp's chain: dp4a loop
+            stall clocks + a DRAM window per global-wait generation, the quantizer's loop at T 1, the code outside over
+            the CTAs an SM holds; the round's bytes / bus); and the load-path bound, hypot(the launch's weight bytes /
+            bus, its activation L1 requests), the activation's requests counted for the call's T (#1287).
   ggml_mmq  launch + pre-pass + waves of 128-row tiles; a unit = max(its MMA issue, its loop's stall clocks) + bytes / bus;
             the stream-k fixup where it runs (its launch, and its bytes at the L2 rate or its walk of L2 round trips);
             the epilogue kernel (its launch and bytes).
@@ -353,8 +354,9 @@ def mmq_fixup_ns(c, P, l, j):
 
 def price_other(c, P, fam, r, n, k, T, bits, sets, Wp=0, R=0, ep='store', act=0.0, smem=0.0):
     """ns of a ggml_mmq or r8 launch. ggml_mmq: waves of 128-row tiles, a unit = max(its MMA issue, its loop's stall
-    clocks) + its bytes at the bus. r8: rounds of resident CTAs, a round = hypot(the warp's chain, the round's bytes /
-    bus); the chain is the dp4a loop's stall clocks and a DRAM window for each global-wait generation a trip (#1207: that
+    clocks) + its bytes at the bus. r8: the longer of the chain bound (rounds of resident CTAs, a
+    round = hypot(the warp's chain, the round's bytes / bus)) and the load-path bound (hypot(the launch's weight bytes /
+    bus, its activation L1 requests), #1287); the chain is the dp4a loop's stall clocks and a DRAM window for each global-wait generation a trip (#1207: that
     charge is the suspect of r8's 2x on NVFP4), the activation quantizer's loop at T 1, the code outside over the CTAs an SM holds."""
     sms, clk, l0, bus, pitch = c['sms'], c['clk'], c['l0'], c['bus'], sets * k * bits / 8.0
 
@@ -411,15 +413,20 @@ def price_other(c, P, fam, r, n, k, T, bits, sets, Wp=0, R=0, ep='store', act=0.
         chain += k / 1024.0 / Wp * (_num(r.get('pro_stall')) / clk + _num(r.get('pro_glb_waits')) * c['l2lat_ns'])
     rounds = math.ceil(ctas / slots)
     last = ctas - (rounds - 1) * slots
-    # A round's memory side: its weights at the bus, or its warps' activation L1 requests (act a warp's trip, a
-    # pre-quantized call: ncu shows that call L1-bound, 85 % of the L1/TEX throughput, its L2 traffic below T 1's), one
-    # wavefront each on the SMs the round fills, whichever is longer.
+    # A round's weights at the bus, and its warps' activation L1 requests (act a warp's trip, a pre-quantized call),
+    # one wavefront each on the SMs the round fills.
+    dram = lambda nc: nc * Wp * R * pitch / bus
+    l1 = lambda nc: nc * Wp * trips * act * c['die']['nr']['wf'] / (min(nc, sms) * clk)
     # The code outside the loop (`out`) once a CTA, but with several CTAs an SM one CTA's epilogue runs under the others'
     # loops: a round's chain carries out / (the CTAs the round puts on an SM, at most the occupancy) (#1207, #1219).
     here = lambda nc: max(1.0, min(math.ceil(nc / sms), slots / sms))
-    rnd = lambda nc: math.hypot(chain + out / here(nc), max(nc * Wp * R * pitch / bus,
-                                                            nc * Wp * trips * act * c['die']['nr']['wf'] / (min(nc, sms) * clk)))
-    return launch_ns(c, P, ctas) + (0.0 if T <= 1 else pre) + (rounds - 1) * rnd(slots) + rnd(last)
+    rnd = lambda nc: math.hypot(chain + out / here(nc), dram(nc))
+    # Two bounds (#1287): the warps' chain against the weights, round by round; and the load path, which the weights'
+    # DRAM bytes and the activation's L1 requests share: their totals over the launch compose by hypot (ncu,
+    # GA102 / AD104 at T 2 / 4: each one's busy share of the call is its hypot share, RTX 3090 T 2 DRAM 72 % with L1 65 %).
+    lat = (rounds - 1) * rnd(slots) + rnd(last)
+    mem = math.hypot((rounds - 1) * dram(slots) + dram(last), (rounds - 1) * l1(slots) + l1(last))
+    return launch_ns(c, P, ctas) + (0.0 if T <= 1 else pre) + max(lat, mem)
 
 
 VEC_WARPS = 4                      # ggml_vec.cu kVecWarps
@@ -795,7 +802,7 @@ def _price(gpu, F, shape, route, P, issue=False):
             a1 = r if nt2 == nt else kf_row(kf, 'r8', codec=R8_CODEC.get(fmt), warps=Wp, rows=R, nt=nt2, epilogue=EPI.get(ep, '0'), pre=1)
             a0 = kf_row(kf, 'r8', codec=R8_CODEC.get(fmt), warps=Wp, rows=R, nt=nt2, epilogue=EPI.get(ep, '0'), pre=0)
             if a1 is not None and a0 is not None:
-                twin = (a1, a0, nt / float(nt2))
+                twin = (a1, a0, T / float(nt2))    # the activation's loads run for the call's tokens only (n < a.tokens)
                 break
         if r is not None and twin is not None:
             a1, a0, scale = twin
