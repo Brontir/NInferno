@@ -1,5 +1,5 @@
 // The route analyzer (route_analyzer.h). Every formula is tools/route_pick/analyzer.py's, term
-// for term, so ninferno_route_analyzer_parity_test can hold the two equal; the comments name the
+// for term, so ninferno_route_analyzer_parity_host_test can hold the two equal; the comments name the
 // source each input mirrors.
 #include "ops/generic/route_analyzer.h"
 

@@ -41,7 +41,7 @@
 // FITTED: Settings::g alone. Not priced: the W4A8, tiled and staged tiles.
 //
 // tools/route_pick/analyzer.py is the same law in Python, kept while
-// ninferno_route_analyzer_parity_test proves the two equal on every cell; this file is the
+// ninferno_route_analyzer_parity_host_test proves the two equal on every cell; this file is the
 // product's.
 
 #include "core/format_facts.h"
