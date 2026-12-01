@@ -1186,10 +1186,10 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     campaign job's exact command: a warm-up pass (short chats; never the measured long prompt, so
     no prefix-cache hit), then the measured pass (one ~24K-token prompt, prefill + 32 tokens)
     under an nsys capture. The kernel times quoted are that capture's sums.
-  - The order was ABAB, not the ABBA the page asks for (`c1ab.sh` defaulted to it; ABBA is its
-    default since 01.12). Drift is bounded by the spread of the two runs a side, at most 1 %
-    in every A/B of V-Z, against gains of +44 to +120 % for V, W, Y and Z. X's +7.5 to +8.8 % is
-    re-measured ABBA (below).
+  - V, W and X ran ABAB, not the ABBA the page asks for (`c1ab.sh` defaulted to it; ABBA is its
+    default since 01.12); Y and Z were re-run ABBA. Drift is bounded by the spread of the two
+    runs a side, at most 1 % in V and W, against their gains of +44 to +99 %. X's +7.5 to
+    +8.8 % is re-measured ABBA (under X).
   - RTX 5090: 7611 / 7541 -> 12433 / 12304 (+63 %); GEMM 1.90 + 0.24 s -> ~0.8 s.
   - RTX 4090: 4510 / 4506 -> 8982 / 8970 (+99 %).
   - RTX 4060 Ti: 1540 / 1539 -> 2474 / 2473 (+61 %); GEMM 10.10 s -> 4.86 s (2.08x); decode
