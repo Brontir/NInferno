@@ -7,8 +7,9 @@ every cell of the exam grids the same). The older tools/route_pick/pick.py (roun
 
 `F` is analyzer_facts.load_facts(root), `gpu_row` a gpu_facts.json row, `shape` dict(format, epilogue, n, k, T).
 Inputs, all repo facts: the card's SMs, boost clock, bus; its arch's register / thread / block limits, DRAM latency L0
-and fill rate (sm_rate_facts), launch facts, MMA latency and cycles, ALU latencies, narrow-load facts; each kernel's
-registers, K step, MMAs, loads and their bytes, instruction counts and static stall clocks (kernel_facts sm_<arch>.txt).
+and fill rate (sm_rate_facts), launch facts, MMA latency and cycles, ALU latencies, narrow-load facts, the die's DRAM
+read ceiling (rowprobe); each kernel's registers, K step, MMAs, loads and their bytes, instruction counts and static
+stall clocks (kernel_facts sm_<arch>.txt).
 
 The price (ns):
   rmma      launch + rounds of the CTAs the SMs hold; a round = hypot(SM side, DRAM side).
@@ -19,12 +20,14 @@ The price (ns):
             A cN (K split over a C-CTA cluster, sm_90+): the CTAs an SM held capped at the cluster slots, and the
             epilogue's reduce outside the loop, 2 cluster.sync() + (C - 1) rank reads (isa_probe's cluster facts, #1228).
   r8        launch + pre-pass + rounds; a round = hypot(the warp's chain: dp4a loop stall clocks + a DRAM window per
-            global-wait generation, the quantizer's loop at T 1, the code outside; the round's bytes / bus).
+            global-wait generation, the quantizer's loop at T 1, the code outside over the CTAs an SM holds; the
+            round's bytes / bus).
   ggml_mmq  launch + pre-pass + waves of 128-row tiles; a unit = max(its MMA issue, its loop's stall clocks) + bytes / bus;
             the stream-k fixup where it runs (its launch, and its bytes at the L2 rate or its walk of L2 round trips);
             the epilogue kernel (its launch and bytes).
   ggml_vec  two launches (quantizer, product) + L0 + rounds of the persistent grid; a round = hypot(SM side: the loop's
-            chain, the issue bound and the load unit by the narrow-load rule; the round's bytes / bus).
+            chain, the issue bound and the load unit by the narrow-load rule; the round's bytes / (bus x the die's
+            read ceiling)).
   sm_70     every rmma.* route is the Volta substitute the launch takes (volta_hmma_takes before volta_gemv_takes),
             priced from its own counted kernel (sections vhmma / vgemv / vgemvr of sm_70.txt; without them, no price).
 FITTED: G alone. Not priced (None): the W4A8, tiled and staged tiles.
@@ -37,7 +40,7 @@ P = dict(G=0.1240,       # FITTED, the one number left at T 1-8 (round 9's): exp
          LCH='s',        # a launch's time: 'g' a graph node's floor by its CTAs (the product's decode graph); 's' the same under a stream
                          # launch (route_tune times stream launches: the exam)
          LD='n',         # ggml_vec's loads by the narrow-load rule (the arch's issue cap, wavefront clocks and bank width)
-         VEC_FORM='h',   # ggml_vec's round: hypot(SM side, bytes / bus)
+         VEC_FORM='h',   # ggml_vec's round: hypot(SM side, bytes / (bus x the die's read ceiling))
          VEC_SM='iol',   # ggml_vec's SM side: the code outside the K loop ('o'), the issue bound ('i'), the load unit ('l')
          MMA_SM='io',    # ggml_vec.mma: the same SM side from its vecmma row
          XK=1,           # a route's second kernel (vec's quantizer, r8's / mmq's pre-pass) costs one more stream launch
@@ -352,7 +355,7 @@ def price_other(c, P, fam, r, n, k, T, bits, sets, Wp=0, R=0, ep='store', act=0.
     """ns of a ggml_mmq or r8 launch. ggml_mmq: waves of 128-row tiles, a unit = max(its MMA issue, its loop's stall
     clocks) + its bytes at the bus. r8: rounds of resident CTAs, a round = hypot(the warp's chain, the round's bytes /
     bus); the chain is the dp4a loop's stall clocks and a DRAM window for each global-wait generation a trip (#1207: that
-    charge is the suspect of r8's 2x on NVFP4), the activation quantizer's loop at T 1, the code outside."""
+    charge is the suspect of r8's 2x on NVFP4), the activation quantizer's loop at T 1, the code outside over the CTAs an SM holds."""
     sms, clk, l0, bus, pitch = c['sms'], c['clk'], c['l0'], c['bus'], sets * k * bits / 8.0
 
     def quant(ctas, out_per_value):
@@ -403,7 +406,7 @@ def price_other(c, P, fam, r, n, k, T, bits, sets, Wp=0, R=0, ep='store', act=0.
     trips = k / max(_num(r['k_iter']), 1.0)
     gw = _num(r.get('glb_waits'))
     trip = _num(r['stall_sum']) / clk + gw * window(c, P, _num(r['ldg_bytes']) / max(gw, 1.0))
-    chain = trips * trip + out
+    chain = trips * trip
     if T <= 1:                                             # the CTA quantizes the activation: its loads are L2 latencies
         chain += k / 1024.0 / Wp * (_num(r.get('pro_stall')) / clk + _num(r.get('pro_glb_waits')) * c['l2lat_ns'])
     rounds = math.ceil(ctas / slots)
@@ -411,8 +414,11 @@ def price_other(c, P, fam, r, n, k, T, bits, sets, Wp=0, R=0, ep='store', act=0.
     # A round's memory side: its weights at the bus, or its warps' activation L1 requests (act a warp's trip, a
     # pre-quantized call: ncu shows that call L1-bound, 85 % of the L1/TEX throughput, its L2 traffic below T 1's), one
     # wavefront each on the SMs the round fills, whichever is longer.
-    rnd = lambda nc: math.hypot(chain, max(nc * Wp * R * pitch / bus,
-                                           nc * Wp * trips * act * c['die']['nr']['wf'] / (min(nc, sms) * clk)))
+    # The code outside the loop (`out`) once a CTA, but with several CTAs an SM one CTA's epilogue runs under the others'
+    # loops: a round's chain carries out / (the CTAs the round puts on an SM, at most the occupancy) (#1207, #1219).
+    here = lambda nc: max(1.0, min(math.ceil(nc / sms), slots / sms))
+    rnd = lambda nc: math.hypot(chain + out / here(nc), max(nc * Wp * R * pitch / bus,
+                                                            nc * Wp * trips * act * c['die']['nr']['wf'] / (min(nc, sms) * clk)))
     return launch_ns(c, P, ctas) + (0.0 if T <= 1 else pre) + (rounds - 1) * rnd(slots) + rnd(last)
 
 
@@ -573,15 +579,18 @@ def vec_counts(c, P, q, fmt, k, T):
 def price_vec(c, P, fmt, ep, n, k, T, bits, sets, inst=None):
     """ggml_vec from its launch: two nodes (the q8_1 quantizer and the product) and the quantizer's DRAM latency, then
     the rounds of the persistent grid, the last with its own CTAs. A warp takes a row pair over the whole K; a round =
-    its weight bytes / bus combined with the SM side (sm_side) as rmma's round combines SM and DRAM time. `inst`: None
-    = the instance the product launches (unrolled at 5120 / 6144 / 17408), 'loop' = the runtime-K loop at any K.
+    its weight bytes / (bus x the die's read ceiling) combined with the SM side (sm_side) as rmma's round combines SM
+    and DRAM time. `inst`: None = the instance the product launches (unrolled at 5120 / 6144 / 17408), 'loop' = the
+    runtime-K loop at any K.
     No fitted constant."""
     L = vec_launch(c, fmt, ep, n, k, T, inst)
     r, ctas, groups = L
     q = r
     if _num(r['total']) <= 0:                      # unknown flow (a compiled switch, sm_100 / sm_120a gated T 3-8): the
         q = vec_row(c, fmt, 'store', k, T, inst=inst)   # plain instance's loop counts stand in (a row pair a trip either way)
-    l0, bus = c['l0'], c['bus']
+    # The round's bytes at the die's read ceiling (rowprobe, #1219): no kernel streams faster, and vec's SM side is too
+    # small on most formats to keep the hypot above it (q4k / q5k were priced 0.93-0.96 of their time at the bus).
+    l0, bus = c['l0'], c['bus'] * c['ceil']
     bg = n * sets * k * bits / 8.0 / groups        # weight bytes a row group (4 warps, a row pair each)
     rounds = math.ceil(groups / ctas)
     last = groups - (rounds - 1) * ctas

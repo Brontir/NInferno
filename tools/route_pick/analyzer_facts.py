@@ -9,7 +9,8 @@ analyzer.card_of then gives None for its cards (no price) rather than a price th
 Files: src/core/data/gpu_facts.json, isa_facts.json (the isa_probe and launch facts), sm_rate_facts.json (the DRAM
 latency L0 and the warp's fill rate, warp_inflight), src/ops/generic/data/kernel_facts/sm_<arch>.txt (rmma, r8, mmq,
 vec, vecmma, and on sm_70 the Volta substitutes vhmma / vgemv / vgemvr).
-NARROW below holds the narrow-load facts per arch (probe narrow.cu, #1183) until they are in isa_facts.json.
+NARROW below holds the narrow-load facts per arch (probe narrow.cu, #1183) until they are in isa_facts.json. The die's
+DRAM read ceiling per arch comes from the rowprobe runs (tools/bench/rowprobe/runs, dram_ceilings below).
 """
 import json
 import math
@@ -18,6 +19,7 @@ import re
 
 DATA = 'src/core/data'
 KERNEL_FACTS = 'src/ops/generic/data/kernel_facts'
+ROWPROBE = 'tools/bench/rowprobe/runs'
 FAMILIES = ('rmma', 'r8', 'mmq', 'vec', 'vecmma', 'vhmma', 'vgemv', 'vgemvr')
 EXTRA = dict(l1lat='l1_latency_w1', l2lat_ns='l2_latency_ns_w1', int_cyc='int32_cycles_per_warp_instruction',
              fp_cyc='fp32_cycles_per_warp_instruction', shfl='lat_shfl', smem_lat='shared_latency',
@@ -27,9 +29,40 @@ EXTRA = dict(l1lat='l1_latency_w1', l2lat_ns='l2_latency_ns_w1', int_cyc='int32_
 # Equal on every card of an arch (sm_86: 3060 / 3090; sm_89: 4060 Ti / 4070 Ti / 4090; sm_120a: 5070 Ti / 5090).
 MMQ_HEADER = 'src/ops/generic/ggml_mmq/ggml_mmq.h'
 # The facts every price reads: an arch without one of them is left out (no price for its cards).
-REQUIRED = ('l0', 'node', 'mma_lat', 'hmma', 'lat', 'fill', 'nr', 'l2trip') + tuple(EXTRA)
+REQUIRED = ('l0', 'node', 'mma_lat', 'hmma', 'lat', 'fill', 'nr', 'l2trip', 'ceil') + tuple(EXTRA)
 NARROW = {'70': (1.621, 1.027, 8), '75': (2.012, 2.000, 8), '86': (2.000, 1.019, 4), '89': (2.000, 1.019, 4),
           '120a': (2.000, 1.008, 4)}
+
+
+def rowprobe_run(path, gpus):
+    """One rowprobe run -> (card, most GB/s of any point, the card's nominal bus GB/s, ceiling = their ratio to 4
+    places). The card is the run's first line (nvidia-smi's name, then its clocks); its bus is gpu_facts' bus_bits x gbps
+    / 8 of the row of that name."""
+    with open(path, encoding='utf-8') as f:
+        lines = f.read().splitlines()
+    if not lines or lines[-1].strip() != 'RPDONE':
+        raise ValueError('%s: not a finished rowprobe run (no RPDONE)' % path)
+    card = lines[0].split(',')[0].strip()
+    row = gpus.get(card.replace('NVIDIA ', '').replace('GeForce ', ''))
+    if row is None:
+        raise ValueError('%s: card %r is not in gpu_facts' % (path, card))
+    best = max((float(ln.split()[7]) for ln in lines[1:] if ln[:1].isdigit() and len(ln.split()) == 8), default=0.0)
+    if not best > 0:
+        raise ValueError('%s: no measured point' % path)
+    bus = float(row['bus_bits']) * float(row['gbps']) / 8.0
+    return card, best, bus, round(best / bus, 4)
+
+
+def dram_ceilings(root, gpus):
+    """{arch: the die's DRAM read ceiling, a fraction of the nominal bus} from each arch's reference rowprobe run
+    (rowprobe_<arch>.txt; rowprobe_<arch>_<card>.txt are other cards of it, transfer checks the price does not read)."""
+    out = {}
+    d = os.path.join(root, ROWPROBE)
+    for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        m = re.fullmatch(r'rowprobe_(\d+a?)\.txt', fn)
+        if m:
+            out[m.group(1)] = rowprobe_run(os.path.join(d, fn), gpus)[3]
+    return out
 
 
 def load_kernel_facts(path):
@@ -67,6 +100,7 @@ def load_facts(root):
     F = dict(gpus={}, archs=g.get('archs', []), isa={}, kf={}, rows=g.get('gpus', []))
     for row in g.get('gpus', []):
         F['gpus'].setdefault(str(row.get('name', '')).replace('GeForce ', ''), row)
+    ceil = dram_ceilings(root, F['gpus'])
     for arch, a in isa.items():
         fa, la = a.get('facts', {}), a.get('launch', {}).get('facts', {})
         path = os.path.join(root, KERNEL_FACTS, 'sm_%s.txt' % arch)
@@ -89,6 +123,7 @@ def load_facts(root):
                                                          (1024, 'floor_ns_1024'), (4096, 'floor_ns_4096')) if n and k in la)
         if arch in NARROW:
             d['nr'] = dict(zip(('cap', 'wf', 'bank'), NARROW[arch]))
+        d['ceil'] = ceil.get(arch)                        # the die's DRAM read ceiling (rowprobe), a nominal bus fraction
         # The cluster facts (sm_90+, isa_probe's cluster section, #1228), by cluster size: one cluster.sync(), rank 0's
         # read of one other rank's partial of 1 / 2 weight sets (ns), and the CTAs a launch of C-CTA clusters holds an SM
         # (the probe card's slots over its SMs). A size without all four is not there (its schedules are not priced).
