@@ -157,27 +157,7 @@ DeviceArena::DeviceArena(std::size_t capacity_bytes) {
     cap_  = capacity_bytes;
     off_  = 0;
 
-    void* page                 = nullptr;
-    const cudaError_t page_err = cudaMalloc(&page, kArenaTicketInts * sizeof(int));
-    if (page_err != cudaSuccess) {
-        free_device(base_);
-        base_ = nullptr;
-        throw std::runtime_error(
-            cuda_error_message("cudaMalloc of the ticket page failed", page_err));
-    }
-    // The memset runs on the legacy stream and may return before it lands; the compute streams are
-    // non-blocking, so settle it here (as DeviceBuffer::fill does): the first router or D1 grid
-    // must count from zero, and nothing re-zeroes a ticket afterwards.
-    cudaError_t zero_err = cudaMemset(page, 0, kArenaTicketInts * sizeof(int));
-    if (zero_err == cudaSuccess) zero_err = cudaStreamSynchronize(nullptr);
-    if (zero_err != cudaSuccess) {
-        free_device(page);
-        free_device(base_);
-        base_ = nullptr;
-        throw std::runtime_error(cuda_error_message("zeroing the ticket page failed", zero_err));
-    }
-    // exp #1299: no ticket page (every call zeroes its own workspace ticket, as before #898).
-    free_device(page);
+    // exp #1299: no ticket page allocated at all (the allocation sequence of before #898).
     tickets_      = nullptr;
     owns_tickets_ = false;
 }
