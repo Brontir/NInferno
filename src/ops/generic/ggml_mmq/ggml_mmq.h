@@ -7,7 +7,6 @@
 // only this directory's translation units include them; everything here is raw pointers.
 
 #include "core/format_facts.h"
-#include "ops/common/math.h"
 
 #ifdef NINFERNO_HOST_ONLY
 // The declarations below name a stream and a bf16 pointer only (#620): no runtime for the selector.
@@ -151,7 +150,13 @@ inline std::size_t vec_scales_offset(int k, int columns) {
 // 8: a lane of the vector kernel reads the scales of four columns of its slice in one 16-byte load,
 // not a 4-byte load a column (#1279: on TU102 the per-column loads fill the global-load queue at
 // T 6-8, stall_lg 22-31 %).
-NINFERNO_KERNEL_HD constexpr int vec_scale_stride(int columns) { return columns <= 4 ? 4 : 8; }
+#if defined(__CUDACC__)
+__host__ __device__
+#endif
+    constexpr int
+    vec_scale_stride(int columns) {
+    return columns <= 4 ? 4 : 8;
+}
 void vec_quantize_activation(const __nv_bfloat16* x, int ldx, int k, int columns, void* out,
                              cudaStream_t stream);
 // Which instance of the 4-column runtime-K plain kernel a launch takes: Auto lets the launch choose
