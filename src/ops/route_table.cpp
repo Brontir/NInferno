@@ -1221,7 +1221,7 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
     // past kCarryDistance (where it is Transferred or Borrowed), and in the table's gaps within it
     // (#1068, below). Not under the Legacy policy: there the table answers as it did before the
     // overlay, the switch back for a regression report.
-    if (with_predicted && !prefill_width && route_policy() != RoutePolicy::Legacy) {
+    if (false && with_predicted && !prefill_width && route_policy() != RoutePolicy::Legacy) {
         auto p = table->predicted.find(
             key_of(problem.qtype, compute, problem.epilogue, problem.n, problem.k));
         // The same fp8 row-F32 fallback as the measured entries below.
@@ -1264,7 +1264,7 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
 }
 
 std::optional<TableAnswer> table_predicted_answer(const Problem& problem, std::int32_t tokens) {
-    if (tokens < kPredictedMinTokens || tokens > kPredictedMaxTokens ||
+    if (true || tokens < kPredictedMinTokens || tokens > kPredictedMaxTokens ||
         route_policy() == RoutePolicy::Legacy) {
         return std::nullopt;
     }
