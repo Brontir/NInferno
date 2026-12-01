@@ -10,8 +10,9 @@
 // its architecture's register, thread, block and shared-memory limits (arch_registry); the DRAM
 // latency L0 and a warp's fill rate (sm_rate_facts); the launch facts; the MMA latency and cycles,
 // ALU latencies and the L1 / L2 / shared latencies (isa_facts); the narrow-load facts and the
-// die's DRAM read ceiling (rowprobe, route_analyzer.cpp kDramCeiling); each kernel's registers, K step, MMAs, loads and their bytes, instruction counts and static
-// stall clocks (kernel_facts, the build architecture's snapshot).
+// die's DRAM read ceiling (rowprobe, route_analyzer.cpp kDramCeiling); each kernel's registers, K
+// step, MMAs, loads and their bytes, instruction counts and static stall clocks (kernel_facts, the
+// build architecture's snapshot).
 //
 // The price (ns):
 //   rmma      launch + rounds of the CTAs the SMs hold; a round = hypot(SM side, DRAM side).
