@@ -1,0 +1,24 @@
+gpu NVIDIA GeForce RTX 5070 Ti sms 70 peak_bus_gbs 896 full_streamers 414 hops 100000
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 276.9
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 276.4
+streamers 2 stream_gbs 91 dram_share 0.10 chase_ns_hop 286.1
+streamers 2 stream_gbs 91 dram_share 0.10 chase_ns_hop 285.5
+streamers 4 stream_gbs 183 dram_share 0.20 chase_ns_hop 287.4
+streamers 4 stream_gbs 183 dram_share 0.20 chase_ns_hop 287.5
+streamers 8 stream_gbs 360 dram_share 0.40 chase_ns_hop 294.0
+streamers 8 stream_gbs 361 dram_share 0.40 chase_ns_hop 294.0
+streamers 12 stream_gbs 518 dram_share 0.58 chase_ns_hop 305.8
+streamers 12 stream_gbs 518 dram_share 0.58 chase_ns_hop 305.6
+streamers 16 stream_gbs 664 dram_share 0.74 chase_ns_hop 322.7
+streamers 16 stream_gbs 664 dram_share 0.74 chase_ns_hop 322.6
+streamers 24 stream_gbs 821 dram_share 0.92 chase_ns_hop 395.9
+streamers 24 stream_gbs 822 dram_share 0.92 chase_ns_hop 396.0
+streamers 32 stream_gbs 857 dram_share 0.96 chase_ns_hop 527.3
+streamers 32 stream_gbs 857 dram_share 0.96 chase_ns_hop 527.2
+streamers 48 stream_gbs 858 dram_share 0.96 chase_ns_hop 751.0
+streamers 48 stream_gbs 858 dram_share 0.96 chase_ns_hop 750.3
+streamers 64 stream_gbs 858 dram_share 0.96 chase_ns_hop 755.2
+streamers 64 stream_gbs 858 dram_share 0.96 chase_ns_hop 748.7
+streamers 414 stream_gbs 853 dram_share 0.95 chase_ns_hop 2722.4
+streamers 414 stream_gbs 853 dram_share 0.95 chase_ns_hop 2749.3
+LATDONE

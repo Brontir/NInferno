@@ -208,6 +208,12 @@ add_test(NAME ninferno_route_table_retime_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_route_table_retime.py)
 set_tests_properties(ninferno_route_table_retime_test PROPERTIES LABELS host)
 
+# src/core/data/dram_latency_facts.json equals the latload probe runs it is read from
+# (tools/bench/latload/curves.py; the round law's loaded DRAM latency, #1291), no GPU.
+add_test(NAME ninferno_dram_latency_facts_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/latload/curves.py --check)
+set_tests_properties(ninferno_dram_latency_facts_test PROPERTIES LABELS host)
+
 # tools/route_pick/analyzer.py: every A16 release shape at T 1-8 has a priced route on every
 # architecture with facts, ranked cheapest first, no GPU.
 add_test(NAME ninferno_route_analyzer_test
