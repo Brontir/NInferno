@@ -1185,7 +1185,8 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
     // (#1068, below). Not under the Legacy policy: there the table answers as it did before the
     // overlay, the switch back for a regression report.
     if (with_predicted && !(prefill && tokens >= kPrefillMinTokens) &&
-        route_policy() != RoutePolicy::Legacy) {
+        route_policy() != RoutePolicy::Legacy &&
+        std::getenv("NINFERNO_NO_PREDICTED_BANDS") == nullptr) {
         auto p = table->predicted.find(
             key_of(problem.qtype, compute, problem.epilogue, problem.n, problem.k));
         // The same fp8 row-F32 fallback as the measured entries below.
@@ -1234,7 +1235,8 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
 
 std::optional<TableAnswer> table_predicted_answer(const Problem& problem, std::int32_t tokens) {
     if (tokens < kPredictedMinTokens || tokens > kPredictedMaxTokens ||
-        route_policy() == RoutePolicy::Legacy) {
+        route_policy() == RoutePolicy::Legacy ||
+        std::getenv("NINFERNO_NO_PREDICTED_BANDS") != nullptr) {
         return std::nullopt;
     }
     DeviceTables& d = here();
