@@ -540,8 +540,10 @@ int route_tune_main(int argc, char** argv) {
                 // is timed only to the event tick and counts its launch, which consecutive layers
                 // overlap (RTX 5090, Q4_K 4096x4096 T=1: 12.3 us flushed, 8.2 over copies; 13 of 40
                 // small-T winners changed; pass-to-pass spread 2.2 -> 0.6 % at p90, GV100 20 ->
-                // 0.6 %). A wider call is long against both and keeps the one flushed call.
-                const bool over_copies = t <= 16;
+                // 0.6 %). The verify widths up to 32 run layer after layer as decode does (owner
+                // 02.12: the analyzer answers them): timed over the copies too. A wider call is long
+                // against both and keeps the one flushed call.
+                const bool over_copies = t <= 32;
                 // The GPU waits while the host enqueues the sample (20 us a call), so a sample of
                 // short calls times the kernels and not the host's launch rate. Launch overlap
                 // between the calls is the stream's front end only: the tuner sets no PDL joins.
