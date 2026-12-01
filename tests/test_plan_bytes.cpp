@@ -1735,8 +1735,8 @@ void test_estimate_rings_copy_round(const std::vector<Subject>& all) {
                                 .kv_pages      = rt::plan_context_pages(16),
                                 .cached_states = 0,
                                 .prefill_chunk = 16};
-        rt::PlanModelFacts approximate = s.facts;
-        approximate.offline_bytes      = false;
+        rt::PlanModelFacts approximate   = s.facts;
+        approximate.offline_bytes        = false;
         const rt::PlanRungBytes planner  = rt::plan_rung_bytes(s.facts, rung, o, 1, false);
         const rt::PlanRungBytes estimate = rt::plan_rung_estimate(approximate, rung, o, 1);
         check(estimate.rings >= planner.rings,
