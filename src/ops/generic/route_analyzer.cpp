@@ -71,6 +71,19 @@ constexpr Narrow kNarrow[] = {{"70", 1.621, 1.027, 8},
                               {"89", 2.000, 1.019, 4},
                               {"120a", 2.000, 1.008, 4}};
 
+// The die's DRAM read ceiling per architecture: the most GB/s of any point of the rowprobe run on
+// the architecture's reference card over that card's nominal bus (bus_bits x gbps / 8), to 4
+// places (tools/bench/rowprobe/runs/rowprobe_<arch>.txt; analyzer_facts.py dram_ceilings computes
+// it from the runs and tests/test_route_analyzer_parity.py holds the two prices equal). GDDR dies
+// stream at 0.95 of the bus, GV100's HBM2 at 0.76 (#1219).
+struct DramCeiling {
+    std::string_view arch;
+    double ceil;
+};
+
+constexpr DramCeiling kDramCeiling[] = {
+    {"70", 0.7608}, {"75", 0.9494}, {"86", 0.9518}, {"89", 0.9499}, {"120a", 0.9467}};
+
 // The bits a weight value of a format takes (analyzer.py FORMATS), its rmma latency-variant
 // threshold class and the formats the law prices.
 struct FormatRow {
@@ -302,6 +315,11 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns) 
     c.nr_cap  = nr->cap;
     c.nr_wf   = nr->wf;
     c.nr_bank = nr->bank;
+    const DramCeiling* dc = nullptr;
+    for (const DramCeiling& x : kDramCeiling)
+        if (x.arch == arch) dc = &x;
+    if (dc == nullptr) return std::nullopt;
+    c.ceil = dc->ceil;
     if (isa->cluster && isa->cluster->sms > 0) {
         for (const int C : {2, 8}) {
             const IsaClusterSize* f = isa->cluster->size(C);
@@ -491,7 +509,9 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     const double gw    = pro(r, &PrologueCounts::loop_global_waits);
     const double trip  = sched(r, &StaticSchedule::stall_sum) / clk +
                         gw * window(c, loop_z(r, &LoopCounts::ldg_bytes) / std::max(gw, 1.0));
-    double chain = trips * trip + out;
+    // The code outside the loop once a CTA, but with slots / sms CTAs an SM one CTA's epilogue runs
+    // under the others' loops: a round's chain carries out / (CTAs an SM) of it (#1207, #1219).
+    double chain = trips * trip + out / (slots / sms);
     if (T <= 1) {
         chain += k / 1024.0 / Wp *
                  (pro(r, &PrologueCounts::stall_sum) / clk +
@@ -812,8 +832,10 @@ std::optional<double> price_vec(const Card& c, const Settings& s, QType q, Epilo
              trips * loop_i(r, &LoopCounts::lds) * c.nr_cap;
     }
     const double bw = bg / kVecWarps / (k / 1024.0);
-    const auto rnd  = [&](double nc) {
-        const double d   = nc * bg / c.bus;
+    // The round's bytes at the die's read ceiling (#1219): no kernel streams faster, and vec's SM
+    // side is too small on most formats to keep the hypot above it.
+    const auto rnd = [&](double nc) {
+        const double d   = nc * bg / (c.bus * c.ceil);
         const double cps = std::ceil(nc / c.sms);
         const double sm  = sm_side(c, s.vec_outside, s.vec_issue, s.vec_load, tot, stall, o_tot,
                                     o_stall, trips, cps, k / 1024.0, bw, ld);

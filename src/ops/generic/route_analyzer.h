@@ -95,6 +95,8 @@ struct Card {
     // (B)
     double nr_cap = 0, nr_wf = 0;
     int nr_bank = 0;
+    // the die's DRAM read ceiling, a fraction of the nominal bus (rowprobe, kDramCeiling)
+    double ceil = 0;
 
     // The cluster facts by cluster size (sm_90+, isa_facts' cluster entry, #1228): one
     // cluster.sync() and rank 0's read of one other rank's partial of 1 / 2 weight sets (ns),
