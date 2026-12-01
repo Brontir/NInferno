@@ -102,7 +102,19 @@ struct Card {
     // this board's clock).
     std::vector<std::pair<double, double>> latency;
     double p_sm = 0;
-    [[nodiscard]] double latency_ns(double share) const;
+
+    // The loaded latency at `share` of the bus: linear between the curve's rows, clamped at both
+    // ends.
+    [[nodiscard]] double latency_ns(double share) const {
+        if (share <= latency.front().first) return latency.front().second;
+        for (std::size_t i = 1; i < latency.size(); ++i) {
+            if (share <= latency[i].first) {
+                const auto &a = latency[i - 1], &b = latency[i];
+                return a.second + (b.second - a.second) * (share - a.first) / (b.first - a.first);
+            }
+        }
+        return latency.back().second;
+    }
 
     // The cluster facts by cluster size (sm_90+, isa_facts' cluster entry, #1228): one
     // cluster.sync() and rank 0's read of one other rank's partial of 1 / 2 weight sets (ns),

@@ -264,17 +264,6 @@ std::optional<DramLatencyRow> latency_row_of(const std::string& chip, int cc, in
     return best;
 }
 
-double Card::latency_ns(double share) const {
-    if (share <= latency.front().first) return latency.front().second;
-    for (std::size_t i = 1; i < latency.size(); ++i) {
-        if (share <= latency[i].first) {
-            const auto &a = latency[i - 1], &b = latency[i];
-            return a.second + (b.second - a.second) * (share - a.first) / (b.first - a.first);
-        }
-    }
-    return latency.back().second;
-}
-
 std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
                               const std::string& chip) {
     const IsaRow* isa = nullptr;
