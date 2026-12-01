@@ -366,8 +366,9 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
     const auto lat = latency_row_of(chip, cc, sms);
     if (!lat) return std::nullopt;
     for (const DramLatencyPoint& p : lat->points) c.latency.emplace_back(p.share, p.ns);
-    c.visit = lat->visit;
-    c.p_sm  = rate->bytes_per_clock_free * c.clk;
+    c.visit     = lat->visit;
+    c.name_chip = chip;
+    c.p_sm      = rate->bytes_per_clock_free * c.clk;
     if (isa->cluster && isa->cluster->sms > 0) {
         for (const int C : {2, 8}) {
             const IsaClusterSize* f = isa->cluster->size(C);
@@ -428,7 +429,7 @@ bool latency_launched(const Card& c, Epilogue ep, int A, int B, int M, double n,
 
 double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
                   double T, double pitch, int M, int N, int A, int B, int C, bool issue,
-                  double sets) {
+                  double sets, std::string_view dec = {}) {
     const double sms = c.sms, clk = c.clk, bus = c.bus;
     const double passes   = std::ceil(T / (8.0 * N));
     const double rows_cta = 16.0 * M * A, warps = A * B;
@@ -505,8 +506,46 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // decoders' plain LDG) is not capped.
     const double lane_bytes =
         wl.loads > 0 ? static_cast<double>(wl.bytes) / static_cast<double>(wl.loads) : 0.0;
-    const double cap =
-        c.ceil * (lane_bytes > 0.0 ? visit_share(c.visit, B * 4.0 * lane_bytes) : 1.0);
+    double cap = c.ceil * (lane_bytes > 0.0 ? visit_share(c.visit, B * 4.0 * lane_bytes) : 1.0);
+    {
+        // exp (#1291): NINFERNO_LAW_Q4K caps the ggml decoders (all with =2, the Q4_K/Q5_K quad
+        // only with =1) at the die's lineprobe q4kquad F2 share at WK = B, CPS = occupancy.
+        static const int q4k_on =
+            std::getenv("NINFERNO_LAW_Q4K") ? std::atoi(std::getenv("NINFERNO_LAW_Q4K")) : 0;
+
+        struct Q4kTab {
+            const char* chip;
+            double f[16]; // wk 2 / 4 / 8 / 16 x cps 1..4
+        };
+
+        static const Q4kTab kQ4k[] = {
+            {"ad104",
+             {0.54, 0.72, 0.80, 0.80, 0.76, 0.85, 0.82, 0.82, 0.80, 0.83, 0.79, 0.46, 0.80, 0.54,
+              0.53, 0.49}},
+            {"ga102",
+             {0.37, 0.61, 0.72, 0.75, 0.60, 0.78, 0.80, 0.79, 0.72, 0.81, 0.80, 0.62, 0.72, 0.72,
+              0.57, 0.59}},
+            {"ga106",
+             {0.35, 0.60, 0.77, 0.83, 0.56, 0.82, 0.87, 0.92, 0.75, 0.86, 0.90, 0.88, 0.75, 0.82,
+              0.84, 0.86}},
+            {"gb202",
+             {0.43, 0.67, 0.79, 0.81, 0.67, 0.77, 0.82, 0.85, 0.77, 0.82, 0.84, 0.81, 0.77, 0.77,
+              0.61, 0.62}},
+            {"gb203",
+             {0.38, 0.66, 0.80, 0.82, 0.65, 0.83, 0.85, 0.90, 0.76, 0.83, 0.90, 0.86, 0.77, 0.83,
+              0.73, 0.75}},
+        };
+        const bool ggml = dec.rfind("Ggml", 0) == 0;
+        const bool quad = dec.find("Quad") != std::string_view::npos;
+        if (lane_bytes == 0.0 && ggml && (q4k_on == 2 || (q4k_on == 1 && quad))) {
+            for (const Q4kTab& t : kQ4k)
+                if (c.name_chip == t.chip) {
+                    const int wi = B <= 2 ? 0 : B <= 4 ? 1 : B <= 8 ? 2 : 3;
+                    const int ci = std::clamp(static_cast<int>(std::lround(occ)), 1, 4) - 1;
+                    cap          = std::min(cap, c.ceil * t.f[wi * 4 + ci]);
+                }
+        }
+    }
     const auto share_of = [&](double cps, double nc) {
         const double b   = bcta / (trips * warps);
         const auto gives = [&](double x) {
@@ -1257,7 +1296,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
             if (latency_launched(c, ep, m->A, m->B, m->M, n, *r, lr, m->C)) r = lr;
         }
         return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
-                          issue, sets);
+                          issue, sets, dec);
     }
     if (const auto m = parse_r8(route)) {
         const auto [Wp, R] = *m;

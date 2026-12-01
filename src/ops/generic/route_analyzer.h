@@ -109,6 +109,7 @@ struct Card {
     // The die's visit curve (dram_latency_facts' visit, lineprobe): the share of the full-line rate
     // when a weight row is visited a few bytes at a time; empty: every visit at the full rate.
     std::vector<std::pair<double, double>> visit;
+    std::string name_chip; // exp (#1291 q4k cap): the die
 
     // The loaded latency at `share` of the bus: linear between the curve's rows, clamped at both
     // ends.
