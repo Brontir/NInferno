@@ -348,9 +348,10 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
 - The configuration choice weighs a mix of 20 short requests (2,048-token prompts) and 6 long ones
   (the context asked, up to 24K tokens), and where its speed estimate cannot tell two codecs apart
   (within the estimate's resolution, about 2 %) it keeps the more accurate one. On Ada and RTX 50 it
-  can therefore keep BF16 where a narrower KV decodes faster on long prompts: on an RTX 4070 Ti,
-  Qwen3-8B decodes 22 % faster with `fp8` at 21K tokens of context, and Qwen3.5-9B 3.3 % faster with
-  `int8` (and an f16 state) at 24K, measured against the build that chose it
+  can therefore keep BF16 where a narrower KV decodes faster on long prompts (Qwen3-8B, Qwen3.5-9B).
+  On an RTX 4070 Ti, Qwen3.5-9B Q4_K_M with `int8` KV (and an f16 state) against the BF16 that
+  `auto` keeps: prefill +3.8 %, decode +3.3 % (six prompts of about 24K tokens, 512 tokens out, the
+  two builds alternated A B B A, mean of each side's two runs)
   ([#1296](https://github.com/Brontir/NInferno/issues/1296)). For mostly long-context work pass the
   narrower codec yourself: `--kv-dtype int8` for Qwen 3.5/3.6/3.8, `--kv-dtype fp8` for the dense
   decoders and Gemma 4. The `choice |` line names what `auto` took and why.
