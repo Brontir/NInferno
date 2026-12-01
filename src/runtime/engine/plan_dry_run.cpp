@@ -348,7 +348,10 @@ PlanRungBytes plan_rung_estimate(const PlanModelFacts& model, const PlanRung& ru
         // ring_call) holds at most that many, except with vision (a call holds a whole image).
         // The ring is window + that call - 1 rows whatever the context, as the layout allocates
         // it (the attention requires them, #1266).
-        const std::uint64_t round  = plan_round_tokens(options.speculative);
+        // A round's columns as the layout's draft window takes them: the deepest draft, or the MTP
+        // copy window (resolved as the plan resolves it) deeper still, and the anchor.
+        const std::uint64_t round = workspace_round_columns(models::qwen3_5::detail::resolve_copy_window(
+            options.speculative, models::qwen3_5::detail::family_copy_rounds(model.state.family)));
         const std::uint64_t widest = std::max<std::uint64_t>(chunk, round); // chunk <= context
         const std::uint64_t ring_call =
             model.state.ring_call != 0 && !options.enable_vision
