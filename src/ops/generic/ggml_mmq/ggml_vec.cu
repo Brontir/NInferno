@@ -743,12 +743,26 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
             const int s = lane + 32 * it;
             int a[T][8];
             float d[T], sum[T];
+            // The slice's scales of every column: one 16-byte load a four columns
+            // (vec_scale_stride).
+            constexpr int kStride = vec_scale_stride(T);
+            uint4 packed[kStride / 4];
+            const auto* dq = reinterpret_cast<const uint4*>(p.ds + std::int64_t(s) * kStride);
+#pragma unroll
+            for (int i = 0; i < kStride / 4; ++i) packed[i] = dq[i];
 #pragma unroll
             for (int j = 0; j < T; ++j) {
-                const float2 ds = __half22float2(p.ds[std::int64_t(j) * slices + s]);
+                const unsigned w = j % 4 == 0   ? packed[j / 4].x
+                                   : j % 4 == 1 ? packed[j / 4].y
+                                   : j % 4 == 2 ? packed[j / 4].z
+                                                : packed[j / 4].w;
+                const float2 ds = __half22float2(*reinterpret_cast<const half2*>(&w));
                 d[j]            = ds.x;
                 sum[j]          = ds.y;
-                const auto* q   = reinterpret_cast<const int4*>(p.qs + std::int64_t(j) * k + 32 * s);
+            }
+#pragma unroll
+            for (int j = 0; j < T; ++j) {
+                const auto* q = reinterpret_cast<const int4*>(p.qs + std::int64_t(j) * k + 32 * s);
                 const int4 v0 = q[0], v1 = q[1];
                 a[j][0] = v0.x; a[j][1] = v0.y; a[j][2] = v0.z; a[j][3] = v0.w;
                 a[j][4] = v1.x; a[j][5] = v1.y; a[j][6] = v1.z; a[j][7] = v1.w;
@@ -1044,7 +1058,7 @@ __launch_bounds__(kVecMmaWarps * 32) __global__ void vec_mma_kernel(VecArgs p, i
     const bool l0 = r0 < p.rows, l1 = r1 < p.rows;
     const VecPlanes& w1 = Gated ? p.second : p.first;
     const int sbs       = p.blocks_per_row;
-    const int blocks    = p.k / 32;
+    const int stride    = vec_scale_stride(columns);
     const int c0 = 2 * t, c1 = 2 * t + 1;
     const bool v0 = c0 < columns, v1 = c1 < columns, vb = g < columns;
     // Column g's activation codes: 8t .. 8t + 7 of each block (one k32 MMA), or 4t .. 4t + 3 and
@@ -1077,9 +1091,9 @@ __launch_bounds__(kVecMmaWarps * 32) __global__ void vec_mma_kernel(VecArgs p, i
         for (int j = 0; j < 8; ++j) {
             const int kb = 8 * sb + j;
             const float2 f0 =
-                v0 ? __half22float2(p.ds[std::int64_t(c0) * blocks + kb]) : make_float2(0.0F, 0.0F);
+                v0 ? __half22float2(p.ds[std::int64_t(kb) * stride + c0]) : make_float2(0.0F, 0.0F);
             const float2 f1 =
-                v1 ? __half22float2(p.ds[std::int64_t(c1) * blocks + kb]) : make_float2(0.0F, 0.0F);
+                v1 ? __half22float2(p.ds[std::int64_t(kb) * stride + c1]) : make_float2(0.0F, 0.0F);
             if constexpr (D::kK16) {
                 // Each sub-block's int32 dot times its int8 scale, summed in int32 (at most
                 // 2 x 128 x 16 x 32 x 127 in magnitude, exact in a float), then d x the
@@ -1348,7 +1362,7 @@ void vec_launch(const VecArgs& args, int columns, cudaStream_t stream) {
 // One warp per 32 values of a column: amax by shuffles, ggml's q8_1 rounding, and the block's sum
 // of its codes (d * sum q, as ggml_mmq.cu's quantizer: the offset term of a format with one must see
 // the activation the dot sees), held to binary16's range.
-__global__ void vec_quantize_kernel(const __nv_bfloat16* __restrict__ x, int ldx, int k,
+__global__ void vec_quantize_kernel(const __nv_bfloat16* __restrict__ x, int ldx, int k, int stride,
                                     std::int8_t* __restrict__ qs, half2* __restrict__ ds) {
     const int column = blockIdx.y;
     const int slice  = blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5);
@@ -1378,7 +1392,7 @@ __global__ void vec_quantize_kernel(const __nv_bfloat16* __restrict__ x, int ldx
     constexpr float kHalfMax = 65504.0f;
     const float d            = amax / 127.0f;
     if (lane == 0) {
-        ds[std::int64_t(column) * (k / 32) + slice] =
+        ds[std::int64_t(slice) * stride + column] =
             make_half2(fminf(d, kHalfMax), fminf(fmaxf(d * sum, -kHalfMax), kHalfMax));
     }
 }
@@ -1397,7 +1411,8 @@ void vec_quantize_activation(const __nv_bfloat16* x, int ldx, int k, int columns
     auto* qs = static_cast<std::int8_t*>(out);
     auto* ds = reinterpret_cast<half2*>(static_cast<char*>(out) + vec_scales_offset(k, columns));
     detail::check(pdl::launch_dependent({blocks, dim3(kWarps * 32), 0, stream},
-                                        detail::vec_quantize_kernel, x, ldx, k, qs, ds),
+                                        detail::vec_quantize_kernel, x, ldx, k,
+                                        vec_scale_stride(columns), qs, ds),
                   "vector activation launch");
 }
 

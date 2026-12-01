@@ -54,7 +54,8 @@ std::size_t activation_bytes(int k, int columns) {
 }
 
 std::size_t vec_activation_bytes(int k, int columns) {
-    return vec_scales_offset(k, columns) + std::size_t(columns) * (k / 32) * kHalf2Bytes;
+    return vec_scales_offset(k, columns) +
+           std::size_t(vec_scale_stride(columns)) * (k / 32) * kHalf2Bytes;
 }
 
 std::size_t fixup_bound(int columns) {
