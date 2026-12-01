@@ -536,12 +536,13 @@ void check_known() {
         {"rtx4090", q4k, own, a16, 1, false, 0, "route-table", "measured"},
         {"rtx4090", q4k, big, a16, 1, false, 0, "rmma-rule", "demoted=route-table:borrowed"},
         // a decode call on a board the analyzer prices: its ranked routes (route_analyzer.h
-        // device_routes), ahead of the table and the rules (analyzer_entry). The list leads with
-        // A8 routes at T 1 and T 4: A16Only admits none of them, so the walk takes the list's
-        // register MMA; AllowA8 takes its head. At T 4 rmma.m1.n1.w1x8 leads vec by ~1.9 % of the
-        // price (8224 vs 8381 ns, analyzer.py on the RTX 5090 row): vec reads at the die's DRAM
-        // ceiling since #1280, and the 5090 grid agrees (w1x8 8.5 us, vec 9.0 us). A change to
-        // either route's facts or price may swap them, which this case then reports.
+        // device_routes), ahead of the table and the rules (analyzer_entry). At T 1 the list leads
+        // with an A8 route (r8.w4r1): A16Only admits none, so the walk takes the list's register
+        // MMA; AllowA8 takes its head. At T 4 the head is an A16 route, rmma.m1.n1.w1x8, which both
+        // policies take: it leads vec by ~1.9 % of the price (8224 vs 8381 ns, analyzer.py on the
+        // RTX 5090 row), since vec reads at the die's DRAM ceiling (#1284), and the 5090 grids
+        // agree (w1x8 8.5 us, vec 8.7-9.0 us). A change to either route's facts or price may swap
+        // them, which these cases then report.
         {"rtx5090", q4k, big, a16, 1, false, 0, "analyzer", "predicted", "rmma.m1.n1.w1x8"},
         {"rtx5090", q4k, big, a16, 4, false, 0, "analyzer", "predicted", "rmma.m1.n1.w1x8"},
         {"rtx5090", q4k, big, LinearPolicy::AllowA8, 1, false, 0, "analyzer", "predicted",
