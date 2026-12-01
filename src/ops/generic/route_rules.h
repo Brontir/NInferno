@@ -351,7 +351,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "T = 8",
      ""},
     {"kRmmaLatencyOneSetBytes", Basis::PlacedBetweenMeasured, "generic_gemm_internal.h",
-     "inline constexpr double kRmmaLatencyOneSetBytes = 5.5;", 5.5,
+     "inline constexpr double kRmmaLatencyOneSetBytes = 6.9;", 6.9,
      "ga106:28sm, tu102:68sm, gb203:70sm",
      "RTX 3060 (7.2 bytes a SM cycle), RTX 2080 Ti (5.9), RTX 5070 Ti (5.2)",
      "one row set (store, add), T = 5..8: the 3060 gained 8-21 %, the 2080 Ti 0-4 %, the 5070 "

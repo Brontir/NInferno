@@ -183,7 +183,7 @@ void launch_scalar(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
 // latency variant (rmma_latency_pays, generic_gemm_launch.cuh, where the measurements are), for
 // SwiGLU and for one row set.
 inline constexpr double kRmmaLatencySwiGluBytes = 4.5;
-inline constexpr double kRmmaLatencyOneSetBytes = 5.5;
+inline constexpr double kRmmaLatencyOneSetBytes = 6.9;
 
 
 
