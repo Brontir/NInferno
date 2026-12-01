@@ -7,7 +7,8 @@ the [local page](ui.md) or serve one straight from its Hugging Face checkpoint.
 
 | Document | Purpose |
 |---|---|
-| [Release notes 0.1.0](release-notes/v0.1.0.md) | what is new in this release and what to expect if you come from another server |
+| [Release notes 0.1.0-beta.1](release-notes/v0.1.0-beta.1.md) | the public beta: what is in it, how to install, known limitations, how to report a problem |
+| [0.1.0: what to know](release-notes/v0.1.0.md) | what is new in this release and what to expect if you come from another server |
 | [Performance](performance/README.md) | measured prefill and decode speed for every GPU × model, with a page per GPU, per model and per GPU × model |
 | [The local page](ui.md) | `ninferno-ui`: pick, download and run models in the browser, its options |
 | [Building from source](building.md) | your own build, Docker images and release archives |
