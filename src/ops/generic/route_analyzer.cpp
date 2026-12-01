@@ -1,6 +1,6 @@
 // The route analyzer (route_analyzer.h). Every formula is tools/route_pick/analyzer.py's, term
-// for term, so ninferno_route_analyzer_parity_host_test can hold the two equal; the comments name the
-// source each input mirrors.
+// for term, so ninferno_route_analyzer_parity_host_test can hold the two equal; the comments name
+// the source each input mirrors.
 #include "ops/generic/route_analyzer.h"
 
 #include "core/arch_registry.h"
@@ -1061,7 +1061,7 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
     note("ctas", ctas);
     note("ctas an SM", occ);
     double left = ctas;
-    int rounds = 0;
+    int rounds  = 0;
     while (left > 0) {
         ++rounds;
         const double nc    = std::min(left, occ * c.sms);
@@ -1291,13 +1291,17 @@ std::optional<double> price_ns(const Card& card, const Call& call, std::string_v
 std::optional<double> explain_ns(const Card& card, const Call& call, std::string_view route,
                                  std::vector<Term>& terms, const Settings& s) {
     terms.clear();
+
     // Reset on every way out, a throw included: no later price on this thread writes to `terms`.
     struct Sink {
         explicit Sink(std::vector<Term>* t) { g_terms = t; }
+
         ~Sink() { g_terms = nullptr; }
+
         Sink(const Sink&)            = delete;
         Sink& operator=(const Sink&) = delete;
     } sink(&terms);
+
     return price_ns(card, call, route, s);
 }
 
