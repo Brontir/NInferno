@@ -1250,16 +1250,19 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   not 2.2x. The binding term of the four producer warps (decode issue or the barrier wait) is
   not counted yet; ncu on that cell is the next step.
 - **Byte rule.** The conformance points of `ninferno_softmax_attention_test`: passed in the full
-  sm_89 ctest of master 9fdbce5cb, which holds X, on the RTX 4090 (440/440); the sm_86 run of
-  the same master is recorded with the ABBA re-run.
+  sm_89 ctest of master 9fdbce5cb, which holds X, on the RTX 4090, and in its full sm_86 ctest on
+  the RTX 3060 (440/440 each).
 - **Law, counted after the A/B (#1273).** ncu on the RTX 4070 Ti (AD104): one CTA an SM (255
   registers, 98 KB of shared memory), so one consumer warp a scheduler; the tensor pipe is active
   33 % of the cycles. The kernel is latency-bound: the producer warps' issue is not the term
   (`__nanosleep` in their wait loop: 0.0 % on AD104 and AD106, -0.1 % on GA102), nor the MMA rate
   (P V on the FP16-accumulate MMA, twice the rate: kernel -2 % on AD104, e2e -0.6 % on the RTX
   4090). The next variant raises the consumer warps a scheduler (#1273).
-- **Decision.** Kept on its A/B (+7.5-8.8 % on both chips, no regressed cell); the latency term
-  is counted and its variant is #1273's.
+- **A/B re-run, ABBA** (01.12, master 3fb4ba45d before #1268 against its merge eb299f3bf, the
+  Qwen3.5-9B Q4_K_M KV4 long-prefill job): RTX 3090 4340 / 4324 -> 4696 / 4696 tok/s (+8.4 %);
+  RTX 4090 10385 / 10389 -> 11176 / 11171 (+7.6 %). The ABAB result holds.
+- **Decision.** Kept on its A/B (+7.6-8.4 % ABBA on both chips, no regressed cell); the latency
+  term is counted and its variant is #1273's.
 
 ### Y. Volta HMMA kernel at 32 columns (#1260)
 - **Regime.** Volta (GV100) speculative verify at T 17-32 of the formats the HMMA kernel reads
