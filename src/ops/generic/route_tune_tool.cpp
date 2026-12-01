@@ -155,6 +155,7 @@ bool a8_sweep_format(QType qtype) {
 }
 
 std::vector<std::int32_t> decode_points() { return {1, 2, 3, 4, 5, 6, 7, 8, 12, 16}; }
+
 std::vector<std::int32_t> wide_points() { return {24, 32, 48, 64, 96, 128, 192, 256, 512}; }
 
 } // namespace

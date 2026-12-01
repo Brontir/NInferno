@@ -1538,8 +1538,8 @@ int main(int argc, char** argv) {
     // the widths it covers (bands, or its prefill route under the prefill profile); an entry
     // without it never does; a claim on a fused epilogue is refused.
     {
-        const std::string claims = table(
-            gpu, R"({"format": "fp8", "compute": "a16", "n": 14336, "k": 5120, "claim": true,
+        const std::string claims =
+            table(gpu, R"({"format": "fp8", "compute": "a16", "n": 14336, "k": 5120, "claim": true,
                      "bands": [[64, 16777216, "rmma.m1.n4.w4x1"]], "prefill": "rmma.m1.n8.w4x1"},
                     {"format": "fp8", "compute": "a16", "n": 16384, "k": 5120,
                      "bands": [[1, 16777216, "rmma.m1.n1.w1x8"]]})");

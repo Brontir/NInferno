@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <set>
@@ -479,19 +480,27 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // The rows a round's SMs keep open (the pattern's DRAM penalty, g) and a K step's wait for
     // its bytes of every row of the round at the bus rate over the warps on K (the wave term) stay
     // as they were priced: the round law replaces the composition only.
-    const auto pattern = [&](double cps) {
-        return std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
+    // exp (#1291 r1, Fable): env NINFERNO_LAW_E1 the SM's in-flight lines cap the rate at
+    // P x L0 / L(x); NINFERNO_LAW_E2 one ungapped L(x) a warp life over its trips; NINFERNO_LAW_G0
+    // g = 0.
+    static const bool e1 = std::getenv("NINFERNO_LAW_E1") != nullptr;
+    static const bool e2 = std::getenv("NINFERNO_LAW_E2") != nullptr;
+    static const bool g0 = std::getenv("NINFERNO_LAW_G0") != nullptr;
+    const auto pattern   = [&](double cps) {
+        return g0 ? 1.0 : std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
     };
     const auto trip_at = [&](double cps, double nc, double x) {
         const double b   = bcta / (trips * warps); // a warp's weight bytes a trip
         const double cm  = std::max(cps, 1.0);
         const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap) +
-                           nc * bcta / bus / static_cast<double>(B) / trips;
+                           nc * bcta / bus / static_cast<double>(B) / trips +
+                           (e2 ? c.latency_ns(x) / std::max(trips, 1.0) : 0.0);
         const double issued =
             std::max({red * cps * warps * iint / kPartitions / clk,
                       issue ? cps * warps * tot / kPartitions / clk : 0.0,
                       emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0});
-        const double sm_rate = cps * warps * b / c.p_sm;
+        const double sm_rate =
+            cps * warps * b / (e1 ? c.p_sm * c.latency_ns(0.0) / c.latency_ns(x) : c.p_sm);
         return std::max({tau, issued, sm_rate});
     };
     const auto share_of = [&](double cps, double nc) {
