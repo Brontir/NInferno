@@ -42,4 +42,4 @@ fi
 # Keep the newest KEEP builds that produced an archive; a failed day's folder goes with them.
 for d in "$WORK"/dist/2*/; do
   if [ -f "$d/ninferno-linux-x86_64.tar.gz" ]; then echo "$d"; else rm -rf "$d"; fi
-done | sort | head -n -"$KEEP" | xargs -r rm -rf
+done | sort | head -n -"$KEEP" | xargs -r -d '\n' rm -rf

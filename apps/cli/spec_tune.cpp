@@ -987,7 +987,7 @@ int run_spec_tune(int argc, char** argv) {
     }
     std::printf("{\"profile\":\"%s\",\"tune_seconds\":%.1f,\"gpu_class\":\"%s\",\"default\":\"%s\","
                 "\"skipped\":%zu}\n",
-                out_path.string().c_str(), profile.tune_seconds, gpu.id.c_str(),
+                out_path.generic_string().c_str(), profile.tune_seconds, gpu.id.c_str(),
                 profile.overall.config.label().c_str(), profile.skipped.size());
     return 0;
 }

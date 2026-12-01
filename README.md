@@ -97,9 +97,8 @@ on your own card. If something does not hold up, please open an issue.
 
 ### Network access
 
-There is no telemetry. A release build checks in the background, at start (at most once a day; the local page every six
-hours), whether a
-newer release exists: two small requests to `ninferno.brontir.com` (the manifest and its signature), carrying only the
+There is no telemetry. A release build checks in the background, at start, whether a newer
+release exists (the answer is kept for a day, so the network is asked at most once a day): two small requests to `ninferno.brontir.com` (the manifest and its signature), carrying only the
 product name and version in the user agent. On Windows the tray launcher and the server check separately, so a start there can make
 two such pairs. It logs a notice and installs nothing. `NINFERNO_UPDATE_CHECK=0` turns the check off. Models
 are downloaded from Hugging Face only when you name one.

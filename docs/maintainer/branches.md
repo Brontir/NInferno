@@ -12,7 +12,7 @@ nightly development builds. Each has its own place:
 
 ## `master`: development
 
-- Every pull request targets `master` (`gh pr create --base master`). With `main` as the GitHub
+- Every pull request targets `master` (`gh pr create --base master`). Once `main` is the GitHub
   default branch, the base has to be named.
 - `master` stays green: a change is merged only after its checks pass ([CONTRIBUTING](../../CONTRIBUTING.md)).
 - The nightly build, `tools/release/nightly.sh`, packages the head of `master` with
@@ -21,8 +21,9 @@ nightly development builds. Each has its own place:
   user of a release through `ninferno-update`. Testers unpack the archive and run its
   `bin/ninferno-serve` (or `bin/ninferno-ui`) in place: `install.sh` installs only an archive the
   signed release manifest names, which a nightly never is. A nightly's version (`dev`) sorts above
-  the pre-releases of the same number (`0.1.0-dev.D > 0.1.0-beta.2`), so its update check never
-  offers them; testers go back to a release with the installer.
+  the alpha and beta pre-releases of the same number and below its rc ones
+  (`0.1.0-beta.2 < 0.1.0-dev.D < 0.1.0-rc1`), so its update check offers an rc but not a beta;
+  testers go back to a release with the installer.
 
 ## `main`: the released code
 
