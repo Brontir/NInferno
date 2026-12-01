@@ -13,6 +13,7 @@
 
 #include <optional>
 #include <span>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,10 +29,21 @@ struct DramLatencyRow {
     std::string chip; // gpu_facts.json's "chip" ("ad102")
     std::string card; // the card the probe ran on
     std::vector<DramLatencyPoint> points;
+    // The visit curve (lineprobe, #1291): [bytes of a row visited at once, share of the full-line
+    // rate], bytes rising; empty where the die has no lineprobe run.
+    std::vector<std::pair<double, double>> visit;
 
     // The wait at `share` of the bus: linear between the rows, clamped at both ends.
     [[nodiscard]] double ns_at(double share) const;
+    // The share of the full-line rate a visit of `bytes` of a row gets: linear between the rows,
+    // from 0 at 0 bytes, 1 at twice the last row's bytes and past it; 1 with no curve.
+    [[nodiscard]] double visit_at(double bytes) const;
 };
+
+// The share of the full-line rate a visit of `bytes` of a row gets on a die with this visit curve:
+// linear between the rows, from 0 at 0 bytes, 1 at twice the last row's bytes and past it; 1 with
+// no curve.
+[[nodiscard]] double visit_share(std::span<const std::pair<double, double>> visit, double bytes);
 
 // The table, parsed once from the compiled-in file; throws on a malformed one.
 [[nodiscard]] std::span<const DramLatencyRow> dram_latency_facts_table();

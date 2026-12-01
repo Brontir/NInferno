@@ -106,6 +106,9 @@ struct Card {
     // this board's clock).
     std::vector<std::pair<double, double>> latency;
     double p_sm = 0;
+    // The die's visit curve (dram_latency_facts' visit, lineprobe): the share of the full-line rate
+    // when a weight row is visited a few bytes at a time; empty: every visit at the full rate.
+    std::vector<std::pair<double, double>> visit;
 
     // The loaded latency at `share` of the bus: linear between the curve's rows, clamped at both
     // ends.

@@ -366,7 +366,8 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
     const auto lat = latency_row_of(chip, cc, sms);
     if (!lat) return std::nullopt;
     for (const DramLatencyPoint& p : lat->points) c.latency.emplace_back(p.share, p.ns);
-    c.p_sm = rate->bytes_per_clock_free * c.clk;
+    c.visit = lat->visit;
+    c.p_sm  = rate->bytes_per_clock_free * c.clk;
     if (isa->cluster && isa->cluster->sms > 0) {
         for (const int C : {2, 8}) {
             const IsaClusterSize* f = isa->cluster->size(C);
@@ -497,13 +498,22 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         const double sm_rate = cps * warps * b / c.p_sm;
         return std::max({tau, issued, sm_rate});
     };
+    // The die serves a weight row's visit as whole line transactions (lineprobe, #1291): the
+    // round's CTA visits a row B x 4 x (a lane's load bytes) at a time (its B warps on K take
+    // adjacent K steps, a quad of 4 lanes a row, the SASS's weight loads in flight), and the die's
+    // visit curve caps the ceiling at that share. A kernel without the loads' facts (the ggml
+    // decoders' plain LDG) is not capped.
+    const double lane_bytes =
+        wl.loads > 0 ? static_cast<double>(wl.bytes) / static_cast<double>(wl.loads) : 0.0;
+    const double cap =
+        c.ceil * (lane_bytes > 0.0 ? visit_share(c.visit, B * 4.0 * lane_bytes) : 1.0);
     const auto share_of = [&](double cps, double nc) {
         const double b   = bcta / (trips * warps);
         const auto gives = [&](double x) {
-            return std::min(c.ceil, (nc / cps) * cps * warps * b * pattern(cps) /
-                                        trip_at(cps, nc, x) / bus);
+            return std::min(cap, (nc / cps) * cps * warps * b * pattern(cps) / trip_at(cps, nc, x) /
+                                     bus);
         };
-        double lo = 0.0, hi = c.ceil;
+        double lo = 0.0, hi = cap;
         if (gives(hi) >= hi) return hi;
         for (int i = 0; i < 48; ++i) {
             const double mid              = 0.5 * (lo + hi);

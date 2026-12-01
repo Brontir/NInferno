@@ -1,7 +1,7 @@
 // The loaded DRAM latency reader (core/dram_latency_facts.h), no GPU: the compiled-in table equals
 // src/core/data/dram_latency_facts.json row by row; the wait between rows is the straight line
 // through them and is clamped at both ends; the dies the lab measured have a row and others are
-// unknown; and a malformed table is refused.
+// unknown; the visit curve reads through 0 and reaches 1; and a malformed table is refused.
 #include "core/dram_latency_facts.h"
 
 #include <nlohmann/json.hpp>
@@ -57,6 +57,13 @@ int main() {
                        row->points[i].ns == j.at("rows")[i][1].get<double>(),
                    chip + ": row " + std::to_string(i));
         }
+        const std::size_t nv = j.contains("visit") ? j.at("visit").size() : 0;
+        expect(row->visit.size() == nv, chip + ": its visit rows");
+        for (std::size_t i = 0; i < row->visit.size() && i < nv; ++i) {
+            expect(row->visit[i].first == j.at("visit")[i][0].get<double>() &&
+                       row->visit[i].second == j.at("visit")[i][1].get<double>(),
+                   chip + ": visit row " + std::to_string(i));
+        }
     }
     for (const char* chip : {"ad102", "ad103", "ad104", "ad106", "ga102", "ga106", "gb202", "gb203",
                              "gv100", "tu102"}) {
@@ -73,6 +80,25 @@ int main() {
     expect(std::abs(r.ns_at(0.7) - 320) < 1e-9, "linear between the last rows");
     expect(r.ns_at(-1) == 200 && r.ns_at(0.95) == 420, "clamped at both ends");
 
+    // The visit curve: from 0 at 0 bytes, linear between rows, 1 at twice the last row's bytes.
+    const auto vrows = parse_dram_latency_facts(
+        R"({"schema": 1, "chips": {"x": {"card": "c", "rows": [[0.0, 200]], "visit": [[32, 0.25], [64, 0.5], [128, 0.9]]}}})");
+    const DramLatencyRow& v = vrows.at(0);
+    expect(std::abs(v.visit_at(16) - 0.125) < 1e-12 && v.visit_at(32) == 0.25 &&
+               std::abs(v.visit_at(48) - 0.375) < 1e-12 && v.visit_at(128) == 0.9,
+           "the visit curve: through 0, linear between rows");
+    expect(std::abs(v.visit_at(192) - 0.95) < 1e-12 && v.visit_at(256) == 1.0 &&
+               v.visit_at(4096) == 1.0,
+           "the visit curve: to 1 at twice the last row's bytes, 1 past it");
+    expect(r.visit_at(8) == 1.0, "no visit curve: every visit at the full rate");
+    expect(
+        refused(
+            R"({"schema": 1, "chips": {"x": {"card": "c", "rows": [[0.0, 1]], "visit": [[64, 0.5], [32, 0.2]]}}})"),
+        "visit bytes that do not rise are refused");
+    expect(
+        refused(
+            R"({"schema": 1, "chips": {"x": {"card": "c", "rows": [[0.0, 1]], "visit": [[32, 1.2]]}}})"),
+        "a visit share past 1 is refused");
     expect(refused(R"({"schema": 2, "chips": {}})"), "another schema is refused");
     expect(refused(R"({"schema": 1, "chips": {"x": {"card": "c", "rows": []}}})"),
            "a chip with no rows is refused");

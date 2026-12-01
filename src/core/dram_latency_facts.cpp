@@ -27,6 +27,20 @@ DramLatencyRow parse_row(const std::string& chip, const Json& j) {
         row.points.push_back({share, ns});
     }
     if (row.points.empty()) throw std::runtime_error("no rows");
+    if (j.contains("visit")) {
+        for (const Json& p : j.at("visit")) {
+            if (!p.is_array() || p.size() != 2)
+                throw std::runtime_error("a visit is not [bytes, share]");
+            const double bytes = p.at(0).get<double>(), f = p.at(1).get<double>();
+            if (!(bytes > 0.0) || !std::isfinite(bytes))
+                throw std::runtime_error("visit bytes not positive");
+            if (!(f > 0.0 && f <= 1.0)) throw std::runtime_error("a visit share outside (0, 1]");
+            if (!row.visit.empty() && !(bytes > row.visit.back().first)) {
+                throw std::runtime_error("the visit bytes do not rise");
+            }
+            row.visit.emplace_back(bytes, f);
+        }
+    }
     return row;
 }
 } // namespace
@@ -40,6 +54,21 @@ double DramLatencyRow::ns_at(double share) const {
         }
     }
     return points.back().ns;
+}
+
+double DramLatencyRow::visit_at(double bytes) const { return visit_share(visit, bytes); }
+
+double visit_share(std::span<const std::pair<double, double>> visit, double bytes) {
+    if (visit.empty()) return 1.0;
+    std::pair<double, double> a{0.0, 0.0};
+    for (const auto& b : visit) {
+        if (bytes <= b.first)
+            return a.second + (b.second - a.second) * (bytes - a.first) / (b.first - a.first);
+        a = b;
+    }
+    const double end = 2.0 * a.first;
+    if (bytes >= end) return 1.0;
+    return a.second + (1.0 - a.second) * (bytes - a.first) / (end - a.first);
 }
 
 std::vector<DramLatencyRow> parse_dram_latency_facts(std::string_view json_text) {
