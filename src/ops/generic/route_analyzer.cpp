@@ -1449,7 +1449,12 @@ std::vector<std::string> candidates(const Card& card, const Call& call, const Se
 
 std::vector<detail::generic::Route> device_routes(const detail::generic::Problem& problem,
                                                   std::int32_t tokens) {
-    if (tokens < 1 || tokens > kMaxTokens || route_policy() == RoutePolicy::Legacy) return {};
+    // exp #1229 step 1: NINFERNO_ANALYZER_MAX_T widens the analyzer's widths (A/B only).
+    static const int max_t = [] {
+        const char* e = std::getenv("NINFERNO_ANALYZER_MAX_T");
+        return e != nullptr ? std::atoi(e) : static_cast<int>(kMaxTokens);
+    }();
+    if (tokens < 1 || tokens > max_t || route_policy() == RoutePolicy::Legacy) return {};
     if (!format_row(problem.qtype)) return {};
     // The analyzer prices A16 calls (the exam grids'); an A4 call (NVFP4 under --activations a4)
     // keeps its measured A4 bands and the rules.
