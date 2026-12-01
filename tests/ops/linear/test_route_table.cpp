@@ -1137,6 +1137,20 @@ int main(int argc, char** argv) {
                       "T=16 takes the second band");
     failures += check(route_or_none(generic::table_route(q8, 100, false)) == "rmma.m1.n2.w2x2",
                       "T=100 outside the prefill profile takes the third band");
+    // Past T = 8 a band is read at the width class's top (route_table.h width_class_top): T 33-64
+    // takes the route at 64, the third band, although the second covers 33..63; T 9 the one at 16.
+    failures += check(route_or_none(generic::table_route(q8, 40, false)) == "rmma.m1.n2.w2x2" &&
+                          route_or_none(generic::table_route(q8, 33, false)) == "rmma.m1.n2.w2x2",
+                      "T=33..64 outside the prefill profile take the band of T = 64");
+    failures += check(route_or_none(generic::table_route(q8, 9, false)) == "rmma.m1.n1.w1x4" &&
+                          route_or_none(generic::table_route(q8, 32, false)) == "rmma.m1.n1.w1x4",
+                      "T=9 and T=32 take the bands of their class tops (16, 32)");
+    failures +=
+        check(generic::width_class_top(8) == 8 && generic::width_class_top(9) == 16 &&
+                  generic::width_class_top(17) == 32 && generic::width_class_top(64) == 64 &&
+                  generic::width_class_top(65) == 128 && generic::width_class_top(5000) == 128 &&
+                  generic::width_class_first(16) == 9 && generic::width_class_first(128) == 65,
+              "the width classes: 9-16, 17-32, 33-64, 65 up");
     failures += check(route_or_none(generic::table_route(q8, 16, true)) == "rmma.m1.n1.w1x4",
                       "T=16 under the prefill profile keeps the band (prefill starts at 17)");
     failures += check(route_or_none(generic::table_route(q8, 17, true)) == "rmma.m1.n8.w4x1",

@@ -12,8 +12,10 @@ rows left out.
   --a8-candidates 1 --out /dev/null --routes-out routes_pN.csv --selected-out sel_pN.csv`, three
   passes (N = 1, 2, 3), on a release build of the commit. Each pass writes every candidate's
   median and the production pick. The ten shapes are the golden shapes of the two lab models'
-  q4_K and q6_K matrices (store and SwiGLU), at the tool's default widths: 190 scored cases per
-  board, T 1..512 (1-8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 512). The 1024-8192 rows
+  q4_K and q6_K matrices (store and SwiGLU), at the tool's default widths: T 1-8 and the width
+  classes' tops 16, 32, 64, 128 (the only widths past T = 8 a table is read at,
+  src/ops/generic/route_table.h width_class_top; the reports before the classes also scored 12,
+  24, 48, 96, 192, 256 and 512, 190 cases per board). The 1024-8192 rows
   belong to the prefill profile and are left out of the scoring. A decode or verify
   sample (T <= 16) is one call on each of ceil(max(2 x L2, 128 MiB) / the shape's weight bytes)
   weight copies (`--rotate`, on by default), clamped to 1..64, so the count differs by shape; the

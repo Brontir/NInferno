@@ -13,7 +13,7 @@
   "src/ops/generic/data/kernel_facts/sm_120a.txt": "9ae6c47891a1a6f691d6c33b3e29660e3774d588a74a1044f04e87e3887cb075",
   "tools/route_pick/pick.py": "7b6166d08ff970a7546ea98701c764bc2e1552c6baf4c86d4570b9ca3e00aad4",
   "tools/route_pick/facts.py": "22e14fd9524280429ed5f8455dee8b40217445518e7b411508cfbc52cd3fb24b",
-  "tools/route_pick/gen.py": "44807a1d232fc7244437fcc4f5118d0fae952b5c17536ab4a345b187f0caf50d",
+  "tools/route_pick/gen.py": "2f367eca245a0f878426b135327aeb51f2079783c79b371a5e703af00d28ac69",
   "src/ops/generic/ggml_mmq/ggml_mmq.h": "60bd7827baaf3023467036f58676d993c166f83230576811cf66bbfc87d8f2f1"
  },
  "entries": [

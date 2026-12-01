@@ -1168,6 +1168,9 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
     }
     const auto table = active_table(d);
     if (!table) return std::nullopt;
+    const bool prefill_width = prefill && tokens >= kPrefillMinTokens;
+    // Past T = 8 the speed bands are read at the call's width class's top (width_class_top).
+    if (!prefill_width) tokens = width_class_top(tokens);
     const auto compute = compute_class(problem.qtype, problem.policy);
     auto it =
         table->generic.find(key_of(problem.qtype, compute, problem.epilogue, problem.n, problem.k));
@@ -1184,8 +1187,7 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
     // past kCarryDistance (where it is Transferred or Borrowed), and in the table's gaps within it
     // (#1068, below). Not under the Legacy policy: there the table answers as it did before the
     // overlay, the switch back for a regression report.
-    if (with_predicted && !(prefill && tokens >= kPrefillMinTokens) &&
-        route_policy() != RoutePolicy::Legacy) {
+    if (with_predicted && !prefill_width && route_policy() != RoutePolicy::Legacy) {
         auto p = table->predicted.find(
             key_of(problem.qtype, compute, problem.epilogue, problem.n, problem.k));
         // The same fp8 row-F32 fallback as the measured entries below.
@@ -1219,7 +1221,7 @@ std::optional<TableAnswer> table_route_answer(const Problem& problem, std::int32
         return TableAnswer{route, table->distance, table->status.gpu_class, e.lender,
                            e.lender_distance};
     };
-    if (prefill && tokens >= kPrefillMinTokens) {
+    if (prefill_width) {
         for (const auto& band : e.prefill_bands) {
             if (tokens >= band.t_min && tokens <= band.t_max) return answer(band.route);
         }
@@ -1253,8 +1255,9 @@ std::optional<TableAnswer> table_predicted_answer(const Problem& problem, std::i
             key_of(QType::FP8_E4M3FN_ROW_BF16, compute, problem.epilogue, problem.n, problem.k));
     }
     if (p == table->predicted.end()) return std::nullopt;
+    const std::int32_t top = width_class_top(tokens);
     for (const auto& band : p->second) {
-        if (tokens >= band.t_min && tokens <= band.t_max) {
+        if (top >= band.t_min && top <= band.t_max) {
             return TableAnswer{band.route, table->distance, table->status.gpu_class, {}, 0, true};
         }
     }

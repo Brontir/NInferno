@@ -154,8 +154,12 @@ bool a8_sweep_format(QType qtype) {
            generic::r8_supports(qtype);
 }
 
-std::vector<std::int32_t> decode_points() { return {1, 2, 3, 4, 5, 6, 7, 8, 12, 16}; }
-std::vector<std::int32_t> wide_points() { return {24, 32, 48, 64, 96, 128, 192, 256, 512}; }
+// The widths the speed bands are timed at: every width the analyzer prices (T 1-8) and the top of
+// each width class above it (route_table.h width_class_top: 16, 32, 64, 128), the one width the
+// loader reads a class at.
+std::vector<std::int32_t> decode_points() { return {1, 2, 3, 4, 5, 6, 7, 8, 16}; }
+
+std::vector<std::int32_t> wide_points() { return {32, 64, 128}; }
 
 } // namespace
 
@@ -814,15 +818,30 @@ int route_tune_main(int argc, char** argv) {
                             generic::epilogue_name(p.epilogue), p.n, p.k, t,
                             generic::route_name(best_route).c_str(), best);
             }
+            // A width of T 1-8 holds itself up to the next timed one (at most T = 8); past it a
+            // class's top holds its class (9-16, 17-32, 33-64, 65 up: width_class_top), and a
+            // timed width that is no class's top is not tabled: the loader never reads it.
             for (std::size_t i = 0; i < winners.size(); ++i) {
-                const std::int32_t lo = winners[i].first;
-                const std::int32_t hi = i + 1 < winners.size() ? winners[i + 1].first - 1 : 1 << 24;
-                if (!entry.bands.empty() && entry.bands.back().route == winners[i].second) {
+                const std::int32_t t = winners[i].first;
+                std::int32_t lo      = t;
+                std::int32_t hi      = 0;
+                if (t <= 8) {
+                    const std::int32_t next = i + 1 < winners.size() ? winners[i + 1].first : 9;
+                    hi                      = std::min(next, 9) - 1;
+                } else {
+                    if (generic::width_class_top(t) != t) continue;
+                    lo = generic::width_class_first(t);
+                    hi = t == generic::kWidthClassTops[3] ? 1 << 24 : t;
+                }
+                if (!entry.bands.empty() && entry.bands.back().route == winners[i].second &&
+                    entry.bands.back().t_max + 1 == lo) {
                     entry.bands.back().t_max = hi;
                 } else {
                     entry.bands.push_back({lo, hi, winners[i].second});
                 }
             }
+            // The widest timed width holds every wider call, as before the classes.
+            if (!entry.bands.empty()) entry.bands.back().t_max = 1 << 24;
             // The prefill candidates and bands are timed as the prefill profile runs them (a
             // register-MMA tile there keeps the MMA with ones for its min-term sums); none in a
             // decode-only run.

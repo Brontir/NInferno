@@ -13,7 +13,7 @@
   "src/ops/generic/data/kernel_facts/sm_89.txt": "f348169745ba55ee3614e72f8feb9a4d084818707a86cb6ba8c80172f5d780b7",
   "tools/route_pick/pick.py": "7b6166d08ff970a7546ea98701c764bc2e1552c6baf4c86d4570b9ca3e00aad4",
   "tools/route_pick/facts.py": "22e14fd9524280429ed5f8455dee8b40217445518e7b411508cfbc52cd3fb24b",
-  "tools/route_pick/gen.py": "44807a1d232fc7244437fcc4f5118d0fae952b5c17536ab4a345b187f0caf50d",
+  "tools/route_pick/gen.py": "2f367eca245a0f878426b135327aeb51f2079783c79b371a5e703af00d28ac69",
   "src/ops/generic/ggml_mmq/ggml_mmq.h": "60bd7827baaf3023467036f58676d993c166f83230576811cf66bbfc87d8f2f1"
  },
  "entries": [
@@ -107,7 +107,7 @@
   {"format": "q6k", "compute": "a16", "epilogue": "add", "n": 5120, "k": 17408, "bands": [[9, 32, "ggml_mmq"]]},
   {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 256, "k": 6656, "bands": [[9, 16, "rmma.m1.n1.w1x16"], [17, 32, "rmma.m1.n1.w1x8"]]},
   {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 1024, "k": 2560, "bands": [[17, 32, "rmma.m1.n1.w2x2"]]},
-  {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 1024, "k": 4096, "bands": [[17, 24, "rmma.m1.n1.w2x2"], [25, 32, "rmma.m1.n4.w1x4"]]},
+  {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 1024, "k": 4096, "bands": [[17, 32, "rmma.m1.n4.w1x4"]]},
   {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 1024, "k": 5120, "bands": [[9, 16, "rmma.m1.n2.w1x4"], [17, 32, "rmma.m1.n4.w1x4"]]},
   {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 1024, "k": 6656, "bands": [[9, 16, "rmma.m1.n2.w1x4"], [17, 32, "rmma.m1.n4.w1x4"]]},
   {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 2048, "k": 512, "bands": [[17, 32, "rmma.m1.n1.w4x1"]]},
@@ -161,7 +161,7 @@
   {"format": "q8", "compute": "a16", "epilogue": "store", "n": 131072, "k": 2688, "bands": [[9, 32, "rmma.m1.n4.w1x4"]]},
   {"format": "q8", "compute": "a16", "epilogue": "store", "n": 201088, "k": 2880, "bands": [[17, 32, "rmma.m1.n4.w1x4"]]},
   {"format": "q8", "compute": "a16", "epilogue": "store", "n": 262144, "k": 2816, "bands": [[17, 32, "rmma.m1.n4.w1x4"]]},
-  {"format": "q8", "compute": "a16", "epilogue": "swiglu", "n": 512, "k": 2048, "bands": [[17, 24, "rmma.m1.n1.w1x8"], [25, 32, "rmma.m1.n1.w1x4"]]},
+  {"format": "q8", "compute": "a16", "epilogue": "swiglu", "n": 512, "k": 2048, "bands": [[17, 32, "rmma.m1.n1.w1x4"]]},
   {"format": "q8", "compute": "a16", "epilogue": "swiglu", "n": 2112, "k": 2816, "bands": [[17, 32, "rmma.m1.n4.w1x4"]]}
  ]
 }

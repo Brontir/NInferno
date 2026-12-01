@@ -23,7 +23,8 @@ The problems are every generic entry of the route tables of the same compute cap
 shapes) that pick.py can price: an A16 entry of a format in pick.BITS with the store or SwiGLU epilogue. The add
 epilogue (o_proj, down) is priced but not written: on the RTX 4060 Ti (Qwen3-8B Q4_K_M) its bands lost 2.9 % end to
 end against the borrowed table, the law's n2.w1x4 against the measured n4.w1x4 on the Q6_K down (#1051). For each,
-pick.pick() at T 9..16 gives one route a width, written as runs of equal routes. Nothing is measured on the card.
+pick.pick() at each width class's top (16, and 32 on sm_89: src/ops/generic/route_table.h width_class_top, the one width
+of a class the loader reads) gives the class's route, one band a class (9-16, 17-32). Nothing is measured on the card.
 
 A tabled board (a table's gpu.pci_id row of an architecture pick.py prices, tabled_classes()) gets a file of its
 table's gaps: the same problems, the add epilogue included, at the widths its own table does not answer. Past kCarryDistance an
@@ -158,8 +159,19 @@ def covered(entry):
     """The widths of LO..HI a table entry's own bands answer. Past HI the file's bands are written whatever the table
     holds: they answer the int8 calls of T 17-32 the table stands aside for (route_authorities a8_wide_call, #785),
     and where the table's own band covers a width it stands above the file's (route_table.cpp own_covers)."""
-    return frozenset(T for T in range(LO, HI + 1)
+    return frozenset(T for T in class_tops(LO, HI)
                      if any(int(b[0]) <= T <= int(b[1]) for b in entry.get('bands', [])))
+
+
+def class_tops(lo, hi):
+    """The width classes' tops in lo..hi (src/ops/generic/route_table.h width_class_top: 16, 32, 64, 128): the one
+    width of a class past T = 8 the loader reads a band at."""
+    return [T for T in (16, 32, 64, 128) if lo <= T <= hi]
+
+
+def class_first(top):
+    """The first width of the class whose top `top` is (route_table.h width_class_first)."""
+    return 9 if top == 16 else top // 2 + 1
 
 
 def tabled_classes(F, all_tables):
@@ -197,12 +209,13 @@ def problems(all_tables, cc, epilogues=WRITTEN_EPILOGUES, known=pick.BITS):
 
 
 def runs(seq):
+    """One band a class top, [first width of its class, top], adjacent bands of one route merged."""
     out = []
     for T, r in seq:
-        if out and out[-1][2] == r and out[-1][1] == T - 1:
+        if out and out[-1][2] == r and out[-1][1] == class_first(T) - 1:
             out[-1][1] = T
         else:
-            out.append([T, T, r])
+            out.append([class_first(T), T, r])
     return out
 
 
@@ -217,7 +230,7 @@ def overlay(row, F, probs, inputs, own=None):
     hi = NARROW_HI if int(row['cc']) in NARROW_CC else HI
     for fmt, ep, n, k in probs:
         seq = []
-        for T in range(LO, hi + 1):
+        for T in class_tops(LO, hi):
             if T in own.get((fmt, ep, n, k), ()):
                 continue
             r = pick.pick(row, F, dict(format=fmt, epilogue=ep, n=n, k=k, T=T))
