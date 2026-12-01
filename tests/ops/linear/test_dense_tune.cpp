@@ -230,10 +230,10 @@ int check_case(const Case& c, cudaStream_t stream) {
         const auto heuristic  = generic::heuristic_route(problem, d.weight, t, true);
         const auto bytes      = call(d, x, t, heuristic, c.policy, workspace, stream);
         const auto candidates = generic::prefill_band_candidates(heuristic, d.weight, c.policy);
-        // Volta's fixed route (the tiled kernel, or the HMMA kernel through 32 tokens) takes the
+        // Volta's fixed route of the prefill profile (the tiled kernel from 17 tokens) takes the
         // width whatever the bands (volta_fixed_route), as ggml's matrix kernel does at prefill
         // where its rule holds (mmq_prefill_wins): one route each.
-        const bool volta = generic::volta_fixed_route(problem, d.weight, t).has_value();
+        const bool volta = generic::volta_fixed_route(problem, d.weight, t, false).has_value();
         const bool mmq   = heuristic.family == generic::Family::GgmlMmq;
         if (candidates.size() < 2 && !volta && !mmq) {
             std::cerr << c.name << " T=" << t << ": no band candidate beside "
@@ -254,7 +254,7 @@ int check_case(const Case& c, cudaStream_t stream) {
         const auto heuristic = generic::heuristic_route(problem, d.weight, t, true);
         bands[t]             = generic::tuned_prefill_route(problem, t, heuristic);
         const auto chosen    = generic::select_route(problem, d.weight, t, true);
-        if (const auto volta = generic::volta_fixed_route(problem, d.weight, t)) {
+        if (const auto volta = generic::volta_fixed_route(problem, d.weight, t, false)) {
             // Volta's fixed route takes the width before any band, so the tuner times none there.
             if (bands[t] || !(chosen == *volta)) {
                 std::cerr << c.name << " T=" << t << ": Volta's tiled route did not take the width"

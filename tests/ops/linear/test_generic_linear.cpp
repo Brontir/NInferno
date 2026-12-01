@@ -1854,9 +1854,13 @@ int check_nvfp4_a8_routes() {
         const generic::Route r8p = generic::select_route(p8, dw.weight, t, true);
         const generic::Route r4  = generic::select_route(p4, dw.weight, t, false);
         const generic::Route r0  = generic::select_route(p4, no_divisor, t, false);
-        // Volta's fixed route (the tiled one; NVFP4 at 17..32 tokens the HMMA kernel).
-        const auto fixed = t >= 17 ? generic::volta_fixed_route(p8, dw.weight, t) : std::nullopt;
-        const bool tiled = fixed.has_value();
+        // Volta's fixed route of each profile: the speed profile's (NVFP4 at 17..32 tokens the HMMA
+        // kernel) and the prefill profile's (the tiled one from 17).
+        const auto fixed =
+            t >= 17 ? generic::volta_fixed_route(p8, dw.weight, t, true) : std::nullopt;
+        const auto fixed_prefill =
+            t >= 17 ? generic::volta_fixed_route(p8, dw.weight, t, false) : std::nullopt;
+        const bool tiled = fixed.has_value() && fixed_prefill.has_value();
         const bool wide  = t >= 17 && !tiled;
         // A speed-profile call leaves W4A8's 32-token tile (T <= 32) where the BF16 MMA is
         // native (#1253).
@@ -1865,7 +1869,7 @@ int check_nvfp4_a8_routes() {
         const ops::ScopedPrefillRoutes prefill(true);
         if ((r8.family == generic::Family::W4a8Mma) != speed_w4a8 ||
             (r8p.family == generic::Family::W4a8Mma) != wide ||
-            (tiled && (!(r8 == *fixed) || !(r8p == *fixed))) ||
+            (tiled && (!(r8 == *fixed) || !(r8p == *fixed_prefill))) ||
             generic::owned_prefill_w4a8(dw.weight, a8, t) != wide) {
             std::cerr << "nvfp4 A8 T=" << t << ": speed " << generic::route_name(r8) << ", prefill "
                       << generic::route_name(r8p) << "\n";
@@ -2784,10 +2788,14 @@ int main() {
         failures += check_invariance(f, Op::SwiGlu, 136, k, ops::LinearPolicy::A16Only, 81U,
                                      &rmma_routes, true, &narrow);
         const Windows decode{{0, 1}, {3, 5}, {0, 8}, {8, 8}, {2, 13}};
+        // Outside the profiles Volta's HMMA kernel takes a verify format's call of 1..32 tokens
+        // (volta_hmma_max_tokens of the speed profile) in place of the register MMA's tiles, so
+        // there a route's own invariance is checked from 33 tokens.
+        const Windows outside{{0, 33}, {0, 64}, {0, 65}, {0, 129}, {100, 200}, {1, 299}};
         for (const generic::Route r : rmma_routes) {
             const std::vector<generic::Route> one{r};
             failures += check_invariance(f, Op::Linear, 136, k, ops::LinearPolicy::A16Only, 71U,
-                                         &one, false);
+                                         &one, false, volta_verify ? &outside : nullptr);
             failures += check_invariance(f, Op::Linear, 136, k, ops::LinearPolicy::A16Only, 73U,
                                          &one, false, &decode, 16);
         }
