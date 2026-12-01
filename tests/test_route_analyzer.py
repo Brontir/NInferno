@@ -2,7 +2,8 @@
 for one board of every chip the analyzer prices (sm_70, sm_75, sm_86, sm_89, sm_120a), every A16 shape the route
 tables list (store, add, SwiGLU) and a set of shapes no table lists (a new model's), at T 1-8: every price is a
 positive finite number of nanoseconds, cheapest first, and off Volta (whose substitutes price only the formats their
-kernel facts hold) every cell has at least one priced route.
+kernel facts hold) every table shape's cell has at least one priced route (a new shape may have none: Q6_K at K 2880
+is not a whole number of its 256-value blocks).
 
     python3 tests/test_route_analyzer.py <ninferno_route_analyzer_host or ninferno-serve>"""
 import json
@@ -26,7 +27,7 @@ NEW_SHAPES = [('q8', 'store', 3072, 2304), ('q8', 'store', 1024, 2304), ('q8', '
               ('nvfp4', 'store', 5120, 5120)]
 
 
-def release_shapes():
+def table_shapes():
     seen = set()
     routes = os.path.join(ROOT, 'routes')
     for fn in sorted(os.listdir(routes)):
@@ -36,7 +37,7 @@ def release_shapes():
             for e in json.load(f).get('entries', []):
                 if e.get('compute') == 'a16' and e['format'] in FORMATS:
                     seen.add((e['format'], e.get('epilogue', 'store'), int(e['n']), int(e['k'])))
-    return sorted(seen | set(NEW_SHAPES))
+    return seen
 
 
 def boards():
@@ -56,7 +57,8 @@ def boards():
 def main():
     serve = sys.argv[1]
     rows = boards()
-    shapes = release_shapes()
+    tabled = table_shapes()
+    shapes = sorted(tabled | set(NEW_SHAPES))
     cells = [(row, fmt, ep, n, k, T) for row in rows for fmt, ep, n, k in shapes for T in range(1, 9)]
     with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False, newline='\n') as f:
         for row, fmt, ep, n, k, T in cells:
@@ -79,7 +81,7 @@ def main():
         key = (str(row['id']).lower(), fmt, ep, n, k, T)
         have = got.get(key)
         if not have:
-            if int(row['cc']) not in ROUTED_CC:
+            if int(row['cc']) not in ROUTED_CC or (fmt, ep, n, k) not in tabled:
                 continue
             bad.append('%s %s: no priced route' % (row['name'], key[1:]))
             continue
