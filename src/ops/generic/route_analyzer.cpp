@@ -365,8 +365,7 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
     const auto lat = latency_row_of(chip, cc, sms);
     if (!lat) return std::nullopt;
     for (const DramLatencyPoint& p : lat->points) c.latency.emplace_back(p.share, p.ns);
-    c.p_sm      = rate->bytes_per_clock_free * c.clk;
-    c.ring_free = rate->ring2_linear_to_w_free * rate->ring2_b_w_w1_free;
+    c.p_sm = rate->bytes_per_clock_free * c.clk;
     if (isa->cluster && isa->cluster->sms > 0) {
         for (const int C : {2, 8}) {
             const IsaClusterSize* f = isa->cluster->size(C);
@@ -973,38 +972,14 @@ std::optional<double> price_vec(const Card& c, const Settings& s, QType q, Epilo
              trips * loop_i(r, &LoopCounts::lds) * c.nr_cap;
     }
     const double bw = bg / kVecWarps / (k / 1024.0);
-    // The trip's waits on global loads beyond those its loads in flight cover (the slices it
-    // spans x ldg_peak) each re-read a load's bytes (#1236: the T 6 / 7 gated instances wait 22-23
-    // times a trip with 12-13 loads in flight, T 8 13 times with 16). Where the rows the SM's CTAs
-    // keep open and the activation pass its L1, the SM's L2 link (l2_bytes_per_sm_clock) carries
-    // every resident warp's trip bytes and those re-reads, less the share the SM keeps in flight at
-    // a linear rate (ring_free) (#1235's term, carried to the one law).
-    const kf::PipeCounts* pipes = r.loop && r.loop->pipes ? &*r.loop->pipes : nullptr;
-    const double peak           = pipes ? std::max(1.0, static_cast<double>(pipes->ldg_peak)) : 1.0;
-    const double excess =
-        pipes ? std::max(0.0, pipes->sb_waits_global - peak * slices / trips) : 0.0;
-    const double n_ld = loop_i(r, &LoopCounts::ldg) + loop_i(r, &LoopCounts::ld);
-    const double load_bytes =
-        (loop_z(r, &LoopCounts::ldg_bytes) + loop_z(r, &LoopCounts::ld_bytes)) /
-        std::max(n_ld, 1.0);
-    const double act = T * k * 36.0 / 32.0; // the q8_1 activation, 36 B a 32-value block
-    const double rb  = k * bits / 8.0;      // a row's bytes, in 128-B lines (one more off-line)
-    const double row_lines =
-        (std::ceil(rb / 128.0) + (std::fmod(rb, 128.0) != 0.0 ? 1.0 : 0.0)) * 128.0;
-    const auto sm_of = [&](double cps) {
-        double sm = sm_side(c, true, tot, stall, o_tot, o_stall, trips, cps, k / 1024.0, bw, ld);
-        if (c.l2bpc <= 0) return sm;
-        const double open = cps * bg / rb * row_lines;
-        double reread     = open + act > c.l1 ? excess * load_bytes : 0.0;
-        reread *= std::max(0.0, 1.0 - c.ring_free / (cps * kVecWarps * bw));
-        return std::max(sm, cps * kVecWarps * trips * (bw * slices / trips + reread) /
-                                (c.l2bpc * c.clk));
-    };
     // The round's bytes at the die's read ceiling (#1219): no kernel streams faster, and vec's SM
     // side is too small on most formats to keep the hypot above it.
     const auto rnd = [&](double nc) {
-        const double d = nc * bg / (c.bus * c.ceil);
-        return std::hypot(sm_of(std::ceil(nc / c.sms)), d);
+        const double d   = nc * bg / (c.bus * c.ceil);
+        const double cps = std::ceil(nc / c.sms);
+        const double sm =
+            sm_side(c, true, tot, stall, o_tot, o_stall, trips, cps, k / 1024.0, bw, ld);
+        return std::hypot(sm, d);
     };
     if (g_terms != nullptr) {
         note("launch (product)", launch_ns(c, s, L->ctas));
@@ -1012,8 +987,10 @@ std::optional<double> price_vec(const Card& c, const Settings& s, QType q, Epilo
         note("second kernel", second_kernel(c));
         note("DRAM latency L0", c.l0);
         const auto noted = [&](const char* kind, double count, double nc) {
-            const double d  = nc * bg / (c.bus * c.ceil);
-            const double sm = sm_of(std::ceil(nc / c.sms));
+            const double d   = nc * bg / (c.bus * c.ceil);
+            const double cps = std::ceil(nc / c.sms);
+            const double sm =
+                sm_side(c, true, tot, stall, o_tot, o_stall, trips, cps, k / 1024.0, bw, ld);
             note_round(kind, count, sm, d, std::hypot(sm, d));
         };
         noted("round (full)", rounds - 1, L->ctas);
