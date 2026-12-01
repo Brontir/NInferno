@@ -180,3 +180,20 @@ target_sources(ninferno_arch_requires_test PRIVATE
   ${PROJECT_SOURCE_DIR}/src/ops/generic/generic_nodevice.cpp)
 target_compile_definitions(ninferno_arch_requires_test PRIVATE NINFERNO_HOST_ONLY)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_arch_requires_test)
+
+# The route analyzer's command line on the host library (#1291): `ninferno-serve route-analyzer`
+# with no CUDA, for the exam and lab scripts on any machine; its parity with
+# tools/route_pick/analyzer.py checked here too, so the decisions build covers the law.
+add_executable(ninferno_route_analyzer_host
+  "${PROJECT_SOURCE_DIR}/src/ops/generic/route_analyzer_host_main.cpp"
+  "${PROJECT_SOURCE_DIR}/src/core/device_class_nodevice.cpp"
+  "${PROJECT_SOURCE_DIR}/src/core/per_device_nodevice.cpp"
+  "${PROJECT_SOURCE_DIR}/src/ops/generic/generic_nodevice.cpp")
+target_link_libraries(ninferno_route_analyzer_host PRIVATE ninferno_ops_host)
+target_include_directories(ninferno_route_analyzer_host PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(ninferno_route_analyzer_host PRIVATE NINFERNO_HOST_ONLY)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_route_analyzer_host)
+add_test(NAME ninferno_route_analyzer_parity_host_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_analyzer_parity.py
+          $<TARGET_FILE:ninferno_route_analyzer_host>)
+set_tests_properties(ninferno_route_analyzer_parity_host_test PROPERTIES LABELS host)
