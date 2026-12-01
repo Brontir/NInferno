@@ -156,11 +156,11 @@ EPILOGUES = frozenset(GAP_EPILOGUES)
 
 
 def covered(entry):
-    """The widths of LO..HI a table entry's own bands answer. Past HI the file's bands are written whatever the table
-    holds: they answer the int8 calls of T 17-32 the table stands aside for (route_authorities a8_wide_call, #785),
+    """The class tops of LO..HI whose class a table entry's own bands answer (route_table.cpp speed_band: a band
+    reaching into the class answers it). Past HI the file's bands are written whatever the table holds: they answer the int8 calls of T 17-32 the table stands aside for (route_authorities a8_wide_call, #785),
     and where the table's own band covers a width it stands above the file's (route_table.cpp own_covers)."""
     return frozenset(T for T in class_tops(LO, HI)
-                     if any(int(b[0]) <= T <= int(b[1]) for b in entry.get('bands', [])))
+                     if any(int(b[1]) >= class_first(T) and int(b[0]) <= T for b in entry.get('bands', [])))
 
 
 def class_tops(lo, hi):
@@ -316,7 +316,7 @@ def main():
     stale = []
     expected = set()
     for key, (row, eps, own) in sorted(want.items()):
-        full = frozenset(range(LO, (NARROW_HI if int(row['cc']) in NARROW_CC else HI) + 1))
+        full = frozenset(class_tops(LO, NARROW_HI if int(row['cc']) in NARROW_CC else HI))
         probs = [] if eps is None else [p for p in problems(all_tables, int(row['cc']), eps)
                                         if own.get(p, frozenset()) != full]
         doc = overlay(row, F, probs, inputs_of(a.root, F, ARCH_OF_CC[int(row['cc'])]), own)

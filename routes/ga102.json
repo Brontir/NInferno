@@ -85,6 +85,11 @@
      4,
      7,
      "rmma.m1.n1.w1x4"
+    ],
+    [
+     9,
+     16,
+     "rmma.m1.n1.w1x4"
     ]
    ],
    "compute": "a16",
@@ -2264,6 +2269,11 @@
      3,
      8,
      "rmma.m1.n1.w1x8"
+    ],
+    [
+     9,
+     16,
+     "ggml_mmq"
     ]
    ],
    "compute": "a16",
@@ -3455,7 +3465,13 @@
    "tuned_on": "ga102:82sm"
   },
   {
-   "bands": [],
+   "bands": [
+    [
+     9,
+     16,
+     "rmma.m1.n2.w2x2"
+    ]
+   ],
    "compute": "a16",
    "epilogue": "store",
    "evidence_us": [
@@ -3572,7 +3588,13 @@
    "tuned_on": "ga102:82sm"
   },
   {
-   "bands": [],
+   "bands": [
+    [
+     9,
+     16,
+     "rmma.m1.n1.w1x4"
+    ]
+   ],
    "compute": "a16",
    "epilogue": "store",
    "evidence_us": [
@@ -3657,7 +3679,13 @@
    "tuned_on": "ga102:82sm"
   },
   {
-   "bands": [],
+   "bands": [
+    [
+     9,
+     16,
+     "rmma.m1.n1.w1x4"
+    ]
+   ],
    "compute": "a16",
    "epilogue": "store",
    "evidence_us": [
@@ -3688,7 +3716,13 @@
    "tuned_on": "ga102:82sm"
   },
   {
-   "bands": [],
+   "bands": [
+    [
+     9,
+     16,
+     "rmma.m1.n1.w1x4"
+    ]
+   ],
    "compute": "a16",
    "epilogue": "store",
    "evidence_us": [
@@ -3721,7 +3755,13 @@
    "tuned_on": "ga102:82sm"
   },
   {
-   "bands": [],
+   "bands": [
+    [
+     9,
+     16,
+     "rmma.m1.n1.w1x4"
+    ]
+   ],
    "compute": "a16",
    "epilogue": "store",
    "evidence_us": [

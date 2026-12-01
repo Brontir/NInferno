@@ -25,7 +25,8 @@ rows left out.
 - Regret is the extra time of the pick over the best observed route, summed over a band's cases
   (time-weighted). "Best observed" is the best qualified candidate in the sweep, not a global
   optimum.
-- Bands (T): decode 1-8, verify 9-16, narrow 17-32, wide 33-128, batch129 129+.
+- Bands (T): decode 1-8, verify 9-16, narrow 17-32, wide 33-128, batch129 129+ (empty in a run at the
+  default widths since the width classes, decision 104: the widest is 128).
 - Scoring, per board:
   - `regret_bands.py --routes routes_p1.csv routes_p2.csv routes_p3.csv --selected sel_p1.csv
     --board <board> --qualified <text> --pick selected|model --json ...` gives the band tables;

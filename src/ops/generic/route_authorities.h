@@ -53,8 +53,9 @@
 //
 // Past T = 8 (a verify round of several sequences, a decode batch): four width classes, 9-16,
 // 17-32, 33-64 and 65 up (route_table.h width_class_top). A table's and an overlay's bands are
-// read at the class's top width, so every call of a class takes one route; the tuner times only
-// the tops. The prefill profile (T >= 17 of a prefill chunk) keeps its own bands.
+// read by class (the top's band, else the one reaching widest into the class), so every call of a
+// class takes one route; the tuner times only the tops. A claiming entry keeps its exact widths,
+// and the prefill profile's calls of T >= 17 keep their own bands.
 
 #include "ninferno/option_enums.h"
 #include "ops/generic/generic_gemm.h"

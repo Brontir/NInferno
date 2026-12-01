@@ -3439,13 +3439,17 @@ held a band for every width the tuner had timed up to 512 (12, 24, 48, 96, 192, 
 older grids (8-9, 10-11, 12-13): 9.0k speed bands past T = 8 over 13 tables. Many of them alternated between routes
 whose timings were within the noise.
 
-**Decision.** Above T = 8 there are four width classes, 9-16, 17-32, 33-64 and 65 up. A speed-profile call takes the
-route its table (or the routes/pick overlay) holds at its class's top width, 16, 32, 64 or 128
-(`route_table.h width_class_top`). The edges are the kernels' own column tiles: ggml's MMQ takes its J tile of 16, 32,
+**Decision.** Above T = 8 there are four width classes, 9-16, 17-32, 33-64 and 65 up. A speed-profile call takes its
+class's route: the one its table (or the routes/pick overlay) holds at the class's top width, 16, 32, 64 or 128
+(`route_table.h width_class_top`), else at the widest width of the class a band reaches (`route_table.cpp
+speed_band`: a cell re-timed at T 12 and 14 only keeps its route for the class, and no width that had a measured answer
+loses it). A claiming entry (an FP8 shape-table override, gb203) keeps its exact widths: past them the shape's own
+kernel runs, which the claim was measured against only where its bands reach. The edges are the kernels' own column tiles: ggml's MMQ takes its J tile of 16, 32,
 64 or 128 by the same edges, and the register MMA's n1 / n2 / n4 tiles are 8, 16 and 32 columns. Inside a class a
 route's tile grid barely moves. The tuner times T 1-8 and the four tops and writes one band per class. The tables were
-rewritten to that form by `tools/bench/route_table_classes.py`, whose ctest keeps them there. Each table answers every
-width as the loader read it before, at the class top. That leaves 4.6k speed bands past T = 8.
+rewritten to that form by `tools/bench/route_table_classes.py`, whose ctest keeps them there; the loader answers
+every width the same before and after the rewrite. That leaves 4.6k speed bands past T = 8. Against master's raw
+reading no width loses its table answer; 72 widths gain one (a class answered from its widest measured width).
 
 **Evidence.** Selector goldens on 70 / 75 / 86 / 120a: nothing changes at T 1-8, at the tops or under the prefill
 profile. Only the widths between the tops move (T 9, 12, 17, 24, 48, 96, 192-2048 of the speed profile). The routes/pick

@@ -13,7 +13,7 @@
   "src/ops/generic/data/kernel_facts/sm_86.txt": "9680e948e378c21d7463a1dd88221905d7eb25b1ded9dc4eab6436ec3f067a2e",
   "tools/route_pick/pick.py": "7b6166d08ff970a7546ea98701c764bc2e1552c6baf4c86d4570b9ca3e00aad4",
   "tools/route_pick/facts.py": "22e14fd9524280429ed5f8455dee8b40217445518e7b411508cfbc52cd3fb24b",
-  "tools/route_pick/gen.py": "2f367eca245a0f878426b135327aeb51f2079783c79b371a5e703af00d28ac69",
+  "tools/route_pick/gen.py": "e23b2e5d0202faffdaa75000ec4fe1600df8d6ab3ae754615973585feeb60f05",
   "src/ops/generic/ggml_mmq/ggml_mmq.h": "60bd7827baaf3023467036f58676d993c166f83230576811cf66bbfc87d8f2f1"
  },
  "entries": [
@@ -25,20 +25,14 @@
   {"format": "q4k", "compute": "a16", "epilogue": "store", "n": 4096, "k": 4096, "bands": [[9, 16, "rmma.m1.n1.w2x2"]]},
   {"format": "q4k", "compute": "a16", "epilogue": "store", "n": 8192, "k": 3840, "bands": [[9, 16, "ggml_mmq"]]},
   {"format": "q4k", "compute": "a16", "epilogue": "store", "n": 16384, "k": 5120, "bands": [[9, 16, "ggml_mmq"]]},
-  {"format": "q4k", "compute": "a16", "epilogue": "store", "n": 17408, "k": 5120, "bands": [[9, 16, "ggml_mmq"]]},
   {"format": "q4k", "compute": "a16", "epilogue": "swiglu", "n": 15360, "k": 3840, "bands": [[9, 16, "ggml_mmq"]]},
   {"format": "q6k", "compute": "a16", "epilogue": "add", "n": 4096, "k": 12288, "bands": [[9, 16, "ggml_mmq"]]},
   {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 256, "k": 6656, "bands": [[9, 16, "rmma.m1.n1.w1x16"]]},
   {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 3840, "k": 15360, "bands": [[9, 16, "rmma.m1.n2.w1x4"]]},
   {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 6656, "k": 19968, "bands": [[9, 16, "ggml_mmq"]]},
-  {"format": "q6k", "compute": "a16", "epilogue": "store", "n": 248320, "k": 2048, "bands": [[9, 16, "rmma.m1.n2.w2x2"]]},
   {"format": "q8", "compute": "a16", "epilogue": "store", "n": 48, "k": 5120, "bands": [[9, 16, "rmma.m1.n1.w1x16"]]},
   {"format": "q8", "compute": "a16", "epilogue": "store", "n": 256, "k": 2688, "bands": [[9, 16, "rmma.m1.n1.w1x16"]]},
   {"format": "q8", "compute": "a16", "epilogue": "store", "n": 2048, "k": 512, "bands": [[9, 16, "rmma.m1.n1.w1x8"]]},
-  {"format": "q8", "compute": "a16", "epilogue": "store", "n": 2688, "k": 3712, "bands": [[9, 16, "rmma.m1.n1.w1x4"]]},
-  {"format": "q8", "compute": "a16", "epilogue": "store", "n": 2880, "k": 4096, "bands": [[9, 16, "rmma.m1.n1.w1x4"]]},
-  {"format": "q8", "compute": "a16", "epilogue": "store", "n": 3712, "k": 2688, "bands": [[9, 16, "rmma.m1.n1.w1x4"]]},
-  {"format": "q8", "compute": "a16", "epilogue": "store", "n": 4608, "k": 2688, "bands": [[9, 16, "rmma.m1.n2.w1x4"]]},
   {"format": "q8", "compute": "a16", "epilogue": "swiglu", "n": 512, "k": 2048, "bands": [[9, 16, "rmma.m1.n1.w1x16"]]}
  ]
 }

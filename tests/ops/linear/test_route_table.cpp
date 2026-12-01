@@ -1228,6 +1228,30 @@ int main(int argc, char** argv) {
         (void)ninferno::ops::load_route_table(write_file("good", good));
     }
 
+    // A class whose top no band holds takes the band reaching widest into it (route_table.cpp
+    // speed_band): T 9-16 here take the band of T 14; no band reaches into 17-32.
+    {
+        const generic::Problem bf16{ninferno::QType::BF16, ninferno::ops::LinearPolicy::A16Only,
+                                    3072, 4096, generic::Epilogue::Store};
+        const auto s = ninferno::ops::load_route_table(write_file(
+            "widest",
+            table(gpu,
+                  R"({"format": "bf16", "compute": "a16", "epilogue": "store", "n": 3072, "k": 4096,
+                     "bands": [[1, 8, "rmma.m1.n1.w1x8"], [12, 12, "rmma.m1.n2.w2x2"],
+                               [14, 14, "rmma.m1.n1.w1x4"]]})")));
+        failures += check(s.loaded, "the partial-class table loads: " + s.message);
+        failures +=
+            check(route_or_none(generic::table_route(bf16, 9, false)) == "rmma.m1.n1.w1x4" &&
+                      route_or_none(generic::table_route(bf16, 12, false)) == "rmma.m1.n1.w1x4" &&
+                      route_or_none(generic::table_route(bf16, 16, false)) == "rmma.m1.n1.w1x4",
+                  "T=9..16 take the band reaching widest into the class (T = 14)");
+        failures +=
+            check(route_or_none(generic::table_route(bf16, 8, false)) == "rmma.m1.n1.w1x8" &&
+                      !generic::table_route(bf16, 20, false).has_value(),
+                  "T=8 keeps its own band; a class no band reaches has no answer");
+        (void)ninferno::ops::load_route_table(write_file("good", good));
+    }
+
     // Refusals. Chunk invariance first: a prefill route with a K split (not token-invariant), and
     // a route_as band that would ask a table about fewer tokens than the band's calls have.
     failures += check(refused(gpu, "splitk", R"({"format": "q8", "compute": "a16", "epilogue": "store",
