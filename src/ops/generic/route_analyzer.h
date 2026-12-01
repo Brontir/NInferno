@@ -64,22 +64,12 @@ namespace ninferno::ops::route_analyzer {
 // graph), or the same under a stream launch (route_tune times stream launches: the exam).
 enum class LaunchMode : std::uint8_t { Graph, Stream };
 
-// ggml_vec's round: hypot(SM side, bytes / (bus x ceiling)), their sum or their max.
-enum class RoundForm : std::uint8_t { Hypot, Sum, Max };
-
-// The analyzer's settings. Every field but `g` chooses a form, no number; the defaults are the
-// shipped forms (analyzer.py P).
+// The analyzer's settings: the one fitted number and the launch mode. The forms the lab once
+// switched (the vector kernel's round and SM side, the narrow-load rule, the second kernel's launch,
+// Volta's substitutes) are fixed in the law (#1291); a form to try is a branch, not a setting.
 struct Settings {
     double g = 0.1240; // FITTED (round 9): rmma's DRAM slowdown exponent, rows open on an SM
-    LaunchMode launch  = LaunchMode::Stream;
-    bool narrow_loads  = true; // ggml_vec's loads by the narrow-load rule
-    RoundForm vec_form = RoundForm::Hypot;
-    // ggml_vec's SM side: the code outside the K loop, the issue bound, the load unit.
-    bool vec_outside = true, vec_issue = true, vec_load = true;
-    // ggml_vec.mma's SM side.
-    bool mma_outside = true, mma_issue = true;
-    bool second_kernel     = true; // a route's second kernel costs one more stream launch
-    bool volta_substitutes = true; // sm_70: every rmma route is the Volta substitute it launches
+    LaunchMode launch = LaunchMode::Stream;
 };
 
 // The board numbers and architecture facts a price reads. Built by card_of; nullopt where the
@@ -140,6 +130,20 @@ struct Call {
 // route the launch would not take as named.
 [[nodiscard]] std::optional<double> price_ns(const Card& card, const Call& call,
                                              std::string_view route, const Settings& s = {});
+
+// One named part of a price (ns, or a count where the name says so: "ctas", "rounds", "waves").
+struct Term {
+    std::string name;
+    double ns = 0;
+};
+
+// price_ns and the parts it was made of, in the order the price function names them: the
+// launches, the code outside the loop, each kind of round (its SM side, its memory side and the
+// round they compose to, with how many such rounds the launch runs), the bounds that compete
+// (#1291: the dossier a misrank is read from, as a command). The price is price_ns's, to the bit.
+[[nodiscard]] std::optional<double> explain_ns(const Card& card, const Call& call,
+                                               std::string_view route, std::vector<Term>& terms,
+                                               const Settings& s = {});
 
 // The routes the product can launch for the call that this law prices, sorted by name: ggml_vec
 // (T <= 8), ggml_mmq (T >= 5, whole tiles), every rmma and r8 (T <= 8) schedule with a kernel

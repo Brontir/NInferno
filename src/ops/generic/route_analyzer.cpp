@@ -30,6 +30,23 @@
 namespace ninferno::ops::route_analyzer {
 namespace {
 
+// The terms of the price being computed, where explain_ns asks for them (null otherwise): each
+// price function names its parts here; nothing in a price reads them.
+thread_local std::vector<Term>* g_terms = nullptr;
+
+void note(std::string name, double ns) {
+    if (g_terms != nullptr) g_terms->push_back({std::move(name), ns});
+}
+
+// A round kind's two sides and their composition, `count` times.
+void note_round(const char* kind, double count, double sm, double mem, double round) {
+    if (g_terms == nullptr || count <= 0) return;
+    const std::string head = std::string(kind) + " x" + std::to_string(static_cast<long long>(count));
+    note(head + " sm", sm);
+    note(head + " mem", mem);
+    note(head + " round", round);
+}
+
 namespace kf = detail::generic::kernel_facts;
 using detail::generic::Epilogue;
 using detail::generic::WeightCodec;
@@ -360,8 +377,8 @@ double launch_ns(const Card& c, const Settings& s, double ctas) {
     return base + std::max(f - fl.front().second, 0.0);
 }
 
-double second_kernel(const Card& c, const Settings& s) {
-    return s.second_kernel ? (c.stream ? *c.stream : c.node) : 0.0;
+double second_kernel(const Card& c) {
+    return c.stream ? *c.stream : c.node;
 }
 
 double window(const Card& c, double bw) {
@@ -424,7 +441,8 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, bool l
     const double own  = w_dram + st + w_lat;
     const double iint = loop_i(r, &LoopCounts::int_alu);
 
-    const auto rnd = [&](double cps, double nc, double o) {
+    // A round's SM side and DRAM side.
+    const auto sides = [&](double cps, double nc, double o) {
         const double dram =
             nc * bcta / bus * std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
         const double cm = std::max(nc / sms, 1.0);
@@ -433,10 +451,31 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, bool l
                       issue ? cps * warps * tot / kPartitions / clk : 0.0,
                       emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0});
         const double sm = trips * tau + o + nc * bcta / bus / static_cast<double>(B);
+        return std::pair{sm, dram};
+    };
+    const auto rnd = [&](double cps, double nc, double o) {
+        const auto [sm, dram] = sides(cps, nc, o);
         return std::sqrt(sm * sm + dram * dram);
     };
     const auto part = [&](double x) { return std::max(std::min(std::ceil(x / sms), occ), 1.0); };
     const double ln = launch_ns(c, s, ctas);
+    if (g_terms != nullptr) {
+        note("launch", ln);
+        note("ctas", ctas);
+        note("ctas an SM", occ);
+        note("tau (warp's K step)", own);
+        note("code outside the loop", out);
+        const auto noted = [&](const char* kind, double count, double cps, double nc) {
+            const auto [sm, dram] = sides(cps, nc, out);
+            note_round(kind, count, sm, dram, std::sqrt(sm * sm + dram * dram));
+        };
+        if (nfull < 1) {
+            noted("round (partial)", 1, part(ctas), tail);
+        } else {
+            noted("round (full)", nfull, occ, slots);
+            if (tail > 0) noted("round (tail)", 1, part(tail), tail);
+        }
+    }
     if (nfull < 1) return ln + rnd(part(ctas), tail, out);
     return ln + rnd(occ, slots, out) + (nfull - 1.0) * rnd(occ, slots, out) +
            (tail > 0 ? rnd(part(tail), tail, out) : 0.0);
@@ -463,7 +502,7 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
                  double T, double bits, double sets, Epilogue ep) {
     const double sms = c.sms, clk = c.clk, bus = c.bus;
     const auto quant = [&](double ctas, double out_per_value) {
-        return launch_ns(c, s, ctas) + c.l0 + second_kernel(c, s) +
+        return launch_ns(c, s, ctas) + c.l0 + second_kernel(c) +
                T * k * (2.0 + out_per_value) / (c.l2bpc * std::min(ctas, sms) * clk);
     };
     const double out   = c.lat * sched(r, &StaticSchedule::outside_stall) / clk;
@@ -490,6 +529,15 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
     const double epi =
         launch_ns(c, s, std::ceil(n / 1024.0) * T) + epi_bytes / (c.l2bpc * sms * clk);
     const double fix = mmq_fixup_ns(c, s, launch, j);
+    note("pre-pass (quantizer)", pre);
+    note("launch", launch_ns(c, s, ctas));
+    note("waves", std::ceil(ctas / sms));
+    note("unit: issue", issue);
+    note("unit: load", load);
+    note("units a wave", per);
+    note("code outside the loop", out);
+    note("stream-k fixup", fix);
+    note("epilogue kernel", epi);
     return pre +
            sets * (launch_ns(c, s, ctas) + fix + std::ceil(ctas / sms) * (unit / sets + out)) + epi;
 }
@@ -498,7 +546,7 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
                 double T, double bits, double sets, int Wp, int R, double act, double smem) {
     const double sms = c.sms, clk = c.clk, bus = c.bus, pitch = sets * k * bits / 8.0;
     const auto quant = [&](double ctas, double out_per_value) {
-        return launch_ns(c, s, ctas) + c.l0 + second_kernel(c, s) +
+        return launch_ns(c, s, ctas) + c.l0 + second_kernel(c) +
                T * k * (2.0 + out_per_value) / (c.l2bpc * std::min(ctas, sms) * clk);
     };
     const double pre   = quant(std::ceil(T * k / 8192.0), 1.0 + 8.0 / 32.0);
@@ -537,6 +585,17 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     const double lat = (rounds - 1) * rnd(slots) + rnd(last);
     const double mem =
         std::hypot((rounds - 1) * dram(slots) + dram(last), (rounds - 1) * l1(slots) + l1(last));
+    if (g_terms != nullptr) {
+        note("launch", launch_ns(c, s, ctas));
+        note("pre-pass (quantizer)", T <= 1 ? 0.0 : pre);
+        note("rounds", rounds);
+        note("warp chain", chain);
+        note("code outside the loop", out);
+        note("chain bound (rounds of hypot(chain, DRAM))", lat);
+        note("load path: DRAM", (rounds - 1) * dram(slots) + dram(last));
+        note("load path: activation L1", (rounds - 1) * l1(slots) + l1(last));
+        note("load-path bound (hypot)", mem);
+    }
     return launch_ns(c, s, ctas) + (T <= 1 ? 0.0 : pre) + std::max(lat, mem);
 }
 
@@ -799,20 +858,17 @@ std::optional<std::pair<double, double>> vec_load_unit(const Card& c, QType q) {
     return cache[key] = {uw, ua};
 }
 
-double sm_side(const Card& c, bool og, bool ib, bool lb, double tot, double stall, double o_tot,
+// The vector kernels' SM side of a round: the warp's chain (the loop's and the outside code's
+// stall clocks, a DRAM window a trip), at least the issue of the CTAs an SM holds and, with
+// `load_bound`, their load unit.
+double sm_side(const Card& c, bool load_bound, double tot, double stall, double o_tot,
                double o_stall, double trips, double cps, double dram_trips, double bw,
                double ld_clk, double warps = kVecWarps) {
     const double clk = c.clk;
-    double sm        = (trips * stall + (og ? o_stall : 0.0)) / clk + dram_trips * window(c, bw);
-    if (ib) sm = std::max(sm, cps * (trips * tot + (og ? o_tot : 0.0)) / clk);
-    if (lb) sm = std::max(sm, cps * warps * ld_clk / clk);
+    double sm        = (trips * stall + o_stall) / clk + dram_trips * window(c, bw);
+    sm               = std::max(sm, cps * (trips * tot + o_tot) / clk);
+    if (load_bound) sm = std::max(sm, cps * warps * ld_clk / clk);
     return sm;
-}
-
-double combine(RoundForm f, double sm, double d) {
-    return f == RoundForm::Hypot ? std::hypot(sm, d)
-           : f == RoundForm::Sum ? sm + d
-                                 : std::max(sm, d);
 }
 
 std::optional<double> price_vec(const Card& c, const Settings& s, QType q, Epilogue ep, double n,
@@ -837,7 +893,7 @@ std::optional<double> price_vec(const Card& c, const Settings& s, QType q, Epilo
     const double trips   = unrolled ? 1.0 : slices;
     const double nld     = loop_i(r, &LoopCounts::ldg) + loop_i(r, &LoopCounts::lds);
     double ld;
-    const auto lu = s.narrow_loads ? vec_load_unit(c, q) : std::nullopt;
+    const auto lu = vec_load_unit(c, q);
     if (!lu) {
         ld = trips * nld * c.l1cyc;
     } else {
@@ -850,12 +906,27 @@ std::optional<double> price_vec(const Card& c, const Settings& s, QType q, Epilo
     const auto rnd = [&](double nc) {
         const double d   = nc * bg / (c.bus * c.ceil);
         const double cps = std::ceil(nc / c.sms);
-        const double sm  = sm_side(c, s.vec_outside, s.vec_issue, s.vec_load, tot, stall, o_tot,
+        const double sm  = sm_side(c, true, tot, stall, o_tot,
                                     o_stall, trips, cps, k / 1024.0, bw, ld);
-        return combine(s.vec_form, sm, d);
+        return std::hypot(sm, d);
     };
+    if (g_terms != nullptr) {
+        note("launch (product)", launch_ns(c, s, L->ctas));
+        note("launch (quantizer)", launch_ns(c, s, std::ceil(k / 256.0) * T));
+        note("second kernel", second_kernel(c));
+        note("DRAM latency L0", c.l0);
+        const auto noted = [&](const char* kind, double count, double nc) {
+            const double d   = nc * bg / (c.bus * c.ceil);
+            const double cps = std::ceil(nc / c.sms);
+            const double sm  = sm_side(c, true, tot, stall, o_tot, o_stall, trips, cps,
+                                       k / 1024.0, bw, ld);
+            note_round(kind, count, sm, d, std::hypot(sm, d));
+        };
+        noted("round (full)", rounds - 1, L->ctas);
+        noted("round (last)", 1, last);
+    }
     return launch_ns(c, s, L->ctas) + launch_ns(c, s, std::ceil(k / 256.0) * T) +
-           second_kernel(c, s) + c.l0 + (rounds - 1) * rnd(L->ctas) + rnd(last);
+           second_kernel(c) + c.l0 + (rounds - 1) * rnd(L->ctas) + rnd(last);
 }
 
 std::optional<double> price_vec_mma(const Card& c, const Settings& s, QType q, Epilogue ep,
@@ -878,14 +949,14 @@ std::optional<double> price_vec_mma(const Card& c, const Settings& s, QType q, E
     const auto rnd        = [&](double nc) {
         const double d = nc * bc / c.bus;
         const double sm =
-            sm_side(c, s.mma_outside, s.mma_issue, false, loop_i(r, &LoopCounts::total),
+            sm_side(c, false, loop_i(r, &LoopCounts::total),
                            sched(r, &StaticSchedule::stall_sum), sched(r, &StaticSchedule::outside_total),
                            sched(r, &StaticSchedule::outside_stall), trips,
                            std::min(std::ceil(nc / c.sms), occ), trips, bw,
                            trips * (loop_i(r, &LoopCounts::ldg) + loop_i(r, &LoopCounts::lds)) * c.l1cyc);
-        return s.vec_form == RoundForm::Hypot ? std::hypot(sm, d) : sm + d;
+        return std::hypot(sm, d);
     };
-    return launch_ns(c, s, ctas) + launch_ns(c, s, std::ceil(k / 256.0) * T) + second_kernel(c, s) +
+    return launch_ns(c, s, ctas) + launch_ns(c, s, std::ceil(k / 256.0) * T) + second_kernel(c) +
            c.l0 + (rounds - 1) * rnd(slots) + rnd(last);
 }
 
@@ -985,6 +1056,7 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
     const double kloops =
         kind == VoltaKind::Hmma ? 1.0 : std::max(loop_i(*r, &LoopCounts::loops), 1.0);
     double t    = launch_ns(c, s, ctas) + c.l0;
+    note("launch + L0", t);
     double left = ctas;
     while (left > 0) {
         const double nc    = std::min(left, occ * c.sms);
@@ -1054,7 +1126,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
     if (const auto m = parse_rmma(route)) {
         const auto codec = codec_of(call.qtype);
         if (!codec || ik % detail::generic::k_multiple(*codec) != 0) return std::nullopt;
-        if (s.volta_substitutes && c.cc == 70) {
+        if (c.cc == 70) {
             const VoltaKind vk = volta_takes(call.qtype, ik, iT);
             if (vk != VoltaKind::None)
                 return volta_sub_price(c, s, n, k, T, bits, sets, call.qtype, ep, vk);
@@ -1191,6 +1263,8 @@ std::optional<double> price_ns(const Card& card, const Call& call, std::string_v
     // The pair (round 11): q8 n4.w1x8 = the price of n2.w1x4 x the ratio of the two with the
     // issue bound.
     if (route == "rmma.m1.n4.w1x8" && call.qtype == QType::Q8_G32_FP16) {
+        note("q8 pair: n2.w1x4's price x (this / n2.w1x4 with the issue bound); their terms follow",
+             0.0);
         const auto a  = price(card, call, "rmma.m1.n2.w1x4", s, false);
         const auto b  = price(card, call, route, s, true);
         const auto ai = price(card, call, "rmma.m1.n2.w1x4", s, true);
@@ -1202,6 +1276,15 @@ std::optional<double> price_ns(const Card& card, const Call& call, std::string_v
     const auto t = price(card, call, route, s);
     // A price the facts cannot give (a zero count in a row) is no price, never inf or NaN.
     return t && std::isfinite(*t) && *t > 0 ? t : std::nullopt;
+}
+
+std::optional<double> explain_ns(const Card& card, const Call& call, std::string_view route,
+                                 std::vector<Term>& terms, const Settings& s) {
+    terms.clear();
+    g_terms      = &terms;
+    const auto t = price_ns(card, call, route, s);
+    g_terms      = nullptr;
+    return t;
 }
 
 std::vector<std::string> candidates(const Card& card, const Call& call, const Settings& s) {
