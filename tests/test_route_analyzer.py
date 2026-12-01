@@ -41,8 +41,8 @@ def formats():
         src = f.read()
     body = re.search(r'kFormats\[\]\s*=\s*\{(.*?)\n\};', src, re.S)
     names = re.findall(r'\{QType::\w+,\s*"(\w+)"', body.group(1)) if body else []
-    if not names:
-        sys.exit('FAIL route_analyzer.cpp: kFormats not found')
+    if not names or len(names) != body.group(1).count('{'):
+        sys.exit('FAIL route_analyzer.cpp: kFormats not read row by row (%d names)' % len(names))
     return set(names)
 
 
@@ -111,7 +111,9 @@ def refusals(serve, rows, bad):
         'r8_even': (sm89, 'q4', 'store', 4096, 4096, 2),     # on it: r8 priced
         'r8_big': (sm89, 'q4', 'store', 4096, 49152, 1),     # T 1 activation past 48 KB of shared memory: no r8
     }
-    if sm80:
+    if not sm80:
+        bad.append('refusal no_facts: gpu_facts.json holds no sm_80 board')
+    else:
         cells['no_facts'] = (sm80[0]['id'].lower(), 'q4k', 'store', 4096, 4096, 1)
     got = price(serve, cells.values())
     routes = {name: [r for r, _ in got.get(c, [])] for name, c in cells.items()}
@@ -119,9 +121,9 @@ def refusals(serve, rows, bad):
         ('odd_k', not any(r.startswith('rmma.') for r in routes['odd_k'])),
         ('even_k', 'rmma.m1.n1.w1x8' in routes['even_k']),
         ('off_block', routes['off_block'] == []),
-        ('r8_odd', 'r8.w4r1' not in routes['r8_odd']),
+        ('r8_odd', not any(r.startswith('r8.') for r in routes['r8_odd'])),
         ('r8_even', 'r8.w4r1' in routes['r8_even']),
-        ('r8_big', 'r8.w4r1' not in routes['r8_big']),
+        ('r8_big', not any(r.startswith('r8.') for r in routes['r8_big'])),
     ]
     if sm80:
         checks.append(('no_facts', routes['no_facts'] == []))
