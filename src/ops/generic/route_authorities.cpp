@@ -74,6 +74,13 @@ std::optional<RouteAnswer> route_probe(const Ask& ask, const Problem& problem,
                                            heuristic_w4a4(problem.n, ask.tokens, prefill_band))};
         if (route_admits(r, weight, problem.policy)) return by_pin(r, "route-probe");
     }
+    // The block-scaled FP8 tile where the rule would take it (fp8_block_rule): a sweep forcing
+    // quantized activations times the FP8 tile, not the register MMA's A16 decode.
+    if (forced == 1 && ask.prefill() &&
+        fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens)) {
+        const Route r{Family::Fp8BlockMma, 0};
+        if (route_admits(r, weight, problem.policy)) return by_pin(r, "route-probe");
+    }
     if (forced == 1 && r8_call(problem, weight, ask.tokens)) {
         const Route r{Family::R8Mma, static_cast<std::uint8_t>(heuristic_r8(problem, ask.tokens))};
         if (route_admits(r, weight, problem.policy)) return by_pin(r, "route-probe");
