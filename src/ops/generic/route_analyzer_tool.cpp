@@ -26,9 +26,12 @@ std::uint32_t pci_of(const std::string& text) {
 int route_analyzer_main(int argc, char** argv) {
     std::string cells;
     ra::Settings s;
+    bool explain = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--cells" && i + 1 < argc) {
+        if (a == "--explain") {
+            explain = true;
+        } else if (a == "--cells" && i + 1 < argc) {
             cells = argv[++i];
         } else if (a == "--launch" && i + 1 < argc) {
             const std::string m = argv[++i];
@@ -39,7 +42,8 @@ int route_analyzer_main(int argc, char** argv) {
             s.launch = m == "graph" ? ra::LaunchMode::Graph : ra::LaunchMode::Stream;
         } else {
             std::cerr
-                << "usage: ninferno-serve route-analyzer [--cells FILE] [--launch graph|stream]\n";
+                << "usage: ninferno-serve route-analyzer [--cells FILE] [--launch graph|stream] "
+                   "[--explain]\n";
             return 2;
         }
     }
@@ -75,15 +79,22 @@ int route_analyzer_main(int argc, char** argv) {
             std::cout << head << " - -\n";
             continue;
         }
-        const auto ranked =
-            ra::rank(*card,
-                     ra::Call{*q, e, static_cast<std::int32_t>(n), static_cast<std::int32_t>(k),
-                              static_cast<std::int32_t>(T)},
-                     s);
+        const ra::Call call{*q, e, static_cast<std::int32_t>(n), static_cast<std::int32_t>(k),
+                            static_cast<std::int32_t>(T)};
+        const auto ranked = ra::rank(*card, call, s);
         if (ranked.empty()) std::cout << head << " - -\n";
         for (const ra::Priced& p : ranked) {
             std::snprintf(buf, sizeof buf, "%.17g", p.ns);
             std::cout << head << ' ' << p.route << ' ' << buf << '\n';
+            if (explain) {
+                // --explain: the price's parts under its line (route_analyzer.h explain_ns).
+                std::vector<ra::Term> terms;
+                (void)ra::explain_ns(*card, call, p.route, terms, s);
+                for (const ra::Term& t : terms) {
+                    std::snprintf(buf, sizeof buf, "%.6g", t.ns);
+                    std::cout << "    " << t.name << ' ' << buf << '\n';
+                }
+            }
         }
     }
     return 0;

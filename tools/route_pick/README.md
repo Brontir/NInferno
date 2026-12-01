@@ -57,7 +57,8 @@ above its time, w1x8 1-18 % below, the wave term of #1224; Qwen3.5-9B Q4_K_M at 
 #1183). AD106 left the list on 01.12 (#1286), its end-to-end runs in route_analyzer.h.
 
 `ninferno-serve route-analyzer` prices cells of facts-table boards on a CPU (the lab's exams). `analyzer.py` stays
-the lab's copy: `ninferno_route_analyzer_parity_test` holds the two equal (the same candidates, order and prices
+the lab's copy: `ninferno_route_analyzer_parity_host_test` (on `ninferno_route_analyzer_host`, the same command
+line with no CUDA) holds the two equal (the same candidates, order and prices
 within 1e-9) on one board of every chip, every A16 table shape and a new model's shapes.
 
 ## T 17-32 on sm_89 (#785)
