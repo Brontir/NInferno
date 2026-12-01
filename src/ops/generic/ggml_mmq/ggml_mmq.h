@@ -146,6 +146,7 @@ struct VecOut {
 inline std::size_t vec_scales_offset(int k, int columns) {
     return (std::size_t(k) * columns + 15) / 16 * 16;
 }
+
 // The scales are slice-major, [k / 32][vec_scale_stride(columns)] half2, the columns padded to 4 or
 // 8: a lane of the vector kernel reads the scales of four columns of its slice in one 16-byte load,
 // not a 4-byte load a column (#1279: on TU102 the per-column loads fill the global-load queue at

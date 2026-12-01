@@ -756,7 +756,7 @@ __launch_bounds__(kVecWarps * 32, Bounded ? kVecBoundedBlocks : 0) __global__
                                    : j % 4 == 1 ? packed[j / 4].y
                                    : j % 4 == 2 ? packed[j / 4].z
                                                 : packed[j / 4].w;
-                const float2 ds = __half22float2(*reinterpret_cast<const half2*>(&w));
+                const float2 ds  = __half22float2(*reinterpret_cast<const half2*>(&w));
                 d[j]            = ds.x;
                 sum[j]          = ds.y;
             }
