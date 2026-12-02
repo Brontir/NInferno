@@ -216,6 +216,8 @@ Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight)
     return out;
 }
 
+} // namespace
+
 // The W4A8 tile a speed-profile call (a speculative verify round, a decode batch) leaves where the
 // BF16 MMA is native: the 32-token tile, whose grid is one CTA a 128 rows. A 4096-row projection
 // gives a 128-SM RTX 4090 32 CTAs (105.7 us a call at T = 32 against the register MMA's 35.0 us;
@@ -228,6 +230,8 @@ Ask nvfp4_promoted(const Ask& ask, const Problem& problem, const Weight& weight)
 bool w4a8_speed_narrow_tile(const Ask& ask, Route route) {
     return !ask.prefill() && bf16_mma_native() && w4a8_schedule_info(route.schedule).block_m <= 32;
 }
+
+namespace {
 
 // The int8 calls the route tables stand aside for: a W4A8 problem of 17 tokens or more takes the
 // W4A8 heuristic (route tables hold A16 schedules only: compute_class keys these formats as a16
@@ -354,14 +358,8 @@ std::optional<RouteAnswer> cost_model(const Ask& ask, const Problem& problem,
                                       const Weight& weight) {
     if (ask.prefill_band() || ask.tokens < kPrefillBandMinTokens || problem.qtype == QType::NVFP4)
         return std::nullopt;
-    std::optional<Route> best;
-    double best_time = 0;
-    price_routes(problem, weight, ask.tokens, [&](Route r, double time) {
-        if (r.family == Family::W4a8Mma && w4a8_speed_narrow_tile(ask, r)) return;
-        if (!best || time < best_time) {
-            best      = r;
-            best_time = time;
-        }
+    const auto best = cost_route(problem, weight, ask.tokens, [&](Route r) {
+        return r.family == Family::W4a8Mma && w4a8_speed_narrow_tile(ask, r);
     });
     if (best) {
         return RouteAnswer{*best,

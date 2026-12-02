@@ -123,6 +123,12 @@ struct Ask {
 // its call's width took (same_summation). Other profiles: every route passes.
 [[nodiscard]] bool profile_admits_as(Route route, const Ask& ask, Route reference);
 
+// The W4A8 tile a speed-profile call leaves where the BF16 MMA is native: the 32-token tile (the
+// evidence at the definition, route_authorities.cpp). The W4A8 rule and the cost model both leave
+// it, and route_tune leaves its model_us blank on the speed loop, so a mirror of the model's pick
+// (tools/bench/regret_bands.py) never takes it.
+[[nodiscard]] bool w4a8_speed_narrow_tile(const Ask& ask, Route route);
+
 struct Evidence {
     enum class Kind : std::uint8_t {
         Pin,

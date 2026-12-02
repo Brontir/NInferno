@@ -232,7 +232,10 @@ using PricedRoute = std::function<void(Route, double)>;
                                    std::int32_t tokens);
 bool price_routes(const Problem& problem, const Weight& weight, std::int32_t tokens,
                   const PricedRoute& take);
-std::optional<Route> cost_route(const Problem& problem, const Weight& weight, std::int32_t tokens);
+// The cheapest priced route past those `leaves` names (the asking call's own rule: cost_model passes
+// the W4A8 tile a speed-profile call leaves, route_authorities.h w4a8_speed_narrow_tile).
+std::optional<Route> cost_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
+                                const std::function<bool(Route)>& leaves);
 
 // The bytes a weight value of the call's matrix takes, as price_routes, a8_candidates and
 // route_traffic read them (#640, #704): the weight's bytes over the rows it holds (Weight::n),

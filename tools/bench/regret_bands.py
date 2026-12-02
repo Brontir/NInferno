@@ -351,6 +351,9 @@ def rows_from_csv(route_paths, selected_path, board, pick="selected", excluded=N
                 skip(None, "the model also prices the I8 schedules, which route_tune does not "
                            "sweep")
                 continue
+            # A route the model leaves on the speed loop (W4A8's 32-token tile where the BF16 MMA
+            # is native: route_authorities.h w4a8_speed_narrow_tile) has no model_us, so it is
+            # never the model's pick here either.
             priced = {r: statistics.median(model[(key, r)]) for r in cands
                       if all(x is not None for x in model[(key, r)])}
             if not priced:
