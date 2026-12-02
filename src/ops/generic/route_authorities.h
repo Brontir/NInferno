@@ -40,11 +40,12 @@
 //
 // The analyzer at T 1-8, and T 9-16 on kVerifyChips (the switch to one decision source, #1227 and
 // #1291). Its ranked lists (route_analyzer.cpp device_routes) answer every decode and verify call
-// of those widths outside the prefill profile, priced at the call from this board's facts, at any distance from a
-// table: the select list's last authority ("analyzer", after the pins and Volta's fixed routes)
-// takes the first route of the call's list that its policy, profile and build admit, as Predicted.
-// The route tables, the dense tuner and the rules answer those widths only where the analyzer
-// prices no list (a held chip, sm_80, Volta, an A4 call), or no route of the list is admitted.
+// of those widths outside the prefill profile, priced at the call from this board's facts, at any
+// distance from a table: the select list's last authority ("analyzer", after the pins and Volta's
+// fixed routes) takes the first route of the call's list that its policy, profile and build admit,
+// as Predicted. The route tables, the dense tuner and the rules answer those widths only where the
+// analyzer prices no list (a held chip, sm_80, Volta, an A4 call), or no route of the list is
+// admitted.
 //
 // Past the analyzer's widths (a verify round of several sequences, a decode batch): a table's
 // bands answer at

@@ -1,10 +1,10 @@
 #pragma once
 
-// The route analyzer of decode and verify widths (T 1-8; T 9-16 on kVerifyChips): it prices every route of one call from
-// counted chip and kernel facts, and the cheapest wins (analyzer rounds 15-20, owner 25.11: the
-// one decision source at these widths, part of the engine, no Python on the decision path). It
-// prices any shape the build's kernels take, so a model nobody measured is routed by the same law
-// as a release model.
+// The route analyzer of decode and verify widths (T 1-8; T 9-16 on kVerifyChips): it prices every
+// route of one call from counted chip and kernel facts, and the cheapest wins (analyzer rounds
+// 15-20, owner 25.11: the one decision source at these widths, part of the engine, no Python on the
+// decision path). It prices any shape the build's kernels take, so a model nobody measured is
+// routed by the same law as a release model.
 //
 // Inputs, all compiled-in facts: the board's SMs, reference clock and DRAM bus (machine facts);
 // its architecture's register, thread, block and shared-memory limits (arch_registry); the DRAM
@@ -214,8 +214,9 @@ inline constexpr std::string_view kVerifyChips[] = {"ad104", "ga102", "gb203"};
 // register-MMA schedule (an A16 route every policy admits, so no route past it is ever taken), as
 // engine routes (a name this build does not compile is left out). Memoized per board, kernel
 // snapshot and call: the facts are compiled in, so a build prices a call once. Empty past
-// kDecodeMaxTokens off kVerifyChips, past kVerifyMaxTokens, for a held chip, the legacy route policy, a board or format without facts, or a device whose
-// kernels are not the snapshot the price reads.
+// kDecodeMaxTokens off kVerifyChips, past kVerifyMaxTokens, for a held chip, the legacy route
+// policy, a board or format without facts, or a device whose kernels are not the snapshot the price
+// reads.
 [[nodiscard]] std::vector<detail::generic::Route>
 device_routes(const detail::generic::Problem& problem, std::int32_t tokens);
 

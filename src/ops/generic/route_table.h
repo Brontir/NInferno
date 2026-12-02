@@ -19,15 +19,15 @@ namespace ninferno::ops::detail::generic {
 // The generic path computes in A16 or A4; A8 is a shape-owned FP8 table's class only.
 using ComputeClass = RouteCompute;
 
-// The speed widths past the analyzer's (T 1-8, T 9-16 on kVerifyChips; route_analyzer.h). The target is one
-// card with one to eight sequences: a speculative verify round there is C x (drafts + 1) tokens, up
-// to 64 for eight sequences of seven drafts. Through T = 64 a speed band answers at the call's own
-// width, as measured: the measured winners turn inside what a tile-width class would merge (RTX
-// 4070 Ti, Qwen3.5-9B: rmma n2 / n1 at T 9-15, ggml_mmq or n4 at T 16; reading T 12 at 16 lost
-// 2.9 % end to end at MTP3 C3, decision 104). Past T = 64, outside the target, one class: a call
-// takes the route its table holds at T = 128, else at the widest width of 65-128 a band reaches
-// (route_table.cpp speed_band; a claiming entry keeps its exact widths). The tuner times no width
-// above 128 (route_tune wide_points) and writes one band for the class; the loader reads any
+// The speed widths past the analyzer's (T 1-8, T 9-16 on kVerifyChips; route_analyzer.h). The
+// target is one card with one to eight sequences: a speculative verify round there is C x (drafts +
+// 1) tokens, up to 64 for eight sequences of seven drafts. Through T = 64 a speed band answers at
+// the call's own width, as measured: the measured winners turn inside what a tile-width class would
+// merge (RTX 4070 Ti, Qwen3.5-9B: rmma n2 / n1 at T 9-15, ggml_mmq or n4 at T 16; reading T 12 at
+// 16 lost 2.9 % end to end at MTP3 C3, decision 104). Past T = 64, outside the target, one class: a
+// call takes the route its table holds at T = 128, else at the widest width of 65-128 a band
+// reaches (route_table.cpp speed_band; a claiming entry keeps its exact widths). The tuner times no
+// width above 128 (route_tune wide_points) and writes one band for the class; the loader reads any
 // table, an older finer one too, the same way.
 inline constexpr std::int32_t kExactMaxTokens   = 64;
 inline constexpr std::int32_t kWidthClassTops[] = {128};

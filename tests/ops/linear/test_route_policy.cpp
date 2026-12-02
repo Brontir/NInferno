@@ -440,10 +440,9 @@ void check_cell(const DeviceClass& d, const Cell& c, const std::string& at,
     // (route_authorities.cpp analyzer_entry) answers ahead of every authority but the pins, the
     // probe, the profile and Volta's rules, whatever legacy's answer was: the one decision source
     // at these widths. Legacy reads no list. A move like any other below.
-    const bool analyzer = ee.kind == Kind::Predicted && ee.source == "analyzer" &&
-                          ee.demoted_source.empty() &&
-                          ninferno::ops::route_analyzer::answers_width(d.chip, c.tokens) &&
-                          !c.prefill;
+    const bool analyzer =
+        ee.kind == Kind::Predicted && ee.source == "analyzer" && ee.demoted_source.empty() &&
+        ninferno::ops::route_analyzer::answers_width(d.chip, c.tokens) && !c.prefill;
     if (analyzer) {
         ++tally.analyzer;
     } else if (auto_list && generic::policy_demotes(RoutePolicy::Evidence, le.kind)) {

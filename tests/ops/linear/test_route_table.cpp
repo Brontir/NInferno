@@ -110,9 +110,10 @@ int analyzer_scope() {
                       "the analyzer answers the verify widths T 9 and 16 on the RTX 3090 (GA102)");
     failures += check(routes_on(0x2204, 8, 6, 82, 6, false, q4k_store, 17).empty(),
                       "the analyzer leaves T 17 to the tables on the RTX 3090");
-    failures += check(!routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 8).empty() &&
-                          routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 9).empty(),
-                      "on the RTX 5090 (GB202, not a verify chip) the analyzer answers T 8, not T 9");
+    failures +=
+        check(!routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 8).empty() &&
+                  routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 9).empty(),
+              "on the RTX 5090 (GB202, not a verify chip) the analyzer answers T 8, not T 9");
     failures += check(!routes_on(0, 8, 9, 60, 48, true, q4k_store).empty(),
                       "the analyzer answers an unknown sm_89 board from its driver values");
     failures += check(routes_on(0x20B0, 8, 0, 108, 40, false, q4k_store).empty(),
