@@ -5,6 +5,7 @@
 
 #include "core/arch_registry.h"
 #include "core/device_class.h"
+#include "core/dram_latency_facts.h"
 #include "core/isa_facts.h"
 #include "core/machine_facts.h"
 #include "core/mmq_columns.h"
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <set>
@@ -227,7 +229,9 @@ std::optional<KernelFacts> rmma_row(const Card& c, const std::string& decoder, i
     key.latency  = latency;
     key.sums     = adds ? 1 : 0;
     auto r       = kf::rmma_facts(c.arch, key);
-    if (r && (!has_loop(*r) || r->registers <= 0 || !r->loop || r->loop->k_iter <= 0)) r.reset();
+    if (r && (!has_loop(*r) || r->registers <= 0 || !r->loop || r->loop->k_iter <= 0 ||
+              !r->loop->stream))
+        r.reset();
     if (!r && adds) return rmma_row(c, decoder, A, B, M, N, C, ep, latency, false);
     return r;
 }
@@ -241,7 +245,28 @@ std::optional<KernelFacts> r8_row(const Card& c, const std::string& codec, int W
 }
 
 // ---- the board ----
-std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns) {
+// The die's loaded-latency row: its own run, else the run of the measured die of the same
+// architecture with the nearest SM count (a fact of the architecture's memory system carried to
+// its siblings, as the rate facts are); nullopt where the architecture has no run.
+std::optional<DramLatencyRow> latency_row_of(const std::string& chip, int cc, int sms) {
+    if (auto own = dram_latency_row(chip)) return own;
+    std::optional<DramLatencyRow> best;
+    int best_gap = 0;
+    for (const GpuFactsRow& g : gpu_facts_table()) {
+        if (g.major * 10 + g.minor != cc || g.chip == chip) continue;
+        const auto row = dram_latency_row(g.chip);
+        if (!row) continue;
+        const int gap = std::abs(g.sms - sms);
+        if (!best || gap < best_gap) {
+            best     = row;
+            best_gap = gap;
+        }
+    }
+    return best;
+}
+
+std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
+                              const std::string& chip) {
     const IsaRow* isa = nullptr;
     std::optional<IsaRow> isa_r;
     std::string arch;
@@ -338,6 +363,12 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns) 
         if (x.arch == arch) dc = &x;
     if (dc == nullptr) return std::nullopt;
     c.ceil = dc->ceil;
+    const auto lat = latency_row_of(chip, cc, sms);
+    if (!lat) return std::nullopt;
+    for (const DramLatencyPoint& p : lat->points) c.latency.emplace_back(p.share, p.ns);
+    c.visit = lat->visit;
+    c.p_sm  = rate->bytes_per_clock_free * c.clk;
+    if (!(c.p_sm > 0)) return std::nullopt; // no SM rate fact: no price, never an infinite one
     if (isa->cluster && isa->cluster->sms > 0) {
         for (const int C : {2, 8}) {
             const IsaClusterSize* f = isa->cluster->size(C);
@@ -396,9 +427,9 @@ bool latency_launched(const Card& c, Epilogue ep, int A, int B, int M, double n,
     return std::ceil(ctas / (var * c.sms)) <= std::ceil(ctas / (pla * c.sms));
 }
 
-double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, bool latency_row,
-                  double n, double k, double T, double pitch, int M, int N, int A, int B, int C,
-                  bool issue, double sets) {
+double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
+                  double T, double pitch, int M, int N, int A, int B, int C, bool issue,
+                  double sets) {
     const double sms = c.sms, clk = c.clk, bus = c.bus;
     const double passes   = std::ceil(T / (8.0 * N));
     const double rows_cta = 16.0 * M * A, warps = A * B;
@@ -424,11 +455,7 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, bool l
     // other ranks' partials, one rank after another (#pragma unroll 1), of `sets` weight sets.
     const double out = c.lat * sched(r, &StaticSchedule::outside_stall) / clk +
                        (cl ? 2.0 * cl->sync + (C - 1) * (sets > 1.5 ? cl->rank2 : cl->rank1) : 0.0);
-    const double red   = (passes - 1.0) / passes;
-    const double steps = 2.0 - (A * B <= 8 && latency_row ? 1.0 : 0.0);
-    const double bw    = loop_z(r, &LoopCounts::ldg_bytes) + loop_z(r, &LoopCounts::ld_bytes) +
-                      loop_z(r, &LoopCounts::ldgsts_bytes);
-    const double w_dram     = steps * window(c, bw / steps);
+    const double red        = (passes - 1.0) / passes;
     const double st         = sched(r, &StaticSchedule::stall_sum) / clk;
     const double tot        = loop_i(r, &LoopCounts::total);
     const std::string shape = mma_shape(r);
@@ -437,24 +464,78 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, bool l
     const double emu        = emulated ? mma * kEmuIssue : 0.0;
     const double w_lat =
         emulated ? mma * kEmuLatNs[std::min(4, static_cast<int>(M * N * sets))] : 0.0;
-    const double own  = w_dram + st + w_lat;
     const double iint = loop_i(r, &LoopCounts::int_alu);
 
-    // A round's SM side and DRAM side.
-    const auto sides = [&](double cps, double nc, double o) {
-        const double dram =
-            nc * bcta / bus * std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
-        const double cm = std::max(nc / sms, 1.0);
-        const double tau =
-            std::max({own, red * cps * warps * iint / kPartitions / clk + (1.0 - red) * own,
+    // The round law (#1291 step 3). A round is a closed queue: each resident warp keeps one K
+    // trip's weight bytes in flight. A warp's trip takes its own chain (the static stall clocks)
+    // plus what its exposed weight waits leave of the loaded DRAM latency: a wait whose load was
+    // issued `gap` stall clocks before it exposes L(x) - gap (kernel facts wglb_waits, wglb_gap);
+    // the SM's issue and its DRAM rate P bound the trip too. The round's SMs then ask
+    // S x cps x W x b x pattern(cps) / trip bytes a ns, which the die serves up to its ceiling;
+    // the latency L rises with the share x the round holds (the die's latload curve), so the
+    // share is the fixed point x = min(ceil, demand(x) / bus), found by bisection (one root while
+    // the demand falls with x faster than x rises: the curves' small dips keep it so). The round
+    // takes
+    // its bytes at that share, and the code outside the loop once a CTA, hidden under the other
+    // resident CTAs' loops but one CTA's (r8's rule, #1207).
+    const kf::StreamCounts& wl = *r.loop->stream;
+    const double chain         = st + w_lat;
+    const double gap           = wl.gap / clk;
+    // The rows a round's SMs keep open (the pattern's DRAM penalty, g) and a K step's wait for
+    // its bytes of every row of the round at the bus rate over the warps on K (the wave term) stay
+    // as they were priced: the round law replaces the composition only.
+    const auto pattern = [&](double cps) {
+        return std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
+    };
+    const auto trip_at = [&](double cps, double nc, double x) {
+        const double b  = bcta / (trips * warps); // a warp's weight bytes a trip
+        const double cm = std::max(cps, 1.0);
+        // The waits' gap is their sum (wglb_gap): one wait issued long before its use can
+        // cover another's latency here, a lower bound on the exposure (per-wait clamp: #1310).
+        const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap) +
+                           nc * bcta / bus / static_cast<double>(B) / trips;
+        const double issued =
+            std::max({red * cps * warps * iint / kPartitions / clk,
                       issue ? cps * warps * tot / kPartitions / clk : 0.0,
                       emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0});
-        const double sm = trips * tau + o + nc * bcta / bus / static_cast<double>(B);
-        return std::pair{sm, dram};
+        const double sm_rate = cps * warps * b / c.p_sm;
+        return std::max({tau, issued, sm_rate});
+    };
+    // The die serves a weight row's visit as whole line transactions (lineprobe, #1291): the
+    // round's CTA visits a row B x 4 x (a lane's load bytes) at a time (its B warps on K take
+    // adjacent K steps, a quad of 4 lanes a row, the SASS's weight loads in flight), and the die's
+    // visit curve caps the ceiling at that share. A kernel whose weights load by plain LDG (the
+    // ggml decoders: no streamed-load facts) visits with a lane's mean LDG bytes from its loop's
+    // facts: on GB203 Q4_K SwiGLU 12288 x 4096 at T 8 w2x2 (85-B visit) runs 84.7 us against
+    // w1x8's 75.1 (341 B) on the same code, which an uncapped price called a tie.
+    const double ldg_n      = loop_i(r, &LoopCounts::ldg);
+    const double lane_bytes = wl.loads > 0
+                                  ? static_cast<double>(wl.bytes) / static_cast<double>(wl.loads)
+                              : ldg_n > 0.0 ? loop_z(r, &LoopCounts::ldg_bytes) / ldg_n / 32.0
+                                            : 0.0;
+    const double cap =
+        c.ceil * (lane_bytes > 0.0 ? visit_share(c.visit, B * 4.0 * lane_bytes) : 1.0);
+    const auto share_of = [&](double cps, double nc) {
+        const double b   = bcta / (trips * warps);
+        const auto gives = [&](double x) {
+            return std::min(cap, (nc / cps) * cps * warps * b * pattern(cps) / trip_at(cps, nc, x) /
+                                     bus);
+        };
+        double lo = 0.0, hi = cap;
+        if (gives(hi) >= hi) return hi;
+        for (int i = 0; i < 48; ++i) {
+            const double mid              = 0.5 * (lo + hi);
+            (gives(mid) >= mid ? lo : hi) = mid;
+        }
+        return 0.5 * (lo + hi);
+    };
+    const auto sides = [&](double cps, double nc, double o) {
+        const double x = share_of(cps, nc);
+        return std::pair{nc * bcta * pattern(cps) / (x * bus), o / std::max(cps, 1.0)};
     };
     const auto rnd = [&](double cps, double nc, double o) {
-        const auto [sm, dram] = sides(cps, nc, o);
-        return std::sqrt(sm * sm + dram * dram);
+        const auto [bytes, outside] = sides(cps, nc, o);
+        return bytes + outside;
     };
     const auto part = [&](double x) { return std::max(std::min(std::ceil(x / sms), occ), 1.0); };
     const double ln = launch_ns(c, s, ctas);
@@ -462,11 +543,20 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, bool l
         note("launch", ln);
         note("ctas", ctas);
         note("ctas an SM", occ);
-        note("own chain (a warp's K step before the issue bounds)", own);
+        note("warp chain (stall clocks)", chain);
+        note("K trips a warp", trips);
+        note("weight bytes a warp a trip", bcta / (trips * warps));
+        note("weight bytes a CTA", bcta);
+        note("exposed weight waits a trip", wl.waits);
+        note("their load-to-wait gap (ns)", gap);
         note("code outside the loop", out);
         const auto noted = [&](const char* kind, double count, double cps, double nc) {
-            const auto [sm, dram] = sides(cps, nc, out);
-            note_round(kind, count, sm, dram, std::sqrt(sm * sm + dram * dram));
+            const double x              = share_of(cps, nc);
+            const auto [bytes, outside] = sides(cps, nc, out);
+            note(std::string(kind) + " share of the bus", x);
+            note(std::string(kind) + " loaded latency (ns)", c.latency_ns(x));
+            note(std::string(kind) + " warp trip (ns)", trip_at(cps, nc, x));
+            note_round(kind, count, outside, bytes, bytes + outside);
         };
         if (nfull < 1) {
             noted("round (partial)", 1, part(ctas), tail);
@@ -1178,16 +1268,12 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         auto r = rmma_row(c, dec, m->A, m->B, m->M, m->N, m->C, ep, false,
                           rmma_adds_launched(c, call.qtype, ik, m->N));
         if (!r) return std::nullopt;
-        bool lat_row = false;
         if (m->N == 1) {
             const auto lr = rmma_row(c, dec, m->A, m->B, m->M, m->N, m->C, ep, true);
-            if (latency_launched(c, ep, m->A, m->B, m->M, n, *r, lr, m->C)) {
-                r       = lr;
-                lat_row = true;
-            }
+            if (latency_launched(c, ep, m->A, m->B, m->M, n, *r, lr, m->C)) r = lr;
         }
-        return price_rmma(c, s, *r, lat_row, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B,
-                          m->C, issue, sets);
+        return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
+                          issue, sets);
     }
     if (const auto m = parse_r8(route)) {
         const auto [Wp, R] = *m;
@@ -1286,7 +1372,8 @@ std::optional<QType> format_of_name(std::string_view name) {
 std::optional<Card> card_of(const GpuFactsRow& row) {
     const int mhz =
         row.form == FormFactor::Laptop && row.boost_min_mhz > 0 ? row.boost_min_mhz : row.boost_mhz;
-    return card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0);
+    return card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
+                     row.chip);
 }
 
 std::optional<Card> card_of(const DeviceClass& device) {
@@ -1295,7 +1382,9 @@ std::optional<Card> card_of(const DeviceClass& device) {
     const MachineFacts& f = device.facts;
     if (f.reference_clock_khz <= 0 || f.dram_gbps() <= 0) return std::nullopt;
     return card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
-                     f.dram_gbps());
+                     f.dram_gbps(),
+                     gpu_chip(device.pci_device_id, device.compute_capability() / 10,
+                              device.compute_capability() % 10, device.sms));
 }
 
 std::optional<double> price_ns(const Card& card, const Call& call, std::string_view route,
@@ -1395,7 +1484,9 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     }
     const DeviceClass& d = *dp;
     for (const std::string_view chip : kHeldChips)
-        if (d.chip == chip) return {};
+        if (d.chip == chip && tokens <= kDecodeMaxTokens) return {};
+    for (const QType held : kHeldFormats)
+        if (problem.qtype == held && tokens <= kDecodeMaxTokens) return {};
     if (!answers_width(d.chip, tokens)) return {};
     // The architectures the switch scored (sm_75, sm_86, sm_89, sm_120a) on boards with tensor
     // cores. Volta keeps its HMMA authority: the analyzer prices its substitutes, but they are not

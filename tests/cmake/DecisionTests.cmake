@@ -202,3 +202,9 @@ ninferno_label_tests(ninferno_route_analyzer_host_test LABELS host)
 add_test(NAME ninferno_rowprobe_ceilings_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/rowprobe/ceilings.py --check)
 ninferno_label_tests(ninferno_rowprobe_ceilings_test LABELS host)
+
+# src/core/data/dram_latency_facts.json equals the latload and lineprobe runs it is read from
+# (tools/bench/latload/curves.py; the round law's loaded DRAM latency and visit curve, #1291), no GPU.
+add_test(NAME ninferno_dram_latency_facts_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/latload/curves.py --check)
+ninferno_label_tests(ninferno_dram_latency_facts_test LABELS host)
