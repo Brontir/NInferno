@@ -299,7 +299,7 @@ iq1s p1 store 2048x1024 speed T=9..16 ggml_mmq ws=0
 iq1s p1 store 2048x1024 speed T=17..24 rmma.m1.n1.w2x2 ws=0
 iq1s p1 store 2048x1024 speed T=32..48 rmma.m1.n2.w2x2 ws=0
 iq1s p1 store 2048x1024 speed T=64 w4a8.64x64 ws=81920
-iq1s p1 store 2048x1024 speed T=96 w4a8.32x128 ws=122880
+iq1s p1 store 2048x1024 speed T=96 w4a8.128x64 ws=122880
 iq1s p1 store 2048x1024 speed T=128 w4a8.128x64 ws=163840
 iq1s p1 store 2048x1024 speed T=192 w4a8.64x64 ws=245760
 iq1s p1 store 2048x1024 speed T=256 w4a8.64x64 ws=327680
@@ -330,7 +330,7 @@ iq1s p1 add 2048x1024 speed T=9..16 ggml_mmq ws=0
 iq1s p1 add 2048x1024 speed T=17..24 rmma.m1.n1.w2x2 ws=0
 iq1s p1 add 2048x1024 speed T=32..48 rmma.m1.n2.w2x2 ws=0
 iq1s p1 add 2048x1024 speed T=64 w4a8.64x64 ws=81920
-iq1s p1 add 2048x1024 speed T=96 w4a8.32x128 ws=122880
+iq1s p1 add 2048x1024 speed T=96 w4a8.128x64 ws=122880
 iq1s p1 add 2048x1024 speed T=128 w4a8.128x64 ws=163840
 iq1s p1 add 2048x1024 speed T=192 w4a8.64x64 ws=245760
 iq1s p1 add 2048x1024 speed T=256 w4a8.64x64 ws=327680
@@ -362,7 +362,7 @@ iq1s p1 swiglu 1024x1024 speed T=9..16 ggml_mmq ws=0
 iq1s p1 swiglu 1024x1024 speed T=17..32 rmma.m1.n1.w2x2 ws=0
 iq1s p1 swiglu 1024x1024 speed T=48 rmma.m1.n2.w2x2 ws=0
 iq1s p1 swiglu 1024x1024 speed T=64 w4a8.64x64 ws=81920
-iq1s p1 swiglu 1024x1024 speed T=96 w4a8.32x128 ws=122880
+iq1s p1 swiglu 1024x1024 speed T=96 w4a8.128x64 ws=122880
 iq1s p1 swiglu 1024x1024 speed T=128 w4a8.128x64 ws=163840
 iq1s p1 swiglu 1024x1024 speed T=192 w4a8.64x64 ws=245760
 iq1s p1 swiglu 1024x1024 speed T=256 w4a8.64x64 ws=327680
