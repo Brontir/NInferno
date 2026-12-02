@@ -225,7 +225,7 @@ q3g128 p1 store 2048x1024 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 q3g128 p1 store 2048x1024 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 q3g128 p1 store 2048x1024 speed T=48 rmma.m1.n2.w1x4 ws=0
 q3g128 p1 store 2048x1024 speed T=64 w4a8.64x64 ws=81920
-q3g128 p1 store 2048x1024 speed T=96 w4a8.128x64 ws=122880
+q3g128 p1 store 2048x1024 speed T=96 w4a8.32x128 ws=122880
 q3g128 p1 store 2048x1024 speed T=128 w4a8.128x64 ws=163840
 q3g128 p1 store 2048x1024 speed T=192 w4a8.64x64 ws=245760
 q3g128 p1 store 2048x1024 speed T=256 w4a8.64x64 ws=327680
@@ -252,7 +252,7 @@ q3g128 p1 add 2048x1024 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 q3g128 p1 add 2048x1024 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 q3g128 p1 add 2048x1024 speed T=48 rmma.m1.n2.w1x4 ws=0
 q3g128 p1 add 2048x1024 speed T=64 w4a8.64x64 ws=81920
-q3g128 p1 add 2048x1024 speed T=96 w4a8.128x64 ws=122880
+q3g128 p1 add 2048x1024 speed T=96 w4a8.32x128 ws=122880
 q3g128 p1 add 2048x1024 speed T=128 w4a8.128x64 ws=163840
 q3g128 p1 add 2048x1024 speed T=192 w4a8.64x64 ws=245760
 q3g128 p1 add 2048x1024 speed T=256 w4a8.64x64 ws=327680
@@ -279,7 +279,7 @@ q3g128 p1 swiglu 1024x1024 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 q3g128 p1 swiglu 1024x1024 speed T=17..24 rmma.m1.n1.w1x4 ws=0
 q3g128 p1 swiglu 1024x1024 speed T=32..48 rmma.m1.n2.w1x4 ws=0
 q3g128 p1 swiglu 1024x1024 speed T=64 w4a8.64x64 ws=81920
-q3g128 p1 swiglu 1024x1024 speed T=96 w4a8.128x64 ws=122880
+q3g128 p1 swiglu 1024x1024 speed T=96 w4a8.32x128 ws=122880
 q3g128 p1 swiglu 1024x1024 speed T=128 w4a8.128x64 ws=163840
 q3g128 p1 swiglu 1024x1024 speed T=192 w4a8.64x64 ws=245760
 q3g128 p1 swiglu 1024x1024 speed T=256 w4a8.64x64 ws=327680
@@ -335,7 +335,7 @@ q3g128 p1 store 4096x4096 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 q3g128 p1 store 4096x4096 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 q3g128 p1 store 4096x4096 speed T=48 w4a8.64x64 ws=245760
 q3g128 p1 store 4096x4096 speed T=64 w4a8.64x64 ws=327680
-q3g128 p1 store 4096x4096 speed T=96 w4a8.64x64 ws=491520
+q3g128 p1 store 4096x4096 speed T=96 w4a8.32x128 ws=491520
 q3g128 p1 store 4096x4096 speed T=128 w4a8.64x64 ws=655360
 q3g128 p1 store 4096x4096 speed T=192 w4a8.64x64 ws=983040
 q3g128 p1 store 4096x4096 speed T=256 w4a8.128x64 ws=1310720
@@ -362,7 +362,7 @@ q3g128 p1 add 4096x4096 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 q3g128 p1 add 4096x4096 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 q3g128 p1 add 4096x4096 speed T=48 w4a8.64x64 ws=245760
 q3g128 p1 add 4096x4096 speed T=64 w4a8.64x64 ws=327680
-q3g128 p1 add 4096x4096 speed T=96 w4a8.64x64 ws=491520
+q3g128 p1 add 4096x4096 speed T=96 w4a8.32x128 ws=491520
 q3g128 p1 add 4096x4096 speed T=128 w4a8.64x64 ws=655360
 q3g128 p1 add 4096x4096 speed T=192 w4a8.64x64 ws=983040
 q3g128 p1 add 4096x4096 speed T=256 w4a8.128x64 ws=1310720
@@ -389,7 +389,7 @@ q3g128 p1 swiglu 2048x4096 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 q3g128 p1 swiglu 2048x4096 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 q3g128 p1 swiglu 2048x4096 speed T=48 w4a8.64x64 ws=245760
 q3g128 p1 swiglu 2048x4096 speed T=64 w4a8.64x64 ws=327680
-q3g128 p1 swiglu 2048x4096 speed T=96 w4a8.64x64 ws=491520
+q3g128 p1 swiglu 2048x4096 speed T=96 w4a8.32x128 ws=491520
 q3g128 p1 swiglu 2048x4096 speed T=128 w4a8.64x64 ws=655360
 q3g128 p1 swiglu 2048x4096 speed T=192 w4a8.64x64 ws=983040
 q3g128 p1 swiglu 2048x4096 speed T=256 w4a8.128x64 ws=1310720
@@ -446,7 +446,9 @@ q3g128 p0 swiglu 3072x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q3g128 p1 store 6144x5120 speed T=1 r8.w4r1 ws=0
 q3g128 p1 store 6144x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q3g128 p1 store 6144x5120 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-q3g128 p1 store 6144x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
+q3g128 p1 store 6144x5120 speed T=17 w4a8.32x128 ws=108928
+q3g128 p1 store 6144x5120 speed T=24 w4a8.32x128 ws=153600
+q3g128 p1 store 6144x5120 speed T=32 w4a8.32x128 ws=204800
 q3g128 p1 store 6144x5120 speed T=48 w4a8.64x64 ws=307200
 q3g128 p1 store 6144x5120 speed T=64 w4a8.64x64 ws=409600
 q3g128 p1 store 6144x5120 speed T=96 w4a8.128x64 ws=614400
@@ -473,7 +475,9 @@ q3g128 p1 store 6144x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q3g128 p1 add 6144x5120 speed T=1 r8.w4r1 ws=0
 q3g128 p1 add 6144x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q3g128 p1 add 6144x5120 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-q3g128 p1 add 6144x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
+q3g128 p1 add 6144x5120 speed T=17 w4a8.32x128 ws=108928
+q3g128 p1 add 6144x5120 speed T=24 w4a8.32x128 ws=153600
+q3g128 p1 add 6144x5120 speed T=32 w4a8.32x128 ws=204800
 q3g128 p1 add 6144x5120 speed T=48 w4a8.64x64 ws=307200
 q3g128 p1 add 6144x5120 speed T=64 w4a8.64x64 ws=409600
 q3g128 p1 add 6144x5120 speed T=96 w4a8.128x64 ws=614400
@@ -500,7 +504,9 @@ q3g128 p1 add 6144x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q3g128 p1 swiglu 3072x5120 speed T=1 r8.w4r1 ws=0
 q3g128 p1 swiglu 3072x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q3g128 p1 swiglu 3072x5120 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-q3g128 p1 swiglu 3072x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
+q3g128 p1 swiglu 3072x5120 speed T=17 w4a8.32x128 ws=108928
+q3g128 p1 swiglu 3072x5120 speed T=24 w4a8.32x128 ws=153600
+q3g128 p1 swiglu 3072x5120 speed T=32 w4a8.32x128 ws=204800
 q3g128 p1 swiglu 3072x5120 speed T=48 w4a8.64x64 ws=307200
 q3g128 p1 swiglu 3072x5120 speed T=64 w4a8.64x64 ws=409600
 q3g128 p1 swiglu 3072x5120 speed T=96 w4a8.128x64 ws=614400
@@ -565,7 +571,9 @@ q3g128 p0 swiglu 8704x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q3g128 p1 store 17408x5120 speed T=1 r8.w4r1 ws=0
 q3g128 p1 store 17408x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q3g128 p1 store 17408x5120 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-q3g128 p1 store 17408x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
+q3g128 p1 store 17408x5120 speed T=17 w4a8.32x128 ws=108928
+q3g128 p1 store 17408x5120 speed T=24 w4a8.32x128 ws=153600
+q3g128 p1 store 17408x5120 speed T=32 w4a8.32x128 ws=204800
 q3g128 p1 store 17408x5120 speed T=48 w4a8.64x64 ws=307200
 q3g128 p1 store 17408x5120 speed T=64 w4a8.64x64 ws=409600
 q3g128 p1 store 17408x5120 speed T=96 w4a8.128x64 ws=614400
@@ -592,7 +600,9 @@ q3g128 p1 store 17408x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q3g128 p1 add 17408x5120 speed T=1 r8.w4r1 ws=0
 q3g128 p1 add 17408x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q3g128 p1 add 17408x5120 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-q3g128 p1 add 17408x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
+q3g128 p1 add 17408x5120 speed T=17 w4a8.32x128 ws=108928
+q3g128 p1 add 17408x5120 speed T=24 w4a8.32x128 ws=153600
+q3g128 p1 add 17408x5120 speed T=32 w4a8.32x128 ws=204800
 q3g128 p1 add 17408x5120 speed T=48 w4a8.64x64 ws=307200
 q3g128 p1 add 17408x5120 speed T=64 w4a8.64x64 ws=409600
 q3g128 p1 add 17408x5120 speed T=96 w4a8.128x64 ws=614400
@@ -619,7 +629,9 @@ q3g128 p1 add 17408x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q3g128 p1 swiglu 8704x5120 speed T=1 r8.w4r1 ws=0
 q3g128 p1 swiglu 8704x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q3g128 p1 swiglu 8704x5120 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-q3g128 p1 swiglu 8704x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
+q3g128 p1 swiglu 8704x5120 speed T=17 w4a8.32x128 ws=108928
+q3g128 p1 swiglu 8704x5120 speed T=24 w4a8.32x128 ws=153600
+q3g128 p1 swiglu 8704x5120 speed T=32 w4a8.32x128 ws=204800
 q3g128 p1 swiglu 8704x5120 speed T=48 w4a8.64x64 ws=307200
 q3g128 p1 swiglu 8704x5120 speed T=64 w4a8.64x64 ws=409600
 q3g128 p1 swiglu 8704x5120 speed T=96 w4a8.128x64 ws=614400
@@ -808,7 +820,9 @@ q3g128 p0 swiglu 14336x8192 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q3g128 p1 store 28672x8192 speed T=1 r8.w8r2 ws=0
 q3g128 p1 store 28672x8192 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q3g128 p1 store 28672x8192 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-q3g128 p1 store 28672x8192 speed T=17..32 rmma.m1.n4.w1x4 ws=0
+q3g128 p1 store 28672x8192 speed T=17 w4a8.32x128 ws=174080
+q3g128 p1 store 28672x8192 speed T=24 w4a8.32x128 ws=245760
+q3g128 p1 store 28672x8192 speed T=32 w4a8.32x128 ws=327680
 q3g128 p1 store 28672x8192 speed T=48 w4a8.64x64 ws=491520
 q3g128 p1 store 28672x8192 speed T=64 w4a8.64x64 ws=655360
 q3g128 p1 store 28672x8192 speed T=96 w4a8.128x64 ws=983040
@@ -835,7 +849,9 @@ q3g128 p1 store 28672x8192 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q3g128 p1 add 28672x8192 speed T=1 r8.w8r2 ws=0
 q3g128 p1 add 28672x8192 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q3g128 p1 add 28672x8192 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-q3g128 p1 add 28672x8192 speed T=17..32 rmma.m1.n4.w1x4 ws=0
+q3g128 p1 add 28672x8192 speed T=17 w4a8.32x128 ws=174080
+q3g128 p1 add 28672x8192 speed T=24 w4a8.32x128 ws=245760
+q3g128 p1 add 28672x8192 speed T=32 w4a8.32x128 ws=327680
 q3g128 p1 add 28672x8192 speed T=48 w4a8.64x64 ws=491520
 q3g128 p1 add 28672x8192 speed T=64 w4a8.64x64 ws=655360
 q3g128 p1 add 28672x8192 speed T=96 w4a8.128x64 ws=983040
@@ -862,7 +878,9 @@ q3g128 p1 add 28672x8192 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
 q3g128 p1 swiglu 14336x8192 speed T=1 r8.w8r2 ws=0
 q3g128 p1 swiglu 14336x8192 speed T=2..8 rmma.m1.n1.w1x8 ws=0
 q3g128 p1 swiglu 14336x8192 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-q3g128 p1 swiglu 14336x8192 speed T=17..32 rmma.m1.n4.w1x4 ws=0
+q3g128 p1 swiglu 14336x8192 speed T=17 w4a8.32x128 ws=174080
+q3g128 p1 swiglu 14336x8192 speed T=24 w4a8.32x128 ws=245760
+q3g128 p1 swiglu 14336x8192 speed T=32 w4a8.32x128 ws=327680
 q3g128 p1 swiglu 14336x8192 speed T=48 w4a8.64x64 ws=491520
 q3g128 p1 swiglu 14336x8192 speed T=64 w4a8.64x64 ws=655360
 q3g128 p1 swiglu 14336x8192 speed T=96 w4a8.128x64 ws=983040
