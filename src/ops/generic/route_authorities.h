@@ -49,8 +49,9 @@
 //
 // Past the analyzer's widths (a verify round of several sequences, a decode batch): a table's
 // bands answer at the call's width through T = 64, the verify widths of one to eight sequences;
-// past it one class, 65 up, read at T = 128 (else the band reaching widest into 65-128; route_table.h
-// width_class_top). A claiming entry keeps its exact widths, and the prefill profile's calls of T
+// past it one class, 65 up, read at T = 128 (else the band reaching widest into 65-128;
+// route_table.h width_class_top). A claiming entry keeps its exact widths, and the prefill
+// profile's calls of T
 // >= 17 keep their own bands.
 
 #include "ninferno/option_enums.h"
