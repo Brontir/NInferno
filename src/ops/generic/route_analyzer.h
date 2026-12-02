@@ -190,8 +190,9 @@ struct Priced {
 
 // The chips whose decode calls the analyzer does not answer yet (the switch's gate: no card below
 // -1 % end to end against the rules it replaces). AD102: rmma priced 12-16 % below its time at
-// T 2-4 (#1211). TU102 / TU104 / TU106 left the list with the round law (#1303): the bar on
-// the RTX 2080 Ti (pending).
+// T 2-4 (#1211). TU102 / TU104 / TU106: under the round law the RTX 2080 Ti, Qwen3.5-9B q4km, ABBA on
+// one binary: C 1 -1.05 % (94.5 / 94.5 against 95.5 / 95.5), C 4 -0.55, C 8 -0.1 %; the C 1 loss is
+// the r8 schedule picks at T 1 (w4r1 / w8r1 / w4r2 within 0-4 % of the best on the cvk2080 grid).
 // GA106 left the list with the round law (#1303): the analyzer against the rules on the RTX 3060,
 // Qwen3.5-9B q4km, ABBA on one binary: C 1 -0.3 %, C 4 +0.1 %, C 8 +0.1 % (the cells that held it).
 // AD106 left the list on 01.12 (#1224, #1286): the analyzer against the rules on the RTX 4060 Ti,
@@ -203,7 +204,7 @@ struct Priced {
 // law: a launch of one to two rounds of rmma (256-320 CTAs) is priced 1.15-1.3x below its time, so
 // the round law's rmma picks there cost Qwen3.5-9B q4km C 1 / C 4 / C 8 on the RTX 3090 -1.05 /
 // -1.48 / -1.33 % and C 4 on the RTX 4090 -1.15 % against the rules (#1308).
-inline constexpr std::string_view kHeldChips[] = {"ad102", "ga102"};
+inline constexpr std::string_view kHeldChips[] = {"ad102", "ga102", "tu102", "tu104", "tu106"};
 
 // The decode widths: one call a stream of the target's one to eight streams on one card.
 inline constexpr std::int32_t kDecodeMaxTokens = 8;
