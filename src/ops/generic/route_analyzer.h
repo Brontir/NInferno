@@ -202,7 +202,7 @@ struct Priced {
 // kVerifyChips is answered at its verify widths (device_routes). AD102 and GA102 under the round
 // law: a launch of one to two rounds of rmma (256-320 CTAs) is priced 1.15-1.3x below its time, so
 // the round law's rmma picks there cost Qwen3.5-9B q4km C 1 / C 4 / C 8 on the RTX 3090 -1.05 /
-// -1.48 / -1.33 % and C 4 on the RTX 4090 -1.15 % against the rules (issue to be filed).
+// -1.48 / -1.33 % and C 4 on the RTX 4090 -1.15 % against the rules (#1308).
 inline constexpr std::string_view kHeldChips[] = {"ad102", "ga102"};
 
 // The decode widths: one call a stream of the target's one to eight streams on one card.
