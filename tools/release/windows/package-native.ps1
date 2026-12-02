@@ -69,11 +69,26 @@ $parallel = if ($Jobs -gt 0) { @('--parallel', $Jobs) } else { @('--parallel') }
 # generation, the running kernels' attributes too (`ninferno-serve selector-facts`, the probe the
 # selector goldens are priced by; exit 2 without such a GPU: not run, the first check having
 # passed). Any other failure stops the release.
+# nvcc with MSVC as the host compiler makes other register allocations of some kernels than the
+# Linux build (sm_89 / sm_90 r8, moer8, gemma4 rows), so an engine built here is checked against
+# data\kernel_facts\windows\sm_<arch>.txt where that file exists, the snapshot this build embeds
+# (src\ops\generic\host_sources.cmake). NINFERNO_FACTS_EXTRACT_DIR=DIR writes each engine's
+# snapshot to DIR\sm_<arch>.txt instead of failing on a difference (to commit under windows\).
 function Test-KernelFacts([string]$arch, [string]$exe, [string]$nvccExe) {
     $version = (& $nvccExe --version | Select-String 'V([0-9]+\.[0-9]+\.[0-9]+)').Matches[0].Groups[1].Value
+    $facts = "$Root\src\ops\generic\data\kernel_facts"
+    $expected = if (Test-Path "$facts\windows\sm_$arch.txt") { "$facts\windows\sm_$arch.txt" } else { "$facts\sm_$arch.txt" }
+    if ($env:NINFERNO_FACTS_EXTRACT_DIR) {
+        New-Item -ItemType Directory -Force $env:NINFERNO_FACTS_EXTRACT_DIR | Out-Null
+        & python -B "$Root\tools\kernel_facts\kernel_facts.py" extract --binary $exe --arch $arch `
+            --nvcc $version --cuda-bin (Split-Path $nvccExe) --source-root $Root `
+            -o "$env:NINFERNO_FACTS_EXTRACT_DIR\sm_$arch.txt"
+        if ($LASTEXITCODE -ne 0) { throw "the sm_$arch snapshot could not be extracted" }
+        return
+    }
     & python -B "$Root\tools\kernel_facts\kernel_facts.py" check --binary $exe `
-        --expected "$Root\src\ops\generic\data\kernel_facts\sm_$arch.txt" --nvcc $version --cuda-bin (Split-Path $nvccExe)
-    if ($LASTEXITCODE -ne 0) { throw "the sm_$arch kernels differ from their snapshot (kernel-facts snapshots, #612)" }
+        --expected $expected --nvcc $version --cuda-bin (Split-Path $nvccExe)
+    if ($LASTEXITCODE -ne 0) { throw "the sm_$arch kernels differ from their snapshot $expected (kernel-facts snapshots, #612)" }
 }
 function Test-SelectorFacts([string]$arch, [string]$exe) {
     $out = & $exe selector-facts
