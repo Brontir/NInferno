@@ -116,6 +116,11 @@
 
 namespace {
 
+// The widest call timed over the weight copies, as consecutive layers read theirs: the decode and
+// speculative verify widths the analyzer answers (route_analyzer.h kMaxTokens, owner 02.12). A
+// wider call keeps the one flushed call.
+constexpr std::int32_t kCopiesMaxTokens = 32;
+
 using namespace ninferno;
 namespace generic = ninferno::ops::detail::generic;
 using bench::random_weight;
@@ -402,13 +407,13 @@ int route_tune_main(int argc, char** argv) {
         } stream_reset{tune_stream};
 
         TuneTimer timer(tune_stream, 1, samples);
-        // Whether the run times a decode or verify width (T <= 16): the band sweep's points, or
-        // the prefill widths from chunk / 2.
+        // Whether the run times a decode or verify width (T <= kCopiesMaxTokens): the band
+        // sweep's points, or the prefill widths from chunk / 2.
         const bool times_small_t =
-            chunk / 2 <= 16 ||
+            chunk / 2 <= kCopiesMaxTokens ||
             (!prefill_only && (custom_points.empty() ||
                                std::any_of(custom_points.begin(), custom_points.end(),
-                                           [](std::int32_t t) { return t <= 16; })));
+                                           [](std::int32_t t) { return t <= kCopiesMaxTokens; })));
         std::vector<generic::RouteEntry> entries;
 
         for (const Problem& p : problems) {
@@ -543,7 +548,7 @@ int route_tune_main(int argc, char** argv) {
                 // 0.6 %). The verify widths up to 32 run layer after layer as decode does (owner
                 // 02.12: the analyzer answers them): timed over the copies too. A wider call is
                 // long against both and keeps the one flushed call.
-                const bool over_copies = t <= 32;
+                const bool over_copies = t <= kCopiesMaxTokens;
                 // The GPU waits while the host enqueues the sample (20 us a call), so a sample of
                 // short calls times the kernels and not the host's launch rate. Launch overlap
                 // between the calls is the stream's front end only: the tuner sets no PDL joins.
