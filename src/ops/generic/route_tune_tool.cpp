@@ -622,8 +622,8 @@ int route_tune_main(int argc, char** argv) {
                         r.family == generic::Family::W4a8Mma &&
                         generic::w4a8_speed_narrow_tile(
                             generic::ask_below_profiles(t, ops::prefill_routes_active()), r);
-                    if (const auto s = left ? std::nullopt
-                                            : generic::route_cost_seconds(gp, w.weight, r, t)) {
+                    if (const auto s =
+                            left ? std::nullopt : generic::route_cost_seconds(gp, w.weight, r, t)) {
                         // 17 digits round-trip a double: two routes the model prices equally
                         // (cost_route keeps the first offered) read equal here, and two it
                         // prices apart do not, which six digits would not keep.
