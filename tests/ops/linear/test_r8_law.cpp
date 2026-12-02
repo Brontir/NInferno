@@ -650,7 +650,7 @@ void check_evidence_paths() {
     };
     // Under evidence the analyzer (route_analyzer::device_routes, priced on the board's facts at
     // the call) answers T = 1 ahead of the R8 table and law (route_authorities.cpp analyzer_entry);
-    // legacy asks no analyzer, so every R8 path is asked there. AD102 is held out of the analyzer
+    // legacy asks no analyzer, so every R8 path is asked there. AD102 is held out of the analyzer at T 1-8
     // (route_analyzer.h kHeldChips, #1211), so its two paths (the 4090's table, the 4090 D's law)
     // are asked under evidence as well. The 3090 Ti's carried path is asked under legacy only:
     // under evidence the analyzer answers that call (GA102, r8.w4r2 first).

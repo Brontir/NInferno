@@ -169,7 +169,8 @@ struct Priced {
 // Qwen3.5-9B, ABBA on one binary with the die ceiling (#1284): q4km C 1 -0.2 %, C 4 -0.3 %, MTP3
 // C 8 +0.05 %; NVFP4 C 4 +0.1 %, C 8 +0.1 %; and the plain decode that had held it (q4km C 6 / C 8,
 // -0.7 to -1.1 % before #1284), on this change's binary: C 6 -0.04 %, C 8 -0.57 % (ABAB): all
-// within the gate's -1 %.
+// within the gate's -1 %. A held chip is held at the decode widths (T 1-8) only: one listed in
+// kVerifyChips is answered at its verify widths (device_routes).
 inline constexpr std::string_view kHeldChips[] = {"ad102", "ga106", "tu102", "tu104", "tu106"};
 
 // The decode widths: one call a stream of the target's one to eight streams on one card.
@@ -193,14 +194,15 @@ inline constexpr std::int32_t kVerifyMaxTokens = 16;
 
 // The chips whose verify widths (kDecodeMaxTokens + 1 to kVerifyMaxTokens) the analyzer answers:
 // the exam at those widths at or below the tables', and the end-to-end MTP bar (Qwen3.5-9B Q4_K_M
-// MTP3 C 4 against the tables: RTX 3090 +4.9 %, RTX 5070 Ti +1.6 %, RTX 4070 Ti -0.2 %). The others
+// MTP3 C 4 against the tables: RTX 3090 +4.9 %, RTX 5070 Ti +1.6 %, RTX 4070 Ti -0.2 %, RTX 4090
+// +0.45 %, the last held at T 1-8 still: kHeldChips). The others
 // keep the tables past T 8: RTX 5090 -1.3 %, RTX 4070 Ti SUPER -1.0 %, RTX 4060 Ti -3.8 % (the
 // MMQ-against-rmma law on large-K K-quant calls), RTX 3060 (its exam above the tables').
-inline constexpr std::string_view kVerifyChips[] = {"ad104", "ga102", "gb203"};
+inline constexpr std::string_view kVerifyChips[] = {"ad102", "ad104", "ga102", "gb203"};
 
-// The widths the analyzer answers on a board of `chip` (device_routes' width gate; a held chip is
-// refused before it): up to kDecodeMaxTokens on every chip, and on to kVerifyMaxTokens on
-// kVerifyChips.
+// The widths the analyzer answers on a board of `chip` (device_routes' width gate; a held chip's
+// decode widths are refused before it): up to kDecodeMaxTokens on every chip, and on to
+// kVerifyMaxTokens on kVerifyChips.
 [[nodiscard]] constexpr bool answers_width(std::string_view chip, std::int32_t tokens) noexcept {
     if (tokens <= kDecodeMaxTokens) return true;
     if (tokens > kVerifyMaxTokens) return false;
