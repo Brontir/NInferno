@@ -191,9 +191,11 @@ inline constexpr std::int32_t kMaxTokens = 32;
 inline constexpr std::int32_t kVerifyMaxTokens = 16;
 
 // The chips whose verify widths (kDecodeMaxTokens + 1 to kVerifyMaxTokens) the analyzer answers:
-// the exam at those widths at or below the tables', and the end-to-end MTP bar. The others keep
-// the tables past T 8.
-inline constexpr std::string_view kVerifyChips[] = {"ad104", "ga102"};
+// the exam at those widths at or below the tables', and the end-to-end MTP bar (Qwen3.5-9B Q4_K_M
+// MTP3 C 4 against the tables: RTX 3090 +4.9 %, RTX 5070 Ti +1.6 %, RTX 4070 Ti -0.2 %). The others
+// keep the tables past T 8: RTX 5090 -1.3 %, RTX 4070 Ti SUPER -1.0 %, RTX 4060 Ti -3.8 % (the
+// MMQ-against-rmma law on large-K K-quant calls), RTX 3060 (its exam above the tables').
+inline constexpr std::string_view kVerifyChips[] = {"ad104", "ga102", "gb203"};
 
 // The engine's question (route_authorities.cpp analyzer_entry): the analyzer's routes of a decode
 // or verify call on this thread's device (device_class()), cheapest first, cut after the first

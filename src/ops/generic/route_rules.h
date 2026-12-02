@@ -296,8 +296,8 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
     {"kVerifyMaxTokens", Basis::Measured, "route_analyzer.h",
      "inline constexpr std::int32_t kVerifyMaxTokens = 16;", 16, "ga102:82sm", "RTX 3090",
      "the widest verify width the analyzer answers on kVerifyChips: its T 9-16 exam beats the "
-     "tables on four dies, and Qwen3.5-9B Q4_K_M MTP3 C 4 (verify at T 16) +4.5 % end to end; "
-     "MTP3 C 8 (verify at T 32) -1.5 %, so T 17-32 keep the tables",
+     "tables on four dies, and Qwen3.5-9B Q4_K_M MTP3 C 4 (verify at T 16) +4.9 % end to end; "
+     "MTP3 C 8 (verify at T 32) -1.5 % with the analyzer there, so T 17-32 keep the tables",
      ""},
     {"kMaxTokens", Basis::Structural, "route_analyzer.h",
      "inline constexpr std::int32_t kMaxTokens = 32;", 32, kUnknown, kUnknown,
