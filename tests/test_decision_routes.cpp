@@ -168,12 +168,18 @@ int main() {
     const auto dir    = std::filesystem::temp_directory_path() / "ninferno_decision_routes";
     std::filesystem::create_directories(dir);
     const auto path = dir / "moved.json";
-    // Where the engine's analyzer answers the board (route_analyzer.h device_routes: T 1-8 of any
-    // shape, ahead of a table), the table moves the slice's verify widths, T 9-16; elsewhere its
-    // decode width 4 as well.
+    // The engine's analyzer answers ahead of a table (route_analyzer.h device_routes: T 1-8 of any
+    // shape, and T 9-16 on kVerifyChips): the table moves the first of the widths 4, 12 and 24
+    // the analyzer leaves to it.
     const generic::Problem q8_call{QType::Q8_G32_FP16, LinearPolicy::A16Only, 1024, 4096,
                                    generic::Epilogue::Store};
-    const std::int32_t width = ops::route_analyzer::device_routes(q8_call, 4).empty() ? 4 : 12;
+    std::int32_t width = 24;
+    for (const std::int32_t w : {4, 12}) {
+        if (ops::route_analyzer::device_routes(q8_call, w).empty()) {
+            width = w;
+            break;
+        }
+    }
     std::string moved;
     for (const char* route : {"rmma.m1.n1.w2x2", "rmma.m1.n1.w1x4"}) {
         if (route_at(before.at(q8_key), width) != route) {
@@ -184,7 +190,7 @@ int main() {
     std::ofstream(path) << R"({"schema": "ninferno-route-table/1", "gpu": {"class": ")"
                         << ops::route_gpu_class()
                         << R"(", "name": "test"}, "entries": [{"format": "q8", "compute": "a16",
-        "epilogue": "store", "n": 1024, "k": 4096, "bands": [[1, 16, ")"
+        "epilogue": "store", "n": 1024, "k": 4096, "bands": [[1, 32, ")"
                         << moved << R"("]]}]})";
     (void)ops::load_route_table(path.string());
     const auto after = rt::replay_routes(device_class(), before, RoutePolicy::Evidence);

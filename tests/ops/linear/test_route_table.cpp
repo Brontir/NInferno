@@ -82,14 +82,16 @@ bool refused(const std::string& gpu, const std::string& name, const std::string&
 // The engine's analyzer answers where the switch scored it and nowhere else (route_analyzer.h
 // device_routes), no GPU: a GA102 board, and one of an unknown PCI id priced from its driver
 // values; not an sm_80 board, nor Volta (its HMMA authority answers), nor an A4 call; and nothing
-// under the Legacy policy.
+// under the Legacy policy. Its widths (answers_width): T 1-8 on every such board, T 9-16 on a chip
+// of kVerifyChips (GA102) and not on another (GB202), and nothing past T 16.
 int analyzer_scope() {
     int failures = 0;
     const generic::Problem q4k_store{ninferno::QType::GGML_Q4_K,
                                      ninferno::ops::LinearPolicy::A16Only, 4096, 4096,
                                      generic::Epilogue::Store};
     const auto routes_on = [&](std::uint32_t id, int major, int minor, int sms, double l2_mib,
-                               bool driver_values, const generic::Problem& p) {
+                               bool driver_values, const generic::Problem& p,
+                               std::int32_t tokens = 1) {
         ninferno::DeviceClass d = ninferno::synthetic_device_class(
             id, major, minor, sms, static_cast<std::size_t>(l2_mib * (1 << 20)), 0);
         if (driver_values) {
@@ -99,10 +101,18 @@ int analyzer_scope() {
         }
         d.facts = ninferno::machine_facts_of(d);
         const ninferno::ScopedDeviceClass scoped(d);
-        return ninferno::ops::route_analyzer::device_routes(p, 1);
+        return ninferno::ops::route_analyzer::device_routes(p, tokens);
     };
     failures += check(!routes_on(0x2204, 8, 6, 82, 6, false, q4k_store).empty(),
                       "the analyzer answers a decode call on the RTX 3090");
+    failures += check(!routes_on(0x2204, 8, 6, 82, 6, false, q4k_store, 9).empty() &&
+                          !routes_on(0x2204, 8, 6, 82, 6, false, q4k_store, 16).empty(),
+                      "the analyzer answers the verify widths T 9 and 16 on the RTX 3090 (GA102)");
+    failures += check(routes_on(0x2204, 8, 6, 82, 6, false, q4k_store, 17).empty(),
+                      "the analyzer leaves T 17 to the tables on the RTX 3090");
+    failures += check(!routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 8).empty() &&
+                          routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 9).empty(),
+                      "on the RTX 5090 (GB202, not a verify chip) the analyzer answers T 8, not T 9");
     failures += check(!routes_on(0, 8, 9, 60, 48, true, q4k_store).empty(),
                       "the analyzer answers an unknown sm_89 board from its driver values");
     failures += check(routes_on(0x20B0, 8, 0, 108, 40, false, q4k_store).empty(),

@@ -159,8 +159,9 @@ int check_case(const Case& c, cudaStream_t stream) {
         const auto chosen    = generic::select_route(problem, d.weight, t, false);
         if (!tuned[t]) {
             // A width the engine's analyzer answers (route_analyzer.h device_routes: T 1-8 off
-            // the held chips, ahead of the tuner's entry and the heuristic, #1227) takes its first
-            // admitted route; any other width keeps the heuristic.
+            // the held chips and T 9-16 on kVerifyChips, ahead of the tuner's entry and the
+            // heuristic, #1227) takes its first admitted route; any other width keeps the
+            // heuristic.
             const auto listed = ops::route_analyzer::device_routes(problem, t);
             if (!listed.empty()) {
                 // analyzer_entry's answer: the first listed route the weight and policy admit.
@@ -539,9 +540,10 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
     // Evidence demotes them.
     ops::set_route_policy(RoutePolicy::Evidence);
     // A width the engine's analyzer answers under evidence (route_analyzer.h device_routes: T 1-8
-    // off the held chips, ahead of a table and of the tuner, #1227) is the analyzer's: no table
-    // answer is demoted there and the tuner leaves it. The lent widths checked from here are the
-    // others (T 9-16 on those boards, every lent width on the held chips).
+    // off the held chips and T 9-16 on kVerifyChips, ahead of a table and of the tuner, #1227) is
+    // the analyzer's: no table answer is demoted there and the tuner leaves it. The lent widths
+    // checked from here are the others (T 9-16 off the verify chips, every lent width on the held
+    // chips, none on a verify chip, where the lent bands below carry the check).
     std::erase_if(held_widths, [&](std::int32_t t) {
         if (ops::route_analyzer::device_routes(pdec, t).empty()) return false;
         if (!answered(pdec, t, false)) {
@@ -549,7 +551,9 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         }
         return true;
     });
-    if (held_widths.empty()) fail("evidence: the analyzer answers every lent width");
+    if (held_widths.empty() && ops::route_analyzer::device_routes(pdec, 9).empty()) {
+        fail("evidence: the analyzer answers every lent width");
+    }
     for (const std::int32_t t : held_widths) {
         if (answered(pdec, t, false)) fail("evidence keeps lent width T=" + std::to_string(t));
     }

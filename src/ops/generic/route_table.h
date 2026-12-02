@@ -19,7 +19,7 @@ namespace ninferno::ops::detail::generic {
 // The generic path computes in A16 or A4; A8 is a shape-owned FP8 table's class only.
 using ComputeClass = RouteCompute;
 
-// The speed widths past the analyzer's (T 1-8, route_analyzer.h kMaxTokens). The target is one
+// The speed widths past the analyzer's (T 1-8, T 9-16 on kVerifyChips; route_analyzer.h). The target is one
 // card with one to eight sequences: a speculative verify round there is C x (drafts + 1) tokens, up
 // to 64 for eight sequences of seven drafts. Through T = 64 a speed band answers at the call's own
 // width, as measured: the measured winners turn inside what a tile-width class would merge (RTX

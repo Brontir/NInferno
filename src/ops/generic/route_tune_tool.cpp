@@ -60,7 +60,7 @@
 // timed and priced at every width beside the A16 routes (--routes-out, --selected-out, whose rows
 // then say a8: the AllowA8 case they time), but the W4A8 tiles and R8 never make the table, its
 // bands or its prefill route.
-// A decode or verify sample (T <= 16) is one call on each of a set of weight copies spanning 2x L2
+// A decode or verify sample (T <= 32) is one call on each of a set of weight copies spanning 2x L2
 // and 128 MiB, as decode runs its layers back to back; --rotate 0 times one call after the L2
 // flush there too, as at the wider widths.
 // --group-sums-plane 1 turns on the min-term formats' group-sums plane (#619), off by default since
@@ -86,6 +86,7 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/random_weight.h"
+#include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
@@ -117,9 +118,10 @@
 namespace {
 
 // The widest call timed over the weight copies, as consecutive layers read theirs: the decode and
-// speculative verify widths the analyzer answers (route_analyzer.h kMaxTokens, owner 02.12). A
-// wider call keeps the one flushed call.
+// speculative verify widths the analyzer is built to price (route_analyzer.h kMaxTokens, owner
+// 02.12). A wider call keeps the one flushed call.
 constexpr std::int32_t kCopiesMaxTokens = 32;
+static_assert(kCopiesMaxTokens == ninferno::ops::route_analyzer::kMaxTokens);
 
 using namespace ninferno;
 namespace generic = ninferno::ops::detail::generic;
@@ -388,7 +390,7 @@ int route_tune_main(int argc, char** argv) {
             for (const auto t : wide_points()) t_max = std::max(t_max, t);
         }
 
-        // --graph 1: a decode or verify sample (T <= 16, over the copies) is captured once into a
+        // --graph 1: a decode or verify sample (T <= 32, over the copies) is captured once into a
         // CUDA graph and its replays are timed, as the engine replays decode (#1193 M4). On a
         // stream every kernel waits ~0.7 us for the front end (RTX 3090 nsys of this tuner, q4k
         // 4096 x 4096 T 2: 0.67-0.70 us before each kernel; in the engine's graph -0.06..0.1), so
@@ -541,14 +543,16 @@ int route_tune_main(int argc, char** argv) {
                 // (core/tune_timer.h): a memset flush left the L2 dirty and the timed call paid its
                 // write-back (RTX 4070 Ti, Q6_K 4096x12288 T=4, rmma.m1.n1.w1x8: 169 us with the
                 // memset flush, 125 with this one, ninferno_linear_bench 125). A decode or verify
-                // call (T <= 16) runs over the copies: a flushed single call of a few microseconds
+                // call runs over the copies: a flushed single call of a few microseconds
                 // is timed only to the event tick and counts its launch, which consecutive layers
                 // overlap (RTX 5090, Q4_K 4096x4096 T=1: 12.3 us flushed, 8.2 over copies; 13 of 40
                 // small-T winners changed; pass-to-pass spread 2.2 -> 0.6 % at p90, GV100 20 ->
                 // 0.6 %). The verify widths up to 32 run layer after layer as decode does (owner
-                // 02.12: the analyzer answers them): timed over the copies too. A wider call is
-                // long against both and keeps the one flushed call.
-                const bool over_copies = t <= kCopiesMaxTokens;
+                // 02.12: the analyzer prices them): timed over the copies too. A wider call is
+                // long against both and keeps the one flushed call, and so does every prefill
+                // timing (the prefill route and its bands, T 32 included), whatever else the run
+                // times.
+                const bool over_copies = t <= kCopiesMaxTokens && !ops::prefill_routes_active();
                 // The GPU waits while the host enqueues the sample (20 us a call), so a sample of
                 // short calls times the kernels and not the host's launch rate. Launch overlap
                 // between the calls is the stream's front end only: the tuner sets no PDL joins.

@@ -301,10 +301,10 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      ""},
     {"kMaxTokens", Basis::Structural, "route_analyzer.h",
      "inline constexpr std::int32_t kMaxTokens = 32;", 32, kUnknown, kUnknown,
-     "the last width the engine's analyzer answers (route_analyzer.cpp device_routes): the "
-     "speculative verify of the target's streams, rows x (depth + 1) up to 32, on the chips of "
-     "kVerifyChips; past it the tables, the tuner and the ranker answer (#1229); a design width "
-     "(structural_roots), no margin recorded",
+     "the widest width the engine's analyzer is built to price: the speculative verify of the "
+     "target's streams, rows x (depth + 1) up to 32; it answers up to kVerifyMaxTokens today "
+     "(route_analyzer.h answers_width), past which the tables, the tuner and the ranker answer "
+     "(#1229); a design width (structural_roots), no margin recorded",
      ""},
     {"kQ8PrefillA8Tokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kQ8PrefillA8Tokens = kPrefillBandMinTokens;", 17,

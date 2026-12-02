@@ -1,4 +1,5 @@
-// The route analyzer (route_analyzer.h): the one copy of the law, the engine's at T 1-8 and the
+// The route analyzer (route_analyzer.h): the one copy of the law, the engine's at T 1-8 (T 9-16 on
+// kVerifyChips) and the
 // lab's exams' (`ninferno-serve route-analyzer`, ninferno_route_analyzer_host); the comments name
 // the source each input mirrors.
 #include "ops/generic/route_analyzer.h"
@@ -524,11 +525,13 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
     const double l2_ns     = resident * (4096.0 * bits + j * 288.0) / (c.l2bpc * resident * clk);
     const double load      = std::max(4096.0 * bits * weight_tiles / bus, l2_ns) + c.dramlat / clk;
     // A tile's load and its MMAs overlap in part across the CTA's eight warps: a unit costs
-    // hypot(issue, load), the vector kernels' composition (02.12). The sum over-priced mmq 5-28 %
-    // against rmma at T 9-16; the full overlap (max) under-priced it on the large calls (the 248320
-    // x 4096 head at T 16 picked mmq at 1.05-1.12x rmma's time on four dies). hypot: T 9-16 exam
-    // of eight dies at or below the tables but GA106 (held), the head right on every die, the T
-    // 1-8 exam unchanged on every chip.
+    // hypot(issue, load), the composition the vector kernels and the rmma rounds use (02.12). The
+    // form is a selection by measurement among the three compositions, not derived: the sum
+    // over-priced mmq 5-28 % against rmma at T 9-16; the full overlap (max) under-priced it on the
+    // large calls (the 248320 x 4096 head at T 16 picked mmq at 1.05-1.12x rmma's time on four
+    // dies). hypot: the T 9-16 exam of eight dies at or below the tables but GA106 (held), the
+    // head right on every die, the T 1-8 regret unchanged on every chip (a few picks move: GB206
+    // iq2xxs 28672 x 8192 at T 8 goes from rmma to mmq).
     const double unit      = per * std::hypot(issue, load);
     const double epi_bytes = n * T * (4.0 * sets + 2.0 + (ep == Epilogue::AddResidual ? 2.0 : 0.0));
     const double epi =
@@ -1394,10 +1397,7 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     const DeviceClass& d = *dp;
     for (const std::string_view chip : kHeldChips)
         if (d.chip == chip) return {};
-    if (tokens > kDecodeMaxTokens &&
-        (tokens > kVerifyMaxTokens || std::find(std::begin(kVerifyChips), std::end(kVerifyChips),
-                                                d.chip) == std::end(kVerifyChips)))
-        return {};
+    if (!answers_width(d.chip, tokens)) return {};
     // The architectures the switch scored (sm_75, sm_86, sm_89, sm_120a) on boards with tensor
     // cores. Volta keeps its HMMA authority: the analyzer prices its substitutes, but they are not
     // scored yet (the GV100's HMMA priced 11.8 us where it takes 20, the sealed exam 25.11).

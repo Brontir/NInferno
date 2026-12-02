@@ -33,20 +33,21 @@
 // measurement of a board within kCarryDistance (core/measured_boards.h), every quantity compared.
 // Transferred: a measurement of a farther board, carried by the authority's own rule. Borrowed: an
 // exact-key entry taken from a farther table because the nearest lacked it (route_table.cpp
-// fill_from). Predicted: the engine analyzer's answer at T 1-8 (below), priced from this board's
-// facts and the build's kernel facts, nothing measured on any card. The analyzer's T 9-32 bands
-// (routes/pick) are read nowhere since #1229: past T = 8 the tables, the tuner and the ranker
-// answer.
+// fill_from). Predicted: the engine analyzer's answer at T 1-8, and T 9-16 on kVerifyChips
+// (below), priced from this board's facts and the build's kernel facts, nothing measured on any
+// card. The analyzer's T 9-32 bands (routes/pick) are read nowhere since #1229: past the
+// analyzer's widths the tables, the tuner and the ranker answer.
 //
-// The analyzer at T 1-8 (the switch to one decision source, #1227 and #1291). Its
-// ranked lists (route_analyzer.cpp device_routes) answer every decode and verify call of T 1-8
-// outside the prefill profile, priced at the call from this board's facts, at any distance from a
+// The analyzer at T 1-8, and T 9-16 on kVerifyChips (the switch to one decision source, #1227 and
+// #1291). Its ranked lists (route_analyzer.cpp device_routes) answer every decode and verify call
+// of those widths outside the prefill profile, priced at the call from this board's facts, at any distance from a
 // table: the select list's last authority ("analyzer", after the pins and Volta's fixed routes)
 // takes the first route of the call's list that its policy, profile and build admit, as Predicted.
 // The route tables, the dense tuner and the rules answer those widths only where the analyzer
 // prices no list (a held chip, sm_80, Volta, an A4 call), or no route of the list is admitted.
 //
-// Past T = 8 (a verify round of several sequences, a decode batch): a table's bands answer at
+// Past the analyzer's widths (a verify round of several sequences, a decode batch): a table's
+// bands answer at
 // the call's width through T = 64, the verify widths of one to eight sequences; past it one class,
 // 65 up, read at T = 128 (else the band reaching widest into 65-128; route_table.h
 // width_class_top). A claiming entry keeps its exact widths, and the prefill profile's calls of T

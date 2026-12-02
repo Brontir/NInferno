@@ -1,6 +1,6 @@
 #pragma once
 
-// The route analyzer of decode and verify widths (T 1-8): it prices every route of one call from
+// The route analyzer of decode and verify widths (T 1-8; T 9-16 on kVerifyChips): it prices every route of one call from
 // counted chip and kernel facts, and the cheapest wins (analyzer rounds 15-20, owner 25.11: the
 // one decision source at these widths, part of the engine, no Python on the decision path). It
 // prices any shape the build's kernels take, so a model nobody measured is routed by the same law
@@ -175,19 +175,20 @@ inline constexpr std::string_view kHeldChips[] = {"ad102", "ga106", "tu102", "tu
 // The decode widths: one call a stream of the target's one to eight streams on one card.
 inline constexpr std::int32_t kDecodeMaxTokens = 8;
 
-// The widest call the analyzer answers: the speculative verify of those streams, rows x (depth +
-// 1) tokens of the profile's depth under its load bounds (speculation_load.h), up to 32 (eight
-// rows of three drafts). The shipped profiles' verify steps at one to eight rows fall 18 % at T
-// 1-8, 20 % at 9-16, 35 % at 17-32 and 27 % past 32 (owner 02.12: the analyzer covers them up to
-// 32); past it the tables, the tuner and the ranker answer (#1229).
+// The widest call the analyzer is built to price: the speculative verify of those streams, rows x
+// (depth + 1) tokens of the profile's depth under its load bounds (speculation_load.h), up to 32
+// (eight rows of three drafts). The shipped profiles' verify steps at one to eight rows fall 18 %
+// at T 1-8, 20 % at 9-16, 35 % at 17-32 and 27 % past 32 (owner 02.12: the analyzer covers them up
+// to 32). It answers up to kVerifyMaxTokens today; past that the tables, the tuner and the ranker
+// answer (#1229).
 inline constexpr std::int32_t kMaxTokens = 32;
 
 // The widest verify call the analyzer answers today: its exam at T 9-16 (the t32 grids, each
 // width weighted by the shipped profiles' verify steps, the decode protocol) beats the tables on
-// every die measured (02.12: AD102 6.9 / 8.7 %, GA102 4.9 / 7.2, GB202 4.2 / 7.5, GB203 2.2 / 5.9
-// mean regret), and end to end on the RTX 3090 Qwen3.5-9B Q4_K_M MTP3 C 4 (verify at T 16)
-// +4.5 % against the tables; at T 17-32 it does not yet (the same card's MTP3 C 8, verify at T 32:
-// -1.5 %), so those widths keep the tables until its law passes there.
+// the four dies listed (02.12: AD102 6.9 / 8.7 %, GA102 4.9 / 7.2, GB202 4.2 / 7.5, GB203 2.2 /
+// 5.9 mean regret), and end to end on the RTX 3090 Qwen3.5-9B Q4_K_M MTP3 C 4 (verify at T 16)
+// +4.9 % against the tables; at T 17-32 it does not yet (the same card's MTP3 C 8, verify at T 32:
+// -1.5 %), so those widths keep the tables until its law passes there (#1304, #1305).
 inline constexpr std::int32_t kVerifyMaxTokens = 16;
 
 // The chips whose verify widths (kDecodeMaxTokens + 1 to kVerifyMaxTokens) the analyzer answers:
@@ -197,12 +198,23 @@ inline constexpr std::int32_t kVerifyMaxTokens = 16;
 // MMQ-against-rmma law on large-K K-quant calls), RTX 3060 (its exam above the tables').
 inline constexpr std::string_view kVerifyChips[] = {"ad104", "ga102", "gb203"};
 
+// The widths the analyzer answers on a board of `chip` (device_routes' width gate; a held chip is
+// refused before it): up to kDecodeMaxTokens on every chip, and on to kVerifyMaxTokens on
+// kVerifyChips.
+[[nodiscard]] constexpr bool answers_width(std::string_view chip, std::int32_t tokens) noexcept {
+    if (tokens <= kDecodeMaxTokens) return true;
+    if (tokens > kVerifyMaxTokens) return false;
+    for (const std::string_view c : kVerifyChips)
+        if (c == chip) return true;
+    return false;
+}
+
 // The engine's question (route_authorities.cpp analyzer_entry): the analyzer's routes of a decode
 // or verify call on this thread's device (device_class()), cheapest first, cut after the first
 // register-MMA schedule (an A16 route every policy admits, so no route past it is ever taken), as
 // engine routes (a name this build does not compile is left out). Memoized per board, kernel
-// snapshot and call: the facts are compiled in, so a build prices a call once. Empty for T outside
-// 1-8, a held chip, the legacy route policy, a board or format without facts, or a device whose
+// snapshot and call: the facts are compiled in, so a build prices a call once. Empty past
+// kDecodeMaxTokens off kVerifyChips, past kVerifyMaxTokens, for a held chip, the legacy route policy, a board or format without facts, or a device whose
 // kernels are not the snapshot the price reads.
 [[nodiscard]] std::vector<detail::generic::Route>
 device_routes(const detail::generic::Problem& problem, std::int32_t tokens);
