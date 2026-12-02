@@ -14,7 +14,6 @@
 #include "core/format_facts.h"
 #include "ninferno/ops/linear.h"
 #include "ops/generic/generic_gemm.h"
-#include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/selector_facts.h"
 
@@ -114,22 +113,9 @@ int run(int argc, char** argv) {
             if (qtype && epilogue) {
                 const LinearPolicy policy =
                     std::get<1>(key) == "a16" ? LinearPolicy::A16Only : LinearPolicy::AllowA8;
-                // The cost model's speed-profile answer leaves W4A8's 32-token tile where the
-                // board's BF16 MMA is native and the tile's grid under-fills its SMs
-                // (route_authorities.h cost_model_leaves, read here off the substituted board,
-                // not the host GPU): regret_bands.py --pick model scores the speed rows from
-                // T 17, so the tile is left unpriced there too.
-                const bool leaves_narrow = d.features.mma_bf16_native &&
-                                           std::get<5>(key) >= generic::kPrefillBandMinTokens;
                 for (const auto& p :
                      generic::priced_routes_query(d, *qtype, policy, *epilogue, std::get<3>(key),
                                                   std::get<4>(key), std::get<5>(key))) {
-                    if (leaves_narrow && p.route.family == generic::Family::W4a8Mma &&
-                        generic::w4a8_schedule_info(p.route.schedule).block_m <= 32 &&
-                        generic::w4a8_tile_underfills(std::get<3>(key), std::get<5>(key), *epilogue,
-                                                      p.route, d.sms)) {
-                        continue;
-                    }
                     prices[generic::route_name(p.route)] = p.seconds * 1e6;
                 }
             } else {
