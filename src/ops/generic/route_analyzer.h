@@ -209,7 +209,10 @@ inline constexpr std::string_view kHeldChips[] = {"ad102", "ga102", "tu102", "tu
 // The codebook formats (IQ1-IQ3: a lattice codebook per group, read through a table in shared
 // memory) are held at the decode widths on every chip: their decode is priced as the plain
 // k-quants' bytes, and the table's reads are not in the law yet (#1182, #1304). The analyzer
-// against the rules, Qwen3.8-27B IQ2_XXS C 4: RTX 5090 -1.8 %, RTX 4060 Ti -1.3 % (FMT_NUMBERS).
+// against the rules at C 4, ABBA on one binary, lost on every card measured: Qwen3.8-27B IQ2_XXS
+// RTX 5090 -1.8 %, RTX 4060 Ti -1.3 %, RTX 4070 Ti -0.5 %; Qwen3.5-9B IQ2_M RTX 4070 Ti -1.28 %,
+// RTX 5070 Ti -0.5 %; Qwen3.8-27B IQ3_XXS RTX 5070 Ti -0.9 %. IQ4_NL / IQ4_XS (one 16-entry
+// table in registers) are not held.
 inline constexpr QType kHeldFormats[] = {QType::GGML_IQ1_S,  QType::GGML_IQ1_M, QType::GGML_IQ2_XXS,
                                          QType::GGML_IQ2_XS, QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
                                          QType::GGML_IQ3_S};
