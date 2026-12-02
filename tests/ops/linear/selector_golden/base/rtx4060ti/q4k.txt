@@ -234,7 +234,9 @@ q4k p1 store 4096x4096 speed T=1 r8.w8r2 ws=0
 q4k p1 store 4096x4096 speed T=2 r8.w8r2 ws=10240
 q4k p1 store 4096x4096 speed T=3..8 rmma.m1.n1.w1x8 ws=0
 q4k p1 store 4096x4096 speed T=9..16 rmma.m1.n1.w4x1 ws=0
-q4k p1 store 4096x4096 speed T=17..32 ggml_mmq ws=0
+q4k p1 store 4096x4096 speed T=17 w4a8.32x128 ws=87040
+q4k p1 store 4096x4096 speed T=24 w4a8.32x128 ws=122880
+q4k p1 store 4096x4096 speed T=32 w4a8.32x128 ws=163840
 q4k p1 store 4096x4096 speed T=48 w4a8.64x64 ws=245760
 q4k p1 store 4096x4096 speed T=64 w4a8.64x64 ws=327680
 q4k p1 store 4096x4096 speed T=96 ggml_mmq ws=0
@@ -247,7 +249,9 @@ q4k p1 add 4096x4096 speed T=1 r8.w8r2 ws=0
 q4k p1 add 4096x4096 speed T=2 r8.w8r2 ws=10240
 q4k p1 add 4096x4096 speed T=3..8 rmma.m1.n1.w1x8 ws=0
 q4k p1 add 4096x4096 speed T=9..16 rmma.m1.n1.w4x1 ws=0
-q4k p1 add 4096x4096 speed T=17..32 ggml_mmq ws=0
+q4k p1 add 4096x4096 speed T=17 w4a8.32x128 ws=87040
+q4k p1 add 4096x4096 speed T=24 w4a8.32x128 ws=122880
+q4k p1 add 4096x4096 speed T=32 w4a8.32x128 ws=163840
 q4k p1 add 4096x4096 speed T=48 w4a8.64x64 ws=245760
 q4k p1 add 4096x4096 speed T=64 w4a8.64x64 ws=327680
 q4k p1 add 4096x4096 speed T=96 ggml_mmq ws=0

@@ -530,7 +530,8 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
     // The dispatch's route decides what it computes in: where it takes an int8 route the section
     // expected A16 of, x is quantized all the same. That is ggml's kernels (the R8 and W4A8 rules
     // they model) and any int8 route of the engine's analyzer, which answers any A16 shape at
-    // T 1-8 off the held boards (route_analyzer.h device_routes, #1227). Elsewhere an A16 section
+    // T 1-8 off the held boards and T 9-16 on kVerifyChips (route_analyzer.h device_routes,
+    // #1227). Elsewhere an A16 section
     // that lands on an int8 route stays a failure: the tables and rules it models changed.
     // Where the dispatch weighs an A16 tile faster than the int8 ones the section expected
     // (AllowA8 permits int8, it does not require it), x stays BF16.

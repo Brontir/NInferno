@@ -156,9 +156,7 @@ record.
 `ninferno-serve route-tune`) sets the generic selector's precedence over evidence (#614 F1,
 `src/ops/generic/route_authorities.h`). `evidence`, the default since #614 F2, is the release's
 selection (`ninferno_selector_golden_test` holds it); `legacy` is the selection before F2: the
-first authority that answers decides, and the analyzer's predicted bands (`routes/pick`, #1066) are
-not read, so a board of a pick-file class answers from its nearest table as before them. Nor are the
-expert-call law's MoE plans (`routes/moe_pick/<class>.json`, written by
+first authority that answers decides, and the expert-call law's MoE plans (`routes/moe_pick/<class>.json`, written by
 `tools/bench/moe_expert_law.py pick`, #987): under `evidence` they answer a grouped MoE layer at
 decode widths (T 1-8) where the board's table holds no entry for the layer measured on this board
 or a near one (an entry lent by another table, or of a far table, yields to them), for the banks'
@@ -168,8 +166,8 @@ layers whose sealed grid on that board passed (`moe_expert_law.py` `PICKS`). `mo
 --check` fails when the law, the kernel facts' moegemm and moer8 sections, the board's
 warp_inflight probe or gpu_facts.json's arch rows moved since the files were written, and a run of
 `pick` that would move a sealed layer's bands is refused without `--rebands`. An explicit
-`--route-table FILE` reads neither the pick files nor the MoE picks. The
-startup's route-table line and the plan's sources still name the pick file under `legacy`. `evidence` demotes route-table entries only: a route-table answer whose evidence is `borrowed` (an entry lent by a
+`--route-table FILE` reads no MoE picks. The
+startup's route-table line and the plan's sources still name the MoE pick file under `legacy`. `evidence` demotes route-table entries only: a route-table answer whose evidence is `borrowed` (an entry lent by a
 farther board's table) or `transferred` (the nearest table lies past the carry distance) goes
 below the ranker. The walk goes on to the dense tuner's entry, then the cost model where it prices
 the call, else the rules. Where the ranker has no candidate (only the scalar fallback answers) the

@@ -67,8 +67,8 @@ A8_WIDE_MIN_T = 17
 
 def a8_wide(times, t):
     """A count where the call may take W4A8 (route_tune times it only where the format and K admit
-    it): under an A8 policy route_table_entry reads only the predicted band there (a8_wide_call),
-    and under A16 only ggml_mmq (int8 activations) is refused. A measured entry there answers A16
+    it): under an A8 policy route_table_entry stands aside there and the cost model answers
+    (a8_call, #1229), and under A16 only ggml_mmq (int8 activations) is refused. A measured entry there answers A16
     calls, so its candidates are the A16 routes (#1149 review)."""
     return t >= A8_WIDE_MIN_T and any(r.startswith("w4a8") for r in times)
 

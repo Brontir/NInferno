@@ -168,12 +168,21 @@ int main() {
     const auto dir    = std::filesystem::temp_directory_path() / "ninferno_decision_routes";
     std::filesystem::create_directories(dir);
     const auto path = dir / "moved.json";
-    // Where the engine's analyzer answers the board (route_analyzer.h device_routes: T 1-8 of any
-    // shape, ahead of a table), the table moves the slice's verify widths, T 9-16; elsewhere its
-    // decode width 4 as well.
+    // The engine's analyzer answers ahead of a table (route_analyzer.h device_routes: T 1-8 of any
+    // shape, and T 9-16 on kVerifyChips): the table moves the first of the recorded widths 4 and
+    // 12 the analyzer leaves to it. On a verify chip the analyzer answers both (the lines record
+    // the speed bands through T 16), so the table moves no line there, as on Volta.
     const generic::Problem q8_call{QType::Q8_G32_FP16, LinearPolicy::A16Only, 1024, 4096,
                                    generic::Epilogue::Store};
-    const std::int32_t width = ops::route_analyzer::device_routes(q8_call, 4).empty() ? 4 : 12;
+    std::int32_t width = 12;
+    bool table_answers = false;
+    for (const std::int32_t w : {4, 12}) {
+        if (ops::route_analyzer::device_routes(q8_call, w).empty()) {
+            width         = w;
+            table_answers = true;
+            break;
+        }
+    }
     std::string moved;
     for (const char* route : {"rmma.m1.n1.w2x2", "rmma.m1.n1.w1x4"}) {
         if (route_at(before.at(q8_key), width) != route) {
@@ -191,7 +200,7 @@ int main() {
     const auto fresh = rt::routes_of(device_class(), list, chunk, false);
     ops::clear_route_table();
     // Without tensor mma.sync (Volta) the HMMA route takes Q8's decode widths before a table.
-    if (device_class().features.mma_tensor) {
+    if (device_class().features.mma_tensor && table_answers) {
         check(q8_key.starts_with("q8 ") && route_at(after.at(q8_key), width) == moved &&
                   after.at(q8_key) != before.at(q8_key),
               "the moved table moves the Q8 slice's line: " + after.at(q8_key));
@@ -209,7 +218,9 @@ int main() {
     check(fa.value == fb.value &&
               (!moved_line || (fa.manifest != fb.manifest && fa.routes != fb.routes)),
           "a moved route moves the manifest, not the fingerprint");
-    if (device_class().features.mma_tensor) check(moved_line, "the table moved a line");
+    if (device_class().features.mma_tensor && table_answers) {
+        check(moved_line, "the table moved a line");
+    }
     check(moved_line || (fa.manifest == fb.manifest && fa.routes == fb.routes),
           "a table that moved no line moved the manifest");
 

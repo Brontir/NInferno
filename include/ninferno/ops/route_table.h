@@ -65,15 +65,6 @@ struct RouteTableStatus {
     // fingerprint (runtime/engine/decision_fingerprint.h) names the route data by.
     std::string content_sha256;
     std::string lender_sha256;
-    // The analyzer's predicted bands (routes/pick/<class>.json, written by
-    // tools/route_pick/gen.py): read only where the nearest measured table is past
-    // measured::kCarryDistance, whose answers would be Transferred. Their answers are Predicted
-    // (route_authorities.h). Empty path: none read.
-    std::size_t predicted_entries = 0;
-    std::string predicted_path; // UTF-8
-    // A pick file of this class read for another board (its gpu.pci_id): not read, and why.
-    std::string predicted_skipped;
-    std::string predicted_sha256;
     // The expert-call law's MoE picks (routes/moe_pick/<class>.json, written by
     // tools/bench/moe_expert_law.py pick, #987): decode widths T 1-8 of the layers the board's
     // sealed grids covered, priced for the board gpu.pci_id names (read on a board at distance 0

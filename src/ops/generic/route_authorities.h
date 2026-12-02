@@ -33,28 +33,25 @@
 // measurement of a board within kCarryDistance (core/measured_boards.h), every quantity compared.
 // Transferred: a measurement of a farther board, carried by the authority's own rule. Borrowed: an
 // exact-key entry taken from a farther table because the nearest lacked it (route_table.cpp
-// fill_from). Predicted: a band of the analyzer's overlay (routes/pick, tools/route_pick/gen.py),
-// priced from this board's facts and the build's kernel facts, nothing measured on any card; only
-// under RoutePolicy::Evidence, and only on the board it was priced for: past kCarryDistance ahead
-// of the nearest table, so it stands where a Transferred answer would be demoted to the ranker (the
-// 3090 left out: +5.5 % prefill at chunk 16 over that path); within it only in a gap of the table
-// (no entry of its own, or a Borrowed one), below its measured entries (#1068). One exception
-// (#785): an int8 call of T 17-32 outside the prefill profile (a8_wide_call), which skips the
-// table's A16 entries, takes the band (sm_89 files only) whatever the table holds, ahead of the
-// cost model and below this board's own tuned W4A8 band of the width (auto_answer).
+// fill_from). Predicted: the engine analyzer's answer at T 1-8, and T 9-16 on kVerifyChips
+// (below), priced from this board's facts and the build's kernel facts, nothing measured on any
+// card. The analyzer's T 9-32 bands (routes/pick) are read nowhere since #1229: past the
+// analyzer's widths the tables, the tuner and the ranker answer.
 //
-// The analyzer at T 1-8 (the switch to one decision source, tools/route_pick/README.md). Its
-// ranked lists (route_analyzer.cpp device_routes) answer every decode and verify call of T 1-8
-// outside the prefill profile, on the board the file was priced for, at any distance from a
-// table: the select list's last authority ("analyzer", after the pins and Volta's fixed routes)
-// takes the first route of the call's list that its policy, profile and build admit, as Predicted.
-// The route tables, the dense tuner and the rules answer those widths only where the board has no
-// file, the problem no list, or no route of the list is admitted.
+// The analyzer at T 1-8, and T 9-16 on kVerifyChips (the switch to one decision source, #1227 and
+// #1291). Its ranked lists (route_analyzer.cpp device_routes) answer every decode and verify call
+// of those widths outside the prefill profile, priced at the call from this board's facts, at any
+// distance from a table: the select list's last authority ("analyzer", after the pins and Volta's
+// fixed routes) takes the first route of the call's list that its policy, profile and build admit,
+// as Predicted. The route tables, the dense tuner and the rules answer those widths only where the
+// analyzer prices no list (a held chip, sm_80, Volta, an A4 call), or no route of the list is
+// admitted.
 //
-// Past T = 8 (a verify round of several sequences, a decode batch): a table's bands answer at
-// the call's width through T = 64, the verify widths of one to eight sequences; past it one class,
-// 65 up, read at T = 128 (else the band reaching widest into 65-128; route_table.h
-// width_class_top). A claiming entry keeps its exact widths, and the prefill profile's calls of T
+// Past the analyzer's widths (a verify round of several sequences, a decode batch): a table's
+// bands answer at the call's width through T = 64, the verify widths of one to eight sequences;
+// past it one class, 65 up, read at T = 128 (else the band reaching widest into 65-128;
+// route_table.h width_class_top). A claiming entry keeps its exact widths, and the prefill
+// profile's calls of T
 // >= 17 keep their own bands.
 
 #include "ninferno/option_enums.h"
@@ -276,20 +273,6 @@ struct NamedAuthority {
 // key).
 // The dense tuner leaves such a width or band untimed; elsewhere the dispatch reads the tuner's
 // entry, so it is timed (#808). It reads no tuner entry (the tuner asks it under its own lock).
-// The route of a routes/pick band (Predicted) where the route table answers the width with one,
-// else none: the tuner then writes an entry whatever the heuristic's time, so this board's own
-// measured entry (dense-tune) stands above the prediction; it keeps the predicted route unless a
-// candidate beats that route's own timing by the tuner's margin (#1074).
-[[nodiscard]] std::optional<Route> predicted_before_tuner(const Problem& problem,
-                                                          const Weight& weight, std::int32_t tokens,
-                                                          bool prefill);
-
-// The route the tuner writes over a predicted band (#1074): the predicted one, unless the timed
-// best takes at most `margin` of the predicted route's own time (generic_tune.cpp's kMargin).
-[[nodiscard]] constexpr Route tuned_over_prediction(Route predicted, double predicted_us,
-                                                    Route best, double best_us, double margin) {
-    return best_us <= margin * predicted_us ? best : predicted;
-}
 [[nodiscard]] bool answered_before_tuner(const Problem& problem, const Weight& weight,
                                          std::int32_t tokens, bool prefill, Route ranked);
 // The ranker's answer: what auto_answer gives where neither the route table nor the dense tuner

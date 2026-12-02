@@ -287,26 +287,24 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "class read at T = 128. Measured that a coarser class loses inside it (decision 104: the "
      "RTX 4070 Ti read T 12 at 16, -2.9 % end to end); a structural width, no margin recorded",
      ""},
-    {"kPredictedMinTokens", Basis::Structural, "../route_table.cpp",
-     "constexpr std::int32_t kPredictedMinTokens = 9;", 9, kUnknown, kUnknown,
-     "the first width a routes/pick band may hold: the analyzer's pick (tools/route_pick) prices "
-     "T 9-16 alone, above the vec and R8 widths it does not price; held by a static_assert; a "
-     "structural width, no margin recorded",
+    {"kDecodeMaxTokens", Basis::Structural, "route_analyzer.h",
+     "inline constexpr std::int32_t kDecodeMaxTokens = 8;", 8, kUnknown, kUnknown,
+     "the decode widths the analyzer answers on every chip off kHeldChips: T 1-8, one call a "
+     "stream of the target's one to eight streams; a design width (structural_roots), no margin "
+     "recorded",
+     ""},
+    {"kVerifyMaxTokens", Basis::Measured, "route_analyzer.h",
+     "inline constexpr std::int32_t kVerifyMaxTokens = 16;", 16, "ga102:82sm", "RTX 3090",
+     "the widest verify width the analyzer answers on kVerifyChips: its T 9-16 exam beats the "
+     "tables on four dies, and Qwen3.5-9B Q4_K_M MTP3 C 4 (verify at T 16) +4.9 % end to end; "
+     "MTP3 C 8 (verify at T 32) -1.5 % with the analyzer there, so T 17-32 keep the tables",
      ""},
     {"kMaxTokens", Basis::Structural, "route_analyzer.h",
-     "inline constexpr std::int32_t kMaxTokens = 8;", 8, kUnknown, kUnknown,
-     "the last width the engine's analyzer answers (route_analyzer.cpp device_routes): T 1-8, "
-     "the decode and verify widths of one card it was scored on (the same-SHA exam), below the "
-     "predicted bands; held by a static_assert against kPredictedMinTokens; a structural width, "
-     "no margin recorded",
-     ""},
-    {"kPredictedMaxTokens", Basis::Measured, "../route_table.cpp",
-     "constexpr std::int32_t kPredictedMaxTokens = 32;", 32, "ad104:60sm, ad102:128sm",
-     "RTX 4070 Ti, RTX 4090",
-     "the last width a routes/pick band may hold: T 17-32, written for cc 8.9 only (gen.py "
-     "NARROW_CC), where pick.py took the timed routes at +2.0 / +4.1 % mean regret against the "
-     "cost model's +27.1 / +19.9 % (route_tune a16 decode-only, T 24 / 32, open grids, #785); "
-     "the 5090's +5.7 against +3.9 % keeps cc 12.0 out, and the 3060's empty grid cc 8.6",
+     "inline constexpr std::int32_t kMaxTokens = 32;", 32, kUnknown, kUnknown,
+     "the widest width the engine's analyzer is built to price: the speculative verify of the "
+     "target's streams, rows x (depth + 1) up to 32; it answers up to kVerifyMaxTokens today "
+     "(route_analyzer.h answers_width), past which the tables, the tuner and the ranker answer "
+     "(#1229); a design width (structural_roots), no margin recorded",
      ""},
     {"kQ8PrefillA8Tokens", Basis::Structural, "generic_gemm.h",
      "inline constexpr std::int32_t kQ8PrefillA8Tokens = kPrefillBandMinTokens;", 17,
