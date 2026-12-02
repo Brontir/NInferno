@@ -1,0 +1,24 @@
+gpu NVIDIA GeForce RTX 4070 Ti SUPER sms 66 peak_bus_gbs 672 full_streamers 390 hops 100000
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 236.1
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 236.0
+streamers 2 stream_gbs 102 dram_share 0.15 chase_ns_hop 242.9
+streamers 2 stream_gbs 102 dram_share 0.15 chase_ns_hop 242.5
+streamers 4 stream_gbs 201 dram_share 0.30 chase_ns_hop 247.5
+streamers 4 stream_gbs 205 dram_share 0.30 chase_ns_hop 243.6
+streamers 8 stream_gbs 394 dram_share 0.59 chase_ns_hop 257.2
+streamers 8 stream_gbs 394 dram_share 0.59 chase_ns_hop 257.2
+streamers 12 stream_gbs 543 dram_share 0.81 chase_ns_hop 283.4
+streamers 12 stream_gbs 544 dram_share 0.81 chase_ns_hop 283.6
+streamers 16 stream_gbs 619 dram_share 0.92 chase_ns_hop 353.4
+streamers 16 stream_gbs 619 dram_share 0.92 chase_ns_hop 352.6
+streamers 24 stream_gbs 637 dram_share 0.95 chase_ns_hop 525.8
+streamers 24 stream_gbs 637 dram_share 0.95 chase_ns_hop 525.6
+streamers 32 stream_gbs 640 dram_share 0.95 chase_ns_hop 700.4
+streamers 32 stream_gbs 640 dram_share 0.95 chase_ns_hop 699.8
+streamers 48 stream_gbs 640 dram_share 0.95 chase_ns_hop 1022.8
+streamers 48 stream_gbs 640 dram_share 0.95 chase_ns_hop 1024.7
+streamers 64 stream_gbs 640 dram_share 0.95 chase_ns_hop 1239.0
+streamers 64 stream_gbs 640 dram_share 0.95 chase_ns_hop 1281.2
+streamers 390 stream_gbs 639 dram_share 0.95 chase_ns_hop 5507.6
+streamers 390 stream_gbs 639 dram_share 0.95 chase_ns_hop 5580.1
+LATDONE

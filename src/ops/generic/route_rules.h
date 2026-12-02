@@ -289,7 +289,8 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      ""},
     {"kDecodeMaxTokens", Basis::Structural, "route_analyzer.h",
      "inline constexpr std::int32_t kDecodeMaxTokens = 8;", 8, kUnknown, kUnknown,
-     "the decode widths the analyzer answers on every chip off kHeldChips: T 1-8, one call a "
+     "the decode widths the analyzer answers on every chip off kHeldChips (and format off "
+     "kHeldFormats): T 1-8, one call a "
      "stream of the target's one to eight streams; a design width (structural_roots), no margin "
      "recorded",
      ""},

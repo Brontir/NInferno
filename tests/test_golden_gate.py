@@ -233,6 +233,7 @@ GENERATED = {
     "core/embedded_gpu_facts.h": "src/core/embedded_gpu_facts.h.in",
     "core/embedded_sm_rate_facts.h": "src/core/embedded_sm_rate_facts.h.in",
     "core/embedded_isa_facts.h": "src/core/embedded_isa_facts.h.in",
+    "core/embedded_dram_latency_facts.h": "src/core/embedded_dram_latency_facts.h.in",
     "core/arch_registry_rows.inc": "cmake/BoardRegistry.cmake",  # rows of the "archs" array of gpu_facts.json
     # which sm_*.txt snapshots are embedded is decided by sources.cmake (listed too)
     "ops/generic/embedded_kernel_facts.h": "src/ops/generic/embedded_kernel_facts.h.in",

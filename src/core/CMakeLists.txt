@@ -13,6 +13,11 @@ ninferno_embed_text(${CMAKE_CURRENT_SOURCE_DIR}/data/sm_rate_facts.json NINFERNO
   NINFERNO_SM_RATE_FACTS_JSON)
 configure_file(embedded_sm_rate_facts.h.in
   ${CMAKE_CURRENT_BINARY_DIR}/generated/core/embedded_sm_rate_facts.h @ONLY)
+# The loaded DRAM latency per die (dram_latency_facts.cpp), the latload probe's table (#1291).
+ninferno_embed_text(${CMAKE_CURRENT_SOURCE_DIR}/data/dram_latency_facts.json NINFERNO_DRAMLAT
+  NINFERNO_DRAM_LATENCY_FACTS_JSON)
+configure_file(embedded_dram_latency_facts.h.in
+  ${CMAKE_CURRENT_BINARY_DIR}/generated/core/embedded_dram_latency_facts.h @ONLY)
 # The same table as constexpr rows (core/board_registry.h), for the data that is keyed by a board
 # at compile time (core/measured_boards.h). The directory is public: the header reaches every
 # target that includes it.
@@ -34,6 +39,7 @@ add_library(ninferno_core_host STATIC
   machine_facts.cpp
   isa_facts.cpp
   sm_rate_facts.cpp
+  dram_latency_facts.cpp
   gate_atlas.cpp
   layout.cpp
   weight_view.cpp

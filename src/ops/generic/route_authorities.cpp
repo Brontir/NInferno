@@ -146,7 +146,8 @@ std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
 // route of the call's list its policy, profile and build admit, as Predicted evidence. It answers
 // ahead of the route tables, the dense tuner's entry and the rules (vec, R8, MMQ verify, rmma):
 // at these widths the analyzer is the one decision source on every board it has facts for and
-// does not hold. A prefill call (the prefill profile, whatever its width) and a list none of whose
+// does not hold (kHeldChips at T 1-8), for every format but the held codebook ones (kHeldFormats
+// at T 1-8). A prefill call (the prefill profile, whatever its width) and a list none of whose
 // routes is admitted fall through to the authorities below (analyzer_walk).
 std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem,
                                           const Weight& weight) {
