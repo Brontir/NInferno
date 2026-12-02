@@ -948,7 +948,8 @@ const std::map<std::string_view, std::string_view>& structural_roots() {
          "(decision 104)"},
         {"kDecodeMaxTokens",
          "a design width: the target's one to eight streams on one card, a decode call a stream "
-         "(v0.1.0); the analyzer answers them on every chip off kHeldChips"},
+         "(v0.1.0); the analyzer answers them on every chip off kHeldChips and format off "
+         "kHeldFormats"},
         {"kMaxTokens",
          "a design width: the widest speculative verify the analyzer answers, eight rows of three "
          "drafts (8 x (3 + 1)), the owner's bound (02.12); past it the tables, the tuner and the "
