@@ -568,11 +568,12 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // the code outside the loop, once. A tail round below the ceiling (latency-bound: few CTAs a
     // die) keeps its own round price on top.
     if (std::getenv("NINFERNO_EXP_FLOW") != nullptr) {
-        const double cps0  = nfull < 1 ? part(ctas) : occ;
-        const double nc0   = nfull < 1 ? tail : slots;
-        const double x     = share_of(cps0, nc0);
-        const bool bound   = x >= cap * 0.999;
-        const double drain = trips * (chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap)) + out;
+        const double cps0 = nfull < 1 ? part(ctas) : occ;
+        const double nc0  = nfull < 1 ? tail : slots;
+        const double x    = share_of(cps0, nc0);
+        const bool bound  = x >= cap * 0.999;
+        const double drain =
+            trips * (chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap)) + out;
         if (bound) {
             const double xt       = tail > 0 && nfull >= 1 ? share_of(part(tail), tail) : x;
             const bool tail_bound = xt >= cap * 0.999;
