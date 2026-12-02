@@ -174,8 +174,8 @@ int main() {
     // the speed bands through T 16), so the table moves no line there, as on Volta.
     const generic::Problem q8_call{QType::Q8_G32_FP16, LinearPolicy::A16Only, 1024, 4096,
                                    generic::Epilogue::Store};
-    std::int32_t width   = 12;
-    bool table_answers   = false;
+    std::int32_t width = 12;
+    bool table_answers = false;
     for (const std::int32_t w : {4, 12}) {
         if (ops::route_analyzer::device_routes(q8_call, w).empty()) {
             width         = w;
