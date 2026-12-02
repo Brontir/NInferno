@@ -233,7 +233,7 @@ using PricedRoute = std::function<void(Route, double)>;
 bool price_routes(const Problem& problem, const Weight& weight, std::int32_t tokens,
                   const PricedRoute& take);
 // The cheapest priced route past those `leaves` names (the asking call's own rule: cost_model
-// passes the W4A8 tile a speed-profile call leaves, route_authorities.h w4a8_speed_narrow_tile).
+// passes the routes it leaves, route_authorities.h cost_model_leaves).
 std::optional<Route> cost_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
                                 const std::function<bool(Route)>& leaves);
 

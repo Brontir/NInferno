@@ -615,13 +615,13 @@ int route_tune_main(int argc, char** argv) {
                     // the register-MMA kernel's compiled registers and local memory (spills or
                     // stack arrays): what a timing far from its price is read against. Empty
                     // where the model prices no such route, where the speed loop's cost model
-                    // leaves it from T 17 (w4a8_speed_narrow_tile, so regret_bands' model pick
-                    // does too) or the route is no register MMA.
+                    // leaves it from T 17 (cost_model_leaves, so regret_bands' model pick does
+                    // too) or the route is no register MMA.
                     const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
                     const bool left =
                         t >= generic::kPrefillBandMinTokens &&
                         generic::cost_model_leaves(
-                            generic::ask_below_profiles(t, ops::prefill_routes_active()), p.n, r);
+                            generic::ask_below_profiles(t, ops::prefill_routes_active()), gp, r);
                     if (const auto s =
                             left ? std::nullopt : generic::route_cost_seconds(gp, w.weight, r, t)) {
                         // 17 digits round-trip a double: two routes the model prices equally

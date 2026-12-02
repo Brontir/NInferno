@@ -231,17 +231,20 @@ bool w4a8_speed_narrow_tile(const Ask& ask, Route route) {
     return !ask.prefill() && bf16_mma_native() && w4a8_schedule_info(route.schedule).block_m <= 32;
 }
 
-bool w4a8_tile_underfills(std::int32_t n, std::int32_t tokens, Route route, int sms) {
+bool w4a8_tile_underfills(std::int32_t n, std::int32_t tokens, Epilogue epilogue, Route route,
+                          int sms) {
     const W4a8ScheduleInfo s = w4a8_schedule_info(route.schedule);
-    const std::int64_t ctas  = (static_cast<std::int64_t>(n) + s.block_n - 1) / s.block_n *
+    const std::int64_t rows  = s.block_n / (epilogue == Epilogue::SwiGlu ? 2 : 1);
+    const std::int64_t ctas  = (static_cast<std::int64_t>(n) + rows - 1) / rows *
                               ((static_cast<std::int64_t>(tokens) + s.block_m - 1) / s.block_m);
     return ctas < sms;
 }
 
-bool cost_model_leaves(const Ask& ask, std::int32_t n, Route route) {
+bool cost_model_leaves(const Ask& ask, const Problem& problem, Route route) {
     if (route.family != Family::W4a8Mma || !w4a8_speed_narrow_tile(ask, route)) return false;
     try {
-        return w4a8_tile_underfills(n, ask.tokens, route, device_class().sms);
+        return w4a8_tile_underfills(problem.n, ask.tokens, problem.epilogue, route,
+                                    device_class().sms);
     } catch (const std::exception&) { return true; }
 }
 
@@ -374,7 +377,7 @@ std::optional<RouteAnswer> cost_model(const Ask& ask, const Problem& problem,
     if (ask.prefill_band() || ask.tokens < kPrefillBandMinTokens || problem.qtype == QType::NVFP4)
         return std::nullopt;
     const auto best = cost_route(problem, weight, ask.tokens,
-                                 [&](Route r) { return cost_model_leaves(ask, problem.n, r); });
+                                 [&](Route r) { return cost_model_leaves(ask, problem, r); });
     if (best) {
         return RouteAnswer{*best,
                            Evidence{Evidence::Kind::Ranker, Evidence::Ranker::Cost, "cost-model"}};
