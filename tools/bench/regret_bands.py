@@ -352,8 +352,9 @@ def rows_from_csv(route_paths, selected_path, board, pick="selected", excluded=N
                            "sweep")
                 continue
             # A route the model leaves on the speed loop (W4A8's 32-token tile where the BF16 MMA
-            # is native: route_authorities.h w4a8_speed_narrow_tile) has no model_us, so it is
-            # never the model's pick here either.
+            # is native: route_authorities.h w4a8_speed_narrow_tile) has no model_us in a CSV
+            # route_tune or ninferno_route_price_sweep wrote since that rule reached the cost
+            # model (#1306), so it is never the model's pick here; an older CSV still prices it.
             priced = {r: statistics.median(model[(key, r)]) for r in cands
                       if all(x is not None for x in model[(key, r)])}
             if not priced:
