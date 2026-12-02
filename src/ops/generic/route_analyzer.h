@@ -206,6 +206,14 @@ struct Priced {
 // -1.48 / -1.33 % and C 4 on the RTX 4090 -1.15 % against the rules (#1308).
 inline constexpr std::string_view kHeldChips[] = {"ad102", "ga102", "tu102", "tu104", "tu106"};
 
+// The codebook formats (IQ1-IQ3: a lattice codebook per group, read through a table in shared
+// memory) are held at the decode widths on every chip: their decode is priced as the plain
+// k-quants' bytes, and the table's reads are not in the law yet (#1182, #1304). The analyzer
+// against the rules, Qwen3.8-27B IQ2_XXS C 4: RTX 5090 -1.8 %, RTX 4060 Ti -1.3 % (FMT_NUMBERS).
+inline constexpr QType kHeldFormats[] = {QType::GGML_IQ1_S,   QType::GGML_IQ1_M,  QType::GGML_IQ2_XXS,
+                                         QType::GGML_IQ2_XS,  QType::GGML_IQ2_S,  QType::GGML_IQ3_XXS,
+                                         QType::GGML_IQ3_S};
+
 // The decode widths: one call a stream of the target's one to eight streams on one card.
 inline constexpr std::int32_t kDecodeMaxTokens = 8;
 
