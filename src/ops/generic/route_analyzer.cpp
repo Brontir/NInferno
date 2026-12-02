@@ -368,6 +368,7 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
     for (const DramLatencyPoint& p : lat->points) c.latency.emplace_back(p.share, p.ns);
     c.visit = lat->visit;
     c.p_sm  = rate->bytes_per_clock_free * c.clk;
+    if (!(c.p_sm > 0)) return std::nullopt; // no SM rate fact: no price, never an infinite one
     if (isa->cluster && isa->cluster->sms > 0) {
         for (const int C : {2, 8}) {
             const IsaClusterSize* f = isa->cluster->size(C);
@@ -489,6 +490,8 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     const auto trip_at = [&](double cps, double nc, double x) {
         const double b   = bcta / (trips * warps); // a warp's weight bytes a trip
         const double cm  = std::max(cps, 1.0);
+        // The waits' gap is their sum (wglb_gap): one wait issued long before its use can
+        // cover another's latency here, a lower bound on the exposure (per-wait clamp: #1310).
         const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap) +
                            nc * bcta / bus / static_cast<double>(B) / trips;
         const double issued =

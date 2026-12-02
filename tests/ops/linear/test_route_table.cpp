@@ -82,9 +82,9 @@ bool refused(const std::string& gpu, const std::string& name, const std::string&
 // The engine's analyzer answers where the switch scored it and nowhere else (route_analyzer.h
 // device_routes), no GPU: a GA102 board, and one of an unknown PCI id priced from its driver
 // values; not an sm_80 board, nor Volta (its HMMA authority answers), nor an A4 call; and nothing
-// under the Legacy policy. Its widths (answers_width): T 1-8 on every such board, T 9-16 on a chip
-// of kVerifyChips (GA102) and not on another (GB202), and nothing past T 16. A held chip of
-// kVerifyChips (AD102) is answered at T 9-16 and not at T 1-8.
+// under the Legacy policy. Its widths (answers_width): T 1-8 on every such board but a held chip's,
+// T 9-16 on a chip of kVerifyChips (GA102) and not on another (GB202), and nothing past T 16. A
+// held chip of kVerifyChips (AD102, GA102) is answered at T 9-16 and not at T 1-8.
 int analyzer_scope() {
     int failures = 0;
     const generic::Problem q4k_store{ninferno::QType::GGML_Q4_K,
@@ -104,8 +104,11 @@ int analyzer_scope() {
         const ninferno::ScopedDeviceClass scoped(d);
         return ninferno::ops::route_analyzer::device_routes(p, tokens);
     };
-    failures += check(!routes_on(0x2204, 8, 6, 82, 6, false, q4k_store).empty(),
-                      "the analyzer answers a decode call on the RTX 3090");
+    failures += check(routes_on(0x2204, 8, 6, 82, 6, false, q4k_store).empty(),
+                      "the analyzer leaves the RTX 3090's decode call (GA102, held at T 1-8) to the "
+                      "rules");
+    failures += check(!routes_on(0x2782, 8, 9, 60, 48, false, q4k_store).empty(),
+                      "the analyzer answers a decode call on the RTX 4070 Ti (AD104)");
     failures += check(!routes_on(0x2204, 8, 6, 82, 6, false, q4k_store, 9).empty() &&
                           !routes_on(0x2204, 8, 6, 82, 6, false, q4k_store, 16).empty(),
                       "the analyzer answers the verify widths T 9 and 16 on the RTX 3090 (GA102)");
