@@ -1500,7 +1500,7 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     }
     const DeviceClass& d = *dp;
     for (const std::string_view chip : kHeldChips)
-        if (d.chip == chip) return {};
+        if (d.chip == chip && tokens <= kDecodeMaxTokens) return {};
     if (!answers_width(d.chip, tokens)) return {};
     // The architectures the switch scored (sm_75, sm_86, sm_89, sm_120a) on boards with tensor
     // cores. Volta keeps its HMMA authority: the analyzer prices its substitutes, but they are not
