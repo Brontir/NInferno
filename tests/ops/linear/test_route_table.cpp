@@ -115,12 +115,11 @@ int analyzer_scope() {
         check(!routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 8).empty() &&
                   routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 9).empty(),
               "on the RTX 5090 (GB202, not a verify chip) the analyzer answers T 8, not T 9");
-    failures +=
-        check(routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 8).empty() &&
-                  !routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 9).empty() &&
-                  !routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 16).empty() &&
-                  routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 17).empty(),
-              "on the RTX 4090 (AD102, held at T 1-8) the analyzer answers T 9-16 only");
+    failures += check(routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 8).empty() &&
+                          !routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 9).empty() &&
+                          !routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 16).empty() &&
+                          routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 17).empty(),
+                      "on the RTX 4090 (AD102, held at T 1-8) the analyzer answers T 9-16 only");
     failures += check(!routes_on(0, 8, 9, 60, 48, true, q4k_store).empty(),
                       "the analyzer answers an unknown sm_89 board from its driver values");
     failures += check(routes_on(0x20B0, 8, 0, 108, 40, false, q4k_store).empty(),
