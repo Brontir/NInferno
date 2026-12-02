@@ -805,8 +805,7 @@ iq2xxs p1 store 28672x8192 speed T=2 r8.w4r1 ws=20480
 iq2xxs p1 store 28672x8192 speed T=3 ggml_vec ws=27648
 iq2xxs p1 store 28672x8192 speed T=4 ggml_vec ws=36864
 iq2xxs p1 store 28672x8192 speed T=5 ggml_vec ws=46080
-iq2xxs p1 store 28672x8192 speed T=8 rmma.m1.n1.w1x4 ws=0
-iq2xxs p1 store 28672x8192 speed T=9..2048 ggml_mmq ws=0
+iq2xxs p1 store 28672x8192 speed T=8..2048 ggml_mmq ws=0
 iq2xxs p1 store 28672x8192 prefill T=17 w4a8.32x128 ws=174080
 iq2xxs p1 store 28672x8192 prefill T=24 w4a8.32x128 ws=245760
 iq2xxs p1 store 28672x8192 prefill T=32 w4a8.32x128 ws=327680
@@ -827,8 +826,7 @@ iq2xxs p1 add 28672x8192 speed T=2 ggml_vec ws=18432
 iq2xxs p1 add 28672x8192 speed T=3 ggml_vec ws=27648
 iq2xxs p1 add 28672x8192 speed T=4 ggml_vec ws=36864
 iq2xxs p1 add 28672x8192 speed T=5 ggml_vec ws=46080
-iq2xxs p1 add 28672x8192 speed T=8 rmma.m1.n1.w1x4 ws=0
-iq2xxs p1 add 28672x8192 speed T=9..2048 ggml_mmq ws=0
+iq2xxs p1 add 28672x8192 speed T=8..2048 ggml_mmq ws=0
 iq2xxs p1 add 28672x8192 prefill T=17 w4a8.32x128 ws=174080
 iq2xxs p1 add 28672x8192 prefill T=24 w4a8.32x128 ws=245760
 iq2xxs p1 add 28672x8192 prefill T=32 w4a8.32x128 ws=327680
