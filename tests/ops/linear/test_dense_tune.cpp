@@ -159,8 +159,8 @@ int check_case(const Case& c, cudaStream_t stream) {
         const auto chosen    = generic::select_route(problem, d.weight, t, false);
         if (!tuned[t]) {
             // A width the engine's analyzer answers (route_analyzer.h device_routes: T 1-8 off
-            // the held chips and formats and T 9-16 on kVerifyChips, ahead of the tuner's entry and the
-            // heuristic, #1227) takes its first admitted route; any other width keeps the
+            // the held chips and formats and T 9-16 on kVerifyChips, ahead of the tuner's entry and
+            // the heuristic, #1227) takes its first admitted route; any other width keeps the
             // heuristic.
             const auto listed = ops::route_analyzer::device_routes(problem, t);
             if (!listed.empty()) {

@@ -245,8 +245,8 @@ inline constexpr std::int32_t kVerifyMaxTokens = 16;
 inline constexpr std::string_view kVerifyChips[] = {"ad102", "ad104", "ga102", "gb203"};
 
 // The widths the analyzer answers on a board of `chip` (device_routes' width gate; a held chip's
-// and a held format's decode widths are refused before it): up to kDecodeMaxTokens on every chip, and on to
-// kVerifyMaxTokens on kVerifyChips.
+// and a held format's decode widths are refused before it): up to kDecodeMaxTokens on every chip,
+// and on to kVerifyMaxTokens on kVerifyChips.
 [[nodiscard]] constexpr bool answers_width(std::string_view chip, std::int32_t tokens) noexcept {
     if (tokens <= kDecodeMaxTokens) return true;
     if (tokens > kVerifyMaxTokens) return false;
@@ -261,8 +261,8 @@ inline constexpr std::string_view kVerifyChips[] = {"ad102", "ad104", "ga102", "
 // engine routes (a name this build does not compile is left out). Memoized per board, kernel
 // snapshot and call: the facts are compiled in, so a build prices a call once. Empty past
 // kDecodeMaxTokens off kVerifyChips, past kVerifyMaxTokens, for a held chip or a held format
-// (kHeldFormats) at T 1-8, the legacy route policy, a board or format without facts, or a device whose kernels are not the snapshot the price
-// reads.
+// (kHeldFormats) at T 1-8, the legacy route policy, a board or format without facts, or a device
+// whose kernels are not the snapshot the price reads.
 [[nodiscard]] std::vector<detail::generic::Route>
 device_routes(const detail::generic::Problem& problem, std::int32_t tokens);
 
