@@ -523,11 +523,13 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
         std::min(resident, std::ceil(nt * std::max(1.0, std::ceil(k / 256.0)) / launch.units));
     const double l2_ns     = resident * (4096.0 * bits + j * 288.0) / (c.l2bpc * resident * clk);
     const double load      = std::max(4096.0 * bits * weight_tiles / bus, l2_ns) + c.dramlat / clk;
-    // A tile's load and its MMAs overlap across the CTA's eight warps: a unit costs the larger
-    // side (02.12: T 9-16 exam of eight dies, mean regret 6.6 -> 4.5 %, every die at or below the
-    // tables; the sum over-priced mmq 5-28 % against rmma). Turing's mmq (IMMA.8816) measures
-    // nearer the sum at T 5-8 (cvk2080 4.4 -> 5.9 %): its chips are held at T 1-8.
-    const double unit      = per * std::max(issue, load);
+    // A tile's load and its MMAs overlap in part across the CTA's eight warps: a unit costs
+    // hypot(issue, load), the vector kernels' composition (02.12). The sum over-priced mmq 5-28 %
+    // against rmma at T 9-16; the full overlap (max) under-priced it on the large calls (the 248320
+    // x 4096 head at T 16 picked mmq at 1.05-1.12x rmma's time on four dies). hypot: T 9-16 exam
+    // of eight dies at or below the tables but GA106 (held), the head right on every die, the T
+    // 1-8 exam unchanged on every chip.
+    const double unit      = per * std::hypot(issue, load);
     const double epi_bytes = n * T * (4.0 * sets + 2.0 + (ep == Epilogue::AddResidual ? 2.0 : 0.0));
     const double epi =
         launch_ns(c, s, std::ceil(n / 1024.0) * T) + epi_bytes / (c.l2bpc * sms * clk);
