@@ -193,7 +193,8 @@ inline constexpr std::int32_t kVerifyMaxTokens = 16;
 // The chips whose verify widths (kDecodeMaxTokens + 1 to kVerifyMaxTokens) the analyzer answers:
 // the exam at those widths at or below the tables', and the end-to-end MTP bar. The others keep
 // the tables past T 8.
-inline constexpr std::string_view kVerifyChips[] = {"ad103", "ad104", "ad106", "ga102", "gb202", "gb203"};
+inline constexpr std::string_view kVerifyChips[] = {"ad103", "ad104", "ad106",
+                                                    "ga102", "gb202", "gb203"};
 
 // The engine's question (route_authorities.cpp analyzer_entry): the analyzer's routes of a decode
 // or verify call on this thread's device (device_class()), cheapest first, cut after the first
