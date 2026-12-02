@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 46.4 tok/s:
+One stream, 45.8 tok/s:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters --spec dflash --draft-tokens 7
 ```
 
-8 concurrent chats, 117 tok/s over all streams:
+8 concurrent chats, 118 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×7 | auto (bf16) | fast | 926 | 45.6 | 46.4 | – | – | 2026-12-02 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto (bf16/fp8) | fast | 945 | 21.1 | 21.5 | 77.7 | 117 | 2026-12-02 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×7 | auto (bf16) | fast | 927 | 45.4 | 45.8 | – | – | 2026-12-02 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto (bf16/fp8) | fast | 945 | 21.4 | 21.7 | 77.6 | 118 | 2026-12-02 |
 
 ## Against other engines
 
