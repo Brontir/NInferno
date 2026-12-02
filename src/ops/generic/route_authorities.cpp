@@ -141,8 +141,8 @@ std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
 }
 
 // The analyzer's ranked routes of a decode or verify call (T 1-8, T 9-16 on kVerifyChips;
-// route_analyzer.h device_routes,
-// priced on this board's facts and the build's kernel facts at the call, any shape): the first
+// route_analyzer.h device_routes, priced on this board's facts and the build's kernel facts at
+// the call, any shape): the first
 // route of the call's list its policy, profile and build admit, as Predicted evidence. It answers
 // ahead of the route tables, the dense tuner's entry and the rules (vec, R8, MMQ verify, rmma):
 // at these widths the analyzer is the one decision source on every board it has facts for and

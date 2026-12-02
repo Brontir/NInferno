@@ -1,7 +1,6 @@
 // The route analyzer (route_analyzer.h): the one copy of the law, the engine's at T 1-8 (T 9-16 on
-// kVerifyChips) and the
-// lab's exams' (`ninferno-serve route-analyzer`, ninferno_route_analyzer_host); the comments name
-// the source each input mirrors.
+// kVerifyChips) and the lab's exams' (`ninferno-serve route-analyzer`,
+// ninferno_route_analyzer_host); the comments name the source each input mirrors.
 #include "ops/generic/route_analyzer.h"
 
 #include "core/arch_registry.h"

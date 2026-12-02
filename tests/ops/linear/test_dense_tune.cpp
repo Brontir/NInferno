@@ -551,7 +551,10 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         }
         return true;
     });
-    if (held_widths.empty() && ops::route_analyzer::device_routes(pdec, 9).empty()) {
+    // A chip of kVerifyChips: the analyzer answers every lent width (T 1-16), so only the lent
+    // bands carry the evidence and read-only checks.
+    const bool verify_chip = !ops::route_analyzer::device_routes(pdec, 9).empty();
+    if (held_widths.empty() && !verify_chip) {
         fail("evidence: the analyzer answers every lent width");
     }
     for (const std::int32_t t : held_widths) {
@@ -622,7 +625,7 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         if (!probe_route || held_bands.size() < 2) {
             fail("read-only: no lent band to set beside a null one, the case is not met");
         }
-        if (!probe_width_route || held_widths.size() < 2) {
+        if (!verify_chip && (!probe_width_route || held_widths.size() < 2)) {
             fail("read-only: no lent width to set beside a null one, the case is not met");
         }
         std::filesystem::create_directories(release.parent_path());
