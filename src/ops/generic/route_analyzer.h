@@ -182,10 +182,18 @@ inline constexpr std::int32_t kDecodeMaxTokens = 8;
 // 32); past it the tables, the tuner and the ranker answer (#1229).
 inline constexpr std::int32_t kMaxTokens = 32;
 
-// The chips whose verify widths (kDecodeMaxTokens + 1 to kMaxTokens) the analyzer answers: its
-// exam at those widths (the t32 grids, each width weighted by the shipped profiles' verify steps)
-// at or below the tables', and the end-to-end MTP bar. The others keep the tables past T 8.
-inline constexpr std::string_view kVerifyChips[] = {"ad104"};
+// The widest verify call the analyzer answers today: its exam at T 9-16 (the t32 grids, each
+// width weighted by the shipped profiles' verify steps, the decode protocol) beats the tables on
+// every die measured (02.12: AD102 6.9 / 8.7 %, GA102 4.9 / 7.2, GB202 4.2 / 7.5, GB203 2.2 / 5.9
+// mean regret), and end to end on the RTX 3090 Qwen3.5-9B Q4_K_M MTP3 C 4 (verify at T 16)
+// +4.5 % against the tables; at T 17-32 it does not yet (the same card's MTP3 C 8, verify at T 32:
+// -1.5 %), so those widths keep the tables until its law passes there.
+inline constexpr std::int32_t kVerifyMaxTokens = 16;
+
+// The chips whose verify widths (kDecodeMaxTokens + 1 to kVerifyMaxTokens) the analyzer answers:
+// the exam at those widths at or below the tables', and the end-to-end MTP bar. The others keep
+// the tables past T 8.
+inline constexpr std::string_view kVerifyChips[] = {"ad104", "ga102"};
 
 // The engine's question (route_authorities.cpp analyzer_entry): the analyzer's routes of a decode
 // or verify call on this thread's device (device_class()), cheapest first, cut after the first
