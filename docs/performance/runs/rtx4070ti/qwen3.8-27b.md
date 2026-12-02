@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 107 tok/s:
+One stream, 111 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --spec dflash2 --draft-tokens 7
 ```
 
-8 concurrent chats, 227 tok/s over all streams:
+8 concurrent chats, 228 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --spec none --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 1,663 | 117 | 107 | – | – | 2026-12-02 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto (int8/k8v4) | fast | 1,685 | 49.0 | 57.5 | 178 | 227 | 2026-12-02 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 1,672 | 116 | 111 | – | – | 2026-12-02 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto (int8/k8v4) | fast | 1,688 | 49.4 | 57.2 | 181 | 228 | 2026-12-02 |
 
 ## Against other engines
 
