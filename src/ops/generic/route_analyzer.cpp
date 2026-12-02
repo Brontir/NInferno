@@ -562,6 +562,27 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
             if (tail > 0) noted("round (tail)", 1, part(tail), tail);
         }
     }
+    // A bus-bound launch is a flow, not a staircase of rounds (exp, Fable 02.12): the die takes
+    // the bytes of every bus-bound round at the share the full round holds, and the launch ends
+    // with one CTA life the flow no longer hides: its warps' K trips at their exposed latency and
+    // the code outside the loop, once. A tail round below the ceiling (latency-bound: few CTAs a
+    // die) keeps its own round price on top.
+    if (std::getenv("NINFERNO_EXP_FLOW") != nullptr) {
+        const double cps0  = nfull < 1 ? part(ctas) : occ;
+        const double nc0   = nfull < 1 ? tail : slots;
+        const double x     = share_of(cps0, nc0);
+        const bool bound   = x >= cap * 0.999;
+        const double drain = trips * (chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap)) + out;
+        if (bound) {
+            const double xt       = tail > 0 && nfull >= 1 ? share_of(part(tail), tail) : x;
+            const bool tail_bound = xt >= cap * 0.999;
+            const double flow_ctas =
+                (nfull < 1 ? tail : nfull * slots) + (nfull >= 1 && tail_bound ? tail : 0.0);
+            const double flow = flow_ctas * bcta * pattern(cps0) / (x * bus);
+            return ln + flow + drain +
+                   (nfull >= 1 && tail > 0 && !tail_bound ? rnd(part(tail), tail, out) : 0.0);
+        }
+    }
     if (nfull < 1) return ln + rnd(part(ctas), tail, out);
     return ln + rnd(occ, slots, out) + (nfull - 1.0) * rnd(occ, slots, out) +
            (tail > 0 ? rnd(part(tail), tail, out) : 0.0);
