@@ -1,21 +1,52 @@
-"""The route analyzer (tools/route_pick/analyzer.py) on the repo's facts: for one board of every architecture the
-analyzer routes (ROUTED_CC: sm_75, sm_86, sm_89, sm_120a; Volta keeps its HMMA authority, route_authorities.cpp
-volta_hmma, until its substitutes' kernel facts are committed), every A16 release shape the route tables list (store,
-add, SwiGLU) at T 1-8 has at least one candidate route (analyzer.candidates: the launchable routes it prices) and every
-price is a positive finite number. A card of an architecture without facts gets no price, not an error."""
+"""The engine's route analyzer (src/ops/generic/route_analyzer.cpp, `ninferno-serve route-analyzer`) on the repo's facts.
+
+For one board of every chip the analyzer prices (sm_70, sm_75, sm_86, sm_89, sm_120a), every A16 shape the route tables
+list (store, add, SwiGLU) and a set of shapes no table lists (a new model's), at T 1-8:
+- every price is a positive finite number of nanoseconds, cheapest first;
+- off Volta every table shape's cell has a priced route, and on Volta every board prices each format its substitute
+  kernels hold (Q4_K, Q6_K, BF16) on a table shape;
+- no new shape is left unpriced but the ones listed in UNPRICED;
+- no cluster route (`.cN`) below sm_90.
+Then the product's refusals the prices must keep, cell by cell: an rmma route at a K off its codec's step, a K off the
+format's superblock (no route at all), R8 at a K off its own step and past its shared-memory activation at T 1, and an
+sm_80 board (no kernel facts) priced nowhere.
+
+    python3 tests/test_route_analyzer.py <ninferno_route_analyzer_host or ninferno-serve>"""
 import json
 import math
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'tools', 'route_pick'))
-import analyzer  # noqa: E402
-import analyzer_facts  # noqa: E402
+PRICED_CC = (70, 75, 86, 89, 120)
+ROUTED_CC = (75, 86, 89, 120)  # every table cell priced
+VOLTA_FORMATS = ('q4k', 'q6k', 'bf16')  # the Volta substitutes' kernel facts (vhmma / vgemv)
+# Shapes no route table lists (Inkling-2-Mini's decode projections, #1221; a long-K and a tiny-n call).
+NEW_SHAPES = [('q8', 'store', 3072, 2304), ('q8', 'store', 1024, 2304), ('q8', 'store', 2304, 3072),
+              ('q8', 'store', 384, 2304), ('q8', 'swiglu', 3072, 2304), ('bf16', 'store', 24, 2304),
+              ('bf16', 'store', 2304, 64), ('bf16', 'store', 64, 4608), ('q4k', 'store', 7168, 18432),
+              ('q6k', 'add', 2880, 2880), ('iq4xs', 'swiglu', 8192, 3072), ('q40', 'store', 4096, 4096),
+              ('nvfp4', 'store', 5120, 5120)]
+# New shapes no route loads: Q6_K at K 2880 is not a whole number of its 256-value blocks.
+UNPRICED = {('q6k', 'add', 2880, 2880)}
+CLUSTER = re.compile(r'\.c\d+$')
 
 
-def release_shapes():
+def formats():
+    """The formats the analyzer prices: route_analyzer.cpp kFormats' names."""
+    with open(os.path.join(ROOT, 'src', 'ops', 'generic', 'route_analyzer.cpp'), encoding='utf-8') as f:
+        src = f.read()
+    body = re.search(r'kFormats\[\]\s*=\s*\{(.*?)\n\};', src, re.S)
+    names = re.findall(r'\{QType::\w+,\s*"(\w+)"', body.group(1)) if body else []
+    if not names or len(names) != body.group(1).count('{'):
+        sys.exit('FAIL route_analyzer.cpp: kFormats not read row by row (%d names)' % len(names))
+    return set(names)
+
+
+def table_shapes(fmts):
     seen = set()
     routes = os.path.join(ROOT, 'routes')
     for fn in sorted(os.listdir(routes)):
@@ -23,101 +54,125 @@ def release_shapes():
             continue
         with open(os.path.join(routes, fn), encoding='utf-8') as f:
             for e in json.load(f).get('entries', []):
-                if e.get('compute') == 'a16' and e['format'] in analyzer.BITS:
+                if e.get('compute') == 'a16' and e['format'] in fmts:
                     seen.add((e['format'], e.get('epilogue', 'store'), int(e['n']), int(e['k'])))
-    return sorted(seen)
+    return seen
 
 
-ROUTED_CC = (75, 86, 89, 120)
+def gpu_rows():
+    with open(os.path.join(ROOT, 'src', 'core', 'data', 'gpu_facts.json'), encoding='utf-8') as f:
+        return json.load(f)['gpus']
 
 
-def boards(F):
-    """The first gpu_facts row of each compute capability of ROUTED_CC; every one must have the analyzer's facts."""
+def boards(rows, ccs):
+    """The first desktop row (else the first row) of each chip of `ccs` in gpu_facts.json."""
     out = {}
-    for row in F['rows']:
-        if row.get('cc') and int(row['cc']) in ROUTED_CC and not row.get('mma_slow'):
-            assert analyzer.card_of(row, F) is not None, 'no analyzer facts for %s' % row.get('name')
-            out.setdefault(int(row['cc']), row)
-    return [out[cc] for cc in sorted(out)]
+    for row in rows:
+        if not row.get('cc') or int(row['cc']) not in ccs or row.get('mma_slow'):
+            continue
+        chip = row['chip']
+        if chip not in out or (row.get('form') == 'desktop' and out[chip].get('form') != 'desktop'):
+            out[chip] = row
+    return [out[c] for c in sorted(out)]
+
+
+def price(serve, cells):
+    """{(id, fmt, ep, n, k, T): [(route, ns), ...]} for every cell asked, as the binary answers."""
+    with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False, newline='\n') as f:
+        for c in cells:
+            f.write('%s %s %s %d %d %d\n' % c)
+        path = f.name
+    try:
+        run = subprocess.run([serve, 'route-analyzer', '--cells', path], capture_output=True, text=True)
+    finally:
+        os.unlink(path)
+    if run.returncode != 0:
+        sys.stderr.write(run.stderr)
+        sys.exit('FAIL %s route-analyzer exited %d' % (serve, run.returncode))
+    got = {}
+    for ln in run.stdout.splitlines():
+        q = ln.split()
+        key = (q[0].lower(), q[1], q[2], int(q[3]), int(q[4]), int(q[5]))
+        got.setdefault(key, [])
+        if q[6] != '-':
+            got[key].append((q[6], float(q[7])))
+    return got
+
+
+def refusals(serve, rows, bad):
+    """The product's refusals, on the sm_89 board and an sm_80 one (no kernel facts)."""
+    sm89 = boards(rows, (89,))[0]['id'].lower()
+    sm80 = boards(rows, (80,))
+    cells = {
+        'odd_k': (sm89, 'q4k', 'store', 4096, 5200, 4),     # off Q4_K's rmma step (32): no rmma route
+        'even_k': (sm89, 'q4k', 'store', 4096, 4096, 4),    # on it: rmma priced
+        'off_block': (sm89, 'q4k', 'store', 4096, 5216, 4),  # whole steps, not whole superblocks: no route
+        'r8_odd': (sm89, 'q4', 'store', 4096, 4112, 2),      # off R8's K step (32): no r8
+        'r8_even': (sm89, 'q4', 'store', 4096, 4096, 2),     # on it: r8 priced
+        'r8_big': (sm89, 'q4', 'store', 4096, 49152, 1),     # T 1 activation past 48 KB of shared memory: no r8
+    }
+    if not sm80:
+        bad.append('refusal no_facts: gpu_facts.json holds no sm_80 board')
+    else:
+        cells['no_facts'] = (sm80[0]['id'].lower(), 'q4k', 'store', 4096, 4096, 1)
+    got = price(serve, cells.values())
+    routes = {name: [r for r, _ in got.get(c, [])] for name, c in cells.items()}
+    checks = [
+        ('odd_k', not any(r.startswith('rmma.') for r in routes['odd_k'])),
+        ('even_k', 'rmma.m1.n1.w1x8' in routes['even_k']),
+        ('off_block', routes['off_block'] == []),
+        ('r8_odd', not any(r.startswith('r8.') for r in routes['r8_odd'])),
+        ('r8_even', 'r8.w4r1' in routes['r8_even']),
+        ('r8_big', not any(r.startswith('r8.') for r in routes['r8_big'])),
+    ]
+    if sm80:
+        checks.append(('no_facts', routes['no_facts'] == []))
+    for name, ok in checks:
+        if not ok:
+            bad.append('refusal %s %s: routes %s' % (name, cells[name][1:], routes[name][:8]))
 
 
 def main():
-    F = analyzer_facts.load_facts(ROOT)
-    shapes = release_shapes()
-    bs = boards(F)
-    assert shapes, 'no release shapes'
-    assert sorted(int(b['cc']) for b in bs) == sorted(ROUTED_CC), 'a routed architecture without a board'
-    failures = 0
-    for g in bs:
-        for fmt, ep, n, k in shapes:
-            for T in range(1, 9):
-                shape = dict(format=fmt, epilogue=ep, n=n, k=k, T=T)
-                prices = {r: analyzer.price_ns(g, F, shape, r) for r in analyzer.candidates(g, F, shape)}
-                if not prices or not all(p > 0 and math.isfinite(p) for p in prices.values()):
-                    failures += 1
-                    if failures <= 10:
-                        print('FAIL', g.get('name'), shape, sorted(prices.items())[:3])
-    # The cluster cap in whole clusters (#1228, #1234): the RTX 5090's measured slots (C 2: 340, C 8: 328 = 41
-    # clusters) and the RTX 5070 Ti's own launch (clocc: C 8 17 clusters, 136 CTAs) from the 5090's facts.
-    for name, sms, c2, c8 in (('RTX 5090', 170, 340, 328), ('RTX 5070 Ti', 70, 140, 136)):
-        card = analyzer.card_of(F['gpus'][name], F)
-        assert int(card['sms']) == sms, name
-        for C, want in ((2, c2), (8, c8)):
-            got = analyzer.cluster_cap(card, C) * card['sms']
-            if abs(got - want) > 1e-9:
-                failures += 1
-                print('FAIL cluster cap', name, C, got, want)
-    # A card of an architecture without the analyzer's facts (sm_80 here): no price, no candidate, no error.
-    no_facts = dict(bs[0], cc=80)
-    one = dict(format='q4k', epilogue='store', n=4096, k=4096, T=1)
-    assert analyzer.card_of(no_facts, F) is None
-    assert analyzer.price_ns(no_facts, F, one, 'ggml_vec') is None and analyzer.rank(no_facts, F, one) == []
-    # The product's refusals: an rmma route at a K off its codec's step (rmma_refusal Extent; Q4_K's is 32), and a cluster
-    # schedule below sm_90.
-    sm89 = next(b for b in bs if int(b['cc']) == 89)
-    odd = dict(format='q4k', epilogue='store', n=4096, k=5200, T=4)
-    assert analyzer.price_ns(sm89, F, odd, 'rmma.m1.n1.w1x8') is None
-    assert not any(r.startswith('rmma.') for r in analyzer.candidates(sm89, F, odd))
-    assert analyzer.price_ns(sm89, F, dict(odd, k=4096), 'rmma.m1.n1.w1x8') is not None
-    # A K of whole 32-value steps but not of whole Q4_K superblocks (supports(): K % 256): no route at all.
-    assert analyzer.price_ns(sm89, F, dict(odd, k=5216), 'rmma.m1.n1.w1x8') is None
-    assert analyzer.rank(sm89, F, dict(odd, k=5216)) == []
-    # R8's own K step (format_traits.h r8_k_values, 32 for the groupwise q4): a padded q4 weight takes any K, R8 does not.
-    q4 = dict(format='q4', epilogue='store', n=4096, k=4112, T=2)
-    assert analyzer.price_ns(sm89, F, q4, 'r8.w4r1') is None and analyzer.price_ns(sm89, F, dict(q4, k=4096), 'r8.w4r1') is not None
-    # r8_fits at T 1: a K whose activation passes 48 KB of shared memory (K 49152 x 36 / 32 = 54 KB).
-    assert analyzer.price_ns(sm89, F, dict(q4, k=49152, T=1), 'r8.w4r1') is None
-    assert analyzer.price_ns(sm89, F, dict(odd, k=4096), 'rmma.m1.n1.w1x8.c2') is None
-    # latency_pays (generic_rmma_describe.cpp): on sm_75 SwiGLU's latency instance is the activation ring's form only, a CTA
-    # of at most 128 threads; elsewhere the instance launches where it keeps the plain kernel's waves.
-    sm75 = next(b for b in bs if int(b['cc']) == 75)
-    c75 = analyzer.card_of(sm75, F)
-    same = dict(registers='128')
-    assert c75['bpc'] >= analyzer.LAT_BYTES['swiglu'], 'the sm_75 board is not latency-bound for SwiGLU'
-    assert analyzer.latency_launched(c75, 'swiglu', 1, 4, 1, 12288, same, same)
-    assert not analyzer.latency_launched(c75, 'swiglu', 1, 8, 1, 12288, same, same)
-    assert not analyzer.latency_launched(c75, 'swiglu', 1, 4, 1, 12288, same, None)
-    # A latency kernel that holds fewer CTAs an SM launches only while the grid fits as many waves (SwiGLU w1x4 on the sm_75
-    # board, whose bytes a cycle pass SwiGLU's bound: asserted above, so these cannot pass at the gate).
-    big = dict(registers='255')
-    sms = c75['sms']
-    assert analyzer.occupancy(c75, 4, 255.0) < analyzer.occupancy(c75, 4, 128.0), 'the 255-register kernel holds as many CTAs'
-    one_wave = int(16 * sms * analyzer.occupancy(c75, 4, 255.0))
-    assert analyzer.latency_launched(c75, 'swiglu', 1, 4, 1, one_wave, same, big)
-    assert not analyzer.latency_launched(c75, 'swiglu', 1, 4, 1, 16 * sms * int(analyzer.occupancy(c75, 4, 128.0)), same, big)
-    # The adds instance (#1243): RMMA_MIN_TERM is generic_rmma_decoders.h's min_term set, and the launch takes the
-    # instance at four token tiles or more on sm_80 on only.
-    with open(os.path.join(ROOT, 'src', 'ops', 'generic', 'generic_rmma_decoders.h'), encoding='utf-8') as f:
-        rows = re.findall(r'\{"([^"]+)", "[^"]*", (\w+), (\w+), (\w+), (\w+), (\w+), (\w+)\}', f.read())
-    min_term = sorted(set(d for d, *flags in rows if flags[5] == 'true'))
-    assert min_term == sorted(analyzer.RMMA_MIN_TERM), (min_term, analyzer.RMMA_MIN_TERM)
-    c89 = analyzer.card_of(sm89, F)
-    assert analyzer.rmma_adds_launched(c89, 'q4k', 4) and analyzer.rmma_adds_launched(c89, 'q4k', 8)
-    assert not analyzer.rmma_adds_launched(c89, 'q4k', 2) and not analyzer.rmma_adds_launched(c89, 'q6k', 4)
-    assert not analyzer.rmma_adds_launched(c75, 'q4k', 4)
-    print('boards %d, shapes %d, T 1-8: %d failures' % (len(bs), len(shapes), failures))
-    return 1 if failures else 0
+    serve = sys.argv[1]
+    rows = gpu_rows()
+    priced_boards = boards(rows, PRICED_CC)
+    tabled = table_shapes(formats())
+    shapes = sorted(tabled | set(NEW_SHAPES))
+    cells = [(row, fmt, ep, n, k, T) for row in priced_boards for fmt, ep, n, k in shapes for T in range(1, 9)]
+    got = price(serve, [(row['id'], fmt, ep, n, k, T) for row, fmt, ep, n, k, T in cells])
+    bad, priced = [], 0
+    volta_formats = {}
+    for row, fmt, ep, n, k, T in cells:
+        cc = int(row['cc'])
+        key = (str(row['id']).lower(), fmt, ep, n, k, T)
+        have = got.get(key)
+        if not have:
+            if (fmt, ep, n, k) in UNPRICED or (cc not in ROUTED_CC and (fmt, ep, n, k) in tabled):
+                continue
+            bad.append('%s %s: no priced route' % (row['name'], key[1:]))
+            continue
+        if cc == 70 and (fmt, ep, n, k) in tabled:
+            volta_formats.setdefault(row['name'], set()).add(fmt)
+        prices = [p for _, p in have]
+        priced += len(prices)
+        if not all(math.isfinite(p) and p > 0 for p in prices):
+            bad.append('%s %s: a price not positive and finite: %s' % (row['name'], key[1:], have[:4]))
+        elif prices != sorted(prices):
+            bad.append('%s %s: not cheapest first: %s' % (row['name'], key[1:], have[:4]))
+        if cc < 90 and any(CLUSTER.search(r) for r, _ in have):
+            bad.append('%s %s: a cluster route below sm_90: %s' % (row['name'], key[1:], have[:4]))
+    for row in priced_boards:
+        if int(row['cc']) == 70:
+            missing = set(VOLTA_FORMATS) - volta_formats.get(row['name'], set())
+            if missing:
+                bad.append('%s: no priced table cell of %s' % (row['name'], sorted(missing)))
+    refusals(serve, rows, bad)
+    for b in bad[:40]:
+        print('FAIL ' + b)
+    print('%d boards x %d shapes x T 1-8: %d cells, %d prices, %d failures' % (len(priced_boards), len(shapes),
+                                                                              len(cells), priced, len(bad)))
+    sys.exit(1 if bad else 0)
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    main()

@@ -60,7 +60,7 @@
 // timed and priced at every width beside the A16 routes (--routes-out, --selected-out, whose rows
 // then say a8: the AllowA8 case they time), but the W4A8 tiles and R8 never make the table, its
 // bands or its prefill route.
-// A decode or verify sample (T <= 16) is one call on each of a set of weight copies spanning 2x L2
+// A decode or verify sample (T <= 32) is one call on each of a set of weight copies spanning 2x L2
 // and 128 MiB, as decode runs its layers back to back; --rotate 0 times one call after the L2
 // flush there too, as at the wider widths.
 // --group-sums-plane 1 turns on the min-term formats' group-sums plane (#619), off by default since
@@ -86,6 +86,7 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/random_weight.h"
+#include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
@@ -115,6 +116,12 @@
 #include <vector>
 
 namespace {
+
+// The widest call timed over the weight copies, as consecutive layers read theirs: the decode and
+// speculative verify widths the analyzer is built to price (route_analyzer.h kMaxTokens, owner
+// 02.12). A wider call keeps the one flushed call.
+constexpr std::int32_t kCopiesMaxTokens = 32;
+static_assert(kCopiesMaxTokens == ninferno::ops::route_analyzer::kMaxTokens);
 
 using namespace ninferno;
 namespace generic = ninferno::ops::detail::generic;
@@ -154,8 +161,12 @@ bool a8_sweep_format(QType qtype) {
            generic::r8_supports(qtype);
 }
 
+// The widths the speed bands are timed at: T 1-8, the verify widths of one to eight sequences
+// through T = 64, and the one class past them at T = 128 (route_table.h width_class_top; no wider
+// width is timed: a call past 64 takes the class's route).
 std::vector<std::int32_t> decode_points() { return {1, 2, 3, 4, 5, 6, 7, 8, 12, 16}; }
-std::vector<std::int32_t> wide_points() { return {24, 32, 48, 64, 96, 128, 192, 256, 512}; }
+
+std::vector<std::int32_t> wide_points() { return {24, 32, 48, 64, 128}; }
 
 } // namespace
 
@@ -379,7 +390,7 @@ int route_tune_main(int argc, char** argv) {
             for (const auto t : wide_points()) t_max = std::max(t_max, t);
         }
 
-        // --graph 1: a decode or verify sample (T <= 16, over the copies) is captured once into a
+        // --graph 1: a decode or verify sample (T <= 32, over the copies) is captured once into a
         // CUDA graph and its replays are timed, as the engine replays decode (#1193 M4). On a
         // stream every kernel waits ~0.7 us for the front end (RTX 3090 nsys of this tuner, q4k
         // 4096 x 4096 T 2: 0.67-0.70 us before each kernel; in the engine's graph -0.06..0.1), so
@@ -398,13 +409,13 @@ int route_tune_main(int argc, char** argv) {
         } stream_reset{tune_stream};
 
         TuneTimer timer(tune_stream, 1, samples);
-        // Whether the run times a decode or verify width (T <= 16): the band sweep's points, or
-        // the prefill widths from chunk / 2.
+        // Whether the speed loop times a decode or verify width (T <= kCopiesMaxTokens) over the
+        // weight copies. The prefill loop never does, whatever its chunk: it times under
+        // ScopedPrefillRoutes, where measure() takes one flushed call.
         const bool times_small_t =
-            chunk / 2 <= 16 ||
-            (!prefill_only && (custom_points.empty() ||
-                               std::any_of(custom_points.begin(), custom_points.end(),
-                                           [](std::int32_t t) { return t <= 16; })));
+            !prefill_only && (custom_points.empty() ||
+                              std::any_of(custom_points.begin(), custom_points.end(),
+                                          [](std::int32_t t) { return t <= kCopiesMaxTokens; }));
         std::vector<generic::RouteEntry> entries;
 
         for (const Problem& p : problems) {
@@ -532,12 +543,16 @@ int route_tune_main(int argc, char** argv) {
                 // (core/tune_timer.h): a memset flush left the L2 dirty and the timed call paid its
                 // write-back (RTX 4070 Ti, Q6_K 4096x12288 T=4, rmma.m1.n1.w1x8: 169 us with the
                 // memset flush, 125 with this one, ninferno_linear_bench 125). A decode or verify
-                // call (T <= 16) runs over the copies: a flushed single call of a few microseconds
+                // call runs over the copies: a flushed single call of a few microseconds
                 // is timed only to the event tick and counts its launch, which consecutive layers
                 // overlap (RTX 5090, Q4_K 4096x4096 T=1: 12.3 us flushed, 8.2 over copies; 13 of 40
                 // small-T winners changed; pass-to-pass spread 2.2 -> 0.6 % at p90, GV100 20 ->
-                // 0.6 %). A wider call is long against both and keeps the one flushed call.
-                const bool over_copies = t <= 16;
+                // 0.6 %). The verify widths up to 32 run layer after layer as decode does (owner
+                // 02.12: the analyzer prices them): timed over the copies too. A wider call is
+                // long against both and keeps the one flushed call, and so does every prefill
+                // timing (the prefill route and its bands, T 32 included), whatever else the run
+                // times.
+                const bool over_copies = t <= kCopiesMaxTokens && !ops::prefill_routes_active();
                 // The GPU waits while the host enqueues the sample (20 us a call), so a sample of
                 // short calls times the kernels and not the host's launch rate. Launch overlap
                 // between the calls is the stream's front end only: the tuner sets no PDL joins.
@@ -814,13 +829,51 @@ int route_tune_main(int argc, char** argv) {
                             generic::epilogue_name(p.epilogue), p.n, p.k, t,
                             generic::route_name(best_route).c_str(), best);
             }
+            // A width through T = 64 starts its band; past it the class (65 up: width_class_top)
+            // takes the winner at the widest timed width up to its top, 128, as route_table.cpp
+            // speed_band reads a finer table (with none in 65-128, the last exact band runs on;
+            // with no exact band either, each wide width keeps its own band), the
+            // class's other widths not tabled. A band runs to the next one's start,
+            // the last to every wider call. The points in order, once each, the first timing of
+            // a repeated point kept (a --points list may repeat or not be sorted).
+            std::stable_sort(winners.begin(), winners.end(),
+                             [](const auto& a, const auto& b) { return a.first < b.first; });
+            winners.erase(
+                std::unique(winners.begin(), winners.end(),
+                            [](const auto& a, const auto& b) { return a.first == b.first; }),
+                winners.end());
+            std::vector<std::pair<std::int32_t, generic::Route>> starts;
             for (std::size_t i = 0; i < winners.size(); ++i) {
-                const std::int32_t lo = winners[i].first;
-                const std::int32_t hi = i + 1 < winners.size() ? winners[i + 1].first - 1 : 1 << 24;
-                if (!entry.bands.empty() && entry.bands.back().route == winners[i].second) {
+                const std::int32_t t = winners[i].first;
+                if (t <= generic::kExactMaxTokens) {
+                    starts.push_back({t, winners[i].second});
+                    continue;
+                }
+                const std::int32_t top   = generic::width_class_top(t);
+                const std::int32_t first = generic::width_class_first(top);
+                std::size_t pick         = i;
+                while (i + 1 < winners.size() &&
+                       generic::width_class_top(winners[i + 1].first) == top) {
+                    ++i;
+                    if (winners[i].first <= top) pick = i;
+                }
+                // No width of 65-128 timed: no band reaches the class, so speed_band answers
+                // exactly. The last exact band runs on, or (no exact width) each wide width
+                // starts its own band, as a finer table holds them.
+                if (winners[pick].first > top) {
+                    if (starts.empty()) {
+                        for (std::size_t j = pick; j <= i; ++j) starts.push_back(winners[j]);
+                    }
+                    continue;
+                }
+                starts.push_back({first, winners[pick].second});
+            }
+            for (std::size_t i = 0; i < starts.size(); ++i) {
+                const std::int32_t hi = i + 1 < starts.size() ? starts[i + 1].first - 1 : 1 << 24;
+                if (!entry.bands.empty() && entry.bands.back().route == starts[i].second) {
                     entry.bands.back().t_max = hi;
                 } else {
-                    entry.bands.push_back({lo, hi, winners[i].second});
+                    entry.bands.push_back({starts[i].first, hi, starts[i].second});
                 }
             }
             // The prefill candidates and bands are timed as the prefill profile runs them (a

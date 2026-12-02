@@ -182,10 +182,12 @@ int check_route_table() {
     std::ofstream(path) << fixture_table();
     const auto status = ninferno::ops::load_route_table(ninferno::utf8_path(path));
     failures += check(status.loaded, "the fixture table loads: " + status.message);
-    const std::vector<std::int32_t> expected{100, 201, 300, 400, 500, 601, 700, 800, 901};
+    // 65: the generic band 100-200 answers its width class's calls from T 65 (route_table.h
+    // width_class_top).
+    const std::vector<std::int32_t> expected{65, 100, 201, 300, 400, 500, 601, 700, 800, 901};
     failures += check(ninferno::ops::route_table_breakpoints(49) == expected,
-                      "the fixture's breakpoints are its bands' first and one-past-last widths "
-                      "and the route_as width");
+                      "the fixture's breakpoints are its bands' first and one-past-last widths, "
+                      "the route_as width and the first width of a class a speed band reaches");
     const std::vector<std::uint32_t> tuned = warmup::kernel_warm_up_widths(1024);
     failures += check_shape(tuned, 1024);
     for (const std::int32_t edge : expected) {

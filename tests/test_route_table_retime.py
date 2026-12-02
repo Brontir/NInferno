@@ -497,7 +497,7 @@ def test_round_width_reads_the_token_tile_from_the_name():
 
 def test_a_dead_ggml_mmq_entry_is_replaced(tmp_path):
     # The table's band names ggml_mmq at T 17-19 where the grid timed W4A8: no policy reads it
-    # (an A16 call cannot run it, an A8 one takes the predicted band), so the fastest A16 route
+    # (an A16 call cannot run it, an A8 one goes to the cost model, #1229), so the fastest A16 route
     # takes the range, whatever ggml_mmq's own time.
     rows = [(t, r, us) for t in (17, 18, 19)
             for r, us in (("n1", 200), ("n2", 150), ("ggml_mmq", 80), ("w4a8.64x64", 90))]

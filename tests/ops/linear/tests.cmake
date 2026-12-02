@@ -91,11 +91,11 @@ set_tests_properties(ninferno_route_table_similar_default_test PROPERTIES SKIP_R
 add_test(NAME ninferno_route_table_shipped_boards_test
   COMMAND ninferno_route_table_test --shipped-boards)
 set_tests_properties(ninferno_route_table_shipped_boards_test PROPERTIES LABELS host)
-# Every shipped routes/pick/<class>.json (tools/route_pick/gen.py) is read on its board
-# (substituted, no GPU) as that class's predicted bands, and answers as Predicted.
-add_test(NAME ninferno_route_table_shipped_picks_test
-  COMMAND ninferno_route_table_test --shipped-picks)
-set_tests_properties(ninferno_route_table_shipped_picks_test PROPERTIES LABELS host)
+# The engine analyzer answers T 1-8 on the boards the switch scored it on and nowhere else (GA102,
+# an unknown sm_89 board from its driver values; not sm_80, Volta, an A4 call or Legacy). No GPU.
+add_test(NAME ninferno_route_table_analyzer_scope_test
+  COMMAND ninferno_route_table_test --analyzer-scope)
+set_tests_properties(ninferno_route_table_analyzer_scope_test PROPERTIES LABELS host)
 # Every shipped routes/moe_pick/<class>.json (#987) read on its board's substitute, no GPU.
 add_test(NAME ninferno_route_table_shipped_moe_picks_test
   COMMAND ninferno_route_table_test --shipped-moe-picks)

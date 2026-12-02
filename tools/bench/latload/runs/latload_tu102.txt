@@ -1,0 +1,24 @@
+gpu NVIDIA GeForce RTX 2080 Ti sms 68 peak_bus_gbs 616 full_streamers 268 hops 100000
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 250.0
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 249.9
+streamers 2 stream_gbs 107 dram_share 0.17 chase_ns_hop 253.0
+streamers 2 stream_gbs 106 dram_share 0.17 chase_ns_hop 253.1
+streamers 4 stream_gbs 206 dram_share 0.33 chase_ns_hop 257.8
+streamers 4 stream_gbs 205 dram_share 0.33 chase_ns_hop 257.7
+streamers 8 stream_gbs 383 dram_share 0.62 chase_ns_hop 276.6
+streamers 8 stream_gbs 383 dram_share 0.62 chase_ns_hop 276.3
+streamers 12 stream_gbs 528 dram_share 0.86 chase_ns_hop 317.1
+streamers 12 stream_gbs 528 dram_share 0.86 chase_ns_hop 317.6
+streamers 16 stream_gbs 578 dram_share 0.94 chase_ns_hop 423.1
+streamers 16 stream_gbs 578 dram_share 0.94 chase_ns_hop 422.5
+streamers 24 stream_gbs 587 dram_share 0.95 chase_ns_hop 660.9
+streamers 24 stream_gbs 586 dram_share 0.95 chase_ns_hop 654.4
+streamers 32 stream_gbs 587 dram_share 0.95 chase_ns_hop 911.7
+streamers 32 stream_gbs 587 dram_share 0.95 chase_ns_hop 922.6
+streamers 48 stream_gbs 588 dram_share 0.95 chase_ns_hop 1313.5
+streamers 48 stream_gbs 587 dram_share 0.95 chase_ns_hop 1190.5
+streamers 64 stream_gbs 588 dram_share 0.95 chase_ns_hop 1645.5
+streamers 64 stream_gbs 588 dram_share 0.95 chase_ns_hop 1600.2
+streamers 268 stream_gbs 586 dram_share 0.95 chase_ns_hop 8056.3
+streamers 268 stream_gbs 586 dram_share 0.95 chase_ns_hop 8013.9
+LATDONE

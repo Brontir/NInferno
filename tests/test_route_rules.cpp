@@ -909,6 +909,8 @@ const std::vector<NotRule>& not_rules() {
          "a family section's global-loads-in-flight columns (a file format)"},
         {"kernel_facts.cpp", "kProducerColumns", 1,
          "the w4a8 section's producer-loop columns (a file format)"},
+        {"kernel_facts.cpp", "kStreamColumns", 1,
+         "the register-MMA rows' weight-loads-in-flight columns (a file format)"},
         {"mmq_unit.cpp", "kActivationBytes", 1,
          "two q8_1 MMQ blocks a column per 256 values (a layout fact)"},
         {"mmq_unit.cpp", "kTileRows", 1, "the MMQ kernel's tile rows (a tile shape, counted)"},
@@ -919,6 +921,9 @@ const std::vector<NotRule>& not_rules() {
          "fact)"},
         {"rmma_geometry.h", "kTileBytes", 1,
          "the bytes of one accumulator tile, 4 floats a lane (a layout fact)"},
+        {"route_tune_tool.cpp", "kCopiesMaxTokens", 1,
+         "the tuner's timing protocol: calls up to the analyzer's widest timed over the weight "
+         "copies"},
         {"scratch_lifetime.h", "kMaxScratchUses", 1, "scratch lifetime bookkeeping"},
         {"selector_facts.cpp", "kExactMinor", 2, "a build switch (an 'a' / 'f' target's minor)"},
         {"selector_facts.cpp", "kMinor", 1, "the build architecture's minor (a build switch)"},
@@ -936,6 +941,19 @@ const std::vector<NotRule>& not_rules() {
 // that only a comment calls structural does not pass as one.
 const std::map<std::string_view, std::string_view>& structural_roots() {
     static const std::map<std::string_view, std::string_view> m = {
+        {"kExactMaxTokens",
+         "a design width: the target's widest speculative verify, eight sequences of seven drafts "
+         "(8 x (7 + 1)); route_table.h width_class_top reads every call through it at its own "
+         "width "
+         "(decision 104)"},
+        {"kDecodeMaxTokens",
+         "a design width: the target's one to eight streams on one card, a decode call a stream "
+         "(v0.1.0); the analyzer answers them on every chip off kHeldChips and format off "
+         "kHeldFormats"},
+        {"kMaxTokens",
+         "a design width: the widest speculative verify the analyzer answers, eight rows of three "
+         "drafts (8 x (3 + 1)), the owner's bound (02.12); past it the tables, the tuner and the "
+         "ranker (#1229)"},
         {"kDecodePinMaxTokens",
          "the one definition of the widest speculative verify (a design width): "
          "kPrefillPinMinTokens is defined from it and held to 17 by a static_assert in "

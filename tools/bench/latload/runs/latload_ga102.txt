@@ -1,0 +1,24 @@
+gpu NVIDIA GeForce RTX 3090 sms 82 peak_bus_gbs 936 full_streamers 486 hops 100000
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 282.9
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 282.1
+streamers 2 stream_gbs 88 dram_share 0.09 chase_ns_hop 277.5
+streamers 2 stream_gbs 88 dram_share 0.09 chase_ns_hop 277.2
+streamers 4 stream_gbs 176 dram_share 0.19 chase_ns_hop 280.2
+streamers 4 stream_gbs 176 dram_share 0.19 chase_ns_hop 280.1
+streamers 8 stream_gbs 345 dram_share 0.37 chase_ns_hop 285.5
+streamers 8 stream_gbs 345 dram_share 0.37 chase_ns_hop 285.4
+streamers 12 stream_gbs 504 dram_share 0.54 chase_ns_hop 292.9
+streamers 12 stream_gbs 504 dram_share 0.54 chase_ns_hop 292.9
+streamers 16 stream_gbs 655 dram_share 0.70 chase_ns_hop 304.9
+streamers 16 stream_gbs 655 dram_share 0.70 chase_ns_hop 304.4
+streamers 24 stream_gbs 835 dram_share 0.89 chase_ns_hop 353.4
+streamers 24 stream_gbs 836 dram_share 0.89 chase_ns_hop 353.5
+streamers 32 stream_gbs 883 dram_share 0.94 chase_ns_hop 458.7
+streamers 32 stream_gbs 883 dram_share 0.94 chase_ns_hop 459.3
+streamers 48 stream_gbs 889 dram_share 0.95 chase_ns_hop 649.4
+streamers 48 stream_gbs 889 dram_share 0.95 chase_ns_hop 648.7
+streamers 64 stream_gbs 894 dram_share 0.95 chase_ns_hop 918.5
+streamers 64 stream_gbs 894 dram_share 0.96 chase_ns_hop 929.1
+streamers 486 stream_gbs 894 dram_share 0.96 chase_ns_hop 4072.3
+streamers 486 stream_gbs 894 dram_share 0.96 chase_ns_hop 4346.6
+LATDONE

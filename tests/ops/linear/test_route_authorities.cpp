@@ -531,7 +531,8 @@ void check_known() {
         // the 4096x4096 store entry ad102.json lacks: borrowed, and under --route-policy evidence
         // (the default, #614 F2) demoted to the rules, the borrowed answer named
         {"rtx4090", q4k, big, a16, 512, true, 0, "tiled-rule", "demoted=route-table:borrowed"},
-        // AD102 is held out of the analyzer (route_analyzer.h kHeldChips, #1211): its decode
+        // AD102 is held out of the analyzer at T 1-8 (route_analyzer.h kHeldChips, #1211): its
+        // decode
         // calls keep the table and the rules
         {"rtx4090", q4k, own, a16, 1, false, 0, "route-table", "measured"},
         {"rtx4090", q4k, big, a16, 1, false, 0, "rmma-rule", "demoted=route-table:borrowed"},
@@ -539,7 +540,7 @@ void check_known() {
         // device_routes), ahead of the table and the rules (analyzer_entry). At T 1 the list leads
         // with an A8 route (r8.w4r1): A16Only admits none, so the walk takes the list's register
         // MMA; AllowA8 takes its head. At T 4 the head is an A16 route, rmma.m1.n1.w1x8, which both
-        // policies take: it leads vec by ~1.9 % of the price (8224 vs 8381 ns, analyzer.py on the
+        // policies take: it leads vec by ~1.9 % of the price (8224 vs 8381 ns, the analyzer on the
         // RTX 5090 row), since vec reads at the die's DRAM ceiling (#1284), and the 5090 grids
         // agree (w1x8 8.5 us, vec 8.7-9.0 us). A change to either route's facts or price may swap
         // them, which these cases then report.
@@ -714,12 +715,7 @@ const std::map<std::string_view, std::string_view> kUnreached = {
                    "(tuned_dense_route: substituted_foreign_class) and no tune runs here"},
     {"dense-tune-prefill-band", "the same tuner's bands, the same refusal for a substituted board"},
 };
-const std::map<std::string_view, std::string_view> kUnreachedKinds = {
-    {"predicted",
-     "a routes/pick band answers on a board past kCarryDistance of every table, which no "
-     "kFactsBoards board is, or in a gap of a tabled board's own table, which the walk's "
-     "shapes need not hit (test_route_table --shipped-picks reads each file, #1068)"},
-};
+const std::map<std::string_view, std::string_view> kUnreachedKinds = {};
 
 // What this build leaves unreached on top of kUnreached, read from the build and never from an arch
 // number: the W4A4 rule answers only where a W4A4 MMA kernel is compiled in (w4a4_schedule_count
@@ -909,24 +905,6 @@ int run_board(const generic::FactsBoard& b, const std::set<std::string_view>& na
 
 } // namespace
 
-// The tuner keeps a predicted band's route unless the timed best beats that route's own time by
-// the margin (#1074): a 1 % win within noise keeps it, a 5 % one replaces it.
-void check_tuned_over_prediction() {
-    constexpr generic::Route predicted{generic::Family::RegisterMma, 1};
-    constexpr generic::Route other{generic::Family::RegisterMma, 2};
-    constexpr double kMargin = 0.97;
-    if (!(generic::tuned_over_prediction(predicted, 100.0, other, 99.0, kMargin) == predicted)) {
-        fail("tuned_over_prediction: a 1 % win replaced the predicted route");
-    }
-    if (!(generic::tuned_over_prediction(predicted, 100.0, other, 95.0, kMargin) == other)) {
-        fail("tuned_over_prediction: a 5 % win kept the predicted route");
-    }
-    if (!(generic::tuned_over_prediction(predicted, 100.0, predicted, 100.0, kMargin) ==
-          predicted)) {
-        fail("tuned_over_prediction: the predicted route itself not kept");
-    }
-}
-
 int main() {
     try {
         const auto names = listed_sources();
@@ -936,7 +914,6 @@ int main() {
         check_known();
         check_analyzer_walk();
         check_incomplete_gate();
-        check_tuned_over_prediction();
         for (const generic::FactsBoard& b : generic::kFactsBoards) run_board(b, names);
         check_coverage(names);
     } catch (const std::exception& error) {

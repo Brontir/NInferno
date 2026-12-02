@@ -79,374 +79,75 @@ bool refused(const std::string& gpu, const std::string& name, const std::string&
     return false;
 }
 
-// Every shipped routes/pick/<class>.json (tools/route_pick/gen.py), read on a substitute of the
-// board its gpu.pci_id names (no GPU): the default lookup of the shipped directory finds no table
-// within kCarryDistance there, reads the file as this class's predicted bands, and its first
-// entry answers at its first width as Predicted, with the file's route. A file the lookup would
-// never read (a class some table carries to) fails here, as does one the loader refuses.
-int shipped_picks() {
-    namespace board_registry = ninferno::board_registry;
-    int failures             = 0;
-    ninferno::ops::set_route_table_dir("");
-    const auto dir = ninferno::path_from_utf8(ninferno::ops::route_table_dir()) / "pick";
-    const std::regex pci_re("\"pci_id\": \"(0x[0-9a-fA-F]{4})\"");
-    // An entry with T 9-32 bands (after its ranked lists, where it has them), and one with ranked
-    // lists (T 1-8): the problem, the first band's width and its route.
-    const std::regex entry_re(R"re("format": "([a-z0-9_]+)",\s*"compute": "a16",\s*)re"
-                              R"re("epilogue": "([a-z]+)",\s*"n": ([0-9]+),\s*"k": ([0-9]+),)re"
-                              R"re(\s*(?:"ranked": [^}]*?,\s*)?)re"
-                              R"re("bands": \[\s*\[\s*([0-9]+),\s*[0-9]+,\s*"([^"]+)")re");
-    const std::regex ranked_re(
-        R"re("format": "([a-z0-9_]+)",\s*"compute": "a16",\s*)re"
-        R"re("epilogue": "([a-z]+)",\s*"n": ([0-9]+),\s*"k": ([0-9]+),)re"
-        R"re(\s*"ranked": \[\s*\[\s*([0-9]+),\s*[0-9]+,\s*\[\s*"([^"]+)")re");
-    int files = 0;
-    // The file and its board for the refusals and the gap check below: of the files with two
-    // entries or more, the first by name (a directory's order is the filesystem's: one stand
-    // listed a one-entry file first and failed the gap check, #1123).
-    std::string first_name, first_text;
-    std::uint32_t first_id = 0;
-    for (const auto& f : std::filesystem::directory_iterator(dir)) {
-        if (f.path().extension() != ".json") continue;
-        ++files;
-        std::ifstream in(f.path());
-        const std::string text((std::istreambuf_iterator<char>(in)),
-                               std::istreambuf_iterator<char>());
-        const std::string name = f.path().filename().string();
-        std::smatch m, e, r;
-        // No file holds a ranked list (T 1-8 is the engine's analyzer, route_analyzer.cpp); every
-        // file names its board and holds bands.
-        if (!std::regex_search(text, m, pci_re) || std::regex_search(text, r, ranked_re)) {
-            failures += check(false, name + " names its board and holds no ranked list");
-            continue;
+// The engine's analyzer answers where the switch scored it and nowhere else (route_analyzer.h
+// device_routes), no GPU: a GA102 board, and one of an unknown PCI id priced from its driver
+// values; not an sm_80 board, nor Volta (its HMMA authority answers), nor an A4 call; and nothing
+// under the Legacy policy. Its widths (answers_width): T 1-8 on every such board but a held chip's,
+// T 9-16 on a chip of kVerifyChips (GA102) and not on another (GB202), and nothing past T 16. A
+// held chip of kVerifyChips (AD102, GA102) is answered at T 9-16 and not at T 1-8; so is a held
+// format (kHeldFormats) on a chip of kVerifyChips.
+int analyzer_scope() {
+    int failures = 0;
+    const generic::Problem q4k_store{ninferno::QType::GGML_Q4_K,
+                                     ninferno::ops::LinearPolicy::A16Only, 4096, 4096,
+                                     generic::Epilogue::Store};
+    const auto routes_on = [&](std::uint32_t id, int major, int minor, int sms, double l2_mib,
+                               bool driver_values, const generic::Problem& p,
+                               std::int32_t tokens = 1) {
+        ninferno::DeviceClass d = ninferno::synthetic_device_class(
+            id, major, minor, sms, static_cast<std::size_t>(l2_mib * (1 << 20)), 0);
+        if (driver_values) {
+            d.sm_clock_khz     = 2'520'000;
+            d.memory_clock_khz = 10'501'000;
+            d.memory_bus_bits  = 192;
         }
-        const bool has_bands = std::regex_search(text, e, entry_re);
-        const auto id = static_cast<std::uint32_t>(std::stoul(m[1].str(), nullptr, 16));
-        const board_registry::BoardRow* row = board_registry::find(id);
-        if (row == nullptr) {
-            failures += check(false, name + ": " + m[1].str() + " is a registry id");
-            continue;
-        }
-        ninferno::DeviceClass d =
-            ninferno::synthetic_device_class(id, row->major, row->minor, row->sms,
-                                             static_cast<std::size_t>(row->l2_mib * (1 << 20)), 0);
         d.facts = ninferno::machine_facts_of(d);
         const ninferno::ScopedDeviceClass scoped(d);
-        ninferno::ops::set_route_table_dir("");
-        int entry_count = 0;
-        for (auto it = std::sregex_iterator(text.begin(), text.end(), entry_re);
-             it != std::sregex_iterator() && entry_count < 2; ++it) {
-            ++entry_count;
-        }
-        if (entry_count >= 2 && (first_name.empty() || name < first_name)) {
-            first_name = name;
-            first_text = text;
-            first_id   = id;
-        }
-        try {
-            const auto s = ninferno::ops::route_table_status();
-            std::cout << name << " on " << ninferno::device_class().id() << ": " << s.message
-                      << '\n';
-            failures +=
-                check(s.loaded && ninferno::path_from_utf8(s.predicted_path).filename() == name &&
-                          s.predicted_entries > 0 && !s.predicted_sha256.empty(),
-                      name + " is read as " + ninferno::device_class().id() +
-                          "'s predicted bands: " + s.message);
-            const auto problem_of = [](const std::smatch& x) {
-                return generic::Problem{
-                    ninferno::find_route(x[1].str()).value_or(ninferno::QType::BF16),
-                    ninferno::ops::LinearPolicy::A16Only, std::stoi(x[3].str()),
-                    std::stoi(x[4].str()),
-                    x[2].str() == "swiglu" ? generic::Epilogue::SwiGlu
-                    : x[2].str() == "add"  ? generic::Epilogue::AddResidual
-                                           : generic::Epilogue::Store};
-            };
-            if (has_bands) {
-                // The engine's analyzer answers the first entry's problem at T 1 on a board it
-                // does not hold; none under the Legacy policy (route_analyzer::device_routes).
-                const auto pr = problem_of(e);
-                bool held     = false;
-                for (const std::string_view c : ninferno::ops::route_analyzer::kHeldChips)
-                    held = held || ninferno::device_class().chip == c;
-                const auto routes = ninferno::ops::route_analyzer::device_routes(pr, 1);
-                failures += check(held == routes.empty(),
-                                  name + ": the analyzer " +
-                                      (held ? "answers a held chip" : "has no route at T 1"));
-                const ninferno::ops::ScopedRoutePolicy legacy(ninferno::RoutePolicy::Legacy);
-                failures +=
-                    check(ninferno::ops::route_analyzer::device_routes(pr, 1).empty(),
-                          name + ": under --route-policy legacy the analyzer answers nothing");
-            }
-            if (!has_bands) continue;
-            const auto q = ninferno::find_route(e[1].str());
-            const generic::Problem p = problem_of(e);
-            // A band from T 17 (#785) answers the int8 calls the table stands aside for, read by
-            // table_predicted_answer whatever the board's table holds; a T 9-16 band answers in
-            // the table's gaps (table_route_answer).
-            const int width   = std::stoi(e[5].str());
-            const auto answer = width > 16 ? generic::table_predicted_answer(p, width)
-                                           : generic::table_route_answer(p, width, false);
-            failures +=
-                check(q && answer && answer->predicted &&
-                          generic::route_name(answer->route) == e[6].str(),
-                      name + ": its first entry answers " + e[6].str() + " as predicted, not " +
-                          (answer ? generic::route_name(answer->route) : std::string("none")));
-            {
-                // Under the Legacy policy the file is not read: the table answers as before it.
-                const ninferno::ops::ScopedRoutePolicy legacy(ninferno::RoutePolicy::Legacy);
-                const auto old = generic::table_route_answer(p, width, false);
-                failures += check(!old || !old->predicted,
-                                  name + ": under --route-policy legacy no band is predicted");
-                failures += check(!generic::table_predicted_answer(p, width),
-                                  name + ": under --route-policy legacy no band is read alone");
-            }
-        } catch (const std::exception& error) {
-            failures += check(false, name + " refused: " + error.what());
-        }
-    }
-    failures += check(files > 0, "shipped predicted bands found in " + utf8_path(dir));
-    // A pick file the loader refuses stops the lookup (a broken install): another class's file
-    // under this class's name, and a band outside T 9-32. The tables are the shipped ones, copied.
-    if (!first_name.empty()) {
-        const board_registry::BoardRow* row = board_registry::find(first_id);
-        ninferno::DeviceClass d =
-            ninferno::synthetic_device_class(first_id, row->major, row->minor, row->sms,
-                                             static_cast<std::size_t>(row->l2_mib * (1 << 20)), 0);
-        d.facts = ninferno::machine_facts_of(d);
-        const ninferno::ScopedDeviceClass scoped(d);
-        const auto routes = dir.parent_path();
-        // A directory of this process's own (two builds' ctest may share a stand), removed on
-        // every way out.
-        const auto tmp =
-            std::filesystem::temp_directory_path() /
-            ("ninferno_pick_refusals_" +
-             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-
-        struct Removed {
-            std::filesystem::path path;
-
-            ~Removed() {
-                std::error_code ignored;
-                std::filesystem::remove_all(path, ignored);
-            }
-        } const removed{tmp};
-
-        const auto refused_with = [&](const std::string& what, const std::string& text,
-                                      const std::string& why = std::string()) {
-            std::filesystem::remove_all(tmp);
-            std::filesystem::create_directories(tmp / "pick");
-            for (const auto& t : std::filesystem::directory_iterator(routes)) {
-                if (t.path().extension() == ".json") {
-                    std::filesystem::copy_file(t.path(), tmp / t.path().filename());
-                }
-            }
-            std::ofstream(tmp / "pick" / first_name) << text;
-            ninferno::ops::set_route_table_dir(utf8_path(tmp));
-            bool refused = false;
-            try {
-                (void)ninferno::ops::route_table_status();
-            } catch (const std::runtime_error& e) {
-                const std::string msg = e.what();
-                refused               = msg.find(first_name) != std::string::npos &&
-                          (why.empty() || msg.find(why) != std::string::npos);
-            }
-            failures += check(refused, first_name + " " + what + " is refused, naming the file" +
-                                           (why.empty() ? std::string() : " (" + why + ")"));
-        };
-        refused_with("as another class's file",
-                     std::regex_replace(first_text, std::regex(R"re("class": "[^"]+")re"),
-                                        R"re("class": "zz999:1sm")re",
-                                        std::regex_constants::format_first_only));
-        refused_with("with a band from T 5",
-                     std::regex_replace(first_text, std::regex(R"re("bands": \[\s*\[\s*9,)re"),
-                                        R"re("bands": [[5,)re",
-                                        std::regex_constants::format_first_only));
-        refused_with(
-            "with a band past T 32",
-            // The first entry's T 17-32 band widened to 40: no overlap, so the limit refuses it.
-            std::regex_replace(first_text, std::regex(R"re(\[\s*17,\s*32,)re"), R"re([17, 40,)re",
-                               std::regex_constants::format_first_only));
-        refused_with(
-            "with a ranked list (T 1-8 is the engine's analyzer)",
-            std::regex_replace(first_text, std::regex(R"re("bands": \[)re"),
-                               R"re("ranked": [[1, 1, ["rmma.m1.n1.w1x4"]]], "bands": [)re",
-                               std::regex_constants::format_first_only),
-            "a ranked list");
-        // Within kCarryDistance a predicted band fills the table's gaps only (#1068): a table of
-        // this class (distance 0) holding the file's first problem answers it as measured; the
-        // file's second problem, which the table lacks, is answered as predicted, also where a
-        // similar chip's table lends it (Borrowed, fill_from).
-        {
-            std::vector<std::smatch> entries;
-            for (auto it = std::sregex_iterator(first_text.begin(), first_text.end(), entry_re);
-                 it != std::sregex_iterator() && entries.size() < 2; ++it) {
-                entries.push_back(*it);
-            }
-            std::smatch cls;
-            const std::regex class_re("\"class\": \"([^\"]+)\"");
-            if (entries.size() < 2 || !std::regex_search(first_text, cls, class_re)) {
-                failures +=
-                    check(false, first_name + ": two entries and a class for the gap check");
-            } else {
-                const auto problem_of = [](const std::smatch& e) {
-                    return generic::Problem{
-                        ninferno::find_route(e[1].str()).value_or(ninferno::QType::BF16),
-                        ninferno::ops::LinearPolicy::A16Only, std::stoi(e[3].str()),
-                        std::stoi(e[4].str()),
-                        e[2].str() == "swiglu" ? generic::Epilogue::SwiGlu
-                        : e[2].str() == "add"  ? generic::Epilogue::AddResidual
-                                               : generic::Epilogue::Store};
-                };
-                const std::string own = entries[0][6].str() == "rmma.m1.n1.w1x4"
-                                            ? "rmma.m1.n2.w1x4"
-                                            : "rmma.m1.n1.w1x4";
-                std::filesystem::remove_all(tmp);
-                std::filesystem::create_directories(tmp / "pick");
-                std::ofstream(tmp / "pick" / first_name) << first_text;
-                std::ofstream(tmp / first_name) << table(
-                    cls[1].str(), "{\"format\": \"" + entries[0][1].str() +
-                                      "\", \"compute\": \"a16\", \"epilogue\": \"" +
-                                      entries[0][2].str() + "\", \"n\": " + entries[0][3].str() +
-                                      ", \"k\": " + entries[0][4].str() +
-                                      ", \"bands\": [[1, 16777216, \"" + own + "\"]]}");
-                const auto similar     = ninferno::device_class().similar_chips();
-                const std::string lent = entries[1][6].str() == "rmma.m1.n1.w1x4"
-                                             ? "rmma.m1.n2.w1x4"
-                                             : "rmma.m1.n1.w1x4";
-                if (!similar.empty()) {
-                    std::ofstream(tmp / (similar.front() + ".json"))
-                        << table(similar.front(),
-                                 "{\"format\": \"" + entries[1][1].str() +
-                                     "\", \"compute\": \"a16\", " + "\"epilogue\": \"" +
-                                     entries[1][2].str() + "\", \"n\": " + entries[1][3].str() +
-                                     ", \"k\": " + entries[1][4].str() +
-                                     ", \"bands\": [[1, 16777216, \"" + lent + "\"]]}");
-                }
-                ninferno::ops::set_route_table_dir(utf8_path(tmp));
-                try {
-                    const auto s  = ninferno::ops::route_table_status();
-                    const auto a0 = generic::table_route_answer(
-                        problem_of(entries[0]), std::stoi(entries[0][5].str()), false);
-                    const auto a1 = generic::table_route_answer(
-                        problem_of(entries[1]), std::stoi(entries[1][5].str()), false);
-                    failures += check(
-                        s.loaded && s.predicted_entries > 0,
-                        first_name + ": a table of the class still reads the pick: " + s.message);
-                    failures += check(a0 && !a0->predicted && generic::route_name(a0->route) == own,
-                                      first_name +
-                                          ": the table's own entry stands above the "
-                                          "prediction (answers " +
-                                          (a0 ? generic::route_name(a0->route) : "none") + ")");
-                    failures += check(
-                        a1 && a1->predicted &&
-                            generic::route_name(a1->route) == entries[1][6].str(),
-                        first_name + ": the table's gap takes the predicted band" +
-                            (similar.empty()
-                                 ? std::string()
-                                 : ", ahead of " + similar.front() + "'s lent " + lent) +
-                            " (answers " + (a1 ? generic::route_name(a1->route) : "none") + ")");
-                    if (!similar.empty()) {
-                        failures += check(s.borrowed_entries > 0,
-                                          first_name + ": " + similar.front() +
-                                              "'s table lends the gap (" + s.message + ")");
-                    }
-                    // A width the own entry has no band at is a gap too: the same entry measured
-                    // from 17 tokens only leaves the file's band to answer at its width.
-                    std::ofstream(tmp / first_name)
-                        << table(cls[1].str(),
-                                 "{\"format\": \"" + entries[0][1].str() +
-                                     "\", \"compute\": \"a16\", \"epilogue\": \"" +
-                                     entries[0][2].str() + "\", \"n\": " + entries[0][3].str() +
-                                     ", \"k\": " + entries[0][4].str() +
-                                     ", \"bands\": [[17, 16777216, \"" + own + "\"]]}");
-                    // The same directory again: set_route_table_dir keeps a loaded table of an
-                    // unchanged directory, so it is dropped first (clear_route_table marks it
-                    // explicit, which the set resets to a fresh read of the directory).
-                    ninferno::ops::clear_route_table();
-                    ninferno::ops::set_route_table_dir(utf8_path(tmp));
-                    const auto w0 = generic::table_route_answer(
-                        problem_of(entries[0]), std::stoi(entries[0][5].str()), false);
-                    failures += check(w0 && w0->predicted &&
-                                          generic::route_name(w0->route) == entries[0][6].str(),
-                                      first_name +
-                                          ": an own entry with no band at the width leaves it to "
-                                          "the predicted band (answers " +
-                                          (w0 ? generic::route_name(w0->route) : "none") + ")");
-                } catch (const std::exception& error) {
-                    failures += check(false, first_name + " gap check refused: " + error.what());
-                }
-            }
-        }
-    } else if (files > 0) {
-        failures +=
-            check(false, "a shipped pick file with two entries for the refusals and the gap check");
-    }
-    // A board of a shipped class on other memory reads none of the class's bands (codex on #1066):
-    // the RTX A4000 (448 GB/s) beside the RTX 3070 Ti's ga104:48sm (608), refused as another
-    // board's file. The Tesla T4's class (tu104:40sm) ships no file since the SM span (gen.py
-    // classes: sm_75's table boards span 68 SMs only), so it reads none either.
-    for (const std::uint32_t id : {0x24B0U, 0x1EB8U}) {
-        const bool shipped_class            = id == 0x24B0U;
-        const board_registry::BoardRow* row = board_registry::find(id);
-        if (row == nullptr) {
-            failures += check(false, "the registry has board " + std::to_string(id));
-            continue;
-        }
-        ninferno::DeviceClass d =
-            ninferno::synthetic_device_class(id, row->major, row->minor, row->sms,
-                                             static_cast<std::size_t>(row->l2_mib * (1 << 20)), 0);
-        d.facts = ninferno::machine_facts_of(d);
-        const ninferno::ScopedDeviceClass scoped(d);
-        ninferno::ops::set_route_table_dir("");
-        try {
-            const auto s = ninferno::ops::route_table_status();
-            std::cout << ninferno::device_class().id() << ": " << s.message << '\n';
-            failures += check(s.predicted_path.empty() && s.predicted_entries == 0 &&
-                                  (!shipped_class ||
-                                   s.predicted_skipped.find("another board") != std::string::npos),
-                              ninferno::device_class().id() +
-                                  " reads no other board's predicted bands: " + s.message);
-        } catch (const std::exception& error) {
-            failures += check(false, std::string("refused: ") + error.what());
-        }
-    }
-    ninferno::ops::set_route_table_dir("");
-    // The engine's analyzer answers where the switch scored it and nowhere else (route_analyzer.h
-    // device_routes): a GA102 board, and one of an unknown PCI id priced from its driver values;
-    // not an sm_80 board, nor Volta (its HMMA authority answers), nor an A4 call.
+        return ninferno::ops::route_analyzer::device_routes(p, tokens);
+    };
+    failures +=
+        check(routes_on(0x2204, 8, 6, 82, 6, false, q4k_store).empty(),
+              "the analyzer leaves the RTX 3090's decode call (GA102, held at T 1-8) to the "
+              "rules");
+    failures += check(!routes_on(0x2782, 8, 9, 60, 48, false, q4k_store).empty(),
+                      "the analyzer answers a decode call on the RTX 4070 Ti (AD104)");
+    failures += check(!routes_on(0x2204, 8, 6, 82, 6, false, q4k_store, 9).empty() &&
+                          !routes_on(0x2204, 8, 6, 82, 6, false, q4k_store, 16).empty(),
+                      "the analyzer answers the verify widths T 9 and 16 on the RTX 3090 (GA102)");
+    failures += check(routes_on(0x2204, 8, 6, 82, 6, false, q4k_store, 17).empty(),
+                      "the analyzer leaves T 17 to the tables on the RTX 3090");
+    failures +=
+        check(!routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 8).empty() &&
+                  routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 9).empty(),
+              "on the RTX 5090 (GB202, not a verify chip) the analyzer answers T 8, not T 9");
+    failures += check(routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 8).empty() &&
+                          !routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 9).empty() &&
+                          !routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 16).empty() &&
+                          routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 17).empty(),
+                      "on the RTX 4090 (AD102, held at T 1-8) the analyzer answers T 9-16 only");
+    const generic::Problem iq2_store{ninferno::QType::GGML_IQ2_XXS,
+                                     ninferno::ops::LinearPolicy::A16Only, 4096, 4096,
+                                     generic::Epilogue::Store};
+    failures += check(routes_on(0x2782, 8, 9, 60, 48, false, iq2_store, 4).empty() &&
+                          !routes_on(0x2782, 8, 9, 60, 48, false, iq2_store, 9).empty(),
+                      "a codebook format (IQ2_XXS, kHeldFormats) is held at T 1-8 and answered "
+                      "at the verify widths on the RTX 4070 Ti (AD104)");
+    failures += check(!routes_on(0, 8, 9, 60, 48, true, q4k_store).empty(),
+                      "the analyzer answers an unknown sm_89 board from its driver values");
+    failures += check(routes_on(0x20B0, 8, 0, 108, 40, false, q4k_store).empty(),
+                      "the analyzer does not answer an sm_80 board (A100)");
+    failures += check(routes_on(0x1DB1, 7, 0, 80, 6, false, q4k_store).empty(),
+                      "the analyzer does not answer Volta (its HMMA authority does)");
+    const generic::Problem nvfp4_a4{ninferno::QType::NVFP4, ninferno::ops::LinearPolicy::AllowA4,
+                                    5120, 5120, generic::Epilogue::Store};
+    failures += check(routes_on(0x2B85, 12, 0, 170, 96, false, nvfp4_a4).empty(),
+                      "the analyzer does not answer an A4 call (NVFP4 under AllowA4)");
     {
-        const generic::Problem q4k_store{ninferno::QType::GGML_Q4_K,
-                                         ninferno::ops::LinearPolicy::A16Only, 4096, 4096,
-                                         generic::Epilogue::Store};
-        const auto routes_on = [&](std::uint32_t id, int major, int minor, int sms, double l2_mib,
-                                   bool driver_values, const generic::Problem& p) {
-            ninferno::DeviceClass d = ninferno::synthetic_device_class(
-                id, major, minor, sms, static_cast<std::size_t>(l2_mib * (1 << 20)), 0);
-            if (driver_values) {
-                d.sm_clock_khz     = 2'520'000;
-                d.memory_clock_khz = 10'501'000;
-                d.memory_bus_bits  = 192;
-            }
-            d.facts = ninferno::machine_facts_of(d);
-            const ninferno::ScopedDeviceClass scoped(d);
-            return ninferno::ops::route_analyzer::device_routes(p, 1);
-        };
-        failures += check(!routes_on(0x2204, 8, 6, 82, 6, false, q4k_store).empty(),
-                          "the analyzer answers a decode call on the RTX 3090");
-        failures += check(!routes_on(0, 8, 9, 60, 48, true, q4k_store).empty(),
-                          "the analyzer answers an unknown sm_89 board from its driver values");
-        failures += check(routes_on(0x20B0, 8, 0, 108, 40, false, q4k_store).empty(),
-                          "the analyzer does not answer an sm_80 board (A100)");
-        failures += check(routes_on(0x1DB1, 7, 0, 80, 6, false, q4k_store).empty(),
-                          "the analyzer does not answer Volta (its HMMA authority does)");
-        const generic::Problem nvfp4_a4{ninferno::QType::NVFP4,
-                                        ninferno::ops::LinearPolicy::AllowA4, 5120, 5120,
-                                        generic::Epilogue::Store};
-        failures += check(routes_on(0x2B85, 12, 0, 170, 96, false, nvfp4_a4).empty(),
-                          "the analyzer does not answer an A4 call (NVFP4 under AllowA4)");
+        const ninferno::ops::ScopedRoutePolicy legacy(ninferno::RoutePolicy::Legacy);
+        failures += check(routes_on(0x2204, 8, 6, 82, 6, false, q4k_store).empty(),
+                          "under --route-policy legacy the analyzer answers nothing");
     }
-    std::cout << files << " shipped predicted files; " << (failures == 0 ? "OK" : "FAIL")
-              << " route_table shipped picks\n";
+    std::cout << (failures == 0 ? "OK" : "FAIL") << " route_table analyzer scope\n";
     return failures == 0 ? 0 : 1;
 }
 
@@ -1051,7 +752,7 @@ int shipped_boards() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--shipped-boards") { return shipped_boards(); }
-    if (argc == 2 && std::string(argv[1]) == "--shipped-picks") { return shipped_picks(); }
+    if (argc == 2 && std::string(argv[1]) == "--analyzer-scope") { return analyzer_scope(); }
     if (argc == 2 && std::string(argv[1]) == "--shipped-moe-picks") { return shipped_moe_picks(); }
     if (argc == 2 && std::string(argv[1]) == "--moe-pick-precedence") {
         return moe_pick_precedence();
@@ -1137,6 +838,16 @@ int main(int argc, char** argv) {
                       "T=16 takes the second band");
     failures += check(route_or_none(generic::table_route(q8, 100, false)) == "rmma.m1.n2.w2x2",
                       "T=100 outside the prefill profile takes the third band");
+    // Through T = 64 a band answers at the call's own width (route_table.h width_class_top).
+    failures += check(route_or_none(generic::table_route(q8, 40, false)) == "rmma.m1.n1.w1x4" &&
+                          route_or_none(generic::table_route(q8, 63, false)) == "rmma.m1.n1.w1x4" &&
+                          route_or_none(generic::table_route(q8, 64, false)) == "rmma.m1.n2.w2x2",
+                      "T=40..63 take the second band and T=64 the third: exact widths through 64");
+    failures +=
+        check(generic::width_class_top(8) == 8 && generic::width_class_top(12) == 12 &&
+                  generic::width_class_top(64) == 64 && generic::width_class_top(65) == 128 &&
+                  generic::width_class_top(5000) == 128 && generic::width_class_first(128) == 65,
+              "exact widths through T = 64, one class from 65 read at 128");
     failures += check(route_or_none(generic::table_route(q8, 16, true)) == "rmma.m1.n1.w1x4",
                       "T=16 under the prefill profile keeps the band (prefill starts at 17)");
     failures += check(route_or_none(generic::table_route(q8, 17, true)) == "rmma.m1.n8.w4x1",
@@ -1211,6 +922,52 @@ int main(int argc, char** argv) {
                                      "n": 3072, "k": 4096, "bands": [],
                                      "prefill_bands": [[17, 64, "staged.64x128.w1x4.s4"]]})"),
                           "prefill bands without a prefill route are refused");
+        (void)ninferno::ops::load_route_table(write_file("good", good));
+    }
+
+    // The class past T = 64, whose top no band holds here, takes the band reaching widest into
+    // 65-128 (route_table.cpp speed_band): T 65 and up take the band of T 90; through T = 64 each
+    // width answers as its own band says.
+    {
+        const generic::Problem bf16{ninferno::QType::BF16, ninferno::ops::LinearPolicy::A16Only,
+                                    3072, 4096, generic::Epilogue::Store};
+        const auto s = ninferno::ops::load_route_table(write_file(
+            "widest",
+            table(gpu,
+                  R"({"format": "bf16", "compute": "a16", "epilogue": "store", "n": 3072, "k": 4096,
+                     "bands": [[1, 8, "rmma.m1.n1.w1x8"], [12, 12, "rmma.m1.n2.w2x2"],
+                               [70, 70, "rmma.m1.n2.w1x4"], [90, 90, "rmma.m1.n1.w1x4"]]})")));
+        failures += check(s.loaded, "the partial-class table loads: " + s.message);
+        failures +=
+            check(route_or_none(generic::table_route(bf16, 65, false)) == "rmma.m1.n1.w1x4" &&
+                      route_or_none(generic::table_route(bf16, 70, false)) == "rmma.m1.n1.w1x4" &&
+                      route_or_none(generic::table_route(bf16, 5000, false)) == "rmma.m1.n1.w1x4",
+                  "T=65 up take the band reaching widest into 65-128 (T = 90)");
+        failures +=
+            check(route_or_none(generic::table_route(bf16, 12, false)) == "rmma.m1.n2.w2x2" &&
+                      !generic::table_route(bf16, 9, false).has_value() &&
+                      !generic::table_route(bf16, 20, false).has_value(),
+                  "through T = 64 a width answers only as its own band says");
+        (void)ninferno::ops::load_route_table(write_file("good", good));
+    }
+
+    // An older table whose bands past T = 64 all start above 128 reaches no width of the class:
+    // the band holding the width answers, as before the class (route_table.cpp speed_band).
+    {
+        const generic::Problem bf16{ninferno::QType::BF16, ninferno::ops::LinearPolicy::A16Only,
+                                    3072, 4096, generic::Epilogue::Store};
+        const auto s = ninferno::ops::load_route_table(write_file(
+            "wide_only",
+            table(gpu,
+                  R"({"format": "bf16", "compute": "a16", "epilogue": "store", "n": 3072, "k": 4096,
+                     "bands": [[1, 8, "rmma.m1.n1.w1x8"], [256, 511, "rmma.m1.n2.w1x4"],
+                               [512, 16777216, "rmma.m1.n4.w1x4"]]})")));
+        failures += check(s.loaded, "the wide-only table loads: " + s.message);
+        failures +=
+            check(route_or_none(generic::table_route(bf16, 300, false)) == "rmma.m1.n2.w1x4" &&
+                      route_or_none(generic::table_route(bf16, 600, false)) == "rmma.m1.n4.w1x4" &&
+                      !generic::table_route(bf16, 100, false).has_value(),
+                  "bands past 128 alone answer at their own widths");
         (void)ninferno::ops::load_route_table(write_file("good", good));
     }
 
@@ -1538,9 +1295,10 @@ int main(int argc, char** argv) {
     // the widths it covers (bands, or its prefill route under the prefill profile); an entry
     // without it never does; a claim on a fused epilogue is refused.
     {
-        const std::string claims = table(
-            gpu, R"({"format": "fp8", "compute": "a16", "n": 14336, "k": 5120, "claim": true,
-                     "bands": [[64, 16777216, "rmma.m1.n4.w4x1"]], "prefill": "rmma.m1.n8.w4x1"},
+        const std::string claims =
+            table(gpu, R"({"format": "fp8", "compute": "a16", "n": 14336, "k": 5120, "claim": true,
+                     "bands": [[64, 99, "rmma.m1.n4.w4x1"], [100, 16777216, "rmma.m1.n8.w4x1"]],
+                     "prefill": "rmma.m1.n8.w4x1"},
                     {"format": "fp8", "compute": "a16", "n": 16384, "k": 5120,
                      "bands": [[1, 16777216, "rmma.m1.n1.w1x8"]]})");
         const auto loaded = ninferno::ops::load_route_table(write_file("claims", claims));
@@ -1556,6 +1314,11 @@ int main(int argc, char** argv) {
                               generic::table_claims(fp8(14336, a16), 512, false) &&
                               generic::table_claims(fp8(14336, a16), 17, true),
                           "a claiming entry takes the widths it covers");
+        failures += check(route_or_none(generic::table_route(fp8(14336, a16), 80, false)) ==
+                                  "rmma.m1.n4.w4x1" &&
+                              route_or_none(generic::table_route(fp8(14336, a16), 128, false)) ==
+                                  "rmma.m1.n8.w4x1",
+                          "a claiming entry answers at its exact widths past T = 64 too");
         failures += check(!generic::table_claims(fp8(14336, ninferno::ops::LinearPolicy::AllowA8),
                                                  512, false),
                           "a claim is A16Only: a policy that allows quantized activations keeps "

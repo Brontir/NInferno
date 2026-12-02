@@ -140,12 +140,14 @@ std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
     return std::nullopt;
 }
 
-// The analyzer's ranked routes of a decode or verify call (T 1-8; route_analyzer.h device_routes,
-// priced on this board's facts and the build's kernel facts at the call, any shape): the first
+// The analyzer's ranked routes of a decode or verify call (T 1-8, T 9-16 on kVerifyChips;
+// route_analyzer.h device_routes, priced on this board's facts and the build's kernel facts at
+// the call, any shape): the first
 // route of the call's list its policy, profile and build admit, as Predicted evidence. It answers
 // ahead of the route tables, the dense tuner's entry and the rules (vec, R8, MMQ verify, rmma):
 // at these widths the analyzer is the one decision source on every board it has facts for and
-// does not hold. A prefill call (the prefill profile, whatever its width) and a list none of whose
+// does not hold (kHeldChips at T 1-8), for every format but the held codebook ones (kHeldFormats
+// at T 1-8). A prefill call (the prefill profile, whatever its width) and a list none of whose
 // routes is admitted fall through to the authorities below (analyzer_walk).
 std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem,
                                           const Weight& weight) {
@@ -157,7 +159,7 @@ std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem
     e.kind     = Evidence::Kind::Predicted;
     e.ranker   = Evidence::Ranker::None;
     e.source   = "analyzer";
-    e.donor    = "route-pick"; // the route-pick law (tools/route_pick), as the T 9-32 bands
+    e.donor    = "route-pick"; // the analyzer's label since the route-pick law (#1227)
     e.distance = 0;
     return RouteAnswer{*r, std::move(e)};
 }
@@ -254,40 +256,19 @@ std::optional<RouteAnswer> route_table_entry(const Ask& ask, const Problem& prob
         return h && route_admits(h->route, weight, problem.policy) &&
                profile_admits(h->route, ask, &weight);
     };
-    std::optional<TableAnswer> hit;
-    if (a8_call(ask, problem, weight)) {
-        // An int8 call of T 17-32 outside the prefill profile (a round of speculative verify, a
-        // decode batch) that only a8_wide_call sends past the table: the analyzer's predicted band,
-        // priced among the A16 register MMA and the int8 ggml_mmq (pick.py does not price W4A8, so
-        // the band never names it; the board's own W4A8 band still answers first, auto_answer,
-        // for the calls the heuristic sends to W4A8 there; NVFP4 on a native-BF16 board leaves
-        // W4A8's 32-token tile at these widths, w4a8_speed_narrow_tile)
-        // (#785: RTX 4070 Ti / 4090, T 24 / 32, mean regret
-        // +2.0 / +4.1 % against the cost model's +27.1 / +19.9 %), ahead of the cost model. The
-        // table's measured entries hold A16 schedules and stay aside.
-        if (a8_narrow_call(ask, problem, weight) || ask.prefill()) return std::nullopt;
-        hit = table_predicted_answer(problem, ask.tokens);
-        if (!admitted(hit)) return std::nullopt;
-    } else {
-        hit = table_route_answer(problem, ask.tokens, ask.prefill());
-    }
-    // A predicted band this call does not admit (ggml_mmq under the speed profile) leaves the
-    // table's own or borrowed entry to answer, as before the band filled the gap (#1068).
-    if (hit && hit->predicted && !admitted(hit)) {
-        hit = table_route_answer(problem, ask.tokens, ask.prefill(), false);
-    }
+    // An int8 call (a8_call): the table's measured entries hold A16 schedules and stand aside;
+    // the cost model answers it, its own tuned W4A8 band first (auto_answer). The analyzer's
+    // T 9-32 bands that answered the T 17-32 int8 calls are gone (#1229: routes/pick read
+    // nowhere, end to end no worse on the five boards measured).
+    if (a8_call(ask, problem, weight)) return std::nullopt;
+    const std::optional<TableAnswer> hit = table_route_answer(problem, ask.tokens, ask.prefill());
     if (!admitted(hit)) return std::nullopt;
     Evidence e;
     e.ranker   = Evidence::Ranker::None;
     e.source   = "route-table";
     e.distance = hit->distance;
-    e.kind     = hit->predicted ? Evidence::Kind::Predicted
-                                : table_evidence_kind(!hit->lender.empty(), hit->distance);
-    if (e.kind == Evidence::Kind::Predicted) {
-        // Priced from this board's own facts: no measured board stands behind it.
-        e.donor    = "route-pick";
-        e.distance = 0;
-    } else if (e.kind == Evidence::Kind::Borrowed) {
+    e.kind     = table_evidence_kind(!hit->lender.empty(), hit->distance);
+    if (e.kind == Evidence::Kind::Borrowed) {
         e.donor    = hit->lender;
         e.distance = hit->lender_distance;
     } else if (e.kind != Evidence::Kind::Measured) {
@@ -652,37 +633,18 @@ RouteAnswer heuristic_answer(const Ask& ask, const Problem& problem, const Weigh
 // The one place the precedence over evidence applies (route_authorities.h): under Legacy the first
 // answer wins; under Evidence a Borrowed or Transferred answer of the auto list yields to what
 // follows it, and stands only where the ranker has no candidate (the scalar fallback) or at the
-// MMQ boundary the ranker cannot price (keeps_mmq_boundary). A Predicted answer (routes/pick, read
-// under Evidence only: route_table.cpp) yields to a later authority's answer, this board's own
-// tuning (dense-tune), and stands above the ranker.
+// MMQ boundary the ranker cannot price (keeps_mmq_boundary). No authority of the auto list answers
+// Predicted (the analyzer's lists answer in the select list).
 RouteAnswer auto_answer(const Ask& ask, const Problem& problem, const Weight& weight) {
     const Ask asked = nvfp4_promoted(ask, problem, weight);
     std::optional<RouteAnswer> demoted;
-    std::optional<RouteAnswer> predicted;
     for (const NamedAuthority& a : kAutoAuthorities) {
         auto answer = a.answer(asked, problem, weight);
         if (!answer) continue;
-        if (answer->evidence.kind == Evidence::Kind::Predicted) {
-            if (!predicted) predicted = std::move(answer);
-            continue;
-        }
         if (!policy_demotes(asked.policy, answer->evidence.kind)) {
             return under_policy(std::move(*answer), asked, demoted ? &*demoted : nullptr);
         }
         if (!demoted) demoted = std::move(answer);
-    }
-    if (predicted) {
-        // An int8 call of T 17-32 (a8_wide_call) passes the dense-tune authority by, and its own
-        // tuned W4A8 band applied only through the heuristic (dense_tune_prefill_band below): it
-        // still does, ahead of the predicted band, as this board's own tuning (#785 review). The
-        // band is the one the cost model's route took before the predicted band answered.
-        if (a8_wide_call(asked, problem, weight)) {
-            const RouteAnswer ruled = heuristic_answer(asked, problem, weight);
-            if (auto band = dense_tune_prefill_band(asked, problem, weight, ruled.route)) {
-                return under_policy(std::move(*band), asked, demoted ? &*demoted : nullptr);
-            }
-        }
-        return under_policy(std::move(*predicted), asked, demoted ? &*demoted : nullptr);
     }
     RouteAnswer answer = heuristic_answer(asked, problem, weight);
     if (auto band = dense_tune_prefill_band(asked, problem, weight, answer.route)) {
@@ -697,14 +659,6 @@ RouteAnswer auto_answer(const Ask& ask, const Problem& problem, const Weight& we
 
 // A round of several sequences (mmq_verify_rule reads any lane count but 1 as one).
 constexpr int kSeveralLanes = 2;
-
-std::optional<Route> predicted_before_tuner(const Problem& problem, const Weight& weight,
-                                            std::int32_t tokens, bool prefill) {
-    const Ask asked  = nvfp4_promoted(ask_below_profiles(tokens, prefill), problem, weight);
-    const auto table = route_table_entry(asked, problem, weight);
-    if (!table || table->evidence.kind != Evidence::Kind::Predicted) return std::nullopt;
-    return table->route;
-}
 
 bool answered_before_tuner(const Problem& problem, const Weight& weight, std::int32_t tokens,
                            bool prefill, Route ranked) {
@@ -726,8 +680,7 @@ bool answered_before_tuner(const Problem& problem, const Weight& weight, std::in
         return true;
     }
     const auto table = route_table_entry(asked, problem, weight);
-    // A Predicted band is never measured here: the tuner times the width, and its entry wins.
-    if (!table || table->evidence.kind == Evidence::Kind::Predicted) return false;
+    if (!table) return false;
     return !policy_demotes(asked.policy, table->evidence.kind) || ranked.family == Family::Scalar ||
            keeps_mmq_boundary(table->route, ranked, tokens);
 }
