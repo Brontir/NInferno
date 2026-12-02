@@ -190,15 +190,20 @@ struct Priced {
 
 // The chips whose decode calls the analyzer does not answer yet (the switch's gate: no card below
 // -1 % end to end against the rules it replaces). AD102: rmma priced 12-16 % below its time at
-// T 2-4 (#1211). TU102 / TU104 / TU106: the activation-ring latency kernel priced 1.2-1.3x (#1183).
+// T 2-4 (#1211). TU102 / TU104 / TU106 left the list with the round law (#1303): the bar on
+// the RTX 2080 Ti (pending).
 // GA106 left the list with the round law (#1303): the analyzer against the rules on the RTX 3060,
 // Qwen3.5-9B q4km, ABBA on one binary: C 1 -0.3 %, C 4 +0.1 %, C 8 +0.1 % (the cells that held it).
 // AD106 left the list on 01.12 (#1224, #1286): the analyzer against the rules on the RTX 4060 Ti,
 // Qwen3.5-9B, ABBA on one binary with the die ceiling (#1284): q4km C 1 -0.2 %, C 4 -0.3 %, MTP3
 // C 8 +0.05 %; NVFP4 C 4 +0.1 %, C 8 +0.1 %; and the plain decode that had held it (q4km C 6 / C 8,
 // -0.7 to -1.1 % before #1284), on this change's binary: C 6 -0.04 %, C 8 -0.57 % (ABAB): all
-// within the gate's -1 %.
-inline constexpr std::string_view kHeldChips[] = {"ad102"};
+// within the gate's -1 %. A held chip is held at the decode widths (T 1-8) only: one listed in
+// kVerifyChips is answered at its verify widths (device_routes). AD102 and GA102 under the round law:
+// a launch of one to two rounds of rmma (256-320 CTAs) is priced 1.15-1.3x below its time, so the
+// round law's rmma picks there cost Qwen3.5-9B q4km C 1 / C 4 / C 8 on the RTX 3090 -1.05 / -1.48 /
+// -1.33 % and C 4 on the RTX 4090 -1.15 % against the rules (issue to be filed).
+inline constexpr std::string_view kHeldChips[] = {"ad102", "ga102"};
 
 // The decode widths: one call a stream of the target's one to eight streams on one card.
 inline constexpr std::int32_t kDecodeMaxTokens = 8;
@@ -221,14 +226,15 @@ inline constexpr std::int32_t kVerifyMaxTokens = 16;
 
 // The chips whose verify widths (kDecodeMaxTokens + 1 to kVerifyMaxTokens) the analyzer answers:
 // the exam at those widths at or below the tables', and the end-to-end MTP bar (Qwen3.5-9B Q4_K_M
-// MTP3 C 4 against the tables: RTX 3090 +4.9 %, RTX 5070 Ti +1.6 %, RTX 4070 Ti -0.2 %). The others
+// MTP3 C 4 against the tables: RTX 3090 +4.9 %, RTX 5070 Ti +1.6 %, RTX 4070 Ti -0.2 %, RTX 4090
+// +0.45 %, the last held at T 1-8 still: kHeldChips). The others
 // keep the tables past T 8: RTX 5090 -1.3 %, RTX 4070 Ti SUPER -1.0 %, RTX 4060 Ti -3.8 % (the
 // MMQ-against-rmma law on large-K K-quant calls), RTX 3060 (its exam above the tables').
-inline constexpr std::string_view kVerifyChips[] = {"ad104", "ga102", "gb203"};
+inline constexpr std::string_view kVerifyChips[] = {"ad102", "ad104", "ga102", "gb203"};
 
-// The widths the analyzer answers on a board of `chip` (device_routes' width gate; a held chip is
-// refused before it): up to kDecodeMaxTokens on every chip, and on to kVerifyMaxTokens on
-// kVerifyChips.
+// The widths the analyzer answers on a board of `chip` (device_routes' width gate; a held chip's
+// decode widths are refused before it): up to kDecodeMaxTokens on every chip, and on to
+// kVerifyMaxTokens on kVerifyChips.
 [[nodiscard]] constexpr bool answers_width(std::string_view chip, std::int32_t tokens) noexcept {
     if (tokens <= kDecodeMaxTokens) return true;
     if (tokens > kVerifyMaxTokens) return false;

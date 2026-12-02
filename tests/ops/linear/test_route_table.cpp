@@ -83,7 +83,8 @@ bool refused(const std::string& gpu, const std::string& name, const std::string&
 // device_routes), no GPU: a GA102 board, and one of an unknown PCI id priced from its driver
 // values; not an sm_80 board, nor Volta (its HMMA authority answers), nor an A4 call; and nothing
 // under the Legacy policy. Its widths (answers_width): T 1-8 on every such board, T 9-16 on a chip
-// of kVerifyChips (GA102) and not on another (GB202), and nothing past T 16.
+// of kVerifyChips (GA102) and not on another (GB202), and nothing past T 16. A held chip of
+// kVerifyChips (AD102) is answered at T 9-16 and not at T 1-8.
 int analyzer_scope() {
     int failures = 0;
     const generic::Problem q4k_store{ninferno::QType::GGML_Q4_K,
@@ -114,6 +115,12 @@ int analyzer_scope() {
         check(!routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 8).empty() &&
                   routes_on(0x2B85, 12, 0, 170, 96, false, q4k_store, 9).empty(),
               "on the RTX 5090 (GB202, not a verify chip) the analyzer answers T 8, not T 9");
+    failures +=
+        check(routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 8).empty() &&
+                  !routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 9).empty() &&
+                  !routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 16).empty() &&
+                  routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 17).empty(),
+              "on the RTX 4090 (AD102, held at T 1-8) the analyzer answers T 9-16 only");
     failures += check(!routes_on(0, 8, 9, 60, 48, true, q4k_store).empty(),
                       "the analyzer answers an unknown sm_89 board from its driver values");
     failures += check(routes_on(0x20B0, 8, 0, 108, 40, false, q4k_store).empty(),
