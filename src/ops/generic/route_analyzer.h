@@ -203,6 +203,7 @@ inline constexpr std::string_view kVerifyChips[] = {"ad104", "ga102", "gb203"};
 // kVerifyChips.
 [[nodiscard]] constexpr bool answers_width(std::string_view chip, std::int32_t tokens) noexcept {
     if (tokens <= kDecodeMaxTokens) return true;
+    if (tokens <= kMaxTokens) return true; // exp/v32-w4a8: every chip to T 32
     if (tokens > kVerifyMaxTokens) return false;
     for (const std::string_view c : kVerifyChips)
         if (c == chip) return true;

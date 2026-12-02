@@ -14,6 +14,8 @@
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/kernel_facts.h"
+#include "ops/generic/family_facts.h"
+#include "ops/generic/w4a8_unit.h"
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
 
@@ -481,6 +483,88 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, bool l
 }
 
 int mmq_j(double T) { return T <= 16 ? 16 : T <= 32 ? 32 : T <= 64 ? 64 : 128; }
+
+// The W4A8 classic tiles (generic_w4a8.cuh w4a8_kernel: every warp loads, decodes and multiplies;
+// #1305) past the decode widths: CTAs of rows_w weight rows (rows_o outputs) by cols tokens over
+// the whole K (ld = K up to whole 128-value tiles), in rounds of the CTAs the SMs hold. A CTA's
+// K tile is w4a8_unit's counted step: the loop's stall sum, its waits other than the global one
+// at the shared latency (the next tile's weight words load an iteration ahead), the other warps'
+// instructions on its scheduler (the CTAs resident on the SM), and the code outside the loop
+// shared over the K tiles. A round costs the larger of its CTAs' K-tile chain and its weight
+// bytes at the bus (the loads run under the chain); the activation quantizer runs first.
+double price_w4a8(const Card& c, const Settings& s, const KernelFacts& r, double warps,
+                  double rows_w, double rows_o, double cols, double n, double k, double T,
+                  double bits) {
+    const double sms = c.sms, clk = c.clk, bus = c.bus;
+    const double step    = detail::generic::kW4a8MmaFacts.step_k;
+    const double ld      = std::ceil(k / step) * step;
+    const double k_tiles = ld / step;
+    const double smem    = detail::generic::kW4a8MmaFacts.stages * (rows_w + cols) *
+                        detail::generic::kW4a8MmaFacts.stage_row_bytes;
+    const double occ   = occupancy(c, warps, r.registers, smem);
+    const double ctas  = std::ceil(n / rows_o) * std::ceil(T / cols);
+    const double slots = sms * occ;
+    const double tot   = loop_i(r, &LoopCounts::total);
+    const double waits = (sched(r, &StaticSchedule::sb_waits) - pipe(r, &PipeCounts::sb_waits_global)) *
+                         c.smem_lat;
+    const double outside = (sched(r, &StaticSchedule::outside_stall) +
+                            sched(r, &StaticSchedule::outside_waits) * c.smem_lat) /
+                           k_tiles;
+    const double cta_bytes = rows_w * k * bits / 8.0;
+    const auto round = [&](double nc) {
+        const double cps    = std::min(occ, std::ceil(nc / sms));
+        const double other  = std::max(warps * cps / kPartitions - 1.0, 0.0) * tot;
+        const double cycles = sched(r, &StaticSchedule::stall_sum) + waits + other + outside;
+        const double sm     = k_tiles * cycles / clk;
+        const double dram   = nc * cta_bytes / bus;
+        return std::max(sm, dram);
+    };
+    // The activation quantizer (generic_w4a8.cu w4a8_quantize_kernel): a thread a 32-value block,
+    // 64 B of BF16 read and 40 B written (codes, scale, sum), the padding past K written only.
+    const double qctas = std::ceil(T * ld / 32.0 / 256.0);
+    const double pre   = launch_ns(c, s, qctas) + c.l0 + second_kernel(c) +
+                       T * (k * 3.25 + (ld - k) * 1.25) / (c.l2bpc * std::min(qctas, sms) * clk);
+    const double nfull = std::floor(ctas / slots);
+    const double tail  = ctas - nfull * slots;
+    const double rounds =
+        nfull * (nfull >= 1 ? round(slots) : 0.0) + (tail > 0 ? round(tail) : 0.0);
+    if (g_terms != nullptr) {
+        note("pre-pass (quantizer)", pre);
+        note("ctas", ctas);
+        note("ctas an SM", occ);
+        note("k tiles", k_tiles);
+        note("round (full)", nfull >= 1 ? round(slots) : 0.0);
+        note("rounds", nfull);
+        note("round (tail)", tail > 0 ? round(tail) : 0.0);
+    }
+    return pre + launch_ns(c, s, ctas) + rounds;
+}
+
+// The classic W4A8 schedule a route name ("w4a8.<block_m>x<block_n>") names.
+std::optional<int> w4a8_schedule_of(std::string_view route) {
+    if (route.substr(0, 5) != "w4a8.") return std::nullopt;
+    for (int i = 0; i < detail::generic::w4a8_schedule_count(); ++i) {
+        const auto si = detail::generic::w4a8_schedule_info(i);
+        if (si.producers > 0) continue;
+        if (route == "w4a8." + std::to_string(si.block_m) + "x" + std::to_string(si.block_n)) return i;
+    }
+    return std::nullopt;
+}
+
+std::optional<KernelFacts> w4a8_row(const Card& c, int schedule, QType q, Epilogue ep) {
+    const std::string codec = r8_codec(q);
+    const auto key = w4a8_unit::kernel_key_of(schedule, codec, ep, c.arch);
+    if (!key) return std::nullopt;
+    std::optional<KernelFacts> f;
+    try {
+        f = kf::w4a8_facts(c.arch, *key);
+    } catch (...) {
+        return std::nullopt;
+    }
+    if (!f || !f->loop || f->loop->loops != 1 || !f->loop->schedule || !f->loop->pipes)
+        return std::nullopt;
+    return f;
+}
 
 bool mmq_takes(const Call& call) {
     return call.n % ggml_mmq::kRowMultiple == 0 && call.k % ggml_mmq::kKMultiple == 0;
@@ -1248,6 +1332,19 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         if (!r) return std::nullopt;
         return price_r8(c, s, *r, n, k, T, bits, sets, Wp, R, act, smem);
     }
+    if (const auto w = w4a8_schedule_of(route)) {
+        if (T <= kDecodeMaxTokens) return std::nullopt;
+        const auto r = w4a8_row(c, *w, call.qtype, ep);
+        if (!r) return std::nullopt;
+        const auto tile = detail::generic::route_tile(
+            detail::generic::Route{detail::generic::Family::W4a8Mma, static_cast<std::uint8_t>(*w)},
+            ep, call.tokens);
+        if (!tile || tile->out_rows <= 0 || tile->tokens <= 0) return std::nullopt;
+        const auto si = detail::generic::w4a8_schedule_info(*w);
+        const auto& key = w4a8_unit::kernel_key_of(*w, r8_codec(call.qtype), ep, c.arch);
+        const double warps = key ? key->warps_m * key->warps_n : 8.0;
+        return price_w4a8(c, s, *r, warps, si.block_n, tile->out_rows, tile->tokens, n, k, T, bits);
+    }
     if (route == "ggml_mmq") {
         const FormatFacts& ff = format_facts(call.qtype);
         if (!c.imma_n || !c.imma_w || !mmq_takes(call) || ff.ggml_type < 0) return std::nullopt;
@@ -1344,6 +1441,15 @@ std::vector<std::string> candidates(const Card& card, const Call& call, const Se
     const double T = std::max<double>(call.tokens, 1.0);
     if (T >= 5 && mmq_takes(call)) names.insert("ggml_mmq");
     if (T <= 8) names.insert("ggml_vec");
+    // The W4A8 classic tiles past the decode widths (#1305), where the build's facts hold the
+    // format's instance.
+    if (T > kDecodeMaxTokens) {
+        for (int i = 0; i < detail::generic::w4a8_schedule_count(); ++i) {
+            const auto si = detail::generic::w4a8_schedule_info(i);
+            if (si.producers > 0 || !w4a8_row(card, i, call.qtype, call.epilogue)) continue;
+            names.insert("w4a8." + std::to_string(si.block_m) + "x" + std::to_string(si.block_n));
+        }
+    }
     const std::string dec = rmma_decoder(call.qtype, call.k);
     // The register-MMA rows of the snapshot (key: decoder w_m w_k m n cluster epilogue latency
     // sums).
