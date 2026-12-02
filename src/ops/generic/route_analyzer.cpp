@@ -505,13 +505,13 @@ double price_w4a8(const Card& c, const Settings& s, const KernelFacts& r, double
     const double ctas  = std::ceil(n / rows_o) * std::ceil(T / cols);
     const double slots = sms * occ;
     const double tot   = loop_i(r, &LoopCounts::total);
-    const double waits = (sched(r, &StaticSchedule::sb_waits) - pipe(r, &PipeCounts::sb_waits_global)) *
-                         c.smem_lat;
+    const double waits =
+        (sched(r, &StaticSchedule::sb_waits) - pipe(r, &PipeCounts::sb_waits_global)) * c.smem_lat;
     const double outside = (sched(r, &StaticSchedule::outside_stall) +
                             sched(r, &StaticSchedule::outside_waits) * c.smem_lat) /
                            k_tiles;
     const double cta_bytes = rows_w * k * bits / 8.0;
-    const auto round = [&](double nc) {
+    const auto round       = [&](double nc) {
         const double cps    = std::min(occ, std::ceil(nc / sms));
         const double other  = std::max(warps * cps / kPartitions - 1.0, 0.0) * tot;
         const double cycles = sched(r, &StaticSchedule::stall_sum) + waits + other + outside;
@@ -546,21 +546,20 @@ std::optional<int> w4a8_schedule_of(std::string_view route) {
     for (int i = 0; i < detail::generic::w4a8_schedule_count(); ++i) {
         const auto si = detail::generic::w4a8_schedule_info(i);
         if (si.producers > 0) continue;
-        if (route == "w4a8." + std::to_string(si.block_m) + "x" + std::to_string(si.block_n)) return i;
+        if (route == "w4a8." + std::to_string(si.block_m) + "x" + std::to_string(si.block_n))
+            return i;
     }
     return std::nullopt;
 }
 
 std::optional<KernelFacts> w4a8_row(const Card& c, int schedule, QType q, Epilogue ep) {
     const std::string codec = r8_codec(q);
-    const auto key = w4a8_unit::kernel_key_of(schedule, codec, ep, c.arch);
+    const auto key          = w4a8_unit::kernel_key_of(schedule, codec, ep, c.arch);
     if (!key) return std::nullopt;
     std::optional<KernelFacts> f;
     try {
         f = kf::w4a8_facts(c.arch, *key);
-    } catch (...) {
-        return std::nullopt;
-    }
+    } catch (...) { return std::nullopt; }
     if (!f || !f->loop || f->loop->loops != 1 || !f->loop->schedule || !f->loop->pipes)
         return std::nullopt;
     return f;
@@ -1340,8 +1339,8 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
             detail::generic::Route{detail::generic::Family::W4a8Mma, static_cast<std::uint8_t>(*w)},
             ep, call.tokens);
         if (!tile || tile->out_rows <= 0 || tile->tokens <= 0) return std::nullopt;
-        const auto si = detail::generic::w4a8_schedule_info(*w);
-        const auto& key = w4a8_unit::kernel_key_of(*w, r8_codec(call.qtype), ep, c.arch);
+        const auto si      = detail::generic::w4a8_schedule_info(*w);
+        const auto& key    = w4a8_unit::kernel_key_of(*w, r8_codec(call.qtype), ep, c.arch);
         const double warps = key ? key->warps_m * key->warps_n : 8.0;
         return price_w4a8(c, s, *r, warps, si.block_n, tile->out_rows, tile->tokens, n, k, T, bits);
     }
