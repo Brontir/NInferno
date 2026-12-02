@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 550 tok/s:
+One stream, 548 tok/s:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3
 ```
 
-8 concurrent chats, 1,275 tok/s over all streams:
+8 concurrent chats, 1,276 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | mtp ×3 | auto | fast | 18,587 | 566 | 550 | 997 | 1,275 | 2026-12-01 |
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | off | auto | fast | 19,508 | 400 | 421 | 883 | 1,036 | 2026-12-01 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16) | fast | 18,406 | 579 | 548 | 998 | 1,276 | 2026-12-02 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 19,430 | 400 | 421 | 880 | 1,027 | 2026-12-02 |
 
 ## Against other engines
 
@@ -77,7 +77,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5090: driver 615.71.09, power limit 575 W.
-- NInferno 0.1.0-dev.20261201.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

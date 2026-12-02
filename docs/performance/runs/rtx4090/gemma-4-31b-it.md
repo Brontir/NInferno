@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto | fast | 2,476 | 113 | 127 | – | 2026-12-01 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 2,492 | 43.7 | 46.0 | 150 | 2026-12-01 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto (fp8) | fast | 2,480 | 110 | 127 | – | 2026-12-02 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 2,478 | 43.6 | 45.9 | 150 | 2026-12-02 |
 
 ## Against other engines
 
@@ -50,7 +50,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-dev.20261201.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -58,5 +58,5 @@ Server flags of the measured settings:
 ```
 --max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec none
---max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec none
 ```

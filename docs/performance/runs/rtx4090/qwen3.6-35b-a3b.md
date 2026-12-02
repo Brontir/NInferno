@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 444 tok/s:
+One stream, 445 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --spec dflash --draft-tokens 7
 ```
 
-4 concurrent chats, 846 tok/s over all streams:
+4 concurrent chats, 845 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 4
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto | exact | 6,799 | 386 | 403 | – | – | 2026-12-01 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto | fast | 17,436 | 418 | 444 | 846 | – | 2026-12-01 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto | exact | – | – | – | – | 730 | 2026-12-01 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto | fast | 18,011 | 247 | 272 | 632 | 842 | 2026-12-01 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (bf16) | exact | 6,753 | 385 | 403 | – | – | 2026-12-02 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 17,418 | 419 | 445 | 845 | – | 2026-12-02 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | exact | – | – | – | – | 729 | 2026-12-02 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 17,934 | 246 | 272 | 631 | 843 | 2026-12-02 |
 
 ## Against other engines
 
@@ -111,8 +111,8 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 
 | Weights | Mode | One stream tok/s | Prefill tok/s | Perplexity | KL from exact | Same top token | Measured |
 |---|---|---:|---:|---:|---:|---:|---|
-| UD-Q4_K_M | exact | 403 | 6,799 | 4.3359 | reference |  | 2026-10-20 |
-| UD-Q4_K_M | fast = int8 | 444 | 18,011 | 4.3371 | 0.00503 | 97.28 % | 2026-10-20 |
+| UD-Q4_K_M | exact | 403 | 6,753 | 4.3359 | reference |  | 2026-10-20 |
+| UD-Q4_K_M | fast = int8 | 445 | 17,934 | 4.3371 | 0.00503 | 97.28 % | 2026-10-20 |
 
 **fast = int8**: on these weights `fast` already runs 8-bit activations, so `int8` takes the same kernels and gives the same numbers.
 
@@ -120,7 +120,7 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-dev.20261201.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

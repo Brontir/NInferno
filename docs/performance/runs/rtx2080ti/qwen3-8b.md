@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 92.9 tok/s:
+One stream, 104 tok/s:
 
 ```bash
 ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none
 ```
 
-8 concurrent chats, 386 tok/s over all streams:
+8 concurrent chats, 500 tok/s over all streams:
 
 ```bash
 ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-concurrency 8
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `Qwen/Qwen3-8B-GGUF` Q4_K_M | off | auto | fast | 1,436 | 42.1 | 92.9 | 272 | 386 | 2026-10-19 |
+| `Qwen/Qwen3-8B-GGUF` Q4_K_M | off | auto (bf16) | fast | 1,529 | 53.1 | 104 | 324 | 500 | 2026-12-02 |
 
 ## Against other engines
 
@@ -79,8 +79,8 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx2080ti.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 2080 Ti: driver 580.178.04, CUDA 13.0, power limit 240 W.
-- NInferno 0.1.0.
+- NVIDIA GeForce RTX 2080 Ti: driver 615.71.09, power limit 260 W.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

@@ -10,7 +10,7 @@ One stream, 374 tok/s:
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5
 ```
 
-8 concurrent chats, 1,066 tok/s over all streams:
+8 concurrent chats, 1,069 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto | fast | 13,591 | 365 | 374 | 770 | 1,066 | 2026-12-01 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 13,678 | 200 | 213 | 491 | 664 | 2026-12-01 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 13,598 | 375 | 374 | 793 | 1,069 | 2026-12-02 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 13,578 | 200 | 213 | 491 | 663 | 2026-12-02 |
 
 ## Against other engines
 
@@ -106,7 +106,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-dev.20261201.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

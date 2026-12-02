@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 98.0 tok/s:
+One stream, 97.0 tok/s:
 
 ```bash
 ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none
 ```
 
-8 concurrent chats, 546 tok/s over all streams:
+8 concurrent chats, 548 tok/s over all streams:
 
 ```bash
 ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-concurrency 8
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `Qwen/Qwen3-8B-GGUF` Q4_K_M | off | auto | fast | 3,795 | 59.5 | 98.0 | 347 | 546 | 2026-12-01 |
+| `Qwen/Qwen3-8B-GGUF` Q4_K_M | off | auto (bf16/fp8) | fast | 3,805 | 59.4 | 97.0 | 327 | 548 | 2026-12-02 |
 
 ## Against other engines
 
@@ -116,7 +116,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4070ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4070 Ti: driver 615.71.09, power limit 285 W.
-- NInferno 0.1.0-dev.20261201.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

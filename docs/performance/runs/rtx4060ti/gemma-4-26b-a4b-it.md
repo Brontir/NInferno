@@ -10,7 +10,7 @@ One stream, 139 tok/s:
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 5
 ```
 
-4 concurrent chats, 296 tok/s over all streams:
+4 concurrent chats, 300 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 4
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×5 | auto | fast | 3,725 | 127 | 139 | 296 | – | 2026-12-01 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto | fast | 3,778 | 85.7 | 93.5 | 216 | 260 | 2026-12-01 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×5 | auto (fp8) | fast | 3,716 | 132 | 139 | 300 | – | 2026-12-02 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto (fp8) | fast | 3,719 | 85.2 | 92.9 | 216 | 259 | 2026-12-02 |
 
 ## Against other engines
 
@@ -68,7 +68,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4060ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4060 Ti: driver 615.71.09, power limit 165 W.
-- NInferno 0.1.0-dev.20261201.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

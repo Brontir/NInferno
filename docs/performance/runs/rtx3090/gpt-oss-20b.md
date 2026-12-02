@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 242 tok/s:
+One stream, 233 tok/s:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5
+ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none
 ```
 
-8 concurrent chats, 593 tok/s over all streams:
+8 concurrent chats, 590 tok/s over all streams:
 
 ```bash
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5 --max-concurrency 8
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto | fast | 7,139 | 188 | 242 | 436 | 593 | 2026-12-01 |
-| `ggml-org/gpt-oss-20b-GGUF` | off | auto | fast | 7,297 | 210 | 235 | 434 | 521 | 2026-12-01 |
-| `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 6,764 | 177 | 206 | 427 | – | 2026-12-01 |
-| `openai/gpt-oss-20b` | off | auto | fast | 6,851 | 166 | 180 | 381 | 470 | 2026-12-01 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (bf16) | fast | 7,140 | 191 | 233 | 437 | 590 | 2026-12-02 |
+| `ggml-org/gpt-oss-20b-GGUF` | off | auto (bf16) | fast | 7,240 | 209 | 233 | 436 | 518 | 2026-12-02 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (bf16) | fast | 6,699 | 161 | 200 | 416 | – | 2026-12-02 |
+| `openai/gpt-oss-20b` | off | auto (bf16) | fast | 6,817 | 165 | 179 | 379 | 465 | 2026-12-02 |
 
 ## Against other engines
 
@@ -69,7 +69,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
-- NInferno 0.1.0-dev.20261201.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

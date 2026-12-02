@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 52.1 tok/s:
+One stream, 61.0 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --spec dflash2 --draft-tokens 7
 ```
 
-8 concurrent chats, 133 tok/s over all streams:
+8 concurrent chats, 135 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --spec none --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto | fast | 644 | 56.5 | 52.1 | – | – | 2026-10-19 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto | fast | 674 | 43.3 | 48.3 | 113 | 133 | 2026-11-08 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 650 | 60.1 | 61.0 | – | – | 2026-12-02 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto (int8) | fast | 671 | 43.6 | 47.9 | 115 | 135 | 2026-12-02 |
 
 ## Against other engines
 
@@ -79,9 +79,8 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx2080ti.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 2080 Ti: driver 580.178.04, CUDA 13.0, power limit 240 W.
 - NVIDIA GeForce RTX 2080 Ti: driver 615.71.09, power limit 260 W.
-- NInferno 0.1.0.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
