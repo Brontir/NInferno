@@ -345,6 +345,19 @@ Outputs at most 512 tokens, context 4,096. Fastest settings:
     convert FP8 in hardware (`sm_89` and up: Ada, Hopper, Blackwell); `bf16` below that;
   - `fp8` for Gemma 4's full-attention layers on `sm_89` and up, `bf16` below that;
   - `bf16` for Nemotron-H.
+- The configuration choice weighs a mix of 20 short requests (2,048-token prompts) and 6 long ones
+  (a prompt of the context asked less the 512-token answer, at most 24K tokens); at a
+  `--max-context` of 2,560 tokens or less that long prompt is not longer than the short one, and the
+  choice prices the short request alone. Where its speed estimate cannot tell two codecs apart
+  (within the estimate's resolution, about 2 %) it keeps the more accurate one. On Ada and RTX 50 it
+  can therefore keep BF16 where a narrower KV decodes faster on long prompts (Qwen3-8B, Qwen3.5-9B).
+  On an RTX 4070 Ti, Qwen3.5-9B Q4_K_M with `int8` KV (and an f16 state) against the BF16 that
+  `auto` keeps: prefill +3.8 %, decode +3.3 % (six prompts of about 24K tokens, 512 tokens out, the
+  two builds alternated A B B A, mean of each side's two runs)
+  ([#1296](https://github.com/Brontir/NInferno/issues/1296)). For mostly long-context work pass the
+  narrower codec yourself: `--kv-dtype int8` for Qwen 3.5/3.6/3.8, `--kv-dtype fp8` for the dense
+  decoders and, on `sm_89` and up, Gemma 4 (on `sm_75` to `sm_88` Gemma 4's `fp8` is int8 codes that
+  save memory but can run slower, below). The `choice |` line names what `auto` took and why.
 - Gemma 4 takes `bf16` or `fp8`. With `fp8`, the full-attention layers' page pool holds one-byte codes
   (E4M3; int8 on `sm_75` to `sm_88`, below)
   with an FP32 scale per position and KV head (any head size). The sliding-window rings follow the
