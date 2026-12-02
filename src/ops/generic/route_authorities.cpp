@@ -345,13 +345,26 @@ std::optional<RouteAnswer> vec_kernel_rule(const Ask& ask, const Problem& proble
 }
 
 // From 17 tokens outside the prefill profile the cost model's route of either activation class
-// (cost_route, a8_candidates); the rules below where the device reports no clocks.
+// (cost_route's candidates, a8_candidates); the rules below where the device reports no clocks.
+// A speed-profile call leaves W4A8's 32-token tile here as the W4A8 rule does
+// (w4a8_speed_narrow_tile): without it the cost model took that tile at the verify widths once the
+// pick bands went (#1229), RTX 4060 Ti Qwen3.5-9B Q4_K_M: Q5_K add 4096 x 4096 at T 32 69.9 us
+// against ggml's MMQ 52.1 (route_tune, decode protocol), MTP3 C 8 -1.5 % against master.
 std::optional<RouteAnswer> cost_model(const Ask& ask, const Problem& problem,
                                       const Weight& weight) {
     if (ask.prefill_band() || ask.tokens < kPrefillBandMinTokens || problem.qtype == QType::NVFP4)
         return std::nullopt;
-    if (const auto r = cost_route(problem, weight, ask.tokens)) {
-        return RouteAnswer{*r,
+    std::optional<Route> best;
+    double best_time = 0;
+    price_routes(problem, weight, ask.tokens, [&](Route r, double time) {
+        if (r.family == Family::W4a8Mma && w4a8_speed_narrow_tile(ask, r)) return;
+        if (!best || time < best_time) {
+            best      = r;
+            best_time = time;
+        }
+    });
+    if (best) {
+        return RouteAnswer{*best,
                            Evidence{Evidence::Kind::Ranker, Evidence::Ranker::Cost, "cost-model"}};
     }
     return std::nullopt;
