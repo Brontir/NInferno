@@ -1391,7 +1391,7 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     }
     const DeviceClass& d = *dp;
     for (const std::string_view chip : kHeldChips)
-        if (d.chip == chip) return {};
+        if (d.chip == chip && (tokens <= kDecodeMaxTokens || d.chip != "ad102")) return {};
     if (tokens > kDecodeMaxTokens &&
         (tokens > kVerifyMaxTokens || std::find(std::begin(kVerifyChips), std::end(kVerifyChips),
                                                 d.chip) == std::end(kVerifyChips)))
