@@ -56,6 +56,11 @@ ninferno_add_test(ninferno_isa_facts_reader_test LABELS host NEEDS_SOURCE_DIR
 ninferno_add_test(ninferno_sm_rate_facts_reader_test LABELS host NEEDS_SOURCE_DIR
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_sm_rate_facts.cpp"
   LIBRARIES ninferno_core ninferno::json)
+# The loaded DRAM latency reader (core/dram_latency_facts.h) against
+# src/core/data/dram_latency_facts.json and its interpolation (#1291). No GPU.
+ninferno_add_test(ninferno_dram_latency_facts_reader_test LABELS host NEEDS_SOURCE_DIR
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_dram_latency_facts.cpp"
+  LIBRARIES ninferno_core ninferno::json)
 # The architecture table (core/arch_registry.h) against the per-architecture limits the build, the
 # MMQ tile widths and the synthetic device class held before it. No GPU.
 ninferno_add_test(ninferno_arch_registry_test LABELS host
