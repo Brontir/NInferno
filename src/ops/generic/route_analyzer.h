@@ -190,16 +190,16 @@ struct Priced {
 
 // The chips whose decode calls the analyzer does not answer yet (the switch's gate: no card below
 // -1 % end to end against the rules it replaces). AD102: rmma priced 12-16 % below its time at
-// T 2-4 (#1211). TU102 / TU104 / TU106: under the round law the RTX 2080 Ti, Qwen3.5-9B q4km, ABBA on
-// one binary: C 1 -1.05 % (94.5 / 94.5 against 95.5 / 95.5), C 4 -0.55, C 8 -0.1 %; the C 1 loss is
-// the r8 schedule picks at T 1 (w4r1 / w8r1 / w4r2 within 0-4 % of the best on the cvk2080 grid).
-// GA106 left the list with the round law (#1303): the analyzer against the rules on the RTX 3060,
-// Qwen3.5-9B q4km, ABBA on one binary: C 1 -0.3 %, C 4 +0.1 %, C 8 +0.1 % (the cells that held it).
-// AD106 left the list on 01.12 (#1224, #1286): the analyzer against the rules on the RTX 4060 Ti,
-// Qwen3.5-9B, ABBA on one binary with the die ceiling (#1284): q4km C 1 -0.2 %, C 4 -0.3 %, MTP3
-// C 8 +0.05 %; NVFP4 C 4 +0.1 %, C 8 +0.1 %; and the plain decode that had held it (q4km C 6 / C 8,
-// -0.7 to -1.1 % before #1284), on this change's binary: C 6 -0.04 %, C 8 -0.57 % (ABAB): all
-// within the gate's -1 %. A held chip is held at the decode widths (T 1-8) only: one listed in
+// T 2-4 (#1211). TU102 / TU104 / TU106: under the round law the RTX 2080 Ti, Qwen3.5-9B q4km, ABBA
+// on one binary: C 1 -1.05 % (94.5 / 94.5 against 95.5 / 95.5), C 4 -0.55, C 8 -0.1 %; the C 1 loss
+// is the r8 schedule picks at T 1 (w4r1 / w8r1 / w4r2 within 0-4 % of the best on the cvk2080
+// grid). GA106 left the list with the round law (#1303): the analyzer against the rules on the RTX
+// 3060, Qwen3.5-9B q4km, ABBA on one binary: C 1 -0.3 %, C 4 +0.1 %, C 8 +0.1 % (the cells that
+// held it). AD106 left the list on 01.12 (#1224, #1286): the analyzer against the rules on the RTX
+// 4060 Ti, Qwen3.5-9B, ABBA on one binary with the die ceiling (#1284): q4km C 1 -0.2 %, C 4 -0.3
+// %, MTP3 C 8 +0.05 %; NVFP4 C 4 +0.1 %, C 8 +0.1 %; and the plain decode that had held it (q4km C
+// 6 / C 8, -0.7 to -1.1 % before #1284), on this change's binary: C 6 -0.04 %, C 8 -0.57 % (ABAB):
+// all within the gate's -1 %. A held chip is held at the decode widths (T 1-8) only: one listed in
 // kVerifyChips is answered at its verify widths (device_routes). AD102 and GA102 under the round
 // law: a launch of one to two rounds of rmma (256-320 CTAs) is priced 1.15-1.3x below its time, so
 // the round law's rmma picks there cost Qwen3.5-9B q4km C 1 / C 4 / C 8 on the RTX 3090 -1.05 /
