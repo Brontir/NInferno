@@ -668,9 +668,13 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         bands_lines += line.find("(prefill bands)") != std::string::npos ? 1 : 0;
         std::cout << line << "\n";
     }
-    if (retimed.size() != 2 || bands_lines != 1) {
+    // On a verify chip the decode problem has no lent width left (the analyzer's), so only the
+    // prefill problem's bands are retimed.
+    const std::size_t expected_retimes = verify_chip ? 1 : 2;
+    if (retimed.size() != expected_retimes || bands_lines != 1) {
         fail("evidence: " + std::to_string(retimed.size()) + " retimes, " +
-             std::to_string(bands_lines) + " of the prefill bands alone; expected 2 and 1");
+             std::to_string(bands_lines) + " of the prefill bands alone; expected " +
+             std::to_string(expected_retimes) + " and 1");
     }
     {
         const Json file = read_cache();
