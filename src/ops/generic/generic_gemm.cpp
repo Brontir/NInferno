@@ -700,7 +700,7 @@ std::vector<FamilyAlternative> family_alternatives(const Problem& problem, const
     if (!band && tokens >= kPrefillBandMinTokens && problem.qtype != QType::NVFP4) {
         const Ask ask = ask_below_profiles(tokens, prefill);
         price_routes(problem, w, tokens, [&](Route r, double time) {
-            if (r.family == Family::W4a8Mma && w4a8_speed_narrow_tile(ask, r)) return;
+            if (cost_model_leaves(ask, problem.n, r)) return;
             priced.emplace_back(r, time);
         });
     }

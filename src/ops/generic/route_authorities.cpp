@@ -231,6 +231,20 @@ bool w4a8_speed_narrow_tile(const Ask& ask, Route route) {
     return !ask.prefill() && bf16_mma_native() && w4a8_schedule_info(route.schedule).block_m <= 32;
 }
 
+bool w4a8_tile_underfills(std::int32_t n, std::int32_t tokens, Route route, int sms) {
+    const W4a8ScheduleInfo s = w4a8_schedule_info(route.schedule);
+    const std::int64_t ctas  = (static_cast<std::int64_t>(n) + s.block_n - 1) / s.block_n *
+                              ((static_cast<std::int64_t>(tokens) + s.block_m - 1) / s.block_m);
+    return ctas < sms;
+}
+
+bool cost_model_leaves(const Ask& ask, std::int32_t n, Route route) {
+    if (route.family != Family::W4a8Mma || !w4a8_speed_narrow_tile(ask, route)) return false;
+    try {
+        return w4a8_tile_underfills(n, ask.tokens, route, device_class().sms);
+    } catch (const std::exception&) { return true; }
+}
+
 namespace {
 
 // The int8 calls the route tables stand aside for: a W4A8 problem of 17 tokens or more takes the
@@ -350,17 +364,17 @@ std::optional<RouteAnswer> vec_kernel_rule(const Ask& ask, const Problem& proble
 
 // From 17 tokens outside the prefill profile the cost model's route of either activation class
 // (cost_route's candidates, a8_candidates); the rules below where the device reports no clocks.
-// A speed-profile call leaves W4A8's 32-token tile here as the W4A8 rule does
-// (w4a8_speed_narrow_tile): without it the cost model took that tile at the verify widths once the
-// pick bands went (#1229), RTX 4060 Ti Qwen3.5-9B Q4_K_M: Q5_K add 4096 x 4096 at T 32 69.9 us
-// against ggml's MMQ 52.1 (route_tune, decode protocol), MTP3 C 8 -1.5 % against master.
+// A speed-profile call leaves W4A8's 32-token tile here where its grid under-fills the board
+// (cost_model_leaves): without it the cost model took that tile at the verify widths once the pick
+// bands went (#1229), RTX 4060 Ti Qwen3.5-9B Q4_K_M: Q5_K add 4096 x 4096 at T 32 (32 CTAs on 34
+// SMs) 69.9 us against ggml's MMQ 52.1 (route_tune, decode protocol), MTP3 C 8 -1.5 % against
+// master; a grid of waves keeps it (w4a8_tile_underfills).
 std::optional<RouteAnswer> cost_model(const Ask& ask, const Problem& problem,
                                       const Weight& weight) {
     if (ask.prefill_band() || ask.tokens < kPrefillBandMinTokens || problem.qtype == QType::NVFP4)
         return std::nullopt;
-    const auto best = cost_route(problem, weight, ask.tokens, [&](Route r) {
-        return r.family == Family::W4a8Mma && w4a8_speed_narrow_tile(ask, r);
-    });
+    const auto best = cost_route(problem, weight, ask.tokens,
+                                 [&](Route r) { return cost_model_leaves(ask, problem.n, r); });
     if (best) {
         return RouteAnswer{*best,
                            Evidence{Evidence::Kind::Ranker, Evidence::Ranker::Cost, "cost-model"}};

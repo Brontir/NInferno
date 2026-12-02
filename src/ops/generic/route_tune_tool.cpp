@@ -620,9 +620,8 @@ int route_tune_main(int argc, char** argv) {
                     const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
                     const bool left =
                         t >= generic::kPrefillBandMinTokens &&
-                        r.family == generic::Family::W4a8Mma &&
-                        generic::w4a8_speed_narrow_tile(
-                            generic::ask_below_profiles(t, ops::prefill_routes_active()), r);
+                        generic::cost_model_leaves(
+                            generic::ask_below_profiles(t, ops::prefill_routes_active()), p.n, r);
                     if (const auto s =
                             left ? std::nullopt : generic::route_cost_seconds(gp, w.weight, r, t)) {
                         // 17 digits round-trip a double: two routes the model prices equally

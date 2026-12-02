@@ -14,6 +14,7 @@
 #include "core/format_facts.h"
 #include "ninferno/ops/linear.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/selector_facts.h"
 
@@ -123,7 +124,9 @@ int run(int argc, char** argv) {
                      generic::priced_routes_query(d, *qtype, policy, *epilogue, std::get<3>(key),
                                                   std::get<4>(key), std::get<5>(key))) {
                     if (leaves_narrow && p.route.family == generic::Family::W4a8Mma &&
-                        generic::w4a8_schedule_info(p.route.schedule).block_m <= 32) {
+                        generic::w4a8_schedule_info(p.route.schedule).block_m <= 32 &&
+                        generic::w4a8_tile_underfills(std::get<3>(key), std::get<5>(key), p.route,
+                                                      d.sms)) {
                         continue;
                     }
                     prices[generic::route_name(p.route)] = p.seconds * 1e6;
