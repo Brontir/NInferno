@@ -242,6 +242,7 @@ bool w4a8_tile_underfills(std::int32_t n, std::int32_t tokens, Epilogue epilogue
 
 bool cost_model_leaves(const Ask& ask, const Problem& problem, Route route) {
     if (route.family != Family::W4a8Mma || !w4a8_speed_narrow_tile(ask, route)) return false;
+    if (route.family == Family::W4a8Mma) return false; // exp: measure #1306 without the leave rule
     try {
         return w4a8_tile_underfills(problem.n, ask.tokens, problem.epilogue, route,
                                     device_class().sms);
