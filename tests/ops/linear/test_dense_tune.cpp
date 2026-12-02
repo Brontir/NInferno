@@ -627,7 +627,9 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         if (!probe_route || held_bands.size() < 2) {
             fail("read-only: no lent band to set beside a null one, the case is not met");
         }
-        if (!held_widths.empty() && (!probe_width_route || held_widths.size() < 2)) {
+        // Not on a verify chip: a held one (GA102, AD102) keeps lent T 1-8 widths, but none of
+        // them can be set beside a null one there (its sm_86 ctest, f73fa1d3b).
+        if (!verify_chip && (!probe_width_route || held_widths.size() < 2)) {
             fail("read-only: no lent width to set beside a null one, the case is not met");
         }
         std::filesystem::create_directories(release.parent_path());
