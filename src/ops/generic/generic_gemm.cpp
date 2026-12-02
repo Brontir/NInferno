@@ -13,7 +13,6 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
-#include "ops/generic/route_authorities.h"
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
 
@@ -693,15 +692,11 @@ std::vector<FamilyAlternative> family_alternatives(const Problem& problem, const
                                                    std::int32_t tokens, bool prefill) {
     const bool band = prefill && tokens >= kPrefillBandMinTokens;
     // The calls heuristic_route prices (cost_route): 17 tokens or more outside the prefill profile,
-    // NVFP4 apart. The times are cost_route's own, past the routes cost_model leaves
-    // (cost_model_leaves), so a priced alternative compares as it would.
+    // NVFP4 apart. The times are cost_route's own, so a priced alternative compares as it would.
     std::vector<std::pair<Route, double>> priced;
     if (!band && tokens >= kPrefillBandMinTokens && problem.qtype != QType::NVFP4) {
-        const Ask ask = ask_below_profiles(tokens, prefill);
-        price_routes(problem, w, tokens, [&](Route r, double time) {
-            if (cost_model_leaves(ask, problem, r)) return;
-            priced.emplace_back(r, time);
-        });
+        price_routes(problem, w, tokens,
+                     [&](Route r, double time) { priced.emplace_back(r, time); });
     }
     std::vector<FamilyAlternative> out;
     const auto take = [&](Family family, const FamilyCoverage& c, R8CallRefusal call) {

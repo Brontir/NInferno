@@ -123,27 +123,6 @@ struct Ask {
 // its call's width took (same_summation). Other profiles: every route passes.
 [[nodiscard]] bool profile_admits_as(Route route, const Ask& ask, Route reference);
 
-// The W4A8 tile a speed-profile call leaves where the BF16 MMA is native: the 32-token tile (the
-// evidence at the definition, route_authorities.cpp). The W4A8 rule leaves it on every such call;
-// the cost model only where its grid under-fills the board (cost_model_leaves).
-[[nodiscard]] bool w4a8_speed_narrow_tile(const Ask& ask, Route route);
-
-// Whether a W4A8 tile's grid leaves SMs idle on a board of `sms`: one CTA an out_rows output rows
-// (block_n weight rows over the epilogue's weight sets: SwiGLU's gate and up rows share a tile) a
-// block_m tokens, fewer CTAs than SMs (w4a8_grid). The cost model leaves the speed-call narrow tile
-// only there (cost_model_leaves): that tile's loss is an under-filled grid (#1253: 32 CTAs on the
-// RTX 4090's 128 SMs; RTX 4060 Ti Q5_K add 4096 x 4096 at T 32: 32 CTAs on 34 SMs, 69.9 us against
-// MMQ's 52.1), while a grid of waves keeps it ahead of the wider tiles (RTX 5070 Ti, Qwen3.5-9B's
-// Q6_K 57344 x 4096 at T 24-32: 448 CTAs on 70 SMs, 214 ms a run against the 64x64 tile's 282;
-// leaving it there cost MTP3 C 8 1.3 %).
-[[nodiscard]] bool w4a8_tile_underfills(std::int32_t n, std::int32_t tokens, Epilogue epilogue,
-                                        Route route, int sms);
-
-// The routes the cost model's answer leaves on a call (cost_model; family_alternatives,
-// route_tune's model_us and route_price_sweep mirror it): the speed-call narrow W4A8 tile where its
-// grid under-fills this thread's device.
-[[nodiscard]] bool cost_model_leaves(const Ask& ask, const Problem& problem, Route route);
-
 struct Evidence {
     enum class Kind : std::uint8_t {
         Pin,

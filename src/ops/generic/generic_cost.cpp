@@ -618,12 +618,10 @@ bool price_routes(const Problem& problem, const Weight& weight, std::int32_t tok
     return true;
 }
 
-std::optional<Route> cost_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
-                                const std::function<bool(Route)>& leaves) {
+std::optional<Route> cost_route(const Problem& problem, const Weight& weight, std::int32_t tokens) {
     std::optional<Route> best;
     double best_time = 0;
     price_routes(problem, weight, tokens, [&](Route r, double time) {
-        if (leaves && leaves(r)) return;
         if (!best || time < best_time) {
             best      = r;
             best_time = time;
