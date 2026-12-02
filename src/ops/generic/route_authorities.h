@@ -124,8 +124,8 @@ struct Ask {
 [[nodiscard]] bool profile_admits_as(Route route, const Ask& ask, Route reference);
 
 // The W4A8 tile a speed-profile call leaves where the BF16 MMA is native: the 32-token tile (the
-// evidence at the definition, route_authorities.cpp). The W4A8 rule leaves it on every such call; the
-// cost model only where its grid under-fills the board (cost_model_leaves).
+// evidence at the definition, route_authorities.cpp). The W4A8 rule leaves it on every such call;
+// the cost model only where its grid under-fills the board (cost_model_leaves).
 [[nodiscard]] bool w4a8_speed_narrow_tile(const Ask& ask, Route route);
 
 // Whether a W4A8 tile's grid leaves SMs idle on a board of `sms`: one CTA an out_rows output rows
@@ -139,9 +139,9 @@ struct Ask {
 [[nodiscard]] bool w4a8_tile_underfills(std::int32_t n, std::int32_t tokens, Epilogue epilogue,
                                         Route route, int sms);
 
-// The routes the cost model's answer leaves on a call (cost_model; family_alternatives, route_tune's
-// model_us and route_price_sweep mirror it): the speed-call narrow W4A8 tile where its grid
-// under-fills this thread's device.
+// The routes the cost model's answer leaves on a call (cost_model; family_alternatives,
+// route_tune's model_us and route_price_sweep mirror it): the speed-call narrow W4A8 tile where its
+// grid under-fills this thread's device.
 [[nodiscard]] bool cost_model_leaves(const Ask& ask, const Problem& problem, Route route);
 
 struct Evidence {
