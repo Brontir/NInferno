@@ -84,7 +84,8 @@ bool refused(const std::string& gpu, const std::string& name, const std::string&
 // values; not an sm_80 board, nor Volta (its HMMA authority answers), nor an A4 call; and nothing
 // under the Legacy policy. Its widths (answers_width): T 1-8 on every such board but a held chip's,
 // T 9-16 on a chip of kVerifyChips (GA102) and not on another (GB202), and nothing past T 16. A
-// held chip of kVerifyChips (AD102, GA102) is answered at T 9-16 and not at T 1-8.
+// held chip of kVerifyChips (AD102, GA102) is answered at T 9-16 and not at T 1-8; so is a held
+// format (kHeldFormats) on a chip of kVerifyChips.
 int analyzer_scope() {
     int failures = 0;
     const generic::Problem q4k_store{ninferno::QType::GGML_Q4_K,
@@ -124,6 +125,13 @@ int analyzer_scope() {
                           !routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 16).empty() &&
                           routes_on(0x2684, 8, 9, 128, 72, false, q4k_store, 17).empty(),
                       "on the RTX 4090 (AD102, held at T 1-8) the analyzer answers T 9-16 only");
+    const generic::Problem iq2_store{ninferno::QType::GGML_IQ2_XXS,
+                                     ninferno::ops::LinearPolicy::A16Only, 4096, 4096,
+                                     generic::Epilogue::Store};
+    failures += check(routes_on(0x2782, 8, 9, 60, 48, false, iq2_store, 4).empty() &&
+                          !routes_on(0x2782, 8, 9, 60, 48, false, iq2_store, 9).empty(),
+                      "a codebook format (IQ2_XXS, kHeldFormats) is held at T 1-8 and answered "
+                      "at the verify widths on the RTX 4070 Ti (AD104)");
     failures += check(!routes_on(0, 8, 9, 60, 48, true, q4k_store).empty(),
                       "the analyzer answers an unknown sm_89 board from its driver values");
     failures += check(routes_on(0x20B0, 8, 0, 108, 40, false, q4k_store).empty(),
