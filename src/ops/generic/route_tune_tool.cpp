@@ -409,13 +409,13 @@ int route_tune_main(int argc, char** argv) {
         } stream_reset{tune_stream};
 
         TuneTimer timer(tune_stream, 1, samples);
-        // Whether the run times a decode or verify width (T <= kCopiesMaxTokens): the band
-        // sweep's points, or the prefill widths from chunk / 2.
+        // Whether the speed loop times a decode or verify width (T <= kCopiesMaxTokens) over the
+        // weight copies. The prefill loop never does, whatever its chunk: it times under
+        // ScopedPrefillRoutes, where measure() takes one flushed call.
         const bool times_small_t =
-            chunk / 2 <= kCopiesMaxTokens ||
-            (!prefill_only && (custom_points.empty() ||
-                               std::any_of(custom_points.begin(), custom_points.end(),
-                                           [](std::int32_t t) { return t <= kCopiesMaxTokens; })));
+            !prefill_only && (custom_points.empty() ||
+                              std::any_of(custom_points.begin(), custom_points.end(),
+                                          [](std::int32_t t) { return t <= kCopiesMaxTokens; }));
         std::vector<generic::RouteEntry> entries;
 
         for (const Problem& p : problems) {
