@@ -196,7 +196,7 @@ inline constexpr std::int32_t kVerifyMaxTokens = 16;
 // MTP3 C 4 against the tables: RTX 3090 +4.9 %, RTX 5070 Ti +1.6 %, RTX 4070 Ti -0.2 %). The others
 // keep the tables past T 8: RTX 5090 -1.3 %, RTX 4070 Ti SUPER -1.0 %, RTX 4060 Ti -3.8 % (the
 // MMQ-against-rmma law on large-K K-quant calls), RTX 3060 (its exam above the tables').
-inline constexpr std::string_view kVerifyChips[] = {"ad104", "ga102", "gb203"};
+inline constexpr std::string_view kVerifyChips[] = {"ad102", "ad104", "ga102", "gb203"};
 
 // The widths the analyzer answers on a board of `chip` (device_routes' width gate; a held chip is
 // refused before it): up to kDecodeMaxTokens on every chip, and on to kVerifyMaxTokens on
