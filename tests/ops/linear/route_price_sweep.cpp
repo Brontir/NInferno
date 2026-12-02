@@ -117,8 +117,8 @@ int run(int argc, char** argv) {
                 // board's BF16 MMA is native (route_authorities.h w4a8_speed_narrow_tile, read
                 // here off the substituted board, not the host GPU): regret_bands.py --pick model
                 // scores the speed rows from T 17, so the tile is left unpriced there too.
-                const bool leaves_narrow =
-                    d.features.mma_bf16_native && std::get<5>(key) >= generic::kPrefillBandMinTokens;
+                const bool leaves_narrow = d.features.mma_bf16_native &&
+                                           std::get<5>(key) >= generic::kPrefillBandMinTokens;
                 for (const auto& p :
                      generic::priced_routes_query(d, *qtype, policy, *epilogue, std::get<3>(key),
                                                   std::get<4>(key), std::get<5>(key))) {

@@ -619,7 +619,8 @@ int route_tune_main(int argc, char** argv) {
                     // does too) or the route is no register MMA.
                     const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
                     const bool left =
-                        t >= generic::kPrefillBandMinTokens && r.family == generic::Family::W4a8Mma &&
+                        t >= generic::kPrefillBandMinTokens &&
+                        r.family == generic::Family::W4a8Mma &&
                         generic::w4a8_speed_narrow_tile(
                             generic::ask_below_profiles(t, ops::prefill_routes_active()), r);
                     if (const auto s =
