@@ -210,8 +210,8 @@ inline constexpr std::string_view kHeldChips[] = {"ad102", "ga102", "tu102", "tu
 // memory) are held at the decode widths on every chip: their decode is priced as the plain
 // k-quants' bytes, and the table's reads are not in the law yet (#1182, #1304). The analyzer
 // against the rules, Qwen3.8-27B IQ2_XXS C 4: RTX 5090 -1.8 %, RTX 4060 Ti -1.3 % (FMT_NUMBERS).
-inline constexpr QType kHeldFormats[] = {QType::GGML_IQ1_S,   QType::GGML_IQ1_M,  QType::GGML_IQ2_XXS,
-                                         QType::GGML_IQ2_XS,  QType::GGML_IQ2_S,  QType::GGML_IQ3_XXS,
+inline constexpr QType kHeldFormats[] = {QType::GGML_IQ1_S,  QType::GGML_IQ1_M, QType::GGML_IQ2_XXS,
+                                         QType::GGML_IQ2_XS, QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
                                          QType::GGML_IQ3_S};
 
 // The decode widths: one call a stream of the target's one to eight streams on one card.
