@@ -488,8 +488,8 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         return std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
     };
     const auto trip_at = [&](double cps, double nc, double x) {
-        const double b   = bcta / (trips * warps); // a warp's weight bytes a trip
-        const double cm  = std::max(cps, 1.0);
+        const double b  = bcta / (trips * warps); // a warp's weight bytes a trip
+        const double cm = std::max(cps, 1.0);
         // The waits' gap is their sum (wglb_gap): one wait issued long before its use can
         // cover another's latency here, a lower bound on the exposure (per-wait clamp: #1310).
         const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap) +
