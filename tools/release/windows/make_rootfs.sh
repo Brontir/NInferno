@@ -22,9 +22,11 @@ trap cleanup EXIT
 
 release="https://cdimage.ubuntu.com/ubuntu-base/releases/$UBUNTU/release"
 curl -fsSL -o "$WORK/SHA256SUMS" "$release/SHA256SUMS"
-# The directory carries the newest point release only (24.04.3, then .4, ...).
-base=$(grep -o "ubuntu-base-$UBUNTU[.0-9]*-base-amd64\.tar\.gz" "$WORK/SHA256SUMS" | head -n 1 || true)
+# The directory lists every point release (24.04.3, .4, .5, oldest first): the newest is taken.
+base=$(grep -o "ubuntu-base-$UBUNTU[.0-9]*-base-amd64\.tar\.gz" "$WORK/SHA256SUMS" | sort -uV | tail -n 1 || true)
 [ -n "$base" ] || { echo "make_rootfs.sh: no amd64 base image in $release/SHA256SUMS" >&2; exit 1; }
+POINT=${base#ubuntu-base-}
+POINT=${POINT%-base-amd64.tar.gz} # 24.04.3: written into /etc/ninferno-distribution
 curl -fL --progress-bar -o "$WORK/$base" "$release/$base"
 ( cd "$WORK" && grep " \*\?$base\$" SHA256SUMS | sed 's/ \*/  /' | sha256sum -c - )
 mkdir -p "$ROOT"
@@ -32,11 +34,16 @@ tar -xzf "$WORK/$base" -C "$ROOT"
 
 cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
 mount -t proc proc "$ROOT/proc"
+# Slave copies: on a host whose / is shared (systemd), unmounting a plain rbind copy unmounts the
+# host's own /dev/pts, /dev/shm, /sys/fs/cgroup and securityfs too (Docker then fails to start).
 mount --rbind /sys "$ROOT/sys"
+mount --make-rslave "$ROOT/sys"
 mount --rbind /dev "$ROOT/dev"
+mount --make-rslave "$ROOT/dev"
 chroot "$ROOT" /bin/sh -c '
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q
+  apt-get upgrade -y -q
   apt-get install -y -q --no-install-recommends ca-certificates curl
   apt-get clean
   rm -rf /var/lib/apt/lists/* /var/log/* /tmp/* /root/.cache
