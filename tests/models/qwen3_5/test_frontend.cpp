@@ -1086,11 +1086,15 @@ int test_selected_template_instruction_prefix() {
 int test_gemma4_text_and_calls_split() {
     const auto gemma = fi::CompiledChatTemplate::resolve(
         "{% for m in messages %}<|turn>{{ m.role }}
-{{ m.content }}"
+{
+        { m.content }}"
         "{% for c in m.tool_calls %}<|tool_call>call:{{ c.function.name }}{}<tool_call|>"
         "{% endfor %}<turn|>
-{% endfor %}{% if add_generation_prompt %}<|turn>model
-{% endif %}");
+{
+        % endfor %}{
+        % if add_generation_prompt %}<|turn>model
+{
+        % endif %}");
     int failures = check(gemma.conventions().tools.format == ninferno::chat::ToolCallFormat::Gemma4,
                          "the test template does not resolve to Gemma 4's tool conventions");
     fi::ChatMessage both = chat_message(ninferno::ChatRole::Assistant, "Let me check.");

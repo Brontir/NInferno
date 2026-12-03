@@ -229,7 +229,8 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
     for (auto& marker : options.cache_markers) {
         if (marker.location == PromptCacheMarkerLocation::MessageBoundary &&
             marker.after_message_count < counts.size()) {
-            marker.after_message_count = static_cast<std::uint32_t>(counts[marker.after_message_count]);
+            marker.after_message_count =
+                static_cast<std::uint32_t>(counts[marker.after_message_count]);
         }
         // A part boundary names its message by a one-based count: a split message's parts are
         // in its text half, the first of the two.
