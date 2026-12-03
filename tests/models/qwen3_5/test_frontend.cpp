@@ -1118,6 +1118,13 @@ int test_gemma4_text_and_calls_split() {
     failures += check(rendered.cache_boundaries.size() == 1 && rendered.cache_boundaries[0] &&
                           *rendered.cache_boundaries[0] == calls_end,
                       "a cache marker after the split message does not land after its calls");
+    // content: "" is a tool-only turn, as content: null: no empty assistant turn before the calls.
+    fi::ChatMessage empty = chat_message(ninferno::ChatRole::Assistant, "");
+    empty.tool_calls      = both.tool_calls;
+    const auto tool_only =
+        gemma.render({chat_message(ninferno::ChatRole::User, "weather?"), empty, tool});
+    failures += check(tool_only.text.find("<|turn>assistant\n<turn|>") == std::string::npos,
+                      "an empty-text assistant message with calls was split");
     return failures;
 }
 

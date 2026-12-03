@@ -376,6 +376,13 @@ int test_parsers() {
          true,
          "",
          {{"read_file", Json{{"path", "a.py"}, {"start_line", 400}, {"status", "pending"}}}}},
+        // A JSON string keeps its commas, brackets and escaped quotes.
+        {ToolCallFormat::Gemma4,
+         "<|tool_call>call:search{\"query\": \"Paris, France\", \"q2\": \"a}]b \\\"x\\\"\"}"
+         "<tool_call|>",
+         true,
+         "",
+         {{"search", Json{{"query", "Paris, France"}, {"q2", "a}]b \"x\""}}}}},
         {ToolCallFormat::Gemma4,
          "<|tool_call>weather{city:<|\"|>Kyiv<|\"|>}<tool_call|>",
          false,

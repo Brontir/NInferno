@@ -2155,6 +2155,14 @@ private:
             if (text[pos] == '{') { return object(); }
             if (text[pos] == '[') { return array(); }
             const std::size_t begin = pos;
+            // A JSON string written in ASCII quotes ("Paris, France") holds its commas and
+            // brackets: the scan skips to its closing quote before it looks for a delimiter.
+            if (text[pos] == '"') {
+                for (++pos; pos < text.size() && text[pos] != '"'; ++pos) {
+                    if (text[pos] == '\\') ++pos;
+                }
+                if (pos < text.size()) ++pos;
+            }
             while (pos < text.size() && text[pos] != ',' && text[pos] != '}' && text[pos] != ']') {
                 ++pos;
             }

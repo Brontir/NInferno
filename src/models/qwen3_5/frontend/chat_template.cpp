@@ -218,8 +218,13 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
         const bool text_dropped = conventions_.reasoning &&
                                   conventions_.reasoning->refuses_text_with_thinking &&
                                   !message.reasoning_content.empty();
+        // Text that is only whitespace (content: "") is a tool-only turn, as content: null is.
+        const bool has_text =
+            std::any_of(message.parts.begin(), message.parts.end(), [](const ChatPart& part) {
+                return part.text.find_first_not_of(" \t\r\n") != std::string::npos;
+            });
         if (i >= after_user && message.role == ChatRole::Assistant && !message.tool_calls.empty() &&
-            !message.parts.empty() && !message.has_media() && !text_dropped) {
+            has_text && !message.has_media() && !text_dropped) {
             ChatMessage text = message;
             text.tool_calls.clear();
             ChatMessage calls = message;
