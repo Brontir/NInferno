@@ -1348,7 +1348,12 @@ inline constexpr std::uint32_t kQuantKldStride    = 2048;
 // on other arches (BF16 KV removes the KV format's rounding; Turing runs the exact route without
 // BF16 tensor cores) was a prediction, checked before use (15.11): Qwen3.5-0.8B's reference on the
 // RTX 3060 (GA10x) against its row (RTX 4070 Ti) +4.6e-7, Qwen3.5-2B's on the RTX 2080 Ti
-// (Turing) against its row (RTX 4060) -5.3e-5.
+// (Turing) against its row (RTX 4060) -5.3e-5. For GB20x the prediction failed (#921: the 4B on
+// the RTX 5090 +1.8e-4), and the cause is the card, not a kernel: the layer dump of the 4B's
+// first window departs first at layer 0's Q8_0 output projection (the rmma tensor-core product;
+// its input is equal), and the Ada build's PTX, JIT-compiled on the RTX 5090, gives the RTX 5090
+// build's bits, while the GA10x, sm_80, Ada and AD104 builds give one another's. The tolerance is
+// not widened to cover it: a GB20x run is checked against a row recorded on GB20x.
 // Beyond it the run is another forward (another file, tokenizer, corpus or a kernel that differs),
 // and its points do not stand for the row's. The check covers the Q8_0 forward alone: a quantized
 // point's decode is its format's kernel on the measuring card's arch, so a model's one-card points
