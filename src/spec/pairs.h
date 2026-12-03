@@ -141,6 +141,15 @@ struct RoundCostEstimate {
 // decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);
 
+// The choices facts_load bounds: those the Engine runs (the served ones where the profile has
+// them, else its own).
+[[nodiscard]] ServedChoices engine_runs(const Profile& profile);
+
+// Whether Profile::joint_scale prices two streams for any choice the Engine runs (engine_runs) at
+// any depth up to its own: false where nothing is (a DFlash block at C >= 2, DECISIONS 54), the
+// case a GPU class's measured table bounds instead (product price_or_measured, #1315).
+[[nodiscard]] bool prices_two_streams(const Profile& profile);
+
 // The one load table every speculation profile runs under (#1315): the joint verify of `facts` (the
 // artifact's own, spec/artifact_round_facts.h, or a measured pair's) priced on `card`'s rates at
 // C = 2..kPricedStreams streams (Profile::joint_scale, plain_step_scale; the launch counts where

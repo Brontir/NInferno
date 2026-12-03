@@ -3503,7 +3503,8 @@ its built-in drafter components and the drafter artifacts beside it, from the co
 in a plan before the artifact exists, the nearest registry pair's (`ResolvedSpeculation::planned_facts`). A named local
 tune that measured its own table keeps it. A table this GPU class measured for the profile (published for this
 class, never another class's, whichever source resolved the profile: `ResolvedSpeculation::class_load`) bounds it
-only where nothing prices: the facts price no joint verify of its choices at two streams (a DFlash block at C >= 2,
+only where nothing prices: the facts price no joint verify at two streams of any choice the Engine runs, at any depth up to its own (the served
+choices where the profile has them, as `facts_load` bounds them: `spec::prices_two_streams`; a DFlash block at C >= 2,
 54: its one-stream excess is not in the facts, its 32+ rows are the T 17-32 band the analyzer does not price yet),
 the card has no rates, the artifact no facts, or no one-request gain is known (`price_or_measured`,
 `measured_or_unpriced`). Where both exist the price decides, the tables being its exam: the A/B found a class table

@@ -202,8 +202,8 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) + ": " + why);
 }
 
-// price_load over `facts`; where it prices no joint verify of any choice the profile runs at two
-// streams (a DFlash drafter's block at C >= 2, DECISIONS 54), this GPU class's measured table
+// price_load over `facts`; where it prices no joint verify of any choice the Engine runs at two
+// streams (spec::prices_two_streams: a DFlash drafter's block at C >= 2, DECISIONS 54), this GPU class's measured table
 // (ResolvedSpeculation::class_load: spec-tune --load, published for this class, never another's)
 // bounds it instead. The price decides wherever it prices (the analyzer the one decision source,
 // the published tables its exam): the #1315 A/B found a class table ahead of it by 3 % (5070 Ti
@@ -212,16 +212,7 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
                        const spec::CardRates& card, const spec::ProposalRows* rows) {
     spec::price_load(resolved.profile, facts, card, rows);
-    const auto& p = resolved.profile;
-    const bool priced =
-        std::any_of(p.joint_scale.begin(), p.joint_scale.end(), [&](const auto& config_scales) {
-            const std::string& label = config_scales.first;
-            const bool runs          = label == p.overall.config.label() ||
-                              label == p.thinking.config.label() ||
-                              label == p.non_thinking.config.label();
-            return runs && config_scales.second.contains(2);
-        });
-    if (priced || resolved.class_load.empty()) { return false; }
+    if (spec::prices_two_streams(resolved.profile) || resolved.class_load.empty()) { return false; }
     resolved.profile.load       = resolved.class_load;
     resolved.profile.load_basis = "measured";
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.class_load) +

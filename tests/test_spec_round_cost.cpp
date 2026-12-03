@@ -758,6 +758,25 @@ int main() {
                        sp::card_rates_of_board(0x2C05).launch_bytes() == 0,
                    "Ada's launch time; Ampere and gb20x none (not fitted)");
         }
+        // The class table's case (#1315): nothing the Engine runs is priced at two streams. The
+        // choices are the served ones where the profile has them, at any depth up to their own.
+        {
+            sp::Profile p;
+            p.overall.config        = sp::SpecConfig::parse("mtp:3");
+            p.joint_scale["mtp:2"] = {{2, 0.9}, {3, 0.8}};
+            expect(sp::prices_two_streams(p), "a shallower depth of the own default is priced");
+            p.joint_scale.erase("mtp:2");
+            p.joint_scale["mtp:3"] = {{3, 0.8}};
+            expect(!sp::prices_two_streams(p), "three streams only: two are not priced");
+            p.joint_scale["mtp:3"][2] = 0.9;
+            sp::ServedChoices served;
+            served.overall.config = sp::SpecConfig::parse("dflash:7");
+            p.served              = served;
+            expect(!sp::prices_two_streams(p),
+                   "the Engine serves DFlash, unpriced at two streams: the own MTP's price is not it");
+            p.joint_scale["dflash:7"] = {{2, 0.95}};
+            expect(sp::prices_two_streams(p), "the served choice priced");
+        }
         // A tune's graph kernels round-trip, and an estimate prices them: more kernels a round,
         // a dearer round.
         {
