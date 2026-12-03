@@ -1154,9 +1154,11 @@ int test_registry_and_corpus() {
                       "lineage lookup");
     // gb203 boards tune apart. The RTX 5070 Ti (70 SMs) has a profile of its SM variant
     // "gb203:70sm" for the GGUF quantizations it was measured on (unsloth UD-IQ3_XXS with the q8
-    // assistant: mtp:4, three deep from two lanes, two from three, three from five); the safetensors and NVFP4 checkpoints keep the gb203 profiles the
-    // RTX 5080 measured for them (the Engine's mtp:3, two lanes three deep), and a 5080 running a GGUF takes
-    // neither the 5070 Ti's nor a gb203 one: the RTX 5060 Ti's (gb206) stands in. Chains as ninferno::gpu_similarity_chain builds them.
+    // assistant: mtp:4, three deep from two lanes, two from three, three from five); the
+    // safetensors and NVFP4 checkpoints keep the gb203 profiles the RTX 5080 measured for them (the
+    // Engine's mtp:3, two lanes three deep), and a 5080 running a GGUF takes neither the 5070 Ti's
+    // nor a gb203 one: the RTX 5060 Ti's (gb206) stands in. Chains as
+    // ninferno::gpu_similarity_chain builds them.
     if (const auto* g26 = registry.by_repo("google/gemma-4-26B-A4B-it")) {
         const GpuKey rtx5080{{"gb203:84sm", "gb203", "sm120", "gb205", "gb202", "gb206", "gb207",
                               "*"},
@@ -1182,10 +1184,10 @@ int test_registry_and_corpus() {
                           "Gemma 4 26B (google) on the RTX 5080: its gb203 profile, 2:3");
         failures += check(google5070ti == google5080,
                           "Gemma 4 26B (google) on the RTX 5070 Ti: the same gb203 profile");
-        failures += check(redhat5070ti != nullptr &&
-                              redhat5070ti->value("gpu_class", "") == "gb203" &&
-                              label(redhat5070ti) == "mtp:3",
-                          "Gemma 4 26B (RedHatAI NVFP4) on the RTX 5070 Ti: its gb203 profile");
+        failures +=
+            check(redhat5070ti != nullptr && redhat5070ti->value("gpu_class", "") == "gb203" &&
+                      label(redhat5070ti) == "mtp:3",
+                  "Gemma 4 26B (RedHatAI NVFP4) on the RTX 5070 Ti: its gb203 profile");
         failures += check(gguf5070ti != nullptr &&
                               gguf5070ti->value("gpu_class", "") == "gb203:70sm" &&
                               label(gguf5070ti) == "mtp:4" &&
@@ -1220,10 +1222,11 @@ int test_registry_and_corpus() {
     } else {
         failures += check(false, "registry has Qwen/Qwen3.8-27B");
     }
-    // gpt-oss-20b was tuned on an RTX 5070 Ti, published for its SM variant "gb203:70sm": the 5070 Ti
-    // runs it as its own (dflash:7, two lanes three deep), an RTX 5080 (no gb203 profile) takes the
-    // RTX 5090's as a stand-in (dflash:7 for both, measured with the q8 DFlash drafter), its published
-    // load table (2:3 for the checkpoint, 2:2 3:5 for the GGUFs) as data; the start prices its own.
+    // gpt-oss-20b was tuned on an RTX 5070 Ti, published for its SM variant "gb203:70sm": the 5070
+    // Ti runs it as its own (dflash:7, two lanes three deep), an RTX 5080 (no gb203 profile) takes
+    // the RTX 5090's as a stand-in (dflash:7 for both, measured with the q8 DFlash drafter), its
+    // published load table (2:3 for the checkpoint, 2:2 3:5 for the GGUFs) as data; the start
+    // prices its own.
     if (const auto* oss = registry.by_repo("openai/gpt-oss-20b")) {
         const GpuKey rtx5080{{"gb203:84sm", "gb203", "sm120", "gb205", "gb202", "gb206", "gb207",
                               "*"},
@@ -1475,9 +1478,10 @@ int test_resolve() {
         Json::array({Json{{"lanes", 2}, {"depth", 2}}, Json{{"lanes", 4}, {"depth", 0}}});
     write(manifest_path(artifact), manifest);
     r = resolve_speculation(artifact, "aaaa", rtx5090, named);
-    failures += check(r.source.starts_with("local tune") &&
-                          r.profile.overall.config.label() == "mtp:3+head" && r.profile.load.empty(),
-                      "a local tune without a table of its own borrows none: the start prices it");
+    failures +=
+        check(r.source.starts_with("local tune") &&
+                  r.profile.overall.config.label() == "mtp:3+head" && r.profile.load.empty(),
+              "a local tune without a table of its own borrows none: the start prices it");
     manifest["profiles"][1].erase("load");
     write(manifest_path(artifact), manifest);
     r = resolve_speculation(artifact, "aaaa", pro6000, named);

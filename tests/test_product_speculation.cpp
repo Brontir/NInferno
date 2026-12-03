@@ -549,20 +549,20 @@ int main() {
             p.load_basis       = "measured";
             p.load             = sp::parse_load("2:0");
             const auto at_home = ninferno::product::served_head_fallback(subject_of(p), false);
-            failures += check(at_home && engine_label(*at_home) == "2:0" &&
-                                  at_home->load_basis == "none",
-                              "beside a measured table the head stays unpriced: " +
-                                  (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
-                                           : std::string("none")));
+            failures +=
+                check(at_home && engine_label(*at_home) == "2:0" && at_home->load_basis == "none",
+                      "beside a measured table the head stays unpriced: " +
+                          (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
+                                   : std::string("none")));
             p.load_basis = "facts";
             p.load.clear();
             p.joint_scale.clear();
             const auto literal = ninferno::product::served_head_fallback(subject_of(p), false);
-            failures += check(literal && engine_label(*literal) == "2:0" &&
-                                  literal->load_basis == "none",
-                              "the head unpriced without the facts' price: " +
-                                  (literal ? engine_label(*literal) + "/" + literal->load_basis
-                                           : std::string("none")));
+            failures +=
+                check(literal && engine_label(*literal) == "2:0" && literal->load_basis == "none",
+                      "the head unpriced without the facts' price: " +
+                          (literal ? engine_label(*literal) + "/" + literal->load_basis
+                                   : std::string("none")));
         }
         // (v) The pool rule (#777) prices the head's pool against plain decode's over DECISIONS
         // 73's mix: 20 short requests as the user's chats (2048 + 512 tokens, held by KV tokens)
