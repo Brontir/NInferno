@@ -24,6 +24,7 @@
 //   3. nothing: the engine's model-free fallback (prompt lookup) or plain decode.
 
 #include "spec/profile.h"
+#include "spec/round_cost.h"
 
 #include <filesystem>
 #include <map>
