@@ -204,14 +204,21 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
     if (conventions_.tools.format != chat::ToolCallFormat::Gemma4) {
         return render_retrying(messages, options, control);
     }
+    // Only the turn after the last user message: an earlier one is closed by the user turn that
+    // follows it, and its reasoning shows (preserve_thinking) only on a message with tool calls.
+    std::size_t after_user = 0;
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        if (messages[i].role == ChatRole::User) after_user = i + 1;
+    }
     std::vector<ChatMessage> split;
     std::vector<std::size_t> counts{0}; // counts[c]: split messages for the first c given ones
-    for (const auto& message : messages) {
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        const auto& message = messages[i];
         // A turn whose text the template drops for its reasoning (render_retrying) stays whole.
         const bool text_dropped = conventions_.reasoning &&
                                   conventions_.reasoning->refuses_text_with_thinking &&
                                   !message.reasoning_content.empty();
-        if (message.role == ChatRole::Assistant && !message.tool_calls.empty() &&
+        if (i >= after_user && message.role == ChatRole::Assistant && !message.tool_calls.empty() &&
             !message.parts.empty() && !message.has_media() && !text_dropped) {
             ChatMessage text = message;
             text.tool_calls.clear();
@@ -226,6 +233,7 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
         counts.push_back(split.size());
     }
     if (split.size() == messages.size()) return render_retrying(messages, options, control);
+    const ChatRenderOptions given = options;
     for (auto& marker : options.cache_markers) {
         if (marker.location == PromptCacheMarkerLocation::MessageBoundary &&
             marker.after_message_count < counts.size()) {
@@ -240,7 +248,13 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
                 static_cast<std::uint32_t>(counts[marker.after_message_count - 1] + 1);
         }
     }
-    RenderedChat result = render_retrying(split, options, control);
+    RenderedChat result;
+    try {
+        result = render_retrying(split, options, control);
+    } catch (const RequestError&) { throw; } catch (const std::invalid_argument&) {
+        // A template that refuses two assistant messages in a row renders the request as given.
+        return render_retrying(messages, given, control);
+    }
     std::vector<std::optional<std::size_t>> boundaries(messages.size() + 1);
     for (std::size_t c = 0; c < boundaries.size(); ++c) {
         if (counts[c] < result.message_boundaries.size()) {
