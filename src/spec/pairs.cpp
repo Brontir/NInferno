@@ -1486,7 +1486,7 @@ std::vector<LoadExamRow> load_exam(const Registry& registry) {
                 if (r.is_string()) { repos.push_back(r.get<std::string>()); }
             }
             if (repos.empty()) { repos = model.repos; }
-            row.target_repo = model.id + " " + (repos.empty() ? std::string() : repos.front());
+            row.target_repo  = model.id + " " + (repos.empty() ? std::string() : repos.front());
             const auto board = boards.find(row.gpu);
             const CardRates card =
                 board != boards.end() ? card_rates_of_board(board->second) : CardRates{};
@@ -1495,13 +1495,15 @@ std::vector<LoadExamRow> load_exam(const Registry& registry) {
                 out.push_back(row);
                 continue;
             }
-            const std::string mode = measured.overall.config.enabled()
-                                         ? mode_name(measured.overall.config.mode)
-                                         : std::string();
+            const std::string mode    = measured.overall.config.enabled()
+                                            ? mode_name(measured.overall.config.mode)
+                                            : std::string();
             const MeasuredPair* facts = nullptr;
             for (const auto& pair : registry.pairs()) {
-                if (!pair.round_facts || mode.empty() || !pair.round_facts->drafters.contains(mode) ||
-                    std::find(repos.begin(), repos.end(), repo_of(pair.target_repo)) == repos.end()) {
+                if (!pair.round_facts || mode.empty() ||
+                    !pair.round_facts->drafters.contains(mode) ||
+                    std::find(repos.begin(), repos.end(), repo_of(pair.target_repo)) ==
+                        repos.end()) {
                     continue;
                 }
                 const bool here = pair.tune.key.gpu.starts_with(row.gpu);
