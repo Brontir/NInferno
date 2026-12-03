@@ -7,7 +7,7 @@
 One stream, 45.9 tok/s:
 
 ```bash
-ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters --spec dflash --draft-tokens 7
+ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters
 ```
 
 8 concurrent chats, 120 tok/s over all streams:

@@ -7,7 +7,7 @@
 One stream, 88.7 tok/s:
 
 ```bash
-ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3
+ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
 8 concurrent chats, 134 tok/s over all streams:
