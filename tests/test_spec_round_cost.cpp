@@ -783,6 +783,12 @@ int main() {
             p.thinking.config = sp::SpecConfig::parse("dflash2:7");
             expect(!sp::prices_two_streams(p),
                    "an MTP default beside an unpriced DFlash2 thinking choice counts as priced");
+            // A choice whose drafter the facts lack is not served: it does not count
+            // (runnable_of, as price_load prices; Opus on #1327).
+            sp::RoundFacts mtp_only;
+            mtp_only.drafters["mtp"] = {};
+            expect(sp::prices_two_streams(sp::runnable_of(p, mtp_only)),
+                   "a DFlash2 choice whose drafter the facts lack still counts");
             p.joint_scale["dflash2:7"] = {{2, 0.9}};
             expect(sp::prices_two_streams(p), "every choice priced at two streams");
         }

@@ -151,6 +151,10 @@ struct RoundCostEstimate {
 // bounds instead (product price_or_measured, #1315, #1321).
 [[nodiscard]] bool prices_two_streams(const Profile& profile);
 
+// `profile` with the choices whose drafter `facts` do not hold switched off (an unreadable
+// sidecar: not served, product served_of), as price_load prices it.
+[[nodiscard]] Profile runnable_of(const Profile& profile, const RoundFacts& facts);
+
 // The one load table every speculation profile runs under (#1315): the joint verify of `facts` (the
 // artifact's own, spec/artifact_round_facts.h, or a measured pair's) priced on `card`'s rates at
 // C = 2..kPricedStreams streams (Profile::joint_scale, plain_step_scale; the launch counts where

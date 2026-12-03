@@ -214,7 +214,11 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
                        const spec::CardRates& card, const spec::ProposalRows* rows) {
     spec::price_load(resolved.profile, facts, card, rows);
-    if (spec::prices_two_streams(resolved.profile) || resolved.class_load.empty()) { return false; }
+    // Over the choices the facts can run (price_load's), not one it dropped (Opus on #1327).
+    if (spec::prices_two_streams(spec::runnable_of(resolved.profile, facts)) ||
+        resolved.class_load.empty()) {
+        return false;
+    }
     resolved.profile.load       = resolved.class_load;
     resolved.profile.load_basis = "measured";
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.class_load) +
