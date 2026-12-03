@@ -1,6 +1,6 @@
 # How to launch each model
 
-The fastest measured command for each model on each GPU, by workload: one chat at a time, a server under many concurrent requests (superscript = requests), and decode after a long prompt (its length in thousands of tokens). A command without `--spec` runs `--spec auto`, as measured; `--spec none` or a fixed depth is a setting that measured faster than auto there. Generated from the measurements ([all GPUs and models](README.md)).
+The fastest measured command for each model on each GPU, by workload: one chat at a time, a server under many concurrent requests (superscript = requests), and decode after a long prompt (its prompt set, about 20-23 thousand tokens). A command without `--spec` runs `--spec auto`, as measured; `--spec none` or a fixed depth measured fastest of the settings tried there. Generated from the measurements ([all GPUs and models](README.md)).
 
 After a long prompt, gpt-oss-20b decoded fastest without speculation on every GPU measured: start with `--spec none` for long prompts.
 

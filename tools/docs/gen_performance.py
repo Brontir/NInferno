@@ -189,7 +189,7 @@ def command(r, concurrency, context=False):
         parts.append("--with-drafters")
     if r.get("spec") in ("none", "", None):
         parts.append("--spec none")
-    elif r["spec"] != "auto" and r.get("draft_tokens") and "--spec" in flags:
+    elif r["spec"] != "auto" and r.get("draft_tokens") and re.search(r"--spec\s", flags):
         parts.append(f"--spec {r['spec']} --draft-tokens {r['draft_tokens']}")
         if "--lm-head-draft" in flags:
             parts.append("--lm-head-draft")
@@ -425,9 +425,9 @@ def page_launch(gpus, models, speed):
     lines = ["# How to launch each model", "",
              "The fastest measured command for each model on each GPU, by workload: one chat at a time, a "
              "server under many concurrent requests (superscript = requests), and decode after a long "
-             "prompt (its length in thousands of tokens). A command without `--spec` runs `--spec auto`, "
-             "as measured; `--spec none` or a fixed depth is a setting that measured faster than auto "
-             "there. Generated from the measurements ([all GPUs and models](README.md)).", ""]
+             "prompt (its prompt set, about 20-23 thousand tokens). A command without `--spec` runs `--spec auto`, "
+             "as measured; `--spec none` or a fixed depth measured fastest of the "
+             "settings tried there. Generated from the measurements ([all GPUs and models](README.md)).", ""]
     rows, recs, plain_long = [], [], []
     for m in sort_present(models, {k[1] for k in speed}):
         present = sort_present(gpus, {k[0] for k in speed if k[1] == m})
