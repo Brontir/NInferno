@@ -557,14 +557,15 @@ int main() {
             // MTP by default with a drafter for thinking (#1321, the 5070 Ti's Qwen3.8 27B): the
             // head stands in where the server built that drafter, not where it built the MTP.
             {
-                namespace pr        = ninferno::product;
-                sp::Profile mixed   = p;
-                mixed.overall       = chosen("mtp:3", "mtp", 2.0);
-                mixed.non_thinking  = mixed.overall;
-                mixed.thinking      = chosen("dflash2:7", "dflash2", 2.0);
-                const auto subject  = subject_of(mixed);
-                failures += check(pr::served_head_fallback(subject, false, sp::Mode::DFlash2).has_value(),
-                                  "no head where the thinking drafter was built");
+                namespace pr       = ninferno::product;
+                sp::Profile mixed  = p;
+                mixed.overall      = chosen("mtp:3", "mtp", 2.0);
+                mixed.non_thinking = mixed.overall;
+                mixed.thinking     = chosen("dflash2:7", "dflash2", 2.0);
+                const auto subject = subject_of(mixed);
+                failures +=
+                    check(pr::served_head_fallback(subject, false, sp::Mode::DFlash2).has_value(),
+                          "no head where the thinking drafter was built");
                 failures += check(!pr::served_head_fallback(subject, false, sp::Mode::Mtp),
                                   "a head where the MTP was built");
                 failures += check(!pr::served_head_fallback(subject, false),

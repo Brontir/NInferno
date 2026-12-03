@@ -865,11 +865,11 @@ fit_fallbacks(const SpeculationSubject& subject, const ServedSpeculation& refuse
     return std::nullopt;
 }
 
-PoolDecision
-pool_rule(const SpeculationSubject& subject, bool per_request, std::uint32_t with_drafter,
-          std::uint32_t concurrency, const std::function<PoolSize()>& plain_pool,
-          const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
-          std::optional<spec::Mode> running) {
+PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
+                       std::uint32_t with_drafter, std::uint32_t concurrency,
+                       const std::function<PoolSize()>& plain_pool,
+                       const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
+                       std::optional<spec::Mode> running) {
     PoolDecision out;
     if (with_drafter == 0 || with_drafter >= concurrency) { return out; }
     const PoolSize plain = plain_pool();
