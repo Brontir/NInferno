@@ -207,8 +207,8 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
     const auto unpriced = [&](const std::string& why) {
         resolved.profile.load       = {spec::LoadBound{.lanes = 2, .depth = 0}};
         resolved.profile.load_basis = "none";
-        resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
-                                 ": " + why);
+        resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) + ": " +
+                                 why);
     };
     try {
         const artifact::Reader target(artifact);
@@ -219,7 +219,7 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
         }
         std::vector<const artifact::Directory*> separate;
         for (const auto& reader : attached) { separate.push_back(&reader.directory()); }
-        const auto facts = spec::artifact_round_facts(target.directory(), separate);
+        const auto facts           = spec::artifact_round_facts(target.directory(), separate);
         const spec::CardRates card = spec::card_rates(gpu);
         if (!facts) { return unpriced("the artifact's round facts are not readable"); }
         if (!card.known()) { return unpriced("this GPU's rates are not in the facts table"); }

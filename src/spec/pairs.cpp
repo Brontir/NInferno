@@ -349,10 +349,10 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
                         priced = false;
                         break;
                     }
-                    one += *joint_round_cost(facts, config, lab.kappa(), rows,
-                                             lab.launch_bytes(), section, 1, lab.mma_tiles);
-                    joint += *joint_round_cost(facts, config, lab.kappa(), rows,
-                                               lab.launch_bytes(), section, streams, lab.mma_tiles);
+                    one += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
+                                             section, 1, lab.mma_tiles);
+                    joint += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
+                                               section, streams, lab.mma_tiles);
                 }
                 if (priced) { by_streams[streams] = one / joint; }
             }
