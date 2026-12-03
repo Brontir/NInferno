@@ -256,6 +256,10 @@ echo "{\"engines\": [$engines]}" > "$STAGE/share/ninferno/engines.json"
 system_lib='^(linux-vdso|ld-linux|libc|libm|libdl|librt|libpthread|libresolv|libutil|libcuda|libnvidia)[.-]'
 mkdir -p "$STAGE/lib"
 for exe in "$STAGE"/bin/*; do
+  # ELF programs only: a resumed package's bin/ already holds the shell scripts installed below
+  # (ninferno-start, ninferno-kit, ninferno-update), and ldd on one exits 1, which pipefail and
+  # set -e turn into a silent stop.
+  [ "$(head -c 4 "$exe")" = $'\x7fELF' ] || continue
   LD_LIBRARY_PATH="$FFMPEG/lib" ldd "$exe" 2> /dev/null | awk '$2 == "=>" && $3 ~ /^\// {print $3}'
 done | sort -u | while read -r lib; do
   base=$(basename "$lib")

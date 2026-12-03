@@ -27,5 +27,7 @@ mkdir -p "$tmp/x" "$LIB_DIR" "$LICENSE_DIR"
 tar -xzf "$archive" -C "$tmp/x"
 install -m 0755 "$tmp/x/$LIB" "$LIB_DIR/"
 cp "$tmp/x/LICENSE" "$LICENSE_DIR/LICENSE"
+# Replaced, not merged: cp -r into an existing third_party (a resumed package) nests a second copy.
+rm -rf "$LICENSE_DIR/third_party"
 [ -d "$tmp/x/licenses" ] && cp -r "$tmp/x/licenses" "$LICENSE_DIR/third_party"
 echo "pdfium $TAG ($PLATFORM) -> $LIB_DIR/$(basename "$LIB")"
