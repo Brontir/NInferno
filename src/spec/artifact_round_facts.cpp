@@ -165,8 +165,8 @@ std::int32_t block_of(const Json& config) {
 
 } // namespace
 
-std::optional<RoundFacts> artifact_round_facts(const Directory& dir,
-                                               std::span<const artifact::Directory* const> separate) {
+std::optional<RoundFacts>
+artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* const> separate) {
     // The target: "text", else the one component that names no target and is no drafter (a built-in
     // DFlash component records no target either).
     const auto drafter_name = [](std::string_view n) {
@@ -239,7 +239,8 @@ std::optional<RoundFacts> artifact_round_facts(const Directory& dir,
         DraftFacts d;
         std::string mode;
         if (type == "dflash" || type == "gemma4_dflash") {
-            // The target's head scores the drafted rows once a round (models/speculation/dflash.cpp).
+            // The target's head scores the drafted rows once a round
+            // (models/speculation/dflash.cpp).
             d.pass = pass_of(without_head(all, own_head), config);
             d.rows = block_of(config);
             if (d.rows == 0) { continue; }
