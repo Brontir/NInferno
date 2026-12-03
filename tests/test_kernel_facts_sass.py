@@ -882,6 +882,30 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(kernel_facts.name_batches(names, batch=0), [names])
         self.assertEqual(kernel_facts.name_batches(["a" * 50], batch=4, max_chars=10), [["a" * 50]])
 
+    def test_sass_batches_run_in_parallel_and_read_in_order(self):
+        # The batches run several at a time, a later one may finish first; the lines come back in
+        # batch order, and a failed batch still fails the pass.
+        import time
+        names = [f"_Zk{i}" for i in range(10)]
+        run, cuda_tool = kernel_facts.subprocess.run, kernel_facts.cuda_tool
+
+        def fake_run(command, stdout, stderr, **kwargs):
+            chunk = command[command.index("-fun") + 1]
+            time.sleep(0.05 if chunk.startswith("_Zk0") else 0)  # the first batch ends last
+            if "_Zk9" in chunk and "fail" in command:
+                stderr.write("boom")
+                return kernel_facts.subprocess.CompletedProcess(command, 1)
+            stdout.write("".join(f"Function : {n}\n" for n in chunk.split(",")))
+            return kernel_facts.subprocess.CompletedProcess(command, 0)
+        kernel_facts.subprocess.run, kernel_facts.cuda_tool = fake_run, lambda name, cuda_bin: "cuobjdump"
+        try:
+            lines = list(kernel_facts.sass_lines("b", None, "89", names=names, batch=3, jobs=4))
+            self.assertEqual(lines, [f"Function : {n}\n" for n in names])
+            with self.assertRaises(SystemExit):
+                list(kernel_facts.sass_lines("fail", None, "89", names=names, batch=3, jobs=4))
+        finally:
+            kernel_facts.subprocess.run, kernel_facts.cuda_tool = run, cuda_tool
+
     def test_key_tiles(self):
         self.assertEqual(kernel_facts.key_tiles(("D", 4, 1, 2, 4, 1, 0, 0, 0)), 8)
         self.assertEqual(kernel_facts.key_tiles(("D", 4, 1, 2, 4, 1, 2, 0, 0)), 16)

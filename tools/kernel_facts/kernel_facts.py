@@ -23,8 +23,8 @@ The binary is the linked executable or shared library (any program that links ni
 under relocatable device code the per-unit objects report no shared memory and a smaller stack
 for a kernel, the device link decides them. `cuobjdump` and `cu++filt` come from the CUDA
 toolkit's bin directory (--cuda-bin, else the directory of `nvcc` on PATH, else CUDA_PATH). The
-SASS pass disassembles the register-MMA kernels in batches (--sass-batch; about ten minutes for
-an engine's 2400 kernels, 1.5 GB of memory) and keeps only their loops; --sass-dump reads a saved
+SASS pass disassembles the register-MMA kernels in batches (--sass-batch; 1.5 GB of memory
+each, several at once: sass_jobs, NINFERNO_SASS_JOBS) and keeps only their loops; --sass-dump reads a saved
 `cuobjdump -sass` instead, --no-sass leaves the loop columns out (a resources-only check).
 
 A kernel's key: the decoder type, the schedule's template arguments (warps_m, warps_k, m_tiles,
@@ -51,6 +51,7 @@ snapshot has no section for is named and not checked.
 """
 
 import argparse
+import concurrent.futures
 import hashlib
 import os
 import re
@@ -684,42 +685,73 @@ def name_batches(names, batch=SASS_BATCH, max_chars=SASS_BATCH_CHARS):
     return out
 
 
-def sass_lines(binary, cuda_bin, arch, sass_dump=None, names=None, batch=SASS_BATCH):
-    """The lines of `cuobjdump -sass` for one image of the binary, streamed, or of a saved dump.
+def sass_jobs():
+    """How many cuobjdump batches run at once: NINFERNO_SASS_JOBS, else one per two CPU threads,
+    at most one per 2 GB of available memory (a batch holds about 1.5 GB), between 1 and 16."""
+    if os.environ.get("NINFERNO_SASS_JOBS"):
+        return max(1, int(os.environ["NINFERNO_SASS_JOBS"]))
+    jobs = max(1, (os.cpu_count() or 2) // 2)
+    try:
+        with open("/proc/meminfo") as f:
+            free = next(int(line.split()[1]) for line in f if line.startswith("MemAvailable:"))
+        jobs = min(jobs, max(1, free // (2 << 20)))
+    except (OSError, StopIteration, ValueError):
+        jobs = min(jobs, 4)
+    return min(jobs, 16)
+
+
+def run_sass(command, binary):
+    """One cuobjdump -sass run whose output goes to a temporary file (returned, at its start)."""
+    out = tempfile.TemporaryFile(mode="w+", errors="replace")
+    # stderr goes to a file, not a pipe: a pipe nobody drains would stall cuobjdump once its
+    # warnings (a function absent from one image) fill it.
+    with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
+        try:
+            code = subprocess.run(command, stdout=out, stderr=errors, text=True,
+                                  errors="replace").returncode
+        except OSError as error:
+            out.close()
+            fail(f"cannot run cuobjdump ({error}); the command line was "
+                 f"{len(' '.join(command))} characters")
+        if code != 0:
+            out.close()
+            errors.seek(0)
+            fail(f"cuobjdump -sass failed on {binary}: {errors.read().strip()[:400]}")
+    out.seek(0)
+    return out
+
+
+def sass_lines(binary, cuda_bin, arch, sass_dump=None, names=None, batch=SASS_BATCH, jobs=None):
+    """The lines of `cuobjdump -sass` for one image of the binary, or of a saved dump.
     With `names` (the mangled functions wanted) and a batch size, cuobjdump is run per batch with
     --function: disassembling a whole linked image at once holds the image's worth of state
     (nvdisasm took 26 GB on a 370 MB relocatable sm_75 binary and was killed on a 30 GB host),
-    per batch it stays near 1.5 GB at about a quarter of a second per function; batch 0 streams
-    the whole image in one run (faster where the memory is there)."""
+    per batch it stays near 1.5 GB at about a quarter of a second per function, nearly all of it
+    one nvdisasm start per function on one thread; so the batches run `jobs` at a time
+    (sass_jobs()) and their outputs are read back in batch order. Batch 0 streams the whole
+    image in one run (faster where the memory is there)."""
     if sass_dump:
         with open(sass_dump, errors="replace") as f:
             yield from f
         return
     tool = cuda_tool("cuobjdump", cuda_bin)
-    batches = [None] if not names or batch <= 0 else name_batches(names, batch)
-    for chunk in batches:
-        command = [tool, "-sass", "-arch", arch]
-        if chunk is not None:
-            command += ["-fun", ",".join(chunk)]
-        command.append(binary)
-        # stderr goes to a file, not a pipe: a pipe nobody drains while the dump streams would
-        # stall cuobjdump once its warnings (a function absent from one image) fill it.
-        with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
-            try:
-                proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True,
-                                        errors="replace", bufsize=1 << 20)
-            except OSError as error:
-                fail(f"cannot run cuobjdump ({error}); the command line was "
-                     f"{len(' '.join(command))} characters")
-            try:
-                yield from proc.stdout
-            finally:
-                if proc.poll() is None:  # the consumer stopped early: do not leave the dump running
-                    proc.kill()
-                code = proc.wait()
-            errors.seek(0)
-            if code != 0:
-                fail(f"cuobjdump -sass failed on {binary}: {errors.read().strip()[:400]}")
+    if not names or batch <= 0:
+        out = run_sass([tool, "-sass", "-arch", arch, binary], binary)
+        with out:
+            yield from out
+        return
+    commands = [[tool, "-sass", "-arch", arch, "-fun", ",".join(chunk), binary]
+                for chunk in name_batches(names, batch)]
+    jobs = min(jobs or sass_jobs(), len(commands))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(run_sass, command, binary) for command in commands]
+        try:
+            for future in futures:
+                with future.result() as out:
+                    yield from out
+        finally:
+            for future in futures:
+                future.cancel()
 
 
 def calls_emulated_mma(keys):
