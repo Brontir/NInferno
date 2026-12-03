@@ -1114,6 +1114,13 @@ int test_gemma4_text_and_calls_split() {
     failures +=
         check(earlier.text.find("Let me check.<|tool_call>call:weather{}") != std::string::npos,
               "a text-and-calls message before the last user message was split");
+    // A late system instruction closes the turn as a user message does (and is demoted to one
+    // where the template refuses it there): the message before it renders as given.
+    const auto instructed = gemma.render({chat_message(ninferno::ChatRole::User, "weather?"), both,
+                                          tool, chat_message(ninferno::ChatRole::System, "brief")});
+    failures +=
+        check(instructed.text.find("Let me check.<|tool_call>call:weather{}") != std::string::npos,
+              "a text-and-calls message before a late system message was split");
     const auto calls_end = rendered.text.find("<|turn>tool");
     failures += check(rendered.cache_boundaries.size() == 1 && rendered.cache_boundaries[0] &&
                           *rendered.cache_boundaries[0] == calls_end,

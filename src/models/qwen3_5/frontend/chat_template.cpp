@@ -206,9 +206,16 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
     }
     // Only the turn after the last user message: an earlier one is closed by the user turn that
     // follows it, and its reasoning shows (preserve_thinking) only on a message with tool calls.
+    // A late system or developer message closes the model's turn too (rendered as its own turn,
+    // or demoted to a user message where the template refuses it there: render_retrying), so the
+    // cutoff counts it as the user's (codex on #1323).
     std::size_t after_user = 0;
+    bool began             = false;
     for (std::size_t i = 0; i < messages.size(); ++i) {
-        if (messages[i].role == ChatRole::User) after_user = i + 1;
+        const ChatRole role = messages[i].role;
+        const bool instruction = role == ChatRole::System || role == ChatRole::Developer;
+        if (role == ChatRole::User || (instruction && began)) after_user = i + 1;
+        if (!instruction) began = true;
     }
     std::vector<ChatMessage> split;
     std::vector<std::size_t> counts{0}; // counts[c]: split messages for the first c given ones
