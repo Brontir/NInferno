@@ -1102,10 +1102,10 @@ int test_gemma4_text_and_calls_split() {
          .location            = ninferno::PromptCacheMarkerLocation::MessageBoundary});
     const auto rendered =
         gemma.render({chat_message(ninferno::ChatRole::User, "weather?"), both, tool}, options);
-    failures += check(
-        rendered.text.find("<|turn>assistant\nLet me check.<turn|>\n"
-                           "<|turn>assistant\n<|tool_call>call:weather{}") != std::string::npos,
-        "Gemma 4 text and calls were not split into two assistant messages");
+    failures += check(rendered.text.find("<|turn>assistant\nLet me check.<turn|>\n"
+                                         "<|turn>assistant\n<|tool_call>call:weather{}") !=
+                          std::string::npos,
+                      "Gemma 4 text and calls were not split into two assistant messages");
     failures += check(rendered.message_boundaries.size() == 4,
                       "message boundaries do not keep the request's count");
     // Before the last user message the turn is closed by the user's: it renders as given.
