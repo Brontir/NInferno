@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 289,
+  "version": 293,
   "published": "2026-12-03",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -2271,71 +2271,71 @@
         {
           "applies_to": [],
           "default": {
-            "acceptance": 0.5849511313428839,
-            "config": "mtp:5",
+            "acceptance": 0.6468441064638784,
+            "config": "mtp:4",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.8280229194592257,
-            "plain_tok_s": 62.6911147401312,
-            "speedup": 2.198351228232763,
-            "tok_s": 137.8170890882485,
-            "tokens_per_round": 4.076760563380281
+            "floor_tokens_per_round": 1.5302714350801196,
+            "plain_tok_s": 65.9643321714926,
+            "speedup": 2.3063071315002275,
+            "tok_s": 152.13400971176327,
+            "tokens_per_round": 3.7670787247885493
           },
           "gpu": "NVIDIA GeForce RTX 2080 Ti",
           "gpu_class": "tu102",
-          "measured_on": "gemma-4-12b-it (unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact, q8 assistant), NVIDIA GeForce RTX 2080 Ti, built-in corpus",
-          "measured_at": "2026-10-27",
+          "measured_on": "unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 2080 Ti, built-in corpus",
+          "measured_at": "2026-12-03",
           "non_thinking": {
-            "acceptance": 0.5275395464074709,
-            "config": "mtp:5",
+            "acceptance": 0.5971762629605118,
+            "config": "mtp:4",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.8311776942495186,
-            "plain_tok_s": 62.788520614815255,
-            "speedup": 2.094796865125176,
-            "tok_s": 131.5291961497625,
-            "tokens_per_round": 3.8101522842639595
+            "floor_tokens_per_round": 1.532305175980806,
+            "plain_tok_s": 65.99530973503427,
+            "speedup": 2.285650544807145,
+            "tok_s": 150.84221565059735,
+            "tokens_per_round": 3.590430622009569
           },
           "portable": {
             "default": {
-              "acceptance": 0.5849511313428839,
-              "config": "mtp:5",
-              "drafter": "assistant",
-              "floor_tokens_per_round": 1.8280229194592257,
-              "plain_tok_s": 62.6911147401312,
-              "speedup": 2.198351228232763,
-              "tok_s": 137.8170890882485,
-              "tokens_per_round": 4.076760563380281
-            },
-            "non_thinking": {
-              "acceptance": 0.5841111352289994,
+              "acceptance": 0.6468441064638784,
               "config": "mtp:4",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.7233382918946651,
-              "plain_tok_s": 62.788520614815255,
-              "speedup": 2.0621516269365134,
-              "tok_s": 129.4794499387781,
-              "tokens_per_round": 3.531514581373471
+              "floor_tokens_per_round": 1.5302714350801196,
+              "plain_tok_s": 65.9643321714926,
+              "speedup": 2.3063071315002275,
+              "tok_s": 152.13400971176327,
+              "tokens_per_round": 3.7670787247885493
+            },
+            "non_thinking": {
+              "acceptance": 0.5971762629605118,
+              "config": "mtp:4",
+              "drafter": "assistant",
+              "floor_tokens_per_round": 1.532305175980806,
+              "plain_tok_s": 65.99530973503427,
+              "speedup": 2.285650544807145,
+              "tok_s": 150.84221565059735,
+              "tokens_per_round": 3.590430622009569
             },
             "thinking": {
-              "acceptance": 0.7205220522052205,
+              "acceptance": 0.7417127071823204,
               "config": "mtp:5",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.8188469775326064,
-              "plain_tok_s": 62.40070202287393,
-              "speedup": 2.5783670810920216,
-              "tok_s": 160.89191593281046,
-              "tokens_per_round": 4.680459770114942
+              "floor_tokens_per_round": 1.585204126891513,
+              "plain_tok_s": 65.38123503855299,
+              "speedup": 3.0208932169238065,
+              "tok_s": 197.50972944206583,
+              "tokens_per_round": 4.78169014084507
             }
           },
-          "source": "spec-tune 2026-10-27T18:47:49Z (ninferno-spec-1, 314 s)",
+          "source": "spec-tune 2026-12-03T13:22:30Z (ninferno-spec-1, 285 s)",
           "thinking": {
-            "acceptance": 0.7205220522052205,
+            "acceptance": 0.7417127071823204,
             "config": "mtp:5",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.8188469775326064,
-            "plain_tok_s": 62.40070202287393,
-            "speedup": 2.5783670810920216,
-            "tok_s": 160.89191593281046,
-            "tokens_per_round": 4.680459770114942
+            "floor_tokens_per_round": 1.585204126891513,
+            "plain_tok_s": 65.38123503855299,
+            "speedup": 3.0208932169238065,
+            "tok_s": 197.50972944206583,
+            "tokens_per_round": 4.78169014084507
           },
           "load": [
             {
@@ -2345,10 +2345,14 @@
             {
               "depth": 1,
               "lanes": 3
+            },
+            {
+              "depth": 3,
+              "lanes": 5
             }
           ],
-          "load_measured_on": "gemma-4-12b-it (unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact, q8 assistant), NVIDIA GeForce RTX 2080 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 2080 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-27T19:03:15Z",
-          "revision": "3469302c0749"
+          "load_measured_on": "unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 2080 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 2080 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:35:14Z",
+          "revision": "8e0ba70e3660"
         },
         {
           "applies_to": [],
@@ -3711,71 +3715,71 @@
         {
           "applies_to": [],
           "default": {
-            "acceptance": 0.4684250026803903,
-            "config": "dflash2:7",
-            "drafter": "dflash2",
-            "floor_tokens_per_round": 1.6814366217451102,
-            "plain_tok_s": 28.067773758081152,
-            "speedup": 2.507671023728485,
-            "tok_s": 70.38474295370688,
-            "tokens_per_round": 4.226735598227474
+            "acceptance": 0.0,
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0,
+            "plain_tok_s": 46.196857293112274,
+            "speedup": 1.0,
+            "tok_s": 46.196857293112274,
+            "tokens_per_round": 1.0
           },
           "gpu": "NVIDIA GeForce RTX 2080 Ti",
           "gpu_class": "tu102",
-          "measured_on": "q38_iq2xxs_dflash2.ninferno, context 8192, kv int8, NVIDIA GeForce RTX 2080 Ti, greedy, built-in corpus",
-          "measured_at": "2026-10-12",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact, NVIDIA GeForce RTX 2080 Ti, built-in corpus",
+          "measured_at": "2026-12-03",
           "non_thinking": {
-            "acceptance": 0.4368088467614534,
-            "config": "dflash2:7",
-            "drafter": "dflash2",
-            "floor_tokens_per_round": 1.675073404074519,
-            "plain_tok_s": 28.105982002291036,
-            "speedup": 2.4304298652503715,
-            "tok_s": 68.30961805055757,
-            "tokens_per_round": 4.008705114254624
+            "acceptance": 0.0,
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0,
+            "plain_tok_s": 46.19553390258384,
+            "speedup": 1.0,
+            "tok_s": 46.19553390258384,
+            "tokens_per_round": 1.0
           },
           "portable": {
             "default": {
-              "acceptance": 0.4684250026803903,
-              "config": "dflash2:7",
-              "drafter": "dflash2",
-              "floor_tokens_per_round": 1.6814366217451102,
-              "plain_tok_s": 28.067773758081152,
-              "speedup": 2.507671023728485,
-              "tok_s": 70.38474295370688,
-              "tokens_per_round": 4.226735598227474
+              "acceptance": 0.0,
+              "config": "plain",
+              "drafter": "",
+              "floor_tokens_per_round": 0.0,
+              "plain_tok_s": 46.196857293112274,
+              "speedup": 1.0,
+              "tok_s": 46.196857293112274,
+              "tokens_per_round": 1.0
             },
             "non_thinking": {
-              "acceptance": 0.4368088467614534,
-              "config": "dflash2:7",
-              "drafter": "dflash2",
-              "floor_tokens_per_round": 1.675073404074519,
-              "plain_tok_s": 28.105982002291036,
-              "speedup": 2.4304298652503715,
-              "tok_s": 68.30961805055757,
-              "tokens_per_round": 4.008705114254624
+              "acceptance": 0.0,
+              "config": "plain",
+              "drafter": "",
+              "floor_tokens_per_round": 0.0,
+              "plain_tok_s": 46.19553390258384,
+              "speedup": 1.0,
+              "tok_s": 46.19553390258384,
+              "tokens_per_round": 1.0
             },
             "thinking": {
-              "acceptance": 0.5352018685352019,
+              "acceptance": 0.5383327753598929,
               "config": "dflash2:7",
               "drafter": "dflash2",
-              "floor_tokens_per_round": 1.692786946251409,
-              "plain_tok_s": 27.95376979307963,
-              "speedup": 2.7703753167513474,
-              "tok_s": 77.44243384489722,
-              "tokens_per_round": 4.68735632183908
+              "floor_tokens_per_round": 2.9248911776882793,
+              "plain_tok_s": 46.222016127537,
+              "speedup": 1.6182409418846357,
+              "tok_s": 74.7983589140323,
+              "tokens_per_round": 4.730858468677495
             }
           },
-          "source": "spec-tune 2026-10-11T21:59:10Z (ninferno-spec-1, 702 s)",
+          "source": "spec-tune 2026-12-03T13:35:17Z (ninferno-spec-1, 584 s)",
           "thinking": {
-            "acceptance": 0.5352018685352019,
+            "acceptance": 0.5383327753598929,
             "config": "dflash2:7",
             "drafter": "dflash2",
-            "floor_tokens_per_round": 1.692786946251409,
-            "plain_tok_s": 27.95376979307963,
-            "speedup": 2.7703753167513474,
-            "tok_s": 77.44243384489722,
-            "tokens_per_round": 4.68735632183908
+            "floor_tokens_per_round": 2.9248911776882793,
+            "plain_tok_s": 46.222016127537,
+            "speedup": 1.6182409418846357,
+            "tok_s": 74.7983589140323,
+            "tokens_per_round": 4.730858468677495
           },
           "requires": [
             "dflash2"
@@ -3786,8 +3790,9 @@
               "lanes": 2
             }
           ],
-          "load_measured_on": "q38_iq2xxs_dflash2.ninferno, context 8192, kv int8, NVIDIA GeForce RTX 2080 Ti, greedy, built-in corpus, load 2,4, NVIDIA GeForce RTX 2080 Ti, C 2,4, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-12T00:02:41Z",
-          "revision": "8d233dc82b33"
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact, NVIDIA GeForce RTX 2080 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 2080 Ti, C 2,4 (partial: C 8 not measured), temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T14:02:48Z",
+          "load_partial": true,
+          "revision": "154cc273e1b8"
         },
         {
           "applies_to": [],
