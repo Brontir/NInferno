@@ -2885,11 +2885,12 @@ std::vector<Alternative> explain(const Choice& choice) {
                                   choice.drafter_not_measured.end(),
                                   s.candidate.drafter) != choice.drafter_not_measured.end())) {
                 alt.why_code = choice.by_worth ? "unmeasured" : "default";
-                alt.why_not  = choice.drafter_by_worth
-                                   ? "left out of the worth (its gain is not measured at these streams on this card)"
-                               : choice.by_worth
-                                   ? "the speculation profile's choice stands (its gain is not measured on this card)"
-                                   : "the speculation profile's choice stands (no decision constants for this generation)";
+                alt.why_not  = choice.drafter_by_worth ? "left out of the worth (its gain is not "
+                                                          "measured at these streams on this card)"
+                               : choice.by_worth ? "the speculation profile's choice stands (its "
+                                                    "gain is not measured on this card)"
+                                                 : "the speculation profile's choice stands (no "
+                                                   "decision constants for this generation)";
             } else if (choice.by_worth && axis == Axis::Activations &&
                        !choice.activations_by_worth) {
                 alt.why_code = "default";
