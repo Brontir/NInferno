@@ -103,7 +103,8 @@ bool hand_over_to_newer(const Manifest& manifest, const InstallSink& sink, const
     }
     sink.report(fmt(word(Word::NewerSetup), {widen(manifest.version)}), -1);
     const std::wstring setup = fetch_asset(manifest, "NInferno-Setup.exe", sink.report, sink.cancelled);
-    HANDLE process           = spawn(quote(setup) + L" " + args + L" --handed-over " + widen(manifest.version));
+    HANDLE process =
+        spawn(quote(setup) + L" " + args + L" --handed-over " + widen(manifest.version));
     if (!process) { throw std::runtime_error("cannot start the new installer"); }
     CloseHandle(process);
     return true;
