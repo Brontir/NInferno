@@ -542,14 +542,13 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                              "the drafter leaves " + std::to_string(with_drafter) + " of " +
                                  std::to_string(concurrency) + " whole contexts; the head " +
                                  head.menu.primary.config.label() + ", its table " +
-                                 (head.load_basis.empty() ? std::string("none")
-                                                          : head.load_basis) +
-                                 (head_plan->fits ? ", " +
-                                                        std::to_string(
-                                                            pool_size_of(*head_plan, options)
-                                                                .contexts) +
-                                                        " whole contexts"
-                                                  : std::string()));
+                                 (head.load_basis.empty() ? std::string("none") : head.load_basis) +
+                                 (head_plan->fits
+                                      ? ", " +
+                                            std::to_string(
+                                                pool_size_of(*head_plan, options).contexts) +
+                                            " whole contexts"
+                                      : std::string()));
                         if (!head_plan->fits) { return std::nullopt; }
                         return pool_size_of(*head_plan, options);
                     },
