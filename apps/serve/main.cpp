@@ -24,7 +24,9 @@
 #include "serve/plan_offline.h"
 #include "serve/plan_report.h"
 #include "serve/serve_options.h"
+#include "spec/artifact_round_facts.h"
 #include "spec/registry.h"
+#include "artifact/reader.h"
 
 #include <cuda_runtime_api.h>
 #ifdef _WIN32
@@ -183,6 +185,31 @@ int main(int argc, char** argv) {
     // (tools/release/package.sh, #556).
     if (argc >= 2 && std::string_view(argv[1]) == "selector-facts") {
         return ninferno::tools::selector_facts_main(argc - 1, argv + 1);
+    }
+    // A converted artifact's speculation round facts as the round cost reads them (#1315:
+    // spec/artifact_round_facts.h), in the registry's "round_facts" form; no GPU.
+    if (argc >= 2 && std::string_view(argv[1]) == "spec-round-facts") {
+        if (argc != 3) {
+            std::fprintf(stderr, "usage: ninferno-serve spec-round-facts <artifact.ninferno>
+");
+            return 2;
+        }
+        try {
+            const ninferno::artifact::Reader reader(argv[2]);
+            const auto facts = ninferno::spec::artifact_round_facts(reader.directory());
+            if (!facts) {
+                std::fprintf(stderr, "no round facts: no target matrices or no drafter component
+");
+                return 1;
+            }
+            std::printf("%s
+", ninferno::spec::round_facts_json(*facts).dump(1).c_str());
+            return 0;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "spec-round-facts: %s
+", e.what());
+            return 1;
+        }
     }
     // The cost model's CPU replica (#613): the kernel roofline's terms for a board of the facts
     // table, no GPU.
