@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 205,
-  "published": "2026-11-18",
+  "version": 215,
+  "published": "2026-12-03",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -252,7 +252,7 @@
           "gpu": "NVIDIA GeForce RTX 4090",
           "gpu_class": "ad102",
           "measured_on": "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.ninferno + g26_mtp_Q4_0.ninferno (unsloth MTP Q4_0), RTX 4090, greedy, built-in corpus",
-          "measured_at": "2026-10-25",
+          "measured_at": "2026-12-03",
           "non_thinking": {
             "acceptance": 0.6184329710144928,
             "config": "mtp:4",
@@ -278,10 +278,18 @@
             {
               "depth": 3,
               "lanes": 2
+            },
+            {
+              "depth": 5,
+              "lanes": 3
+            },
+            {
+              "depth": 3,
+              "lanes": 5
             }
           ],
-          "load_measured_on": "gemma-4-26b-a4b-it (unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact), NVIDIA GeForce RTX 4090, context 8192, load 2,4,8, temperature 1.0, thinking on, built-in corpus, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-20T22:26:52Z",
-          "revision": "b8cc3d939a38"
+          "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T10:59:43Z",
+          "revision": "abc5b62e38f1"
         },
         {
           "gpu_class": "*",
@@ -490,80 +498,75 @@
         {
           "applies_to": [],
           "default": {
-            "acceptance": 0.708083303918108,
+            "acceptance": 0.7147905990457678,
             "config": "mtp:3",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.7106239073227623,
-            "plain_tok_s": 93.59026235795311,
-            "speedup": 1.9481988557268868,
-            "tok_s": 182.33244203294336,
-            "tokens_per_round": 3.3271461716937356
+            "floor_tokens_per_round": 1.7550031834487676,
+            "plain_tok_s": 94.40140155987132,
+            "speedup": 1.844146307316617,
+            "tok_s": 174.08999609214982,
+            "tokens_per_round": 3.3544819557625147
           },
           "gpu": "NVIDIA GeForce RTX 4060 Ti",
           "gpu_class": "ad106",
           "measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4060 Ti, built-in corpus",
-          "measured_at": "2026-10-27",
+          "measured_at": "2026-12-03",
           "non_thinking": {
-            "acceptance": 0.6653655997918293,
+            "acceptance": 0.6696914700544465,
             "config": "mtp:3",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.71285205329916,
-            "plain_tok_s": 93.709999649114,
-            "speedup": 1.9142759787891568,
-            "tok_s": 179.38680130063923,
-            "tokens_per_round": 3.2390542907180384
+            "floor_tokens_per_round": 1.7568626874064694,
+            "plain_tok_s": 94.42683088320642,
+            "speedup": 1.8337079997947343,
+            "tok_s": 173.1512351858001,
+            "tokens_per_round": 3.257867132867133
           },
           "portable": {
             "default": {
-              "acceptance": 0.708083303918108,
+              "acceptance": 0.7147905990457678,
               "config": "mtp:3",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.7106239073227623,
-              "plain_tok_s": 93.59026235795311,
-              "speedup": 1.9481988557268868,
-              "tok_s": 182.33244203294336,
-              "tokens_per_round": 3.3271461716937356
+              "floor_tokens_per_round": 1.7550031834487676,
+              "plain_tok_s": 94.40140155987132,
+              "speedup": 1.844146307316617,
+              "tok_s": 174.08999609214982,
+              "tokens_per_round": 3.3544819557625147
             },
             "non_thinking": {
-              "acceptance": 0.6653655997918293,
+              "acceptance": 0.6696914700544465,
               "config": "mtp:3",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.71285205329916,
-              "plain_tok_s": 93.709999649114,
-              "speedup": 1.9142759787891568,
-              "tok_s": 179.38680130063923,
-              "tokens_per_round": 3.2390542907180384
+              "floor_tokens_per_round": 1.7568626874064694,
+              "plain_tok_s": 94.42683088320642,
+              "speedup": 1.8337079997947343,
+              "tok_s": 173.1512351858001,
+              "tokens_per_round": 3.257867132867133
             },
             "thinking": {
-              "acceptance": 0.798134942402633,
+              "acceptance": 0.8113207547169812,
               "config": "mtp:3",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.7040144029211386,
-              "plain_tok_s": 93.2328793955876,
-              "speedup": 2.056998246708761,
-              "tok_s": 191.77986945233306,
-              "tokens_per_round": 3.5
+              "floor_tokens_per_round": 1.7198619313445427,
+              "plain_tok_s": 93.9208334715606,
+              "speedup": 2.0664490002768336,
+              "tok_s": 194.08261243247338,
+              "tokens_per_round": 3.5470383275261326
             }
           },
-          "source": "spec-tune 2026-10-27T18:50:22Z (ninferno-spec-1, 230 s)",
+          "source": "spec-tune 2026-12-03T10:54:27Z (ninferno-spec-1, 228 s)",
           "thinking": {
-            "acceptance": 0.6828953037483844,
-            "config": "mtp:5",
+            "acceptance": 0.8113207547169812,
+            "config": "mtp:3",
             "drafter": "assistant",
-            "floor_tokens_per_round": 2.178816249902865,
-            "plain_tok_s": 93.2328793955876,
-            "speedup": 2.057776319465382,
-            "tok_s": 191.85241141581213,
-            "tokens_per_round": 4.483516483516484
+            "floor_tokens_per_round": 1.7198619313445427,
+            "plain_tok_s": 93.9208334715606,
+            "speedup": 2.0664490002768336,
+            "tok_s": 194.08261243247338,
+            "tokens_per_round": 3.5470383275261326
           },
-          "load": [
-            {
-              "depth": 3,
-              "lanes": 2
-            }
-          ],
-          "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-27T19:02:28Z",
-          "revision": "e57916301a0f"
+          "load": [],
+          "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:04:43Z",
+          "revision": "9ce058e27f76"
         },
         {
           "applies_to": [],
@@ -912,152 +915,71 @@
         {
           "applies_to": [],
           "default": {
-            "acceptance": 0.715503462972829,
+            "acceptance": 0.7120141342756183,
             "config": "mtp:3",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.5747579974900798,
-            "plain_tok_s": 213.76015361402338,
-            "speedup": 2.1235491698305116,
-            "tok_s": 453.930196749902,
-            "tokens_per_round": 3.3465346534653464
+            "floor_tokens_per_round": 1.6690407117762276,
+            "plain_tok_s": 217.01161015160045,
+            "speedup": 1.9222847003136212,
+            "tok_s": 417.15809798484565,
+            "tokens_per_round": 3.3471170646476414
           },
           "gpu": "NVIDIA GeForce RTX 4090",
           "gpu_class": "ad102",
           "measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4090, built-in corpus",
-          "measured_at": "2026-10-27",
+          "measured_at": "2026-12-03",
           "non_thinking": {
-            "acceptance": 0.6674479166666667,
+            "acceptance": 0.6678803641092328,
             "config": "mtp:3",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.576560419583812,
-            "plain_tok_s": 213.86705049184775,
-            "speedup": 2.0784547403617735,
-            "tok_s": 444.51298490197166,
-            "tokens_per_round": 3.2384279475982534
+            "floor_tokens_per_round": 1.6702523027709977,
+            "plain_tok_s": 217.03080859595457,
+            "speedup": 1.9115430435290348,
+            "tok_s": 414.8637324030784,
+            "tokens_per_round": 3.2506573181419807
           },
           "portable": {
             "default": {
-              "acceptance": 0.715503462972829,
+              "acceptance": 0.7120141342756183,
               "config": "mtp:3",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.5747579974900798,
-              "plain_tok_s": 213.76015361402338,
-              "speedup": 2.1235491698305116,
-              "tok_s": 453.930196749902,
-              "tokens_per_round": 3.3465346534653464
+              "floor_tokens_per_round": 1.6690407117762276,
+              "plain_tok_s": 217.01161015160045,
+              "speedup": 1.9222847003136212,
+              "tok_s": 417.15809798484565,
+              "tokens_per_round": 3.3471170646476414
             },
             "non_thinking": {
-              "acceptance": 0.6674479166666667,
+              "acceptance": 0.6678803641092328,
               "config": "mtp:3",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.576560419583812,
-              "plain_tok_s": 213.86705049184775,
-              "speedup": 2.0784547403617735,
-              "tok_s": 444.51298490197166,
-              "tokens_per_round": 3.2384279475982534
+              "floor_tokens_per_round": 1.6702523027709977,
+              "plain_tok_s": 217.03080859595457,
+              "speedup": 1.9115430435290348,
+              "tok_s": 414.8637324030784,
+              "tokens_per_round": 3.2506573181419807
             },
             "thinking": {
-              "acceptance": 0.7126948775055679,
-              "config": "mtp:5",
-              "drafter": "assistant",
-              "floor_tokens_per_round": 1.9518577117534657,
-              "plain_tok_s": 213.440103182035,
-              "speedup": 2.375359437547589,
-              "tok_s": 506.99696344457794,
-              "tokens_per_round": 4.636363636363637
-            }
-          },
-          "source": "spec-tune 2026-10-27T18:43:09Z (ninferno-spec-1, 113 s)",
-          "thinking": {
-            "acceptance": 0.7126948775055679,
-            "config": "mtp:5",
-            "drafter": "assistant",
-            "floor_tokens_per_round": 1.9518577117534657,
-            "plain_tok_s": 213.440103182035,
-            "speedup": 2.375359437547589,
-            "tok_s": 506.99696344457794,
-            "tokens_per_round": 4.636363636363637
-          },
-          "load": [
-            {
-              "depth": 3,
-              "lanes": 2
-            }
-          ],
-          "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-27T18:48:26Z",
-          "revision": "cc0d5a3bf603"
-        },
-        {
-          "applies_to": [
-            "ggml-org/gemma-4-26B-A4B-it-GGUF",
-            "unsloth/gemma-4-26B-A4B-it-GGUF"
-          ],
-          "default": {
-            "acceptance": 0.6446205425175251,
-            "config": "mtp:4",
-            "drafter": "assistant",
-            "floor_tokens_per_round": 2.1215679303524486,
-            "plain_tok_s": 249.72783342081172,
-            "speedup": 1.7504492666927793,
-            "tok_s": 437.13590288423643,
-            "tokens_per_round": 3.7431906614785992
-          },
-          "gpu": "NVIDIA GeForce RTX 5070 Ti",
-          "gpu_class": "gb203:70sm",
-          "measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 5070 Ti, built-in corpus",
-          "measured_at": "2026-10-27",
-          "non_thinking": {
-            "acceptance": 0.7477222745837261,
-            "config": "mtp:2",
-            "drafter": "assistant",
-            "floor_tokens_per_round": 1.6273288878830505,
-            "plain_tok_s": 250.0465365768182,
-            "speedup": 1.714213556561664,
-            "tok_s": 428.63316277127376,
-            "tokens_per_round": 2.765578635014837
-          },
-          "portable": {
-            "default": {
-              "acceptance": 0.7803896653960186,
-              "config": "mtp:2",
-              "drafter": "assistant",
-              "floor_tokens_per_round": 1.6197713265554157,
-              "plain_tok_s": 249.72783342081172,
-              "speedup": 1.7195235428286757,
-              "tok_s": 429.41288886668355,
-              "tokens_per_round": 2.770783277270543
-            },
-            "non_thinking": {
-              "acceptance": 0.7477222745837261,
-              "config": "mtp:2",
-              "drafter": "assistant",
-              "floor_tokens_per_round": 1.6273288878830505,
-              "plain_tok_s": 250.0465365768182,
-              "speedup": 1.714213556561664,
-              "tok_s": 428.63316277127376,
-              "tokens_per_round": 2.765578635014837
-            },
-            "thinking": {
-              "acceptance": 0.7622101628021707,
+              "acceptance": 0.7663366336633664,
               "config": "mtp:4",
               "drafter": "assistant",
-              "floor_tokens_per_round": 2.1111676030143274,
-              "plain_tok_s": 248.77657991920944,
-              "speedup": 1.9560524943515913,
-              "tok_s": 486.6200496872276,
-              "tokens_per_round": 4.127530364372469
+              "floor_tokens_per_round": 1.815155714573927,
+              "plain_tok_s": 216.6474839745073,
+              "speedup": 2.298303725464974,
+              "tok_s": 497.9217195312234,
+              "tokens_per_round": 4.1656441717791415
             }
           },
-          "source": "spec-tune 2026-10-27T19:00:10Z (ninferno-spec-1, 106 s)",
+          "source": "spec-tune 2026-12-03T10:54:37Z (ninferno-spec-1, 108 s)",
           "thinking": {
-            "acceptance": 0.7622101628021707,
-            "config": "mtp:4",
+            "acceptance": 0.7040141155712395,
+            "config": "mtp:5",
             "drafter": "assistant",
-            "floor_tokens_per_round": 2.1111676030143274,
-            "plain_tok_s": 248.77657991920944,
-            "speedup": 1.9560524943515913,
-            "tok_s": 486.6200496872276,
-            "tokens_per_round": 4.127530364372469
+            "floor_tokens_per_round": 1.9671504088746303,
+            "plain_tok_s": 216.6474839745073,
+            "speedup": 2.3409324061749133,
+            "tok_s": 507.1571159521843,
+            "tokens_per_round": 4.602708803611738
           },
           "load": [
             {
@@ -1065,7 +987,7 @@
               "lanes": 2
             },
             {
-              "depth": 2,
+              "depth": 5,
               "lanes": 3
             },
             {
@@ -1073,8 +995,84 @@
               "lanes": 5
             }
           ],
-          "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 5070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-27T19:05:51Z",
-          "revision": "f1cf7847107d"
+          "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T10:59:43Z",
+          "revision": "7d85051fde86"
+        },
+        {
+          "applies_to": [
+            "ggml-org/gemma-4-26B-A4B-it-GGUF",
+            "unsloth/gemma-4-26B-A4B-it-GGUF"
+          ],
+          "default": {
+            "acceptance": 0.7067748764996471,
+            "config": "mtp:3",
+            "drafter": "assistant",
+            "floor_tokens_per_round": 1.821383962135331,
+            "plain_tok_s": 254.13075205090098,
+            "speedup": 1.773428018349407,
+            "tok_s": 450.68259601127386,
+            "tokens_per_round": 3.326364692218351
+          },
+          "gpu": "NVIDIA GeForce RTX 5070 Ti",
+          "gpu_class": "gb203:70sm",
+          "measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 5070 Ti, built-in corpus",
+          "measured_at": "2026-12-03",
+          "non_thinking": {
+            "acceptance": 0.6619059984419631,
+            "config": "mtp:3",
+            "drafter": "assistant",
+            "floor_tokens_per_round": 1.8237677685412674,
+            "plain_tok_s": 254.14004108628862,
+            "speedup": 1.7637241338050407,
+            "tok_s": 448.23292383009186,
+            "tokens_per_round": 3.232049036777583
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.7710230883287439,
+              "config": "mtp:2",
+              "drafter": "assistant",
+              "floor_tokens_per_round": 1.5838188398821629,
+              "plain_tok_s": 254.13075205090098,
+              "speedup": 1.7474550889573914,
+              "tok_s": 444.08207593191594,
+              "tokens_per_round": 2.748318924111431
+            },
+            "non_thinking": {
+              "acceptance": 0.7338152105593966,
+              "config": "mtp:2",
+              "drafter": "assistant",
+              "floor_tokens_per_round": 1.586754557296014,
+              "plain_tok_s": 254.14004108628862,
+              "speedup": 1.743731658299933,
+              "tok_s": 443.15203528380715,
+              "tokens_per_round": 2.730911786508525
+            },
+            "thinking": {
+              "acceptance": 0.8018712162905889,
+              "config": "mtp:3",
+              "drafter": "assistant",
+              "floor_tokens_per_round": 1.7761247269053253,
+              "plain_tok_s": 253.95438930742424,
+              "speedup": 1.9802896305816864,
+              "tok_s": 502.9032437861969,
+              "tokens_per_round": 3.5120689655172415
+            }
+          },
+          "source": "spec-tune 2026-12-03T10:57:36Z (ninferno-spec-1, 97 s)",
+          "thinking": {
+            "acceptance": 0.8018712162905889,
+            "config": "mtp:3",
+            "drafter": "assistant",
+            "floor_tokens_per_round": 1.7761247269053253,
+            "plain_tok_s": 253.95438930742424,
+            "speedup": 1.9802896305816864,
+            "tok_s": 502.9032437861969,
+            "tokens_per_round": 3.5120689655172415
+          },
+          "load": [],
+          "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 5070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:02:08Z",
+          "revision": "d0508d5c923c"
         },
         {
           "applies_to": [
@@ -7017,84 +7015,80 @@
             "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF"
           ],
           "default": {
-            "acceptance": 0.7166328225955326,
-            "config": "mtp:3",
+            "acceptance": 0.796351197263398,
+            "config": "mtp:2",
             "drafter": "mtp",
-            "floor_tokens_per_round": 2.152301745954418,
-            "plain_tok_s": 414.3771671927679,
-            "speedup": 1.4454929060719226,
-            "tok_s": 598.979255615325,
-            "tokens_per_round": 3.1412024269167125
+            "floor_tokens_per_round": 1.7637043009404216,
+            "plain_tok_s": 414.6138028033377,
+            "speedup": 1.392771356715298,
+            "tok_s": 577.4622286432937,
+            "tokens_per_round": 2.587994542974079
           },
           "gpu": "NVIDIA GeForce RTX 5090",
           "gpu_class": "gb202",
-          "measured_on": "Nemotron-3.5-Lightning-30B-A3B-UD-Q4_K_XL.ninferno, context 8192, kv bf16, NVIDIA GeForce RTX 5090, greedy, built-in corpus",
-          "measured_at": "2026-10-11",
+          "measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 5090, built-in corpus",
+          "measured_at": "2026-12-03",
           "non_thinking": {
-            "acceptance": 0.7593289969188634,
+            "acceptance": 0.7464114832535885,
             "config": "mtp:2",
             "drafter": "mtp",
-            "floor_tokens_per_round": 1.7969092648524527,
-            "plain_tok_s": 414.44123418079397,
-            "speedup": 1.4078455827033571,
-            "tok_s": 583.4692608315584,
-            "tokens_per_round": 2.5150273224043715
+            "floor_tokens_per_round": 1.7631509551512476,
+            "plain_tok_s": 414.6251299148904,
+            "speedup": 1.384421461135697,
+            "tok_s": 574.0159281803508,
+            "tokens_per_round": 2.4877384196185286
           },
           "portable": {
             "default": {
-              "acceptance": 0.8020050125313283,
+              "acceptance": 0.796351197263398,
               "config": "mtp:2",
               "drafter": "mtp",
-              "floor_tokens_per_round": 1.8017121720703961,
-              "plain_tok_s": 414.3771671927679,
-              "speedup": 1.4371024051706596,
-              "tok_s": 595.5024236205313,
-              "tokens_per_round": 2.600727603456116
+              "floor_tokens_per_round": 1.7637043009404216,
+              "plain_tok_s": 414.6138028033377,
+              "speedup": 1.392771356715298,
+              "tok_s": 577.4622286432937,
+              "tokens_per_round": 2.587994542974079
             },
             "non_thinking": {
-              "acceptance": 0.7593289969188634,
+              "acceptance": 0.7464114832535885,
               "config": "mtp:2",
               "drafter": "mtp",
-              "floor_tokens_per_round": 1.7969092648524527,
-              "plain_tok_s": 414.44123418079397,
-              "speedup": 1.4078455827033571,
-              "tok_s": 583.4692608315584,
-              "tokens_per_round": 2.5150273224043715
+              "floor_tokens_per_round": 1.7631509551512476,
+              "plain_tok_s": 414.6251299148904,
+              "speedup": 1.384421461135697,
+              "tok_s": 574.0159281803508,
+              "tokens_per_round": 2.4877384196185286
             },
             "thinking": {
-              "acceptance": 0.8438403701561596,
+              "acceptance": 0.8418013856812933,
               "config": "mtp:3",
               "drafter": "mtp",
-              "floor_tokens_per_round": 2.1763225107627506,
-              "plain_tok_s": 414.18508502023735,
-              "speedup": 1.6245425844297563,
-              "tok_s": 672.8613084510347,
-              "tokens_per_round": 3.5285961871750433
+              "floor_tokens_per_round": 2.1182763218004563,
+              "plain_tok_s": 414.39870521173316,
+              "speedup": 1.6632938894305715,
+              "tok_s": 689.2668341666165,
+              "tokens_per_round": 3.518134715025907
             }
           },
-          "source": "spec-tune 2026-10-11T22:38:06Z (ninferno-spec-1, 120 s)",
+          "source": "spec-tune 2026-12-03T10:54:46Z (ninferno-spec-1, 81 s)",
           "thinking": {
-            "acceptance": 0.8438403701561596,
+            "acceptance": 0.8418013856812933,
             "config": "mtp:3",
             "drafter": "mtp",
-            "floor_tokens_per_round": 2.1763225107627506,
-            "plain_tok_s": 414.18508502023735,
-            "speedup": 1.6245425844297563,
-            "tok_s": 672.8613084510347,
-            "tokens_per_round": 3.5285961871750433
+            "floor_tokens_per_round": 2.1182763218004563,
+            "plain_tok_s": 414.39870521173316,
+            "speedup": 1.6632938894305715,
+            "tok_s": 689.2668341666165,
+            "tokens_per_round": 3.518134715025907
           },
           "load": [
             {
               "depth": 2,
               "lanes": 2
-            },
-            {
-              "depth": 3,
-              "lanes": 3
             }
           ],
-          "load_measured_on": "Nemotron-3.5-Lightning-30B-A3B-UD-Q4_K_XL.ninferno, context 8192, kv bf16, NVIDIA GeForce RTX 5090, greedy, built-in corpus, load 2,4, NVIDIA GeForce RTX 5090, C 2,4, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-11T22:58:42Z",
-          "revision": "e8b43021ba2b"
+          "load_measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 5090, built-in corpus, context 8192, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T10:58:18Z",
+          "revision": "00adcbad6662"
         },
         {
           "applies_to": [
@@ -7114,7 +7108,7 @@
           "gpu": "NVIDIA GeForce RTX 4090",
           "gpu_class": "ad102",
           "measured_on": "nemo_q40.ninferno + separate MTP, context 8192, kv bf16, NVIDIA GeForce RTX 4090, greedy, built-in corpus",
-          "measured_at": "2026-10-12",
+          "measured_at": "2026-12-03",
           "non_thinking": {
             "acceptance": 0.6548387096774193,
             "config": "mtp:3",
@@ -7172,14 +7166,10 @@
             {
               "depth": 2,
               "lanes": 2
-            },
-            {
-              "depth": 3,
-              "lanes": 3
             }
           ],
-          "load_measured_on": "nemotron-3.5-lightning-30b-a3b (unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact), NVIDIA GeForce RTX 4090, context 8192, load 2,4,8, temperature 1.0, thinking on, built-in corpus, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-20T22:16:43Z",
-          "revision": "80dedc6fa92f"
+          "load_measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:04:18Z",
+          "revision": "d79d45459d04"
         },
         {
           "gpu_class": "gb203",
@@ -7302,84 +7292,80 @@
         {
           "applies_to": [],
           "default": {
-            "acceptance": 0.7191489361702128,
+            "acceptance": 0.7036293999635236,
             "config": "mtp:3",
             "drafter": "mtp",
-            "floor_tokens_per_round": 1.9730814116300741,
-            "plain_tok_s": 271.66032171372973,
-            "speedup": 1.584551135188805,
-            "tok_s": 430.4596711572464,
-            "tokens_per_round": 3.1487009397457157
+            "floor_tokens_per_round": 1.9757415770205997,
+            "plain_tok_s": 275.7384658312315,
+            "speedup": 1.447383733716989,
+            "tok_s": 399.0993702042023,
+            "tokens_per_round": 3.1024523160762945
           },
           "gpu": "NVIDIA GeForce RTX 4090",
           "gpu_class": "ad102",
-          "measured_on": "nemotron-3.5-lightning-30b-a3b (unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact), NVIDIA GeForce RTX 4090, built-in corpus",
-          "measured_at": "2026-10-21",
+          "measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4090, built-in corpus",
+          "measured_at": "2026-12-03",
           "non_thinking": {
-            "acceptance": 0.6668491650698056,
+            "acceptance": 0.6432967621086433,
             "config": "mtp:3",
             "drafter": "mtp",
-            "floor_tokens_per_round": 1.960998185975189,
-            "plain_tok_s": 271.5829531409643,
-            "speedup": 1.537599289718637,
-            "tok_s": 417.5857558492366,
-            "tokens_per_round": 2.9901960784313726
+            "floor_tokens_per_round": 1.974833680007878,
+            "plain_tok_s": 275.7399140327651,
+            "speedup": 1.4342322147555835,
+            "tok_s": 395.4750675997269,
+            "tokens_per_round": 2.9216626698641086
           },
           "portable": {
             "default": {
-              "acceptance": 0.7191489361702128,
-              "config": "mtp:3",
+              "acceptance": 0.7785023611423432,
+              "config": "mtp:2",
               "drafter": "mtp",
-              "floor_tokens_per_round": 1.9730814116300741,
-              "plain_tok_s": 271.66032171372973,
-              "speedup": 1.584551135188805,
-              "tok_s": 430.4596711572464,
-              "tokens_per_round": 3.1487009397457157
+              "floor_tokens_per_round": 1.7007573158137335,
+              "plain_tok_s": 275.7384658312315,
+              "speedup": 1.4185960764955892,
+              "tok_s": 391.1615057670981,
+              "tokens_per_round": 2.5524663677130044
             },
             "non_thinking": {
-              "acceptance": 0.6668491650698056,
-              "config": "mtp:3",
+              "acceptance": 0.7276395427034297,
+              "config": "mtp:2",
               "drafter": "mtp",
-              "floor_tokens_per_round": 1.960998185975189,
-              "plain_tok_s": 271.5829531409643,
-              "speedup": 1.537599289718637,
-              "tok_s": 417.5857558492366,
-              "tokens_per_round": 2.9901960784313726
+              "floor_tokens_per_round": 1.6999322173168128,
+              "plain_tok_s": 275.7399140327651,
+              "speedup": 1.4097559584122703,
+              "tok_s": 388.7259867797778,
+              "tokens_per_round": 2.450402144772118
             },
             "thinking": {
-              "acceptance": 0.8281963470319634,
+              "acceptance": 0.8327605956471936,
               "config": "mtp:3",
               "drafter": "mtp",
-              "floor_tokens_per_round": 1.998902714036645,
-              "plain_tok_s": 271.8926921474426,
-              "speedup": 1.7445468769900117,
-              "tok_s": 474.3295469622276,
-              "tokens_per_round": 3.4803418803418804
+              "floor_tokens_per_round": 1.9929898084791682,
+              "plain_tok_s": 275.7109528920982,
+              "speedup": 1.7527187896646084,
+              "tok_s": 483.24376765031417,
+              "tokens_per_round": 3.48972602739726
             }
           },
-          "source": "spec-tune 2026-10-20T22:12:08Z (ninferno-spec-1, 107 s)",
+          "source": "spec-tune 2026-12-03T10:59:45Z (ninferno-spec-1, 107 s)",
           "thinking": {
-            "acceptance": 0.8281963470319634,
+            "acceptance": 0.8327605956471936,
             "config": "mtp:3",
             "drafter": "mtp",
-            "floor_tokens_per_round": 1.998902714036645,
-            "plain_tok_s": 271.8926921474426,
-            "speedup": 1.7445468769900117,
-            "tok_s": 474.3295469622276,
-            "tokens_per_round": 3.4803418803418804
+            "floor_tokens_per_round": 1.9929898084791682,
+            "plain_tok_s": 275.7109528920982,
+            "speedup": 1.7527187896646084,
+            "tok_s": 483.24376765031417,
+            "tokens_per_round": 3.48972602739726
           },
           "load": [
             {
               "depth": 2,
               "lanes": 2
-            },
-            {
-              "depth": 3,
-              "lanes": 3
             }
           ],
-          "load_measured_on": "nemotron-3.5-lightning-30b-a3b (unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact), NVIDIA GeForce RTX 4090, context 8192, load 2,4,8, temperature 1.0, thinking on, built-in corpus, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-20T22:16:43Z",
-          "revision": "e00240eb0fd9"
+          "load_measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:04:18Z",
+          "revision": "d1dc7fcb6164"
         }
       ],
       "evidence": "RTX 5090 (gb202) and RTX 4090 (ad102) 2026-09-28: the NemotronH MTP head (bartowski's mtp-*.gguf, converted by nemotron_h_mtp_published) drafting for the nemotron_h engine through a separate drafter artifact. mtp:2 on both GPUs: on the RTX 4090 K=2 is the fastest at C=1 (329.1 tok/s, K=3 327.8, K=4/5 lose); on the RTX 5090 K=3 decodes 1.5 % faster at C=1 (405.8 against 399.8, 0.25 % slower in an earlier run) but loses at C=4 (735.1 against 742.2 aggregate), so the choice stays K=2 (acceptance 66.2 %, 2.32 tokens per round). The Q4_0 head accepts about what the Q8_0 head does (RTX 4090, K=2: 67.8 % against 68.7 %) and runs 2 % faster (329.1 against 323.0 tok/s) at half the memory (0.77 against 1.46 GB), so the Q4_0 file is the one fetched. The watchdog floor is left at the default: on the earlier, 53-layer RTX 5090 target (below) a floor measured at C=1 (1.81 tokens per round) tripped requests at 58-66 % acceptance that then rode speculative batches as plain rows (C=2 516 against 585 tok/s). The gb202 target is unsloth's UD-Q4_K_XL converted with the trunk mapper that leaves out the MTP block the GGUF folds into block_count (nemotron_h_moe/2; before it the target had a 53rd, attention layer after the trunk, and a target of 53 layers now takes no drafter): 52 layers whose kinds equal the HF config's layers_block_type; greedy under --activations exact against llama.cpp on the same GGUF, 4 raw prompts x 64 tokens: two identical, two diverging at near-ties (prompt 2 at token 34: llama.cpp ' sky' over ' sun' by 0.090 nats, ninferno ' sun' over ' sky' by 0.11-0.14; prompt 3 at token 9: '9' / '6' within 0.0005 nats in llama.cpp, which picks either by device, 0.07-0.12 in ninferno); bartowski's Q4_0 on the RTX 4090 diverges from llama.cpp at near-ties as well (prompts 0, 1, 3 at gaps of 0.018-0.030 nats in llama.cpp; ninferno's top two there are the same pair, 0.23-0.25, 0.01-0.07 and 0.02-0.05 nats apart). Both repositories match by repository; the entry's geometry is the HF config's (52 layers). ninferno-serve with the table, C=1/2/4/8 aggregate tok/s (plain / --spec-load none / table): RTX 5090 UD-Q4_K_XL 312/401/402, 437/596/582, 640/737/758, 785/913/918; RTX 4090 Q4_0 239/330/326, 363/491/481, 537/644/637, 659/777/772"
