@@ -892,7 +892,7 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
                 name_of(pair.target_repo) != target) {
                 continue;
             }
-            const auto have = covered(*pair.round_facts);
+            const auto have      = covered(*pair.round_facts);
             const auto best_have = best ? covered(*best->round_facts) : 0;
             if (best == nullptr || have > best_have ||
                 (have == best_have &&
