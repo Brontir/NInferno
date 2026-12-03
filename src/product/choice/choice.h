@@ -830,6 +830,9 @@ struct Choice {
     // The worth decided the drafter (else the profile's choice stood: no decision constants, or a
     // drafter whose gain no measurement gives).
     bool drafter_by_worth = false;
+    // Under drafter_by_worth, the drafters left out of the worth (their gain is not measured at
+    // the task's streams: the profile's choice stands against them, #1330), by option index.
+    std::vector<std::size_t> drafter_not_measured;
     // The speed estimate's resolution wherever a reference exists (#301; the chunk axis needs it
     // where the worth does not decide): the error of the best worth's estimate (resolution_of;
     // with typed_resolution closed, the reference card's generation's measured decode error,

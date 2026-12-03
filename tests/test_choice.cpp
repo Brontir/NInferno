@@ -2626,6 +2626,44 @@ void weighs_the_drafters(const json& fixture) {
                   ch::speed_of(star.model, star.card, star.quants[0], without, 1, 4096).decode_per_stream,
               "an unmeasured gain is not counted in the decode estimate");
     }
+    // A measured drafter beside an unmeasured one (#1330: the 27B's MTP beside its unpriced
+    // DFlash2): the measured one and plain decode are weighed, the unmeasured one is left out
+    // (said so), and the profile's measured choice is not held by the other's missing gain.
+    {
+        Bench mixed                 = b;
+        mixed.model.drafters        = {{"dflash2:7", "dflash2", 1.0, 0, "generic", false},
+                                       {"mtp:4", "mtp", 1.9, 2, "measured"}};
+        mixed.model.default_drafter = 2;
+        const ch::Choice weighed = ch::choose(mixed.model, mixed.card, mixed.quants[0], allowed, {},
+                                              task, oracle_with(40e9), open);
+        check(weighed.chosen && weighed.by_worth && weighed.drafter_by_worth &&
+                  weighed.drafter_not_measured == std::vector<std::size_t>{1},
+              "a measured profile drafter: the worth decides, the unmeasured one left out");
+        check(weighed.chosen && chosen(weighed).candidate.drafter != 1,
+              "the unmeasured drafter is never the worth's pick");
+        bool said = false;
+        for (const ch::Alternative& a : ch::explain(weighed)) {
+            if (a.axis == ch::Axis::Drafter && a.value == "dflash2:7") {
+                said = a.why_code == "unmeasured" &&
+                       a.why_not.find("left out of the worth") != std::string::npos;
+            }
+        }
+        check(said, "the unmeasured drafter is explained as unmeasured");
+        // The profile's own drafter unmeasured: the worth does not decide (the old rule).
+        mixed.model.default_drafter = 1;
+        const ch::Choice held = ch::choose(mixed.model, mixed.card, mixed.quants[0], allowed, {},
+                                           task, oracle_with(40e9), open);
+        check(held.chosen && !held.drafter_by_worth && chosen(held).candidate.drafter == 1,
+              "an unmeasured profile drafter: the profile's choice stands");
+        // Plain decode the profile's choice and no drafter measured: nothing else to weigh, the
+        // worth does not claim the axis.
+        mixed.model.drafters[1].measured = false;
+        mixed.model.default_drafter      = 0;
+        const ch::Choice none = ch::choose(mixed.model, mixed.card, mixed.quants[0], allowed, {},
+                                           task, oracle_with(40e9), open);
+        check(none.chosen && !none.drafter_by_worth && chosen(none).candidate.drafter == 0,
+              "no measured drafter beside plain decode: the axis is not decided by worth");
+    }
     const ch::Choice closed = ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, oracle_with(40e9));
     check(closed.chosen && (closed.by_worth || chosen(closed).candidate.drafter == 1),
           "the worth not deciding: the profile's drafter");

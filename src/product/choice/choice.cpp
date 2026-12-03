@@ -2514,14 +2514,30 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     // The chunk is free where its shares decide (it has no accuracy term: the worth among chunks is
     // their speed on the reference card), else the default.
     // Where the worth does not decide, the drafter is the server's resolved profile's.
-    // A drafter is weighed only where every option's gain is measured at the task's streams: one
-    // published without its speeds, or without the depth its load table bounds them to (#303),
-    // would weigh a gain of 1 and lose to plain decode for its memory alone.
+    // A drafter is weighed only where its gain is measured at the task's streams: one published
+    // without its speeds, or without the depth its load table bounds them to (#303), would weigh
+    // a gain of 1 and lose to plain decode for its memory alone. Such a drafter is left out of
+    // the worth, not the others with it (#1330: the 27B's unpriced DFlash2 thinking drafter kept
+    // its measured MTP from being weighed). The profile's own drafter must be measured for the
+    // worth to decide at all: else plain decode or another drafter would displace it on a gain
+    // nobody measured.
     const std::size_t default_drafter = pins.drafter.value_or(model.default_drafter);
     const std::uint32_t streams       = std::max<std::uint32_t>(task.concurrency, 1);
-    out.drafter_by_worth = out.by_worth && !pins.drafter &&
-                           std::all_of(model.drafters.begin(), model.drafters.end(),
-                                       [&](const DrafterOption& d) { return d.measured_at(streams); });
+    const auto weighable              = [&](std::size_t d) {
+        return d == 0 || model.drafters[d - 1].measured_at(streams);
+    };
+    // ... and only where something besides the profile's own choice is left to weigh.
+    bool other_weighable = false;
+    for (std::size_t d = 0; d <= model.drafters.size(); ++d) {
+        other_weighable = other_weighable || (d != default_drafter && weighable(d));
+    }
+    out.drafter_by_worth = out.by_worth && !pins.drafter && other_weighable &&
+                           default_drafter <= model.drafters.size() && weighable(default_drafter);
+    if (out.drafter_by_worth) {
+        for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+            if (!weighable(d)) { out.drafter_not_measured.push_back(d); }
+        }
+    }
     // Under the worth, the activations only where the exact-route factor decides too and the user
     // pinned no mode (a pinned one is theirs, as a pinned chunk or drafter is), and each KV codec
     // only where its own read cost on the generation rests on two lab cards (kv_decides).
@@ -2537,7 +2553,8 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     };
     const auto eligible = [&](const Scored& s) {
         const bool chunk_ok   = out.chunk_by_speed || s.candidate.chunk == default_chunk;
-        const bool drafter_ok = out.drafter_by_worth || s.candidate.drafter == default_drafter;
+        const bool drafter_ok = s.candidate.drafter == default_drafter ||
+                                (out.drafter_by_worth && weighable(s.candidate.drafter));
         return chunk_ok && drafter_ok &&
                (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv) &&
                (out.activations_by_worth || s.candidate.activations == default_activations);
@@ -2862,11 +2879,18 @@ std::vector<Alternative> explain(const Choice& choice) {
             } else if (coupled) {
                 alt.why_code = "coupled";
                 alt.why_not  = "follows the KV codec and the activations (pin it with its flag)";
-            } else if (axis == Axis::Drafter && !choice.drafter_by_worth) {
+            } else if (axis == Axis::Drafter &&
+                       (!choice.drafter_by_worth ||
+                        std::find(choice.drafter_not_measured.begin(),
+                                  choice.drafter_not_measured.end(),
+                                  s.candidate.drafter) != choice.drafter_not_measured.end())) {
                 alt.why_code = choice.by_worth ? "unmeasured" : "default";
-                alt.why_not  = choice.by_worth
-                                   ? "the speculation profile's choice stands (its gain is not measured on this card)"
-                                   : "the speculation profile's choice stands (no decision constants for this generation)";
+                alt.why_not  = choice.drafter_by_worth ? "left out of the worth (its gain is not "
+                                                         "measured at these streams on this card)"
+                               : choice.by_worth ? "the speculation profile's choice stands (its "
+                                                   "gain is not measured on this card)"
+                                                 : "the speculation profile's choice stands (no "
+                                                   "decision constants for this generation)";
             } else if (choice.by_worth && axis == Axis::Activations &&
                        !choice.activations_by_worth) {
                 alt.why_code = "default";

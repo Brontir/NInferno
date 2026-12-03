@@ -242,10 +242,13 @@ profile's scale with the same round costs, `spec::load_gain` and `spec::round_co
 wiring only); (3) re-selection for another mode keeps no price. It changes no output (greedy
 verification), so it has no accuracy term: between plain decode and a drafter the worth weighs the
 drafter's speed against the context its memory takes. The drafter is weighed
-(`Choice::drafter_by_worth`) only where the worth decides and every drafter's gain is measured
-(`DrafterOption::measured`); a profile published without its speeds (the `*` profile) would weigh a
-gain of 1 and lose to plain decode on memory alone, so there its choice stands (`why_code`
-`unmeasured`). A faster drafter the asked context leaves out is listed with its gain. `--spec` pins
+(`Choice::drafter_by_worth`) only where the worth decides, the profile's own drafter's gain is
+measured at the asked streams (`DrafterOption::measured_at`) and something else is left to weigh. A
+drafter whose gain is not measured there (the `*` profile, or a load bound measured at no depth)
+would weigh a gain of 1 and lose to plain decode on memory alone: it is left out of the worth on
+its own (`Choice::drafter_not_measured`, `why_code` `unmeasured`), and where it is the profile's own
+choice, that choice stands (#1330: one unmeasured DFlash2 no longer keeps a measured MTP from
+being weighed). A faster drafter the asked context leaves out is listed with its gain. `--spec` pins
 the axis.
 
 Where the chosen configuration does not fit at the start (a DFlash drafter's workspace, a deeper

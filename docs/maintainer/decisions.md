@@ -2565,8 +2565,8 @@ RTX 4060 Ti 16GB, 4070 Ti, 4090, 5070 Ti, 5090, 3090, 3060 and 2080 Ti x context
 
 The quantization trade (plan_quants, Qwen3.5-9B's curve) opens on gb20x with the switches
 (`weighs_quantizations`); the study's recipes carry one quantization each, so it moves nothing
-there. The drafter axis decides on gb20x where every drafter's gain is measured at the asked
-streams (`drafter_by_worth`), as on Ada.
+there. The drafter axis decides on gb20x where the profile's own drafter's gain is measured at the asked
+streams (`drafter_by_worth`; an unmeasured drafter is left out on its own, #1330), as on Ada.
 
 **Open.**
 - gb20x's NVFP4 row: 6.4 % apart per reference SM-clock (5.4 % per held SM-clock), one card's
