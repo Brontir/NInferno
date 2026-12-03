@@ -207,13 +207,9 @@ struct Profile {
     // The bounds on its choices' depths under decode load (spec-tune --load), for every choice.
     // Empty: unbounded.
     std::vector<LoadBound> load;
-    // Where `load` comes from: "measured" (spec-tune --load, at home), "facts" (derived from the
-    // round cost on this card, profile_for_target), "literal" (a flat plain decode from 2 streams
-    // where a pair is transferred or for another drafter, stand_in_load's ceil(SMs / 10) on a
-    // published profile of another GPU, or a built-in drafter's default table: none has facts to
-    // derive it from; or a table cut for a step taken for memory, plain decode from the first
-    // bound under which its depth was not shown to gain, product::served_shallower and
-    // served_fit_fallback); "" where unsaid.
+    // Where `load` comes from: "measured" (spec-tune --load at home: a named local tune's own
+    // table), "facts" (spec::price_load: the joint verify priced on this card from round facts,
+    // every other source) or "none" (set_unpriced_load: nothing to price it from); "" where unsaid.
     // Not written to a profile file.
     std::string load_basis;
     // What the requests decoded together do to a round's price (#303), by configuration label and
@@ -347,14 +343,10 @@ struct GpuKey {
 // Whether `published` was measured on another GPU than this one: the "*" profile, or a class past
 // the device's own keys. False when every key counts as the device's own (own_keys 0).
 [[nodiscard]] bool measured_elsewhere(const GpuKey& gpu, const nlohmann::json& published);
-// The load bounds of a profile another GPU measured, on a device of `sms` multiprocessors: from
-// max(2, ceil(sms / 10)) rows on a step decodes plainly (a bound of depth 0 there, the bounds past
-// it dropped). Speculation's verify work grows with the rows while a smaller GPU saturates sooner:
-// Qwen3.6-35B on the RTX 4090's profile gained 11 % at 6 rows and lost 11 % at 8 on a 66-SM
-// RTX 4070 Ti SUPER and 13 % at 8 on an 80-SM RTX 4080 SUPER, while the 128-SM RTX 4090 and the
-// 170-SM RTX 5090 gained 29 % and 19 % at 8. Unchanged when sms is 0 or a plain bound already
-// starts at or below the cap.
-[[nodiscard]] std::vector<LoadBound> stand_in_load(std::vector<LoadBound> load, int sms);
+// The one load table of a profile nothing prices on this card (#1315): no round facts to price its
+// joint verify from, or no rates for the card. One request speculates, two or more decode plainly
+// ("2:0"), load_basis "none". Every path that cannot price calls this, so the rule has one home.
+void set_unpriced_load(Profile& profile);
 
 // Whether `memory_bytes` satisfies a "mem" range ("", ">=24gib", ">16gib", "<=12gib", "<16gib").
 [[nodiscard]] bool memory_in_range(std::string_view range, std::uint64_t memory_bytes);
@@ -368,16 +360,6 @@ struct GpuKey {
 [[nodiscard]] const nlohmann::json* select_published(const nlohmann::json& profiles,
                                                      const GpuKey& gpu, std::string_view repo,
                                                      const std::vector<std::string>* available = nullptr);
-
-// Where a published profile measured without load bounds takes them from, among the profiles of
-// the same list with a "load" table whose default drafts with the same kind (an MTP table does not
-// bound DFlash rounds) and that requires the same drafters: first a sibling on the same GPU class
-// (another artifact of the model, measured on this hardware), else the "*" profile for any
-// repository (bounds measured on one GPU class are the best guess for another, as its choices'
-// floors are).
-// nullptr when none has.
-[[nodiscard]] const nlohmann::json* select_load_fallback(const nlohmann::json& profiles,
-                                                         const nlohmann::json& selected);
 
 // The choices of a published profile as a Profile (its defaults; no measurements).
 [[nodiscard]] Profile profile_from_published(const nlohmann::json& published);

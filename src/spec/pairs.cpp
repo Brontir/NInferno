@@ -405,8 +405,7 @@ Profile selected(const MeasuredPair& pair, bool home, const SelectOptions& optio
     if (!home) {
         std::erase_if(p.measurements,
                       [](const Measurement& m) { return m.config.k > kPortableDepth; });
-        p.load       = {LoadBound{.lanes = 2, .depth = 0}};
-        p.load_basis = "literal";
+        set_unpriced_load(p); // priced for the asking card where facts exist (price_load)
         if (p.fit_fallback && p.fit_fallback->config.k > kPortableDepth) {
             p.fit_fallback.reset();
         }
@@ -853,10 +852,7 @@ Profile generation_median(const std::vector<const MeasuredPair*>& home,
             const bool loads = std::all_of(each.begin(), each.end(), [&](const Profile& p) {
                 return p.load == each.front().load;
             });
-            if (!loads || out.load.empty()) {
-                out.load       = {LoadBound{.lanes = 2, .depth = 0}};
-                out.load_basis = "literal";
-            }
+            if (!loads || out.load.empty()) { set_unpriced_load(out); }
             // The joint verify is priced on the asking card's own record where it has one (its
             // board's rates, its facts and launch counts), not on the base record's board: the
             // base is the record that measured the most configurations, which may be another
@@ -922,7 +918,7 @@ std::vector<LoadBound> clipped_load(const std::vector<std::int32_t>& depths) {
 // Past kPricedStreams streams (a plain step of more rows than the rounds were measured at), or
 // where a depth is not priced (a joint verify past kVerifyColumnRows rows, a DFlash block at two
 // streams or more: load_gain), it is not run; plain decode from the first stream count nothing is
-// priced for. Replaces stand_in_load's ceil(SMs / 10): the compute term of a joint verify
+// priced for. The compute term of a joint verify
 // overtakes the weight bytes at a row count that grows with SMs x clock x int8 rate over DRAM
 // rate, which is what the price carries. A choice's gain at a shallower depth is over its own
 // sections, as its own gain at its depth is: every section for the overall default (nullopt), the
@@ -1172,8 +1168,7 @@ std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>&
         choice.acceptance             = acceptance;
         choice.floor_tokens_per_round = floor;
     }
-    out.load       = {LoadBound{.lanes = 2, .depth = 0}};
-    out.load_basis = "literal";
+    set_unpriced_load(out); // the start prices it from the artifact's facts (price_load)
     return out;
 }
 

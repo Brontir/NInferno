@@ -373,15 +373,20 @@ The C=1 choices are too deep for a busy server. A step's verify cost grows with 
 depth plus one, while plain decode of several rows already reads the weights once for all of them.
 The profile therefore bounds speculation under load, in its `load` table.
 
-- **Measuring.** The table is measured per GPU class with
-  `ninferno spec-tune <artifact> --load 2,4,8`, which loads the model once per candidate bound. It
-  is measured again for a concurrency the widest engine does not hold. A concurrency it cannot
-  decide leaves the table marked `load_partial`.
+- **Pricing.** The server prices the table at startup, for every profile: the joint verify of C
+  requests on this card's rates (its bandwidth, int8 rate and launch cost) from the artifact's own
+  round facts (the bytes and parameters of the target, the drafter and the head it reads), then
+  the deepest depth that still gains at each count. A startup note gives the table and its
+  numbers ("load bounds 2:3,5:2,9:0 from the joint verify's price on this card ..."). A GPU
+  without rates in the facts table, or an artifact whose facts cannot be read, speculates for one
+  request only, and a note says why. `ninferno-serve spec-load-exam` prints the lab's measured
+  tables beside the priced ones.
+- **Measuring.** `ninferno spec-tune <artifact> --load 2,4,8` measures a table, loading the model
+  once per candidate bound. A concurrency it cannot decide leaves the table marked
+  `load_partial`.
 - **Local tunes.** A maintainer's own tune runs only when named: `--spec-profile TUNE.json` (one
-  left beside the artifact is not read, and a startup note says so). A tune without `--load`
-  writes no table. The server then takes the published table for this GPU and the tuned drafters,
-  when its default drafts with the same kind, and names it at startup ("load bounds ... the local
-  tune measured none").
+  left beside the artifact is not read, and a startup note says so). A tune that measured its own
+  table with `--load` runs under it; one without is priced as above.
 - **Floors of a profile from another GPU.** A profile measured on a similar chip, the `"*"` one or
   a built-in default carries no break-even of this GPU. Each of its watchdog floors is raised to
   the largest the same model measured for exactly that configuration on any GPU (for a model

@@ -237,7 +237,7 @@ void select(Profile& profile, const SelectOptions& options) {
     // `within` above 0, the shallowest configuration (the fewest drafts, then the fastest) whose
     // speed is within that fraction of the best instead, with the best's drafter and proposal
     // head: another drafter would move the load table and the fit fallback measured with the
-    // best's off the kind they were measured for (spec::select_load_fallback matches the kind).
+    // best's off the kind they were measured for.
     const auto choose = [&](const std::function<bool(const std::string&)>& allowed,
                             double within) {
         ServedChoices out;
@@ -689,51 +689,9 @@ bool measured_elsewhere(const GpuKey& gpu, const Json& published) {
     return std::find(gpu.chain.begin(), own_end, cls) == own_end;
 }
 
-std::vector<LoadBound> stand_in_load(std::vector<LoadBound> load, int sms) {
-    if (sms <= 0) { return load; }
-    const std::int32_t cap = std::max<std::int32_t>(2, (sms + 9) / 10);
-    for (const LoadBound& bound : load) {
-        if (bound.depth == 0 && bound.lanes <= cap) { return load; }
-    }
-    std::vector<LoadBound> out;
-    for (const LoadBound& bound : load) {
-        if (bound.lanes < cap) { out.push_back(bound); }
-    }
-    out.push_back(LoadBound{cap, 0});
-    return out;
-}
-
-const Json* select_load_fallback(const Json& profiles, const Json& selected) {
-    if (!profiles.is_array() || selected.contains("load")) { return nullptr; }
-    const auto requires_of = [](const Json& p) {
-        std::vector<std::string> out;
-        for (const auto& item : p.value("requires", Json::array())) {
-            if (item.is_string()) { out.push_back(item.get<std::string>()); }
-        }
-        std::sort(out.begin(), out.end());
-        return out;
-    };
-    // The drafter kind of a profile's default configuration ("mtp:5+head" -> "mtp").
-    const auto kind_of = [](const Json& p) {
-        const auto defaults = p.value("default", Json::object());
-        const std::string config =
-            defaults.is_object() ? defaults.value("config", std::string()) : std::string();
-        return config.substr(0, config.find(':'));
-    };
-    const auto wanted = requires_of(selected);
-    const auto kind   = kind_of(selected);
-    const auto gpu    = selected.value("gpu_class", std::string());
-    const Json* star  = nullptr;
-    for (const auto& p : profiles) {
-        if (&p == &selected || !p.contains("load") || kind_of(p) != kind) { continue; }
-        const auto cls = p.value("gpu_class", std::string());
-        if (cls == gpu && gpu != "*" && requires_of(p) == wanted) { return &p; }
-        if (star == nullptr && cls == "*" && p.value("applies_to", Json::array()).empty() &&
-            requires_of(p) == wanted) {
-            star = &p;
-        }
-    }
-    return star;
+void set_unpriced_load(Profile& profile) {
+    profile.load       = {LoadBound{.lanes = 2, .depth = 0}};
+    profile.load_basis = "none";
 }
 
 Profile profile_from_published(const Json& published) {

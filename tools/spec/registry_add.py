@@ -184,28 +184,9 @@ LOAD_KEYS = ("load", "load_measured_on", "load_partial")
 
 
 def kind(p: dict) -> str:
-    """The drafter kind of a profile's default ("mtp:5+head" -> "mtp"), as the runtime's
-    select_load_fallback (src/spec/profile.cpp) compares it."""
+    """The drafter kind of a profile's default ("mtp:5+head" -> "mtp"): a load table measured with
+    one kind says nothing of another's rounds."""
     return p.get("default", {}).get("config", "").split(":")[0]
-
-
-def load_borrowed(profiles: list[dict], profile: dict) -> dict | None:
-    """The profile whose load table `profile` (without one) runs under decode load, as
-    src/spec/profile.cpp select_load_fallback picks it: another profile of the same GPU class,
-    drafter kind and requires with a table, else the "*" profile (any variant) of the kind and
-    requires; None: unbounded."""
-    requires = sorted(profile.get("requires") or [])
-    star = None
-    for p in profiles:
-        if p is profile or "load" not in p or kind(p) != kind(profile):
-            continue
-        if sorted(p.get("requires") or []) != requires:
-            continue
-        if p.get("gpu_class") == profile.get("gpu_class") != "*":
-            return p
-        if star is None and p.get("gpu_class") == "*" and not p.get("applies_to"):
-            star = p
-    return star
 
 
 def check_load(table: list[dict]) -> None:
@@ -600,17 +581,6 @@ def main() -> int:
                       "ninferno spec-tune --load and merge it with --load --fallback)", file=sys.stderr)
         profiles = put(profiles, star)
     entry["profiles"] = profiles
-    if "load" not in profile and profile.get("gpu_class") != "*":
-        # Under decode load a profile without bounds borrows another's of the same drafter kind
-        # and requires (src/spec/profile.cpp select_load_fallback: its own class first, then "*"),
-        # else runs its C=1 choices unbounded (gb203 Gemma 4 31B at C=4 with a registry whose "*"
-        # had none: 132 tok/s against 164 plain).
-        lender = load_borrowed(profiles, profile)
-        print(f"warning: {args.model} {profile.get('gpu_class')} has no load table: under load it "
-              + (f"borrows the {lender.get('gpu_class')} {lender.get('applies_to') or ''} profile's "
-                 f"{lender['load']}" if lender else "runs unbounded")
-              + "; measure one with ninferno spec-tune --load and merge it with --load",
-              file=sys.stderr)
     write_registry(registry, before, args.registry)
     print(f"{args.model}: {len(profiles)} profile(s); {profile.get('gpu_class')} default "
           f"{profile.get('default', {}).get('config')}" + (" (and the * fallback)" if args.fallback else ""))

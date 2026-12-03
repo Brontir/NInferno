@@ -89,7 +89,6 @@ class RegistryAdd(unittest.TestCase):
         self.assertEqual(star["load"], STAR_LOAD)
         self.assertEqual(star["load_measured_on"], "5090")
         self.assertTrue(star["load_partial"])
-        self.assertIn("borrows the *", err)
 
     def test_fallback_drops_an_old_star_load_of_another_kind(self):
         old_star = {"gpu_class": "*", "applies_to": [], "default": choice("dflash:7", "dflash"),
@@ -99,14 +98,6 @@ class RegistryAdd(unittest.TestCase):
         reg, err = self.run_main(reg, published("mtp:6", "mtp:3"), "--fallback")
         self.assertNotIn("load", self.star(reg))
         self.assertIn("dropped", err)
-        self.assertIn("runs unbounded", err)
-
-    def test_warning_names_a_same_class_lender_first(self):
-        other = dict(published("mtp:5"), applies_to=["org/other"], load=[{"lanes": 2, "depth": 2}])
-        star = {"gpu_class": "*", "applies_to": [], "default": choice("mtp:7"), "load": STAR_LOAD}
-        _, err = self.run_main(registry(other, star), published("mtp:6"))
-        self.assertIn("borrows the gb203", err)
-        self.assertIn("'depth': 2", err)
 
     def test_undeclared_drafter_in_portable_choices_is_refused(self):
         pub = published("mtp:6", "mtp:3")

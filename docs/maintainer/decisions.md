@@ -3481,3 +3481,29 @@ int8 call goes past the table to the cost model and its own tuned W4A8 band. `ro
 are deleted, and with them the loader, the tuner's path over a band and their tests. The selector goldens move at
 T 9-32 only (none at T <= 8).
 
+
+## 106. One load table for every speculation profile: the joint verify priced on the card (#1315, 03.12, measured)
+
+**Question.** The load table (how deep `--spec auto` drafts at C concurrent requests) came from six sources: a
+measured table at home, a published table of another GPU capped at ceil(SMs / 10) rows (`stand_in_load`), another
+profile's table (`select_load_fallback`), a facts table for a pair transferred with facts, and literal tables: 2:0
+for a transferred pair, a generation median whose cards disagree and a fine-tune group, 8:2 and 2:3 for a built-in
+drafter. Gemma 4 31B UD-Q4_K_XL on the RTX 5090 ran 2:0 (one request speculates, C >= 2 plain): auto 252 tok/s at
+C4 and 369 at C8 against 490 and 623 with the drafter forced.
+
+**Measured.** The joint verify's scale R1/R4 (gain at four requests over the gain at one), short chat, forced
+`mtp:4` against plain: RTX 5090 Gemma 31B 0.791; Qwen3.5-9B MTP Q4_K_M: RTX 4090 0.803, RTX 5070 Ti 0.713, RTX 4060
+Ti 0.857, RTX 4070 Ti 0.855, RTX 3060 0.691. The round cost priced the 5090's at 0.579 and the 5070 Ti's at 0.604:
+a 20-row verify was priced as a 32-row tile column (power of two), where it computes three 8-token tiles (0.676 and
+0.699 with whole tiles).
+
+**Decision.** Every profile's table is `spec::price_load`: the joint verify priced on this card's rates from round
+facts, and `facts_load` over it. At a start the facts are the artifact's own (`spec::artifact_round_facts`: its target,
+its built-in drafter components and the drafter artifacts beside it, from the converted tensors' formats and bytes);
+in a plan before the artifact exists, the nearest registry pair's (`ResolvedSpeculation::planned_facts`). A named local
+tune that measured its own table keeps it. Without facts or the card's rates one rule (`spec::set_unpriced_load`):
+one request speculates, two or more decode plainly. `stand_in_load`, `select_load_fallback`, the literal tables and
+the basis "literal" are deleted; published tables stay as data for the exam (`ninferno-serve spec-load-exam`). The
+verify's compute is priced over whole 8-token tiles (`spec::verify_tile_rows`). A fine-tune group whose same-bit
+siblings are absent takes a lower-bit sibling's gain as a floor. Gemma 31B on the 5090 now runs mtp:5 under
+2:3,5:2,9:0: 218 / 342 / 500 / 675 tok/s at C1 / C2 / C4 / C8.

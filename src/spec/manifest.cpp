@@ -63,8 +63,9 @@ std::vector<std::string> measured_only(const Profile& p) {
 }
 
 // `published` (one of `profiles`) as this GPU runs it, into `p`: the watchdog floors of a profile
-// measured on another GPU raised to the registry's (raise_foreign_floors), another profile's load
-// bounds where it measured none, and a stand-in's bounds capped to this GPU. false, with a note, when it does not parse.
+// measured on another GPU raised to the registry's (raise_foreign_floors). Its load table is the
+// one the start prices on this card (product::resolve, spec::price_load). false, with a note, when
+// it does not parse.
 bool take_published(const Json& profiles, const Json& published, const GpuKey& gpu,
                     ResolvedSpeculation& out, Profile& p) {
     out.foreign_floors = measured_elsewhere(gpu, published);
@@ -76,21 +77,6 @@ bool take_published(const Json& profiles, const Json& published, const GpuKey& g
     }
     try {
         p = profile_from_published(published);
-        if (const auto* from = select_load_fallback(profiles, published)) {
-            const Profile source    = profile_from_published(*from);
-            p.load                  = source.load;
-            p.load_basis            = source.load_basis;
-            const auto cls          = from->value("gpu_class", std::string());
-            const auto others       = from->value("applies_to", Json::array());
-            const std::string whose = cls == "*"
-                                          ? std::string("the \"*\" profile")
-                                          : "the " + cls + " profile" +
-                                                (others.empty() || !others[0].is_string()
-                                                     ? std::string()
-                                                     : " of " + others[0].get<std::string>());
-            out.notes.push_back("load bounds " + load_label(p.load) + " from " + whose +
-                                ": none measured for this profile");
-        }
     } catch (const std::exception& e) {
         out.notes.push_back(std::string("the published profile does not parse: ") + e.what());
         return false;
@@ -98,16 +84,6 @@ bool take_published(const Json& profiles, const Json& published, const GpuKey& g
     if (out.foreign_floors) {
         out.floor_sources = profiles;
         raise_foreign_floors(p, out, out.notes);
-        const auto capped = stand_in_load(p.load, gpu.sms);
-        if (capped != p.load) {
-            out.notes.push_back("load bounds " + load_label(p.load) + " -> " + load_label(capped) +
-                                ": the profile was measured on another "
-                                "GPU, plain from " +
-                                std::to_string(capped.back().lanes) + " rows on this one's " +
-                                std::to_string(gpu.sms) + " multiprocessors");
-            p.load       = capped;
-            p.load_basis = "literal";
-        }
     }
     return true;
 }
@@ -750,26 +726,8 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
                 if (d.status != "accepted") { continue; }
                 out.drafters[name] = d.artifact_id.empty() ? "component:" + name : d.artifact;
             }
-            // A tune measures its depths at one request; the published load bounds of its kind
-            // (deeper drafts cost more rounds as requests share the GPU) still apply.
-            if (out.profile.load.empty() && manifest) {
-                std::string origin;
-                const Json& profiles = manifest_profiles(*manifest, artifact, origin);
-                std::vector<std::string> tuned_drafters;
-                for (const auto& [name, path] : out.drafters) { tuned_drafters.push_back(name); }
-                const auto* published =
-                    select_published(profiles, gpu, manifest->repo, &tuned_drafters);
-                ResolvedSpeculation scratch;
-                Profile p;
-                if (published != nullptr && take_published(profiles, *published, gpu, scratch, p) &&
-                    !p.load.empty() && p.overall.config.mode == out.profile.overall.config.mode) {
-                    out.profile.load       = std::move(p.load);
-                    out.profile.load_basis = p.load_basis;
-                    out.notes.push_back("load bounds " + load_label(out.profile.load) + " from " +
-                                        published_source(origin, *published) +
-                                        ": the local tune measured none");
-                }
-            }
+            // A tune that measured no table (spec-tune without --load) is priced at the start
+            // (product::resolve, spec::price_load), as every other source.
             // The model's own floors bound a fallback the tune does not cover (the head fallback).
             if (manifest) {
                 std::string origin;
