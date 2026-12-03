@@ -542,7 +542,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                         if (!head_plan->fits) { return std::nullopt; }
                         return pool_size_of(*head_plan, options);
                     },
-                    served->menu.mode);
+                    pool_running_mode(*served));
                 if (pool.keep == PoolKeep::Head) {
                     for (auto& s : r.fallbacks) { s.served = false; }
                     served = pool.head;

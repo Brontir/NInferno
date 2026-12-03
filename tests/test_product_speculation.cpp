@@ -570,6 +570,15 @@ int main() {
                                   "a head where the MTP was built");
                 failures += check(!pr::served_head_fallback(subject, false),
                                   "a head beside a profile choosing MTP, nothing built");
+                // The pool rule weighs the served drafter, but a head a fit fallback built is
+                // priced again as the head (basis "builtin").
+                pr::ServedSpeculation served;
+                served.menu.mode = sp::Mode::Mtp;
+                failures += check(pr::pool_running_mode(served) == sp::Mode::Mtp,
+                                  "the served MTP is not the pool rule's running mode");
+                served.basis = "builtin";
+                failures += check(!pr::pool_running_mode(served),
+                                  "a built-in head fallback is not priced again as the head");
             }
             p.load_basis = "facts";
             p.load.clear();

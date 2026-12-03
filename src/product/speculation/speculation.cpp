@@ -858,11 +858,19 @@ fit_fallbacks(const SpeculationSubject& subject, const ServedSpeculation& refuse
             })) {
         return deepest;
     }
-    if (auto head = served_head_fallback(subject, per_request, tried.config.mode);
+    // No head where an MTP was refused already (the profile's choice or its fit fallback).
+    if (auto head = refused.menu.mode == spec::Mode::Mtp
+                        ? std::nullopt
+                        : served_head_fallback(subject, per_request, tried.config.mode);
         head && fits(*head, FallbackStep::Head)) {
         return head;
     }
     return std::nullopt;
+}
+
+std::optional<spec::Mode> pool_running_mode(const ServedSpeculation& served) {
+    if (served.basis == "builtin") { return std::nullopt; }
+    return served.menu.mode;
 }
 
 PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,

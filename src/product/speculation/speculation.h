@@ -327,6 +327,11 @@ struct PoolDecision {
     std::optional<double> head_price;
 };
 
+// The drafter mode pool_rule weighs a head against: the served choice's, nullopt where the
+// served one already is the built-in head a fit fallback built (basis "builtin": its pool is priced
+// again as the head, as before #1327).
+[[nodiscard]] std::optional<spec::Mode> pool_running_mode(const ServedSpeculation& served);
+
 [[nodiscard]] PoolDecision
 pool_rule(const SpeculationSubject& subject, bool per_request, std::uint32_t with_drafter,
           std::uint32_t concurrency, const std::function<PoolSize()>& plain_pool,

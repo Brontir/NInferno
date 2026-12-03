@@ -680,7 +680,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // tokens, 34.9 tok/s aggregate; plain 506K, 239.4). An explicit --spec keeps its drafter.
         const product::PoolDecision pool = product::pool_rule(
             speculation_subject(), options_.per_request_speculation, with_drafter,
-            options_.max_concurrency, plain_pool, head_pool, drafted.menu.mode);
+            options_.max_concurrency, plain_pool, head_pool, product::pool_running_mode(drafted));
         if (pool.keep == product::PoolKeep::Drafter && standing != Built::Drafter) {
             engine_.reset();
             served_speculation_        = drafted;
