@@ -837,12 +837,21 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
                 }
                 if (entry != nullptr) { out.floor_sources = entry->profiles; }
             }
-            out.source  = std::move(choice->source);
-            out.basis   = std::move(choice->basis);
-            out.sha256  = registry.source_sha256();
-            out.profile = std::move(choice->profile);
+            out.source        = std::move(choice->source);
+            out.basis         = std::move(choice->basis);
+            out.sha256        = registry.source_sha256();
+            out.profile       = std::move(choice->profile);
+            out.planned_facts = std::move(choice->facts);
             if (manifest) { resolve_other_kinds(*manifest, label, gpu, weights, quant, repo, out); }
             return out;
+        }
+        // No pair chose the profile (a published one does): the round facts of the nearest pair of
+        // a drafter kind it carries, by bits, for the plan's load table.
+        for (const auto& kind : kinds) {
+            if (out.planned_facts) { break; }
+            out.planned_facts =
+                nearest_pair_facts(pair_group(registry.pairs(), family, kind, label_bits(quant)),
+                                   label_bits(quant));
         }
     }
     if (manifest) {

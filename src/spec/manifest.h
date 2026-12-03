@@ -99,6 +99,11 @@ struct ResolvedSpeculation {
     // configuration choice to weigh every drafter (product::subject_of_mode). Empty for a local
     // tune and where the profile drafts with every kind carried.
     std::vector<ResolvedSpeculation> other_kinds;
+    // A planned target's round facts (resolve_planned_speculation): the registry record its
+    // profile came from, else the nearest pair of a drafter kind it carries. The plan prices the
+    // load table with them before the artifact exists (spec::price_load); a start reads the
+    // artifact's own instead. nullopt for a resolved artifact.
+    std::optional<RoundFacts> planned_facts;
 
     [[nodiscard]] bool found() const noexcept { return !source.empty(); }
 };

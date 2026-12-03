@@ -534,11 +534,29 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
     return out;
 }
 
-void apply_builtin_default(SpeculationSubject& subject) {
-    if (subject.resolved && !subject.resolved->found()) {
-        default_for_builtin_drafter(subject.components, subject.proposal_drafters,
-                                    *subject.resolved);
+void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu) {
+    if (!subject.resolved) { return; }
+    auto& resolved = *subject.resolved;
+    if (!resolved.found()) {
+        default_for_builtin_drafter(subject.components, subject.proposal_drafters, resolved);
     }
+    // The planned target's load table by the same rule as a start's (price_resolved_load), on the
+    // registry record's round facts until the artifact exists.
+    if (!resolved.planned_facts ||
+        (!resolved.found() && !resolved.profile.overall.config.enabled())) {
+        return;
+    }
+    const spec::CardRates card = spec::card_rates(gpu);
+    if (!card.known()) {
+        resolved.profile.load       = {spec::LoadBound{.lanes = 2, .depth = 0}};
+        resolved.profile.load_basis = "none";
+        resolved.notes.push_back("load bounds 2:0: this GPU's rates are not in the facts table");
+        return;
+    }
+    spec::price_load(resolved.profile, *resolved.planned_facts, card, {});
+    resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
+                             " from the joint verify's price on this card (the registry pair's "
+                             "round facts; the artifact's own once converted)");
 }
 
 SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) {

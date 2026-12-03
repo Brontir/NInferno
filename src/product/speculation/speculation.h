@@ -106,7 +106,7 @@ speculation_subject(const std::filesystem::path& artifact, const spec::GpuKey& g
                     const std::filesystem::path& local_profile = {});
 // A subject whose profile was not found takes its built-in drafter's default (MTP 3, else
 // DFlash2 or DFlash 7), as speculation_subject does for an artifact.
-void apply_builtin_default(SpeculationSubject& subject);
+void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu);
 
 // The subject with its profile chosen again for one speculation mode (the configuration choice's
 // drafter axis, product/choice/choice.h): a mode the profile does not draft with takes its own

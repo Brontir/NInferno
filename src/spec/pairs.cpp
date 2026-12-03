@@ -1351,6 +1351,20 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
     return out;
 }
 
+// The round facts of the member nearest `bits` that records them (the lowest bits among equals).
+std::optional<RoundFacts> nearest_facts_of(const std::vector<const MeasuredPair*>& group, double bits) {
+    const MeasuredPair* best = nullptr;
+    for (const auto* p : group) {
+        if (!p->round_facts) { continue; }
+        if (best == nullptr || std::abs(p->target_bits - bits) < std::abs(best->target_bits - bits) ||
+            (std::abs(p->target_bits - bits) == std::abs(best->target_bits - bits) &&
+             p->target_bits < best->target_bits)) {
+            best = p;
+        }
+    }
+    return best ? best->round_facts : std::nullopt;
+}
+
 std::vector<const MeasuredPair*> pointers(const std::vector<MeasuredPair>& pairs) {
     std::vector<const MeasuredPair*> out;
     for (const auto& p : pairs) { out.push_back(&p); }
@@ -1387,7 +1401,9 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
         return PairChoice{.profile = std::move(profile),
                           .basis   = "measured",
                           .source  = "registry pair " + own.front().target_repo + " (" +
-                                    std::to_string(own.size()) + " lab card(s))" + priced(note)};
+                                    std::to_string(own.size()) + " lab card(s))" + priced(note),
+                          .step    = PairStep::Own,
+                          .facts   = own.front().round_facts};
     }
     // 2. Not measured, but another quantization of the same model was: the sibling nearest in
     // bits (the weights the same and quantized otherwise, so its drafters are accepted alike: no
@@ -1411,7 +1427,8 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                                         (below ? std::string(", a lower-bit one: its gain a floor")
                                                : std::string()) +
                                         ")" + priced(note),
-                              .step = PairStep::Sibling};
+                              .step  = PairStep::Sibling,
+                              .facts = siblings.cards.front().round_facts};
         }
     }
     // 3. Nobody measured it: the group of each kind it carries, the fastest overall.
@@ -1427,10 +1444,16 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                               .source  = "registry group " + std::string(engine) + " + " + kind +
                                         " (" + std::to_string(group.size()) +
                                         " measured pairs; this one not measured)",
-                              .step = PairStep::Group};
+                              .step  = PairStep::Group,
+                              .facts = nearest_facts_of(group, target_bits)};
         }
     }
     return best;
+}
+
+std::optional<RoundFacts> nearest_pair_facts(const std::vector<const MeasuredPair*>& group,
+                                             double bits) {
+    return nearest_facts_of(group, bits);
 }
 
 } // namespace ninferno::spec

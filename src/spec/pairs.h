@@ -218,7 +218,16 @@ struct PairChoice {
     std::string basis;
     std::string source;
     PairStep step = PairStep::Own;
+    // The round facts of the record the profile came from (its own pair's; the nearest sibling's or
+    // group member's by bits): what a plan prices the load table with before the artifact exists
+    // (spec::price_load; a start reads the artifact's own, spec/artifact_round_facts.h).
+    std::optional<RoundFacts> facts;
 };
+// The round facts of `group`'s member nearest `bits` that records them (the lower bits among
+// equals); nullopt when none does.
+[[nodiscard]] std::optional<RoundFacts>
+nearest_pair_facts(const std::vector<const MeasuredPair*>& group, double bits);
+
 [[nodiscard]] std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                                                     std::string_view target,
                                                     std::string_view engine,
