@@ -25,6 +25,8 @@ curl -fsSL -o "$WORK/SHA256SUMS" "$release/SHA256SUMS"
 # The directory carries the newest point release only (24.04.3, then .4, ...).
 base=$(grep -o "ubuntu-base-$UBUNTU[.0-9]*-base-amd64\.tar\.gz" "$WORK/SHA256SUMS" | head -n 1 || true)
 [ -n "$base" ] || { echo "make_rootfs.sh: no amd64 base image in $release/SHA256SUMS" >&2; exit 1; }
+POINT=${base#ubuntu-base-}
+POINT=${POINT%-base-amd64.tar.gz} # 24.04.3: written into /etc/ninferno-distribution
 curl -fL --progress-bar -o "$WORK/$base" "$release/$base"
 ( cd "$WORK" && grep " \*\?$base\$" SHA256SUMS | sed 's/ \*/  /' | sha256sum -c - )
 mkdir -p "$ROOT"
