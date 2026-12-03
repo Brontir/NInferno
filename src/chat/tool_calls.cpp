@@ -2157,11 +2157,21 @@ private:
             const std::size_t begin = pos;
             // A JSON string written in ASCII quotes ("Paris, France") holds its commas and
             // brackets: the scan skips to its closing quote before it looks for a delimiter.
+            // A quote left open, or one followed by more than a delimiter (a Windows path's
+            // unescaped last backslash, "C:\dir\", ...), is not such a string: the plain scan.
             if (text[pos] == '"') {
-                for (++pos; pos < text.size() && text[pos] != '"'; ++pos) {
-                    if (text[pos] == '\\') ++pos;
+                std::size_t end = pos + 1;
+                while (end < text.size() && text[end] != '"') {
+                    end += text[end] == '\\' ? 2 : 1;
                 }
-                if (pos < text.size()) ++pos;
+                std::size_t next = end + 1;
+                while (next < text.size() && std::isspace(static_cast<unsigned char>(text[next]))) {
+                    ++next;
+                }
+                if (end < text.size() && (next >= text.size() || text[next] == ',' ||
+                                          text[next] == '}' || text[next] == ']')) {
+                    pos = end + 1;
+                }
             }
             while (pos < text.size() && text[pos] != ',' && text[pos] != '}' && text[pos] != ']') {
                 ++pos;
