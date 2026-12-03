@@ -25,6 +25,7 @@ what its server ran (served_speculation.config), so the pages name and reproduce
 """
 import argparse
 import json
+import re
 import shlex
 import sys
 from collections import OrderedDict, defaultdict
@@ -145,8 +146,10 @@ def served_labels(r):
     if config == "plain":
         out["spec"], out["draft_tokens"] = "none", None
     else:
+        # "mtp:3+head" (the MTP head with its proposal head) drafts 3 deep: the leading digits
         spec, _, depth = config.partition(":")
-        out["spec"], out["draft_tokens"] = spec, int(depth) if depth.isdigit() else r.get("draft_tokens")
+        digits = re.match(r"\d+", depth)
+        out["spec"], out["draft_tokens"] = spec, int(digits.group()) if digits else r.get("draft_tokens")
     return out
 
 

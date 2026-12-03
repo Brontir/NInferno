@@ -24,10 +24,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (bf16) | exact | 499 | 111 | 116 | – | – | 2026-12-03 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (int8) | fast | 2,039 | 120 | 129 | – | – | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp | auto (int8) | exact | – | – | – | – | 203 | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp | auto (int8) | fast | – | – | – | – | 364 | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8) | exact | – | – | – | – | 203 | 2026-12-02 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (k8v4) | fast | – | – | – | 272 | – | 2026-12-02 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8) | exact | – | – | – | – | 203 | 2026-12-03 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8/k8v4) | fast | – | – | – | 272 | 364 | 2026-12-03 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | off | auto (int8) | fast | 2,052 | 63.4 | 65.5 | 208 | 270 | 2026-12-03 |
 
 ## Against other engines
@@ -161,6 +159,5 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --activations exact
---max-context 32768 --max-concurrency 8 --activations exact --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 8 --spec none
 ```
