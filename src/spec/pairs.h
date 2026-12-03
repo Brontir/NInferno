@@ -141,6 +141,15 @@ struct RoundCostEstimate {
 // decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);
 
+// The one load table every speculation profile runs under (#1315): the joint verify of `facts` (the
+// artifact's own, spec/artifact_round_facts.h, or a measured pair's) priced on `card`'s rates at
+// C = 2..kPricedStreams streams (Profile::joint_scale, plain_step_scale; the launch counts where
+// `profile`'s measurements hold them), and facts_load over it. load_basis "facts". `rows`: the
+// artifact's proposal head on this card (empty: none). Without `card`'s rates nothing is priced
+// and the table is plain decode from two streams (facts_load of no price).
+void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
+                const ProposalRows& rows);
+
 // The profile of a target from its pairs measured on the lab's cards (the same target and drafters),
 // the same whatever the order of `measured` (records ordered by GPU class id, then content):
 //   1. With `gpu`, a card other than the measuring one prices its rounds by the facts

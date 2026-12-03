@@ -3,6 +3,7 @@
 #include "artifact/reader.h"
 #include "product/choice/choice.h"
 #include "product/choice/choice_constants.h"
+#include "spec/artifact_round_facts.h"
 #include "spec/fingerprint.h"
 #include "spec/gpu_identity.h"
 #include "spec/manifest.h"
@@ -155,17 +156,8 @@ void default_for_builtin_drafter(const std::set<std::string>& components,
     spec::Choice choice;
     if (components.contains("mtp")) {
         choice.config = {.mode = spec::Mode::Mtp, .k = 3};
-        // From eight rows on, two drafts: Qwen3.6 35B on the RTX 5090 at C=8 (both
-        // orders) 1250-1258 tok/s at depth 2 against 1131-1158 at depth 3.
-        resolved.profile.load       = {{.lanes = 8, .depth = 2}};
-        resolved.profile.load_basis = "literal"; // one model and card's measurement, not facts
     } else if (components.contains("dflash2")) {
         choice.config = {.mode = spec::Mode::DFlash2, .k = 7};
-        // From two rows on, three drafts: Qwen3.8 27B Q3 (HF GGUF conversion) on the RTX 4080
-        // SUPER, no profile for the chip (both orders): C=4 depth 7 131 tok/s, plain 153,
-        // depth 5 155-160, depth 3 214-218; C=2 depth 7 149-158, depth 3 164-173.
-        resolved.profile.load       = {{.lanes = 2, .depth = 3}};
-        resolved.profile.load_basis = "literal";
     } else if (components.contains("dflash")) {
         choice.config = {.mode = spec::Mode::DFlash, .k = 7};
     } else {
@@ -195,6 +187,52 @@ std::set<std::string> artifact_components(const std::filesystem::path& artifact)
     return components;
 }
 
+// The load table of whatever profile resolved (#1315): one rule for every source (a pair measured
+// here or elsewhere, its sibling or group, a published profile, a built-in drafter's default), the
+// joint verify priced on this card from the artifact's own round facts (spec::price_load over
+// spec::artifact_round_facts: its target, its built-in drafter components and the drafter
+// artifacts attached beside it). A named local tune that measured its own table keeps it: the
+// maintainer named that measurement. Without the facts (an artifact the reader cannot price) or
+// the card's rates, two or more requests decode plainly, and a note says why.
+void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
+                         spec::ResolvedSpeculation& resolved) {
+    if (!resolved.found() && resolved.profile.drafters.empty() &&
+        !resolved.profile.overall.config.enabled()) {
+        return; // nothing to speculate with
+    }
+    if (resolved.source.starts_with("local tune") && !resolved.profile.load.empty() &&
+        resolved.profile.load_basis == "measured") {
+        return;
+    }
+    const auto unpriced = [&](const std::string& why) {
+        resolved.profile.load       = {spec::LoadBound{.lanes = 2, .depth = 0}};
+        resolved.profile.load_basis = "none";
+        resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
+                                 ": " + why);
+    };
+    try {
+        const artifact::Reader target(artifact);
+        std::vector<artifact::Reader> attached;
+        for (const auto& [name, path] : resolved.drafters) {
+            if (path.empty() || path.starts_with("component:")) { continue; }
+            attached.emplace_back(path);
+        }
+        std::vector<const artifact::Directory*> separate;
+        for (const auto& reader : attached) { separate.push_back(&reader.directory()); }
+        const auto facts = spec::artifact_round_facts(target.directory(), separate);
+        const spec::CardRates card = spec::card_rates(gpu);
+        if (!facts) { return unpriced("the artifact's round facts are not readable"); }
+        if (!card.known()) { return unpriced("this GPU's rates are not in the facts table"); }
+        spec::price_load(resolved.profile, *facts, card,
+                         spec::artifact_proposal_rows(target.directory()));
+        resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
+                                 " from the joint verify's price on this card (the artifact's "
+                                 "round facts)");
+    } catch (const std::exception& e) {
+        unpriced(std::string("the artifact's round facts: ") + e.what());
+    }
+}
+
 std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& artifact,
                                                  const spec::GpuKey& gpu,
                                                  const std::filesystem::path& local_profile) {
@@ -214,6 +252,7 @@ std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& ar
         default_for_builtin_drafter(artifact_components(artifact),
                                     proposal_head_drafters(artifact), resolved);
     }
+    price_resolved_load(artifact, gpu, resolved);
     return resolved;
 }
 

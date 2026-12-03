@@ -274,17 +274,17 @@ std::map<std::string, std::vector<RoundLaunches>> round_launches(const Profile& 
 // fixed cost per round (launches, a sync) it weighs more on the one-stream round than on a joint
 // one of the same launches, R_1 / R_C is then too low and the table errs towards plain decode (the
 // launch term of round_launches is added to both where counted, which is the part of it known).
-void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
-                 const ProposalRows* head_rows = nullptr) {
+void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const CardRates& lab,
+                 const ProposalRows* head_rows) {
     p.joint_scale.clear();
     p.plain_step_scale.clear();
-    if (!pair.round_facts || !lab.known()) { return; }
+    if (!lab.known()) { return; }
     // A plain step of C streams over one stream's, on the same rates: the weights read once, the
     // rows' compute C times, and the launches of a plain step (its kernels pooled over the tune's
     // plain decode, where counted and `lab` has a launch time) alike at any C. The KV and attention
     // bytes, which grow with C, are left out as in R_C, so the price errs low at more streams.
     double step_kernels = 0, steps = 0;
-    for (const Measurement& m : pair.tune.measurements) {
+    for (const Measurement& m : tune.measurements) {
         if (!m.config.enabled() && m.graph_kernels > 0 && m.graph_rounds > 0) {
             step_kernels += double(m.graph_kernels);
             steps += double(m.graph_rounds);
@@ -292,10 +292,10 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
     }
     const double step_launch =
         steps > 0 && lab.launch_bytes() > 0 ? lab.launch_bytes() * step_kernels / steps : 0.0;
-    const double one_step = plain_step_cost(*pair.round_facts, lab.kappa(), 1) + step_launch;
+    const double one_step = plain_step_cost(facts, lab.kappa(), 1) + step_launch;
     for (std::int32_t streams = 2; one_step > 0 && streams <= kPricedStreams; ++streams) {
         p.plain_step_scale[streams] =
-            (plain_step_cost(*pair.round_facts, lab.kappa(), streams) + step_launch) / one_step;
+            (plain_step_cost(facts, lab.kappa(), streams) + step_launch) / one_step;
     }
     std::vector<SpecConfig> configs;
     std::set<std::string> seen;
@@ -312,10 +312,10 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
     }
     if (p.fit_fallback) { add(p.fit_fallback->config); }
     for (const Measurement& m : p.measurements) { add(m.config); }
-    const auto launches = round_launches(pair.tune);
+    const auto launches = round_launches(tune);
     for (SpecConfig config : configs) {
         const ProposalRows rows    = head_rows != nullptr   ? *head_rows
-                                     : config.proposal_head ? pair.tune.proposal_rows
+                                     : config.proposal_head ? tune.proposal_rows
                                                             : ProposalRows{};
         const std::int32_t deepest = config.k;
         for (std::int32_t k = 1; k <= deepest; ++k) {
@@ -344,14 +344,14 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
                 for (const RoundLaunches& section : sections) {
                     // load_gain holds the bounds of a priced joint round (the verify's rows, the
                     // drafter's pass); where it prices one, both rounds below are priced.
-                    if (!load_gain(*pair.round_facts, config, lab.kappa(), 1.0, streams, rows,
+                    if (!load_gain(facts, config, lab.kappa(), 1.0, streams, rows,
                                    lab.launch_bytes(), section, lab.mma_tiles)) {
                         priced = false;
                         break;
                     }
-                    one += *joint_round_cost(*pair.round_facts, config, lab.kappa(), rows,
+                    one += *joint_round_cost(facts, config, lab.kappa(), rows,
                                              lab.launch_bytes(), section, 1, lab.mma_tiles);
-                    joint += *joint_round_cost(*pair.round_facts, config, lab.kappa(), rows,
+                    joint += *joint_round_cost(facts, config, lab.kappa(), rows,
                                                lab.launch_bytes(), section, streams, lab.mma_tiles);
                 }
                 if (priced) { by_streams[streams] = one / joint; }
@@ -359,6 +359,17 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
             if (by_streams.empty()) { p.joint_scale.erase(config.label()); }
         }
     }
+}
+
+// price_joint over a measured pair's record: its facts, its tune's launches and proposal head.
+void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
+                 const ProposalRows* head_rows = nullptr) {
+    if (!pair.round_facts) {
+        p.joint_scale.clear();
+        p.plain_step_scale.clear();
+        return;
+    }
+    price_joint(p, *pair.round_facts, pair.tune, lab, head_rows);
 }
 
 // select() over the pair's measurements: every depth and its load bounds at home, else the
@@ -977,6 +988,14 @@ std::vector<LoadBound> facts_load(const Profile& p) {
         previous = depth;
     }
     return clipped_load(depths);
+}
+
+void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
+                const ProposalRows& rows) {
+    const Profile tune = profile; // its measurements' launch counts, where it holds any
+    price_joint(profile, facts, tune, card, rows.empty() ? nullptr : &rows);
+    profile.load       = facts_load(profile);
+    profile.load_basis = "facts";
 }
 
 // The steps in order: the card's own record (own_lab_pair), else another card's priced by the facts
