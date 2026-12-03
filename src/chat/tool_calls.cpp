@@ -2144,6 +2144,25 @@ private:
             return std::string(text.substr(begin, end - begin));
         }
 
+        // A key in ASCII quotes that parses as a JSON string and is followed by ':' (pos is left
+        // on the colon); nullopt, pos unchanged, otherwise.
+        std::optional<std::string> json_quoted_key() {
+            if (pos >= text.size() || text[pos] != '"') { return std::nullopt; }
+            std::size_t end = pos + 1;
+            while (end < text.size() && text[end] != '"') { end += text[end] == '\\' ? 2 : 1; }
+            if (end >= text.size()) { return std::nullopt; }
+            std::size_t colon = end + 1;
+            while (colon < text.size() && std::isspace(static_cast<unsigned char>(text[colon]))) {
+                ++colon;
+            }
+            if (colon >= text.size() || text[colon] != ':') { return std::nullopt; }
+            const OrderedJson parsed =
+                OrderedJson::parse(text.substr(pos, end + 1 - pos), nullptr, false);
+            if (parsed.is_discarded() || !parsed.is_string()) { return std::nullopt; }
+            pos = colon;
+            return parsed.get<std::string>();
+        }
+
         std::optional<OrderedJson> value() {
             skip();
             if (pos >= text.size()) { return std::nullopt; }
@@ -2206,6 +2225,9 @@ private:
                     key = std::move(*quoted_key);
                     skip();
                     if (pos >= text.size() || text[pos] != ':') { return std::nullopt; }
+                } else if (std::optional<std::string> json_key = json_quoted_key()) {
+                    // A key written as a JSON string ("urn:id": 1) keeps its colons and escapes.
+                    key = std::move(*json_key);
                 } else {
                     const std::size_t colon = text.find(':', pos);
                     if (colon == std::string_view::npos) { return std::nullopt; }

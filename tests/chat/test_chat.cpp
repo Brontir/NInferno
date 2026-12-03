@@ -383,6 +383,12 @@ int test_parsers() {
          true,
          "",
          {{"search", Json{{"query", "Paris, France"}, {"q2", "a}]b \"x\""}}}}},
+        // A JSON key keeps its colons and escapes.
+        {ToolCallFormat::Gemma4,
+         "<|tool_call>call:f{\"urn:id\": 1, \"a\\\"b\": 2}<tool_call|>",
+         true,
+         "",
+         {{"f", Json{{"urn:id", 1}, {"a\"b", 2}}}}},
         // A quote left open, or closed by an unescaped last backslash, reads as before.
         {ToolCallFormat::Gemma4,
          "<|tool_call>call:f{q:\"abc, n:1}<tool_call|>",
