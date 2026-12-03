@@ -727,7 +727,7 @@ def memory_available_kib():
 
 
 def sass_jobs():
-    """How many cuobjdump batches run at once: NINFERNO_SASS_JOBS, else one per two CPU threads,
+    """How many cuobjdump batches run at once: NINFERNO_SASS_JOBS (at most 16), else one per two CPU threads,
     at most one per 2 GB of the memory available beyond an 8 GB reserve (a batch's nvdisasm holds
     about 1.5 GB; a build beside the check needs the rest, the l2080 OOM of #1006), between 1 and
     8; 2 where the memory cannot be read."""
@@ -735,7 +735,7 @@ def sass_jobs():
     if given:
         if not given.isdigit() or int(given) < 1:
             fail(f"NINFERNO_SASS_JOBS={given!r}: a positive integer")
-        return int(given)
+        return min(int(given), 16)
     jobs = max(1, (os.cpu_count() or 2) // 2)
     free = memory_available_kib()
     if free is None:
