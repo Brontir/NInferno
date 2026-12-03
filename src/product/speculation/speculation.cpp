@@ -355,7 +355,7 @@ std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& ar
 // them (it chose configurations the Engine cannot run), else its own.
 spec::Profile engine_choices(const spec::Profile& profile, std::vector<std::string>* notes) {
     if (!profile.served) { return profile; }
-    spec::Profile out = profile;
+    spec::Profile out              = profile;
     const spec::ServedChoices runs = spec::engine_runs(profile);
     out.overall                    = runs.overall;
     out.non_thinking               = runs.non_thinking;
