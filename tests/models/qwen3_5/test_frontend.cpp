@@ -1106,18 +1106,19 @@ int test_gemma4_thought_opened_after_tool_response() {
     fi::ChatRenderOptions thinking;
     thinking.enable_thinking = true;
     const auto after_tool    = gemma.render(history, thinking);
-    int failures             = check(after_tool.text.ends_with("<tool_response|><|channel>thought\n"),
-                                     "the test template does not open the thought channel after the tool");
-    failures += check(after_tool.starts_in_reasoning,
-                      "the output after a tool response does not start in the opened thought channel");
+    int failures = check(after_tool.text.ends_with("<tool_response|><|channel>thought\n"),
+                         "the test template does not open the thought channel after the tool");
+    failures +=
+        check(after_tool.starts_in_reasoning,
+              "the output after a tool response does not start in the opened thought channel");
     fi::ChatRenderOptions plain;
     plain.enable_thinking = false;
     failures += check(!gemma.render(history, plain).starts_in_reasoning,
                       "the output after a tool response starts in reasoning with thinking off");
     // A closed thought block earlier in the turn does not hold the channel open.
-    fi::ChatMessage thought = call;
+    fi::ChatMessage thought   = call;
     thought.reasoning_content = "check the weather";
-    const auto closed = gemma.render({history[0], thought, tool}, plain);
+    const auto closed         = gemma.render({history[0], thought, tool}, plain);
     failures += check(!closed.starts_in_reasoning,
                       "a closed thought block before the tool call left the output in reasoning");
     return failures;
