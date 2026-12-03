@@ -361,10 +361,10 @@ int main() {
                                                                     {9, 16},
                                                                     {12, 16},
                                                                     {16, 16},
-                                                                    {17, 32},
-                                                                    {24, 32},
+                                                                    {17, 24},
+                                                                    {24, 24},
                                                                     {32, 32},
-                                                                    {33, 64},
+                                                                    {33, 40},
                                                                     {64, 64},
                                                                     {65, 0}}) {
                 expect(sp::verify_tile_rows(rows) == tiles,
@@ -414,12 +414,12 @@ int main() {
                                          true),
                    "a joint verify past kVerifyColumnRows rows (72) is not priced");
             // The RTX 4090's R_1 / R_C of the 27B's mtp:3 (Qwen3.8 27B, #795): at 4 streams 16 rows
-            // and at 8 streams 32, whole tiles both. Printed for the comparison with the lab's
+            // and at 8 streams 32, whole tiles both; at 5 streams 20 rows in three tiles, 24 (#1315). Printed for the comparison with the lab's
             // measured gains a request (x1.816 at C = 4, x1.502 at C = 8; the one-request gain the
             // product prices them from is test_plan_drafter_kinds's).
             // Pinned: the values written down from the facts before the consumers read them.
             const std::map<std::int32_t, double> written{
-                {2, 0.9395}, {3, 0.8240}, {4, 0.8463}, {5, 0.6730}, {8, 0.7253}};
+                {2, 0.9395}, {3, 0.8240}, {4, 0.8463}, {5, 0.7583}, {8, 0.7253}};
             for (std::int32_t streams = 2; streams <= 8; ++streams) {
                 const auto scale =
                     sp::load_gain(facts, config, k4090, 1.0, streams, {}, 0, {}, true);
