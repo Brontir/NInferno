@@ -864,9 +864,11 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
     // this very model drafting with the profile's mode, the nearest by bits, for the plan's load
     // table; none for another model (its facts would price another size).
     if (out.found() && out.profile.overall.config.enabled()) {
-        const std::string mode   = mode_name(out.profile.overall.config.mode);
+        const std::string mode = mode_name(out.profile.overall.config.mode);
         // Repositories compared without their commit and case (HubRevision::same_as).
-        const auto name_of = [](std::string_view r) { return ascii_lower(r.substr(0, r.find('@'))); };
+        const auto name_of = [](std::string_view r) {
+            return ascii_lower(r.substr(0, r.find('@')));
+        };
         const std::string target =
             name_of(manifest ? std::string_view(manifest->repo) : std::string_view(repo));
         const double bits        = label_bits(quant);
