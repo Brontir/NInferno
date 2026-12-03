@@ -25,6 +25,8 @@
 #include "serve/plan_report.h"
 #include "serve/serve_options.h"
 #include "spec/artifact_round_facts.h"
+#include "spec/manifest.h"
+#include "spec/pairs.h"
 #include "spec/registry.h"
 #include "artifact/reader.h"
 
@@ -189,16 +191,30 @@ int main(int argc, char** argv) {
     // A converted artifact's speculation round facts as the round cost reads them (#1315:
     // spec/artifact_round_facts.h), in the registry's "round_facts" form; no GPU.
     if (argc >= 2 && std::string_view(argv[1]) == "spec-round-facts") {
-        if (argc < 3) {
+        // --board <PCI device id> --config <label>: the joint verify's R1 / RC there instead.
+        std::vector<std::string> paths;
+        std::uint32_t board = 0;
+        std::string config;
+        for (int i = 2; i < argc; ++i) {
+            const std::string_view a(argv[i]);
+            if (a == "--board" && i + 1 < argc) {
+                board = static_cast<std::uint32_t>(std::stoul(argv[++i], nullptr, 0));
+            } else if (a == "--config" && i + 1 < argc) {
+                config = argv[++i];
+            } else {
+                paths.emplace_back(a);
+            }
+        }
+        if (paths.empty()) {
             std::fprintf(stderr, "usage: ninferno-serve spec-round-facts <artifact.ninferno> "
-                                 "[<drafter.ninferno> ...]\n");
+                                 "[<drafter.ninferno> ...] [--board 0x2b85 --config mtp:4]\n");
             return 2;
         }
         try {
-            const ninferno::artifact::Reader reader(argv[2]);
+            const ninferno::artifact::Reader reader(paths[0]);
             std::vector<ninferno::artifact::Reader> drafters;
             std::vector<const ninferno::artifact::Directory*> separate;
-            for (int i = 3; i < argc; ++i) { drafters.emplace_back(argv[i]); }
+            for (std::size_t i = 1; i < paths.size(); ++i) { drafters.emplace_back(paths[i]); }
             for (const auto& d : drafters) { separate.push_back(&d.directory()); }
             const auto facts = ninferno::spec::artifact_round_facts(reader.directory(), separate);
             if (!facts) {
@@ -206,7 +222,28 @@ int main(int argc, char** argv) {
                              "no round facts: no target matrices or no drafter component\n");
                 return 1;
             }
-            std::printf("%s\n", ninferno::spec::round_facts_json(*facts).dump(1).c_str());
+            if (board == 0 || config.empty()) {
+                std::printf("%s\n", ninferno::spec::round_facts_json(*facts).dump(1).c_str());
+                return 0;
+            }
+            const auto rates = ninferno::spec::card_rates_of_board(board);
+            if (!rates.known()) {
+                std::fprintf(stderr, "board 0x%x: not in the facts table\n", board);
+                return 1;
+            }
+            ninferno::spec::Profile p;
+            p.overall.config = ninferno::spec::SpecConfig::parse(config);
+            p.overall.tok_s  = 1.0;
+            p.thinking = p.non_thinking = p.overall;
+            ninferno::spec::price_load(p, *facts, rates,
+                                       ninferno::spec::artifact_proposal_rows(reader.directory()));
+            for (const auto& [label, scales] : p.joint_scale) {
+                std::printf("%s", label.c_str());
+                for (const auto& [streams, scale] : scales) {
+                    std::printf(" %d:%.3f", streams, scale);
+                }
+                std::printf("\n");
+            }
             return 0;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "spec-round-facts: %s\n", e.what());
