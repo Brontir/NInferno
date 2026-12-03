@@ -325,6 +325,8 @@ struct PoolDecision {
     // The head pool's tokens/s over plain decode's at the mix (HeadPrice::over_plain), where the
     // head fits and both are priced.
     std::optional<double> head_price;
+    // What the rule weighed beside plain decode (the head, the running MTP), for the start's log.
+    std::string weighed;
 };
 
 // The drafter mode pool_rule weighs a head against: the served choice's, nullopt where the

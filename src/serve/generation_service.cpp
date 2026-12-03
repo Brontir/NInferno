@@ -701,6 +701,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                                              "at x" +
                                              std::string(price) + " of plain decode's";
             }
+            if (!pool.weighed.empty()) { speculation_plain_reason_ += "; weighed " + pool.weighed; }
             speculation_plain_reason_ +=
                 ", so the server decodes plainly (an explicit --spec keeps the drafter)";
             served_speculation_.reset();

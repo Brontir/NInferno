@@ -895,13 +895,20 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
     const spec::Profile& priced = head_priced_profile(subject);
     if (auto head = served_head_fallback(subject, per_request, running)) {
         // The build sets the table it runs (head_pool), so the head is priced at those depths.
-        if (const auto pool = head_pool(*head)) {
+        const auto pool = head_pool(*head);
+        out.weighed     = "the head " + head->menu.primary.config.label() +
+                      (pool ? " in " + std::to_string(pool->contexts) + " contexts"
+                            : std::string(" does not fit"));
+        if (pool) {
             // The profile that measured the model's MTP prices the head (served_head_fallback's).
             const HeadPrice price = pool_head_price(
                 concurrency, *pool, plain,
                 [&](std::uint32_t streams) { return pool_head_gain(priced, *head, streams); },
                 [&](std::uint32_t streams) { return plain_step_price(priced, streams); });
             out.head_price = price.over_plain;
+            out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+                                            : (price.pays ? " (unpriced, holds four fifths)"
+                                                          : " (unpriced, below four fifths)");
             if (price.pays) {
                 out.keep = PoolKeep::Head;
                 out.head = std::move(head);
@@ -915,10 +922,15 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
     // built-in mtp K=5 leaves 4 of 8 contexts, plain 5; the published 366 tok/s at C8 against
     // plain decode's 255).
     if (drafted != nullptr && drafted->menu.mode == spec::Mode::Mtp && drafted_pool) {
+        if (!out.weighed.empty()) { out.weighed += "; "; }
+        out.weighed += "the running MTP in " + std::to_string(drafted_pool->contexts) + " contexts";
         const HeadPrice price = pool_head_price(
             concurrency, *drafted_pool, plain,
             [&](std::uint32_t streams) { return pool_head_gain(priced, *drafted, streams); },
             [&](std::uint32_t streams) { return plain_step_price(priced, streams); });
+        out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+                                        : (price.pays ? " (unpriced, holds four fifths)"
+                                                      : " (unpriced, below four fifths)");
         if (price.pays) {
             out.keep       = PoolKeep::Drafter;
             out.head_price = price.over_plain;
