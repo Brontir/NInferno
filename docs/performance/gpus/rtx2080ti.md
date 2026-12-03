@@ -8,7 +8,7 @@ Each model on this GPU, tokens per second, each column at its best setting: one 
 |---|---|---:|---:|---:|---:|---|
 | [Qwen3.8-27B](../models/qwen3.8-27b.md) | [`UD-IQ2_XXS`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 61.0 | 135<sup>8</sup> | 671 | 60.0 | [details](../runs/rtx2080ti/qwen3.8-27b.md) |
 | [Qwen3.5-9B](../models/qwen3.5-9b.md) | [`Q4_K_M`](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF "unsloth/Qwen3.5-9B-GGUF") | 166 | 399<sup>8</sup> | 2,351 | 153 | [details](../runs/rtx2080ti/qwen3.5-9b.md) |
-| [Qwen3.5-4B](../models/qwen3.5-4b.md) | [`Q4_K_M`](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF "unsloth/Qwen3.5-4B-GGUF") | 255 | 651<sup>8</sup> | 3,607 | 221 | [details](../runs/rtx2080ti/qwen3.5-4b.md) |
+| [Qwen3.5-4B](../models/qwen3.5-4b.md) | [`Q4_K_M`](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF "unsloth/Qwen3.5-4B-GGUF") | 255 | 655<sup>8</sup> | 3,607 | 221 | [details](../runs/rtx2080ti/qwen3.5-4b.md) |
 | [Qwen3-8B](../models/qwen3-8b.md) | [`Q4_K_M`](https://huggingface.co/Qwen/Qwen3-8B-GGUF "Qwen/Qwen3-8B-GGUF") | 104 | 500<sup>8</sup> | 1,529 | 53.1 | [details](../runs/rtx2080ti/qwen3-8b.md) |
 
 Weights from [`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF), [`unsloth/Qwen3.5-9B-GGUF`](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF), [`unsloth/Qwen3.5-4B-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF), [`Qwen/Qwen3-8B-GGUF`](https://huggingface.co/Qwen/Qwen3-8B-GGUF).

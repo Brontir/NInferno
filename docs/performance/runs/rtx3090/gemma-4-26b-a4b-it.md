@@ -10,7 +10,7 @@ One stream, 301 tok/s:
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-4 concurrent chats, 553 tok/s over all streams:
+4 concurrent chats, 555 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16) | fast | 5,452 | 278 | 301 | 553 | – | 2026-12-03 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16) | fast | 5,452 | 278 | 301 | 555 | – | 2026-12-03 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×6 | auto (bf16) | fast | 5,498 | 253 | 270 | 532 | – | 2026-12-02 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 5,482 | 163 | 181 | 386 | 479 | 2026-12-02 |
 

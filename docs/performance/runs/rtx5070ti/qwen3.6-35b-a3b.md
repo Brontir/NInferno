@@ -134,7 +134,7 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec none 
 --max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7 
 --max-context 32768 --max-concurrency 4 --spec none 
---max-context 32768 --max-concurrency 8 --activations exact --spec none
+--max-context 32768 --max-concurrency 8 --activations exact
 --max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7 
 --max-context 32768 --max-concurrency 8 --spec none 
 ```

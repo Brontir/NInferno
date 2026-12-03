@@ -10,10 +10,10 @@ One stream, 310 tok/s:
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 3
 ```
 
-8 concurrent chats, 694 tok/s over all streams:
+8 concurrent chats, 691 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 3 --max-concurrency 8
+ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16) | fast | 6,238 | 328 | 310 | 549 | 694 | 2026-12-02 |
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×4 | auto (bf16) | fast | 6,154 | 287 | 285 | 547 | 677 | 2026-12-03 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16) | fast | 6,238 | 328 | 310 | 547 | 691 | 2026-12-03 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×4 | auto (bf16) | fast | 6,154 | 287 | 285 | – | – | 2026-12-03 |
 | `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto (bf16) | fast | 6,542 | 225 | 234 | 481 | 573 | 2026-12-02 |
 
 ## Against other engines
@@ -81,9 +81,7 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
---max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 
---max-context 32768 --max-concurrency 8 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 8 --spec none
 ```

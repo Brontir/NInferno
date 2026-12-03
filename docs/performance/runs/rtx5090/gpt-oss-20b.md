@@ -10,10 +10,10 @@ One stream, 537 tok/s:
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters
 ```
 
-8 concurrent chats, 1,422 tok/s over all streams:
+8 concurrent chats, 1,461 tok/s over all streams:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5 --max-concurrency 8
+ninferno-serve openai/gpt-oss-20b --with-drafters --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -24,7 +24,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (fp8) | fast | 25,681 | 422 | 537 | 1,136 | 1,422 | 2026-12-03 |
 | `ggml-org/gpt-oss-20b-GGUF` | off | auto (fp8) | fast | 26,148 | 426 | 451 | 906 | 1,204 | 2026-12-02 |
-| `openai/gpt-oss-20b` | dflash ×7 | auto (fp8) | fast | 20,903 | 369 | 455 | 774 | 1,073 | 2026-12-03 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (fp8) | fast | 20,903 | 369 | 455 | 1,045 | 1,461 | 2026-12-03 |
 | `openai/gpt-oss-20b` | off | auto (fp8) | fast | 21,625 | 327 | 343 | 777 | 1,069 | 2026-12-02 |
 
 ## Against other engines

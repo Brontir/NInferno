@@ -10,7 +10,7 @@ One stream, 107 tok/s:
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters
 ```
 
-8 concurrent chats, 269 tok/s over all streams:
+8 concurrent chats, 266 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8
@@ -23,7 +23,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×3 | auto (bf16) | fast | 2,187 | 108 | 107 | – | – | 2026-12-03 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto (bf16/fp8) | fast | 2,248 | 58.1 | 58.3 | 193 | 269 | 2026-12-02 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto (bf16/fp8) | fast | 2,248 | 58.1 | 58.3 | 191 | 266 | 2026-12-03 |
 
 ## Against other engines
 
@@ -68,6 +68,6 @@ Server flags of the measured settings:
 ```
 --max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec none
---max-context 32768 --max-concurrency 4 --spec none
+--max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 8 
 ```

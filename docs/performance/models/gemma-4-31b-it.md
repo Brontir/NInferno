@@ -8,7 +8,7 @@ Tokens per second, each column at its best setting: one stream, all streams (sup
 
 | GPU | Weights | One stream | All streams | Prefill 24K | Decode @24K | |
 |---|---|---:|---:|---:|---:|---|
-| [RTX&nbsp;5090](../gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/gemma-4-31B-it-GGUF "unsloth/gemma-4-31B-it-GGUF") | 202 | 623<sup>8</sup> | 3,110 | 182 | [details](../runs/rtx5090/gemma-4-31b-it.md) |
+| [RTX&nbsp;5090](../gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/gemma-4-31B-it-GGUF "unsloth/gemma-4-31B-it-GGUF") | 202 | 675<sup>8</sup> | 3,110 | 182 | [details](../runs/rtx5090/gemma-4-31b-it.md) |
 | [RTX&nbsp;4090](../gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/gemma-4-31B-it-GGUF "unsloth/gemma-4-31B-it-GGUF") | 131 | 150<sup>4</sup> | 2,480 | 124 | [details](../runs/rtx4090/gemma-4-31b-it.md) |
 | [L4](../gpus/l4.md "L4 24 GB (AD104, sm_89)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/gemma-4-31B-it-GGUF "unsloth/gemma-4-31B-it-GGUF") | 35.2 | – | 589 | 34.0 | [details](../runs/l4/gemma-4-31b-it.md) |
 | [RTX&nbsp;3090](../gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/gemma-4-31B-it-GGUF "unsloth/gemma-4-31B-it-GGUF") | 106 | – | 1,071 | 89.8 | [details](../runs/rtx3090/gemma-4-31b-it.md) |

@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.5-4B-GGUF` Q4_K_M | dflash ×7 | auto (int8) | fast | 3,168 | 177 | 193 | 318 | 452 | 2026-12-03 |
+| `unsloth/Qwen3.5-4B-GGUF` Q4_K_M | dflash ×7 | auto (int8) | fast | 3,168 | 177 | 193 | 319 | 452 | 2026-12-03 |
 | `unsloth/Qwen3.5-4B-GGUF` Q4_K_M | off | auto (int8) | fast | 3,246 | 94.2 | 105 | 296 | 456 | 2026-12-02 |
 
 ## Against other engines

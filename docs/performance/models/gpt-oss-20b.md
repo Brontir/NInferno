@@ -8,7 +8,7 @@ Tokens per second, each column at its best setting: one stream, all streams (sup
 
 | GPU | Weights | One stream | All streams | Prefill 24K | Decode @24K | |
 |---|---|---:|---:|---:|---:|---|
-| [RTX&nbsp;5090](../gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [`original`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF "ggml-org/gpt-oss-20b-GGUF") | 537 | 1,422<sup>8</sup> | 26,148 | 426 | [details](../runs/rtx5090/gpt-oss-20b.md) |
+| [RTX&nbsp;5090](../gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [`original`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF "ggml-org/gpt-oss-20b-GGUF") | 537 | 1,461<sup>8</sup> | 26,148 | 426 | [details](../runs/rtx5090/gpt-oss-20b.md) |
 | [RTX&nbsp;5070&nbsp;Ti](../gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | [`original`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF "ggml-org/gpt-oss-20b-GGUF") | 294 | 684<sup>8</sup> | 12,731 | 248 | [details](../runs/rtx5070ti/gpt-oss-20b.md) |
 | [RTX&nbsp;4090](../gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | [`MXFP4`](https://huggingface.co/openai/gpt-oss-20b "openai/gpt-oss-20b") | 287 | 654<sup>8</sup> | 14,967 | 216 | [details](../runs/rtx4090/gpt-oss-20b.md) |
 | [L4](../gpus/l4.md "L4 24 GB (AD104, sm_89)") | [`MXFP4`](https://huggingface.co/openai/gpt-oss-20b "openai/gpt-oss-20b") | 74.5 | 168<sup>8</sup> | 3,829 | 61.8 | [details](../runs/l4/gpt-oss-20b.md) |
