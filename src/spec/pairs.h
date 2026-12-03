@@ -159,6 +159,7 @@ struct LoadExamRow {
     double gain        = 0; // the default's one-request gain
     std::vector<LoadBound> measured, priced;
 };
+
 [[nodiscard]] std::vector<LoadExamRow> load_exam(const std::vector<MeasuredPair>& pairs);
 
 // The profile of a target from its pairs measured on the lab's cards (the same target and drafters),
