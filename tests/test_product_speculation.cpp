@@ -550,12 +550,11 @@ int main() {
             p.load_basis       = "measured";
             p.load             = sp::parse_load("2:0");
             const auto at_home = ninferno::product::served_head_fallback(subject_of(p), false);
-            failures +=
-                check(at_home && engine_label(*at_home) == "2:3,3:0" &&
-                          at_home->load_basis == "facts",
-                      "beside a measured table the facts do not price the head: " +
-                          (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
-                                   : std::string("none")));
+            failures += check(at_home && engine_label(*at_home) == "2:3,3:0" &&
+                                  at_home->load_basis == "facts",
+                              "beside a measured table the facts do not price the head: " +
+                                  (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
+                                           : std::string("none")));
             // MTP by default with a drafter for thinking (#1321, the 5070 Ti's Qwen3.8 27B): the
             // head stands in where the server built that drafter, not where it built the MTP.
             {
