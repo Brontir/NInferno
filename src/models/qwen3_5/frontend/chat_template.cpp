@@ -212,7 +212,7 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
     std::size_t after_user = 0;
     bool began             = false;
     for (std::size_t i = 0; i < messages.size(); ++i) {
-        const ChatRole role = messages[i].role;
+        const ChatRole role    = messages[i].role;
         const bool instruction = role == ChatRole::System || role == ChatRole::Developer;
         if (role == ChatRole::User || (instruction && began)) after_user = i + 1;
         if (!instruction) began = true;
