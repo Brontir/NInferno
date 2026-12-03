@@ -467,7 +467,50 @@ void test_pool_rule_lab_runs() {
 
 } // namespace
 
+// #1330: the 27B's published gb203 profile drafts mtp:3+head by default and for non-thinking
+// requests, dflash2:7 for thinking ones. At the default thinking flag the drafter axis offers the
+// MTP too (subject_of_mode runs MTP's default where a choice is another drafter's), so the choice
+// can weigh it on a 16 GB card where DFlash2 does not fit.
+void test_mixed_published_profile_offers_each_drafter() {
+    pr::PlanSourceFacts facts;
+    facts.model.model_type        = "qwen3_5_text";
+    facts.model.architecture      = "qwen35";
+    facts.model.hidden            = 5120;
+    facts.shape.hidden_size       = 5120;
+    facts.shape.num_hidden_layers = 64;
+    facts.shape.vocab_size        = 248320;
+    facts.shape.builtin_mtp       = true;
+    const spec::GpuKey gpu = pr::gpu_key_of(pr::plan_device_of_stats(
+        "NVIDIA GeForce RTX 5070 Ti", 16ULL << 30, 12, 0, false, 0x2C05, 70));
+    const pr::SpeculationSubject subject = pr::planned_subject(
+        pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
+                          .facts         = facts,
+                          .gguf          = true,
+                          .with_drafters = true,
+                          .quant         = "UD-IQ3_XXS",
+                          .commit        = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
+        gpu);
+    if (!subject.resolved) {
+        check(false, "the 27B resolves on the RTX 5070 Ti");
+        return;
+    }
+    const spec::Profile& profile = subject.resolved->profile;
+    const bool mixed             = spec::pick(profile, false).config.mode == spec::Mode::Mtp &&
+                       spec::pick(profile, true).config.mode != spec::Mode::Mtp;
+    check(mixed, "the gb203 profile is mixed (MTP non-thinking, another drafter thinking): " +
+                     subject.resolved->source);
+    const pr::SpeculationSubject mtp = pr::subject_of_mode(subject, spec::Mode::Mtp);
+    check(mtp.resolved && spec::pick(mtp.resolved->profile, true).config.mode == spec::Mode::Mtp,
+          "the MTP subject runs MTP for thinking requests too");
+    const pr::DrafterAxis axis = pr::drafter_axis(subject, pr::SpeculationAsk{});
+    std::string offered;
+    for (const auto& o : axis.options) { offered += " " + o.label; }
+    check(mtp_option_of(axis).has_value() && offered.find(" dflash2:") != std::string::npos,
+          "at the default thinking flag the axis offers MTP and DFlash2 (offers:" + offered + ")");
+}
+
 int main() {
+    test_mixed_published_profile_offers_each_drafter();
     test_every_kind_carried();
     test_gain_note_names_where_the_price_is_held_from();
     test_head_resolution();
