@@ -1007,9 +1007,27 @@ std::vector<LoadBound> facts_load(const Profile& p) {
 void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
                 const ProposalRows* rows) {
     const Profile tune = profile; // its measurements' launch counts, where it holds any
-    price_joint(profile, facts, tune, card, rows);
-    profile.load       = facts_load(profile);
-    profile.load_basis = "facts";
+    // Only the choices whose drafter the facts hold: one whose drafter is missing (an unreadable
+    // sidecar) is not served (product served_of), so it bounds nothing; priced, it would find no
+    // scale and make the table plain for the choices that run (Codex on #1319).
+    Profile runnable  = profile;
+    const auto keep   = [&](Choice& c) {
+        if (c.config.enabled() && !facts.drafters.contains(mode_name(c.config.mode))) {
+            c.config = SpecConfig{};
+        }
+    };
+    for (Choice* c : {&runnable.overall, &runnable.thinking, &runnable.non_thinking}) { keep(*c); }
+    if (runnable.served) {
+        for (Choice* c : {&runnable.served->overall, &runnable.served->thinking,
+                          &runnable.served->non_thinking}) {
+            keep(*c);
+        }
+    }
+    price_joint(runnable, facts, tune, card, rows);
+    profile.joint_scale      = std::move(runnable.joint_scale);
+    profile.plain_step_scale = std::move(runnable.plain_step_scale);
+    profile.load             = facts_load(runnable);
+    profile.load_basis       = "facts";
 }
 
 // The steps in order: the card's own record (own_lab_pair), else another card's priced by the facts

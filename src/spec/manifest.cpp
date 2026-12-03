@@ -863,8 +863,14 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
     // No pair chose the profile (a published one does): the round facts of a registry pair of
     // this very model drafting with the profile's mode, the nearest by bits, for the plan's load
     // table; none for another model (its facts would price another size).
-    if (out.found() && out.profile.overall.config.enabled()) {
-        const std::string mode = mode_name(out.profile.overall.config.mode);
+    // Any choice's mode (overall, thinking, non-thinking): a plain default beside a drafting
+    // thinking choice is priced too (Codex on #1319).
+    const std::set<Mode> modes = out.found() ? drafting_modes(out.profile) : std::set<Mode>{};
+    if (!modes.empty()) {
+        const auto drafts_any = [&](const RoundFacts& f) {
+            return std::any_of(modes.begin(), modes.end(),
+                               [&](Mode m) { return f.drafters.contains(mode_name(m)); });
+        };
         // Repositories compared without their commit and case (HubRevision::same_as).
         const auto name_of = [](std::string_view r) {
             return ascii_lower(r.substr(0, r.find('@')));
@@ -874,7 +880,7 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
         const double bits        = label_bits(quant);
         const MeasuredPair* best = nullptr;
         for (const auto& pair : registry.pairs()) {
-            if (target.empty() || !pair.round_facts || !pair.round_facts->drafters.contains(mode) ||
+            if (target.empty() || !pair.round_facts || !drafts_any(*pair.round_facts) ||
                 name_of(pair.target_repo) != target) {
                 continue;
             }

@@ -1188,6 +1188,26 @@ int main() {
             break;
         }
         expect(!compared.empty(), "an MTP configuration of the Qwen pair is priced at two streams");
+        // A choice whose drafter the facts lack (an unreadable sidecar) is not served, so it
+        // bounds nothing: the MTP default keeps the table it has alone (Codex on #1319).
+        {
+            sp::RoundFacts mtp_only = *qwen.round_facts;
+            mtp_only.drafters.erase("dflash");
+            sp::Profile alone = unheaded;
+            alone.thinking    = sp::Choice{};
+            alone.non_thinking = sp::Choice{};
+            alone.served.reset();
+            sp::Profile mixed           = alone;
+            mixed.thinking.config       = sp::SpecConfig::parse("dflash:7");
+            mixed.thinking.tok_s        = 2.0;
+            mixed.thinking.plain_tok_s  = 1.0;
+            sp::price_load(alone, mtp_only, sp::card_rates(small), nullptr);
+            sp::price_load(mixed, mtp_only, sp::card_rates(small), nullptr);
+            expect(alone.overall.config.mode == sp::Mode::Mtp && alone.load.size() > 1 &&
+                       sp::load_label(mixed.load) == sp::load_label(alone.load),
+                   "a DFlash choice without its facts leaves the MTP table (" +
+                       sp::load_label(mixed.load) + " vs " + sp::load_label(alone.load) + ")");
+        }
     }
     // facts_load on its own (synthetic tables): at each count the depth whose gain times
     // R_1 / R_C is above 1, plain decode where none is (a product of exactly 1 included), and the
