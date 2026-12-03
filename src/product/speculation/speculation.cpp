@@ -671,24 +671,31 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
         // thinking ones) is that drafter's, not this mode's. This mode's subject runs its default
         // there (#1330: else the MTP option fell out of the drafter axis at the default thinking
         // flag, and the choice weighed DFlash2 alone).
-        if (tuned == mode) {
+        // A facts table derived with the other drafter's choice in it is derived again below
+        // (that drafter's unpriced load would bound this mode's to plain decode).
+        if (tuned == mode && mode != spec::Mode::None) {
+            bool changed        = false;
             const auto own_mode = [&](auto& choices) {
                 for (spec::Choice* c : {&choices.thinking, &choices.non_thinking}) {
-                    if (c->config.enabled() && c->config.mode != mode) { *c = choices.overall; }
+                    if (c->config.enabled() && c->config.mode != mode) {
+                        *c      = choices.overall;
+                        changed = true;
+                    }
                 }
             };
             own_mode(p);
             if (p.served && p.served->overall.config.mode == mode) { own_mode(*p.served); }
             if (p.portable && p.portable->overall.config.mode == mode) { own_mode(*p.portable); }
-            return subject;
+            if (!changed) { return subject; }
+        } else {
+            // Else its fit fallback of that mode (another drafter, measured to fit where the
+            // default does not) as every choice.
+            if (!p.fit_fallback || p.fit_fallback->config.mode != mode) { return subject; }
+            p.overall = p.thinking = p.non_thinking = *p.fit_fallback;
+            p.fit_fallback.reset();
+            p.served.reset();
+            p.portable.reset();
         }
-        // Else its fit fallback of that mode (another drafter, measured to fit where the default
-        // does not) as every choice.
-        if (!p.fit_fallback || p.fit_fallback->config.mode != mode) { return subject; }
-        p.overall = p.thinking = p.non_thinking = *p.fit_fallback;
-        p.fit_fallback.reset();
-        p.served.reset();
-        p.portable.reset();
     } else {
         std::erase_if(p.measurements, [&](const spec::Measurement& m) {
             return m.config.enabled() && m.config.mode != mode;

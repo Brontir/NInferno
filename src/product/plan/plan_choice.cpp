@@ -148,16 +148,14 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
     }
     if (profile.measurements.empty() && base && base->engine.backend != SpeculativeBackend::None) {
         modes.insert(base->menu.mode);
-        // Every drafter the published profile chooses, for either thinking flag (#1330: the
-        // 27B's gb203 profile, mtp:3+head non-thinking beside dflash2:7 thinking, offered only
-        // the default flag's DFlash2).
+        // Every drafter the published profile chooses (drafting_modes: its choices and its fit
+        // fallback, which drafts with another drafter where the default does not fit). The
+        // profile's default mode is offered at either flag (subject_of_mode runs it where a
+        // choice is another drafter's: #1330, the 27B's gb203 profile, mtp:3+head beside
+        // dflash2:7 for thinking requests, offered only DFlash2 at the default flag); another
+        // mode where the asked flag's choice drafts with it.
         const auto drafts = spec::drafting_modes(profile);
         modes.insert(drafts.begin(), drafts.end());
-        // A published profile's fit fallback drafts with another drafter where the default does
-        // not fit (the 27B on GB203: DFlash2, MTP to fit): an option of its own.
-        if (profile.fit_fallback && profile.fit_fallback->config.enabled()) {
-            modes.insert(profile.fit_fallback->config.mode);
-        }
     }
     for (const spec::Mode mode : modes) {
         const SpeculationSubject one = subject_of_mode(subject, mode);

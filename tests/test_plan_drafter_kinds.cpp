@@ -467,6 +467,8 @@ void test_pool_rule_lab_runs() {
 
 } // namespace
 
+namespace {
+
 // #1330: the 27B's published gb203 profile drafts mtp:3+head by default and for non-thinking
 // requests, dflash2:7 for thinking ones. At the default thinking flag the drafter axis offers the
 // MTP too (subject_of_mode runs MTP's default where a choice is another drafter's), so the choice
@@ -507,7 +509,18 @@ void test_mixed_published_profile_offers_each_drafter() {
     for (const auto& o : axis.options) { offered += " " + o.label; }
     check(mtp_option_of(axis).has_value() && offered.find(" dflash2:") != std::string::npos,
           "at the default thinking flag the axis offers MTP and DFlash2 (offers:" + offered + ")");
+    check(axis.options.size() == 2 && mtp_option_of(axis) &&
+              mtp_option_of(axis)->label == spec::pick(profile, false).config.label(),
+          "two options, the MTP one at the profile's own MTP configuration");
+    // The DFlash2 subject is the mixed profile as it was: it serves DFlash2 for thinking requests.
+    const pr::SpeculationSubject dflash2 = pr::subject_of_mode(subject, spec::Mode::DFlash2);
+    check(dflash2.resolved &&
+              spec::pick(dflash2.resolved->profile, true).config.label() ==
+                  spec::pick(profile, true).config.label(),
+          "the DFlash2 subject keeps the profile's DFlash2 thinking choice");
 }
+
+} // namespace
 
 int main() {
     test_mixed_published_profile_offers_each_drafter();
