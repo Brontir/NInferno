@@ -536,12 +536,23 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                     [&](const ServedSpeculation& head) -> std::optional<PoolSize> {
                         const SpeculativeOptions sp = with_given(head);
                         head_plan                   = plan_of(sp);
+                        // What the head runs and whether its table is a price (an unpriced
+                        // one leaves the four-fifths rule to decide, pool_head_price).
                         step("pool_head", sp, *head_plan,
                              "the drafter leaves " + std::to_string(with_drafter) + " of " +
-                                 std::to_string(concurrency) + " whole contexts");
+                                 std::to_string(concurrency) + " whole contexts; the head " +
+                                 head.menu.primary.config.label() + ", its table " +
+                                 (head.load_basis.empty() ? std::string("none") : head.load_basis) +
+                                 (head_plan->fits
+                                      ? ", " +
+                                            std::to_string(
+                                                pool_size_of(*head_plan, options).contexts) +
+                                            " whole contexts"
+                                      : std::string()));
                         if (!head_plan->fits) { return std::nullopt; }
                         return pool_size_of(*head_plan, options);
-                    });
+                    },
+                    pool_running_mode(*served), &*served, pool_size_of(out.plan, options));
                 if (pool.keep == PoolKeep::Head) {
                     for (auto& s : r.fallbacks) { s.served = false; }
                     served = pool.head;

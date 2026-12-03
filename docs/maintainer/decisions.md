@@ -3503,9 +3503,12 @@ its built-in drafter components and the drafter artifacts beside it, from the co
 in a plan before the artifact exists, the nearest registry pair's (`ResolvedSpeculation::planned_facts`). A named local
 tune that measured its own table keeps it. A table this GPU class measured for the profile (published for this
 class, never another class's, whichever source resolved the profile: `ResolvedSpeculation::class_load`) bounds it
-only where nothing prices: the facts price no joint verify at two streams of any choice the Engine runs, at any depth up to its own (the served
-choices where the profile has them, as `facts_load` bounds them: `spec::prices_two_streams`; a DFlash block at C >= 2,
-54: its one-stream excess is not in the facts, its 32+ rows are the T 17-32 band the analyzer does not price yet),
+where the price cannot bound every choice: the facts do not price the joint verify at two streams of each choice the
+Engine runs, at some depth up to its own (the served choices where the profile has them, as `facts_load` bounds them:
+`spec::prices_two_streams`; a DFlash block at C >= 2, 54: its one-stream excess is not in the facts, its 32+ rows are
+the T 17-32 band the analyzer does not price yet). One unpriced choice is enough: `facts_load`'s one bound serves every
+choice, so an unpriced DFlash2 thinking choice beside a priced MTP default made it 2:0 and the server decoded plainly
+(#1321: 5070 Ti Qwen3.8 27B UD-IQ3_XXS at C4, 203 tok/s against 270 forced mtp:3). Also where
 the card has no rates, the artifact no facts, or no one-request gain is known (`price_or_measured`,
 `measured_or_unpriced`). Where both exist the price decides, the tables being its exam: the A/B found a class table
 3 % ahead (5070 Ti Gemma 4 26B, #1321) and one 17 % behind (3060 Gemma 4 12B: its 2:3,5:1, measured on an older

@@ -777,6 +777,20 @@ int main() {
                 "the Engine serves DFlash, unpriced at two streams: the own MTP's price is not it");
             p.joint_scale["dflash:7"] = {{2, 0.95}};
             expect(sp::prices_two_streams(p), "the served choice priced");
+            // One choice unpriced at two streams (a DFlash2 thinking choice beside an MTP
+            // default, #1321) vetoes every depth of facts_load's one bound: not priced.
+            p.served.reset();
+            p.thinking.config = sp::SpecConfig::parse("dflash2:7");
+            expect(!sp::prices_two_streams(p),
+                   "an MTP default beside an unpriced DFlash2 thinking choice counts as priced");
+            // A choice whose drafter the facts lack is not served: it does not count
+            // (runnable_of, as price_load prices; Opus on #1327).
+            sp::RoundFacts mtp_only;
+            mtp_only.drafters["mtp"] = {};
+            expect(sp::prices_two_streams(sp::runnable_of(p, mtp_only)),
+                   "a DFlash2 choice whose drafter the facts lack still counts");
+            p.joint_scale["dflash2:7"] = {{2, 0.9}};
+            expect(sp::prices_two_streams(p), "every choice priced at two streams");
         }
         // A tune's graph kernels round-trip, and an estimate prices them: more kernels a round,
         // a dearer round.

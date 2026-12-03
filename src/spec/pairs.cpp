@@ -906,17 +906,26 @@ ServedChoices engine_runs(const Profile& p) {
 }
 
 bool prices_two_streams(const Profile& p) {
+    // facts_load serves every choice with one bound, and a choice it cannot price vetoes every
+    // depth: a profile with one choice unpriced at two streams (a DFlash2 thinking choice beside an
+    // MTP default, #1321's 5070 Ti Qwen3.8 27B) would decode plainly from two streams, the MTP's
+    // gain forgone (C4 203 tok/s plain against 270 forced mtp:3). So two streams are priced only
+    // where every choice the Engine runs is, at some depth up to its own.
     const ServedChoices runs = engine_runs(p);
+    bool any                 = false;
     for (const Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
         if (!c->config.enabled()) { continue; }
-        for (std::int32_t k = 1; k <= c->config.k; ++k) {
+        bool priced = false;
+        for (std::int32_t k = 1; k <= c->config.k && !priced; ++k) {
             SpecConfig at     = c->config;
             at.k              = k;
             const auto scales = p.joint_scale.find(at.label());
-            if (scales != p.joint_scale.end() && scales->second.contains(2)) { return true; }
+            priced            = scales != p.joint_scale.end() && scales->second.contains(2);
         }
+        if (!priced) { return false; }
+        any = true;
     }
-    return false;
+    return any;
 }
 
 // The load bounds of a profile priced for another card, from the round cost on that card's rates
@@ -1004,12 +1013,7 @@ std::vector<LoadBound> facts_load(const Profile& p) {
     return clipped_load(depths);
 }
 
-void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
-                const ProposalRows* rows) {
-    const Profile tune = profile; // its measurements' launch counts, where it holds any
-    // Only the choices whose drafter the facts hold: one whose drafter is missing (an unreadable
-    // sidecar) is not served (product served_of), so it bounds nothing; priced, it would find no
-    // scale and make the table plain for the choices that run (Codex on #1319).
+Profile runnable_of(const Profile& profile, const RoundFacts& facts) {
     Profile runnable = profile;
     const auto keep  = [&](Choice& c) {
         if (c.config.enabled() && !facts.drafters.contains(mode_name(c.config.mode))) {
@@ -1023,6 +1027,16 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
             keep(*c);
         }
     }
+    return runnable;
+}
+
+void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
+                const ProposalRows* rows) {
+    const Profile tune = profile; // its measurements' launch counts, where it holds any
+    // Only the choices whose drafter the facts hold: one whose drafter is missing (an unreadable
+    // sidecar) is not served (product served_of), so it bounds nothing; priced, it would find no
+    // scale and make the table plain for the choices that run (Codex on #1319).
+    Profile runnable         = runnable_of(profile, facts);
     const ServedChoices runs = engine_runs(runnable);
     if (!runs.overall.config.enabled() && !runs.thinking.config.enabled() &&
         !runs.non_thinking.config.enabled()) {

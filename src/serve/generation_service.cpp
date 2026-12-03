@@ -680,7 +680,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // tokens, 34.9 tok/s aggregate; plain 506K, 239.4). An explicit --spec keeps its drafter.
         const product::PoolDecision pool =
             product::pool_rule(speculation_subject(), options_.per_request_speculation,
-                               with_drafter, options_.max_concurrency, plain_pool, head_pool);
+                               with_drafter, options_.max_concurrency, plain_pool, head_pool,
+                               product::pool_running_mode(drafted), &drafted, pool_size(drafting));
         if (pool.keep == product::PoolKeep::Drafter && standing != Built::Drafter) {
             engine_.reset();
             served_speculation_        = drafted;
@@ -700,6 +701,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                                              "at x" +
                                              std::string(price) + " of plain decode's";
             }
+            if (!pool.weighed.empty()) { speculation_plain_reason_ += "; weighed " + pool.weighed; }
             speculation_plain_reason_ +=
                 ", so the server decodes plainly (an explicit --spec keeps the drafter)";
             served_speculation_.reset();

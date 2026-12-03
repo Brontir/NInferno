@@ -202,8 +202,9 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) + ": " + why);
 }
 
-// price_load over `facts`; where it prices no joint verify of any choice the Engine runs at two
-// streams (spec::prices_two_streams: a DFlash drafter's block at C >= 2, DECISIONS 54), this GPU
+// price_load over `facts`; where it does not price the joint verify of every choice the Engine
+// runs at two streams (spec::prices_two_streams: a DFlash drafter's block at C >= 2, DECISIONS 54,
+// alone or beside an MTP choice, #1321), this GPU
 // class's measured table (ResolvedSpeculation::class_load: spec-tune --load, published for this
 // class, never another's) bounds it instead. The price decides wherever it prices (the analyzer the
 // one decision source, the published tables its exam): the #1315 A/B found a class table ahead of
@@ -213,12 +214,16 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
                        const spec::CardRates& card, const spec::ProposalRows* rows) {
     spec::price_load(resolved.profile, facts, card, rows);
-    if (spec::prices_two_streams(resolved.profile) || resolved.class_load.empty()) { return false; }
+    // Over the choices the facts can run (price_load's), not one it dropped (Opus on #1327).
+    if (spec::prices_two_streams(spec::runnable_of(resolved.profile, facts)) ||
+        resolved.class_load.empty()) {
+        return false;
+    }
     resolved.profile.load       = resolved.class_load;
     resolved.profile.load_basis = "measured";
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.class_load) +
-                             " measured on this GPU class: the facts price no joint verify of its "
-                             "choices at two streams or more");
+                             " measured on this GPU class: the facts do not price the joint verify "
+                             "of each of its choices at two streams or more");
     return true;
 }
 
@@ -858,37 +863,79 @@ fit_fallbacks(const SpeculationSubject& subject, const ServedSpeculation& refuse
             })) {
         return deepest;
     }
-    if (auto head = served_head_fallback(subject, per_request);
+    // No head where an MTP was refused already (the profile's choice or its fit fallback).
+    if (auto head = refused.menu.mode == spec::Mode::Mtp
+                        ? std::nullopt
+                        : served_head_fallback(subject, per_request, tried.config.mode);
         head && fits(*head, FallbackStep::Head)) {
         return head;
     }
     return std::nullopt;
 }
 
-PoolDecision
-pool_rule(const SpeculationSubject& subject, bool per_request, std::uint32_t with_drafter,
-          std::uint32_t concurrency, const std::function<PoolSize()>& plain_pool,
-          const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool) {
+std::optional<spec::Mode> pool_running_mode(const ServedSpeculation& served) {
+    if (served.basis == "builtin") { return std::nullopt; }
+    return served.menu.mode;
+}
+
+PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
+                       std::uint32_t with_drafter, std::uint32_t concurrency,
+                       const std::function<PoolSize()>& plain_pool,
+                       const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
+                       std::optional<spec::Mode> running, const ServedSpeculation* drafted,
+                       std::optional<PoolSize> drafted_pool) {
     PoolDecision out;
     if (with_drafter == 0 || with_drafter >= concurrency) { return out; }
     const PoolSize plain = plain_pool();
     out.plain            = plain.contexts;
     if (out.plain <= with_drafter) { return out; }
     out.keep = PoolKeep::Plain;
-    if (auto head = served_head_fallback(subject, per_request)) {
+    // The head is the model's MTP standing in for a separate drafter (served_head_fallback): its
+    // pool priced against plain decode's over the mix (pool_head_price).
+    const spec::Profile& priced = head_priced_profile(subject);
+    if (auto head = served_head_fallback(subject, per_request, running)) {
         // The build sets the table it runs (head_pool), so the head is priced at those depths.
         const auto pool = head_pool(*head);
-        if (!pool) { return out; }
-        // The profile that measured the model's MTP prices the head (served_head_fallback's).
-        const spec::Profile& priced = head_priced_profile(subject);
-        const HeadPrice price       = pool_head_price(
-            concurrency, *pool, plain,
-            [&](std::uint32_t streams) { return pool_head_gain(priced, *head, streams); },
+        out.weighed     = "the head " + head->menu.primary.config.label() +
+                      (pool ? " in " + std::to_string(pool->contexts) + " contexts"
+                            : std::string(" does not fit"));
+        if (pool) {
+            // The profile that measured the model's MTP prices the head (served_head_fallback's).
+            const HeadPrice price = pool_head_price(
+                concurrency, *pool, plain,
+                [&](std::uint32_t streams) { return pool_head_gain(priced, *head, streams); },
+                [&](std::uint32_t streams) { return plain_step_price(priced, streams); });
+            out.head_price = price.over_plain;
+            out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+                                            : (price.pays ? " (unpriced, holds four fifths)"
+                                                          : " (unpriced, below four fifths)");
+            if (price.pays) {
+                out.keep = PoolKeep::Head;
+                out.head = std::move(head);
+                return out;
+            }
+        }
+    }
+    // The drafter is the model's MTP already (the profile's, or the built-in default where no
+    // profile applies), and no head pays in its place: its own pool is priced against plain
+    // decode's the same way, and stays where it pays (RTX 4090, Qwen3.8 27B at 32K x 8: the
+    // built-in mtp K=5 leaves 4 of 8 contexts, plain 5; the published 366 tok/s at C8 against
+    // plain decode's 255).
+    if (drafted != nullptr && drafted->menu.mode == spec::Mode::Mtp && drafted_pool) {
+        if (!out.weighed.empty()) { out.weighed += "; "; }
+        out.weighed += "the running MTP in " + std::to_string(drafted_pool->contexts) + " contexts";
+        const HeadPrice price = pool_head_price(
+            concurrency, *drafted_pool, plain,
+            [&](std::uint32_t streams) { return pool_head_gain(priced, *drafted, streams); },
             [&](std::uint32_t streams) { return plain_step_price(priced, streams); });
-        out.head_price = price.over_plain;
+        out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+                                        : (price.pays ? " (unpriced, holds four fifths)"
+                                                      : " (unpriced, below four fifths)");
         if (price.pays) {
-            out.keep = PoolKeep::Head;
-            out.head = std::move(head);
+            out.keep       = PoolKeep::Drafter;
+            out.head_price = price.over_plain;
+        } else if (!out.head_price) {
+            out.head_price = price.over_plain;
         }
     }
     return out;
@@ -994,6 +1041,23 @@ HeadPrice pool_head_price(std::uint32_t concurrency, const PoolSize& head, const
     return out;
 }
 
+namespace {
+
+// The head's one-request gain on `p`: measured over its sections, else the gain `p` keeps for that
+// very choice (a registry profile keeps its choices' speedups, not the measurements behind them:
+// #1321's 5070 Ti mtp:3+head, x2.50).
+std::optional<double> head_gain(const spec::Profile& p, const spec::SpecConfig& config) {
+    if (const auto measured = spec::measured_gain(p, config, std::nullopt)) { return measured; }
+    for (const spec::Choice* c : {&p.overall, &p.non_thinking, &p.thinking}) {
+        if (c->config.enabled() && c->config.label() == config.label() && c->speedup() > 0) {
+            return c->speedup();
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
 std::optional<double> pool_head_gain(const spec::Profile& priced, const ServedSpeculation& head,
                                      std::uint32_t streams) {
     spec::SpecConfig at = head.menu.primary.config;
@@ -1007,7 +1071,7 @@ std::optional<double> pool_head_gain(const spec::Profile& priced, const ServedSp
         at.k = std::min(static_cast<std::int32_t>(bound.draft_tokens), head.menu.primary.config.k);
     }
     if (at.k <= 0) { return 1.0; }
-    const auto gain = spec::measured_gain(priced, at, std::nullopt);
+    const auto gain = head_gain(priced, at);
     if (!gain) { return std::nullopt; }
     if (streams == 1) { return gain; }
     const auto by_streams = priced.joint_scale.find(at.label());
@@ -1067,11 +1131,16 @@ std::optional<ServedSpeculation> served_fit_fallback(const SpeculationSubject& s
 const spec::Profile& head_priced_profile(const SpeculationSubject& subject) {
     static const spec::Profile none;
     if (!subject.resolved) { return none; }
+    // Measured MTP: in its measurements, or as a choice it made (a registry profile's).
     const auto measures_mtp = [](const spec::Profile& p) {
         return std::any_of(p.measurements.begin(), p.measurements.end(),
                            [](const spec::Measurement& m) {
                                return m.config.enabled() && m.config.mode == spec::Mode::Mtp;
-                           });
+                           }) ||
+               std::ranges::any_of(
+                   std::array{&p.overall, &p.non_thinking, &p.thinking}, [](const spec::Choice* c) {
+                       return c->config.enabled() && c->config.mode == spec::Mode::Mtp;
+                   });
     };
     const spec::Profile& own = subject.resolved->profile;
     if (measures_mtp(own)) { return own; }
@@ -1082,29 +1151,43 @@ const spec::Profile& head_priced_profile(const SpeculationSubject& subject) {
 }
 
 std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& subject,
-                                                      bool per_request) {
+                                                      bool per_request,
+                                                      std::optional<spec::Mode> running) {
     const auto& resolved = subject.resolved;
-    if (!resolved || !resolved->found() ||
-        engine_choices(resolved->profile, nullptr).overall.config.mode == spec::Mode::Mtp) {
-        return std::nullopt;
-    }
+    if (!resolved || !resolved->found()) { return std::nullopt; }
+    if (!running) { running = engine_choices(resolved->profile, nullptr).overall.config.mode; }
+    if (*running == spec::Mode::Mtp) { return std::nullopt; }
     spec::ResolvedSpeculation head;
     head.floor_sources = resolved->floor_sources; // the model's own MTP floors, where it has them
     default_for_builtin_drafter(subject.components, subject.proposal_drafters, head);
     if (!head.found() || head.profile.overall.config.mode != spec::Mode::Mtp) {
         return std::nullopt;
     }
-    // Its load table from the facts where the profile's table is derived from them (load_basis
-    // "facts", as load_for derives a shallower depth's and the fit fallback's) and the profile
-    // prices the head's configuration (its one-request gain measured, its joint verify priced:
-    // Profile::joint_scale); else it stays unpriced (spec::set_unpriced_load, as
-    // default_for_builtin_drafter leaves it). The profile that prices it is the
-    // one that measured the model's MTP (head_priced_profile: the subject's own, else its own
-    // resolution of MTP).
+    // The profile's own MTP choice where the Engine runs one (its depth and proposal head were
+    // measured on this GPU class and its joint verify priced): the head runs it, not the built-in
+    // default (#1321: the 5070 Ti's Qwen3.8 27B, mtp:3+head beside a dflash2:7 thinking choice).
+    {
+        const spec::Profile runs_profile = engine_choices(resolved->profile, nullptr);
+        for (const spec::Choice* c :
+             {&runs_profile.non_thinking, &runs_profile.overall, &runs_profile.thinking}) {
+            if (c->config.enabled() && c->config.mode == spec::Mode::Mtp) {
+                head.profile.overall = head.profile.thinking = head.profile.non_thinking = *c;
+                break;
+            }
+        }
+    }
+    // Its load table from the facts where the profile prices the head's configuration (its
+    // one-request gain measured, its joint verify priced: Profile::joint_scale) and its own table
+    // is priced or measured (the class's measured table where a DFlash choice is unpriced,
+    // price_or_measured: the head runs alone, and the facts price it); else it stays unpriced
+    // (spec::set_unpriced_load, as default_for_builtin_drafter leaves it). The profile that
+    // prices it is the one that measured the model's MTP (head_priced_profile: the subject's
+    // own, else its own resolution of MTP).
     const spec::Profile& priced = head_priced_profile(subject);
     const spec::Choice& runs    = head.profile.overall;
-    if (const auto gain = spec::measured_gain(priced, runs.config, std::nullopt);
-        priced.load_basis == "facts" && gain && priced.joint_scale.contains(runs.config.label())) {
+    if (const auto gain = head_gain(priced, runs.config);
+        (priced.load_basis == "facts" || priced.load_basis == "measured") && gain &&
+        priced.joint_scale.contains(runs.config.label())) {
         head.profile.load       = facts_load_as(priced, runs, *gain);
         head.profile.load_basis = "facts";
     }
