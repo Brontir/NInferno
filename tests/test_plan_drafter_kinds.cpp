@@ -514,9 +514,8 @@ void test_mixed_published_profile_offers_each_drafter() {
           "two options, the MTP one at the profile's own MTP configuration");
     // The DFlash2 subject is the mixed profile as it was: it serves DFlash2 for thinking requests.
     const pr::SpeculationSubject dflash2 = pr::subject_of_mode(subject, spec::Mode::DFlash2);
-    check(dflash2.resolved &&
-              spec::pick(dflash2.resolved->profile, true).config.label() ==
-                  spec::pick(profile, true).config.label(),
+    check(dflash2.resolved && spec::pick(dflash2.resolved->profile, true).config.label() ==
+                                  spec::pick(profile, true).config.label(),
           "the DFlash2 subject keeps the profile's DFlash2 thinking choice");
 }
 
