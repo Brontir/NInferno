@@ -225,9 +225,25 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
         if (!card.known()) { return unpriced("this GPU's rates are not in the facts table"); }
         spec::price_load(resolved.profile, *facts, card,
                          spec::artifact_proposal_rows(target.directory()));
+        // The numbers behind it: the default's one-request gain and R_1 / R_C at its depth.
+        const spec::Choice& runs = resolved.profile.overall;
+        std::string scales;
+        if (const auto it = resolved.profile.joint_scale.find(runs.config.label());
+            it != resolved.profile.joint_scale.end()) {
+            for (const auto& [streams, scale] : it->second) {
+                char buf[32];
+                std::snprintf(buf, sizeof buf, "%s%d:%.2f", scales.empty() ? "" : " ", streams,
+                              scale);
+                scales += buf;
+            }
+        }
+        char gain[32];
+        std::snprintf(gain, sizeof gain, "%.2f", runs.speedup());
         resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
                                  " from the joint verify's price on this card (the artifact's "
-                                 "round facts)");
+                                 "round facts; " + runs.config.label() + " gains " + gain +
+                                 " at one request, R1/RC " + (scales.empty() ? "unpriced" : scales) +
+                                 ")");
     } catch (const std::exception& e) {
         unpriced(std::string("the artifact's round facts: ") + e.what());
     }
