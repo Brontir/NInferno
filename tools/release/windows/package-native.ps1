@@ -99,7 +99,12 @@ function Start-KernelFacts([string]$arch, [string]$exe, [string]$nvccExe) {
             @('--arch', $arch, '--source-root', "`"$Root`"", '-o', "`"$env:NINFERNO_FACTS_EXTRACT_DIR\sm_$arch.txt`"")
         $what = "the sm_$arch snapshot could not be extracted"
     } else {
-        $arguments = @('-B', $tool, 'check') + $common + @('--expected', "`"$expected`"")
+        # --stamp, as package.sh passes it: a passed check is recorded under the build root, keyed on
+        # the engine's device code, the snapshot, nvcc and the checker (kernel_facts.py check_key). A
+        # run again over unchanged kernels (a tag after its release candidate: only the version
+        # string moved) skips the check, the hours of cuobjdump this build otherwise repeats.
+        $stamp = "$BuildRoot\kernel-facts-checked\sm_$arch"
+        $arguments = @('-B', $tool, 'check') + $common + @('--expected', "`"$expected`"", '--stamp', "`"$stamp`"")
         $what = "the sm_$arch kernels differ from their snapshot $expected (kernel-facts snapshots, #612)"
     }
     $log = "$BuildRoot\kernel-facts-sm$arch.log"

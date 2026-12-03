@@ -1742,5 +1742,50 @@ class RegisterAllocations(unittest.TestCase):
             kernel_facts.subprocess.Popen = popen
 
 
+class PeDeviceCode(unittest.TestCase):
+    """The check's stamp key reads a Windows engine's device code from its PE sections: the
+    eight-character .nv_fatb and __nv_rel, each its virtual size of bytes, not .nvFatBi (the
+    images' addresses) and not the code around them, so a rebuild that only moves the version
+    string keeps the key."""
+
+    @staticmethod
+    def pe(sections):
+        """A minimal PE file: a DOS header pointing at the PE signature, a COFF header with no
+        optional header, the section table, then each section's raw bytes padded to 16."""
+        import struct
+        table_at = 64 + 24
+        data_at = table_at + 40 * len(sections)
+        head = bytearray(b"MZ" + bytes(58) + struct.pack("<I", 64))
+        head += b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, len(sections), 0, 0, 0, 0, 0)
+        table, data = bytearray(), bytearray()
+        for name, payload in sections:
+            raw = payload + bytes(-len(payload) % 16)
+            table += struct.pack("<8sIIIIIIHHI", name, len(payload), 0, len(raw),
+                                 data_at + len(data), 0, 0, 0, 0, 0)
+            data += raw
+        return bytes(head + table + data)
+
+    def key_of(self, blob):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ninferno-serve.exe")
+            Path(path).write_bytes(blob)
+            return kernel_facts.device_code(path)
+
+    def test_fatbin_sections_only(self):
+        code = self.key_of(self.pe([(b".text", b"version 1"), (b".nv_fatb", b"FATBIN"),
+                                    (b".nvFatBi", b"addresses"), (b"__nv_rel", b"REL")]))
+        self.assertEqual(code, b".nv_fatb\0FATBIN__nv_rel\0REL")
+
+    def test_version_string_keeps_the_key(self):
+        old = self.key_of(self.pe([(b".rdata", b"NInferno bc3cd8081"), (b".nv_fatb", b"K")]))
+        new = self.key_of(self.pe([(b".rdata", b"NInferno 0.1.0-beta.1"), (b".nv_fatb", b"K")]))
+        self.assertEqual(old, new)
+        self.assertNotEqual(old, self.key_of(self.pe([(b".nv_fatb", b"L")])))
+
+    def test_not_pe(self):
+        self.assertIsNone(self.key_of(b"MZ" + bytes(100)))
+        self.assertIsNone(self.key_of(self.pe([(b".text", b"no device code")])))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1577,9 +1577,41 @@ def elf_section(path, name):
 def device_code(path):
     """Every fatbin section of an ELF64 binary, name and bytes in file order: .nv_fatbin (the
     linked image) and, under separable compilation, any __nv_relfatbin the objects left; not
-    .nvFatBinSegment, which holds the images' addresses. None when there is none."""
+    .nvFatBinSegment, which holds the images' addresses. A Windows PE engine names them in eight
+    characters (.nv_fatb, __nv_rel; .nvFatBi holds the addresses). None when there is none."""
     found = elf_sections(path, lambda n: b"fatbin" in n.lower() and n != b".nvFatBinSegment")
+    if not found:
+        found = pe_sections(path, lambda n: n in (b".nv_fatb", b"__nv_rel"))
     return b"".join(n + b"\0" + d for n, d in found) if found else None
+
+
+def pe_sections(path, wanted):
+    """[(name, bytes)] of a PE file's sections whose (eight-character) name `wanted` takes, in
+    file order, each its virtual size of bytes (the raw size pads it to the file alignment); []
+    when the file is not PE."""
+    out = []
+    with open(path, "rb") as f:
+        dos = f.read(64)
+        if len(dos) < 64 or dos[:2] != b"MZ":
+            return out
+        pe, = struct.unpack_from("<I", dos, 0x3C)
+        f.seek(pe)
+        head = f.read(24)
+        if len(head) < 24 or head[:4] != b"PE\0\0":
+            return out
+        count, = struct.unpack_from("<H", head, 6)
+        optional, = struct.unpack_from("<H", head, 20)
+        f.seek(pe + 24 + optional)
+        table = f.read(40 * count)
+        if len(table) < 40 * count:
+            return []
+        for i in range(count):
+            name, vsize, _, rsize, rptr = struct.unpack_from("<8sIIII", table, 40 * i)
+            name = name.rstrip(b"\0")
+            if wanted(name):
+                f.seek(rptr)
+                out.append((name, f.read(min(vsize, rsize) if vsize else rsize)))
+    return out
 
 
 def elf_sections(path, wanted):
