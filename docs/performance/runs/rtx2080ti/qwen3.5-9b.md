@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 165 tok/s:
+One stream, 166 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters
 ```
 
-8 concurrent chats, 397 tok/s over all streams:
+8 concurrent chats, 399 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --spec none --max-concurrency 8
@@ -22,10 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | dflash ×7 | auto | fast | 2,127 | 151 | 165 | 279 | 189‡ | 2026-11-08 |
-| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | off | auto | fast | 2,363 | 87.0 | 95.0 | 279 | 397 | 2026-11-08 |
-
-‡ explicit --spec dflash bypasses the load table; on this 11 GB card eight contexts do not fit beside the drafter (KV pool 88,704 of 262,144 tokens), so requests wait for space; --spec auto serves plain here
+| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | dflash ×7 | auto (int8) | fast | 2,221 | 153 | 166 | 287 | 342 | 2026-12-03 |
+| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | off | auto (int8) | fast | 2,351 | 86.8 | 94.7 | 287 | 399 | 2026-12-02 |
 
 ## Against other engines
 
@@ -251,7 +249,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx2080ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 2080 Ti: driver 615.71.09, power limit 260 W.
-- NInferno 0.1.0.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

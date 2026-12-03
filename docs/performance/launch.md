@@ -2,42 +2,40 @@
 
 The fastest measured command for each model on each GPU, by workload: one chat at a time, a server under many concurrent requests (superscript = requests), and decode after a long prompt (its prompt set, about 20-23 thousand tokens). A command without `--spec` runs `--spec auto`, as measured; `--spec none` or a fixed depth measured fastest of the settings tried there. Generated from the measurements ([all GPUs and models](README.md)).
 
-After a long prompt, gpt-oss-20b decoded fastest without speculation on every GPU measured: start with `--spec none` for long prompts.
-
 ## Qwen3.8-27B
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 190 |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 8` | 593<sup>8</sup> |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 202 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters` | 120 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 261<sup>8</sup> |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 122 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 122 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 366<sup>8</sup> |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 127 |
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters` | 104 |
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --spec none --max-concurrency 8` | 241<sup>8</sup> |
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --max-context 32768` | 112 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 32.8 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 67.1<sup>8</sup> |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 33.4 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters` | 49.0 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 115<sup>8</sup> |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 47.5 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 94.6 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 264<sup>8</sup> |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 91.8 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 49.9 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 104<sup>8</sup> |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 47.1 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 215 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 8` | 609<sup>8</sup> |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 214 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters` | 129 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8` | 364<sup>8</sup> |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 120 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 134 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-concurrency 8` | 419<sup>8</sup> |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 129 |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters` | 111 |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --spec none --max-concurrency 8` | 228<sup>8</sup> |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --max-context 32768` | 116 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 35.0 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 66.0<sup>8</sup> |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 37.1 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters` | 57.5 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 117<sup>8</sup> |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 55.9 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash2 --draft-tokens 7` | 104 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-concurrency 8` | 304<sup>8</sup> |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash2 --draft-tokens 7 --max-context 32768` | 110 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 49.8 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 107<sup>8</sup> |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 56.4 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 87.8 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 211<sup>8</sup> |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 89.6 |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters` | 52.1 |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --spec none --max-concurrency 8` | 133<sup>8</sup> |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --max-context 32768` | 56.5 |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters` | 61.0 |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --spec none --max-concurrency 8` | 135<sup>8</sup> |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --max-context 32768` | 60.0 |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 44.1 |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 97.2<sup>8</sup> |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 43.4 |
@@ -46,27 +44,27 @@ After a long prompt, gpt-oss-20b decoded fastest without speculation on every GP
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 680 |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8` | 1,412<sup>8</sup> |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 633 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters` | 399 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 812<sup>8</sup> |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 383 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 398 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-concurrency 4` | 843<sup>4</sup> |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 412 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 114 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none --max-concurrency 8` | 247<sup>8</sup> |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 115 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters` | 180 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 366<sup>8</sup> |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 164 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 323 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none --max-concurrency 8` | 631<sup>8</sup> |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 312 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 193 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none --max-concurrency 8` | 386<sup>8</sup> |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 188 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 653 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8` | 1,368<sup>8</sup> |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 607 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters` | 413 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 819<sup>8</sup> |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 405 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 445 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 4` | 845<sup>4</sup> |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 420 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none` | 83.8 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none --max-concurrency 8` | 254<sup>8</sup> |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none --max-context 32768` | 77.7 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters` | 177 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 361<sup>8</sup> |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 171 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 320 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none --max-concurrency 8` | 622<sup>8</sup> |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 304 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none` | 134 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none --max-concurrency 8` | 382<sup>8</sup> |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none --max-context 32768` | 125 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | One chat | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 298 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Busy server | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-concurrency 8` | 773<sup>8</sup> |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 310 |
@@ -78,18 +76,18 @@ After a long prompt, gpt-oss-20b decoded fastest without speculation on every GP
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 151 |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 416<sup>8</sup> |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 133 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 114 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 4` | 143<sup>4</sup> |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 97.5 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 33.0 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 30.0 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 89.8 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 79.8 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 55.6 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 49.5 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 10` | 202 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 675<sup>8</sup> |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 10 --max-context 32768` | 182 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 131 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 4` | 150<sup>4</sup> |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 124 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 35.2 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 34.0 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 6` | 106 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 6 --max-context 32768` | 89.8 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 59.1 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 50.7 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 106 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Busy server | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 247<sup>8</sup> |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 97.4 |
@@ -101,27 +99,27 @@ After a long prompt, gpt-oss-20b decoded fastest without speculation on every GP
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 604 |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 8` | 1,530<sup>8</sup> |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 562 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters` | 359 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8` | 906<sup>8</sup> |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 340 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 321 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 892<sup>8</sup> |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 302 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 92.9 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4` | 205<sup>4</sup> |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 86.1 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters` | 127 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 4` | 294<sup>4</sup> |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 119 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 234 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4` | 497<sup>4</sup> |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 223 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 146 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4` | 316<sup>4</sup> |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 137 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5` | 595 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 8` | 1,540<sup>8</sup> |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-context 32768` | 560 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 4` | 359 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8` | 934<sup>8</sup> |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 4 --max-context 32768` | 332 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 376 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 8` | 1,069<sup>8</sup> |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-context 32768` | 375 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 109 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4` | 215<sup>4</sup> |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 102 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters` | 139 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 4` | 315<sup>4</sup> |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 132 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 301 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4` | 555<sup>4</sup> |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 278 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 182 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4` | 333<sup>4</sup> |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 168 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 268 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 683<sup>8</sup> |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 252 |
@@ -133,27 +131,27 @@ After a long prompt, gpt-oss-20b decoded fastest without speculation on every GP
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters` | 533 |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5 --max-concurrency 8` | 1,455<sup>8</sup> |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-context 32768` | 430 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters` | 299 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-concurrency 8` | 654<sup>8</sup> |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-context 32768` | 239 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve openai/gpt-oss-20b --with-drafters` | 261 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve openai/gpt-oss-20b --with-drafters --max-concurrency 8` | 865<sup>8</sup> |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve openai/gpt-oss-20b --spec none --max-context 32768` | 197 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve openai/gpt-oss-20b --with-drafters` | 70.8 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve openai/gpt-oss-20b --spec none --max-concurrency 8` | 174<sup>8</sup> |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve openai/gpt-oss-20b --spec none --max-context 32768` | 56.0 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters` | 109 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8` | 281<sup>8</sup> |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-context 32768` | 88.4 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters` | 234 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5 --max-concurrency 8` | 581<sup>8</sup> |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-context 32768` | 210 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters` | 537 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve openai/gpt-oss-20b --with-drafters --max-concurrency 8` | 1,461<sup>8</sup> |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-context 32768` | 426 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters` | 294 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve openai/gpt-oss-20b --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8` | 684<sup>8</sup> |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-context 32768` | 248 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve openai/gpt-oss-20b --with-drafters --spec dflash --draft-tokens 7` | 287 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve openai/gpt-oss-20b --with-drafters --max-concurrency 8` | 886<sup>8</sup> |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve openai/gpt-oss-20b --with-drafters --spec dflash --draft-tokens 7 --max-context 32768` | 216 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve openai/gpt-oss-20b --with-drafters` | 74.5 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve openai/gpt-oss-20b --spec none --max-concurrency 8` | 168<sup>8</sup> |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve openai/gpt-oss-20b --with-drafters --max-context 32768` | 61.8 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters` | 107 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve openai/gpt-oss-20b --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8` | 264<sup>8</sup> |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-context 32768` | 88.2 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none` | 233 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5 --max-concurrency 8` | 590<sup>8</sup> |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-context 32768` | 209 |
 | [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve openai/gpt-oss-20b --with-drafters` | 120 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve openai/gpt-oss-20b --spec none --max-concurrency 8` | 274<sup>8</sup> |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve openai/gpt-oss-20b --spec none --max-context 32768` | 94.4 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve openai/gpt-oss-20b --spec none --max-concurrency 8` | 271<sup>8</sup> |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve openai/gpt-oss-20b --spec none --max-context 32768` | 96.4 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | One chat | `ninferno-serve openai/gpt-oss-20b --with-drafters` | 225 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Busy server | `ninferno-serve openai/gpt-oss-20b --with-drafters --max-concurrency 8` | 627<sup>8</sup> |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Long prompt (24K) | `ninferno-serve openai/gpt-oss-20b --spec none --max-context 32768` | 186 |
@@ -165,27 +163,27 @@ After a long prompt, gpt-oss-20b decoded fastest without speculation on every GP
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 193 |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 668<sup>8</sup> |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 195 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters` | 101 |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 268<sup>8</sup> |
-| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 103 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 123 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 402<sup>8</sup> |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 124 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 34.3 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 87.8<sup>8</sup> |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 31.9 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters` | 45.9 |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 120<sup>8</sup> |
-| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 44.7 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 86.1 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 262<sup>8</sup> |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 89.4 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 53.2 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 182 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 758<sup>8</sup> |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 214 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters` | 107 |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 266<sup>8</sup> |
+| [RTX&nbsp;5070&nbsp;Ti](gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 108 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash --draft-tokens 7` | 137 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 490<sup>8</sup> |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash --draft-tokens 7 --max-context 32768` | 134 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 26.8 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 83.0<sup>8</sup> |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 33.4 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters --spec dflash --draft-tokens 7` | 45.8 |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 117<sup>8</sup> |
+| [RTX&nbsp;4060&nbsp;Ti](gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters --spec dflash --draft-tokens 7 --max-context 32768` | 45.4 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash --draft-tokens 7` | 96.4 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 330<sup>8</sup> |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash --draft-tokens 7 --max-context 32768` | 101 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 51.0 |
 | [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 136<sup>8</sup> |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 57.1 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 55.1 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 93.0 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 244<sup>8</sup> |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 99.7 |
@@ -197,21 +195,21 @@ After a long prompt, gpt-oss-20b decoded fastest without speculation on every GP
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters` | 488 |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 1,077<sup>8</sup> |
-| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 547 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters` | 365 |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8` | 905<sup>8</sup> |
-| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 394 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none` | 79.3 |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 197<sup>8</sup> |
-| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-context 32768` | 76.4 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters` | 279 |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8` | 642<sup>8</sup> |
-| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 304 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none` | 131 |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 320<sup>8</sup> |
-| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-context 32768` | 128 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters` | 548 |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 1,273<sup>8</sup> |
+| [RTX&nbsp;5090](gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 579 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters` | 395 |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8` | 979<sup>8</sup> |
+| [RTX&nbsp;4090](gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 417 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none` | 82.3 |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 202<sup>8</sup> |
+| [L4](gpus/l4.md "L4 24 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-context 32768` | 80.3 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 3` | 310 |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8` | 691<sup>8</sup> |
+| [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 3 --max-context 32768` | 328 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none` | 139 |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8` | 330<sup>8</sup> |
+| [A10](gpus/a10.md "A10 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-context 32768` | 136 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters` | 270 |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 612<sup>8</sup> |
 | [A100](gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 305 |
@@ -223,39 +221,39 @@ After a long prompt, gpt-oss-20b decoded fastest without speculation on every GP
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters` | 176 |
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 398<sup>8</sup> |
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 187 |
-| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters` | 120 |
-| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 264<sup>8</sup> |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters` | 165 |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 381<sup>8</sup> |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 164 |
+| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters` | 117 |
+| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 270<sup>8</sup> |
 | [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 118 |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | One chat | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters` | 165 |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Busy server | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 397<sup>8</sup> |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 151 |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | One chat | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters` | 166 |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Busy server | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 399<sup>8</sup> |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 153 |
 
 ## Qwen3.5-4B
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters` | 286 |
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 649<sup>8</sup> |
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 275 |
-| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters` | 185 |
-| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 442<sup>8</sup> |
-| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 173 |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | One chat | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters` | 254 |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Busy server | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 631<sup>8</sup> |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 220 |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | One chat | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters` | 278 |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Busy server | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 662<sup>8</sup> |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 279 |
+| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | One chat | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters` | 193 |
+| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 456<sup>8</sup> |
+| [RTX&nbsp;3060](gpus/rtx3060.md "RTX 3060 12 GB (GA106, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 177 |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | One chat | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters` | 255 |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Busy server | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters --max-concurrency 8` | 655<sup>8</sup> |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters --max-context 32768` | 221 |
 
 ## Qwen3-8B
 
 | GPU | Workload | Command | tok/s |
 |---|---|---|---:|
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | One chat | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none` | 93.2 |
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Busy server | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 500<sup>8</sup> |
-| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-context 32768` | 69.7 |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | One chat | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none` | 92.9 |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Busy server | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 386<sup>8</sup> |
-| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Long prompt (24K) | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-context 32768` | 42.1 |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | One chat | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none` | 97.0 |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Busy server | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 548<sup>8</sup> |
+| [RTX&nbsp;4070&nbsp;Ti](gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | Long prompt (24K) | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-context 32768` | 59.4 |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | One chat | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none` | 104 |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Busy server | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-concurrency 8` | 500<sup>8</sup> |
+| [RTX&nbsp;2080&nbsp;Ti](gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | Long prompt (24K) | `ninferno-serve Qwen/Qwen3-8B-GGUF --quant Q4_K_M --spec none --max-context 32768` | 53.1 |
 
-<sub>Measured 2026-10-19 – 2026-11-08 · NInferno 0.1.0 · [methodology](methodology.md)</sub>
+<sub>Measured 2026-10-19 – 2026-12-03 · NInferno 0.1.0, 0.1.0-beta.1, d0846d74f · [methodology](methodology.md)</sub>

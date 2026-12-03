@@ -10,7 +10,7 @@ One stream, 120 tok/s:
 ninferno-serve openai/gpt-oss-20b --with-drafters
 ```
 
-8 concurrent chats, 274 tok/s over all streams:
+8 concurrent chats, 271 tok/s over all streams:
 
 ```bash
 ninferno-serve openai/gpt-oss-20b --spec none --max-concurrency 8
@@ -22,13 +22,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 4,133 | 87.2 | 120 | 256 | – | 2026-10-19 |
-| `openai/gpt-oss-20b` | off | auto | fast | 4,231 | 94.4 | 101 | 222 | 274 | 2026-10-19 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (bf16) | fast | 4,336 | 95.5 | 120 | 223 | 271 | 2026-12-03 |
+| `openai/gpt-oss-20b` | off | auto (bf16) | fast | 4,384 | 96.4 | 105 | 223 | 271 | 2026-12-03 |
 
 ## Measurement
 
-- NVIDIA A10: driver 570.144, CUDA 12.8, power limit 150 W.
-- NInferno 0.1.0.
+- NVIDIA A10: driver 595.91.07, CUDA 13.2, power limit 150 W.
+- NInferno d0846d74f.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -38,5 +38,6 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 4 --spec none
+--max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --spec none
 ```

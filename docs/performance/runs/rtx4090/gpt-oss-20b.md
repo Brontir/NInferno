@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 261 tok/s:
+One stream, 287 tok/s:
 
 ```bash
-ninferno-serve openai/gpt-oss-20b --with-drafters
+ninferno-serve openai/gpt-oss-20b --with-drafters --spec dflash --draft-tokens 7
 ```
 
-8 concurrent chats, 865 tok/s over all streams:
+8 concurrent chats, 886 tok/s over all streams:
 
 ```bash
 ninferno-serve openai/gpt-oss-20b --with-drafters --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 13,748 | 184 | 261 | 592 | 865 | 2026-10-19 |
-| `openai/gpt-oss-20b` | off | auto | fast | 14,131 | 197 | 205 | 470 | 637 | 2026-10-19 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (fp8) | fast | 14,665 | 216 | 287 | 645 | 886 | 2026-12-03 |
+| `openai/gpt-oss-20b` | off | auto (fp8) | fast | 14,967 | 205 | 216 | 479 | 654 | 2026-12-02 |
 
 ## Against other engines
 
@@ -66,14 +66,14 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 4090: driver 580.95.05, CUDA 13.0, power limit 450 W.
-- NInferno 0.1.0.
+- NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 4 --spec none

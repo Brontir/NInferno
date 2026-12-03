@@ -145,7 +145,13 @@ def parse_flags(flags: str | None) -> tuple[str | None, tuple[str, ...]]:
 
 
 def side_of(row: dict) -> str:
-    """auto, plain, explicit (a named drafter) or forced (a depth or load without a drafter)."""
+    """auto, plain, explicit (a named drafter) or forced (a depth or load without a drafter).
+
+    A server that reports its drafter as named on the command line (`served_speculation.selection`
+    "explicit") ran an explicit row whatever the recorded flags say: tools/bench/perf_refresh.py
+    names the drafter of a row whose flags left it to the default, and keeps the flags as the
+    row's key. Such a row leaves the gate, which pairs the cell's older automatic row (stale)
+    until plan --default-spec measures the cell again. One that served plain decoding is plain."""
     spec, _ = parse_flags(row.get("flags"))
     if spec == "none":
         return "plain"
@@ -154,6 +160,8 @@ def side_of(row: dict) -> str:
     words = shlex.split(row.get("flags") or "")
     if any(w.split("=", 1)[0] in ("--draft-tokens", "--spec-load") for w in words):
         return "forced"
+    if (row.get("served_speculation") or {}).get("selection") == "explicit":
+        return "plain" if served_config(row) == "none" else "explicit"
     return "auto"
 
 

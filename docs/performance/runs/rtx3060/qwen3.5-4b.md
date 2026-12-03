@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 185 tok/s:
+One stream, 193 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --with-drafters
 ```
 
-8 concurrent chats, 442 tok/s over all streams:
+8 concurrent chats, 456 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.5-4B-GGUF --quant Q4_K_M --spec none --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.5-4B-GGUF` Q4_K_M | dflash ×7 | auto | fast | 3,208 | 173 | 185 | 291 | 439 | 2026-11-08 |
-| `unsloth/Qwen3.5-4B-GGUF` Q4_K_M | off | auto | fast | 3,303 | 92.4 | 102 | 274 | 442 | 2026-11-08 |
+| `unsloth/Qwen3.5-4B-GGUF` Q4_K_M | dflash ×7 | auto (int8) | fast | 3,168 | 177 | 193 | 319 | 452 | 2026-12-03 |
+| `unsloth/Qwen3.5-4B-GGUF` Q4_K_M | off | auto (int8) | fast | 3,246 | 94.2 | 105 | 296 | 456 | 2026-12-02 |
 
 ## Against other engines
 
@@ -103,7 +103,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3060.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 3060: driver 615.71.09, power limit 170 W.
-- NInferno 0.1.0.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

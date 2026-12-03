@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 365 tok/s:
+One stream, 395 tok/s:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters
 ```
 
-8 concurrent chats, 905 tok/s over all streams:
+8 concurrent chats, 979 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto | fast | 12,458 | 394 | 365 | 733 | 905 | 2026-10-20 |
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto | fast | 13,173 | 253 | 264 | 601 | 751 | 2026-10-20 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16) | fast | 15,061 | 417 | 395 | 758 | 979 | 2026-12-03 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto (bf16) | fast | 16,011 | 272 | 282 | 629 | 778 | 2026-12-02 |
 
 ## Against other engines
 
@@ -69,8 +69,8 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 4090: driver 580.95.05, CUDA 13.0, power limit 450 W.
-- NInferno 0.1.0.
+- NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

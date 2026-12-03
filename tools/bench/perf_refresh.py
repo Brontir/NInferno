@@ -17,7 +17,11 @@ build.
 
 A row's flags are the server flags it was measured with; speculation is named explicitly
 (--spec, --draft-tokens) where the row's flags left it to the server's default, so a changed default
-does not change the setting. Only NInferno's own rows (engine "ninferno") are planned.
+does not change the setting (the server then reports the drafter as explicit, and
+tools/spec_gate.py leaves the row out). With plan --default-spec such a row is measured with the
+default instead: the automatic decision, as the gate pairs it with its --spec none twin. It is
+planned under the old row's spec and draft_tokens labels (its key), and merge then labels it with
+what its server ran (served_speculation.config), so the pages name and reproduce that setting. Only NInferno's own rows (engine "ninferno") are planned.
 """
 import argparse
 import json
@@ -41,10 +45,10 @@ def key(r):
             r.get("concurrency"), r.get("prompt_set"), r.get("metric"))
 
 
-def server_flags(r):
+def server_flags(r, default_spec=False):
     flags = shlex.split(r.get("flags") or "")
     spec = r.get("spec") or "none"
-    if "--spec" not in flags and spec != "none":
+    if "--spec" not in flags and spec != "none" and not default_spec:
         flags += ["--spec", spec]
         if r.get("draft_tokens"):
             flags += ["--draft-tokens", str(r["draft_tokens"])]
@@ -95,7 +99,7 @@ def plan(args):
     for i, g in enumerate(order, 1):
         rs = groups[g]
         r0 = rs[0]
-        flags = server_flags(r0)
+        flags = server_flags(r0, args.default_spec)
         conc = sorted({r.get("concurrency") or 1 for r in rs if r["metric"] == "decode_aggregate"})
         long_ = any(r["metric"] in ("prefill", "decode") for r in rs)
         long_answers = any((r.get("prompt_set") or "").endswith("_long") for r in rs)
@@ -106,7 +110,7 @@ def plan(args):
                  "--activations", r0.get("activations") or "fast", "--flags", r0.get("flags") or "",
                  "--server-log", f"refresh_{i}.log",
                  "--concurrency", ",".join(map(str, conc or [1]))]
-        if r0.get("draft_tokens"):
+        if r0.get("draft_tokens"):  # a label of the row (its key), not a server flag
             bench += ["--draft-tokens", str(r0["draft_tokens"])]
         if args.version:
             bench += ["--version", args.version]
@@ -128,6 +132,24 @@ def plan(args):
     print("\n".join(out))
 
 
+def served_labels(r):
+    """A row that left speculation to the default (plan --default-spec) carries, once merged, the
+    labels of what its server ran (served_speculation.config: "dflash:7", "mtp:3" or "plain"), so the
+    pages name that setting and reproduce it; it replaced the old row by the labels it was planned
+    with."""
+    served = r.get("served_speculation") or {}
+    config = served.get("config")
+    if "--spec" in shlex.split(r.get("flags") or "") or served.get("selection") == "explicit" or not config:
+        return r
+    out = dict(r)
+    if config == "plain":
+        out["spec"], out["draft_tokens"] = "none", None
+    else:
+        spec, _, depth = config.partition(":")
+        out["spec"], out["draft_tokens"] = spec, int(depth) if depth.isdigit() else r.get("draft_tokens")
+    return out
+
+
 def merge(args):
     old = load(args.jsonl)
     new = [r for r in load(args.new) if r.get("metric") in SPEED]
@@ -138,7 +160,7 @@ def merge(args):
             replaced += 1
             continue
         kept.append(r)
-    added = list(fresh.values())
+    added = [served_labels(r) for r in fresh.values()]
     Path(args.jsonl).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept + added),
                                 encoding="utf-8", newline="\n")
     print(f"perf_refresh.py: {replaced} rows replaced, {len(added) - replaced} new, {len(kept) + len(added)} rows")
@@ -155,6 +177,10 @@ def main():
     p.add_argument("--out", default="refresh.jsonl")
     p.add_argument("--version")
     p.add_argument("--python", help="the interpreter for perf_matrix.py (default: python3)")
+    p.add_argument("--default-spec", action="store_true",
+                   help="measure a row whose flags leave speculation to the server's default with "
+                        "that default (the automatic decision tools/spec_gate.py judges), not with "
+                        "its recorded drafter named"),
     m = sub.add_parser("merge")
     m.add_argument("--new", required=True)
     m.add_argument("--jsonl", default=str(ROOT / "docs/performance/data/bench.jsonl"))

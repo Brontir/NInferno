@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 321 tok/s:
+One stream, 376 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 892 tok/s over all streams:
+8 concurrent chats, 1,069 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,8 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto | fast | 11,833 | 302 | 321 | 694 | 892 | 2026-10-19 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 11,901 | 188 | 206 | 490 | 635 | 2026-10-19 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 13,546 | 359 | 376 | 787 | 1,010 | 2026-12-03 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 13,598 | 375 | 374 | 793 | 1,069 | 2026-12-02 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 13,578 | 200 | 213 | 491 | 663 | 2026-12-02 |
 
 ## Against other engines
 
@@ -105,17 +106,20 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 4090: driver 580.95.05, CUDA 13.0, power limit 450 W.
-- NInferno 0.1.0.
+- NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
 --max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 8 --spec none
 ```

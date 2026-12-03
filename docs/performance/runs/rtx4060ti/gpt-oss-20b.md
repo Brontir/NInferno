@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 109 tok/s:
+One stream, 107 tok/s:
 
 ```bash
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters
 ```
 
-8 concurrent chats, 281 tok/s over all streams:
+8 concurrent chats, 264 tok/s over all streams:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8
+ninferno-serve openai/gpt-oss-20b --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×7 | auto | fast | 4,829 | 86.3 | 109 | 211 | 281 | 2026-11-08 |
-| `ggml-org/gpt-oss-20b-GGUF` | off | auto | fast | 4,925 | 88.4 | 97.2 | 181 | 233 | 2026-11-08 |
-| `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 4,318 | 59.4 | 88.8 | 187 | 256 | 2026-11-08 |
-| `openai/gpt-oss-20b` | off | auto | fast | 4,412 | 64.8 | 69.3 | 152 | 201 | 2026-11-08 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×7 | auto (fp8) | fast | 4,879 | 85.0 | 107 | 216 | 263 | 2026-12-03 |
+| `ggml-org/gpt-oss-20b-GGUF` | off | auto (fp8) | fast | 4,980 | 88.2 | 97.0 | 181 | 236 | 2026-12-03 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (fp8) | fast | 4,228 | 67.8 | 89.8 | 198 | 264 | 2026-12-03 |
+| `openai/gpt-oss-20b` | off | auto (fp8) | fast | 4,316 | 64.8 | 69.2 | 151 | 204 | 2026-12-03 |
 
 ## Against other engines
 
@@ -68,7 +68,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4060ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4060 Ti: driver 615.71.09, power limit 165 W.
-- NInferno 0.1.0.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

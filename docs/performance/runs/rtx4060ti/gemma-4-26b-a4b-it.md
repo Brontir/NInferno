@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 127 tok/s:
+One stream, 139 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters
 ```
 
-4 concurrent chats, 294 tok/s over all streams:
+4 concurrent chats, 315 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 4
@@ -22,8 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×5 | auto | fast | 3,158 | 119 | 127 | 294 | – | 2026-10-19 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto | fast | 3,658 | 85.3 | 93.2 | 217 | 264 | 2026-11-08 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×3 | auto (fp8) | fast | – | – | – | 315 | – | 2026-12-03 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×5 | auto (fp8) | fast | 3,714 | 132 | 139 | 299 | – | 2026-12-03 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto (fp8) | fast | 3,714 | 85.3 | 92.9 | 216 | 260 | 2026-12-02 |
 
 ## Against other engines
 
@@ -67,9 +68,8 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4060ti.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 4060 Ti: driver 570.211.01, CUDA 12.8, power limit 165 W.
 - NVIDIA GeForce RTX 4060 Ti: driver 615.71.09, power limit 165 W.
-- NInferno 0.1.0.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -78,6 +78,7 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec none 
 --max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 --spec none 
 ```

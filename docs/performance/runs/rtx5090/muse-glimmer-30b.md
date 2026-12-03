@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 193 tok/s:
+One stream, 182 tok/s:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 668 tok/s over all streams:
+8 concurrent chats, 758 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
@@ -22,8 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto | fast | 4,340 | 195 | 193 | 432 | 668 | 2026-10-20 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto | fast | 4,405 | 91.0 | 93.9 | 300 | 485 | 2026-10-20 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×3 | auto (bf16) | fast | – | – | – | 482 | 758 | 2026-12-03 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto (bf16) | fast | 4,234 | 214 | 182 | 525 | 677 | 2026-12-03 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 4,322 | 93.7 | 96.0 | 348 | 532 | 2026-12-02 |
 
 ## Against other engines
 
@@ -59,8 +60,8 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 
 ## Measurement
 
-- NVIDIA GeForce RTX 5090: driver 595.84, CUDA 13.2, power limit 575 W.
-- NInferno 0.1.0.
+- NVIDIA GeForce RTX 5090: driver 615.71.09, power limit 575 W.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -69,7 +70,9 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 8 --spec none
 ```

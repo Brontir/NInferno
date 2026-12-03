@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 299 tok/s:
+One stream, 294 tok/s:
 
 ```bash
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters
 ```
 
-8 concurrent chats, 654 tok/s over all streams:
+8 concurrent chats, 684 tok/s over all streams:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-concurrency 8
+ninferno-serve openai/gpt-oss-20b --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×7 | auto | fast | 11,179 | 232 | 299 | 521 | – | 2026-11-08 |
-| `ggml-org/gpt-oss-20b-GGUF` | off | auto | fast | 11,115 | 239 | 263 | 511 | 654 | 2026-11-08 |
-| `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 10,548 | 174 | 250 | 496 | 565 | 2026-11-08 |
-| `openai/gpt-oss-20b` | off | auto | fast | 10,838 | 180 | 191 | 426 | 569 | 2026-11-08 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×7 | auto (fp8) | fast | 12,459 | 232 | 294 | 625 | – | 2026-12-03 |
+| `ggml-org/gpt-oss-20b-GGUF` | off | auto (fp8) | fast | 12,731 | 248 | 266 | 511 | 657 | 2026-12-03 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (fp8) | fast | 10,387 | 187 | 249 | 545 | 684 | 2026-12-03 |
+| `openai/gpt-oss-20b` | off | auto (fp8) | fast | 10,629 | 184 | 193 | 432 | 572 | 2026-12-03 |
 
 ## Against other engines
 
@@ -72,7 +72,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5070ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5070 Ti: driver 615.71.09, power limit 300 W.
-- NInferno 0.1.0.
+- NInferno 0.1.0-beta.1.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

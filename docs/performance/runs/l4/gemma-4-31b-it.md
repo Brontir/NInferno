@@ -4,7 +4,7 @@
 
 ## Best launch
 
-One stream, 33.0 tok/s:
+One stream, 35.2 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters
@@ -16,13 +16,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | Measured |
 |---|---|---|---|---:|---:|---:|---|
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto | fast | 612 | 30.0 | 33.0 | 2026-10-20 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 611 | 11.9 | 12.6 | 2026-10-20 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 589 | 34.0 | 35.2 | 2026-12-03 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 573 | 12.0 | 12.7 | 2026-12-03 |
 
 ## Measurement
 
-- NVIDIA L4: driver 615.71.09, power limit 72 W.
-- NInferno 0.1.0.
+- NVIDIA L4: driver 595.91.07, CUDA 13.2, power limit 72 W.
+- NInferno d0846d74f.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

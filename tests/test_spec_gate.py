@@ -211,6 +211,22 @@ class SpecGateTest(unittest.TestCase):
         self.assertEqual(r["stats"]["explicit_spec"], 1)
         self.assertEqual(r["counts"]["paired"], 0)
 
+    def test_served_explicit_selection_is_explicit(self):
+        # perf_refresh.py names the drafter on the server's command line and keeps the row's flags:
+        # the server's own report says the drafter was named, so the row is not the auto decision.
+        r = self.judge(row(80, [78, 82], served_speculation={"config": "dflash:7",
+                                                              "selection": "explicit"}),
+                       row(100, [98, 102], auto=False))
+        self.assertEqual((r["stats"]["explicit_spec"], r["counts"]["paired"]), (1, 0))
+        r = self.judge(row(80, [78, 82], served_speculation={"config": "dflash:7",
+                                                              "selection": "startup"}),
+                       row(100, [98, 102], auto=False))
+        self.assertEqual((r["counts"]["paired"], r["counts"]["fail"]), (1, 1))
+        # an explicit selection that served plain decoding is a plain twin
+        self.assertEqual(spec_gate.side_of(row(100, served_speculation={"config": "plain",
+                                                                         "selection": "explicit"})),
+                         "plain")
+
     def test_newest_row_of_a_side_is_used(self):
         newer = row(120, date="2026-10-21T12:00:00Z")
         for order in ((row(80), newer), (newer, row(80))):  # the older one first, then second
