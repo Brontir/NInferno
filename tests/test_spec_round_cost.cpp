@@ -958,7 +958,7 @@ int main() {
     // split; the output head apart as a GGUF linear; a built-in MTP's own matrices without the
     // target head it reads; a separate DFlash drafter's block rows with the target's head.
     {
-        namespace art = ninferno::artifact;
+        namespace art     = ninferno::artifact;
         const auto tensor = [](const char* id, art::Shape shape, const char* format,
                                std::uint64_t bytes) {
             art::TensorObject t;
@@ -981,28 +981,33 @@ int main() {
                                          tensor("experts", {32, 16}, "ggml_q4_k", 512),
                                          tensor("head", {32, 16}, "ggml_q6_k", 256),
                                          tensor("mtp_q", {8, 16}, "q8_g32_fp16", 64)};
-        dir.bindings["text/layers/0/attn/q"] = whole(0);
-        dir.uses[{"text/layers/0/attn/q", "text/x"}]  = {.parameter = "text/layers/0/attn/q", .input = "text/x"};
-        dir.uses[{"text/layers/0/attn/q", "text/y"}]  = {.parameter = "text/layers/0/attn/q", .input = "text/y"};
+        dir.bindings["text/layers/0/attn/q"]         = whole(0);
+        dir.uses[{"text/layers/0/attn/q", "text/x"}] = {.parameter = "text/layers/0/attn/q",
+                                                        .input     = "text/x"};
+        dir.uses[{"text/layers/0/attn/q", "text/y"}] = {.parameter = "text/layers/0/attn/q",
+                                                        .input     = "text/y"};
         for (std::uint64_t i = 0; i < 4; ++i) {
             const std::string p = "text/layers/0/mlp/experts/" + std::to_string(i) + "/up";
             art::Binding b;
             b.parts.push_back({.object = {.index = 1}, .begin = i * 128, .end = (i + 1) * 128});
-            dir.bindings[p]          = b;
+            dir.bindings[p]         = b;
             dir.uses[{p, "text/x"}] = {.parameter = p, .input = "text/x"};
         }
-        dir.bindings["text/output_head"] = whole(2);
-        dir.uses[{"text/output_head", "text/final"}] = {.parameter = "text/output_head", .input = "text/final"};
-        dir.uses[{"text/output_head", "mtp/final"}]  = {.parameter = "text/output_head", .input = "mtp/final"};
-        dir.bindings["mtp/layers/0/q"] = whole(3);
+        dir.bindings["text/output_head"]             = whole(2);
+        dir.uses[{"text/output_head", "text/final"}] = {.parameter = "text/output_head",
+                                                        .input     = "text/final"};
+        dir.uses[{"text/output_head", "mtp/final"}]  = {.parameter = "text/output_head",
+                                                        .input     = "mtp/final"};
+        dir.bindings["mtp/layers/0/q"]               = whole(3);
         dir.uses[{"mtp/layers/0/q", "mtp/x"}] = {.parameter = "mtp/layers/0/q", .input = "mtp/x"};
 
         art::Directory dflash;
-        dflash.components["text"].config = {{"model_type", "dflash"}, {"block_size", 8}};
-        dflash.objects                   = {tensor("d_q", {10, 10}, "q8_g32_fp16", 100)};
-        dflash.bindings["text/layers/0/q"] = whole(0);
-        dflash.uses[{"text/layers/0/q", "text/x"}] = {.parameter = "text/layers/0/q", .input = "text/x"};
-        const art::Directory* separate[] = {&dflash};
+        dflash.components["text"].config           = {{"model_type", "dflash"}, {"block_size", 8}};
+        dflash.objects                             = {tensor("d_q", {10, 10}, "q8_g32_fp16", 100)};
+        dflash.bindings["text/layers/0/q"]         = whole(0);
+        dflash.uses[{"text/layers/0/q", "text/x"}] = {.parameter = "text/layers/0/q",
+                                                      .input     = "text/x"};
+        const art::Directory* separate[]           = {&dflash};
 
         const auto facts = sp::artifact_round_facts(dir, separate);
         expect(facts.has_value(), "an artifact's round facts read");
@@ -1017,8 +1022,7 @@ int main() {
             const auto mtp = facts->drafters.find("mtp");
             expect(mtp != facts->drafters.end() && mtp->second.pass.bytes == 64 &&
                        mtp->second.pass.params == 128 && mtp->second.rows == 1 &&
-                       mtp->second.per_draft && mtp->second.head &&
-                       mtp->second.head->bytes == 256,
+                       mtp->second.per_draft && mtp->second.head && mtp->second.head->bytes == 256,
                    "the built-in MTP: its own matrices per draft, the target's head apart");
             const auto df = facts->drafters.find("dflash");
             expect(df != facts->drafters.end() && df->second.pass.bytes == 100 &&
