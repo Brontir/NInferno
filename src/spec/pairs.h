@@ -150,6 +150,17 @@ struct RoundCostEstimate {
 void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
                 const ProposalRows& rows);
 
+// The exam of price_load against the lab's measured tables (#1315): every pair whose spec-tune
+// --load measured a table on a lab board with known rates, its measured table beside the one
+// price_load derives for that board from the pair's own round facts.
+struct LoadExamRow {
+    std::string target_repo, gpu, config;
+    double target_bits = 0;
+    double gain        = 0; // the default's one-request gain
+    std::vector<LoadBound> measured, priced;
+};
+[[nodiscard]] std::vector<LoadExamRow> load_exam(const std::vector<MeasuredPair>& pairs);
+
 // The profile of a target from its pairs measured on the lab's cards (the same target and drafters),
 // the same whatever the order of `measured` (records ordered by GPU class id, then content):
 //   1. With `gpu`, a card other than the measuring one prices its rounds by the facts

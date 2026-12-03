@@ -190,6 +190,21 @@ int main(int argc, char** argv) {
     }
     // A converted artifact's speculation round facts as the round cost reads them (#1315:
     // spec/artifact_round_facts.h), in the registry's "round_facts" form; no GPU.
+    if (argc >= 2 && std::string_view(argv[1]) == "spec-load-exam") {
+        // The registry's measured load tables beside price_load's for the same lab board (#1315).
+        try {
+            for (const auto& r : ninferno::spec::load_exam(ninferno::spec::Registry::builtin().pairs())) {
+                std::printf("%s | %s | %.2f bits | %s gain %.2f | measured %s | priced %s\n",
+                            r.target_repo.c_str(), r.gpu.c_str(), r.target_bits, r.config.c_str(),
+                            r.gain, ninferno::spec::load_label(r.measured).c_str(),
+                            ninferno::spec::load_label(r.priced).c_str());
+            }
+            return 0;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "spec-load-exam: %s\n", e.what());
+            return 1;
+        }
+    }
     if (argc >= 2 && std::string_view(argv[1]) == "spec-round-facts") {
         // --board <PCI device id> --config <label>: the joint verify's R1 / RC there instead.
         std::vector<std::string> paths;

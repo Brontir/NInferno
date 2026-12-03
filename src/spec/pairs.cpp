@@ -1458,4 +1458,24 @@ std::optional<RoundFacts> nearest_pair_facts(const std::vector<const MeasuredPai
     return nearest_facts_of(group, bits);
 }
 
+std::vector<LoadExamRow> load_exam(const std::vector<MeasuredPair>& pairs) {
+    std::vector<LoadExamRow> out;
+    for (const auto& pair : pairs) {
+        if (!pair.round_facts || pair.tune.load.empty() || pair.lab_board == 0) { continue; }
+        const CardRates card = card_rates_of_board(pair.lab_board);
+        if (!card.known()) { continue; }
+        Profile measured = selected(pair, true, {});
+        Profile priced   = measured;
+        price_load(priced, *pair.round_facts, card, {});
+        out.push_back(LoadExamRow{.target_repo = pair.target_repo,
+                                  .gpu         = pair.tune.key.gpu,
+                                  .config      = measured.overall.config.label(),
+                                  .target_bits = pair.target_bits,
+                                  .gain        = measured.overall.speedup(),
+                                  .measured    = measured.load,
+                                  .priced      = priced.load});
+    }
+    return out;
+}
+
 } // namespace ninferno::spec
