@@ -2630,9 +2630,9 @@ void weighs_the_drafters(const json& fixture) {
     // DFlash2): the measured one and plain decode are weighed, the unmeasured one is left out
     // (said so), and the profile's measured choice is not held by the other's missing gain.
     {
-        Bench mixed = b;
-        mixed.model.drafters = {{"dflash2:7", "dflash2", 1.0, 0, "generic", false},
-                                {"mtp:4", "mtp", 1.9, 2, "measured"}};
+        Bench mixed                 = b;
+        mixed.model.drafters        = {{"dflash2:7", "dflash2", 1.0, 0, "generic", false},
+                                       {"mtp:4", "mtp", 1.9, 2, "measured"}};
         mixed.model.default_drafter = 2;
         const ch::Choice weighed = ch::choose(mixed.model, mixed.card, mixed.quants[0], allowed, {},
                                               task, oracle_with(40e9), open);
@@ -2646,7 +2646,9 @@ void weighs_the_drafters(const json& fixture) {
         check(weighed.chosen && !left_out, "the unmeasured drafter is never the worth's pick");
         bool said = false;
         for (const ch::Alternative& a : ch::explain(weighed)) {
-            if (a.axis == ch::Axis::Drafter && a.value == "dflash2:7") { said = a.why_code == "unmeasured"; }
+            if (a.axis == ch::Axis::Drafter && a.value == "dflash2:7") {
+                said = a.why_code == "unmeasured";
+            }
         }
         check(said, "the unmeasured drafter is explained as unmeasured");
         // The profile's own drafter unmeasured: the worth does not decide (the old rule).

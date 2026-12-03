@@ -2876,7 +2876,8 @@ std::vector<Alternative> explain(const Choice& choice) {
                 alt.why_not  = "follows the KV codec and the activations (pin it with its flag)";
             } else if (axis == Axis::Drafter &&
                        (!choice.drafter_by_worth ||
-                        std::find(choice.drafter_not_measured.begin(), choice.drafter_not_measured.end(),
+                        std::find(choice.drafter_not_measured.begin(),
+                                  choice.drafter_not_measured.end(),
                                   s.candidate.drafter) != choice.drafter_not_measured.end())) {
                 alt.why_code = choice.by_worth ? "unmeasured" : "default";
                 alt.why_not  = choice.by_worth
