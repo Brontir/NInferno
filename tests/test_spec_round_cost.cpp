@@ -6,6 +6,7 @@
 
 #include "artifact/schema.h"
 #include "core/machine_facts.h"
+#include "spec/artifact_round_facts.h"
 #include "spec/manifest.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
@@ -951,6 +952,83 @@ int main() {
         expect(sp::artifact_proposal_rows(dir).of("mtp") == 0, "a head not bound to MTP: its full head");
         dir.components["text"].proposal.reset();
         expect(sp::artifact_proposal_rows(dir).empty(), "no proposal head: the full head");
+    }
+    // Round facts read off an artifact's directory (#1315): the target's matrices summed by the
+    // component whose input reads them, each slice once; routed experts apart with the config's
+    // split; the output head apart as a GGUF linear; a built-in MTP's own matrices without the
+    // target head it reads; a separate DFlash drafter's block rows with the target's head.
+    {
+        namespace art = ninferno::artifact;
+        const auto tensor = [](const char* id, art::Shape shape, const char* format,
+                               std::uint64_t bytes) {
+            art::TensorObject t;
+            t.id     = id;
+            t.shape  = std::move(shape);
+            t.format = format;
+            t.bytes  = bytes;
+            return art::Object{t};
+        };
+        const auto whole = [](std::size_t object) {
+            art::Binding b;
+            b.whole_object = true;
+            b.parts.push_back({.object = {.index = object}});
+            return b;
+        };
+        art::Directory dir;
+        dir.components["text"].config = {{"moe", {{"num_experts", 4}, {"num_experts_per_tok", 2}}}};
+        dir.components["mtp"].target  = "text";
+        dir.objects                   = {tensor("q", {8, 16}, "q8_g32_fp16", 128),
+                                         tensor("experts", {32, 16}, "ggml_q4_k", 512),
+                                         tensor("head", {32, 16}, "ggml_q6_k", 256),
+                                         tensor("mtp_q", {8, 16}, "q8_g32_fp16", 64)};
+        dir.bindings["text/layers/0/attn/q"] = whole(0);
+        dir.uses[{"text/layers/0/attn/q", "text/x"}]  = {.parameter = "text/layers/0/attn/q", .input = "text/x"};
+        dir.uses[{"text/layers/0/attn/q", "text/y"}]  = {.parameter = "text/layers/0/attn/q", .input = "text/y"};
+        for (std::uint64_t i = 0; i < 4; ++i) {
+            const std::string p = "text/layers/0/mlp/experts/" + std::to_string(i) + "/up";
+            art::Binding b;
+            b.parts.push_back({.object = {.index = 1}, .begin = i * 128, .end = (i + 1) * 128});
+            dir.bindings[p]          = b;
+            dir.uses[{p, "text/x"}] = {.parameter = p, .input = "text/x"};
+        }
+        dir.bindings["text/output_head"] = whole(2);
+        dir.uses[{"text/output_head", "text/final"}] = {.parameter = "text/output_head", .input = "text/final"};
+        dir.uses[{"text/output_head", "mtp/final"}]  = {.parameter = "text/output_head", .input = "mtp/final"};
+        dir.bindings["mtp/layers/0/q"] = whole(3);
+        dir.uses[{"mtp/layers/0/q", "mtp/x"}] = {.parameter = "mtp/layers/0/q", .input = "mtp/x"};
+
+        art::Directory dflash;
+        dflash.components["text"].config = {{"model_type", "dflash"}, {"block_size", 8}};
+        dflash.objects                   = {tensor("d_q", {10, 10}, "q8_g32_fp16", 100)};
+        dflash.bindings["text/layers/0/q"] = whole(0);
+        dflash.uses[{"text/layers/0/q", "text/x"}] = {.parameter = "text/layers/0/q", .input = "text/x"};
+        const art::Directory* separate[] = {&dflash};
+
+        const auto facts = sp::artifact_round_facts(dir, separate);
+        expect(facts.has_value(), "an artifact's round facts read");
+        if (facts) {
+            const sp::PassFacts& t = facts->target;
+            expect(t.bytes == 384 && t.params == 640 && t.expert_bytes == 512 &&
+                       t.expert_params == 512 && t.experts == 4 && t.experts_used == 2,
+                   "the target: its matrices once, the head in, the experts apart by the config");
+            expect(t.linears.size() == 1 && t.linears[0].format == "gguf:Q6_K" &&
+                       t.linears[0].n == 32 && t.linears[0].k == 16 && t.linears[0].head,
+                   "the target's output head, a GGUF linear by its stored format");
+            const auto mtp = facts->drafters.find("mtp");
+            expect(mtp != facts->drafters.end() && mtp->second.pass.bytes == 64 &&
+                       mtp->second.pass.params == 128 && mtp->second.rows == 1 &&
+                       mtp->second.per_draft && mtp->second.head &&
+                       mtp->second.head->bytes == 256,
+                   "the built-in MTP: its own matrices per draft, the target's head apart");
+            const auto df = facts->drafters.find("dflash");
+            expect(df != facts->drafters.end() && df->second.pass.bytes == 100 &&
+                       df->second.rows == 8 && !df->second.per_draft && df->second.head &&
+                       df->second.head->bytes == 256,
+                   "a separate DFlash drafter: its block's rows a round, the target's head");
+        }
+        // No target to read: nothing.
+        art::Directory empty;
+        expect(!sp::artifact_round_facts(empty).has_value(), "no target component: no facts");
     }
     // A card nobody measured the pair on: the facts price its rounds, the lab card's measurement
     // raising them where it found rounds dearer than their bytes, and say so.
