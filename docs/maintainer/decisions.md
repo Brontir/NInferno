@@ -3501,7 +3501,13 @@ a 20-row verify was priced as a 32-row tile column (power of two), where it comp
 facts, and `facts_load` over it. At a start the facts are the artifact's own (`spec::artifact_round_facts`: its target,
 its built-in drafter components and the drafter artifacts beside it, from the converted tensors' formats and bytes);
 in a plan before the artifact exists, the nearest registry pair's (`ResolvedSpeculation::planned_facts`). A named local
-tune that measured its own table keeps it. Without facts or the card's rates one rule (`spec::set_unpriced_load`):
+tune that measured its own table keeps it. Where the facts price no joint verify of the default at two streams
+(a DFlash drafter's block of 16 rows at C >= 2 stays unpriced, 54: its one-stream excess is not in the facts, and
+its 32+ rows are the T 17-32 band the analyzer does not price yet), this GPU class's published measured table
+bounds it, never another class's (`price_or_measured`). The exam (`spec-load-exam`, 77 published tables, 32 with a
+lab board and a pair's facts) found that case on every DFlash table (20: priced 2:0, measured 2-7 deep) and
+deeper tables than measured on the Gemma 4 MTP ones (12: 2:5 or 2:4 against 2:3), which the A/B checks. Without
+facts or the card's rates one rule (`spec::set_unpriced_load`):
 one request speculates, two or more decode plainly. `stand_in_load`, `select_load_fallback`, the literal tables and
 the basis "literal" are deleted; published tables stay as data for the exam (`ninferno-serve spec-load-exam`). The
 verify's compute is priced over whole 8-token tiles (`spec::verify_tile_rows`). A fine-tune group whose same-bit

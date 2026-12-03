@@ -188,6 +188,28 @@ std::set<std::string> artifact_components(const std::filesystem::path& artifact)
     return components;
 }
 
+// price_load over `facts`, with one exception: where the facts price no joint verify of the
+// default at two streams (a DFlash drafter's block of 16 rows at C >= 2 is left unpriced: DECISIONS
+// 54, 106) and this GPU class measured a table for the profile (spec-tune --load, published for
+// this class, not another's), that measured table bounds it. true when it did.
+bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
+                       const spec::CardRates& card, const spec::ProposalRows& rows) {
+    const std::vector<spec::LoadBound> measured =
+        resolved.profile.load_basis == "measured" && !resolved.foreign_floors
+            ? resolved.profile.load
+            : std::vector<spec::LoadBound>{};
+    spec::price_load(resolved.profile, facts, card, rows);
+    const auto& scales = resolved.profile.joint_scale;
+    const auto it      = scales.find(resolved.profile.overall.config.label());
+    if (measured.empty() || (it != scales.end() && it->second.contains(2))) { return false; }
+    resolved.profile.load       = measured;
+    resolved.profile.load_basis = "measured";
+    resolved.notes.push_back("load bounds " + spec::load_label(measured) +
+                             " measured on this GPU class: the facts price no joint verify of " +
+                             resolved.profile.overall.config.label() + " at two streams or more");
+    return true;
+}
+
 // The load table of whatever profile resolved (#1315): one rule for every source (a pair measured
 // here or elsewhere, its sibling or group, a published profile, a built-in drafter's default), the
 // joint verify priced on this card from the artifact's own round facts (spec::price_load over
@@ -226,8 +248,10 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
                 "no round facts of a drafter it speculates with, in the artifact or beside it");
         }
         if (!card.known()) { return unpriced("this GPU's rates are not in the facts table"); }
-        spec::price_load(resolved.profile, *facts, card,
-                         spec::artifact_proposal_rows(target.directory()));
+        if (price_or_measured(resolved, *facts, card,
+                              spec::artifact_proposal_rows(target.directory()))) {
+            return;
+        }
         // The numbers behind it: the default's one-request gain and R_1 / R_C at its depth.
         const spec::Choice& runs = resolved.profile.overall;
         std::string scales;
@@ -555,7 +579,7 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
         resolved.notes.push_back("load bounds 2:0: this GPU's rates are not in the facts table");
         return;
     }
-    spec::price_load(resolved.profile, *resolved.planned_facts, card, {});
+    if (price_or_measured(resolved, *resolved.planned_facts, card, {})) { return; }
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
                              " from the joint verify's price on this card (the registry pair's "
                              "round facts; the artifact's own once converted)");

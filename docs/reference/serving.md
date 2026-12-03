@@ -377,7 +377,9 @@ The profile therefore bounds speculation under load, in its `load` table.
   requests on this card's rates (its bandwidth, int8 rate and launch cost) from the artifact's own
   round facts (the bytes and parameters of the target, the drafter and the head it reads), then
   the deepest depth that still gains at each count. A startup note gives the table and its
-  numbers ("load bounds 2:3,5:2,9:0 from the joint verify's price on this card ..."). A GPU
+  numbers ("load bounds 2:3,5:2,9:0 from the joint verify's price on this card ..."). Where the
+  facts price no joint verify at two requests (a DFlash drafter's block), the table measured for
+  this GPU class bounds it, and the note says so. A GPU
   without rates in the facts table, or an artifact whose facts cannot be read, speculates for one
   request only, and a note says why. `ninferno-serve spec-load-exam` prints the lab's measured
   tables beside the priced ones.
