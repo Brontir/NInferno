@@ -237,6 +237,8 @@ int main(int argc, char** argv) {
             p.thinking = p.non_thinking = p.overall;
             ninferno::spec::price_load(p, *facts, rates,
                                        ninferno::spec::artifact_proposal_rows(reader.directory()));
+            std::printf("kappa %.6e launch_bytes %.6e mma_tiles %d\n", rates.kappa(),
+                        rates.launch_bytes(), rates.mma_tiles ? 1 : 0);
             for (const auto& [label, scales] : p.joint_scale) {
                 std::printf("%s", label.c_str());
                 for (const auto& [streams, scale] : scales) {
