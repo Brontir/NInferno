@@ -223,6 +223,7 @@ struct PairChoice {
     // (spec::price_load; a start reads the artifact's own, spec/artifact_round_facts.h).
     std::optional<RoundFacts> facts;
 };
+
 // The round facts of `group`'s member nearest `bits` that records them (the lower bits among
 // equals); nullopt when none does.
 [[nodiscard]] std::optional<RoundFacts>

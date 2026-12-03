@@ -1352,11 +1352,13 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
 }
 
 // The round facts of the member nearest `bits` that records them (the lowest bits among equals).
-std::optional<RoundFacts> nearest_facts_of(const std::vector<const MeasuredPair*>& group, double bits) {
+std::optional<RoundFacts> nearest_facts_of(const std::vector<const MeasuredPair*>& group,
+                                           double bits) {
     const MeasuredPair* best = nullptr;
     for (const auto* p : group) {
         if (!p->round_facts) { continue; }
-        if (best == nullptr || std::abs(p->target_bits - bits) < std::abs(best->target_bits - bits) ||
+        if (best == nullptr ||
+            std::abs(p->target_bits - bits) < std::abs(best->target_bits - bits) ||
             (std::abs(p->target_bits - bits) == std::abs(best->target_bits - bits) &&
              p->target_bits < best->target_bits)) {
             best = p;
@@ -1402,8 +1404,8 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                           .basis   = "measured",
                           .source  = "registry pair " + own.front().target_repo + " (" +
                                     std::to_string(own.size()) + " lab card(s))" + priced(note),
-                          .step    = PairStep::Own,
-                          .facts   = own.front().round_facts};
+                          .step  = PairStep::Own,
+                          .facts = own.front().round_facts};
     }
     // 2. Not measured, but another quantization of the same model was: the sibling nearest in
     // bits (the weights the same and quantized otherwise, so its drafters are accepted alike: no

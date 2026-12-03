@@ -849,9 +849,8 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
         // a drafter kind it carries, by bits, for the plan's load table.
         for (const auto& kind : kinds) {
             if (out.planned_facts) { break; }
-            out.planned_facts =
-                nearest_pair_facts(pair_group(registry.pairs(), family, kind, label_bits(quant)),
-                                   label_bits(quant));
+            out.planned_facts = nearest_pair_facts(
+                pair_group(registry.pairs(), family, kind, label_bits(quant)), label_bits(quant));
         }
     }
     if (manifest) {
