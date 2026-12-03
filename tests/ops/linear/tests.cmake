@@ -286,6 +286,13 @@ else()
 endif()
 set(ninferno_kernel_facts_snapshot
   "${PROJECT_SOURCE_DIR}/src/ops/generic/data/kernel_facts/sm_${NINFERNO_BUILD_ARCH_LABEL}.txt")
+# A Windows build is checked against, and updates, the snapshot it embeds (host_sources.cmake):
+# data/kernel_facts/windows/sm_<arch>.txt where one exists, never the Linux build's file.
+set(ninferno_kernel_facts_windows_snapshot
+  "${PROJECT_SOURCE_DIR}/src/ops/generic/data/kernel_facts/windows/sm_${NINFERNO_BUILD_ARCH_LABEL}.txt")
+if(WIN32 AND EXISTS "${ninferno_kernel_facts_windows_snapshot}")
+  set(ninferno_kernel_facts_snapshot "${ninferno_kernel_facts_windows_snapshot}")
+endif()
 string(TOUPPER "${CMAKE_BUILD_TYPE}" ninferno_build_type_upper)
 if(NINFERNO_WITH_NVFP4)
   set(ninferno_kernel_facts_rdc OFF)
