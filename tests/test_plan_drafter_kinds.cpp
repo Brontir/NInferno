@@ -365,7 +365,7 @@ void test_head_resolution() {
         bare.resolved->other_kinds.clear();
         const auto head      = pr::served_head_fallback(dflash2, false);
         const auto bare_head = pr::served_head_fallback(bare, false);
-        check(head && bare_head && bare_head->load_basis == "literal" &&
+        check(head && bare_head && bare_head->load_basis == "none" &&
                   (std::string(board) == "4090"
                        ? table(*head) == "2:3,5:2,9:0/facts"
                        : !head->engine.load.empty() && table(*head).ends_with("/facts")),

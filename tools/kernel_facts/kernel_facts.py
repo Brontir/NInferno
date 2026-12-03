@@ -23,8 +23,8 @@ The binary is the linked executable or shared library (any program that links ni
 under relocatable device code the per-unit objects report no shared memory and a smaller stack
 for a kernel, the device link decides them. `cuobjdump` and `cu++filt` come from the CUDA
 toolkit's bin directory (--cuda-bin, else the directory of `nvcc` on PATH, else CUDA_PATH). The
-SASS pass disassembles the register-MMA kernels in batches (--sass-batch; about ten minutes for
-an engine's 2400 kernels, 1.5 GB of memory) and keeps only their loops; --sass-dump reads a saved
+SASS pass disassembles the register-MMA kernels in batches (--sass-batch; 1.5 GB of memory
+each, several at once: sass_jobs, NINFERNO_SASS_JOBS) and keeps only their loops; --sass-dump reads a saved
 `cuobjdump -sass` instead, --no-sass leaves the loop columns out (a resources-only check).
 
 A kernel's key: the decoder type, the schedule's template arguments (warps_m, warps_k, m_tiles,
@@ -51,6 +51,8 @@ snapshot has no section for is named and not checked.
 """
 
 import argparse
+import collections
+import concurrent.futures
 import hashlib
 import os
 import re
@@ -684,42 +686,162 @@ def name_batches(names, batch=SASS_BATCH, max_chars=SASS_BATCH_CHARS):
     return out
 
 
-def sass_lines(binary, cuda_bin, arch, sass_dump=None, names=None, batch=SASS_BATCH):
-    """The lines of `cuobjdump -sass` for one image of the binary, streamed, or of a saved dump.
+def memory_available_kib():
+    """Memory this process may still take, in KiB: MemAvailable, under the cgroup's limit where one
+    is set (a container sees the host's /proc/meminfo); None where neither can be read."""
+    free = None
+    if sys.platform == "win32":  # the Windows build PC's release check (no /proc)
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                        ("total_phys", ctypes.c_ulonglong), ("avail_phys", ctypes.c_ulonglong),
+                        ("total_page", ctypes.c_ulonglong), ("avail_page", ctypes.c_ulonglong),
+                        ("total_virtual", ctypes.c_ulonglong),
+                        ("avail_virtual", ctypes.c_ulonglong),
+                        ("avail_extended", ctypes.c_ulonglong)]
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(MemoryStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status.avail_phys // 1024
+        return None
+    try:
+        with open("/proc/meminfo") as f:
+            free = next(int(line.split()[1]) for line in f if line.startswith("MemAvailable:"))
+    except (OSError, StopIteration, ValueError):
+        pass
+    # The process's own cgroup (/proc/self/cgroup: "0::/path" for v2, "N:...memory...:/path" for
+    # v1), and each ancestor up to the root: a nested cgroup holds the limit the root lacks
+    # (codex on #1328).
+    places = []
+    try:
+        with open("/proc/self/cgroup") as f:
+            for line in f:
+                parts = line.rstrip("\n").split(":", 2)
+                if len(parts) != 3:
+                    continue
+                if parts[0] == "0" and parts[1] == "":
+                    places.append(("/sys/fs/cgroup", parts[2], "memory.max", "memory.current"))
+                elif "memory" in parts[1].split(","):
+                    places.append(("/sys/fs/cgroup/memory", parts[2], "memory.limit_in_bytes",
+                                   "memory.usage_in_bytes"))
+    except OSError:
+        pass
+    for root, path, limit_file, used_file in places:
+        path = path.strip("/")
+        while True:
+            directory = os.path.join(root, path) if path else root
+            try:
+                with open(os.path.join(directory, limit_file)) as f:
+                    limit = f.read().strip()
+                with open(os.path.join(directory, used_file)) as f:
+                    used = int(f.read().strip())
+            except (OSError, ValueError):
+                limit = None
+            # v1 writes "no limit" as a huge number
+            if limit is not None and limit != "max" and int(limit) < (1 << 60):
+                room = max(0, int(limit) - used) // 1024
+                free = room if free is None else min(free, room)
+            if not path:
+                break
+            path = os.path.dirname(path)
+    return free
+
+
+def sass_jobs():
+    """How many cuobjdump batches run at once: NINFERNO_SASS_JOBS (at most 16), else one per two CPU threads,
+    at most one per 2 GB of the memory available beyond an 8 GB reserve (a batch's nvdisasm holds
+    about 1.5 GB; a build beside the check needs the rest, the l2080 OOM of #1006), between 1 and
+    8; 2 where the memory cannot be read."""
+    given = os.environ.get("NINFERNO_SASS_JOBS")
+    if given:
+        if not given.isdigit() or int(given) < 1:
+            fail(f"NINFERNO_SASS_JOBS={given!r}: a positive integer")
+        return min(int(given), 16)
+    jobs = max(1, (os.cpu_count() or 2) // 2)
+    free = memory_available_kib()
+    if free is None:
+        return min(jobs, 2)
+    return max(1, min(jobs, (free - (8 << 20)) // (2 << 20), 8))
+
+
+def run_sass(command, binary, running):
+    """One cuobjdump -sass run whose output goes to a temporary file (returned, at its start);
+    the process stays in `running` while it runs, so a consumer that stops can kill it."""
+    out = tempfile.TemporaryFile(mode="w+", errors="replace")
+    # stderr goes to a file, not a pipe: a pipe nobody drains would stall cuobjdump once its
+    # warnings (a function absent from one image) fill it.
+    with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
+        try:
+            proc = subprocess.Popen(command, stdout=out, stderr=errors, text=True,
+                                    errors="replace")
+        except OSError as error:
+            out.close()
+            fail(f"cannot run cuobjdump ({error}); the command line was "
+                 f"{len(' '.join(command))} characters")
+        running.add(proc)
+        if None in running:  # started after the reader stopped and killed the others
+            proc.kill()
+        try:
+            code = proc.wait()
+        finally:
+            running.discard(proc)
+        if code != 0:
+            out.close()
+            if None in running:  # killed: the reader stopped, nothing to report
+                return None
+            errors.seek(0)
+            fail(f"cuobjdump -sass failed on {binary}: {errors.read().strip()[:400]}")
+    out.seek(0)
+    return out
+
+
+def sass_lines(binary, cuda_bin, arch, sass_dump=None, names=None, batch=SASS_BATCH, jobs=None):
+    """The lines of `cuobjdump -sass` for one image of the binary, or of a saved dump.
     With `names` (the mangled functions wanted) and a batch size, cuobjdump is run per batch with
     --function: disassembling a whole linked image at once holds the image's worth of state
     (nvdisasm took 26 GB on a 370 MB relocatable sm_75 binary and was killed on a 30 GB host),
-    per batch it stays near 1.5 GB at about a quarter of a second per function; batch 0 streams
-    the whole image in one run (faster where the memory is there)."""
+    per batch it stays near 1.5 GB at about a quarter of a second per function, nearly all of it
+    one nvdisasm start per function on one thread; so the batches run `jobs` at a time
+    (sass_jobs()), at most one more finished ahead of the reader (their outputs wait in temporary
+    files), and are read back in batch order. A reader that stops early kills the runs left.
+    Batch 0 streams the whole image in one run (faster where the memory is there)."""
     if sass_dump:
         with open(sass_dump, errors="replace") as f:
             yield from f
         return
     tool = cuda_tool("cuobjdump", cuda_bin)
-    batches = [None] if not names or batch <= 0 else name_batches(names, batch)
-    for chunk in batches:
-        command = [tool, "-sass", "-arch", arch]
-        if chunk is not None:
-            command += ["-fun", ",".join(chunk)]
-        command.append(binary)
-        # stderr goes to a file, not a pipe: a pipe nobody drains while the dump streams would
-        # stall cuobjdump once its warnings (a function absent from one image) fill it.
-        with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
-            try:
-                proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True,
-                                        errors="replace", bufsize=1 << 20)
-            except OSError as error:
-                fail(f"cannot run cuobjdump ({error}); the command line was "
-                     f"{len(' '.join(command))} characters")
-            try:
-                yield from proc.stdout
-            finally:
-                if proc.poll() is None:  # the consumer stopped early: do not leave the dump running
-                    proc.kill()
-                code = proc.wait()
-            errors.seek(0)
-            if code != 0:
-                fail(f"cuobjdump -sass failed on {binary}: {errors.read().strip()[:400]}")
+    if not names or batch <= 0:
+        with run_sass([tool, "-sass", "-arch", arch, binary], binary, set()) as out:
+            yield from out
+        return
+    commands = [[tool, "-sass", "-arch", arch, "-fun", ",".join(chunk), binary]
+                for chunk in name_batches(names, batch)]
+    jobs = max(1, min(jobs or sass_jobs(), len(commands)))
+    running = set()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
+    pending = collections.deque()
+    try:
+        for command in commands[:jobs + 1]:
+            pending.append(pool.submit(run_sass, command, binary, running))
+        queued = jobs + 1
+        while pending:
+            with pending.popleft().result() as out:
+                if queued < len(commands):
+                    pending.append(pool.submit(run_sass, commands[queued], binary, running))
+                    queued += 1
+                yield from out
+    finally:
+        running.add(None)  # the runs left are killed, not failed
+        for future in pending:
+            future.cancel()
+        for proc in [proc for proc in list(running) if proc is not None]:
+            proc.kill()
+        pool.shutdown(wait=True)
+        for future in pending:
+            if future.done() and not future.cancelled() and future.exception() is None:
+                if future.result() is not None:
+                    future.result().close()
 
 
 def calls_emulated_mma(keys):

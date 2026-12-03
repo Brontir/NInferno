@@ -241,7 +241,7 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
     }
-    apply_builtin_default(out);
+    apply_builtin_default(out, gpu);
     return out;
 }
 

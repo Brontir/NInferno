@@ -64,8 +64,8 @@ answered with up to 512 tokens. C client workers send them concurrently, worker 
 
 ## Speculation under load
 
-`--spec auto` runs the measured load table, and for a pair that was not measured it stops drafting from two
-requests at once. For C=4 and C=8 the speculative setting was therefore also run with the startup's own
+`--spec auto` runs its load table. Until DECISIONS 106 a pair that was not measured stopped drafting from two
+requests at once; since then every table is priced on the card from the round's facts. For C=4 and C=8 the speculative setting was therefore also run with the startup's own
 choice forced (`--spec X --draft-tokens D`), and the page shows the faster of the two for each cell. Only
 that faster row is kept in `bench.jsonl`; the slower runs are in the measurement logs, not in the data.
 A cell with a footnote marker explains a result that needs one.
