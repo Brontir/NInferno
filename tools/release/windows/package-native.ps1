@@ -237,6 +237,8 @@ try {
     & "$env:SystemRoot\System32\tar.exe" -a -cf $Zip $Name
     if ($LASTEXITCODE -ne 0) { throw "zip failed" }
     $hash = (Get-FileHash -Algorithm SHA256 $Zip).Hash.ToLower()
-    Set-Content -Encoding ascii "$Zip.sha256" "$hash  $Zip"
+    # One LF-terminated line, as sha256sum writes it: Set-Content ends it with CRLF, and
+    # `sha256sum -c` (publish.sh, the release server) then looks for a file named "<zip>\r".
+    [System.IO.File]::WriteAllText("$OutDir\$Zip.sha256", "$hash  $Zip`n", [System.Text.Encoding]::ASCII)
 } finally { Pop-Location }
 Get-Item "$OutDir\$Zip" | Select-Object Name, Length
