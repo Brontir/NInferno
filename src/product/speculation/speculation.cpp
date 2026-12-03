@@ -1100,11 +1100,10 @@ const spec::Profile& head_priced_profile(const SpeculationSubject& subject) {
                            [](const spec::Measurement& m) {
                                return m.config.enabled() && m.config.mode == spec::Mode::Mtp;
                            }) ||
-               std::ranges::any_of(std::array{&p.overall, &p.non_thinking, &p.thinking},
-                                   [](const spec::Choice* c) {
-                                       return c->config.enabled() &&
-                                              c->config.mode == spec::Mode::Mtp;
-                                   });
+               std::ranges::any_of(
+                   std::array{&p.overall, &p.non_thinking, &p.thinking}, [](const spec::Choice* c) {
+                       return c->config.enabled() && c->config.mode == spec::Mode::Mtp;
+                   });
     };
     const spec::Profile& own = subject.resolved->profile;
     if (measures_mtp(own)) { return own; }
