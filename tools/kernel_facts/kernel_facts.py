@@ -695,16 +695,19 @@ def memory_available_kib():
             free = next(int(line.split()[1]) for line in f if line.startswith("MemAvailable:"))
     except (OSError, StopIteration, ValueError):
         pass
-    try:
-        with open("/sys/fs/cgroup/memory.max") as f:
-            limit = f.read().strip()
-        with open("/sys/fs/cgroup/memory.current") as f:
-            used = int(f.read().strip())
-        if limit != "max":
+    for limit_file, used_file in (("memory.max", "memory.current"),  # cgroup v2, then v1
+                                  ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes")):
+        try:
+            with open(f"/sys/fs/cgroup/{limit_file}") as f:
+                limit = f.read().strip()
+            with open(f"/sys/fs/cgroup/{used_file}") as f:
+                used = int(f.read().strip())
+        except (OSError, ValueError):
+            continue
+        if limit != "max" and int(limit) < (1 << 60):  # v1 writes "no limit" as a huge number
             room = max(0, int(limit) - used) // 1024
             free = room if free is None else min(free, room)
-    except (OSError, ValueError):
-        pass
+        break
     return free
 
 
