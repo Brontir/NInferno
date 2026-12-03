@@ -222,6 +222,10 @@ class SpecGateTest(unittest.TestCase):
                                                               "selection": "startup"}),
                        row(100, [98, 102], auto=False))
         self.assertEqual((r["counts"]["paired"], r["counts"]["fail"]), (1, 1))
+        # an explicit selection that served plain decoding is a plain twin
+        self.assertEqual(spec_gate.side_of(row(100, served_speculation={"config": "plain",
+                                                                         "selection": "explicit"})),
+                         "plain")
 
     def test_newest_row_of_a_side_is_used(self):
         newer = row(120, date="2026-10-21T12:00:00Z")
