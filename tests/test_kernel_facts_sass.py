@@ -1048,7 +1048,8 @@ class CommittedSnapshots(unittest.TestCase):
     def test_bounds(self):
         root = Path(__file__).resolve().parents[1] / "src" / "ops" / "generic" / "data" / \
             "kernel_facts"
-        files = sorted(root.glob("sm_*.txt"))
+        # the Windows engines' snapshots too (windows/, embedded by a Windows build)
+        files = sorted(root.glob("sm_*.txt")) + sorted(root.glob("windows/sm_*.txt"))
         self.assertTrue(files)
         scheduled = 0
         for path in files:
@@ -1422,8 +1423,8 @@ class Sections(unittest.TestCase):
         # sm_120a no switch on the lane, whose 216 gated T 3-8 rows had none before.
         import glob
         root = Path(__file__).resolve().parents[1]
-        paths = sorted(glob.glob(str(root / "src" / "ops" / "generic" / "data" / "kernel_facts" /
-                                     "sm_*.txt")))
+        facts = root / "src" / "ops" / "generic" / "data" / "kernel_facts"
+        paths = sorted(glob.glob(str(facts / "sm_*.txt"))) +             sorted(glob.glob(str(facts / "windows" / "sm_*.txt")))
         self.assertTrue(paths)
         for path in paths:
             text = open(path).read()
