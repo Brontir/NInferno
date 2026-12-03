@@ -1036,7 +1036,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     // Only the choices whose drafter the facts hold: one whose drafter is missing (an unreadable
     // sidecar) is not served (product served_of), so it bounds nothing; priced, it would find no
     // scale and make the table plain for the choices that run (Codex on #1319).
-    Profile runnable = runnable_of(profile, facts);
+    Profile runnable         = runnable_of(profile, facts);
     const ServedChoices runs = engine_runs(runnable);
     if (!runs.overall.config.enabled() && !runs.thinking.config.enabled() &&
         !runs.non_thinking.config.enabled()) {
