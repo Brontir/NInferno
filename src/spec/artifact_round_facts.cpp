@@ -15,9 +15,7 @@ using artifact::Directory;
 using artifact::Json;
 using artifact::TensorObject;
 
-std::string_view component_of(std::string_view name) {
-    return name.substr(0, name.find('/'));
-}
+std::string_view component_of(std::string_view name) { return name.substr(0, name.find('/')); }
 
 bool is_output_head(std::string_view parameter) { return parameter.ends_with("/output_head"); }
 
@@ -25,8 +23,8 @@ bool is_output_head(std::string_view parameter) { return parameter.ends_with("/o
 bool is_routed_expert(std::string_view parameter) {
     constexpr std::string_view mark = "/experts/";
     for (auto at = parameter.find(mark); at != std::string_view::npos;
-         at = parameter.find(mark, at + 1)) {
-        std::size_t i = at + mark.size();
+         at      = parameter.find(mark, at + 1)) {
+        std::size_t i            = at + mark.size();
         const std::size_t digits = i;
         while (i < parameter.size() && std::isdigit(static_cast<unsigned char>(parameter[i]))) {
             ++i;
@@ -61,11 +59,11 @@ struct Sums {
 };
 
 // Adds the slices `binding` holds that `seen` has not counted.
-void add(const Directory& dir, const Binding& binding, bool expert, bool head, std::set<Slice>& seen,
-         Sums& sums) {
+void add(const Directory& dir, const Binding& binding, bool expert, bool head,
+         std::set<Slice>& seen, Sums& sums) {
     for (const auto& part : binding.parts) {
-        const TensorObject& t = dir.tensor(part.object);
-        const std::uint64_t all = elements_of(t);
+        const TensorObject& t     = dir.tensor(part.object);
+        const std::uint64_t all   = elements_of(t);
         const std::uint64_t begin = binding.whole_object ? 0 : part.begin;
         const std::uint64_t end   = binding.whole_object || part.end == 0 ? all : part.end;
         if (all == 0 || end <= begin || !seen.insert({part.object.index, begin, end}).second) {
@@ -112,8 +110,8 @@ PassFacts pass_of(const Sums& s, const Json& config) {
     if (s.expert_bytes > 0) {
         p.expert_bytes  = s.expert_bytes;
         p.expert_params = s.expert_params;
-        p.experts       = config_int(config, {"num_experts", "num_local_experts", "n_routed_experts"});
-        p.experts_used  = config_int(config, {"num_experts_per_tok", "experts_per_token", "top_k"});
+        p.experts = config_int(config, {"num_experts", "num_local_experts", "n_routed_experts"});
+        p.experts_used = config_int(config, {"num_experts_per_tok", "experts_per_token", "top_k"});
         if (p.experts <= 0 || p.experts_used <= 0) { // routed without a known split: read whole
             p.bytes += p.expert_bytes;
             p.params += p.expert_params;
@@ -153,7 +151,9 @@ std::optional<RoundFacts> artifact_round_facts(const Directory& dir) {
         if (component_of(parameter) == "proposal") { continue; } // ProposalRows' business
         if (is_output_head(parameter)) {
             add(dir, binding->second, false, true, head_seen, head);
-            if (reader != target) { continue; } // a drafter's round reads it apart (DraftFacts::head)
+            if (reader != target) {
+                continue;
+            } // a drafter's round reads it apart (DraftFacts::head)
         }
         add(dir, binding->second, is_routed_expert(parameter), is_output_head(parameter),
             seen[reader], sums[reader]);
