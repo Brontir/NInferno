@@ -221,7 +221,7 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
         for (const auto& reader : attached) { separate.push_back(&reader.directory()); }
         const auto facts           = spec::artifact_round_facts(target.directory(), separate);
         const spec::CardRates card = spec::card_rates(gpu);
-        if (!facts) { return unpriced("the artifact's round facts are not readable"); }
+        if (!facts) { return unpriced("no round facts of a drafter it speculates with, in the artifact or beside it"); }
         if (!card.known()) { return unpriced("this GPU's rates are not in the facts table"); }
         spec::price_load(resolved.profile, *facts, card,
                          spec::artifact_proposal_rows(target.directory()));
