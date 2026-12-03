@@ -114,7 +114,9 @@ function Stop-KernelFacts {
         if ($check.process -and -not $check.process.HasExited) { & taskkill /T /F /PID $check.process.Id 2>&1 | Out-Null }
     }
 }
-trap { Stop-KernelFacts; break }
+# A trap holds for the whole script from its first line, the function only once defined: an error
+# before this point (vcpkg, Visual Studio, the nvcc pin) reaches the user as it is.
+trap { if (Get-Command Stop-KernelFacts -ErrorAction SilentlyContinue) { Stop-KernelFacts }; break }
 function Wait-KernelFacts {
     $failed = @()
     foreach ($check in $script:checks) {
