@@ -544,14 +544,16 @@ int main() {
                 head && engine_label(*head) == "2:3,3:0" && head->load_basis == "facts",
                 "the head's table from the facts: " +
                     (head ? engine_label(*head) + "/" + head->load_basis : std::string("none")));
-            // A measured table (a named local tune's own) is not priced again: the head stays
-            // unpriced (spec::set_unpriced_load), as default_for_builtin_drafter leaves it.
+            // The profile's own table measured (a class table where its DFlash choice is not
+            // priced, #1321): it bounds the profile's choices, and the facts still price the head,
+            // which runs alone.
             p.load_basis       = "measured";
             p.load             = sp::parse_load("2:0");
             const auto at_home = ninferno::product::served_head_fallback(subject_of(p), false);
             failures +=
-                check(at_home && engine_label(*at_home) == "2:0" && at_home->load_basis == "none",
-                      "beside a measured table the head stays unpriced: " +
+                check(at_home && engine_label(*at_home) == "2:3,3:0" &&
+                          at_home->load_basis == "facts",
+                      "beside a measured table the facts do not price the head: " +
                           (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
                                    : std::string("none")));
             // MTP by default with a drafter for thinking (#1321, the 5070 Ti's Qwen3.8 27B): the

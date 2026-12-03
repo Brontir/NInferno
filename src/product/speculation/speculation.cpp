@@ -1104,17 +1104,30 @@ std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& 
     if (!head.found() || head.profile.overall.config.mode != spec::Mode::Mtp) {
         return std::nullopt;
     }
-    // Its load table from the facts where the profile's table is derived from them (load_basis
-    // "facts", as load_for derives a shallower depth's and the fit fallback's) and the profile
-    // prices the head's configuration (its one-request gain measured, its joint verify priced:
-    // Profile::joint_scale); else it stays unpriced (spec::set_unpriced_load, as
-    // default_for_builtin_drafter leaves it). The profile that prices it is the
-    // one that measured the model's MTP (head_priced_profile: the subject's own, else its own
-    // resolution of MTP).
+    // The profile's own MTP choice where the Engine runs one (its depth and proposal head were
+    // measured on this GPU class and its joint verify priced): the head runs it, not the built-in
+    // default (#1321: the 5070 Ti's Qwen3.8 27B, mtp:3+head beside a dflash2:7 thinking choice).
+    {
+        const spec::Profile runs_profile = engine_choices(resolved->profile, nullptr);
+        for (const spec::Choice* c :
+             {&runs_profile.non_thinking, &runs_profile.overall, &runs_profile.thinking}) {
+            if (c->config.enabled() && c->config.mode == spec::Mode::Mtp) {
+                head.profile.overall = head.profile.thinking = head.profile.non_thinking = *c;
+                break;
+            }
+        }
+    }
+    // Its load table from the facts where the profile prices the head's configuration (its
+    // one-request gain measured, its joint verify priced: Profile::joint_scale), whatever bounds
+    // the profile's own choices (the class's measured table where a DFlash choice is unpriced,
+    // price_or_measured: the head runs alone, and the facts price it); else it stays unpriced
+    // (spec::set_unpriced_load, as default_for_builtin_drafter leaves it). The profile that
+    // prices it is the one that measured the model's MTP (head_priced_profile: the subject's
+    // own, else its own resolution of MTP).
     const spec::Profile& priced = head_priced_profile(subject);
     const spec::Choice& runs    = head.profile.overall;
     if (const auto gain = spec::measured_gain(priced, runs.config, std::nullopt);
-        priced.load_basis == "facts" && gain && priced.joint_scale.contains(runs.config.label())) {
+        gain && priced.joint_scale.contains(runs.config.label())) {
         head.profile.load       = facts_load_as(priced, runs, *gain);
         head.profile.load_basis = "facts";
     }
