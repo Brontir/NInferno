@@ -7,13 +7,13 @@
 One stream, 225 tok/s:
 
 ```bash
-ninferno-serve openai/gpt-oss-20b --with-drafters --spec dflash --draft-tokens 7
+ninferno-serve openai/gpt-oss-20b --with-drafters
 ```
 
 8 concurrent chats, 627 tok/s over all streams:
 
 ```bash
-ninferno-serve openai/gpt-oss-20b --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8
+ninferno-serve openai/gpt-oss-20b --with-drafters --max-concurrency 8
 ```
 
 ## Every setting measured

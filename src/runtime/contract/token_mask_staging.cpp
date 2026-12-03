@@ -129,8 +129,17 @@ bool TokenMaskStaging::release(std::uint32_t epoch, std::span<const std::uint32_
     // The epoch is copied after the rows on the same stream, so a sampler that observes it reads
     // complete rows. host_control_[0] stays unchanged until this copy is drained.
     host_control_[0] = epoch;
-    return cudaMemcpyAsync(device_release_, host_control_, sizeof(std::uint32_t),
-                           cudaMemcpyHostToDevice, stream) == cudaSuccess;
+    if (cudaMemcpyAsync(device_release_, host_control_, sizeof(std::uint32_t),
+                        cudaMemcpyHostToDevice, stream) != cudaSuccess) {
+        return false;
+    }
+    // The sampler already spins on the release word on another stream. Under Windows' WDDM the
+    // driver batches submissions and may hold these copies until the next synchronizing call,
+    // which comes only after the spinning kernel: every constrained round then expired and was
+    // sampled without its mask (a Qwen3.5 start failed its warmup on an RTX 4070 Ti). A query
+    // submits the batch now; elsewhere it only reads the stream's state.
+    const cudaError_t pushed = cudaStreamQuery(stream);
+    return pushed == cudaSuccess || pushed == cudaErrorNotReady;
 }
 
 void TokenMaskStaging::clear_fault(std::uint32_t lane) noexcept {

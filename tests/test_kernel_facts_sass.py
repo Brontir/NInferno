@@ -1048,7 +1048,8 @@ class CommittedSnapshots(unittest.TestCase):
     def test_bounds(self):
         root = Path(__file__).resolve().parents[1] / "src" / "ops" / "generic" / "data" / \
             "kernel_facts"
-        files = sorted(root.glob("sm_*.txt"))
+        # the Windows engines' snapshots too (windows/, embedded by a Windows build)
+        files = sorted(root.glob("sm_*.txt")) + sorted(root.glob("windows/sm_*.txt"))
         self.assertTrue(files)
         scheduled = 0
         for path in files:
@@ -1064,6 +1065,26 @@ class CommittedSnapshots(unittest.TestCase):
                 self.assertLessEqual(c.sb_waits_local, c.sb_waits, f"{path.name} {key}")
                 self.assertEqual(c.schedule_problems(), [], f"{path.name} {key}")
         print(f"committed snapshots: {len(files)} files, {scheduled} kernels with a schedule")
+
+    def test_windows_snapshots_hold_the_linux_kernels(self):
+        # A Windows snapshot (windows/sm_<arch>.txt) describes the same kernels as the Linux one
+        # beside it, only their registers and schedules as MSVC-hosted nvcc made them: the same
+        # sections, the same keys in each. A kernel added or dropped with the Linux snapshot
+        # regenerated and the Windows one not fails here, not hours into a Windows package.
+        root = Path(__file__).resolve().parents[1] / "src" / "ops" / "generic" / "data" / \
+            "kernel_facts"
+        windows = sorted(root.glob("windows/sm_*.txt"))
+        for path in windows:
+            linux = root / path.name
+            self.assertTrue(linux.exists(), f"windows/{path.name} has no Linux snapshot")
+            _, w = kernel_facts.parse_sections(path.read_text())
+            _, l = kernel_facts.parse_sections(linux.read_text())
+            self.assertEqual(sorted(w), sorted(l), f"windows/{path.name}: sections")
+            for family in l:
+                self.assertEqual(sorted(w[family]["rows"]), sorted(l[family]["rows"]),
+                                 f"windows/{path.name}: {family} kernels")
+                self.assertEqual(w[family]["nvcc"], l[family]["nvcc"],
+                                 f"windows/{path.name}: {family} nvcc")
 
 
 def elf64(sections):
@@ -1422,8 +1443,9 @@ class Sections(unittest.TestCase):
         # sm_120a no switch on the lane, whose 216 gated T 3-8 rows had none before.
         import glob
         root = Path(__file__).resolve().parents[1]
-        paths = sorted(glob.glob(str(root / "src" / "ops" / "generic" / "data" / "kernel_facts" /
-                                     "sm_*.txt")))
+        facts = root / "src" / "ops" / "generic" / "data" / "kernel_facts"
+        paths = sorted(glob.glob(str(facts / "sm_*.txt"))) + \
+            sorted(glob.glob(str(facts / "windows" / "sm_*.txt")))
         self.assertTrue(paths)
         for path in paths:
             text = open(path).read()

@@ -9,6 +9,7 @@ Three levels, each one deeper than the last:
   docs/performance/models/<model>.md       level 2: one model on every GPU, its best setting
   docs/performance/runs/<gpu>/<model>.md   level 3: every setting measured for the pair, the commands
                                            that reproduce them, and the quality measurements
+  docs/performance/launch.md               the fastest measured command per model, GPU and workload
   docs/performance/compare/**              NInferno against other engines on identical inputs
                                            (tools/docs/perf_compare.py): a summary, one page per GPU,
                                            model and engine
@@ -178,15 +179,22 @@ def day(r):
     return r["date"][:10]
 
 
-def command(r, concurrency):
-    """The server command line that reproduces a setting (the defaults choose everything else)."""
+def command(r, concurrency, context=False):
+    """The server command line that reproduces a setting (the defaults choose everything else). A row
+    measured under --spec auto (its flags name no --spec) reproduces with auto, not the depth auto took;
+    `context`: the measured --max-context too (a long prompt needs the context it was measured with)."""
     parts = ["ninferno-serve", r["recipe"]]
+    flags = r.get("flags") or ""
     if r.get("spec") not in ("none", "", None):  # the drafters the measured setting used
         parts.append("--with-drafters")
     if r.get("spec") in ("none", "", None):
         parts.append("--spec none")
-    elif r["spec"] != "auto" and r.get("draft_tokens"):
+    elif r["spec"] != "auto" and r.get("draft_tokens") and re.search(r"--spec\s", flags):
         parts.append(f"--spec {r['spec']} --draft-tokens {r['draft_tokens']}")
+        if "--lm-head-draft" in flags:
+            parts.append("--lm-head-draft")
+    if context and (m := re.search(r"--max-context[\s=]+(\d+)", flags)):
+        parts.append(f"--max-context {m.group(1)}")
     if r.get("kv") not in ("auto", None):
         parts.append(f"--kv-dtype {r['kv']}")
     if r.get("activations", "fast") != "fast":
@@ -332,7 +340,8 @@ def page_index(gpus, models, speed, groups):
              "Tokens per second, models converted by `ninferno-serve` from Hugging Face as published. "
              "Cell: **one stream / all streams**, superscript = concurrent streams, each at its best "
              "setting. A GPU or model opens its page; a cell opens every setting measured, with "
-             "commands ([methodology](methodology.md)).", "",
+             "commands ([methodology](methodology.md)). [How to launch each model](launch.md): the "
+             "fastest measured command per GPU and workload.", "",
              *table, "", stamp(recs, "")]
     summary = perf_compare.summary_table(groups, "compare/")
     if summary:
@@ -404,6 +413,48 @@ def page_model(m, gpus, models, speed):
         lines.append(level2_row(gpu_short(g, gpus[g], "../", full=True), speed[(g, m)], f"../runs/{g}/{m}.md"))
         recs += [r for c in speed[(g, m)].values() for r in c.values()]
     return "\n".join(lines + ["", footer(recs), ""])
+
+
+# --- launch optimums: the fastest measured command per model, GPU and workload (#1316) -------------
+
+LAUNCH_WORKLOADS = (("One chat", best_single), ("Busy server", best_multi),
+                    ("Long prompt", lambda settings: (best_long(settings)[1], None)))
+
+
+def page_launch(gpus, models, speed):
+    lines = ["# How to launch each model", "",
+             "The fastest measured command for each model on each GPU, by workload: one chat at a time, a "
+             "server under many concurrent requests (superscript = requests), and decode after a long "
+             "prompt (its prompt set, about 20-23 thousand tokens). A command without `--spec` runs `--spec auto`, "
+             "as measured; `--spec none` or a fixed depth measured fastest of the "
+             "settings tried there. Generated from the measurements ([all GPUs and models](README.md)).", ""]
+    rows, recs, plain_long = [], [], []
+    for m in sort_present(models, {k[1] for k in speed}):
+        present = sort_present(gpus, {k[0] for k in speed if k[1] == m})
+        rows += [f"## {models[m]['name']}", "", "| GPU | Workload | Command | tok/s |", "|---|---|---|---:|"]
+        long_specs, chat_spec = [], False
+        for g in present:
+            for name, best in LAUNCH_WORKLOADS:
+                r = best(speed[(g, m)])[0]
+                if r is None:
+                    continue
+                recs.append(r)
+                c = r["concurrency"] if name == "Busy server" else 1
+                long = name == "Long prompt"
+                if name == "One chat":
+                    chat_spec |= r.get("spec") not in ("none", "", None)
+                if long:
+                    name = f"Long prompt ({prompt_k(r)}K)"
+                    long_specs.append(r.get("spec") in ("none", "", None))
+                shown = fmt(r["value"]) + (f"<sup>{c}</sup>" if c > 1 else "")
+                rows.append(f"| {gpu_short(g, gpus[g], '')} | {name} | `{command(r, c, context=long)}` | {shown} |")
+        rows.append("")
+        if chat_spec and long_specs and all(long_specs):
+            plain_long.append(models[m]["name"])
+    if plain_long:  # computed from the rows: a drafter that pays for chats but not past a long prompt
+        lines += [f"After a long prompt, {', '.join(plain_long)} decoded fastest without speculation on "
+                  "every GPU measured: start with `--spec none` for long prompts.", ""]
+    return "\n".join(lines + rows + [stamp(recs, ""), ""])
 
 
 # --- level 3: one GPU x one model -----------------------------------------------------------------
@@ -564,6 +615,7 @@ def render():
     pages, groups = perf_compare.pages(OUT, compare_rows, gpus, models,
                                        {k[0] for k in speed}, {k[1] for k in speed})
     pages[OUT / "README.md"] = page_index(gpus, models, speed, groups)
+    pages[OUT / "launch.md"] = page_launch(gpus, models, speed)
     for g in {k[0] for k in speed}:
         pages[OUT / "gpus" / f"{g}.md"] = page_gpu(g, gpus, models, speed)
     for m in {k[1] for k in speed}:

@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 193 tok/s:
+One stream, 134 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --spec dflash --draft-tokens 7
+ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none
 ```
 
-8 concurrent chats, 386 tok/s over all streams:
+8 concurrent chats, 382 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --spec none --max-concurrency 8
@@ -22,19 +22,17 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto | fast | 3,875 | 188 | 193 | – | – | 2026-10-19 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto | fast | 3,941 | 123 | 130 | 308 | 386 | 2026-10-19 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 4,091 | 125 | 134 | 311 | 382 | 2026-12-03 |
 
 ## Measurement
 
-- NVIDIA A10: driver 570.144, CUDA 12.8, power limit 150 W.
-- NInferno 0.1.0.
+- NVIDIA A10: driver 595.91.07, CUDA 13.2, power limit 150 W.
+- NInferno d0846d74f.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 --spec none

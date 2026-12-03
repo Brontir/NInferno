@@ -7,7 +7,7 @@
 One stream, 134 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash2 --draft-tokens 7
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
 8 concurrent chats, 419 tok/s over all streams:

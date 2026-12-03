@@ -69,11 +69,64 @@ $parallel = if ($Jobs -gt 0) { @('--parallel', $Jobs) } else { @('--parallel') }
 # generation, the running kernels' attributes too (`ninferno-serve selector-facts`, the probe the
 # selector goldens are priced by; exit 2 without such a GPU: not run, the first check having
 # passed). Any other failure stops the release.
-function Test-KernelFacts([string]$arch, [string]$exe, [string]$nvccExe) {
+# nvcc with MSVC as the host compiler makes other register allocations of some kernels than the
+# Linux build (sm_89 / sm_90 r8, moer8, gemma4 rows), so an engine built here is checked against
+# data\kernel_facts\windows\sm_<arch>.txt where that file exists, the snapshot this build embeds
+# (src\ops\generic\host_sources.cmake). NINFERNO_FACTS_EXTRACT_DIR=DIR writes each engine's
+# snapshot to DIR\sm_<arch>.txt instead of failing on a difference (to commit under windows\).
+# Each check reads the linked engine with one cuobjdump per batch of kernels, which on Windows takes
+# about a second a kernel: one after the other they cost hours, so each runs in the background
+# while the next tree builds, and Wait-KernelFacts collects them before the archive is made.
+# At most $MaxChecks run at once, below normal priority: each cuobjdump batch holds ~1.5 GB, beside
+# a build whose ptxas needs the memory (a ptxas killed for want of it loses the build).
+# A failure anywhere stops the checks still running (the trap), so no orphan keeps an engine open.
+$checks = @()
+$MaxChecks = 3
+function Start-KernelFacts([string]$arch, [string]$exe, [string]$nvccExe) {
+    $running = @($script:checks | Where-Object { -not $_.process.HasExited })
+    while ($running.Count -ge $MaxChecks) {
+        $running[0].process.WaitForExit()
+        $running = @($script:checks | Where-Object { -not $_.process.HasExited })
+    }
     $version = (& $nvccExe --version | Select-String 'V([0-9]+\.[0-9]+\.[0-9]+)').Matches[0].Groups[1].Value
-    & python -B "$Root\tools\kernel_facts\kernel_facts.py" check --binary $exe `
-        --expected "$Root\src\ops\generic\data\kernel_facts\sm_$arch.txt" --nvcc $version --cuda-bin (Split-Path $nvccExe)
-    if ($LASTEXITCODE -ne 0) { throw "the sm_$arch kernels differ from their snapshot (kernel-facts snapshots, #612)" }
+    $facts = "$Root\src\ops\generic\data\kernel_facts"
+    $expected = if (Test-Path "$facts\windows\sm_$arch.txt") { "$facts\windows\sm_$arch.txt" } else { "$facts\sm_$arch.txt" }
+    $tool = "`"$Root\tools\kernel_facts\kernel_facts.py`""
+    $common = @('--binary', "`"$exe`"", '--nvcc', $version, '--cuda-bin', "`"$(Split-Path $nvccExe)`"")
+    if ($env:NINFERNO_FACTS_EXTRACT_DIR) {
+        New-Item -ItemType Directory -Force $env:NINFERNO_FACTS_EXTRACT_DIR | Out-Null
+        $arguments = @('-B', $tool, 'extract') + $common +
+            @('--arch', $arch, '--source-root', "`"$Root`"", '-o', "`"$env:NINFERNO_FACTS_EXTRACT_DIR\sm_$arch.txt`"")
+        $what = "the sm_$arch snapshot could not be extracted"
+    } else {
+        $arguments = @('-B', $tool, 'check') + $common + @('--expected', "`"$expected`"")
+        $what = "the sm_$arch kernels differ from their snapshot $expected (kernel-facts snapshots, #612)"
+    }
+    $log = "$BuildRoot\kernel-facts-sm$arch.log"
+    $process = Start-Process -FilePath (Get-Command python).Source -ArgumentList $arguments -PassThru -NoNewWindow `
+        -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $null = $process.Handle  # cached now, or ExitCode reads empty once the process has exited
+    try { $process.PriorityClass = 'BelowNormal' } catch { }  # cuobjdump, its child, inherits it
+    $script:checks += [pscustomobject]@{ arch = $arch; process = $process; log = $log; what = $what }
+}
+function Stop-KernelFacts {
+    foreach ($check in $script:checks) {
+        if ($check.process -and -not $check.process.HasExited) { & taskkill /T /F /PID $check.process.Id 2>&1 | Out-Null }
+    }
+}
+# A trap holds for the whole script from its first line, the function only once defined: an error
+# before this point (vcpkg, Visual Studio, the nvcc pin) reaches the user as it is.
+trap { if (Get-Command Stop-KernelFacts -ErrorAction SilentlyContinue) { Stop-KernelFacts }; break }
+function Wait-KernelFacts {
+    $failed = @()
+    foreach ($check in $script:checks) {
+        $check.process.WaitForExit()
+        if ($check.process.ExitCode -ne 0) {
+            Get-Content $check.log, "$($check.log).err" -Tail 20 -ErrorAction SilentlyContinue | Write-Host
+            $failed += $check.what
+        }
+    }
+    if ($failed) { throw ($failed -join '; ') }
 }
 function Test-SelectorFacts([string]$arch, [string]$exe) {
     $out = & $exe selector-facts
@@ -120,12 +173,13 @@ foreach ($arch in $ArchList) {
             throw "share\ninferno\llama-ui\index.html missing: configure with network access (NINFERNO_UI_CHAT)"
         }
     }
-    Test-KernelFacts $arch "$build\apps\ninferno-serve.exe" $(if ($nvcc) { $nvcc } else { (Get-Command nvcc).Source })
+    Start-KernelFacts $arch "$build\apps\ninferno-serve.exe" $(if ($nvcc) { $nvcc } else { (Get-Command nvcc).Source })
     if ($arch -eq '86' -or $arch -eq '120a') { Test-SelectorFacts $arch "$build\apps\ninferno-serve.exe" }
     Copy-Item "$build\apps\ninferno-serve.exe" "$Stage\bin\ninferno-serve-sm$arch.exe"
     $engines += [ordered]@{ tag = $arch; arch = [int]($arch -replace '[^0-9]', ''); specific = [bool]($arch -match '[af]$'); ptx = $ptx }
 }
 if ($null -eq $first) { throw "no architecture built" }
+Wait-KernelFacts
 Copy-Item "$first\apps\ninferno-dispatch.exe" "$Stage\bin\ninferno-serve.exe"
 [ordered]@{ engines = $engines } | ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii "$Stage\share\ninferno\engines.json"
 

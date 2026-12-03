@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 131 tok/s:
+One stream, 139 tok/s:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none
 ```
 
-8 concurrent chats, 320 tok/s over all streams:
+8 concurrent chats, 330 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8
@@ -22,12 +22,12 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto | fast | 3,808 | 128 | 131 | 271 | 320 | 2026-10-20 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto (bf16) | fast | 4,146 | 136 | 139 | 283 | 330 | 2026-12-03 |
 
 ## Measurement
 
-- NVIDIA A10: driver 570.144, CUDA 12.8, power limit 150 W.
-- NInferno 0.1.0.
+- NVIDIA A10: driver 595.91.07, CUDA 13.2, power limit 150 W.
+- NInferno d0846d74f.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

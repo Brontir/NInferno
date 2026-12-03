@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 146 tok/s:
+One stream, 182 tok/s:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 6
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-4 concurrent chats, 316 tok/s over all streams:
+4 concurrent chats, 333 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 6 --max-concurrency 4
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4
 ```
 
 ## Every setting measured
@@ -22,13 +22,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×6 | auto | fast | 3,443 | 137 | 146 | 316 | 288 | 2026-10-19 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 3,390 | 94.9 | 106 | 225 | 286 | 2026-10-19 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16) | fast | 3,614 | 168 | 182 | 333 | – | 2026-12-03 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 3,653 | 97.9 | 109 | 233 | 289 | 2026-12-03 |
 
 ## Measurement
 
-- NVIDIA A10: driver 570.144, CUDA 12.8, power limit 150 W.
-- NInferno 0.1.0.
+- NVIDIA A10: driver 595.91.07, CUDA 13.2, power limit 150 W.
+- NInferno d0846d74f.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -38,6 +38,5 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 4 --spec none
---max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --spec none
 ```
