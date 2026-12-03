@@ -544,16 +544,43 @@ int main() {
                 head && engine_label(*head) == "2:3,3:0" && head->load_basis == "facts",
                 "the head's table from the facts: " +
                     (head ? engine_label(*head) + "/" + head->load_basis : std::string("none")));
-            // A measured table (a named local tune's own) is not priced again: the head stays
-            // unpriced (spec::set_unpriced_load), as default_for_builtin_drafter leaves it.
+            // The profile's own table measured (a class table where its DFlash choice is not
+            // priced, #1321): it bounds the profile's choices, and the facts still price the head,
+            // which runs alone.
             p.load_basis       = "measured";
             p.load             = sp::parse_load("2:0");
             const auto at_home = ninferno::product::served_head_fallback(subject_of(p), false);
-            failures +=
-                check(at_home && engine_label(*at_home) == "2:0" && at_home->load_basis == "none",
-                      "beside a measured table the head stays unpriced: " +
-                          (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
-                                   : std::string("none")));
+            failures += check(at_home && engine_label(*at_home) == "2:3,3:0" &&
+                                  at_home->load_basis == "facts",
+                              "beside a measured table the facts do not price the head: " +
+                                  (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
+                                           : std::string("none")));
+            // MTP by default with a drafter for thinking (#1321, the 5070 Ti's Qwen3.8 27B): the
+            // head stands in where the server built that drafter, not where it built the MTP.
+            {
+                namespace pr       = ninferno::product;
+                sp::Profile mixed  = p;
+                mixed.overall      = chosen("mtp:3", "mtp", 2.0);
+                mixed.non_thinking = mixed.overall;
+                mixed.thinking     = chosen("dflash2:7", "dflash2", 2.0);
+                const auto subject = subject_of(mixed);
+                failures +=
+                    check(pr::served_head_fallback(subject, false, sp::Mode::DFlash2).has_value(),
+                          "no head where the thinking drafter was built");
+                failures += check(!pr::served_head_fallback(subject, false, sp::Mode::Mtp),
+                                  "a head where the MTP was built");
+                failures += check(!pr::served_head_fallback(subject, false),
+                                  "a head beside a profile choosing MTP, nothing built");
+                // The pool rule weighs the served drafter, but a head a fit fallback built is
+                // priced again as the head (basis "builtin").
+                pr::ServedSpeculation served;
+                served.menu.mode = sp::Mode::Mtp;
+                failures += check(pr::pool_running_mode(served) == sp::Mode::Mtp,
+                                  "the served MTP is not the pool rule's running mode");
+                served.basis = "builtin";
+                failures += check(!pr::pool_running_mode(served),
+                                  "a built-in head fallback is not priced again as the head");
+            }
             p.load_basis = "facts";
             p.load.clear();
             p.joint_scale.clear();
@@ -599,6 +626,25 @@ int main() {
                         return pool(*head, at);
                     });
             };
+            // The drafter is the MTP itself (no head stands in): its own pool is priced as the
+            // head's would be at the same sizes, and kept where that pays.
+            if (const auto as_head = pr::served_head_fallback(subject_of(p), false)) {
+                for (const std::uint32_t head_contexts : {2u, 3u}) {
+                    const auto by_head = rule(p, head_contexts, 4, 4, head_contexts);
+                    const auto by_mtp  = pr::pool_rule(
+                        subject_of(p), false, head_contexts, 4, [&] { return pool(4, chat); },
+                        [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                            return std::nullopt;
+                        },
+                        sp::Mode::Mtp, &*as_head, pool(head_contexts, chat));
+                    failures += check((by_head.keep == pr::PoolKeep::Head) ==
+                                              (by_mtp.keep == pr::PoolKeep::Drafter) &&
+                                          by_mtp.head_price == by_head.head_price,
+                                      "a running MTP's pool is not priced as the head's");
+                }
+            } else {
+                failures += check(false, "no head to price the running MTP's pool as");
+            }
             failures += check(pr::pool_slots(pool(4, 32768)) == 51 &&
                                   pr::pool_slots(pool(3, 1024)) == 3 && pr::pool_slots({}) == 0,
                               "a pool holds its tokens' chats, at least its contexts");
@@ -668,6 +714,18 @@ int main() {
             failures += check(alone.keep == pr::PoolKeep::Head && alone.head_price &&
                                   std::abs(*alone.head_price - 1.02) < 1e-12,
                               "one stream at x2 against two plain: the head");
+            // The same sizes with the MTP running itself (no head stands in): it stays.
+            if (const auto mtp = pr::served_head_fallback(subject_of(p), false)) {
+                const auto kept = pr::pool_rule(
+                    subject_of(p), false, 1, 2, [&] { return pool(2, chat); },
+                    [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                        return std::nullopt;
+                    },
+                    sp::Mode::Mtp, &*mtp, pool(1, chat));
+                failures += check(kept.keep == pr::PoolKeep::Drafter && kept.head_price &&
+                                      std::abs(*kept.head_price - 1.02) < 1e-12,
+                                  "a running MTP at x2 in one context of two goes plain");
+            }
             failures += check(rule(p, 3, 4, 5, std::nullopt).keep == pr::PoolKeep::Plain &&
                                   !rule(p, 3, 4, 5, std::nullopt).head_price,
                               "the head does not fit: plain decode");

@@ -164,11 +164,14 @@ served_fit_fallback(const SpeculationSubject& subject, bool per_request);
 // decode, and the pool rule's): the built-in MTP default (as for a model with no profile), with the
 // registry's watchdog floors (spec::raise_foreign_floors). Its load table is derived from the
 // facts where the profile's table is (load_basis "facts") and the profile measured and priced
-// the head's configuration, else unpriced (spec::set_unpriced_load). nullopt when the
-// profile's choice
-// already drafts with MTP, the model carries no MTP head, or the Engine cannot run it.
+// the head's configuration, else unpriced (spec::set_unpriced_load). nullopt when the drafter
+// the server built (`running`: the served choice's mode; unknown: the profile's own choice)
+// already is MTP, the model carries no MTP head, or the Engine cannot run it. A profile with MTP
+// by default and a separate drafter for thinking serves that drafter to a thinking start, and the
+// head stands in for it there (#1321: RTX 5070 Ti, Qwen3.8 27B, plain at C4).
 [[nodiscard]] std::optional<ServedSpeculation>
-served_head_fallback(const SpeculationSubject& subject, bool per_request);
+served_head_fallback(const SpeculationSubject& subject, bool per_request,
+                     std::optional<spec::Mode> running = std::nullopt);
 
 // nullopt when the artifact came with no speculation profile for this GPU. `thinking` is the
 // server's thinking default: the profile's default for it is the engine's default (primary)
@@ -322,12 +325,22 @@ struct PoolDecision {
     // The head pool's tokens/s over plain decode's at the mix (HeadPrice::over_plain), where the
     // head fits and both are priced.
     std::optional<double> head_price;
+    // What the rule weighed beside plain decode (the head, the running MTP), for the start's log.
+    std::string weighed;
 };
+
+// The drafter mode pool_rule weighs a head against: the served choice's, nullopt where the
+// served one already is the built-in head a fit fallback built (basis "builtin": its pool is priced
+// again as the head, as before #1327).
+[[nodiscard]] std::optional<spec::Mode> pool_running_mode(const ServedSpeculation& served);
 
 [[nodiscard]] PoolDecision
 pool_rule(const SpeculationSubject& subject, bool per_request, std::uint32_t with_drafter,
           std::uint32_t concurrency, const std::function<PoolSize()>& plain_pool,
-          const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool);
+          const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
+          std::optional<spec::Mode> running    = std::nullopt,
+          const ServedSpeculation* drafted     = nullptr,
+          std::optional<PoolSize> drafted_pool = std::nullopt);
 
 // The profile served_shallower serves: every choice `config` one draft shallower, with the drafter
 // the profile runs `config`'s mode with and the floor shallower_floor finds from `floor` (measured
