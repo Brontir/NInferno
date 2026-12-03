@@ -1574,6 +1574,21 @@ int test_resolve() {
     failures += check(r.found() && r.source.starts_with("manifest") &&
                           r.profile.overall.config.label() == "mtp:2+head",
                       "a bundle declaration keeps its own profiles");
+    // The class's measured table (#1315): a profile of this GPU's own class with a load table
+    // attaches it whichever source resolved; another class's table never does.
+    manifest["profiles"] = Json::parse(R"([
+        {"gpu_class": "gb202", "default": {"config": "mtp:2+head", "drafter": "mtp"},
+         "load": [{"lanes": 2, "depth": 3}, {"lanes": 5, "depth": 0}]},
+        {"gpu_class": "*", "default": {"config": "mtp:2+head", "drafter": "mtp"}}])");
+    write(manifest_path(artifact), manifest);
+    r = resolve_speculation(artifact, "aaaa", rtx5090);
+    failures += check(r.found() && load_label(r.class_load) == "2:3,5:0",
+                      "this class's measured table is attached: " + load_label(r.class_load));
+    manifest["profiles"][0]["gpu_class"] = "ad102";
+    write(manifest_path(artifact), manifest);
+    r = resolve_speculation(artifact, "aaaa", rtx5090);
+    failures += check(r.found() && r.class_load.empty(),
+                      "another class's measured table is not: " + load_label(r.class_load));
     fs::remove_all(dir);
     return failures;
 }
