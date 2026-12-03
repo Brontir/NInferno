@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 13,546 | 359 | 376 | 786 | 1,007 | 2026-12-03 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 13,546 | 359 | 376 | 787 | 1,010 | 2026-12-03 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 13,598 | 375 | 374 | 793 | 1,069 | 2026-12-02 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 13,578 | 200 | 213 | 491 | 663 | 2026-12-02 |
 

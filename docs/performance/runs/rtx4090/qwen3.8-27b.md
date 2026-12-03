@@ -26,9 +26,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (bf16/k8v4) | fast | 3,284 | 129 | 134 | 300 | – | 2026-12-03 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | exact | – | – | – | – | 291 | 2026-12-02 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | – | – | – | – | 419 | 2026-12-02 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | – | – | – | 298 | – | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | exact | – | – | – | – | 213 | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (bf16/int8) | fast | 3,329 | 50.1 | 52.5 | 163 | 254 | 2026-12-03 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | exact | – | – | – | – | 291 | 2026-12-03 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | – | – | – | 298 | 402 | 2026-12-03 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (bf16/int8) | fast | 3,329 | 50.1 | 52.5 | 163 | 259 | 2026-12-02 |
 
 ## Against other engines
 
@@ -169,4 +169,5 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 8 --activations exact
 --max-context 32768 --max-concurrency 8 --activations exact --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 8 --spec mtp --draft-tokens 3
+--max-context 32768 --max-concurrency 8 --spec none
 ```

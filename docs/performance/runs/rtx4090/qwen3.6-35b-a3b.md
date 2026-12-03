@@ -24,8 +24,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (bf16) | exact | 6,756 | 385 | 402 | – | – | 2026-12-03 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 17,400 | 420 | 445 | 845 | – | 2026-12-03 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | exact | – | – | – | – | 741 | 2026-12-03 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 17,934 | 246 | 272 | 631 | 843 | 2026-12-03 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | exact | – | – | – | – | 728 | 2026-12-03 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 17,934 | 246 | 272 | 632 | 826 | 2026-12-03 |
 
 ## Against other engines
 
@@ -131,6 +131,6 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7
---max-context 32768 --max-concurrency 8 --activations exact --spec none
---max-context 32768 --max-concurrency 8 --spec none
+--max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8 --activations exact
 ```
