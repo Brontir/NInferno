@@ -555,20 +555,20 @@ int main() {
                           (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
                                    : std::string("none")));
             // MTP by default with a drafter for thinking (#1321, the 5070 Ti's Qwen3.8 27B): the
-            // drafter runs per request, so the head stands in for it; MTP everywhere has none.
+            // head stands in where the server built that drafter, not where it built the MTP.
             {
-                sp::Profile mixed  = p;
-                mixed.overall      = chosen("mtp:3", "mtp", 2.0);
-                mixed.non_thinking = mixed.overall;
-                const auto mixed_head =
-                    ninferno::product::served_head_fallback(subject_of(mixed), false);
-                failures += check(
-                    mixed_head.has_value(),
-                    "a profile with MTP by default and a thinking drafter has no head fallback");
-                mixed.thinking = mixed.overall;
-                failures +=
-                    check(!ninferno::product::served_head_fallback(subject_of(mixed), false),
-                          "a profile of MTP choices alone has a head fallback");
+                namespace pr        = ninferno::product;
+                sp::Profile mixed   = p;
+                mixed.overall       = chosen("mtp:3", "mtp", 2.0);
+                mixed.non_thinking  = mixed.overall;
+                mixed.thinking      = chosen("dflash2:7", "dflash2", 2.0);
+                const auto subject  = subject_of(mixed);
+                failures += check(pr::served_head_fallback(subject, false, sp::Mode::DFlash2).has_value(),
+                                  "no head where the thinking drafter was built");
+                failures += check(!pr::served_head_fallback(subject, false, sp::Mode::Mtp),
+                                  "a head where the MTP was built");
+                failures += check(!pr::served_head_fallback(subject, false),
+                                  "a head beside a profile choosing MTP, nothing built");
             }
             p.load_basis = "facts";
             p.load.clear();

@@ -11,7 +11,6 @@
 #include "spec/registry.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -859,7 +858,7 @@ fit_fallbacks(const SpeculationSubject& subject, const ServedSpeculation& refuse
             })) {
         return deepest;
     }
-    if (auto head = served_head_fallback(subject, per_request);
+    if (auto head = served_head_fallback(subject, per_request, tried.config.mode);
         head && fits(*head, FallbackStep::Head)) {
         return head;
     }
@@ -869,14 +868,15 @@ fit_fallbacks(const SpeculationSubject& subject, const ServedSpeculation& refuse
 PoolDecision
 pool_rule(const SpeculationSubject& subject, bool per_request, std::uint32_t with_drafter,
           std::uint32_t concurrency, const std::function<PoolSize()>& plain_pool,
-          const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool) {
+          const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
+          std::optional<spec::Mode> running) {
     PoolDecision out;
     if (with_drafter == 0 || with_drafter >= concurrency) { return out; }
     const PoolSize plain = plain_pool();
     out.plain            = plain.contexts;
     if (out.plain <= with_drafter) { return out; }
     out.keep = PoolKeep::Plain;
-    if (auto head = served_head_fallback(subject, per_request)) {
+    if (auto head = served_head_fallback(subject, per_request, running)) {
         // The build sets the table it runs (head_pool), so the head is priced at those depths.
         const auto pool = head_pool(*head);
         if (!pool) { return out; }
@@ -1083,21 +1083,12 @@ const spec::Profile& head_priced_profile(const SpeculationSubject& subject) {
 }
 
 std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& subject,
-                                                      bool per_request) {
+                                                      bool per_request,
+                                                      std::optional<spec::Mode> running) {
     const auto& resolved = subject.resolved;
     if (!resolved || !resolved->found()) { return std::nullopt; }
-    // The head stands in for a separate drafter: none where every choice the engine runs is the
-    // model's MTP already. A profile with MTP by default and a drafter for thinking requests
-    // (RTX 5070 Ti, Qwen3.8 27B: mtp:3+head, thinking dflash2:7) serves the drafter per request,
-    // and where it leaves too little KV the head still pays (#1321: plain at C4 210 tok/s, the
-    // head 247).
-    const spec::Profile runs_profile = engine_choices(resolved->profile, nullptr);
-    const bool drafts_apart          = std::ranges::any_of(
-        std::array{&runs_profile.overall, &runs_profile.thinking, &runs_profile.non_thinking},
-        [](const spec::Choice* c) {
-            return c->config.enabled() && c->config.mode != spec::Mode::Mtp;
-        });
-    if (!drafts_apart) { return std::nullopt; }
+    if (!running) { running = engine_choices(resolved->profile, nullptr).overall.config.mode; }
+    if (*running == spec::Mode::Mtp) { return std::nullopt; }
     spec::ResolvedSpeculation head;
     head.floor_sources = resolved->floor_sources; // the model's own MTP floors, where it has them
     default_for_builtin_drafter(subject.components, subject.proposal_drafters, head);

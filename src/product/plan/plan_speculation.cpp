@@ -541,7 +541,8 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                                  std::to_string(concurrency) + " whole contexts");
                         if (!head_plan->fits) { return std::nullopt; }
                         return pool_size_of(*head_plan, options);
-                    });
+                    },
+                    served->menu.mode);
                 if (pool.keep == PoolKeep::Head) {
                     for (auto& s : r.fallbacks) { s.served = false; }
                     served = pool.head;
