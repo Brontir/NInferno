@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -427,14 +428,20 @@ std::map<std::string, std::string> attached_identities(const SpeculationManifest
 void attach_class_load(const Json& profiles, const GpuKey& gpu, std::string_view repo,
                        ResolvedSpeculation& out) {
     if (!out.profile.overall.config.enabled()) { return; }
-    const auto* published = select_published(profiles, gpu, repo, nullptr);
+    // The profile select_published picks over the drafters this resolution runs (its requires
+    // met), as the resolution itself picked one.
+    std::vector<std::string> available;
+    for (const auto& [name, path] : out.drafters) { available.push_back(name); }
+    const auto* published =
+        select_published(profiles, gpu, repo, available.empty() ? nullptr : &available);
     if (published == nullptr || !published->contains("load") ||
         measured_elsewhere(gpu, *published)) {
         return;
     }
     try {
         const Profile p = profile_from_published(*published);
-        if (!p.load.empty() && p.overall.config.mode == out.profile.overall.config.mode) {
+        if (!p.load.empty() && p.overall.config.mode == out.profile.overall.config.mode &&
+            p.overall.config.proposal_head == out.profile.overall.config.proposal_head) {
             out.class_load = p.load;
         }
     } catch (const std::exception&) {}
@@ -491,6 +498,8 @@ void resolve_other_kinds(const SpeculationManifest& manifest, const std::filesys
                 alone.basis         = std::move(choice->basis);
                 alone.sha256        = registry.source_sha256();
                 alone.profile       = std::move(choice->profile);
+                alone.planned_facts = std::move(choice->facts);
+                attach_class_load(alone.floor_sources, gpu, manifest.repo, alone);
                 out.other_kinds.push_back(std::move(alone));
                 continue;
             }
@@ -746,12 +755,15 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
                 if (d.status != "accepted") { continue; }
                 out.drafters[name] = d.artifact_id.empty() ? "component:" + name : d.artifact;
             }
-            // A tune that measured no table (spec-tune without --load) is priced at the start
-            // (product::resolve, spec::price_load), as every other source.
+            // A tune's own table (spec-tune --load) is a measurement it keeps; one that measured
+            // none is priced at the start (product::resolve, spec::price_load), as every other
+            // source, over its class's measured table where there is one.
+            if (!out.profile.load.empty()) { out.profile.load_basis = "measured"; }
             // The model's own floors bound a fallback the tune does not cover (the head fallback).
             if (manifest) {
                 std::string origin;
                 out.floor_sources = manifest_profiles(*manifest, artifact, origin);
+                attach_class_load(out.floor_sources, gpu, manifest->repo, out);
             }
             return out;
         }
@@ -832,17 +844,10 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
                 attach_class_load(manifest_profiles(*manifest, label, origin), gpu, manifest->repo,
                                   out);
             } else if (entry != nullptr) {
-                attach_class_load(entry->profiles, gpu, repo, out);
+                attach_class_load(entry->profiles, gpu, {}, out);
             }
             if (manifest) { resolve_other_kinds(*manifest, label, gpu, weights, quant, repo, out); }
             return out;
-        }
-        // No pair chose the profile (a published one does): the round facts of the nearest pair of
-        // a drafter kind it carries, by bits, for the plan's load table.
-        for (const auto& kind : kinds) {
-            if (out.planned_facts) { break; }
-            out.planned_facts = nearest_pair_facts(
-                pair_group(registry.pairs(), family, kind, label_bits(quant)), label_bits(quant));
         }
     }
     if (manifest) {
@@ -853,6 +858,27 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
     } else {
         out.notes.push_back("no drafter manifest would be written and no registry entry has this "
                             "model's shape");
+    }
+    // No pair chose the profile (a published one does): the round facts of a registry pair of
+    // this very model drafting with the profile's mode, the nearest by bits, for the plan's load
+    // table; none for another model (its facts would price another size).
+    if (out.found() && out.profile.overall.config.enabled()) {
+        const std::string mode   = mode_name(out.profile.overall.config.mode);
+        const std::string target = std::string(manifest ? std::string_view(manifest->repo) : repo);
+        const double bits        = label_bits(quant);
+        const MeasuredPair* best = nullptr;
+        for (const auto& pair : registry.pairs()) {
+            const std::string_view r = pair.target_repo;
+            if (!pair.round_facts || !pair.round_facts->drafters.contains(mode) ||
+                r.substr(0, r.find('@')) != target) {
+                continue;
+            }
+            if (best == nullptr ||
+                std::abs(pair.target_bits - bits) < std::abs(best->target_bits - bits)) {
+                best = &pair;
+            }
+        }
+        if (best != nullptr) { out.planned_facts = best->round_facts; }
     }
     return out;
 }

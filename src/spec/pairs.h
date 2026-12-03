@@ -237,11 +237,6 @@ struct PairChoice {
     std::optional<RoundFacts> facts;
 };
 
-// The round facts of `group`'s member nearest `bits` that records them (the lower bits among
-// equals); nullopt when none does.
-[[nodiscard]] std::optional<RoundFacts>
-nearest_pair_facts(const std::vector<const MeasuredPair*>& group, double bits);
-
 [[nodiscard]] std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                                                     std::string_view target,
                                                     std::string_view engine,

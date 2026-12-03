@@ -188,8 +188,6 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "selector-facts") {
         return ninferno::tools::selector_facts_main(argc - 1, argv + 1);
     }
-    // A converted artifact's speculation round facts as the round cost reads them (#1315:
-    // spec/artifact_round_facts.h), in the registry's "round_facts" form; no GPU.
     if (argc >= 2 && std::string_view(argv[1]) == "spec-load-exam") {
         // The registry's measured load tables beside price_load's for the same lab board (#1315).
         try {
@@ -206,6 +204,8 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    // A converted artifact's speculation round facts as the round cost reads them (#1315:
+    // spec/artifact_round_facts.h), in the registry's "round_facts" form; no GPU.
     if (argc >= 2 && std::string_view(argv[1]) == "spec-round-facts") {
         // --board <PCI device id> --config <label>: the joint verify's R1 / RC there instead.
         std::vector<std::string> paths;
@@ -214,7 +214,12 @@ int main(int argc, char** argv) {
         for (int i = 2; i < argc; ++i) {
             const std::string_view a(argv[i]);
             if (a == "--board" && i + 1 < argc) {
-                board = static_cast<std::uint32_t>(std::stoul(argv[++i], nullptr, 0));
+                try {
+                    board = static_cast<std::uint32_t>(std::stoul(argv[++i], nullptr, 0));
+                } catch (const std::exception&) {
+                    std::fprintf(stderr, "spec-round-facts: --board takes a PCI device id\n");
+                    return 2;
+                }
             } else if (a == "--config" && i + 1 < argc) {
                 config = argv[++i];
             } else {

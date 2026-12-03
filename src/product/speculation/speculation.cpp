@@ -222,66 +222,85 @@ bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFac
     return true;
 }
 
-// The load table of whatever profile resolved (#1315): one rule for every source (a pair measured
-// here or elsewhere, its sibling or group, a published profile, a built-in drafter's default), the
-// joint verify priced on this card from the artifact's own round facts (spec::price_load over
-// spec::artifact_round_facts: its target, its built-in drafter components and the drafter
-// artifacts attached beside it). A named local tune that measured its own table keeps it: the
-// maintainer named that measurement. Without the facts (an artifact the reader cannot price) or
-// the card's rates, two or more requests decode plainly, and a note says why.
-void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
-                         spec::ResolvedSpeculation& resolved) {
-    if (!resolved.found() && resolved.profile.drafters.empty() &&
-        !resolved.profile.overall.config.enabled()) {
-        return; // nothing to speculate with
-    }
+// One resolution's load table from `facts` (nullopt: none to price with; `why` says why) on `card`
+// (#1315): a named local tune's own measured table stays; else price_or_measured (the class's
+// measured table over the price); with nothing to price with or no known one-request gain,
+// measured_or_unpriced. `whose` names the facts in the note.
+void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::RoundFacts>& facts,
+               const std::string& why, const spec::CardRates& card,
+               const spec::ProposalRows& rows, const std::string& whose) {
+    if (!resolved.found() && !resolved.profile.overall.config.enabled()) { return; }
     if (resolved.source.starts_with("local tune") && !resolved.profile.load.empty() &&
         resolved.profile.load_basis == "measured") {
         return;
     }
-    const auto unpriced = [&](const std::string& why) { measured_or_unpriced(resolved, why); };
+    if (!facts) { return measured_or_unpriced(resolved, why); }
+    if (!card.known()) {
+        return measured_or_unpriced(resolved, "this GPU's rates are not in the facts table");
+    }
+    // A default whose one-request gain nobody measured (a built-in drafter's untuned default) has
+    // no gain to scale: nothing priced (its old 8:2 / 2:3 tables were literals).
+    if (!(resolved.profile.overall.tok_s > 0 && resolved.profile.overall.plain_tok_s > 0)) {
+        return measured_or_unpriced(resolved, "no measured one-request gain of " +
+                                                  resolved.profile.overall.config.label());
+    }
+    if (price_or_measured(resolved, *facts, card, rows)) { return; }
+    // The numbers behind it: the default's one-request gain and R_1 / R_C at its depth.
+    const spec::Choice& runs = resolved.profile.overall;
+    std::string scales;
+    if (const auto it = resolved.profile.joint_scale.find(runs.config.label());
+        it != resolved.profile.joint_scale.end()) {
+        for (const auto& [streams, scale] : it->second) {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%s%d:%.2f", scales.empty() ? "" : " ", streams, scale);
+            scales += buf;
+        }
+    }
+    char gain[32];
+    std::snprintf(gain, sizeof gain, "%.2f", runs.speedup());
+    resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
+                             " from the joint verify's price on this card (" + whose + "; " +
+                             runs.config.label() + " gains " + gain + " at one request, R1/RC " +
+                             (scales.empty() ? "unpriced" : scales) + ")");
+}
+
+// The load table of whatever resolved (#1315), the profile and each drafter kind it does not draft
+// with (other_kinds), by one rule (price_one): the joint verify priced on this card from the
+// artifact's own round facts (spec::artifact_round_facts: its target, its built-in drafter
+// components and the drafter artifacts attached beside it), the class's measured table over it.
+void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
+                         spec::ResolvedSpeculation& resolved) {
+    std::optional<spec::RoundFacts> facts;
+    std::string why = "no round facts of a drafter it speculates with, in the artifact or beside it";
+    spec::ProposalRows rows;
     try {
         const artifact::Reader target(artifact);
         std::vector<artifact::Reader> attached;
-        for (const auto& [name, path] : resolved.drafters) {
-            if (path.empty() || path.starts_with("component:")) { continue; }
-            attached.emplace_back(path);
+        std::set<std::string> paths;
+        for (const auto* r : [&] {
+                 std::vector<const spec::ResolvedSpeculation*> all{&resolved};
+                 for (const auto& other : resolved.other_kinds) { all.push_back(&other); }
+                 return all;
+             }()) {
+            for (const auto& [name, path] : r->drafters) {
+                if (path.empty() || path.starts_with("component:") || !paths.insert(path).second) {
+                    continue;
+                }
+                attached.emplace_back(path);
+            }
         }
         std::vector<const artifact::Directory*> separate;
         for (const auto& reader : attached) { separate.push_back(&reader.directory()); }
-        const auto facts           = spec::artifact_round_facts(target.directory(), separate);
-        const spec::CardRates card = spec::card_rates(gpu);
-        if (!facts) {
-            return unpriced(
-                "no round facts of a drafter it speculates with, in the artifact or beside it");
-        }
-        if (!card.known()) { return unpriced("this GPU's rates are not in the facts table"); }
-        if (price_or_measured(resolved, *facts, card,
-                              spec::artifact_proposal_rows(target.directory()))) {
-            return;
-        }
-        // The numbers behind it: the default's one-request gain and R_1 / R_C at its depth.
-        const spec::Choice& runs = resolved.profile.overall;
-        std::string scales;
-        if (const auto it = resolved.profile.joint_scale.find(runs.config.label());
-            it != resolved.profile.joint_scale.end()) {
-            for (const auto& [streams, scale] : it->second) {
-                char buf[32];
-                std::snprintf(buf, sizeof buf, "%s%d:%.2f", scales.empty() ? "" : " ", streams,
-                              scale);
-                scales += buf;
-            }
-        }
-        char gain[32];
-        std::snprintf(gain, sizeof gain, "%.2f", runs.speedup());
-        resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
-                                 " from the joint verify's price on this card (the artifact's "
-                                 "round facts; " +
-                                 runs.config.label() + " gains " + gain +
-                                 " at one request, R1/RC " +
-                                 (scales.empty() ? "unpriced" : scales) + ")");
+        facts = spec::artifact_round_facts(target.directory(), separate);
+        rows  = spec::artifact_proposal_rows(target.directory());
     } catch (const std::exception& e) {
-        unpriced(std::string("the artifact's round facts: ") + e.what());
+        facts.reset();
+        why = std::string("the artifact's round facts: ") + e.what();
+    }
+    const spec::CardRates card = spec::card_rates(gpu);
+    price_one(resolved, facts, why, card, rows, "the artifact's round facts");
+    for (auto& other : resolved.other_kinds) {
+        price_one(other, facts, why, card, rows, "the artifact's round facts");
     }
 }
 
@@ -487,8 +506,8 @@ std::vector<spec::LoadBound> facts_load_as(const spec::Profile& priced, const sp
 //     `out` runs under it the depth that the bounded choices of its drafter (mode and head) ran
 //     there, min(d, own) == min(d, their deepest); from the first bound where it would run another
 //     depth (a shallower depth under a bound of its parent's depth or deeper), nothing showed it
-//     to gain there: plain decode from that count on, its bounds before the cut `shown`'s. A
-//     drafter (or head) none of the bounded choices drafts with: spec::set_unpriced_load. Counts
+//     to gain there: plain decode from that count on, its bounds before the cut `shown`'s, basis
+//     none. A drafter (or head) none of the bounded choices drafts with: spec::set_unpriced_load. Counts
 //     below the first bound are left unbounded, as for `shown`: a measured table starts at two
 //     streams.
 void load_for(const spec::Profile& shown, spec::Profile& out, std::optional<double> gain,
@@ -520,8 +539,9 @@ void load_for(const spec::Profile& shown, spec::Profile& out, std::optional<doub
     }
     for (const spec::LoadBound& bound : shown.load) {
         if (bound.depth != 0 && std::min(bound.depth, runs.k) != std::min(bound.depth, deepest)) {
-            // Cut at its first bound: nothing of the table holds for `out` (unpriced from there).
-            if (out.load.empty()) { out.load_basis = "none"; }
+            // Cut: its plain tail was never measured or priced, so the table is no price
+            // (pool_head_gain reads only a measured or priced one).
+            out.load_basis = "none";
             out.load.push_back(spec::LoadBound{.lanes = bound.lanes, .depth = 0});
             return;
         }
@@ -572,22 +592,16 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
     if (!resolved.found()) {
         default_for_builtin_drafter(subject.components, subject.proposal_drafters, resolved);
     }
-    // The planned target's load table by the same rule as a start's (price_resolved_load), on the
-    // registry record's round facts until the artifact exists.
-    if (!resolved.found() && !resolved.profile.overall.config.enabled()) { return; }
-    if (!resolved.planned_facts) {
-        return measured_or_unpriced(resolved, "no registry pair of this model prices its joint "
-                                              "verify; the start prices it from the artifact's "
-                                              "facts");
-    }
+    // The planned target's load tables by the same rule as a start's (price_one), on the registry
+    // record's round facts of this model until the artifact exists.
     const spec::CardRates card = spec::card_rates(gpu);
-    if (!card.known()) {
-        return measured_or_unpriced(resolved, "this GPU's rates are not in the facts table");
+    const std::string why      = "no registry pair of this model prices its joint verify; the "
+                                 "start prices it from the artifact's facts";
+    const std::string whose = "the registry pair's round facts; the artifact's own once converted";
+    price_one(resolved, resolved.planned_facts, why, card, {}, whose);
+    for (auto& other : resolved.other_kinds) {
+        price_one(other, other.planned_facts, why, card, {}, whose);
     }
-    if (price_or_measured(resolved, *resolved.planned_facts, card, {})) { return; }
-    resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
-                             " from the joint verify's price on this card (the registry pair's "
-                             "round facts; the artifact's own once converted)");
 }
 
 SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) {

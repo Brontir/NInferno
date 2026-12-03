@@ -3513,8 +3513,13 @@ Without facts or the card's rates one rule (`spec::set_unpriced_load`): one requ
 plainly. `stand_in_load` (another class's table capped at ceil(SMs / 10)), `select_load_fallback` (another profile's
 table), the literal tables and the basis "literal" are deleted; a published table is read for its own class only, and
 `ninferno-serve spec-load-exam` prints every one beside its price. The
-verify's compute is priced over whole 8-token tiles (`spec::verify_tile_rows`). A fine-tune group whose same-bit
-siblings are absent takes a lower-bit sibling's gain as a floor.
+verify's compute is priced over whole 8-token tiles (`spec::verify_tile_rows`). Where the same weights have no
+same-bit-class sibling, a lower-bit sibling's profile serves in place of the fine-tune group's (its gain a floor:
+lower bits draft cheaper). A default whose one-request gain nobody measured (a built-in drafter's untuned default,
+formerly 8:2 or 2:3) has no gain to scale: the class's table, else 2:0. The drafter kinds a profile does not draft
+with (`other_kinds`) are priced by the same rule. A plan prices a target with the registry facts of that model
+only (another size's facts would price another round); none there, the class's table or 2:0, and the start prices
+it from the artifact. A built-in MTP of an MoE reads the target's expert split (its own config records none).
 
 **A/B** (new auto / old auto, tok/s at C1 / C2 / C4 / C8, short chat; few/gate/exam1315.sh):
 

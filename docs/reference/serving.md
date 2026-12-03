@@ -380,8 +380,8 @@ The profile therefore bounds speculation under load, in its `load` table.
   numbers ("load bounds 2:3,5:2,9:0 from the joint verify's price on this card ..."). A table
   measured for this GPU class (published with the profile) stands over the price, and the note
   says so with the price beside it. A GPU
-  without rates in the facts table, or an artifact whose facts cannot be read, speculates for one
-  request only, and a note says why. `ninferno-serve spec-load-exam` prints the lab's measured
+  without rates in the facts table, or an artifact whose facts cannot be read, runs its class's
+  measured table where there is one, else speculates for one request only, and a note says why. `ninferno-serve spec-load-exam` prints the lab's measured
   tables beside the priced ones.
 - **Measuring.** `ninferno spec-tune <artifact> --load 2,4,8` measures a table, loading the model
   once per candidate bound. A concurrency it cannot decide leaves the table marked

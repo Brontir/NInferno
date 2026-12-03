@@ -1,6 +1,7 @@
 #include "spec/artifact_round_facts.h"
 
 #include <cctype>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <string>
@@ -91,8 +92,12 @@ void add(const Directory& dir, const Binding& binding, bool expert, bool head,
     }
 }
 
-std::int32_t config_int(const Json& config, std::initializer_list<const char*> keys) {
-    for (const Json* scope : {&config, config.contains("moe") ? &config.at("moe") : nullptr}) {
+std::int32_t config_int(const Json& config, std::initializer_list<const char*> keys,
+                        const Json* fallback = nullptr) {
+    const auto moe_of = [](const Json* c) {
+        return c != nullptr && c->is_object() && c->contains("moe") ? &c->at("moe") : nullptr;
+    };
+    for (const Json* scope : {&config, moe_of(&config), fallback, moe_of(fallback)}) {
         if (scope == nullptr || !scope->is_object()) { continue; }
         for (const char* key : keys) {
             if (const auto it = scope->find(key); it != scope->end() && it->is_number_integer()) {
@@ -103,7 +108,10 @@ std::int32_t config_int(const Json& config, std::initializer_list<const char*> k
     return 0;
 }
 
-PassFacts pass_of(const Sums& s, const Json& config) {
+// `fallback`: the target's config, for a built-in drafter whose own config names no expert split
+// (a Qwen3.5 MoE's "mtp" records its architectures only, src/convert/qwen3_5.cpp; its MTP layer
+// routes over the target's experts, as convert/checks.cpp reads it).
+PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = nullptr) {
     PassFacts p;
     p.bytes   = s.bytes;
     p.params  = s.params;
@@ -111,8 +119,10 @@ PassFacts pass_of(const Sums& s, const Json& config) {
     if (s.expert_bytes > 0) {
         p.expert_bytes  = s.expert_bytes;
         p.expert_params = s.expert_params;
-        p.experts = config_int(config, {"num_experts", "num_local_experts", "n_routed_experts"});
-        p.experts_used = config_int(config, {"num_experts_per_tok", "experts_per_token", "top_k"});
+        p.experts =
+            config_int(config, {"num_experts", "num_local_experts", "n_routed_experts"}, fallback);
+        p.experts_used =
+            config_int(config, {"num_experts_per_tok", "experts_per_token", "top_k"}, fallback);
         if (p.experts <= 0 || p.experts_used <= 0) { // routed without a known split: read whole
             p.bytes += p.expert_bytes;
             p.params += p.expert_params;
@@ -207,7 +217,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
             own.params -= head.params;
             own.head.clear();
         }
-        d.pass = pass_of(own, config);
+        d.pass = pass_of(own, config, &dir.component(target).config);
         with_head(d);
         if (name == "mtp") {
             d.rows      = 1;

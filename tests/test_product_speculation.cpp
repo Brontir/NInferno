@@ -362,8 +362,8 @@ int main() {
         }
         // (ii) A measured table: a bound stays while the shallower depth runs under it the depth
         // the table's choices ran; from a bound of its parent's depth or deeper nothing showed it
-        // to gain, and it decodes plainly from there. A table cut at its first bound is unpriced
-        // (basis none); one cut later or kept whole keeps its basis.
+        // to gain, and it decodes plainly from there. A table so cut is no price (basis none); one
+        // kept whole keeps its basis.
         {
             sp::Profile p;
             p.overall = p.thinking = p.non_thinking = chosen("mtp:3", "mtp", 2.0);
@@ -383,7 +383,7 @@ int main() {
             failures += check(shallower_load("2:2,4:1", "mtp:2") == "2:0/none",
                               "mtp:1 under a measured 2:2,4:1: plain from two streams, " +
                                   shallower_load("2:2,4:1", "mtp:2"));
-            failures += check(shallower_load("2:2,5:3", "mtp:3") == "2:2,5:0/measured",
+            failures += check(shallower_load("2:2,5:3", "mtp:3") == "2:2,5:0/none",
                               "a rising 2:2,5:3 is cut at its first unchecked bound: " +
                                   shallower_load("2:2,5:3", "mtp:3"));
         }

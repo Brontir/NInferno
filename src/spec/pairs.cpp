@@ -1347,12 +1347,14 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
     return out;
 }
 
-// The round facts of the member nearest `bits` that records them (the lowest bits among equals).
+// The round facts of the member of `repo` (the model asked for: another model's facts would price
+// another size) nearest `bits` that records them (the lowest bits among equals).
 std::optional<RoundFacts> nearest_facts_of(const std::vector<const MeasuredPair*>& group,
-                                           double bits) {
+                                           double bits, std::string_view repo) {
     const MeasuredPair* best = nullptr;
     for (const auto* p : group) {
-        if (!p->round_facts) { continue; }
+        const std::string_view r = p->target_repo;
+        if (!p->round_facts || repo.empty() || r.substr(0, r.find('@')) != repo) { continue; }
         if (best == nullptr ||
             std::abs(p->target_bits - bits) < std::abs(best->target_bits - bits) ||
             (std::abs(p->target_bits - bits) == std::abs(best->target_bits - bits) &&
@@ -1443,15 +1445,10 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                                         " (" + std::to_string(group.size()) +
                                         " measured pairs; this one not measured)",
                               .step  = PairStep::Group,
-                              .facts = nearest_facts_of(group, target_bits)};
+                              .facts = nearest_facts_of(group, target_bits, repo)};
         }
     }
     return best;
-}
-
-std::optional<RoundFacts> nearest_pair_facts(const std::vector<const MeasuredPair*>& group,
-                                             double bits) {
-    return nearest_facts_of(group, bits);
 }
 
 std::vector<LoadExamRow> load_exam(const Registry& registry) {

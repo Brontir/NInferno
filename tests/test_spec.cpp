@@ -1436,6 +1436,19 @@ int test_resolve() {
     failures += check(r.found() && r.source.starts_with("local tune") &&
                           r.profile.overall.config.label() == "mtp:3+head",
                       "a named local tune wins");
+    // A tune's own table (spec-tune --load) is a measurement: basis measured, so the start keeps it
+    // (#1315 review: a table read from disk carried no basis and was priced over).
+    {
+        Profile with_load = tuned;
+        with_load.load    = parse_load("2:2,4:0");
+        write_profile(named, with_load);
+        const auto t = resolve_speculation(artifact, "aaaa", rtx5090, named);
+        failures += check(t.source.starts_with("local tune") &&
+                              load_label(t.profile.load) == "2:2,4:0" &&
+                              t.profile.load_basis == "measured",
+                          "a named tune's own table is measured: " + t.profile.load_basis);
+        write_profile(named, tuned);
+    }
     {
         bool refused = false;
         try {
