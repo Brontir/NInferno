@@ -44,8 +44,8 @@
 // distance from a table: the select list's last authority ("analyzer", after the pins and Volta's
 // fixed routes) takes the first route of the call's list that its policy, profile and build admit,
 // as Predicted. The route tables, the dense tuner and the rules answer those widths only where the
-// analyzer prices no list (a held chip, sm_80, Volta, an A4 call), or no route of the list is
-// admitted.
+// analyzer prices no list (a held chip or a held format at T 1-8, sm_80, Volta, an A4 call), or no
+// route of the list is admitted.
 //
 // Past the analyzer's widths (a verify round of several sequences, a decode batch): a table's
 // bands answer at the call's width through T = 64, the verify widths of one to eight sequences;

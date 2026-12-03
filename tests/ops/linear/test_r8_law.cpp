@@ -651,14 +651,13 @@ void check_evidence_paths() {
     // Under evidence the analyzer (route_analyzer::device_routes, priced on the board's facts at
     // the call) answers T = 1 ahead of the R8 table and law (route_authorities.cpp analyzer_entry);
     // legacy asks no analyzer, so every R8 path is asked there. AD102 is held out of the analyzer
-    // (route_analyzer.h kHeldChips, #1211), so its two paths (the 4090's table, the 4090 D's law)
-    // are asked under evidence as well. The 3090 Ti's carried path is asked under legacy only:
-    // under evidence the analyzer answers that call (GA102, r8.w4r2 first).
+    // at T 1-8 (route_analyzer.h kHeldChips, #1211), so its two paths (the 4090's table, the 4090
+    // D's law) are asked under evidence as well; so is GA102 (#1308), so the 3090 Ti's carried
+    // path is too.
     for (const bool evidence : {false, true}) {
         const ninferno::ops::ScopedRoutePolicy policy(evidence ? ninferno::RoutePolicy::Evidence
                                                                : ninferno::RoutePolicy::Legacy);
         for (const Path& path : paths) {
-            if (evidence && path.kind == g::Evidence::Kind::Carried) continue;
             const ninferno::DeviceClass d =
                 g::board_device_class(g::registry_facts_board(path.name, path.pci));
             const auto a = g::route_answer_query(d, path.q, ninferno::ops::LinearPolicy::AllowA8,

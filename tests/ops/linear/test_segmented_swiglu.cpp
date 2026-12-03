@@ -189,11 +189,11 @@ int main() {
     };
     int failures = 0, paired = 0, invariant = 0, matrix_paired = 0;
     for (const auto& p : pairs) {
-        // Where the engine's analyzer answers the narrow widths (route_analyzer.h device_routes:
-        // T 1-8 off the held chips), it alone decides them (#1227) and may price the vector pair
-        // out of every one. A second pass under the legacy route policy (no analyzer there) still
-        // requires the pair, so its arithmetic and the width comparison stay checked on every
-        // board; the first pass checks whatever route the analyzer takes.
+        // Where the engine's analyzer answers the narrow widths of either half (route_analyzer.h
+        // device_routes: T 1-8 off the held chips and formats), it alone decides them (#1227) and
+        // may price the vector pair out of every one. A second pass under the legacy route policy
+        // (no analyzer there) still requires the pair, so its arithmetic and the width comparison
+        // stay checked on every board; the first pass checks whatever route the analyzer takes.
         bool analyzer_answers = false; // the engine's analyzer prices a narrow call of this pair
         for (const bool legacy : {false, true}) {
             if (legacy && !analyzer_answers) break;
@@ -233,12 +233,17 @@ int main() {
                         failures += prefill.failures;
                     }
                     for (const std::int32_t t : {1, 2, 3, 4, 5, 6, 7}) {
-                        analyzer_answers =
-                            analyzer_answers ||
-                            !ops::route_analyzer::device_routes({p.gate, ops::LinearPolicy::AllowA8,
-                                                                 rows, k, generic::Epilogue::Store},
-                                                                t)
-                                 .empty();
+                        // The pair runs where each half's own route takes the vector kernel
+                        // (ggml_vec_gated_pair): the analyzer decides it if it answers either
+                        // half (a held format, kHeldFormats, leaves its half to the rules).
+                        for (const QType half : {p.gate, p.up}) {
+                            analyzer_answers =
+                                analyzer_answers || !ops::route_analyzer::device_routes(
+                                                         {half, ops::LinearPolicy::AllowA8, rows, k,
+                                                          generic::Epilogue::Store},
+                                                         t)
+                                                         .empty();
+                        }
                         const Result narrow = check(p, rows, k, t, gelu, seed);
                         failures += narrow.failures;
                         paired += narrow.paired ? 1 : 0;

@@ -159,8 +159,8 @@ int check_case(const Case& c, cudaStream_t stream) {
         const auto chosen    = generic::select_route(problem, d.weight, t, false);
         if (!tuned[t]) {
             // A width the engine's analyzer answers (route_analyzer.h device_routes: T 1-8 off
-            // the held chips and T 9-16 on kVerifyChips, ahead of the tuner's entry and the
-            // heuristic, #1227) takes its first admitted route; any other width keeps the
+            // the held chips and formats and T 9-16 on kVerifyChips, ahead of the tuner's entry and
+            // the heuristic, #1227) takes its first admitted route; any other width keeps the
             // heuristic.
             const auto listed = ops::route_analyzer::device_routes(problem, t);
             if (!listed.empty()) {
@@ -540,10 +540,11 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
     // Evidence demotes them.
     ops::set_route_policy(RoutePolicy::Evidence);
     // A width the engine's analyzer answers under evidence (route_analyzer.h device_routes: T 1-8
-    // off the held chips and T 9-16 on kVerifyChips, ahead of a table and of the tuner, #1227) is
-    // the analyzer's: no table answer is demoted there and the tuner leaves it. The lent widths
-    // checked from here are the others (T 9-16 off the verify chips, every lent width on the held
-    // chips, none on a verify chip, where the lent bands below carry the check).
+    // off the held chips and formats and T 9-16 on kVerifyChips, ahead of a table and of the tuner,
+    // #1227) is the analyzer's: no table answer is demoted there and the tuner leaves it. The lent
+    // widths checked from here are the others (T 9-16 off the verify chips, every lent width on a
+    // held chip off them, T 1-8 on a held verify chip, none on another verify chip, where the lent
+    // bands below carry the check).
     std::erase_if(held_widths, [&](std::int32_t t) {
         if (ops::route_analyzer::device_routes(pdec, t).empty()) return false;
         if (!answered(pdec, t, false)) {
@@ -551,8 +552,9 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         }
         return true;
     });
-    // A chip of kVerifyChips: the analyzer answers every lent width (T 1-16), so only the lent
-    // bands carry the evidence and read-only checks.
+    // A chip of kVerifyChips: the analyzer answers its verify widths (T 9-16) and, off the held
+    // chips, its decode widths too (T 1-16), so only the lent bands carry the evidence and
+    // read-only checks there; a held chip of kVerifyChips (AD102, GA102) keeps its lent T 1-8.
     const bool verify_chip = !ops::route_analyzer::device_routes(pdec, 9).empty();
     if (held_widths.empty() && !verify_chip) {
         fail("evidence: the analyzer answers every lent width");
@@ -625,6 +627,8 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         if (!probe_route || held_bands.size() < 2) {
             fail("read-only: no lent band to set beside a null one, the case is not met");
         }
+        // Not on a verify chip: a held one (GA102, AD102) keeps lent T 1-8 widths, but none of
+        // them can be set beside a null one there (its sm_86 ctest, f73fa1d3b).
         if (!verify_chip && (!probe_width_route || held_widths.size() < 2)) {
             fail("read-only: no lent width to set beside a null one, the case is not met");
         }
@@ -668,9 +672,9 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         bands_lines += line.find("(prefill bands)") != std::string::npos ? 1 : 0;
         std::cout << line << "\n";
     }
-    // On a verify chip the decode problem has no lent width left (the analyzer's), so only the
-    // prefill problem's bands are retimed.
-    const std::size_t expected_retimes = verify_chip ? 1 : 2;
+    // Where the decode problem has no lent width left (a verify chip off the held chips: the
+    // analyzer's), only the prefill problem's bands are retimed.
+    const std::size_t expected_retimes = held_widths.empty() ? 1 : 2;
     if (retimed.size() != expected_retimes || bands_lines != 1) {
         fail("evidence: " + std::to_string(retimed.size()) + " retimes, " +
              std::to_string(bands_lines) + " of the prefill bands alone; expected " +
