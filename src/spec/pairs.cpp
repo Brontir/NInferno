@@ -1034,9 +1034,9 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
         return;
     }
     price_joint(runnable, facts, tune, card, rows);
+    profile.load             = facts_load(runnable); // before its scales move out
     profile.joint_scale      = std::move(runnable.joint_scale);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
-    profile.load             = facts_load(runnable);
     profile.load_basis       = "facts";
 }
 
