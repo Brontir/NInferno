@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 225,
+  "version": 227,
   "published": "2026-12-03",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -3685,83 +3685,87 @@
             "unsloth/Qwen3.8-27B-GGUF"
           ],
           "default": {
-            "acceptance": 0.47038552659918154,
+            "acceptance": 0.46151399491094147,
             "config": "dflash2:7",
             "drafter": "dflash2",
-            "floor_tokens_per_round": 2.0149438517145857,
-            "plain_tok_s": 56.08801944338879,
-            "speedup": 2.1056304239514834,
-            "tok_s": 118.10064015918176,
-            "tokens_per_round": 4.240356083086054
+            "floor_tokens_per_round": 1.9232156058960788,
+            "plain_tok_s": 57.352903166429506,
+            "speedup": 1.985392173476035,
+            "tok_s": 113.86800507275804,
+            "tokens_per_round": 4.177372262773723
           },
           "gpu": "NVIDIA GeForce RTX 4070 Ti",
           "gpu_class": "ad104",
-          "measured_on": "qwen3.8-27b (unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact), NVIDIA GeForce RTX 4070 Ti, built-in corpus",
-          "measured_at": "2026-10-21",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact, NVIDIA GeForce RTX 4070 Ti, built-in corpus",
+          "measured_at": "2026-12-03",
           "non_thinking": {
-            "acceptance": 0.44700386597938147,
+            "acceptance": 0.444,
             "config": "dflash2:7",
             "drafter": "dflash2",
-            "floor_tokens_per_round": 2.0170300343525556,
-            "plain_tok_s": 56.1061961820153,
-            "speedup": 2.0516599632869763,
-            "tok_s": 115.11083639896542,
-            "tokens_per_round": 4.0696902654867255
+            "floor_tokens_per_round": 1.9227787386118251,
+            "plain_tok_s": 57.339752216270305,
+            "speedup": 1.9716139446307115,
+            "tok_s": 113.05185505126828,
+            "tokens_per_round": 4.052805280528053
           },
           "portable": {
             "default": {
-              "acceptance": 0.47038552659918154,
+              "acceptance": 0.46151399491094147,
               "config": "dflash2:7",
               "drafter": "dflash2",
-              "floor_tokens_per_round": 2.0149438517145857,
-              "plain_tok_s": 56.08801944338879,
-              "speedup": 2.1056304239514834,
-              "tok_s": 118.10064015918176,
-              "tokens_per_round": 4.240356083086054
+              "floor_tokens_per_round": 1.9232156058960788,
+              "plain_tok_s": 57.352903166429506,
+              "speedup": 1.985392173476035,
+              "tok_s": 113.86800507275804,
+              "tokens_per_round": 4.177372262773723
             },
             "non_thinking": {
-              "acceptance": 0.44700386597938147,
+              "acceptance": 0.444,
               "config": "dflash2:7",
               "drafter": "dflash2",
-              "floor_tokens_per_round": 2.0170300343525556,
-              "plain_tok_s": 56.1061961820153,
-              "speedup": 2.0516599632869763,
-              "tok_s": 115.11083639896542,
-              "tokens_per_round": 4.0696902654867255
+              "floor_tokens_per_round": 1.9227787386118251,
+              "plain_tok_s": 57.339752216270305,
+              "speedup": 1.9716139446307115,
+              "tok_s": 113.05185505126828,
+              "tokens_per_round": 4.052805280528053
             },
             "thinking": {
-              "acceptance": 0.5175438596491229,
+              "acceptance": 0.49591451917033313,
               "config": "dflash2:7",
               "drafter": "dflash2",
-              "floor_tokens_per_round": 2.0100731604404487,
-              "plain_tok_s": 56.03355982356773,
-              "speedup": 2.285784758992466,
-              "tok_s": 128.08065703680367,
-              "tokens_per_round": 4.587837837837838
+              "floor_tokens_per_round": 1.9315543254597027,
+              "plain_tok_s": 57.60392238742724,
+              "speedup": 2.290985364210038,
+              "tok_s": 131.96974311068678,
+              "tokens_per_round": 4.422993492407809
             }
           },
-          "source": "spec-tune 2026-10-20T21:45:15Z (ninferno-spec-1, 348 s)",
+          "source": "spec-tune 2026-12-03T11:36:09Z (ninferno-spec-1, 338 s)",
           "thinking": {
-            "acceptance": 0.5175438596491229,
+            "acceptance": 0.49591451917033313,
             "config": "dflash2:7",
             "drafter": "dflash2",
-            "floor_tokens_per_round": 2.0100731604404487,
-            "plain_tok_s": 56.03355982356773,
-            "speedup": 2.285784758992466,
-            "tok_s": 128.08065703680367,
-            "tokens_per_round": 4.587837837837838
+            "floor_tokens_per_round": 1.9315543254597027,
+            "plain_tok_s": 57.60392238742724,
+            "speedup": 2.290985364210038,
+            "tok_s": 131.96974311068678,
+            "tokens_per_round": 4.422993492407809
           },
           "requires": [
             "dflash2"
           ],
           "load": [
             {
-              "depth": 3,
+              "depth": 5,
               "lanes": 3
+            },
+            {
+              "depth": 3,
+              "lanes": 5
             }
           ],
-          "load_measured_on": "qwen3.8-27b (unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact), NVIDIA GeForce RTX 4070 Ti, context 8192, load 2,4, temperature 1.0, thinking on, built-in corpus, NVIDIA GeForce RTX 4070 Ti, C 2,4, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-20T22:03:18Z",
-          "revision": "b831334eca12"
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact, NVIDIA GeForce RTX 4070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:53:28Z",
+          "revision": "b2a5cc24a2ea"
         },
         {
           "applies_to": [],
