@@ -7,7 +7,7 @@
 One stream, 33.0 tok/s:
 
 ```bash
-ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 10
+ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
 ## Every setting measured

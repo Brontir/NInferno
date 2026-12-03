@@ -7,7 +7,7 @@
 One stream, 234 tok/s:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5
+ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters
 ```
 
 8 concurrent chats, 581 tok/s over all streams:

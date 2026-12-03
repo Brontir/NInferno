@@ -1,6 +1,6 @@
 # NInferno performance
 
-Tokens per second, models converted by `ninferno-serve` from Hugging Face as published. Cell: **one stream / all streams**, superscript = concurrent streams, each at its best setting. A GPU or model opens its page; a cell opens every setting measured, with commands ([methodology](methodology.md)).
+Tokens per second, models converted by `ninferno-serve` from Hugging Face as published. Cell: **one stream / all streams**, superscript = concurrent streams, each at its best setting. A GPU or model opens its page; a cell opens every setting measured, with commands ([methodology](methodology.md)). [How to launch each model](launch.md): the fastest measured command per GPU and workload.
 
 | GPU | [Qwen3.8<br>27B](models/qwen3.8-27b.md "Qwen3.5 dense, 27B") | [Qwen3.6<br>35B-A3B](models/qwen3.6-35b-a3b.md "Qwen3.5 MoE, 35B total, 3B active") | [Gemma 4<br>31B](models/gemma-4-31b-it.md "Gemma 4 dense, 31B") | [Gemma 4<br>26B-A4B](models/gemma-4-26b-a4b-it.md "Gemma 4 MoE, 26B total, 4B active") | [gpt-oss<br>20b](models/gpt-oss-20b.md "MoE decoder, 21B total, 3.6B active") | [Muse Glimmer<br>30B](models/muse-glimmer-30b.md "dense decoder, 30B") | [Nemotron 3.5<br>30B-A3B](models/nemotron-3.5-lightning-30b-a3b.md "Nemotron-H hybrid MoE, 30B total, 3B active") | [Qwen3.5<br>9B](models/qwen3.5-9b.md "Qwen3.5 dense, 9B") | [Qwen3.5<br>4B](models/qwen3.5-4b.md "Qwen3.5 dense, 4B") | [Qwen3<br>8B](models/qwen3-8b.md "dense decoder, 8B") |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
