@@ -3501,15 +3501,28 @@ a 20-row verify was priced as a 32-row tile column (power of two), where it comp
 facts, and `facts_load` over it. At a start the facts are the artifact's own (`spec::artifact_round_facts`: its target,
 its built-in drafter components and the drafter artifacts beside it, from the converted tensors' formats and bytes);
 in a plan before the artifact exists, the nearest registry pair's (`ResolvedSpeculation::planned_facts`). A named local
-tune that measured its own table keeps it. Where the facts price no joint verify of the default at two streams
-(a DFlash drafter's block of 16 rows at C >= 2 stays unpriced, 54: its one-stream excess is not in the facts, and
-its 32+ rows are the T 17-32 band the analyzer does not price yet), this GPU class's published measured table
-bounds it, never another class's (`price_or_measured`). The exam (`spec-load-exam`, 77 published tables, 32 with a
-lab board and a pair's facts) found that case on every DFlash table (20: priced 2:0, measured 2-7 deep) and
-deeper tables than measured on the Gemma 4 MTP ones (12: 2:5 or 2:4 against 2:3), which the A/B checks. Without
-facts or the card's rates one rule (`spec::set_unpriced_load`):
-one request speculates, two or more decode plainly. `stand_in_load`, `select_load_fallback`, the literal tables and
-the basis "literal" are deleted; published tables stay as data for the exam (`ninferno-serve spec-load-exam`). The
+tune that measured its own table keeps it, and so does a table this GPU class measured for the profile
+(published for this class, never another class's; `price_or_measured`): the A/B (below) found it ahead of the
+price where both exist, and the facts price no joint verify of a DFlash block at C >= 2 (54: its one-stream excess
+is not in the facts, its 32+ rows are the T 17-32 band the analyzer does not price yet). The exam
+(`spec-load-exam`, 77 published tables, 32 with a lab board and a pair's facts): every DFlash table priced 2:0
+against 2-7 measured deep (20), the Gemma 4 MTP ones priced deeper than measured (12: 2:5 or 2:4 against 2:3).
+Without facts or the card's rates one rule (`spec::set_unpriced_load`): one request speculates, two or more decode
+plainly. `stand_in_load` (another class's table capped at ceil(SMs / 10)), `select_load_fallback` (another profile's
+table), the literal tables and the basis "literal" are deleted; a published table is read for its own class only, and
+`ninferno-serve spec-load-exam` prints every one beside its price. The
 verify's compute is priced over whole 8-token tiles (`spec::verify_tile_rows`). A fine-tune group whose same-bit
-siblings are absent takes a lower-bit sibling's gain as a floor. Gemma 31B on the 5090 now runs mtp:5 under
-2:3,5:2,9:0: 218 / 342 / 500 / 675 tok/s at C1 / C2 / C4 / C8.
+siblings are absent takes a lower-bit sibling's gain as a floor.
+
+**A/B** (new auto / old auto, tok/s at C1 / C2 / C4 / C8, short chat; few/gate/exam1315.sh):
+
+| Card | Model | New | Old | Plain |
+|---|---|---|---|---|
+| RTX 5090 | Gemma 4 31B UD-Q4_K_XL | 218 / 342 / 500 / 675 | - / - / 252 / 369 | |
+| RTX 5070 Ti | Gemma 4 12B UD-Q6_K_XL | 189 / 311 / 469 / 573 | 189 / 130 / 237 / 357 | 72 / 130 / 236 / 359 |
+| RTX 5070 Ti | Qwen3.5-9B-MTP Q4_K_M | 337 / 561 / 910 / 1268 | 154 / 287 / 548 / 824 (plain) | 154 / 287 / 548 / 824 |
+| RTX 4070 Ti | Qwen3.5-4B-MTP | 332 / 585 / 982 / 1344 | 156 / 286 / 541 / 830 (plain) | 156 / 285 / 533 / 832 |
+| RTX 5070 Ti | Gemma 4 26B UD-IQ3_XXS, priced 2:4,9:0 | 353 / 531 / 700 / 924 | 353 / 551 / 722 / 949 (measured 2:3,3:2,5:3) | 247 / 388 / 565 / 660 |
+
+The last row is why a class's measured table stands over the price. Pairs that decode plainly in both (memory,
+no drafter, no rates: Turing) or ran the same table matched within noise.

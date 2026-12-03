@@ -188,10 +188,12 @@ std::set<std::string> artifact_components(const std::filesystem::path& artifact)
     return components;
 }
 
-// price_load over `facts`, with one exception: where the facts price no joint verify of the
-// default at two streams (a DFlash drafter's block of 16 rows at C >= 2 is left unpriced: DECISIONS
-// 54, 106) and this GPU class measured a table for the profile (spec-tune --load, published for
-// this class, not another's), that measured table bounds it. true when it did.
+// price_load over `facts`, except where this GPU class measured a table for the profile
+// (spec-tune --load, published for this class, never another's): that measurement stands, its joint
+// verify still priced for the pool rule. A measurement on the card class answers the question the
+// price estimates (#1315 A/B, RTX 5070 Ti, Gemma 4 26B UD-IQ3_XXS mtp:4: the measured 2:3,3:2,5:3
+// against the priced 2:4,9:0, 551 / 722 / 949 against 531 / 700 / 924 tok/s at C2 / C4 / C8), and
+// the facts price no joint verify of a DFlash block at C >= 2 (DECISIONS 54). true when it stood.
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
                        const spec::CardRates& card, const spec::ProposalRows& rows) {
     const std::vector<spec::LoadBound> measured =
@@ -199,14 +201,12 @@ bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFac
             ? resolved.profile.load
             : std::vector<spec::LoadBound>{};
     spec::price_load(resolved.profile, facts, card, rows);
-    const auto& scales = resolved.profile.joint_scale;
-    const auto it      = scales.find(resolved.profile.overall.config.label());
-    if (measured.empty() || (it != scales.end() && it->second.contains(2))) { return false; }
+    if (measured.empty()) { return false; }
+    const std::string priced    = spec::load_label(resolved.profile.load);
     resolved.profile.load       = measured;
     resolved.profile.load_basis = "measured";
     resolved.notes.push_back("load bounds " + spec::load_label(measured) +
-                             " measured on this GPU class: the facts price no joint verify of " +
-                             resolved.profile.overall.config.label() + " at two streams or more");
+                             " measured on this GPU class (the facts would price " + priced + ")");
     return true;
 }
 
