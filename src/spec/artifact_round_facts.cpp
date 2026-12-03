@@ -5,6 +5,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <span>
 #include <tuple>
 
 namespace ninferno::spec {
@@ -122,9 +123,50 @@ PassFacts pass_of(const Sums& s, const Json& config) {
     return p;
 }
 
+// Every matrix of `dir` summed by the component whose input it reads, the output head also apart
+// (`head`: wherever it is read). A proposal head ("proposal/...") is ProposalRows' business.
+void collect(const Directory& dir, std::map<std::string, Sums>& sums, Sums& head) {
+    std::map<std::string, std::set<Slice>> seen;
+    std::set<Slice> head_seen;
+    for (const auto& [key, use] : dir.uses) {
+        const auto& parameter = use.parameter;
+        const auto binding    = dir.bindings.find(parameter);
+        if (binding == dir.bindings.end() || component_of(parameter) == "proposal") { continue; }
+        const std::string reader(component_of(use.input));
+        const bool output_head = is_output_head(parameter);
+        if (output_head) { add(dir, binding->second, false, true, head_seen, head); }
+        add(dir, binding->second, is_routed_expert(parameter), output_head, seen[reader],
+            sums[reader]);
+    }
+}
+
+PassFacts head_pass_of(const Sums& head) {
+    PassFacts p;
+    p.bytes   = head.bytes;
+    p.params  = head.params;
+    p.linears = head.head;
+    return p;
+}
+
+// `s` without its output head (a drafter's round reads the target's head apart).
+Sums without_head(Sums s, const Sums& head) {
+    s.bytes -= head.bytes;
+    s.params -= head.params;
+    s.head.clear();
+    return s;
+}
+
+// A DFlash pass's block (config block_size; a built-in component without one runs 16,
+// convert/drafters.cpp pins it so). 0 outside [1, 16].
+std::int32_t block_of(const Json& config) {
+    const auto block = config.value("block_size", 16);
+    return block >= 1 && block <= 16 ? block : 0;
+}
+
 } // namespace
 
-std::optional<RoundFacts> artifact_round_facts(const Directory& dir) {
+std::optional<RoundFacts> artifact_round_facts(const Directory& dir,
+                                               std::span<const artifact::Directory* const> separate) {
     // The target: "text", else the one component that names no target and is no drafter (a built-in
     // DFlash component records no target either).
     const auto drafter_name = [](std::string_view n) {
@@ -137,36 +179,20 @@ std::optional<RoundFacts> artifact_round_facts(const Directory& dir) {
     }
     if (target.empty()) { return std::nullopt; }
 
-    // Every matrix by the component whose input it reads; the output head apart, wherever it is
-    // read (the target's head is the drafters' head too).
     std::map<std::string, Sums> sums;
-    std::map<std::string, std::set<Slice>> seen;
     Sums head;
-    std::set<Slice> head_seen;
-    for (const auto& [key, use] : dir.uses) {
-        const auto& parameter = use.parameter;
-        const auto binding    = dir.bindings.find(parameter);
-        if (binding == dir.bindings.end()) { continue; }
-        const std::string reader(component_of(use.input));
-        if (component_of(parameter) == "proposal") { continue; } // ProposalRows' business
-        if (is_output_head(parameter)) {
-            add(dir, binding->second, false, true, head_seen, head);
-            if (reader != target) {
-                continue;
-            } // a drafter's round reads it apart (DraftFacts::head)
-        }
-        add(dir, binding->second, is_routed_expert(parameter), is_output_head(parameter),
-            seen[reader], sums[reader]);
-    }
+    collect(dir, sums, head);
     const auto t = sums.find(target);
     if (t == sums.end() || t->second.bytes <= 0) { return std::nullopt; }
 
     RoundFacts out;
-    out.target = pass_of(t->second, dir.component(target).config);
-    PassFacts head_pass;
-    head_pass.bytes   = head.bytes;
-    head_pass.params  = head.params;
-    head_pass.linears = head.head;
+    out.target                = pass_of(t->second, dir.component(target).config);
+    const PassFacts head_pass = head_pass_of(head);
+    const auto with_head      = [&](DraftFacts& d) {
+        if (head_pass.bytes > 0) { d.head = head_pass; }
+    };
+
+    // Built-in drafter components: their matrices, the target's head read apart.
     for (const auto& [name, s] : sums) {
         if (name == target || !drafter_name(name) || !dir.components.contains(name) ||
             s.bytes <= 0) {
@@ -174,21 +200,69 @@ std::optional<RoundFacts> artifact_round_facts(const Directory& dir) {
         }
         const Json& config = dir.component(name).config;
         DraftFacts d;
-        d.pass = pass_of(s, config);
-        if (head_pass.bytes > 0) { d.head = head_pass; }
+        // A drafter component reads the target's head through a use of its own: not its pass's.
+        Sums own = s;
+        if (!own.head.empty()) {
+            own.bytes -= head.bytes;
+            own.params -= head.params;
+            own.head.clear();
+        }
+        d.pass = pass_of(own, config);
+        with_head(d);
         if (name == "mtp") {
             d.rows      = 1;
             d.per_draft = true;
-        } else if (name == "dflash" || name == "dflash2") {
-            // A built-in component without one runs 16 (convert/drafters.cpp pins it so).
-            const auto block = config.value("block_size", 16);
-            if (block < 1 || block > 16) { continue; }
-            d.rows      = block;
+        } else {
+            d.rows = block_of(config);
+            if (d.rows == 0) { continue; }
             d.per_draft = false;
+        }
+        out.drafters[name] = std::move(d);
+    }
+
+    // Drafter artifacts of their own: every matrix they compute, by their model type.
+    for (const Directory* drafter : separate) {
+        if (drafter == nullptr || !drafter->components.contains("text")) { continue; }
+        const Json& config = drafter->component("text").config;
+        const auto type    = config.value("model_type", std::string());
+        std::map<std::string, Sums> parts;
+        Sums own_head;
+        collect(*drafter, parts, own_head);
+        Sums all;
+        for (const auto& [reader, s] : parts) {
+            all.bytes += s.bytes;
+            all.params += s.params;
+            all.expert_bytes += s.expert_bytes;
+            all.expert_params += s.expert_params;
+        }
+        if (all.bytes <= 0) { continue; }
+        DraftFacts d;
+        std::string mode;
+        if (type == "dflash" || type == "gemma4_dflash") {
+            // The target's head scores the drafted rows once a round (models/speculation/dflash.cpp).
+            d.pass = pass_of(without_head(all, own_head), config);
+            d.rows = block_of(config);
+            if (d.rows == 0) { continue; }
+            d.per_draft = false;
+            with_head(d);
+            mode = "dflash";
+        } else if (type == "gemma4_assistant") {
+            // Its own head over the shortlist it stores, per draft, part of its pass.
+            d.pass      = pass_of(all, config);
+            d.rows      = 1;
+            d.per_draft = true;
+            mode        = "mtp";
+        } else if (type == "nemotron_h_mtp") {
+            // Its layers and experts per draft; the target's head per draft when it has none.
+            d.pass      = pass_of(all, config);
+            d.rows      = 1;
+            d.per_draft = true;
+            if (own_head.bytes <= 0) { with_head(d); }
+            mode = "mtp";
         } else {
             continue;
         }
-        out.drafters[name] = std::move(d);
+        out.drafters[mode] = std::move(d);
     }
     if (out.drafters.empty()) { return std::nullopt; }
     return out;

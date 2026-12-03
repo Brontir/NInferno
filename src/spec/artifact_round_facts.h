@@ -21,17 +21,23 @@
 // the output head (ProposalRows). Linears list the output head only, the one the price reads
 // (round_cost.cpp head_over_rows: its rows and whether it is a GGUF block format).
 //
-// Separate drafter artifacts (Gemma 4's assistant, Nemotron's MTP sidecar) are not read here: a
-// target without a drafter component yields no drafter facts for them.
+// Drafter artifacts of their own (`separate`, attached beside the target), by their component's
+// model_type: "dflash" (gpt-oss's, Muse's: its matrices once a round over its block, the target's
+// head apart), "gemma4_assistant" (its layers and the shortlist head it stores, per draft: mode
+// "mtp"), "nemotron_h_mtp" (its layers and experts per draft, the target's head per draft when it
+// stores none: mode "mtp").
 
 #include "artifact/schema.h"
 #include "spec/round_cost.h"
 
 #include <optional>
+#include <span>
 
 namespace ninferno::spec {
 
 // nullopt when the directory has no target component with a matrix, or no drafter component.
-[[nodiscard]] std::optional<RoundFacts> artifact_round_facts(const artifact::Directory& directory);
+[[nodiscard]] std::optional<RoundFacts>
+artifact_round_facts(const artifact::Directory& directory,
+                     std::span<const artifact::Directory* const> separate = {});
 
 } // namespace ninferno::spec

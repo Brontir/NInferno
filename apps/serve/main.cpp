@@ -189,13 +189,18 @@ int main(int argc, char** argv) {
     // A converted artifact's speculation round facts as the round cost reads them (#1315:
     // spec/artifact_round_facts.h), in the registry's "round_facts" form; no GPU.
     if (argc >= 2 && std::string_view(argv[1]) == "spec-round-facts") {
-        if (argc != 3) {
-            std::fprintf(stderr, "usage: ninferno-serve spec-round-facts <artifact.ninferno>\n");
+        if (argc < 3) {
+            std::fprintf(stderr, "usage: ninferno-serve spec-round-facts <artifact.ninferno> "
+                                 "[<drafter.ninferno> ...]\n");
             return 2;
         }
         try {
             const ninferno::artifact::Reader reader(argv[2]);
-            const auto facts = ninferno::spec::artifact_round_facts(reader.directory());
+            std::vector<ninferno::artifact::Reader> drafters;
+            std::vector<const ninferno::artifact::Directory*> separate;
+            for (int i = 3; i < argc; ++i) { drafters.emplace_back(argv[i]); }
+            for (const auto& d : drafters) { separate.push_back(&d.directory()); }
+            const auto facts = ninferno::spec::artifact_round_facts(reader.directory(), separate);
             if (!facts) {
                 std::fprintf(stderr,
                              "no round facts: no target matrices or no drafter component\n");
