@@ -51,6 +51,7 @@ snapshot has no section for is named and not checked.
 """
 
 import argparse
+import collections
 import concurrent.futures
 import hashlib
 import os
@@ -685,36 +686,68 @@ def name_batches(names, batch=SASS_BATCH, max_chars=SASS_BATCH_CHARS):
     return out
 
 
-def sass_jobs():
-    """How many cuobjdump batches run at once: NINFERNO_SASS_JOBS, else one per two CPU threads,
-    at most one per 2 GB of available memory (a batch holds about 1.5 GB), between 1 and 16."""
-    if os.environ.get("NINFERNO_SASS_JOBS"):
-        return max(1, int(os.environ["NINFERNO_SASS_JOBS"]))
-    jobs = max(1, (os.cpu_count() or 2) // 2)
+def memory_available_kib():
+    """Memory this process may still take, in KiB: MemAvailable, under the cgroup's limit where one
+    is set (a container sees the host's /proc/meminfo); None where neither can be read."""
+    free = None
     try:
         with open("/proc/meminfo") as f:
             free = next(int(line.split()[1]) for line in f if line.startswith("MemAvailable:"))
-        jobs = min(jobs, max(1, free // (2 << 20)))
     except (OSError, StopIteration, ValueError):
-        jobs = min(jobs, 4)
-    return min(jobs, 16)
+        pass
+    try:
+        with open("/sys/fs/cgroup/memory.max") as f:
+            limit = f.read().strip()
+        with open("/sys/fs/cgroup/memory.current") as f:
+            used = int(f.read().strip())
+        if limit != "max":
+            room = max(0, int(limit) - used) // 1024
+            free = room if free is None else min(free, room)
+    except (OSError, ValueError):
+        pass
+    return free
 
 
-def run_sass(command, binary):
-    """One cuobjdump -sass run whose output goes to a temporary file (returned, at its start)."""
+def sass_jobs():
+    """How many cuobjdump batches run at once: NINFERNO_SASS_JOBS, else one per two CPU threads,
+    at most one per 2 GB of the memory available beyond an 8 GB reserve (a batch's nvdisasm holds
+    about 1.5 GB; a build beside the check needs the rest, the l2080 OOM of #1006), between 1 and
+    8; 2 where the memory cannot be read."""
+    given = os.environ.get("NINFERNO_SASS_JOBS")
+    if given:
+        if not given.isdigit() or int(given) < 1:
+            fail(f"NINFERNO_SASS_JOBS={given!r}: a positive integer")
+        return int(given)
+    jobs = max(1, (os.cpu_count() or 2) // 2)
+    free = memory_available_kib()
+    if free is None:
+        return min(jobs, 2)
+    return max(1, min(jobs, (free - (8 << 20)) // (2 << 20), 8))
+
+
+def run_sass(command, binary, running):
+    """One cuobjdump -sass run whose output goes to a temporary file (returned, at its start);
+    the process stays in `running` while it runs, so a consumer that stops can kill it."""
     out = tempfile.TemporaryFile(mode="w+", errors="replace")
     # stderr goes to a file, not a pipe: a pipe nobody drains would stall cuobjdump once its
     # warnings (a function absent from one image) fill it.
     with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
         try:
-            code = subprocess.run(command, stdout=out, stderr=errors, text=True,
-                                  errors="replace").returncode
+            proc = subprocess.Popen(command, stdout=out, stderr=errors, text=True,
+                                    errors="replace")
         except OSError as error:
             out.close()
             fail(f"cannot run cuobjdump ({error}); the command line was "
                  f"{len(' '.join(command))} characters")
+        running.add(proc)
+        try:
+            code = proc.wait()
+        finally:
+            running.discard(proc)
         if code != 0:
             out.close()
+            if None in running:  # killed: the reader stopped, nothing to report
+                return None
             errors.seek(0)
             fail(f"cuobjdump -sass failed on {binary}: {errors.read().strip()[:400]}")
     out.seek(0)
@@ -728,30 +761,45 @@ def sass_lines(binary, cuda_bin, arch, sass_dump=None, names=None, batch=SASS_BA
     (nvdisasm took 26 GB on a 370 MB relocatable sm_75 binary and was killed on a 30 GB host),
     per batch it stays near 1.5 GB at about a quarter of a second per function, nearly all of it
     one nvdisasm start per function on one thread; so the batches run `jobs` at a time
-    (sass_jobs()) and their outputs are read back in batch order. Batch 0 streams the whole
-    image in one run (faster where the memory is there)."""
+    (sass_jobs()), at most one more finished ahead of the reader (their outputs wait in temporary
+    files), and are read back in batch order. A reader that stops early kills the runs left.
+    Batch 0 streams the whole image in one run (faster where the memory is there)."""
     if sass_dump:
         with open(sass_dump, errors="replace") as f:
             yield from f
         return
     tool = cuda_tool("cuobjdump", cuda_bin)
     if not names or batch <= 0:
-        out = run_sass([tool, "-sass", "-arch", arch, binary], binary)
-        with out:
+        with run_sass([tool, "-sass", "-arch", arch, binary], binary, set()) as out:
             yield from out
         return
     commands = [[tool, "-sass", "-arch", arch, "-fun", ",".join(chunk), binary]
                 for chunk in name_batches(names, batch)]
-    jobs = min(jobs or sass_jobs(), len(commands))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(run_sass, command, binary) for command in commands]
-        try:
-            for future in futures:
-                with future.result() as out:
-                    yield from out
-        finally:
-            for future in futures:
-                future.cancel()
+    jobs = max(1, min(jobs or sass_jobs(), len(commands)))
+    running = set()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
+    pending = collections.deque()
+    try:
+        for command in commands[:jobs + 1]:
+            pending.append(pool.submit(run_sass, command, binary, running))
+        queued = jobs + 1
+        while pending:
+            with pending.popleft().result() as out:
+                if queued < len(commands):
+                    pending.append(pool.submit(run_sass, commands[queued], binary, running))
+                    queued += 1
+                yield from out
+    finally:
+        running.add(None)  # the runs left are killed, not failed
+        for future in pending:
+            future.cancel()
+        for proc in [proc for proc in list(running) if proc is not None]:
+            proc.kill()
+        pool.shutdown(wait=True)
+        for future in pending:
+            if future.done() and not future.cancelled() and future.exception() is None:
+                if future.result() is not None:
+                    future.result().close()
 
 
 def calls_emulated_mma(keys):
