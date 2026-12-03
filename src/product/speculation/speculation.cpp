@@ -1004,6 +1004,23 @@ HeadPrice pool_head_price(std::uint32_t concurrency, const PoolSize& head, const
     return out;
 }
 
+namespace {
+
+// The head's one-request gain on `p`: measured over its sections, else the gain `p` keeps for that
+// very choice (a registry profile keeps its choices' speedups, not the measurements behind them:
+// #1321's 5070 Ti mtp:3+head, x2.50).
+std::optional<double> head_gain(const spec::Profile& p, const spec::SpecConfig& config) {
+    if (const auto measured = spec::measured_gain(p, config, std::nullopt)) { return measured; }
+    for (const spec::Choice* c : {&p.overall, &p.non_thinking, &p.thinking}) {
+        if (c->config.enabled() && c->config.label() == config.label() && c->speedup() > 0) {
+            return c->speedup();
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
 std::optional<double> pool_head_gain(const spec::Profile& priced, const ServedSpeculation& head,
                                      std::uint32_t streams) {
     spec::SpecConfig at = head.menu.primary.config;
@@ -1017,7 +1034,7 @@ std::optional<double> pool_head_gain(const spec::Profile& priced, const ServedSp
         at.k = std::min(static_cast<std::int32_t>(bound.draft_tokens), head.menu.primary.config.k);
     }
     if (at.k <= 0) { return 1.0; }
-    const auto gain = spec::measured_gain(priced, at, std::nullopt);
+    const auto gain = head_gain(priced, at);
     if (!gain) { return std::nullopt; }
     if (streams == 1) { return gain; }
     const auto by_streams = priced.joint_scale.find(at.label());
@@ -1077,11 +1094,17 @@ std::optional<ServedSpeculation> served_fit_fallback(const SpeculationSubject& s
 const spec::Profile& head_priced_profile(const SpeculationSubject& subject) {
     static const spec::Profile none;
     if (!subject.resolved) { return none; }
+    // Measured MTP: in its measurements, or as a choice it made (a registry profile's).
     const auto measures_mtp = [](const spec::Profile& p) {
         return std::any_of(p.measurements.begin(), p.measurements.end(),
                            [](const spec::Measurement& m) {
                                return m.config.enabled() && m.config.mode == spec::Mode::Mtp;
-                           });
+                           }) ||
+               std::ranges::any_of(std::array{&p.overall, &p.non_thinking, &p.thinking},
+                                   [](const spec::Choice* c) {
+                                       return c->config.enabled() &&
+                                              c->config.mode == spec::Mode::Mtp;
+                                   });
     };
     const spec::Profile& own = subject.resolved->profile;
     if (measures_mtp(own)) { return own; }
@@ -1126,7 +1149,7 @@ std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& 
     // own, else its own resolution of MTP).
     const spec::Profile& priced = head_priced_profile(subject);
     const spec::Choice& runs    = head.profile.overall;
-    if (const auto gain = spec::measured_gain(priced, runs.config, std::nullopt);
+    if (const auto gain = head_gain(priced, runs.config);
         (priced.load_basis == "facts" || priced.load_basis == "measured") && gain &&
         priced.joint_scale.contains(runs.config.label())) {
         head.profile.load       = facts_load_as(priced, runs, *gain);
