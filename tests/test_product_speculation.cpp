@@ -714,6 +714,18 @@ int main() {
             failures += check(alone.keep == pr::PoolKeep::Head && alone.head_price &&
                                   std::abs(*alone.head_price - 1.02) < 1e-12,
                               "one stream at x2 against two plain: the head");
+            // The same sizes with the MTP running itself (no head stands in): it stays.
+            if (const auto mtp = pr::served_head_fallback(subject_of(p), false)) {
+                const auto kept = pr::pool_rule(
+                    subject_of(p), false, 1, 2, [&] { return pool(2, chat); },
+                    [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                        return std::nullopt;
+                    },
+                    sp::Mode::Mtp, &*mtp, pool(1, chat));
+                failures += check(kept.keep == pr::PoolKeep::Drafter && kept.head_price &&
+                                      std::abs(*kept.head_price - 1.02) < 1e-12,
+                                  "a running MTP at x2 in one context of two goes plain");
+            }
             failures += check(rule(p, 3, 4, 5, std::nullopt).keep == pr::PoolKeep::Plain &&
                                   !rule(p, 3, 4, 5, std::nullopt).head_price,
                               "the head does not fit: plain decode");
