@@ -2161,9 +2161,7 @@ private:
             // unescaped last backslash, "C:\dir\", ...), is not such a string: the plain scan.
             if (text[pos] == '"') {
                 std::size_t end = pos + 1;
-                while (end < text.size() && text[end] != '"') {
-                    end += text[end] == '\\' ? 2 : 1;
-                }
+                while (end < text.size() && text[end] != '"') { end += text[end] == '\\' ? 2 : 1; }
                 std::size_t next = end + 1;
                 while (next < text.size() && std::isspace(static_cast<unsigned char>(text[next]))) {
                     ++next;
