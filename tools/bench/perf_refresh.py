@@ -19,7 +19,8 @@ A row's flags are the server flags it was measured with; speculation is named ex
 (--spec, --draft-tokens) where the row's flags left it to the server's default, so a changed default
 does not change the setting (the server then reports the drafter as explicit, and
 tools/spec_gate.py leaves the row out). With plan --default-spec such a row is measured with the
-default instead: the automatic decision, as the gate pairs it with its --spec none twin. Only NInferno's own rows (engine "ninferno") are planned.
+default instead: the automatic decision, as the gate pairs it with its --spec none twin. The row
+keeps its spec and draft_tokens labels (its key); what the decision ran is its served_speculation. Only NInferno's own rows (engine "ninferno") are planned.
 """
 import argparse
 import json
