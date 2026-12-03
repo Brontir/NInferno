@@ -250,8 +250,8 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     const auto gained = [](const spec::Choice& c) {
         return c.config.enabled() && c.tok_s > 0 && c.plain_tok_s > 0;
     };
-    const auto& p = resolved.profile;
-    if (!gained(p.overall) && !gained(p.thinking) && !gained(p.non_thinking)) {
+    const spec::ServedChoices runs = spec::engine_runs(resolved.profile);
+    if (!gained(runs.overall) && !gained(runs.thinking) && !gained(runs.non_thinking)) {
         return measured_or_unpriced(resolved, "no measured one-request gain of its choices");
     }
     try {
@@ -259,10 +259,10 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     } catch (const std::exception& e) {
         return measured_or_unpriced(resolved, std::string("pricing: ") + e.what());
     }
-    // The numbers behind it: the default's one-request gain and R_1 / R_C at its depth.
-    const spec::Choice& runs = resolved.profile.overall;
+    // The numbers behind it: the Engine's default's one-request gain and R_1 / R_C at its depth.
+    const spec::Choice& def = runs.overall;
     std::string scales;
-    if (const auto it = resolved.profile.joint_scale.find(runs.config.label());
+    if (const auto it = resolved.profile.joint_scale.find(def.config.label());
         it != resolved.profile.joint_scale.end()) {
         for (const auto& [streams, scale] : it->second) {
             char buf[32];
@@ -271,10 +271,10 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
         }
     }
     char gain[32];
-    std::snprintf(gain, sizeof gain, "%.2f", runs.speedup());
+    std::snprintf(gain, sizeof gain, "%.2f", def.speedup());
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
                              " from the joint verify's price on this card (" + whose + "; " +
-                             runs.config.label() + " gains " + gain + " at one request, R1/RC " +
+                             def.config.label() + " gains " + gain + " at one request, R1/RC " +
                              (scales.empty() ? "unpriced" : scales) + ")");
 }
 
@@ -355,10 +355,11 @@ std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& ar
 // them (it chose configurations the Engine cannot run), else its own.
 spec::Profile engine_choices(const spec::Profile& profile, std::vector<std::string>* notes) {
     if (!profile.served) { return profile; }
-    spec::Profile out  = profile;
-    out.overall        = profile.served->overall;
-    out.non_thinking   = profile.served->non_thinking;
-    out.thinking       = profile.served->thinking;
+    spec::Profile out = profile;
+    const spec::ServedChoices runs = spec::engine_runs(profile);
+    out.overall                    = runs.overall;
+    out.non_thinking               = runs.non_thinking;
+    out.thinking                   = runs.thinking;
     if (notes) {
         notes->push_back("the profile's served choices: the tune's best configurations the "
                          "Engine runs (it chose " +

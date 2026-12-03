@@ -901,6 +901,24 @@ std::vector<LoadBound> clipped_load(const std::vector<std::int32_t>& depths) {
     return out;
 }
 
+ServedChoices engine_runs(const Profile& p) {
+    return p.served ? *p.served : ServedChoices{p.overall, p.thinking, p.non_thinking};
+}
+
+bool prices_two_streams(const Profile& p) {
+    const ServedChoices runs = engine_runs(p);
+    for (const Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
+        if (!c->config.enabled()) { continue; }
+        for (std::int32_t k = 1; k <= c->config.k; ++k) {
+            SpecConfig at     = c->config;
+            at.k              = k;
+            const auto scales = p.joint_scale.find(at.label());
+            if (scales != p.joint_scale.end() && scales->second.contains(2)) { return true; }
+        }
+    }
+    return false;
+}
+
 // The load bounds of a profile priced for another card, from the round cost on that card's rates
 // (Profile::joint_scale). A bound serves every choice at once: under a bound of d at C streams a
 // choice runs min(d, its own depth), at that depth's one-request gain times R_1 / R_C there. So
@@ -926,24 +944,6 @@ std::vector<LoadBound> clipped_load(const std::vector<std::int32_t>& depths) {
 // thinking or the other sections for the thinking and non-thinking ones. That gain is over the mix
 // of those sections, without select's rule that a default loses to plain decode on none of them:
 // the bound governs throughput over the mix, so a depth may pass here while one section loses.
-ServedChoices engine_runs(const Profile& p) {
-    return p.served ? *p.served : ServedChoices{p.overall, p.thinking, p.non_thinking};
-}
-
-bool prices_two_streams(const Profile& p) {
-    const ServedChoices runs = engine_runs(p);
-    for (const Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
-        if (!c->config.enabled()) { continue; }
-        for (std::int32_t k = 1; k <= c->config.k; ++k) {
-            SpecConfig at     = c->config;
-            at.k              = k;
-            const auto scales = p.joint_scale.find(at.label());
-            if (scales != p.joint_scale.end() && scales->second.contains(2)) { return true; }
-        }
-    }
-    return false;
-}
-
 std::vector<LoadBound> facts_load(const Profile& p) {
     // The choices the table bounds are those the Engine runs: the served ones where the profile
     // has them (engine_choices: the Engine cannot run its own). The fit fallback is not among
