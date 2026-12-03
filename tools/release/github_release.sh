@@ -64,10 +64,40 @@ case $view in
   *) die "cannot ask GitHub whether $TAG has a release: $view" ;;
 esac
 
-args=(release create "$TAG" --verify-tag --title "NInferno $VERSION" --notes-file "$NOTES")
+# GitHub refuses a release asset of 2 GiB or more (HTTP 422; 0.1.0-beta.1's Windows zip is 2.2 GB):
+# such a file stays on the release server only, and the release's notes link it there, beside the
+# Linux archive, which is never uploaded here.
+LIMIT=2147483648
+BASE=https://ninferno.brontir.com/releases/$TAG
+body=$tmp/notes.md
+cp "$NOTES" "$body"
+server_only=("ninferno-linux-x86_64.tar.gz")
+upload=()
+for f in "${FILES[@]}"; do
+  if [ "$(wc -c < "$DIST/$f")" -ge "$LIMIT" ]; then server_only+=("$f"); else upload+=("$f"); fi
+done
+{
+  cat << 'MD'
+
+## Downloads
+
+- Windows: `NInferno-Setup.exe` below installs NInferno with its own WSL distribution.
+- Linux: `curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh` (see the README).
+- Served from the release server only (larger than GitHub's 2 GiB file limit):
+MD
+  for f in "${server_only[@]}"; do
+    printf -- '  - [%s](%s/%s) ([.sha256](%s/%s.sha256))\n' "$f" "$BASE" "$f" "$BASE" "$f"
+  done
+  cat << 'MD'
+
+Every file's SHA-256 is in the signed manifest, [latest.json](https://ninferno.brontir.com/releases/latest.json) with its `.sig`, which the installers check against the release key.
+MD
+} >> "$body"
+
+args=(release create "$TAG" --verify-tag --title "NInferno $VERSION" --notes-file "$body")
 [ "$PUBLISH" = yes ] || args+=(--draft)
 case $VERSION in *-*) args+=(--prerelease) ;; esac
-for f in "${FILES[@]}"; do args+=("$DIST/$f" "$DIST/$f.sha256"); done
+for f in "${upload[@]}"; do args+=("$DIST/$f" "$DIST/$f.sha256"); done
 gh "${args[@]}"
 if [ "$PUBLISH" = yes ]; then
   echo "published the GitHub release $TAG"

@@ -40,6 +40,9 @@ cat > "$work/bin/gh" << EOF
 #!/bin/sh
 echo "\$*" >> "$work/gh.log"
 [ "\$(pwd)" = "$work/repo" ] || { echo "gh run outside the checkout: \$(pwd)" >&2; exit 9; }
+if [ "\$1 \$2" = "release create" ]; then
+  prev=; for a; do [ "\$prev" = --notes-file ] && cp "\$a" "$work/notes.md"; prev=\$a; done
+fi
 if [ "\$1 \$2" = "release view" ]; then
   [ -f "$work/gh-down" ] && { echo "error connecting to api.github.com" >&2; exit 1; }
   grep -qx "\$3" "$work/existing" 2> /dev/null && exit 0
@@ -71,12 +74,27 @@ dist 0.3.0-rc1 "$work/drc"
 G=("$root/tools/release/github_release.sh")
 
 expect "a draft release" 0 "${G[@]}" 0.2.0 "$work/d2"
-grep -q -- '^release create v0.2.0 --verify-tag --title NInferno 0.2.0 --notes-file .*/v0.2.0.md --draft ' "$work/gh.log" ||
+grep -q -- '^release create v0.2.0 --verify-tag --title NInferno 0.2.0 --notes-file .*/notes.md --draft ' "$work/gh.log" ||
   { fail "the draft is not made as expected"; cat "$work/gh.log"; }
+head -1 "$work/notes.md" | grep -qx "# notes" || fail "the release notes do not open the release's body"
+grep -q "releases/v0.2.0/ninferno-linux-x86_64.tar.gz" "$work/notes.md" || fail "the Linux archive is not linked on the server"
+! grep -q "ninferno-windows-x86_64.zip](" "$work/notes.md" || fail "a zip under 2 GiB is linked as server-only"
 for f in NInferno-Setup.exe ninferno-windows-x86_64.zip ninferno-wsl-rootfs.tar.gz; do
   grep -q "$work/d2/$f $work/d2/$f.sha256" "$work/gh.log" || fail "$f is not uploaded with its .sha256"
 done
 ! grep -q -- --prerelease "$work/gh.log" || fail "0.2.0 was marked a pre-release"
+# A file of 2 GiB or more (GitHub refuses it, 0.1.0-beta.1's Windows zip) stays on the server: not
+# uploaded, linked in the notes. A sparse file: its size is all that counts here.
+cp -r "$work/d2" "$work/big"
+truncate -s 2147483648 "$work/big/ninferno-windows-x86_64.zip"
+(cd "$work/big" && sha256sum ninferno-windows-x86_64.zip > ninferno-windows-x86_64.zip.sha256)
+python3 "$REPO/tools/release/manifest.py" --version 0.2.0 --base "https://releases.invalid/v0.2.0" "$work/big" > "$work/big/latest.json"
+sign "$work/big/latest.json"
+: > "$work/gh.log"
+expect "a file over GitHub's limit" 0 "${G[@]}" 0.2.0 "$work/big"
+! grep -q "$work/big/ninferno-windows-x86_64.zip" "$work/gh.log" || fail "a 2 GiB file was uploaded"
+grep -q "$work/big/NInferno-Setup.exe $work/big/NInferno-Setup.exe.sha256" "$work/gh.log" || fail "the small files are not uploaded"
+grep -q "releases/v0.2.0/ninferno-windows-x86_64.zip)" "$work/notes.md" || fail "the 2 GiB zip is not linked on the server"
 expect "--publish" 0 "${G[@]}" 0.2.0 "$work/d2" --publish
 ! grep -q -- --draft "$work/gh.log" || fail "--publish made a draft"
 expect "a pre-release" 0 "${G[@]}" 0.3.0-rc1 "$work/drc"
