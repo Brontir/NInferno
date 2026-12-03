@@ -678,10 +678,10 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // --spec auto with an automatic KV pool (product::pool_rule): requests waiting for pages
         // cost more than drafting saves (RTX 4090, gpt-oss-20b 4 x 129K: auto pool 262K of 516K
         // tokens, 34.9 tok/s aggregate; plain 506K, 239.4). An explicit --spec keeps its drafter.
-        const product::PoolDecision pool = product::pool_rule(
-            speculation_subject(), options_.per_request_speculation, with_drafter,
-            options_.max_concurrency, plain_pool, head_pool, product::pool_running_mode(drafted),
-            &drafted, pool_size(drafting));
+        const product::PoolDecision pool =
+            product::pool_rule(speculation_subject(), options_.per_request_speculation,
+                               with_drafter, options_.max_concurrency, plain_pool, head_pool,
+                               product::pool_running_mode(drafted), &drafted, pool_size(drafting));
         if (pool.keep == product::PoolKeep::Drafter && standing != Built::Drafter) {
             engine_.reset();
             served_speculation_        = drafted;

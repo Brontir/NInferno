@@ -336,8 +336,8 @@ struct PoolDecision {
 pool_rule(const SpeculationSubject& subject, bool per_request, std::uint32_t with_drafter,
           std::uint32_t concurrency, const std::function<PoolSize()>& plain_pool,
           const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
-          std::optional<spec::Mode> running = std::nullopt,
-          const ServedSpeculation* drafted = nullptr,
+          std::optional<spec::Mode> running    = std::nullopt,
+          const ServedSpeculation* drafted     = nullptr,
           std::optional<PoolSize> drafted_pool = std::nullopt);
 
 // The profile served_shallower serves: every choice `config` one draft shallower, with the drafter
