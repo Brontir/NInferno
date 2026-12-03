@@ -2526,7 +2526,12 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     const auto weighable              = [&](std::size_t d) {
         return d == 0 || model.drafters[d - 1].measured_at(streams);
     };
-    out.drafter_by_worth = out.by_worth && !pins.drafter &&
+    // ... and only where something besides the profile's own choice is left to weigh.
+    bool other_weighable = false;
+    for (std::size_t d = 0; d <= model.drafters.size(); ++d) {
+        other_weighable = other_weighable || (d != default_drafter && weighable(d));
+    }
+    out.drafter_by_worth = out.by_worth && !pins.drafter && other_weighable &&
                            default_drafter <= model.drafters.size() && weighable(default_drafter);
     if (out.drafter_by_worth) {
         for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
@@ -2880,7 +2885,9 @@ std::vector<Alternative> explain(const Choice& choice) {
                                   choice.drafter_not_measured.end(),
                                   s.candidate.drafter) != choice.drafter_not_measured.end())) {
                 alt.why_code = choice.by_worth ? "unmeasured" : "default";
-                alt.why_not  = choice.by_worth
+                alt.why_not  = choice.drafter_by_worth
+                                   ? "left out of the worth (its gain is not measured at these streams on this card)"
+                               : choice.by_worth
                                    ? "the speculation profile's choice stands (its gain is not measured on this card)"
                                    : "the speculation profile's choice stands (no decision constants for this generation)";
             } else if (choice.by_worth && axis == Axis::Activations &&
