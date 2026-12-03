@@ -690,6 +690,21 @@ def memory_available_kib():
     """Memory this process may still take, in KiB: MemAvailable, under the cgroup's limit where one
     is set (a container sees the host's /proc/meminfo); None where neither can be read."""
     free = None
+    if sys.platform == "win32":  # the Windows build PC's release check (no /proc)
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                        ("total_phys", ctypes.c_ulonglong), ("avail_phys", ctypes.c_ulonglong),
+                        ("total_page", ctypes.c_ulonglong), ("avail_page", ctypes.c_ulonglong),
+                        ("total_virtual", ctypes.c_ulonglong),
+                        ("avail_virtual", ctypes.c_ulonglong),
+                        ("avail_extended", ctypes.c_ulonglong)]
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(MemoryStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status.avail_phys // 1024
+        return None
     try:
         with open("/proc/meminfo") as f:
             free = next(int(line.split()[1]) for line in f if line.startswith("MemAvailable:"))
