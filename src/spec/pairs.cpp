@@ -935,8 +935,8 @@ bool prices_two_streams(const Profile& p) {
     for (const Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
         if (!c->config.enabled()) { continue; }
         for (std::int32_t k = 1; k <= c->config.k; ++k) {
-            SpecConfig at   = c->config;
-            at.k            = k;
+            SpecConfig at     = c->config;
+            at.k              = k;
             const auto scales = p.joint_scale.find(at.label());
             if (scales != p.joint_scale.end() && scales->second.contains(2)) { return true; }
         }

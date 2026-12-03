@@ -762,7 +762,7 @@ int main() {
         // choices are the served ones where the profile has them, at any depth up to their own.
         {
             sp::Profile p;
-            p.overall.config        = sp::SpecConfig::parse("mtp:3");
+            p.overall.config       = sp::SpecConfig::parse("mtp:3");
             p.joint_scale["mtp:2"] = {{2, 0.9}, {3, 0.8}};
             expect(sp::prices_two_streams(p), "a shallower depth of the own default is priced");
             p.joint_scale.erase("mtp:2");
@@ -772,8 +772,9 @@ int main() {
             sp::ServedChoices served;
             served.overall.config = sp::SpecConfig::parse("dflash:7");
             p.served              = served;
-            expect(!sp::prices_two_streams(p),
-                   "the Engine serves DFlash, unpriced at two streams: the own MTP's price is not it");
+            expect(
+                !sp::prices_two_streams(p),
+                "the Engine serves DFlash, unpriced at two streams: the own MTP's price is not it");
             p.joint_scale["dflash:7"] = {{2, 0.95}};
             expect(sp::prices_two_streams(p), "the served choice priced");
         }

@@ -203,12 +203,13 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 }
 
 // price_load over `facts`; where it prices no joint verify of any choice the Engine runs at two
-// streams (spec::prices_two_streams: a DFlash drafter's block at C >= 2, DECISIONS 54), this GPU class's measured table
-// (ResolvedSpeculation::class_load: spec-tune --load, published for this class, never another's)
-// bounds it instead. The price decides wherever it prices (the analyzer the one decision source,
-// the published tables its exam): the #1315 A/B found a class table ahead of it by 3 % (5070 Ti
-// Gemma 4 26B, #1321) and one 17 % behind (3060 Gemma 4 12B, a table measured on an older engine:
-// 2:3,5:1 at C8 249 tok/s against the priced 2:3,5:2,9:0's 301). true when the class table stood.
+// streams (spec::prices_two_streams: a DFlash drafter's block at C >= 2, DECISIONS 54), this GPU
+// class's measured table (ResolvedSpeculation::class_load: spec-tune --load, published for this
+// class, never another's) bounds it instead. The price decides wherever it prices (the analyzer the
+// one decision source, the published tables its exam): the #1315 A/B found a class table ahead of
+// it by 3 % (5070 Ti Gemma 4 26B, #1321) and one 17 % behind (3060 Gemma 4 12B, a table measured on
+// an older engine: 2:3,5:1 at C8 249 tok/s against the priced 2:3,5:2,9:0's 301). true when the
+// class table stood.
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
                        const spec::CardRates& card, const spec::ProposalRows* rows) {
     spec::price_load(resolved.profile, facts, card, rows);
