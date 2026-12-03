@@ -710,19 +710,41 @@ def memory_available_kib():
             free = next(int(line.split()[1]) for line in f if line.startswith("MemAvailable:"))
     except (OSError, StopIteration, ValueError):
         pass
-    for limit_file, used_file in (("memory.max", "memory.current"),  # cgroup v2, then v1
-                                  ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes")):
-        try:
-            with open(f"/sys/fs/cgroup/{limit_file}") as f:
-                limit = f.read().strip()
-            with open(f"/sys/fs/cgroup/{used_file}") as f:
-                used = int(f.read().strip())
-        except (OSError, ValueError):
-            continue
-        if limit != "max" and int(limit) < (1 << 60):  # v1 writes "no limit" as a huge number
-            room = max(0, int(limit) - used) // 1024
-            free = room if free is None else min(free, room)
-        break
+    # The process's own cgroup (/proc/self/cgroup: "0::/path" for v2, "N:...memory...:/path" for
+    # v1), and each ancestor up to the root: a nested cgroup holds the limit the root lacks
+    # (codex on #1328).
+    places = []
+    try:
+        with open("/proc/self/cgroup") as f:
+            for line in f:
+                parts = line.rstrip("\n").split(":", 2)
+                if len(parts) != 3:
+                    continue
+                if parts[0] == "0" and parts[1] == "":
+                    places.append(("/sys/fs/cgroup", parts[2], "memory.max", "memory.current"))
+                elif "memory" in parts[1].split(","):
+                    places.append(("/sys/fs/cgroup/memory", parts[2], "memory.limit_in_bytes",
+                                   "memory.usage_in_bytes"))
+    except OSError:
+        pass
+    for root, path, limit_file, used_file in places:
+        path = path.strip("/")
+        while True:
+            directory = os.path.join(root, path) if path else root
+            try:
+                with open(os.path.join(directory, limit_file)) as f:
+                    limit = f.read().strip()
+                with open(os.path.join(directory, used_file)) as f:
+                    used = int(f.read().strip())
+            except (OSError, ValueError):
+                limit = None
+            # v1 writes "no limit" as a huge number
+            if limit is not None and limit != "max" and int(limit) < (1 << 60):
+                room = max(0, int(limit) - used) // 1024
+                free = room if free is None else min(free, room)
+            if not path:
+                break
+            path = os.path.dirname(path)
     return free
 
 
