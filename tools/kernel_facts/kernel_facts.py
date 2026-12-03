@@ -740,6 +740,8 @@ def run_sass(command, binary, running):
             fail(f"cannot run cuobjdump ({error}); the command line was "
                  f"{len(' '.join(command))} characters")
         running.add(proc)
+        if None in running:  # started after the reader stopped and killed the others
+            proc.kill()
         try:
             code = proc.wait()
         finally:
