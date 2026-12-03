@@ -1443,10 +1443,10 @@ int test_resolve() {
         with_load.load    = parse_load("2:2,4:0");
         write_profile(named, with_load);
         const auto t = resolve_speculation(artifact, "aaaa", rtx5090, named);
-        failures += check(t.source.starts_with("local tune") &&
-                              load_label(t.profile.load) == "2:2,4:0" &&
-                              t.profile.load_basis == "measured",
-                          "a named tune's own table is measured: " + t.profile.load_basis);
+        failures +=
+            check(t.source.starts_with("local tune") && load_label(t.profile.load) == "2:2,4:0" &&
+                      t.profile.load_basis == "measured",
+                  "a named tune's own table is measured: " + t.profile.load_basis);
         write_profile(named, tuned);
     }
     {

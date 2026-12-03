@@ -227,8 +227,8 @@ bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFac
 // measured table over the price); with nothing to price with or no known one-request gain,
 // measured_or_unpriced. `whose` names the facts in the note.
 void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::RoundFacts>& facts,
-               const std::string& why, const spec::CardRates& card,
-               const spec::ProposalRows& rows, const std::string& whose) {
+               const std::string& why, const spec::CardRates& card, const spec::ProposalRows& rows,
+               const std::string& whose) {
     if (!resolved.found() && !resolved.profile.overall.config.enabled()) { return; }
     if (resolved.source.starts_with("local tune") && !resolved.profile.load.empty() &&
         resolved.profile.load_basis == "measured") {
@@ -271,7 +271,8 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
 void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
                          spec::ResolvedSpeculation& resolved) {
     std::optional<spec::RoundFacts> facts;
-    std::string why = "no round facts of a drafter it speculates with, in the artifact or beside it";
+    std::string why =
+        "no round facts of a drafter it speculates with, in the artifact or beside it";
     spec::ProposalRows rows;
     try {
         const artifact::Reader target(artifact);
@@ -507,9 +508,9 @@ std::vector<spec::LoadBound> facts_load_as(const spec::Profile& priced, const sp
 //     there, min(d, own) == min(d, their deepest); from the first bound where it would run another
 //     depth (a shallower depth under a bound of its parent's depth or deeper), nothing showed it
 //     to gain there: plain decode from that count on, its bounds before the cut `shown`'s, basis
-//     none. A drafter (or head) none of the bounded choices drafts with: spec::set_unpriced_load. Counts
-//     below the first bound are left unbounded, as for `shown`: a measured table starts at two
-//     streams.
+//     none. A drafter (or head) none of the bounded choices drafts with: spec::set_unpriced_load.
+//     Counts below the first bound are left unbounded, as for `shown`: a measured table starts at
+//     two streams.
 void load_for(const spec::Profile& shown, spec::Profile& out, std::optional<double> gain,
               std::string_view root_basis) {
     out.load_basis = shown.load_basis;
