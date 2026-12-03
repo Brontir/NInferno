@@ -146,8 +146,8 @@ struct RoundCostEstimate {
 // C = 2..kPricedStreams streams (Profile::joint_scale, plain_step_scale; the launch counts where
 // `profile`'s measurements hold them), and facts_load over it. load_basis "facts". `rows`: the
 // artifact's proposal head rows on this card (an empty set: it has none, the full head; nullptr:
-// no artifact, the tune's own rows for a "+head" configuration). Without `card`'s rates nothing is priced
-// and the table is plain decode from two streams (facts_load of no price).
+// no artifact, the tune's own rows for a "+head" configuration). Without `card`'s rates nothing is
+// priced and the table is plain decode from two streams (facts_load of no price).
 void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
                 const ProposalRows* rows);
 
