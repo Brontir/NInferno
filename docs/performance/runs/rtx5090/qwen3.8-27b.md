@@ -4,10 +4,10 @@
 
 ## Best launch
 
-One stream, 192 tok/s:
+One stream, 215 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash2 --draft-tokens 7
 ```
 
 8 concurrent chats, 609 tok/s over all streams:
@@ -22,6 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (int8) | fast | 4,192 | 214 | 215 | – | – | 2026-12-03 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | 4,218 | 212 | 192 | 456 | 609 | 2026-12-02 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | fast | 4,222 | 86.2 | 87.1 | 276 | 420 | 2026-12-02 |
 
@@ -169,6 +170,7 @@ Server flags of the measured settings:
 
 ```
 --max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 1 --spec none 
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 5 
 --max-context 32768 --max-concurrency 4 --spec none 

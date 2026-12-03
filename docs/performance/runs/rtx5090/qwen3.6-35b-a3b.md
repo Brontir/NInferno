@@ -4,7 +4,7 @@
 
 ## Best launch
 
-One stream, 654 tok/s:
+One stream, 653 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --spec dflash --draft-tokens 7
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 23,550 | 608 | 654 | 1,171 | 1,368 | 2026-12-02 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 23,394 | 607 | 653 | 1,171 | 1,368 | 2026-12-03 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 24,089 | 374 | 393 | 1,050 | 1,356 | 2026-12-02 |
 
 ## Against other engines

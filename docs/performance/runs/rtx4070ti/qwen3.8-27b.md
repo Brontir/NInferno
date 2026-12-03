@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 1,672 | 116 | 111 | – | – | 2026-12-02 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 1,672 | 116 | 111 | – | – | 2026-12-03 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto (int8/k8v4) | fast | 1,688 | 49.4 | 57.2 | 181 | 228 | 2026-12-02 |
 
 ## Against other engines

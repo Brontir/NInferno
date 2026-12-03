@@ -4,10 +4,10 @@
 
 ## Best launch
 
-One stream, 127 tok/s:
+One stream, 131 tok/s:
 
 ```bash
-ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 10
+ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5
 ```
 
 4 concurrent chats, 150 tok/s over all streams:
@@ -23,6 +23,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto (fp8) | fast | 2,480 | 110 | 127 | – | 2026-12-02 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 2,473 | 124 | 131 | – | 2026-12-03 |
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 2,478 | 43.6 | 45.9 | 150 | 2026-12-02 |
 
 ## Against other engines
@@ -57,6 +58,7 @@ Server flags of the measured settings:
 
 ```
 --max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 10
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec none
 ```

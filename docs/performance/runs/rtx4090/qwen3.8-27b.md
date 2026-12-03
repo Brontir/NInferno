@@ -4,7 +4,7 @@
 
 ## Best launch
 
-One stream, 138 tok/s:
+One stream, 134 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash2 --draft-tokens 7
@@ -22,11 +22,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (bf16) | exact | 881 | 122 | 118 | – | – | 2026-12-02 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (bf16/k8v4) | fast | 3,291 | 129 | 138 | 300 | – | 2026-12-02 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (bf16) | exact | 882 | 122 | 112 | – | – | 2026-12-03 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (bf16/k8v4) | fast | 3,284 | 129 | 134 | 300 | – | 2026-12-03 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | exact | – | – | – | – | 291 | 2026-12-02 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | – | – | – | – | 419 | 2026-12-02 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (bf16/int8) | fast | 3,329 | 50.1 | 52.5 | 163 | 259 | 2026-12-02 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | – | – | – | 298 | – | 2026-12-03 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | exact | – | – | – | – | 213 | 2026-12-03 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (bf16/int8) | fast | 3,329 | 50.1 | 52.5 | 163 | 254 | 2026-12-03 |
 
 ## Against other engines
 
@@ -142,8 +144,8 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 
 | Weights | Mode | One stream tok/s | Prefill tok/s | Perplexity | KL from exact | Same top token | Measured |
 |---|---|---:|---:|---:|---:|---:|---|
-| UD-Q4_K_XL | exact | 118 | 881 | 4.2663 | reference |  | 2026-10-20 |
-| UD-Q4_K_XL | fast = int8 | 138 | 3,329 | 4.2675 | 0.00256 | 98.02 % | 2026-10-20 |
+| UD-Q4_K_XL | exact | 112 | 882 | 4.2663 | reference |  | 2026-10-20 |
+| UD-Q4_K_XL | fast = int8 | 134 | 3,329 | 4.2675 | 0.00256 | 98.02 % | 2026-10-20 |
 
 **fast = int8**: on these weights `fast` already runs 8-bit activations, so `int8` takes the same kernels and gives the same numbers.
 
@@ -161,8 +163,10 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --activations exact
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec dflash2 --draft-tokens 7
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --activations exact
---max-context 32768 --max-concurrency 8 --spec none
+--max-context 32768 --max-concurrency 8 --activations exact --spec mtp --draft-tokens 3
+--max-context 32768 --max-concurrency 8 --spec mtp --draft-tokens 3
 ```

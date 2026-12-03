@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (bf16) | exact | 6,753 | 385 | 403 | – | – | 2026-12-02 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 17,418 | 419 | 445 | 845 | – | 2026-12-02 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | exact | – | – | – | – | 729 | 2026-12-02 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 17,934 | 246 | 272 | 631 | 843 | 2026-12-02 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (bf16) | exact | 6,756 | 385 | 402 | – | – | 2026-12-03 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 17,400 | 420 | 445 | 845 | – | 2026-12-03 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | exact | – | – | – | – | 741 | 2026-12-03 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 17,934 | 246 | 272 | 631 | 843 | 2026-12-03 |
 
 ## Against other engines
 
@@ -111,7 +111,7 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 
 | Weights | Mode | One stream tok/s | Prefill tok/s | Perplexity | KL from exact | Same top token | Measured |
 |---|---|---:|---:|---:|---:|---:|---|
-| UD-Q4_K_M | exact | 403 | 6,753 | 4.3359 | reference |  | 2026-10-20 |
+| UD-Q4_K_M | exact | 402 | 6,756 | 4.3359 | reference |  | 2026-10-20 |
 | UD-Q4_K_M | fast = int8 | 445 | 17,934 | 4.3371 | 0.00503 | 97.28 % | 2026-10-20 |
 
 **fast = int8**: on these weights `fast` already runs 8-bit activations, so `int8` takes the same kernels and gives the same numbers.
@@ -130,7 +130,7 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --activations exact
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
---max-context 32768 --max-concurrency 4 --spec none
---max-context 32768 --max-concurrency 8 --activations exact
+--max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7
+--max-context 32768 --max-concurrency 8 --activations exact --spec none
 --max-context 32768 --max-concurrency 8 --spec none
 ```

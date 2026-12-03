@@ -16,6 +16,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | Measured |
 |---|---|---|---|---:|---:|---:|---|
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (bf16) | fast | 1,065 | 89.3 | 102 | 2026-12-03 |
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×6 | auto (bf16) | fast | 1,071 | 89.8 | 106 | 2026-12-02 |
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 1,066 | 35.5 | 38.9 | 2026-12-02 |
 
@@ -51,5 +52,6 @@ Server flags of the measured settings:
 
 ```
 --max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 6
 --max-context 32768 --max-concurrency 1 --spec none
 ```

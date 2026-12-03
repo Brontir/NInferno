@@ -7,10 +7,10 @@ Each model on this GPU, tokens per second, each column at its best setting: one 
 | Model | Weights | One stream | All streams | Prefill 24K | Decode @24K | |
 |---|---|---:|---:|---:|---:|---|
 | [Qwen3.8-27B](../models/qwen3.8-27b.md) | [`UD-IQ2_XXS`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 111 | 228<sup>8</sup> | 1,688 | 116 | [details](../runs/rtx4070ti/qwen3.8-27b.md) |
-| [Qwen3.5-9B](../models/qwen3.5-9b.md) | [`Q4_K_M`](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF "unsloth/Qwen3.5-9B-GGUF") | 164 | 381<sup>8</sup> | 5,544 | 164 | [details](../runs/rtx4070ti/qwen3.5-9b.md) |
-| [Qwen3.5-4B](../models/qwen3.5-4b.md) | [`Q4_K_M`](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF "unsloth/Qwen3.5-4B-GGUF") | 273 | 662<sup>8</sup> | 9,509 | 279 | [details](../runs/rtx4070ti/qwen3.5-4b.md) |
+| [Qwen3.5-9B](../models/qwen3.5-9b.md) | [`Q4_K_M`](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF "unsloth/Qwen3.5-9B-GGUF") | 165 | 381<sup>8</sup> | 5,544 | 164 | [details](../runs/rtx4070ti/qwen3.5-9b.md) |
+| [Qwen3.5-4B](../models/qwen3.5-4b.md) | [`Q4_K_M`](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF "unsloth/Qwen3.5-4B-GGUF") | 278 | 662<sup>8</sup> | 9,509 | 279 | [details](../runs/rtx4070ti/qwen3.5-4b.md) |
 | [Qwen3-8B](../models/qwen3-8b.md) | [`Q4_K_M`](https://huggingface.co/Qwen/Qwen3-8B-GGUF "Qwen/Qwen3-8B-GGUF") | 97.0 | 548<sup>8</sup> | 3,805 | 59.4 | [details](../runs/rtx4070ti/qwen3-8b.md) |
 
 Weights from [`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF), [`unsloth/Qwen3.5-9B-GGUF`](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF), [`unsloth/Qwen3.5-4B-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF), [`Qwen/Qwen3-8B-GGUF`](https://huggingface.co/Qwen/Qwen3-8B-GGUF).
 
-<sub>Measured 2026-12-02 · NInferno 0.1.0-beta.1 · NVIDIA GeForce RTX 4070 Ti, driver 615.71.09, 285 W · [methodology](../methodology.md)</sub>
+<sub>Measured 2026-12-02 to 2026-12-03 · NInferno 0.1.0-beta.1 · NVIDIA GeForce RTX 4070 Ti, driver 615.71.09, 285 W · [methodology](../methodology.md)</sub>

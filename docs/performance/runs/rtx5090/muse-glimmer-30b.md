@@ -4,7 +4,7 @@
 
 ## Best launch
 
-One stream, 211 tok/s:
+One stream, 182 tok/s:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash --draft-tokens 7
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto (bf16) | fast | 4,261 | 200 | 211 | 525 | 677 | 2026-12-02 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 4,322 | 93.7 | 96.0 | 348 | 532 | 2026-12-02 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto (bf16) | fast | 4,234 | 214 | 182 | 525 | 677 | 2026-12-03 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 4,322 | 93.7 | 96.0 | 345 | 533 | 2026-12-03 |
 
 ## Against other engines
 
@@ -69,7 +69,7 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
---max-context 32768 --max-concurrency 4 --spec none
+--max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 8 
---max-context 32768 --max-concurrency 8 --spec none
+--max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7
 ```

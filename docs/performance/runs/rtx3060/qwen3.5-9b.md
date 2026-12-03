@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | dflash ×7 | auto (int8) | fast | 1,913 | 118 | 117 | 257 | – | 2026-12-02 |
-| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | off | auto (int8) | fast | 1,968 | 57.7 | 61.3 | 191 | 272 | 2026-12-02 |
+| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | dflash ×7 | auto (int8) | fast | 1,911 | 118 | 117 | 192 | – | 2026-12-03 |
+| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | off | auto (int8) | fast | 1,968 | 57.7 | 61.3 | 191 | 272 | 2026-12-03 |
 
 ## Against other engines
 
@@ -260,5 +260,5 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec none 
 --max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 4 --spec none 
---max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8 --spec none
 ```

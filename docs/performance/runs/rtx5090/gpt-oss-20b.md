@@ -4,7 +4,7 @@
 
 ## Best launch
 
-One stream, 542 tok/s:
+One stream, 537 tok/s:
 
 ```bash
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5
@@ -22,9 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (fp8) | fast | 25,668 | 453 | 542 | 1,136 | 1,422 | 2026-12-02 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (fp8) | fast | 25,681 | 422 | 537 | 1,136 | 1,422 | 2026-12-03 |
 | `ggml-org/gpt-oss-20b-GGUF` | off | auto (fp8) | fast | 26,148 | 426 | 451 | 906 | 1,204 | 2026-12-02 |
-| `openai/gpt-oss-20b` | dflash ×7 | auto (fp8) | fast | 21,104 | 342 | 440 | 1,016 | 1,261 | 2026-12-02 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (fp8) | fast | 20,903 | 369 | 455 | 774 | 1,073 | 2026-12-03 |
 | `openai/gpt-oss-20b` | off | auto (fp8) | fast | 21,625 | 327 | 343 | 777 | 1,069 | 2026-12-02 |
 
 ## Against other engines

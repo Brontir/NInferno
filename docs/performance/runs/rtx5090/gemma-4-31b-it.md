@@ -23,6 +23,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto (fp8) | fast | 3,110 | 182 | 202 | 490 | 623 | 2026-12-02 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | – | – | – | 252 | 369 | 2026-12-03 |
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 3,105 | 73.2 | 77.1 | 244 | 370 | 2026-12-02 |
 
 ## Against other engines
@@ -73,10 +74,12 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 10
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 10
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8 --spec mtp --draft-tokens 10
 --max-context 32768 --max-concurrency 8 --spec none
 ```

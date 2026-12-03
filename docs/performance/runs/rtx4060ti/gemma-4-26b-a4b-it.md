@@ -10,7 +10,7 @@ One stream, 139 tok/s:
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 5
 ```
 
-4 concurrent chats, 299 tok/s over all streams:
+4 concurrent chats, 313 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 4
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×5 | auto (fp8) | fast | 3,716 | 132 | 139 | 299 | – | 2026-12-02 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×5 | auto (fp8) | fast | 3,714 | 132 | 139 | 313 | – | 2026-12-03 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto (fp8) | fast | 3,714 | 85.3 | 92.9 | 216 | 260 | 2026-12-02 |
 
 ## Against other engines

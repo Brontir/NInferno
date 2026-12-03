@@ -105,7 +105,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 1 --spec none 
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 5 
 --max-context 32768 --max-concurrency 4 --spec none 

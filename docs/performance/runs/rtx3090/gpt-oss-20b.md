@@ -23,8 +23,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (bf16) | fast | 7,140 | 191 | 233 | 437 | 590 | 2026-12-02 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×7 | auto (bf16) | fast | 7,104 | 186 | 232 | – | – | 2026-12-03 |
 | `ggml-org/gpt-oss-20b-GGUF` | off | auto (bf16) | fast | 7,240 | 209 | 233 | 436 | 518 | 2026-12-02 |
-| `openai/gpt-oss-20b` | dflash ×7 | auto (bf16) | fast | 6,699 | 161 | 200 | 416 | – | 2026-12-02 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (bf16) | fast | 6,752 | 153 | 202 | 416 | – | 2026-12-03 |
 | `openai/gpt-oss-20b` | off | auto (bf16) | fast | 6,817 | 165 | 179 | 379 | 465 | 2026-12-02 |
 
 ## Against other engines
@@ -76,10 +77,11 @@ Server flags of the measured settings:
 
 ```
 --max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 5
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 1 --spec none 
---max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 5 
+--max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 4 --spec none 
 --max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 5 
