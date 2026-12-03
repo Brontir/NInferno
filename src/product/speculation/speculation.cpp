@@ -212,11 +212,12 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
                        const spec::CardRates& card, const spec::ProposalRows* rows) {
     spec::price_load(resolved.profile, facts, card, rows);
-    const auto& p      = resolved.profile;
-    const bool  priced = std::any_of(
-        p.joint_scale.begin(), p.joint_scale.end(), [&](const auto& config_scales) {
+    const auto& p = resolved.profile;
+    const bool priced =
+        std::any_of(p.joint_scale.begin(), p.joint_scale.end(), [&](const auto& config_scales) {
             const std::string& label = config_scales.first;
-            const bool runs = label == p.overall.config.label() || label == p.thinking.config.label() ||
+            const bool runs          = label == p.overall.config.label() ||
+                              label == p.thinking.config.label() ||
                               label == p.non_thinking.config.label();
             return runs && config_scales.second.contains(2);
         });
@@ -231,8 +232,8 @@ bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFac
 
 // One resolution's load table from `facts` (nullopt: none to price with; `why` says why) on `card`
 // (#1315): a named local tune's own measured table stays; else price_or_measured (the price, the
-// class's measured table where it prices nothing at two streams); with nothing to price with or no known one-request gain,
-// measured_or_unpriced. `whose` names the facts in the note.
+// class's measured table where it prices nothing at two streams); with nothing to price with or no
+// known one-request gain, measured_or_unpriced. `whose` names the facts in the note.
 void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::RoundFacts>& facts,
                const std::string& why, const spec::CardRates& card, const spec::ProposalRows* rows,
                const std::string& whose) {
