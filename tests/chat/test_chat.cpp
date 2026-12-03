@@ -368,6 +368,14 @@ int test_parsers() {
          true,
          "",
          {{"weather", Json{{"city", "Kyiv"}, {"days", 3}}}}},
+        // JSON written into Gemma's syntax: quoted keys and a quoted string are JSON's (vLLM
+        // #71397); a bare value closed with an unpaired <|"|> is the value (vLLM #70354).
+        {ToolCallFormat::Gemma4,
+         "<|tool_call>call:read_file{\"path\": \"a.py\", \"start_line\": 400,"
+         "status:pending<|\"|>}<tool_call|>",
+         true,
+         "",
+         {{"read_file", Json{{"path", "a.py"}, {"start_line", 400}, {"status", "pending"}}}}},
         {ToolCallFormat::Gemma4,
          "<|tool_call>weather{city:<|\"|>Kyiv<|\"|>}<tool_call|>",
          false,

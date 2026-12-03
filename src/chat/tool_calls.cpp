@@ -2158,12 +2158,17 @@ private:
             while (pos < text.size() && text[pos] != ',' && text[pos] != '}' && text[pos] != ']') {
                 ++pos;
             }
-            const std::string_view bare = trim_format_whitespace(text.substr(begin, pos - begin));
-            if (bare.empty()) { return std::nullopt; }
-            OrderedJson literal = OrderedJson::parse(bare, nullptr, false);
-            if (!literal.is_discarded() && !literal.is_structured() && !literal.is_string()) {
-                return literal;
+            std::string_view bare = trim_format_whitespace(text.substr(begin, pos - begin));
+            // A bare value the model closed with an unpaired <|"|> (status:pending<|"|>) is the
+            // value without it (vLLM #70354).
+            if (bare.size() > kQuote.size() && bare.ends_with(kQuote)) {
+                bare = trim_format_whitespace(bare.substr(0, bare.size() - kQuote.size()));
             }
+            if (bare.empty()) { return std::nullopt; }
+            // JSON written into Gemma's syntax ("start_line": 400, "path": "a.py") is read as
+            // JSON: a scalar, or a JSON string without its quotes (vLLM #71397).
+            OrderedJson literal = OrderedJson::parse(bare, nullptr, false);
+            if (!literal.is_discarded() && !literal.is_structured()) { return literal; }
             return OrderedJson(std::string(bare));
         }
 
@@ -2189,6 +2194,11 @@ private:
                     const std::size_t colon = text.find(':', pos);
                     if (colon == std::string_view::npos) { return std::nullopt; }
                     key = std::string(trim_format_whitespace(text.substr(pos, colon - pos)));
+                    // A key the model wrote as JSON ("start_line": 400) is the name without its
+                    // quotes: the tool would ignore "\"start_line\"" (vLLM #71397).
+                    if (key.size() >= 2 && key.front() == '"' && key.back() == '"') {
+                        key = key.substr(1, key.size() - 2);
+                    }
                     pos = colon;
                 }
                 if (key.empty()) { return std::nullopt; }
