@@ -1482,6 +1482,13 @@ void xgrammar_fixes_contract(const ConstraintCompiler& compiler) {
     const auto suffix = pattern("^[A-Z]+(_[0-9]+)?$");
     check(!admits(suffix, "\"ABC1\"") && !admits(suffix, "\"ABC_\"") && admits(suffix, "\"ABC_1\""),
           "an optional numbered suffix");
+    // A counted repeat past xgrammar's unroll threshold (128) inside a JSON string keeps the
+    // string's filter of '"', '\' and control bytes in its subrule (xgrammar #949).
+    const auto bounded = pattern("^- [^\\r\\n]{1,200}$");
+    check(admits(bounded, "\"- ok\""), "large repeat: a plain line");
+    check(!admits(bounded, "\"- a\"b\""), "large repeat: a raw quote inside the string");
+    check(!admits(bounded, std::string("\"- a") + std::string(1, char(1)) + "b\""),
+          "large repeat: a raw control byte inside the string");
 
     GrammarVocabulary contained;
     contained.token_domain   = 3;
