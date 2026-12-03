@@ -428,7 +428,8 @@ void attach_class_load(const Json& profiles, const GpuKey& gpu, std::string_view
                        ResolvedSpeculation& out) {
     if (!out.profile.overall.config.enabled()) { return; }
     const auto* published = select_published(profiles, gpu, repo, nullptr);
-    if (published == nullptr || !published->contains("load") || measured_elsewhere(gpu, *published)) {
+    if (published == nullptr || !published->contains("load") ||
+        measured_elsewhere(gpu, *published)) {
         return;
     }
     try {
