@@ -202,8 +202,9 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) + ": " + why);
 }
 
-// price_load over `facts`; where it prices no joint verify of any choice the Engine runs at two
-// streams (spec::prices_two_streams: a DFlash drafter's block at C >= 2, DECISIONS 54), this GPU
+// price_load over `facts`; where it does not price the joint verify of every choice the Engine
+// runs at two streams (spec::prices_two_streams: a DFlash drafter's block at C >= 2, DECISIONS 54,
+// alone or beside an MTP choice, #1321), this GPU
 // class's measured table (ResolvedSpeculation::class_load: spec-tune --load, published for this
 // class, never another's) bounds it instead. The price decides wherever it prices (the analyzer the
 // one decision source, the published tables its exam): the #1315 A/B found a class table ahead of
@@ -217,8 +218,8 @@ bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFac
     resolved.profile.load       = resolved.class_load;
     resolved.profile.load_basis = "measured";
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.class_load) +
-                             " measured on this GPU class: the facts price no joint verify of its "
-                             "choices at two streams or more");
+                             " measured on this GPU class: the facts do not price the joint verify "
+                             "of each of its choices at two streams or more");
     return true;
 }
 

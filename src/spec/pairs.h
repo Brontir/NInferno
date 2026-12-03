@@ -145,9 +145,10 @@ struct RoundCostEstimate {
 // them, else its own).
 [[nodiscard]] ServedChoices engine_runs(const Profile& profile);
 
-// Whether Profile::joint_scale prices two streams for any choice the Engine runs (engine_runs) at
-// any depth up to its own: false where nothing is (a DFlash block at C >= 2, DECISIONS 54), the
-// case a GPU class's measured table bounds instead (product price_or_measured, #1315).
+// Whether Profile::joint_scale prices two streams for every choice the Engine runs (engine_runs),
+// each at some depth up to its own: false where one is not (a DFlash block at C >= 2, DECISIONS 54:
+// facts_load's one bound would then serve none of them), the case a GPU class's measured table
+// bounds instead (product price_or_measured, #1315, #1321).
 [[nodiscard]] bool prices_two_streams(const Profile& profile);
 
 // The one load table every speculation profile runs under (#1315): the joint verify of `facts` (the
