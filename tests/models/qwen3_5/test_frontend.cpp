@@ -1098,23 +1098,22 @@ int test_gemma4_text_and_calls_split() {
     tool.tool_call_id    = "c1";
     fi::ChatRenderOptions options;
     options.cache_markers.push_back(
-        {.after_message_count = 2, .location = ninferno::PromptCacheMarkerLocation::MessageBoundary});
+        {.after_message_count = 2,
+         .location            = ninferno::PromptCacheMarkerLocation::MessageBoundary});
     const auto rendered =
         gemma.render({chat_message(ninferno::ChatRole::User, "weather?"), both, tool}, options);
-    failures += check(rendered.text.find("<|turn>assistant\nLet me check.<turn|>\n"
-                                         "<|turn>assistant\n<|tool_call>call:weather{}") !=
-                          std::string::npos,
-                      "Gemma 4 text and calls were not split into two assistant messages: " +
-                          rendered.text);
+    failures += check(
+        rendered.text.find("<|turn>assistant\nLet me check.<turn|>\n"
+                           "<|turn>assistant\n<|tool_call>call:weather{}") != std::string::npos,
+        "Gemma 4 text and calls were not split into two assistant messages: " + rendered.text);
     failures += check(rendered.message_boundaries.size() == 4,
                       "message boundaries do not keep the request's count");
     // Before the last user message the turn is closed by the user's: it renders as given.
     const auto earlier = gemma.render({chat_message(ninferno::ChatRole::User, "weather?"), both,
                                        tool, chat_message(ninferno::ChatRole::User, "thanks")});
-    failures += check(earlier.text.find("Let me check.<|tool_call>call:weather{}") !=
-                          std::string::npos,
-                      "a text-and-calls message before the last user message was split: " +
-                          earlier.text);
+    failures +=
+        check(earlier.text.find("Let me check.<|tool_call>call:weather{}") != std::string::npos,
+              "a text-and-calls message before the last user message was split: " + earlier.text);
     const auto calls_end = rendered.text.find("<|turn>tool");
     failures += check(rendered.cache_boundaries.size() == 1 && rendered.cache_boundaries[0] &&
                           *rendered.cache_boundaries[0] == calls_end,
