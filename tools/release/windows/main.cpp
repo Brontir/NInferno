@@ -85,24 +85,25 @@ struct InstallSink {
 
 enum Step { kGpu, kWsl, kDownload, kInstall, kShortcuts, kSteps };
 
-// Set by --handed-over: this run was started by an older installer's hand-over.
-bool g_handed_over = false;
+// Set by --handed-over VERSION: this run was started by an older installer's hand-over to the
+// release the manifest named then (VERSION).
+std::string g_handed_over;
 
 // Downloads a newer installer than this one and runs it in place of this run: what it installs
-// matches what it is. True when it was started. A run that was itself handed over does not hand
-// over again: a release whose NInferno-Setup.exe is older than its manifest would otherwise start
-// the same installer without end.
+// matches what it is. True when it was started. A run handed over for a release does not hand
+// over again for the same one: a release whose NInferno-Setup.exe is older than its manifest would
+// otherwise start the same installer without end (a newer release published meanwhile still is).
 bool hand_over_to_newer(const Manifest& manifest, const InstallSink& sink, const std::wstring& args) {
     bool comparable = false;
     if (!version_less(NINFERNO_VERSION, manifest.version, comparable) || !comparable) { return false; }
-    if (g_handed_over) {
+    if (g_handed_over == manifest.version) {
         throw std::runtime_error("the release's installer (" NINFERNO_VERSION
                                  ") is older than its manifest (" +
                                  manifest.version + ")");
     }
     sink.report(fmt(word(Word::NewerSetup), {widen(manifest.version)}), -1);
     const std::wstring setup = fetch_asset(manifest, "NInferno-Setup.exe", sink.report, sink.cancelled);
-    HANDLE process           = spawn(quote(setup) + L" " + args + L" --handed-over");
+    HANDLE process           = spawn(quote(setup) + L" " + args + L" --handed-over " + widen(manifest.version));
     if (!process) { throw std::runtime_error("cannot start the new installer"); }
     CloseHandle(process);
     return true;
@@ -718,7 +719,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     int argc         = 0;
     wchar_t** argv   = CommandLineToArgvW(GetCommandLineW(), &argc);
     const bool quiet = has_arg(argc, argv, L"--quiet");
-    g_handed_over    = has_arg(argc, argv, L"--handed-over");
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (_wcsicmp(argv[i], L"--handed-over") == 0) { g_handed_over = narrow(argv[i + 1]); }
+    }
     log_line("NInferno-Setup " NINFERNO_VERSION ": " + narrow(GetCommandLineW()));
 
     if (has_arg(argc, argv, L"--uninstall")) {
