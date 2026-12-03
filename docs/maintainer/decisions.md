@@ -3502,7 +3502,9 @@ facts, and `facts_load` over it. At a start the facts are the artifact's own (`s
 its built-in drafter components and the drafter artifacts beside it, from the converted tensors' formats and bytes);
 in a plan before the artifact exists, the nearest registry pair's (`ResolvedSpeculation::planned_facts`). A named local
 tune that measured its own table keeps it, and so does a table this GPU class measured for the profile
-(published for this class, never another class's; `price_or_measured`): the A/B (below) found it ahead of the
+(published for this class, never another class's, whichever source resolved the profile:
+`ResolvedSpeculation::class_load`, `price_or_measured`; it is also the table where nothing prices, a card without
+rates or an artifact without facts): the A/B (below) found it ahead of the
 price where both exist, and the facts price no joint verify of a DFlash block at C >= 2 (54: its one-stream excess
 is not in the facts, its 32+ rows are the T 17-32 band the analyzer does not price yet). The exam
 (`spec-load-exam`, 77 published tables, 32 with a lab board and a pair's facts): every DFlash table priced 2:0

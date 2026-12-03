@@ -188,18 +188,30 @@ std::set<std::string> artifact_components(const std::filesystem::path& artifact)
     return components;
 }
 
+// No price for `resolved`'s table (`why`): this GPU class's measured table where it has one
+// (ResolvedSpeculation::class_load), else spec::set_unpriced_load; a note either way.
+void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string& why) {
+    if (!resolved.class_load.empty()) {
+        resolved.profile.load       = resolved.class_load;
+        resolved.profile.load_basis = "measured";
+        resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
+                                 " measured on this GPU class (no price: " + why + ")");
+        return;
+    }
+    spec::set_unpriced_load(resolved.profile);
+    resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) + ": " + why);
+}
+
 // price_load over `facts`, except where this GPU class measured a table for the profile
-// (spec-tune --load, published for this class, never another's): that measurement stands, its joint
+// (ResolvedSpeculation::class_load: spec-tune --load, published for this class, never another's,
+// whichever source resolved the profile): that measurement stands, its joint
 // verify still priced for the pool rule. A measurement on the card class answers the question the
 // price estimates (#1315 A/B, RTX 5070 Ti, Gemma 4 26B UD-IQ3_XXS mtp:4: the measured 2:3,3:2,5:3
 // against the priced 2:4,9:0, 551 / 722 / 949 against 531 / 700 / 924 tok/s at C2 / C4 / C8), and
 // the facts price no joint verify of a DFlash block at C >= 2 (DECISIONS 54). true when it stood.
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
                        const spec::CardRates& card, const spec::ProposalRows& rows) {
-    const std::vector<spec::LoadBound> measured =
-        resolved.profile.load_basis == "measured" && !resolved.foreign_floors
-            ? resolved.profile.load
-            : std::vector<spec::LoadBound>{};
+    const std::vector<spec::LoadBound> measured = resolved.class_load;
     spec::price_load(resolved.profile, facts, card, rows);
     if (measured.empty()) { return false; }
     const std::string priced    = spec::load_label(resolved.profile.load);
@@ -227,11 +239,7 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
         resolved.profile.load_basis == "measured") {
         return;
     }
-    const auto unpriced = [&](const std::string& why) {
-        spec::set_unpriced_load(resolved.profile);
-        resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) + ": " +
-                                 why);
-    };
+    const auto unpriced = [&](const std::string& why) { measured_or_unpriced(resolved, why); };
     try {
         const artifact::Reader target(artifact);
         std::vector<artifact::Reader> attached;
@@ -568,16 +576,13 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
     // registry record's round facts until the artifact exists.
     if (!resolved.found() && !resolved.profile.overall.config.enabled()) { return; }
     if (!resolved.planned_facts) {
-        spec::set_unpriced_load(resolved.profile);
-        resolved.notes.push_back("load bounds 2:0: no registry pair of this model prices its "
-                                 "joint verify; the start prices it from the artifact's facts");
-        return;
+        return measured_or_unpriced(resolved, "no registry pair of this model prices its joint "
+                                              "verify; the start prices it from the artifact's "
+                                              "facts");
     }
     const spec::CardRates card = spec::card_rates(gpu);
     if (!card.known()) {
-        spec::set_unpriced_load(resolved.profile);
-        resolved.notes.push_back("load bounds 2:0: this GPU's rates are not in the facts table");
-        return;
+        return measured_or_unpriced(resolved, "this GPU's rates are not in the facts table");
     }
     if (price_or_measured(resolved, *resolved.planned_facts, card, {})) { return; }
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +

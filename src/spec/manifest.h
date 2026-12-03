@@ -105,6 +105,11 @@ struct ResolvedSpeculation {
     // load table with them before the artifact exists (spec::price_load); a start reads the
     // artifact's own instead. nullopt for a resolved artifact.
     std::optional<RoundFacts> planned_facts;
+    // The load table spec-tune --load measured for the resolved profile on this GPU's own class
+    // (published for that class, never another's; its default drafting with the same mode),
+    // whichever source resolved the profile. It stands over the price (#1315,
+    // product::price_or_measured); empty where the class measured none.
+    std::vector<LoadBound> class_load;
 
     [[nodiscard]] bool found() const noexcept { return !source.empty(); }
 };

@@ -422,6 +422,23 @@ std::map<std::string, std::string> attached_identities(const SpeculationManifest
     return out;
 }
 
+// The table spec-tune --load measured for `out`'s profile on this GPU's own class, into
+// out.class_load (ResolvedSpeculation::class_load).
+void attach_class_load(const Json& profiles, const GpuKey& gpu, std::string_view repo,
+                       ResolvedSpeculation& out) {
+    if (!out.profile.overall.config.enabled()) { return; }
+    const auto* published = select_published(profiles, gpu, repo, nullptr);
+    if (published == nullptr || !published->contains("load") || measured_elsewhere(gpu, *published)) {
+        return;
+    }
+    try {
+        const Profile p = profile_from_published(*published);
+        if (!p.load.empty() && p.overall.config.mode == out.profile.overall.config.mode) {
+            out.class_load = p.load;
+        }
+    } catch (const std::exception&) {}
+}
+
 // 3. The published profile for this GPU (below).
 void resolve_manifest_profile(const SpeculationManifest& manifest,
                               const std::filesystem::path& artifact, const GpuKey& gpu,
@@ -592,6 +609,7 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
     out.source  = published_source(origin, *published);
     out.sha256  = std::move(digest);
     out.profile = std::move(p);
+    attach_class_load(*profiles, gpu, manifest.repo, out);
 }
 
 // 3. No manifest: the registry entry of the model the artifact is (by its shape), over the
@@ -628,6 +646,7 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     out.source  = published_source("registry " + entry.id + " by the artifact's shape", *published);
     out.sha256  = Registry::builtin().source_sha256();
     out.profile = std::move(p);
+    attach_class_load(entry.profiles, gpu, {}, out);
 }
 
 } // namespace
@@ -743,12 +762,19 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
     // 2. The lab's measurement of this pair, else its group's (resolve_pair_profile); then the
     //    published profile for this GPU (manifest_profiles: the registry's, or the manifest's
     //    own copy for a bundle declaration or a registry entry this binary no longer knows).
-    if (manifest && resolve_pair_profile(*manifest, artifact, gpu, out)) { return out; }
+    if (manifest && resolve_pair_profile(*manifest, artifact, gpu, out)) {
+        std::string origin;
+        attach_class_load(manifest_profiles(*manifest, artifact, origin), gpu, manifest->repo, out);
+        return out;
+    }
     if (manifest) {
         resolve_manifest_profile(*manifest, artifact, gpu, out);
     } else if (std::set<std::string> components;
                const auto* entry = entry_by_shape(artifact, components)) {
-        if (resolve_entry_pair(*entry, components, artifact, gpu, out)) { return out; }
+        if (resolve_entry_pair(*entry, components, artifact, gpu, out)) {
+            attach_class_load(entry->profiles, gpu, {}, out);
+            return out;
+        }
         resolve_entry_profile(*entry, components, gpu, out);
     }
     return out;
@@ -800,6 +826,13 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
             out.sha256        = registry.source_sha256();
             out.profile       = std::move(choice->profile);
             out.planned_facts = std::move(choice->facts);
+            if (manifest) {
+                std::string origin;
+                attach_class_load(manifest_profiles(*manifest, label, origin), gpu, manifest->repo,
+                                  out);
+            } else if (entry != nullptr) {
+                attach_class_load(entry->profiles, gpu, repo, out);
+            }
             if (manifest) { resolve_other_kinds(*manifest, label, gpu, weights, quant, repo, out); }
             return out;
         }
