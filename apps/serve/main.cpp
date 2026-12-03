@@ -190,24 +190,20 @@ int main(int argc, char** argv) {
     // spec/artifact_round_facts.h), in the registry's "round_facts" form; no GPU.
     if (argc >= 2 && std::string_view(argv[1]) == "spec-round-facts") {
         if (argc != 3) {
-            std::fprintf(stderr, "usage: ninferno-serve spec-round-facts <artifact.ninferno>
-");
+            std::fprintf(stderr, "usage: ninferno-serve spec-round-facts <artifact.ninferno>\n");
             return 2;
         }
         try {
             const ninferno::artifact::Reader reader(argv[2]);
             const auto facts = ninferno::spec::artifact_round_facts(reader.directory());
             if (!facts) {
-                std::fprintf(stderr, "no round facts: no target matrices or no drafter component
-");
+                std::fprintf(stderr, "no round facts: no target matrices or no drafter component\n");
                 return 1;
             }
-            std::printf("%s
-", ninferno::spec::round_facts_json(*facts).dump(1).c_str());
+            std::printf("%s\n", ninferno::spec::round_facts_json(*facts).dump(1).c_str());
             return 0;
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "spec-round-facts: %s
-", e.what());
+            std::fprintf(stderr, "spec-round-facts: %s\n", e.what());
             return 1;
         }
     }
