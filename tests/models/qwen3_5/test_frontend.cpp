@@ -1129,6 +1129,61 @@ int test_gemma4_thought_opened_after_tool_response() {
     return failures;
 }
 
+// Gemma 4: an assistant message with text and tool calls renders as the text, then the calls, in
+// two assistant messages (Google's template otherwise closes the turn after the text and writes no
+// model header for the next step); boundaries and cache markers keep the request's message count.
+int test_gemma4_text_and_calls_split() {
+    const auto gemma = fi::CompiledChatTemplate::resolve(
+        // clang-format off
+        "{% for m in messages %}<|turn>{{ m.role }}\n{{ m.content }}"
+        "{% for c in m.tool_calls %}<|tool_call>call:{{ c.function.name }}{}<tool_call|>"
+        "{% endfor %}<turn|>\n{% endfor %}{% if add_generation_prompt %}<|turn>model\n{% endif %}");
+    // clang-format on
+    int failures = check(gemma.conventions().tools.format == ninferno::chat::ToolCallFormat::Gemma4,
+                         "the test template does not resolve to Gemma 4's tool conventions");
+    fi::ChatMessage both = chat_message(ninferno::ChatRole::Assistant, "Let me check.");
+    both.tool_calls.push_back({.id = "c1", .name = "weather", .arguments_json = "{}"});
+    fi::ChatMessage tool = chat_message(ninferno::ChatRole::Tool, "sunny");
+    tool.tool_call_id    = "c1";
+    fi::ChatRenderOptions options;
+    options.cache_markers.push_back(
+        {.after_message_count = 2,
+         .location            = ninferno::PromptCacheMarkerLocation::MessageBoundary});
+    const auto rendered =
+        gemma.render({chat_message(ninferno::ChatRole::User, "weather?"), both, tool}, options);
+    failures += check(rendered.text.find("<|turn>assistant\nLet me check.<turn|>\n"
+                                         "<|turn>assistant\n<|tool_call>call:weather{}") !=
+                          std::string::npos,
+                      "Gemma 4 text and calls were not split into two assistant messages");
+    failures += check(rendered.message_boundaries.size() == 4,
+                      "message boundaries do not keep the request's count");
+    // Before the last user message the turn is closed by the user's: it renders as given.
+    const auto earlier = gemma.render({chat_message(ninferno::ChatRole::User, "weather?"), both,
+                                       tool, chat_message(ninferno::ChatRole::User, "thanks")});
+    failures +=
+        check(earlier.text.find("Let me check.<|tool_call>call:weather{}") != std::string::npos,
+              "a text-and-calls message before the last user message was split");
+    // A late system instruction closes the turn as a user message does (and is demoted to one
+    // where the template refuses it there): the message before it renders as given.
+    const auto instructed = gemma.render({chat_message(ninferno::ChatRole::User, "weather?"), both,
+                                          tool, chat_message(ninferno::ChatRole::System, "brief")});
+    failures +=
+        check(instructed.text.find("Let me check.<|tool_call>call:weather{}") != std::string::npos,
+              "a text-and-calls message before a late system message was split");
+    const auto calls_end = rendered.text.find("<|turn>tool");
+    failures += check(rendered.cache_boundaries.size() == 1 && rendered.cache_boundaries[0] &&
+                          *rendered.cache_boundaries[0] == calls_end,
+                      "a cache marker after the split message does not land after its calls");
+    // content: "" is a tool-only turn, as content: null: no empty assistant turn before the calls.
+    fi::ChatMessage empty = chat_message(ninferno::ChatRole::Assistant, "");
+    empty.tool_calls      = both.tool_calls;
+    const auto tool_only =
+        gemma.render({chat_message(ninferno::ChatRole::User, "weather?"), empty, tool});
+    failures += check(tool_only.text.find("<|turn>assistant\n<turn|>") == std::string::npos,
+                      "an empty-text assistant message with calls was split");
+    return failures;
+}
+
 int test_assistant_continuation() {
     fi::ChatRenderOptions options;
     options.continuation    = ninferno::PromptContinuationMode::ContinueFinalAssistant;
@@ -4169,6 +4224,7 @@ int main() {
     failures += test_developer_renders_as_system();
     failures += test_selected_template_instruction_prefix();
     failures += test_gemma4_thought_opened_after_tool_response();
+    failures += test_gemma4_text_and_calls_split();
     failures += test_assistant_continuation();
     failures += test_rewrite_checkpoint_trace();
     failures += test_replacement_suffix_boundaries();

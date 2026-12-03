@@ -145,6 +145,9 @@ public:
     [[nodiscard]] const chat::ChatConventions& conventions() const noexcept { return conventions_; }
 
 private:
+    [[nodiscard]] RenderedChat render_retrying(const std::vector<ChatMessage>& messages,
+                                               const ChatRenderOptions& options,
+                                               const PreparationControl& control) const;
     [[nodiscard]] RenderedChat render_once(const std::vector<ChatMessage>& messages,
                                            const ChatRenderOptions& options,
                                            const PreparationControl& control) const;
