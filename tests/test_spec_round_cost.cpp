@@ -1193,14 +1193,14 @@ int main() {
         {
             sp::RoundFacts mtp_only = *qwen.round_facts;
             mtp_only.drafters.erase("dflash");
-            sp::Profile alone = unheaded;
-            alone.thinking    = sp::Choice{};
+            sp::Profile alone  = unheaded;
+            alone.thinking     = sp::Choice{};
             alone.non_thinking = sp::Choice{};
             alone.served.reset();
-            sp::Profile mixed           = alone;
-            mixed.thinking.config       = sp::SpecConfig::parse("dflash:7");
-            mixed.thinking.tok_s        = 2.0;
-            mixed.thinking.plain_tok_s  = 1.0;
+            sp::Profile mixed          = alone;
+            mixed.thinking.config      = sp::SpecConfig::parse("dflash:7");
+            mixed.thinking.tok_s       = 2.0;
+            mixed.thinking.plain_tok_s = 1.0;
             sp::price_load(alone, mtp_only, sp::card_rates(small), nullptr);
             sp::price_load(mixed, mtp_only, sp::card_rates(small), nullptr);
             expect(alone.overall.config.mode == sp::Mode::Mtp && alone.load.size() > 1 &&
