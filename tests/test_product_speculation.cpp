@@ -360,10 +360,10 @@ int main() {
                               "a shallower mtp:2 that gains at two streams keeps depth 2 there: " +
                                   (gaining ? sp::load_label(gaining->load) : std::string("none")));
         }
-        // (ii) A measured table (or a literal): a bound stays while the shallower depth runs
-        // under it the depth the table's choices ran; from a bound of its parent's depth or
-        // deeper nothing showed it to gain, and it decodes plainly from there. A table so cut is a
-        // literal; one kept whole keeps its basis.
+        // (ii) A measured table: a bound stays while the shallower depth runs under it the depth
+        // the table's choices ran; from a bound of its parent's depth or deeper nothing showed it
+        // to gain, and it decodes plainly from there. A table so cut is no price (basis none); one
+        // kept whole keeps its basis.
         {
             sp::Profile p;
             p.overall = p.thinking = p.non_thinking = chosen("mtp:3", "mtp", 2.0);
@@ -374,22 +374,18 @@ int main() {
                 return lower ? sp::load_label(lower->load) + "/" + lower->load_basis
                                            : std::string("none");
             };
-            failures += check(shallower_load("2:3,4:2,6:0", "mtp:3") == "2:0/literal",
+            failures += check(shallower_load("2:3,4:2,6:0", "mtp:3") == "2:0/none",
                               "mtp:2 under a measured 2:3,4:2,6:0: plain from two streams, " +
                                   shallower_load("2:3,4:2,6:0", "mtp:3"));
             failures += check(shallower_load("2:2,4:1", "mtp:3") == "2:2,4:1/measured",
                               "mtp:2 under a measured 2:2,4:1 runs what it showed: " +
                                   shallower_load("2:2,4:1", "mtp:3"));
-            failures += check(shallower_load("2:2,4:1", "mtp:2") == "2:0/literal",
+            failures += check(shallower_load("2:2,4:1", "mtp:2") == "2:0/none",
                               "mtp:1 under a measured 2:2,4:1: plain from two streams, " +
                                   shallower_load("2:2,4:1", "mtp:2"));
-            failures += check(shallower_load("2:2,5:3", "mtp:3") == "2:2,5:0/literal",
+            failures += check(shallower_load("2:2,5:3", "mtp:3") == "2:2,5:0/none",
                               "a rising 2:2,5:3 is cut at its first unchecked bound: " +
                                   shallower_load("2:2,5:3", "mtp:3"));
-            p.load_basis = "literal";
-            failures += check(shallower_load("13:0", "mtp:3") == "13:0/literal",
-                              "stand_in_load's cap holds for any depth: " +
-                                  shallower_load("13:0", "mtp:3"));
         }
         // (iii) The fit fallback runs under a table of its own. From the facts: an mtp:1 at x1.2
         // (x 0.95 and x 0.9: 1.14 and 1.08) drafts at two and three streams and is unpriced at
@@ -419,7 +415,7 @@ int main() {
             p.load_basis                            = "measured";
             const auto fallback = ninferno::product::served_fit_fallback(subject_of(p), false);
             failures += check(fallback && engine_label(*fallback) == "2:0" &&
-                                  fallback->load_basis == "literal",
+                                  fallback->load_basis == "none",
                               "an MTP fit fallback beside a DFlash2 table measured: 2:0, " +
                                   (fallback ? engine_label(*fallback) + "/" + fallback->load_basis
                                             : std::string("none")));
@@ -439,7 +435,7 @@ int main() {
             p.fit_fallback                          = chosen("mtp:3", "mtp", 1.6);
             p.load                                  = sp::parse_load("2:3");
             p.load_basis                            = "measured";
-            failures += check(lower_load(p, "mtp:3") == "2:0/literal",
+            failures += check(lower_load(p, "mtp:3") == "2:0/none",
                               "the fallback's mtp:2 beside a DFlash2 table measured: " +
                                   lower_load(p, "mtp:3"));
             // No table: the fallback and its shallower depth stay unbounded, as the default.
@@ -471,13 +467,13 @@ int main() {
             failures += check(lower_load(p, "mtp:3") == "2:1,4:0/facts",
                               "the fallback's mtp:2 without its gain under the fallback's table: " +
                                   lower_load(p, "mtp:3"));
-            // A fallback table the shallower depth would run deeper under is cut there, a
-            // literal: the fallback mtp:3 at x2 drafts 3 at two streams (x 0.6 = 1.2), then 1
+            // A fallback table the shallower depth would run deeper under is cut there,
+            // unpriced: the fallback mtp:3 at x2 drafts 3 at two streams (x 0.6 = 1.2), then 1
             // (2:3,3:1,4:0); mtp:2 without its gain would run 2 where the fallback ran 3, which
             // nothing showed to gain, so 2:0.
             p.fit_fallback = chosen("mtp:3", "mtp", 2.0);
             p.load         = sp::facts_load(p);
-            failures += check(lower_load(p, "mtp:3") == "2:0/literal",
+            failures += check(lower_load(p, "mtp:3") == "2:0/none",
                               "the fallback's mtp:2 without its gain, its table cut: " +
                                   lower_load(p, "mtp:3"));
         }
@@ -485,7 +481,7 @@ int main() {
         // (#760). A facts profile whose default drafts with DFlash2 and whose fit fallback mtp:3
         // has no known gain (no tok_s, not measured): the fallback's table is cut from the
         // default's (another drafter: one request speculates, two or more decode plainly), a
-        // literal 2:0. The fallback's shallower mtp:2, measured at x1.2 (x 0.95, x 0.9: 1.14 and
+        // unpriced 2:0. The fallback's shallower mtp:2, measured at x1.2 (x 0.95, x 0.9: 1.14 and
         // 1.08 at two and three streams), is derived from the facts at its own gain, 2:2,4:0;
         // before #760 it was cut again from the fallback's literal (2:0).
         {
@@ -501,7 +497,7 @@ int main() {
             p.load_basis                            = "facts";
             const auto fallback = ninferno::product::served_fit_fallback(subject_of(p), false);
             failures += check(fallback && engine_label(*fallback) == "2:0" &&
-                                  fallback->load_basis == "literal",
+                                  fallback->load_basis == "none",
                               "a fit fallback with no known gain, its table cut: " +
                                   (fallback ? engine_label(*fallback) + "/" + fallback->load_basis
                                             : std::string("none")));
@@ -528,7 +524,7 @@ int main() {
                                    "/" + lower->load_basis
                                                : std::string("no profile");
             };
-            failures += check(lower_load("mtp:3+head") == "mtp:2+head 2:0/literal",
+            failures += check(lower_load("mtp:3+head") == "mtp:2+head 2:0/none",
                               "a proposal head's shallower depth under a full head's table: " +
                                   lower_load("mtp:3+head"));
             failures +=
@@ -536,7 +532,7 @@ int main() {
                       "the full head's shallower depth keeps its table: " + lower_load("mtp:5"));
         }
         // (iv) The model's own MTP head: from the facts where the profile prices its mtp:3 (x2,
-        // x 0.6 at two streams), else the built-in literal, labelled.
+        // x 0.6 at two streams), else unpriced (2:0, basis none).
         {
             sp::Profile p;
             p.overall = p.thinking = p.non_thinking = chosen("dflash:7", "dflash", 2.0);
@@ -548,25 +544,25 @@ int main() {
                 head && engine_label(*head) == "2:3,3:0" && head->load_basis == "facts",
                 "the head's table from the facts: " +
                     (head ? engine_label(*head) + "/" + head->load_basis : std::string("none")));
-            // A measured table (a lab record at home, which prices its joint verify too) is not
-            // derived again: the head keeps the built-in table, as load_for keeps a measured one.
+            // A measured table (a named local tune's own) is not priced again: the head stays
+            // unpriced (spec::set_unpriced_load), as default_for_builtin_drafter leaves it.
             p.load_basis       = "measured";
             p.load             = sp::parse_load("2:0");
             const auto at_home = ninferno::product::served_head_fallback(subject_of(p), false);
-            failures += check(at_home && engine_label(*at_home) == "8:2" &&
-                                  at_home->load_basis == "literal",
-                              "beside a measured table the head keeps the built-in one: " +
-                                  (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
-                                           : std::string("none")));
+            failures +=
+                check(at_home && engine_label(*at_home) == "2:0" && at_home->load_basis == "none",
+                      "beside a measured table the head stays unpriced: " +
+                          (at_home ? engine_label(*at_home) + "/" + at_home->load_basis
+                                   : std::string("none")));
             p.load_basis = "facts";
             p.load.clear();
             p.joint_scale.clear();
             const auto literal = ninferno::product::served_head_fallback(subject_of(p), false);
-            failures += check(literal && engine_label(*literal) == "8:2" &&
-                                  literal->load_basis == "literal",
-                              "the head's built-in table, labelled a literal: " +
-                                  (literal ? engine_label(*literal) + "/" + literal->load_basis
-                                           : std::string("none")));
+            failures +=
+                check(literal && engine_label(*literal) == "2:0" && literal->load_basis == "none",
+                      "the head unpriced without the facts' price: " +
+                          (literal ? engine_label(*literal) + "/" + literal->load_basis
+                                   : std::string("none")));
         }
         // (v) The pool rule (#777) prices the head's pool against plain decode's over DECISIONS
         // 73's mix: 20 short requests as the user's chats (2048 + 512 tokens, held by KV tokens)
@@ -706,15 +702,15 @@ int main() {
             const auto stepless  = rule(unpriced, 3, 4, 5, 4);
             failures += check(stepless.keep == pr::PoolKeep::Head && !stepless.head_price,
                               "no step prices: four fifths, the head");
-            // Gains and step prices given, but the head's load table a literal (a profile whose
-            // table the facts did not derive: the head keeps its built-in table): its depths are
-            // no price, so four fifths decide where the priced rule chose plain decode.
+            // Gains and step prices given, but the head's load table unpriced (a profile whose
+            // table the facts did not price): its depths are no price, so four fifths decide
+            // where the priced rule chose plain decode.
             sp::Profile literal = p;
-            literal.load_basis  = "literal";
+            literal.load_basis  = "none";
             const auto by_rote  = rule(literal, 3, 8, 5, 4);
             failures += check(by_rote.keep == pr::PoolKeep::Head && !by_rote.head_price &&
-                                  by_rote.head && by_rote.head->load_basis == "literal",
-                              "a literal head table: unpriced, four fifths, the head");
+                                  by_rote.head && by_rote.head->load_basis == "none",
+                              "an unpriced head table: four fifths, the head");
             {
                 const auto served              = pr::served_head_fallback(subject_of(p), false);
                 pr::ServedSpeculation stand_in = served ? *served : pr::ServedSpeculation{};
@@ -902,8 +898,8 @@ int main() {
                 // anywhere (at plain decode or not).
                 pr::ServedSpeculation head;
                 head.menu.primary.config = sp::SpecConfig::parse("mtp:" + std::to_string(k));
-                // Mostly a table the facts derived; now and then a literal one, which is no price.
-                head.load_basis     = uniform(0, 1) < 0.9 ? "facts" : "literal";
+                // Mostly a table the facts priced; now and then an unpriced one, which is no price.
+                head.load_basis     = uniform(0, 1) < 0.9 ? "facts" : "none";
                 std::uint32_t lanes = static_cast<std::uint32_t>(pick(2, 4));
                 int depth           = k;
                 for (int bounds = pick(0, 3); bounds > 0 && depth > 0; --bounds) {

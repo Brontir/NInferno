@@ -1174,11 +1174,11 @@ void test_speculation_order() {
                   "label");
         }
     }
-    // The served profile's load basis reaches the plan's (facts, literal, measured), where its
+    // The served profile's load basis reaches the plan's (facts, none, measured), where its
     // table is the one in force.
     check(subject.resolved.has_value(), "the subject carries a resolved profile");
     if (subject.resolved) {
-        for (const char* basis : {"facts", "literal", "measured"}) {
+        for (const char* basis : {"facts", "none", "measured"}) {
             pr::SpeculationSubject labelled       = subject;
             labelled.resolved->profile.load_basis = basis;
             labelled.resolved->profile.load       = {{.lanes = 2, .depth = 3}};
@@ -1194,7 +1194,7 @@ void test_speculation_order() {
                                              " reaches the plan: " + r.load_basis);
         }
         // A load table measured with the default's drafter is not known for another kind: one
-        // request speculates, two or more decode plainly, and the basis says it is a literal.
+        // request speculates, two or more decode plainly, unpriced (basis none).
         pr::SpeculationSubject other = subject;
         auto& profile                = other.resolved->profile;
         profile.measurements.clear();
@@ -1208,8 +1208,8 @@ void test_speculation_order() {
         const pr::SpeculationSubject again =
             pr::subject_of_mode(other, ninferno::spec::Mode::DFlash);
         check(again.resolved && ninferno::spec::load_label(again.resolved->profile.load) == "2:0" &&
-                  again.resolved->profile.load_basis == "literal",
-              "another drafter kind: the flat plain-from-2 table, basis literal");
+                  again.resolved->profile.load_basis == "none",
+              "another drafter kind: the flat plain-from-2 table, basis none");
     }
     // An explicit --spec none is plain, one step.
     const pr::LaunchPlanOptions none = pr::launch_options({.spec = "none"});

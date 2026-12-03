@@ -24,7 +24,11 @@
 #include "serve/plan_offline.h"
 #include "serve/plan_report.h"
 #include "serve/serve_options.h"
+#include "spec/artifact_round_facts.h"
+#include "spec/manifest.h"
+#include "spec/pairs.h"
 #include "spec/registry.h"
+#include "artifact/reader.h"
 
 #include <cuda_runtime_api.h>
 #ifdef _WIN32
@@ -183,6 +187,91 @@ int main(int argc, char** argv) {
     // (tools/release/package.sh, #556).
     if (argc >= 2 && std::string_view(argv[1]) == "selector-facts") {
         return ninferno::tools::selector_facts_main(argc - 1, argv + 1);
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "spec-load-exam") {
+        // The registry's measured load tables beside price_load's for the same lab board (#1315).
+        try {
+            for (const auto& r : ninferno::spec::load_exam(ninferno::spec::Registry::builtin())) {
+                std::printf("%s | %s | %.2f bits | %s gain %.2f | measured %s | priced %s%s%s\n",
+                            r.target_repo.c_str(), r.gpu.c_str(), r.target_bits, r.config.c_str(),
+                            r.gain, ninferno::spec::load_label(r.measured).c_str(),
+                            ninferno::spec::load_label(r.priced).c_str(),
+                            r.skipped.empty() ? "" : " | skipped: ", r.skipped.c_str());
+            }
+            return 0;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "spec-load-exam: %s\n", e.what());
+            return 1;
+        }
+    }
+    // A converted artifact's speculation round facts as the round cost reads them (#1315:
+    // spec/artifact_round_facts.h), in the registry's "round_facts" form; no GPU.
+    if (argc >= 2 && std::string_view(argv[1]) == "spec-round-facts") {
+        // --board <PCI device id> --config <label>: the joint verify's R1 / RC there instead.
+        std::vector<std::string> paths;
+        std::uint32_t board = 0;
+        std::string config;
+        for (int i = 2; i < argc; ++i) {
+            const std::string_view a(argv[i]);
+            if (a == "--board" && i + 1 < argc) {
+                try {
+                    board = static_cast<std::uint32_t>(std::stoul(argv[++i], nullptr, 0));
+                } catch (const std::exception&) {
+                    std::fprintf(stderr, "spec-round-facts: --board takes a PCI device id\n");
+                    return 2;
+                }
+            } else if (a == "--config" && i + 1 < argc) {
+                config = argv[++i];
+            } else {
+                paths.emplace_back(a);
+            }
+        }
+        if (paths.empty()) {
+            std::fprintf(stderr, "usage: ninferno-serve spec-round-facts <artifact.ninferno> "
+                                 "[<drafter.ninferno> ...] [--board 0x2b85 --config mtp:4]\n");
+            return 2;
+        }
+        try {
+            const ninferno::artifact::Reader reader(paths[0]);
+            std::vector<ninferno::artifact::Reader> drafters;
+            std::vector<const ninferno::artifact::Directory*> separate;
+            for (std::size_t i = 1; i < paths.size(); ++i) { drafters.emplace_back(paths[i]); }
+            for (const auto& d : drafters) { separate.push_back(&d.directory()); }
+            const auto facts = ninferno::spec::artifact_round_facts(reader.directory(), separate);
+            if (!facts) {
+                std::fprintf(stderr,
+                             "no round facts: no target matrices or no drafter component\n");
+                return 1;
+            }
+            if (board == 0 || config.empty()) {
+                std::printf("%s\n", ninferno::spec::round_facts_json(*facts).dump(1).c_str());
+                return 0;
+            }
+            const auto rates = ninferno::spec::card_rates_of_board(board);
+            if (!rates.known()) {
+                std::fprintf(stderr, "board 0x%x: not in the facts table\n", board);
+                return 1;
+            }
+            ninferno::spec::Profile p;
+            p.overall.config = ninferno::spec::SpecConfig::parse(config);
+            p.overall.tok_s  = 1.0;
+            p.thinking = p.non_thinking = p.overall;
+            const auto rows = ninferno::spec::artifact_proposal_rows(reader.directory());
+            ninferno::spec::price_load(p, *facts, rates, &rows);
+            std::printf("kappa %.6e launch_bytes %.6e mma_tiles %d\n", rates.kappa(),
+                        rates.launch_bytes(), rates.mma_tiles ? 1 : 0);
+            for (const auto& [label, scales] : p.joint_scale) {
+                std::printf("%s", label.c_str());
+                for (const auto& [streams, scale] : scales) {
+                    std::printf(" %d:%.3f", streams, scale);
+                }
+                std::printf("\n");
+            }
+            return 0;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "spec-round-facts: %s\n", e.what());
+            return 1;
+        }
     }
     // The cost model's CPU replica (#613): the kernel roofline's terms for a board of the facts
     // table, no GPU.

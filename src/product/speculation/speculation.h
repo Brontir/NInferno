@@ -69,7 +69,7 @@ struct ServedSpeculation {
     // fallback runs instead: why (the Engine's refusal). Logged as a warning.
     std::string fit_fallback;
     // Where engine.load comes from: the served profile's spec::Profile::load_basis (measured,
-    // facts, literal; "" where unsaid), whichever step serves it (the profile's choice, its fit
+    // facts, none; "" where unsaid), whichever step serves it (the profile's choice, its fit
     // fallback, a shallower draft, the model's MTP head). A server's --spec-load or captured-depth
     // table replaces engine.load and leaves this as it was: the basis is the served table's own
     // (DECISIONS 80, #804).
@@ -106,7 +106,7 @@ speculation_subject(const std::filesystem::path& artifact, const spec::GpuKey& g
                     const std::filesystem::path& local_profile = {});
 // A subject whose profile was not found takes its built-in drafter's default (MTP 3, else
 // DFlash2 or DFlash 7), as speculation_subject does for an artifact.
-void apply_builtin_default(SpeculationSubject& subject);
+void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu);
 
 // The subject with its profile chosen again for one speculation mode (the configuration choice's
 // drafter axis, product/choice/choice.h): a mode the profile does not draft with takes its own
@@ -164,7 +164,7 @@ served_fit_fallback(const SpeculationSubject& subject, bool per_request);
 // decode, and the pool rule's): the built-in MTP default (as for a model with no profile), with the
 // registry's watchdog floors (spec::raise_foreign_floors). Its load table is derived from the
 // facts where the profile's table is (load_basis "facts") and the profile measured and priced
-// the head's configuration, else the built-in literal (load_basis "literal"). nullopt when the
+// the head's configuration, else unpriced (spec::set_unpriced_load). nullopt when the
 // profile's choice
 // already drafts with MTP, the model carries no MTP head, or the Engine cannot run it.
 [[nodiscard]] std::optional<ServedSpeculation>
@@ -292,7 +292,7 @@ struct HeadPrice {
 // is 0 (plain decode); else that depth's one-request gain (spec::measured_gain over every section)
 // times the joint verify's price there (Profile::joint_scale, R_1 / R_C; 1 at one stream). nullopt
 // where either is not known, and where the head's table is not one the facts derived or the lab
-// measured (ServedSpeculation::load_basis "facts" or "measured"): a literal or stand-in table's
+// measured (ServedSpeculation::load_basis "facts" or "measured"): an unpriced table's
 // depths are no price, so the rule before #777 decides there.
 [[nodiscard]] std::optional<double>
 pool_head_gain(const spec::Profile& priced, const ServedSpeculation& head, std::uint32_t streams);
@@ -335,8 +335,8 @@ pool_rule(const SpeculationSubject& subject, bool per_request, std::uint32_t wit
 // Its load table is checked for the shallower depth (#713): derived again from the facts at its
 // own measured gain where the profile's table is, else the profile's table (the fit fallback's
 // own, for the fallback's drafter) up to the first bound under which the table's choices of its
-// mode and head ran a deeper depth, plain decode from there (a table so cut is a literal; none of
-// its mode and head: 2:0). None for plain decode,
+// mode and head ran a deeper depth, plain decode from there (none of its mode and head:
+// spec::set_unpriced_load). None for plain decode,
 // depth 1, or a mode the profile does not run.
 [[nodiscard]] std::optional<spec::Profile>
 shallower_profile(const spec::Profile& profile, const spec::SpecConfig& config, double floor);

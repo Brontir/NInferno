@@ -6,6 +6,7 @@
 
 #include "artifact/schema.h"
 #include "core/machine_facts.h"
+#include "spec/artifact_round_facts.h"
 #include "spec/manifest.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
@@ -360,10 +361,10 @@ int main() {
                                                                     {9, 16},
                                                                     {12, 16},
                                                                     {16, 16},
-                                                                    {17, 32},
-                                                                    {24, 32},
+                                                                    {17, 24},
+                                                                    {24, 24},
                                                                     {32, 32},
-                                                                    {33, 64},
+                                                                    {33, 40},
                                                                     {64, 64},
                                                                     {65, 0}}) {
                 expect(sp::verify_tile_rows(rows) == tiles,
@@ -413,12 +414,13 @@ int main() {
                                          true),
                    "a joint verify past kVerifyColumnRows rows (72) is not priced");
             // The RTX 4090's R_1 / R_C of the 27B's mtp:3 (Qwen3.8 27B, #795): at 4 streams 16 rows
-            // and at 8 streams 32, whole tiles both. Printed for the comparison with the lab's
-            // measured gains a request (x1.816 at C = 4, x1.502 at C = 8; the one-request gain the
-            // product prices them from is test_plan_drafter_kinds's).
-            // Pinned: the values written down from the facts before the consumers read them.
+            // and at 8 streams 32, whole tiles both; at 5 streams 20 rows in three tiles, 24
+            // (#1315). Printed for the comparison with the lab's measured gains a request (x1.816
+            // at C = 4, x1.502 at C = 8; the one-request gain the product prices them from is
+            // test_plan_drafter_kinds's). Pinned: the values written down from the facts before the
+            // consumers read them.
             const std::map<std::int32_t, double> written{
-                {2, 0.9395}, {3, 0.8240}, {4, 0.8463}, {5, 0.6730}, {8, 0.7253}};
+                {2, 0.9395}, {3, 0.8240}, {4, 0.8463}, {5, 0.7583}, {8, 0.7253}};
             for (std::int32_t streams = 2; streams <= 8; ++streams) {
                 const auto scale =
                     sp::load_gain(facts, config, k4090, 1.0, streams, {}, 0, {}, true);
@@ -756,6 +758,26 @@ int main() {
                        sp::card_rates_of_board(0x2C05).launch_bytes() == 0,
                    "Ada's launch time; Ampere and gb20x none (not fitted)");
         }
+        // The class table's case (#1315): nothing the Engine runs is priced at two streams. The
+        // choices are the served ones where the profile has them, at any depth up to their own.
+        {
+            sp::Profile p;
+            p.overall.config       = sp::SpecConfig::parse("mtp:3");
+            p.joint_scale["mtp:2"] = {{2, 0.9}, {3, 0.8}};
+            expect(sp::prices_two_streams(p), "a shallower depth of the own default is priced");
+            p.joint_scale.erase("mtp:2");
+            p.joint_scale["mtp:3"] = {{3, 0.8}};
+            expect(!sp::prices_two_streams(p), "three streams only: two are not priced");
+            p.joint_scale["mtp:3"][2] = 0.9;
+            sp::ServedChoices served;
+            served.overall.config = sp::SpecConfig::parse("dflash:7");
+            p.served              = served;
+            expect(
+                !sp::prices_two_streams(p),
+                "the Engine serves DFlash, unpriced at two streams: the own MTP's price is not it");
+            p.joint_scale["dflash:7"] = {{2, 0.95}};
+            expect(sp::prices_two_streams(p), "the served choice priced");
+        }
         // A tune's graph kernels round-trip, and an estimate prices them: more kernels a round,
         // a dearer round.
         {
@@ -952,6 +974,87 @@ int main() {
         dir.components["text"].proposal.reset();
         expect(sp::artifact_proposal_rows(dir).empty(), "no proposal head: the full head");
     }
+    // Round facts read off an artifact's directory (#1315): the target's matrices summed by the
+    // component whose input reads them, each slice once; routed experts apart with the config's
+    // split; the output head apart as a GGUF linear; a built-in MTP's own matrices without the
+    // target head it reads; a separate DFlash drafter's block rows with the target's head.
+    {
+        namespace art     = ninferno::artifact;
+        const auto tensor = [](const char* id, art::Shape shape, const char* format,
+                               std::uint64_t bytes) {
+            art::TensorObject t;
+            t.id     = id;
+            t.shape  = std::move(shape);
+            t.format = format;
+            t.bytes  = bytes;
+            return art::Object{t};
+        };
+        const auto whole = [](std::size_t object) {
+            art::Binding b;
+            b.whole_object = true;
+            b.parts.push_back({.object = {.index = object}});
+            return b;
+        };
+        art::Directory dir;
+        dir.components["text"].config = {{"moe", {{"num_experts", 4}, {"num_experts_per_tok", 2}}}};
+        dir.components["mtp"].target  = "text";
+        dir.objects                   = {tensor("q", {8, 16}, "q8_g32_fp16", 128),
+                                         tensor("experts", {32, 16}, "ggml_q4_k", 512),
+                                         tensor("head", {32, 16}, "ggml_q6_k", 256),
+                                         tensor("mtp_q", {8, 16}, "q8_g32_fp16", 64)};
+        dir.bindings["text/layers/0/attn/q"]         = whole(0);
+        dir.uses[{"text/layers/0/attn/q", "text/x"}] = {.parameter = "text/layers/0/attn/q",
+                                                        .input     = "text/x"};
+        dir.uses[{"text/layers/0/attn/q", "text/y"}] = {.parameter = "text/layers/0/attn/q",
+                                                        .input     = "text/y"};
+        for (std::uint64_t i = 0; i < 4; ++i) {
+            const std::string p = "text/layers/0/mlp/experts/" + std::to_string(i) + "/up";
+            art::Binding b;
+            b.parts.push_back({.object = {.index = 1}, .begin = i * 128, .end = (i + 1) * 128});
+            dir.bindings[p]         = b;
+            dir.uses[{p, "text/x"}] = {.parameter = p, .input = "text/x"};
+        }
+        dir.bindings["text/output_head"]             = whole(2);
+        dir.uses[{"text/output_head", "text/final"}] = {.parameter = "text/output_head",
+                                                        .input     = "text/final"};
+        dir.uses[{"text/output_head", "mtp/final"}]  = {.parameter = "text/output_head",
+                                                        .input     = "mtp/final"};
+        dir.bindings["mtp/layers/0/q"]               = whole(3);
+        dir.uses[{"mtp/layers/0/q", "mtp/x"}] = {.parameter = "mtp/layers/0/q", .input = "mtp/x"};
+
+        art::Directory dflash;
+        dflash.components["text"].config           = {{"model_type", "dflash"}, {"block_size", 8}};
+        dflash.objects                             = {tensor("d_q", {10, 10}, "q8_g32_fp16", 100)};
+        dflash.bindings["text/layers/0/q"]         = whole(0);
+        dflash.uses[{"text/layers/0/q", "text/x"}] = {.parameter = "text/layers/0/q",
+                                                      .input     = "text/x"};
+        const art::Directory* separate[]           = {&dflash};
+
+        const auto facts = sp::artifact_round_facts(dir, separate);
+        expect(facts.has_value(), "an artifact's round facts read");
+        if (facts) {
+            const sp::PassFacts& t = facts->target;
+            expect(t.bytes == 384 && t.params == 640 && t.expert_bytes == 512 &&
+                       t.expert_params == 512 && t.experts == 4 && t.experts_used == 2,
+                   "the target: its matrices once, the head in, the experts apart by the config");
+            expect(t.linears.size() == 1 && t.linears[0].format == "gguf:Q6_K" &&
+                       t.linears[0].n == 32 && t.linears[0].k == 16 && t.linears[0].head,
+                   "the target's output head, a GGUF linear by its stored format");
+            const auto mtp = facts->drafters.find("mtp");
+            expect(mtp != facts->drafters.end() && mtp->second.pass.bytes == 64 &&
+                       mtp->second.pass.params == 128 && mtp->second.rows == 1 &&
+                       mtp->second.per_draft && mtp->second.head && mtp->second.head->bytes == 256,
+                   "the built-in MTP: its own matrices per draft, the target's head apart");
+            const auto df = facts->drafters.find("dflash");
+            expect(df != facts->drafters.end() && df->second.pass.bytes == 100 &&
+                       df->second.rows == 8 && !df->second.per_draft && df->second.head &&
+                       df->second.head->bytes == 256,
+                   "a separate DFlash drafter: its block's rows a round, the target's head");
+        }
+        // No target to read: nothing.
+        art::Directory empty;
+        expect(!sp::artifact_round_facts(empty).has_value(), "no target component: no facts");
+    }
     // A card nobody measured the pair on: the facts price its rounds, the lab card's measurement
     // raising them where it found rounds dearer than their bytes, and say so.
     {
@@ -1085,6 +1188,34 @@ int main() {
             break;
         }
         expect(!compared.empty(), "an MTP configuration of the Qwen pair is priced at two streams");
+        // A choice whose drafter the facts lack (an unreadable sidecar) is not served, so it
+        // bounds nothing: the MTP default keeps the table it has alone (Codex on #1319).
+        {
+            sp::RoundFacts mtp_only = *qwen.round_facts;
+            mtp_only.drafters.erase("dflash");
+            sp::Profile alone  = unheaded;
+            alone.thinking     = sp::Choice{};
+            alone.non_thinking = sp::Choice{};
+            alone.served.reset();
+            sp::Profile mixed          = alone;
+            mixed.thinking.config      = sp::SpecConfig::parse("dflash:7");
+            mixed.thinking.tok_s       = 2.0;
+            mixed.thinking.plain_tok_s = 1.0;
+            sp::price_load(alone, mtp_only, sp::card_rates(small), nullptr);
+            sp::price_load(mixed, mtp_only, sp::card_rates(small), nullptr);
+            expect(alone.overall.config.mode == sp::Mode::Mtp && alone.load.size() > 1 &&
+                       sp::load_label(mixed.load) == sp::load_label(alone.load),
+                   "a DFlash choice without its facts leaves the MTP table (" +
+                       sp::load_label(mixed.load) + " vs " + sp::load_label(alone.load) + ")");
+            sp::Profile none_run             = mixed;
+            none_run.overall                 = sp::Choice{};
+            none_run.joint_scale["dflash:7"] = {{2, 0.9}}; // a scale left from an earlier price
+            sp::price_load(none_run, mtp_only, sp::card_rates(small), nullptr);
+            expect(sp::load_label(none_run.load) == "2:0" && none_run.load_basis == "none" &&
+                       none_run.joint_scale.empty() && !sp::prices_two_streams(none_run),
+                   "no choice the Engine runs has its facts: unpriced 2:0, not an empty table (" +
+                       sp::load_label(none_run.load) + ", " + none_run.load_basis + ")");
+        }
     }
     // facts_load on its own (synthetic tables): at each count the depth whose gain times
     // R_1 / R_C is above 1, plain decode where none is (a product of exactly 1 included), and the

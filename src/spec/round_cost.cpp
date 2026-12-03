@@ -239,10 +239,7 @@ std::optional<double> round_cost(const RoundFacts& facts, const SpecConfig& conf
 std::int32_t verify_tile_rows(std::int32_t rows) noexcept {
     if (rows <= kPricedVerifyRows) { return std::max<std::int32_t>(rows, 0); }
     if (rows > kVerifyColumnRows) { return 0; }
-    std::int32_t tiles = (rows + kVerifyTokenTile - 1) / kVerifyTokenTile;
-    std::int32_t power = 1;
-    while (power < tiles) { power *= 2; }
-    return kVerifyTokenTile * power;
+    return kVerifyTokenTile * ((rows + kVerifyTokenTile - 1) / kVerifyTokenTile);
 }
 
 std::optional<double> joint_round_cost(const RoundFacts& facts, const SpecConfig& config,

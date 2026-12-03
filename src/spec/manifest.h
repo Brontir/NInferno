@@ -24,6 +24,7 @@
 //   3. nothing: the engine's model-free fallback (prompt lookup) or plain decode.
 
 #include "spec/profile.h"
+#include "spec/round_cost.h"
 
 #include <filesystem>
 #include <map>
@@ -99,6 +100,16 @@ struct ResolvedSpeculation {
     // configuration choice to weigh every drafter (product::subject_of_mode). Empty for a local
     // tune and where the profile drafts with every kind carried.
     std::vector<ResolvedSpeculation> other_kinds;
+    // A planned target's round facts (resolve_planned_speculation): the registry record its
+    // profile came from, else the nearest pair of a drafter kind it carries. The plan prices the
+    // load table with them before the artifact exists (spec::price_load); a start reads the
+    // artifact's own instead. nullopt for a resolved artifact.
+    std::optional<RoundFacts> planned_facts;
+    // The load table spec-tune --load measured for the resolved profile on this GPU's own class
+    // (published for that class, never another's; its default drafting with the same mode),
+    // whichever source resolved the profile. It stands over the price (#1315,
+    // product::price_or_measured); empty where the class measured none.
+    std::vector<LoadBound> class_load;
 
     [[nodiscard]] bool found() const noexcept { return !source.empty(); }
 };

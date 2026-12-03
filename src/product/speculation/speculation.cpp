@@ -3,6 +3,7 @@
 #include "artifact/reader.h"
 #include "product/choice/choice.h"
 #include "product/choice/choice_constants.h"
+#include "spec/artifact_round_facts.h"
 #include "spec/fingerprint.h"
 #include "spec/gpu_identity.h"
 #include "spec/manifest.h"
@@ -155,17 +156,8 @@ void default_for_builtin_drafter(const std::set<std::string>& components,
     spec::Choice choice;
     if (components.contains("mtp")) {
         choice.config = {.mode = spec::Mode::Mtp, .k = 3};
-        // From eight rows on, two drafts: Qwen3.6 35B on the RTX 5090 at C=8 (both
-        // orders) 1250-1258 tok/s at depth 2 against 1131-1158 at depth 3.
-        resolved.profile.load       = {{.lanes = 8, .depth = 2}};
-        resolved.profile.load_basis = "literal"; // one model and card's measurement, not facts
     } else if (components.contains("dflash2")) {
         choice.config = {.mode = spec::Mode::DFlash2, .k = 7};
-        // From two rows on, three drafts: Qwen3.8 27B Q3 (HF GGUF conversion) on the RTX 4080
-        // SUPER, no profile for the chip (both orders): C=4 depth 7 131 tok/s, plain 153,
-        // depth 5 155-160, depth 3 214-218; C=2 depth 7 149-158, depth 3 164-173.
-        resolved.profile.load       = {{.lanes = 2, .depth = 3}};
-        resolved.profile.load_basis = "literal";
     } else if (components.contains("dflash")) {
         choice.config = {.mode = spec::Mode::DFlash, .k = 7};
     } else {
@@ -181,6 +173,7 @@ void default_for_builtin_drafter(const std::set<std::string>& components,
     resolved.basis                    = "builtin";
     resolved.source                   = "the built-in " + choice.drafter + " drafter's default (" +
                       choice.config.label() + ", untuned on this GPU: spec-tune measures one)";
+    spec::set_unpriced_load(resolved.profile); // until the start prices it (price_resolved_load)
     spec::raise_foreign_floors(resolved.profile, resolved, resolved.notes);
 }
 
@@ -193,6 +186,153 @@ std::set<std::string> artifact_components(const std::filesystem::path& artifact)
         }
     } catch (const std::exception&) {}
     return components;
+}
+
+// No price for `resolved`'s table (`why`): this GPU class's measured table where it has one
+// (ResolvedSpeculation::class_load), else spec::set_unpriced_load; a note either way.
+void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string& why) {
+    if (!resolved.class_load.empty()) {
+        resolved.profile.load       = resolved.class_load;
+        resolved.profile.load_basis = "measured";
+        resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
+                                 " measured on this GPU class (no price: " + why + ")");
+        return;
+    }
+    spec::set_unpriced_load(resolved.profile);
+    resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) + ": " + why);
+}
+
+// price_load over `facts`; where it prices no joint verify of any choice the Engine runs at two
+// streams (spec::prices_two_streams: a DFlash drafter's block at C >= 2, DECISIONS 54), this GPU
+// class's measured table (ResolvedSpeculation::class_load: spec-tune --load, published for this
+// class, never another's) bounds it instead. The price decides wherever it prices (the analyzer the
+// one decision source, the published tables its exam): the #1315 A/B found a class table ahead of
+// it by 3 % (5070 Ti Gemma 4 26B, #1321) and one 17 % behind (3060 Gemma 4 12B, a table measured on
+// an older engine: 2:3,5:1 at C8 249 tok/s against the priced 2:3,5:2,9:0's 301). true when the
+// class table stood.
+bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
+                       const spec::CardRates& card, const spec::ProposalRows* rows) {
+    spec::price_load(resolved.profile, facts, card, rows);
+    if (spec::prices_two_streams(resolved.profile) || resolved.class_load.empty()) { return false; }
+    resolved.profile.load       = resolved.class_load;
+    resolved.profile.load_basis = "measured";
+    resolved.notes.push_back("load bounds " + spec::load_label(resolved.class_load) +
+                             " measured on this GPU class: the facts price no joint verify of its "
+                             "choices at two streams or more");
+    return true;
+}
+
+// One resolution's load table from `facts` (nullopt: none to price with; `why` says why) on `card`
+// (#1315): a named local tune's own measured table stays; else price_or_measured (the price, the
+// class's measured table where it prices nothing at two streams); with nothing to price with or no
+// known one-request gain, measured_or_unpriced. `whose` names the facts in the note.
+void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::RoundFacts>& facts,
+               const std::string& why, const spec::CardRates& card, const spec::ProposalRows* rows,
+               const std::string& whose) {
+    // Every choice it runs (overall, thinking, non-thinking): a profile whose default decodes
+    // plainly may draft in thinking (Codex on #1319); facts_load prices each.
+    const std::set<spec::Mode> modes = spec::drafting_modes(resolved.profile);
+    if (modes.empty()) { return; }
+    if (resolved.source.starts_with("local tune") && !resolved.profile.load.empty() &&
+        resolved.profile.load_basis == "measured") {
+        return;
+    }
+    if (!facts) { return measured_or_unpriced(resolved, why); }
+    if (std::none_of(modes.begin(), modes.end(),
+                     [&](spec::Mode m) { return facts->drafters.contains(spec::mode_name(m)); })) {
+        return measured_or_unpriced(resolved, "no round facts of its drafter kinds");
+    }
+    if (!card.known()) {
+        return measured_or_unpriced(resolved, "this GPU's rates are not in the facts table");
+    }
+    // A default whose one-request gain nobody measured (a built-in drafter's untuned default) has
+    // no gain to scale: nothing priced (its old 8:2 / 2:3 tables were literals).
+    const auto gained = [](const spec::Choice& c) {
+        return c.config.enabled() && c.tok_s > 0 && c.plain_tok_s > 0;
+    };
+    const spec::ServedChoices runs = spec::engine_runs(resolved.profile);
+    if (!gained(runs.overall) && !gained(runs.thinking) && !gained(runs.non_thinking)) {
+        return measured_or_unpriced(resolved, "no measured one-request gain of its choices");
+    }
+    try {
+        if (price_or_measured(resolved, *facts, card, rows)) { return; }
+        if (resolved.profile.load_basis == "none") {
+            return measured_or_unpriced(resolved,
+                                        "no choice it runs has its drafter's round facts");
+        }
+    } catch (const std::exception& e) {
+        return measured_or_unpriced(resolved, std::string("pricing: ") + e.what());
+    }
+    // The numbers behind it: the one-request gain and R_1 / R_C at its depth of the first choice
+    // the Engine runs that the facts priced (the default, else the thinking or other one).
+    const spec::Choice* first = &runs.overall;
+    for (const spec::Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
+        if (c->config.enabled() && facts->drafters.contains(spec::mode_name(c->config.mode))) {
+            first = c;
+            break;
+        }
+    }
+    const spec::Choice& def = *first;
+    std::string scales;
+    if (const auto it = resolved.profile.joint_scale.find(def.config.label());
+        it != resolved.profile.joint_scale.end()) {
+        for (const auto& [streams, scale] : it->second) {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%s%d:%.2f", scales.empty() ? "" : " ", streams, scale);
+            scales += buf;
+        }
+    }
+    char gain[32];
+    std::snprintf(gain, sizeof gain, "%.2f", def.speedup());
+    resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
+                             " from the joint verify's price on this card (" + whose + "; " +
+                             def.config.label() + " gains " + gain + " at one request, R1/RC " +
+                             (scales.empty() ? "unpriced" : scales) + ")");
+}
+
+// The load table of whatever resolved (#1315), the profile and each drafter kind it does not draft
+// with (other_kinds), by one rule (price_one): the joint verify priced on this card from the
+// artifact's own round facts (spec::artifact_round_facts: its target, its built-in drafter
+// components and the drafter artifacts attached beside it), the class's measured table over it.
+void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
+                         spec::ResolvedSpeculation& resolved) {
+    std::optional<spec::RoundFacts> facts;
+    std::string why =
+        "no round facts of a drafter it speculates with, in the artifact or beside it";
+    spec::ProposalRows rows;
+    try {
+        const artifact::Reader target(artifact);
+        std::vector<artifact::Reader> attached;
+        std::set<std::string> paths;
+        for (const auto* r : [&] {
+                 std::vector<const spec::ResolvedSpeculation*> all{&resolved};
+                 for (const auto& other : resolved.other_kinds) { all.push_back(&other); }
+                 return all;
+             }()) {
+            for (const auto& [name, path] : r->drafters) {
+                if (path.empty() || path.starts_with("component:") || !paths.insert(path).second) {
+                    continue;
+                }
+                // One unreadable drafter leaves its own kind unpriced, not the others.
+                try {
+                    attached.emplace_back(path);
+                } catch (const std::exception&) {}
+            }
+        }
+        std::vector<const artifact::Directory*> separate;
+        for (const auto& reader : attached) { separate.push_back(&reader.directory()); }
+        facts = spec::artifact_round_facts(target.directory(), separate);
+        rows  = spec::artifact_proposal_rows(target.directory());
+    } catch (const std::exception& e) {
+        facts.reset();
+        why = std::string("the artifact's round facts: ") + e.what();
+    }
+    const spec::CardRates card = spec::card_rates(gpu);
+    // The artifact's own head rows, an empty set where it has none (the full head).
+    price_one(resolved, facts, why, card, &rows, "the artifact's round facts");
+    for (auto& other : resolved.other_kinds) {
+        price_one(other, facts, why, card, &rows, "the artifact's round facts");
+    }
 }
 
 std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& artifact,
@@ -214,6 +354,7 @@ std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& ar
         default_for_builtin_drafter(artifact_components(artifact),
                                     proposal_head_drafters(artifact), resolved);
     }
+    price_resolved_load(artifact, gpu, resolved);
     return resolved;
 }
 
@@ -226,10 +367,11 @@ std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& ar
 // them (it chose configurations the Engine cannot run), else its own.
 spec::Profile engine_choices(const spec::Profile& profile, std::vector<std::string>* notes) {
     if (!profile.served) { return profile; }
-    spec::Profile out  = profile;
-    out.overall        = profile.served->overall;
-    out.non_thinking   = profile.served->non_thinking;
-    out.thinking       = profile.served->thinking;
+    spec::Profile out              = profile;
+    const spec::ServedChoices runs = spec::engine_runs(profile);
+    out.overall                    = runs.overall;
+    out.non_thinking               = runs.non_thinking;
+    out.thinking                   = runs.thinking;
     if (notes) {
         notes->push_back("the profile's served choices: the tune's best configurations the "
                          "Engine runs (it chose " +
@@ -388,21 +530,18 @@ std::vector<spec::LoadBound> facts_load_as(const spec::Profile& priced, const sp
 // in place of `shown`'s choices (a shallower depth of one of its drafters, or its fit fallback),
 // from `shown`'s table. Under a bound of d at C streams a choice runs min(d, its own depth), so a
 // table shows a depth at C only where the choices it bounded ran that depth there.
-//   - Where the root profile's table is derived from the facts (`root_basis`, the profile the
-//     user's subject resolved, not `shown`'s label: a fit fallback whose gain is not known has its
-//     table cut and labelled literal, and a shallower depth of it with a measured gain is still a
-//     facts profile's, #760), the table is derived again for `out` (as subject_of_mode does), with
-//     `gain` as its configuration's one-request gain; where that gain is not known, as below.
-//   - Otherwise (measured, a literal, or facts without the gain) a bound stays while `out` runs
-//     under it the depth that the bounded choices of its drafter (mode and head) ran there,
-//     min(d, own) == min(d, their deepest); from the first bound where it would run another depth
-//     (a shallower depth under a bound of its parent's depth or deeper), nothing showed it to gain
-//     there: plain decode from that count on, and the table is a literal (load_basis), its bounds
-//     before the cut `shown`'s. A table kept whole keeps `shown`'s basis: `out` runs every depth
-//     the bounded choices ran under it. A drafter (or head) none of the bounded choices drafts
-//     with: one request speculates, two or more decode plainly (as subject_of_mode). Counts below
-//     the first bound are left unbounded, as for `shown`: a measured table starts at two streams,
-//     and a literal's first bound (stand_in_load's cap) is not a depth's. No table stays none.
+//   - Where the root profile's table is priced from the facts (`root_basis`, the profile the
+//     user's subject resolved: every source but a named local tune's measured table, #1315), the
+//     table is priced again for `out` (as subject_of_mode does), with `gain` as its
+//     configuration's one-request gain; where that gain is not known, as below.
+//   - Otherwise (a local tune's measured table, or facts without the gain) a bound stays while
+//     `out` runs under it the depth that the bounded choices of its drafter (mode and head) ran
+//     there, min(d, own) == min(d, their deepest); from the first bound where it would run another
+//     depth (a shallower depth under a bound of its parent's depth or deeper), nothing showed it
+//     to gain there: plain decode from that count on, its bounds before the cut `shown`'s, basis
+//     none. A drafter (or head) none of the bounded choices drafts with: spec::set_unpriced_load.
+//     Counts below the first bound are left unbounded, as for `shown`: a measured table starts at
+//     two streams.
 void load_for(const spec::Profile& shown, spec::Profile& out, std::optional<double> gain,
               std::string_view root_basis) {
     out.load_basis = shown.load_basis;
@@ -427,14 +566,15 @@ void load_for(const spec::Profile& shown, spec::Profile& out, std::optional<doub
         }
     }
     if (deepest == 0 || !runs.enabled()) {
-        out.load       = {spec::LoadBound{.lanes = 2, .depth = 0}};
-        out.load_basis = "literal";
+        spec::set_unpriced_load(out);
         return;
     }
     for (const spec::LoadBound& bound : shown.load) {
         if (bound.depth != 0 && std::min(bound.depth, runs.k) != std::min(bound.depth, deepest)) {
+            // Cut: its plain tail was never measured or priced, so the table is no price
+            // (pool_head_gain reads only a measured or priced one).
+            out.load_basis = "none";
             out.load.push_back(spec::LoadBound{.lanes = bound.lanes, .depth = 0});
-            out.load_basis = "literal";
             return;
         }
         out.load.push_back(bound);
@@ -478,10 +618,21 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
     return out;
 }
 
-void apply_builtin_default(SpeculationSubject& subject) {
-    if (subject.resolved && !subject.resolved->found()) {
-        default_for_builtin_drafter(subject.components, subject.proposal_drafters,
-                                    *subject.resolved);
+void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu) {
+    if (!subject.resolved) { return; }
+    auto& resolved = *subject.resolved;
+    if (!resolved.found()) {
+        default_for_builtin_drafter(subject.components, subject.proposal_drafters, resolved);
+    }
+    // The planned target's load tables by the same rule as a start's (price_one), on the registry
+    // record's round facts of this model until the artifact exists.
+    const spec::CardRates card = spec::card_rates(gpu);
+    const std::string why      = "no registry pair of this model prices its joint verify; the "
+                                 "start prices it from the artifact's facts";
+    const std::string whose = "the registry pair's round facts; the artifact's own once converted";
+    price_one(resolved, resolved.planned_facts, why, card, nullptr, whose);
+    for (auto& other : resolved.other_kinds) {
+        price_one(other, other.planned_facts, why, card, nullptr, whose);
     }
 }
 
@@ -538,8 +689,7 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
     if (p.load_basis == "facts") {
         p.load = spec::facts_load(p);
     } else if (tuned != mode && !p.load.empty()) {
-        p.load       = {spec::LoadBound{.lanes = 2, .depth = 0}};
-        p.load_basis = "literal";
+        spec::set_unpriced_load(p);
     }
     return subject;
 }
@@ -848,8 +998,8 @@ std::optional<double> pool_head_gain(const spec::Profile& priced, const ServedSp
                                      std::uint32_t streams) {
     spec::SpecConfig at = head.menu.primary.config;
     if (!at.enabled() || streams == 0) { return std::nullopt; }
-    // A literal or stand-in table's depths are no price (DECISIONS 80): only a table the facts
-    // derived or the lab measured.
+    // An unpriced table's depths are no price (DECISIONS 80): only a table the facts priced or
+    // the lab measured.
     if (head.load_basis != "facts" && head.load_basis != "measured") { return std::nullopt; }
     // The last bound at or below these streams, as the Engine reads its load table.
     for (const SpeculationLoad& bound : head.engine.load) {
@@ -947,10 +1097,8 @@ std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& 
     // Its load table from the facts where the profile's table is derived from them (load_basis
     // "facts", as load_for derives a shallower depth's and the fit fallback's) and the profile
     // prices the head's configuration (its one-request gain measured, its joint verify priced:
-    // Profile::joint_scale); else the built-in literal stays, labelled
-    // (default_for_builtin_drafter). A measured or literal table at home is not derived again,
-    // though the lab's record prices its joint verify too: those keep their tables (load_for,
-    // subject_of_mode), so the head's stays the built-in one. The profile that prices it is the
+    // Profile::joint_scale); else it stays unpriced (spec::set_unpriced_load, as
+    // default_for_builtin_drafter leaves it). The profile that prices it is the
     // one that measured the model's MTP (head_priced_profile: the subject's own, else its own
     // resolution of MTP).
     const spec::Profile& priced = head_priced_profile(subject);
