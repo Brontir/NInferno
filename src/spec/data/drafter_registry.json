@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 277,
+  "version": 279,
   "published": "2026-12-03",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -7772,6 +7772,91 @@
           ],
           "load_measured_on": "ggml-org/gpt-oss-20b-GGUF --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:26:58Z",
           "revision": "d36a30e39183"
+        },
+        {
+          "applies_to": [],
+          "default": {
+            "acceptance": 0.3745111980092428,
+            "config": "dflash:7",
+            "drafter": "dflash",
+            "floor_tokens_per_round": 2.3747873109798303,
+            "plain_tok_s": 152.50289340971528,
+            "speedup": 1.336866657142797,
+            "tok_s": 203.87603331725035,
+            "tokens_per_round": 3.580526638089406
+          },
+          "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+          "gpu_class": "ad103",
+          "measured_on": "openai/gpt-oss-20b --with-drafters artifact, NVIDIA GeForce RTX 4070 Ti SUPER, built-in corpus",
+          "measured_at": "2026-12-03",
+          "non_thinking": {
+            "acceptance": 0.5877788554801164,
+            "config": "dflash:3",
+            "drafter": "dflash",
+            "floor_tokens_per_round": 2.03714490485117,
+            "plain_tok_s": 152.50977514872957,
+            "speedup": 1.3191580516551216,
+            "tok_s": 201.18449784355877,
+            "tokens_per_round": 2.752711496746204
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.6298068988281895,
+              "config": "dflash:3",
+              "drafter": "dflash",
+              "floor_tokens_per_round": 2.0372309067366428,
+              "plain_tok_s": 152.50289340971528,
+              "speedup": 1.3289327677674436,
+              "tok_s": 202.6660922315164,
+              "tokens_per_round": 2.8798029556650246
+            },
+            "non_thinking": {
+              "acceptance": 0.5877788554801164,
+              "config": "dflash:3",
+              "drafter": "dflash",
+              "floor_tokens_per_round": 2.03714490485117,
+              "plain_tok_s": 152.50977514872957,
+              "speedup": 1.3191580516551216,
+              "tok_s": 201.18449784355877,
+              "tokens_per_round": 2.752711496746204
+            },
+            "thinking": {
+              "acceptance": 0.4833948339483395,
+              "config": "dflash:7",
+              "drafter": "dflash",
+              "floor_tokens_per_round": 2.406573456989556,
+              "plain_tok_s": 152.3722582674472,
+              "speedup": 1.8112783328156172,
+              "tok_s": 275.9885699220124,
+              "tokens_per_round": 4.358974358974359
+            }
+          },
+          "source": "spec-tune 2026-12-03T13:02:23Z (ninferno-spec-1, 174 s)",
+          "thinking": {
+            "acceptance": 0.4833948339483395,
+            "config": "dflash:7",
+            "drafter": "dflash",
+            "floor_tokens_per_round": 2.406573456989556,
+            "plain_tok_s": 152.3722582674472,
+            "speedup": 1.8112783328156172,
+            "tok_s": 275.9885699220124,
+            "tokens_per_round": 4.358974358974359
+          },
+          "requires": [
+            "dflash"
+          ],
+          "load": [
+            {
+              "depth": 3,
+              "lanes": 2
+            },
+            {
+              "depth": 2,
+              "lanes": 5
+            }
+          ],
+          "load_measured_on": "openai/gpt-oss-20b --with-drafters artifact, NVIDIA GeForce RTX 4070 Ti SUPER, built-in corpus, context 8192, NVIDIA GeForce RTX 4070 Ti SUPER, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:13:53Z",
+          "revision": "ee5437968b65"
         }
       ]
     },
