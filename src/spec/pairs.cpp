@@ -1027,7 +1027,9 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     if (!runs.overall.config.enabled() && !runs.thinking.config.enabled() &&
         !runs.non_thinking.config.enabled()) {
         // No choice the Engine runs has its drafter's facts: nothing to price (an empty table
-        // would bound nothing).
+        // would bound nothing; no scales left from an earlier price).
+        profile.joint_scale.clear();
+        profile.plain_step_scale.clear();
         set_unpriced_load(profile);
         return;
     }

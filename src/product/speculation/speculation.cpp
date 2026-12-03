@@ -256,6 +256,10 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     }
     try {
         if (price_or_measured(resolved, *facts, card, rows)) { return; }
+        if (resolved.profile.load_basis == "none") {
+            return measured_or_unpriced(resolved,
+                                        "no choice it runs has its drafter's round facts");
+        }
     } catch (const std::exception& e) {
         return measured_or_unpriced(resolved, std::string("pricing: ") + e.what());
     }
