@@ -40,6 +40,13 @@ BUILD_ROOT=${NINFERNO_BUILD_ROOT:-$ROOT}
 NAME=ninferno-$VERSION-linux-x86_64
 STAGE=$OUT/$NAME
 ARCHIVE=ninferno-linux-x86_64.tar.gz  # a stable name: releases/latest/download/<name>
+# A finished package holds the dispatcher as bin/ninferno-serve. A resumed run (an engine staged
+# from another machine's build, or a run again over a finished one) takes it back as the
+# .dispatch file the build loop's resume conditions look for.
+if [ "${NINFERNO_PACKAGE_RESUME:-0}" = 1 ] && [ -f "$STAGE/bin/ninferno-serve" ] &&
+  [ ! -f "$STAGE/bin/ninferno-serve.dispatch" ]; then
+  mv "$STAGE/bin/ninferno-serve" "$STAGE/bin/ninferno-serve.dispatch"
+fi
 CUDA70=${NINFERNO_CUDA70:-$(ls -d /usr/local/cuda-12.8 2>/dev/null || true)}
 [ -x "$CUDA70/bin/nvcc" ] || CUDA70=""
 # Volta is in every release unless NINFERNO_ARCHS leaves it out: a missing CUDA 12.8 stops here,
@@ -249,10 +256,17 @@ echo "{\"engines\": [$engines]}" > "$STAGE/share/ninferno/engines.json"
 system_lib='^(linux-vdso|ld-linux|libc|libm|libdl|librt|libpthread|libresolv|libutil|libcuda|libnvidia)[.-]'
 mkdir -p "$STAGE/lib"
 for exe in "$STAGE"/bin/*; do
+  # ELF programs only: a resumed package's bin/ already holds the shell scripts installed below
+  # (ninferno-start, ninferno-kit, ninferno-update), and ldd on one exits 1, which pipefail and
+  # set -e turn into a silent stop.
+  [ "$(head -c 4 "$exe")" = $'\x7fELF' ] || continue
   LD_LIBRARY_PATH="$FFMPEG/lib" ldd "$exe" 2> /dev/null | awk '$2 == "=>" && $3 ~ /^\// {print $3}'
 done | sort -u | while read -r lib; do
   base=$(basename "$lib")
   [[ $base =~ $system_lib ]] && continue
+  # A resumed package (NINFERNO_PACKAGE_RESUME) keeps lib/ and its binaries' run path: ldd then
+  # resolves to the staged copy itself, which is already in place.
+  [ "$lib" -ef "$STAGE/lib/$base" ] && continue
   cp -L "$lib" "$STAGE/lib/$base"
 done
 # Every FFmpeg library in lib/ is the one ffmpeg.sh built (a binary linked against another
