@@ -19,8 +19,9 @@ A row's flags are the server flags it was measured with; speculation is named ex
 (--spec, --draft-tokens) where the row's flags left it to the server's default, so a changed default
 does not change the setting (the server then reports the drafter as explicit, and
 tools/spec_gate.py leaves the row out). With plan --default-spec such a row is measured with the
-default instead: the automatic decision, as the gate pairs it with its --spec none twin. The row
-keeps its spec and draft_tokens labels (its key); what the decision ran is its served_speculation. Only NInferno's own rows (engine "ninferno") are planned.
+default instead: the automatic decision, as the gate pairs it with its --spec none twin. It is
+planned under the old row's spec and draft_tokens labels (its key), and merge then labels it with
+what its server ran (served_speculation.config), so the pages name and reproduce that setting. Only NInferno's own rows (engine "ninferno") are planned.
 """
 import argparse
 import json
@@ -131,6 +132,24 @@ def plan(args):
     print("\n".join(out))
 
 
+def served_labels(r):
+    """A row that left speculation to the default (plan --default-spec) carries, once merged, the
+    labels of what its server ran (served_speculation.config: "dflash:7", "mtp:3" or "plain"), so the
+    pages name that setting and reproduce it; it replaced the old row by the labels it was planned
+    with."""
+    served = r.get("served_speculation") or {}
+    config = served.get("config")
+    if "--spec" in shlex.split(r.get("flags") or "") or served.get("selection") == "explicit" or not config:
+        return r
+    out = dict(r)
+    if config == "plain":
+        out["spec"], out["draft_tokens"] = "none", None
+    else:
+        spec, _, depth = config.partition(":")
+        out["spec"], out["draft_tokens"] = spec, int(depth) if depth.isdigit() else r.get("draft_tokens")
+    return out
+
+
 def merge(args):
     old = load(args.jsonl)
     new = [r for r in load(args.new) if r.get("metric") in SPEED]
@@ -141,7 +160,7 @@ def merge(args):
             replaced += 1
             continue
         kept.append(r)
-    added = list(fresh.values())
+    added = [served_labels(r) for r in fresh.values()]
     Path(args.jsonl).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept + added),
                                 encoding="utf-8", newline="\n")
     print(f"perf_refresh.py: {replaced} rows replaced, {len(added) - replaced} new, {len(kept) + len(added)} rows")
