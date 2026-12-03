@@ -210,7 +210,7 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 // against the priced 2:4,9:0, 551 / 722 / 949 against 531 / 700 / 924 tok/s at C2 / C4 / C8), and
 // the facts price no joint verify of a DFlash block at C >= 2 (DECISIONS 54). true when it stood.
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
-                       const spec::CardRates& card, const spec::ProposalRows& rows) {
+                       const spec::CardRates& card, const spec::ProposalRows* rows) {
     const std::vector<spec::LoadBound> measured = resolved.class_load;
     spec::price_load(resolved.profile, facts, card, rows);
     if (measured.empty()) { return false; }
@@ -227,26 +227,33 @@ bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFac
 // measured table over the price); with nothing to price with or no known one-request gain,
 // measured_or_unpriced. `whose` names the facts in the note.
 void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::RoundFacts>& facts,
-               const std::string& why, const spec::CardRates& card, const spec::ProposalRows& rows,
+               const std::string& why, const spec::CardRates& card, const spec::ProposalRows* rows,
                const std::string& whose) {
-    if (!resolved.found() && !resolved.profile.overall.config.enabled()) { return; }
+    // Every choice it runs (overall, thinking, non-thinking): a profile whose default decodes
+    // plainly may draft in thinking (Codex on #1319); facts_load prices each.
+    const std::set<spec::Mode> modes = spec::drafting_modes(resolved.profile);
+    if (modes.empty()) { return; }
     if (resolved.source.starts_with("local tune") && !resolved.profile.load.empty() &&
         resolved.profile.load_basis == "measured") {
         return;
     }
     if (!facts) { return measured_or_unpriced(resolved, why); }
-    if (!facts->drafters.contains(spec::mode_name(resolved.profile.overall.config.mode))) {
-        return measured_or_unpriced(resolved, "no round facts of its drafter kind (" +
-                                                  resolved.profile.overall.config.label() + ")");
+    if (std::none_of(modes.begin(), modes.end(), [&](spec::Mode m) {
+            return facts->drafters.contains(spec::mode_name(m));
+        })) {
+        return measured_or_unpriced(resolved, "no round facts of its drafter kinds");
     }
     if (!card.known()) {
         return measured_or_unpriced(resolved, "this GPU's rates are not in the facts table");
     }
     // A default whose one-request gain nobody measured (a built-in drafter's untuned default) has
     // no gain to scale: nothing priced (its old 8:2 / 2:3 tables were literals).
-    if (!(resolved.profile.overall.tok_s > 0 && resolved.profile.overall.plain_tok_s > 0)) {
-        return measured_or_unpriced(resolved, "no measured one-request gain of " +
-                                                  resolved.profile.overall.config.label());
+    const auto gained = [](const spec::Choice& c) {
+        return c.config.enabled() && c.tok_s > 0 && c.plain_tok_s > 0;
+    };
+    const auto& p = resolved.profile;
+    if (!gained(p.overall) && !gained(p.thinking) && !gained(p.non_thinking)) {
+        return measured_or_unpriced(resolved, "no measured one-request gain of its choices");
     }
     try {
         if (price_or_measured(resolved, *facts, card, rows)) { return; }
@@ -310,9 +317,10 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
         why = std::string("the artifact's round facts: ") + e.what();
     }
     const spec::CardRates card = spec::card_rates(gpu);
-    price_one(resolved, facts, why, card, rows, "the artifact's round facts");
+    // The artifact's own head rows, an empty set where it has none (the full head).
+    price_one(resolved, facts, why, card, &rows, "the artifact's round facts");
     for (auto& other : resolved.other_kinds) {
-        price_one(other, facts, why, card, rows, "the artifact's round facts");
+        price_one(other, facts, why, card, &rows, "the artifact's round facts");
     }
 }
 
@@ -610,9 +618,9 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
     const std::string why      = "no registry pair of this model prices its joint verify; the "
                                  "start prices it from the artifact's facts";
     const std::string whose = "the registry pair's round facts; the artifact's own once converted";
-    price_one(resolved, resolved.planned_facts, why, card, {}, whose);
+    price_one(resolved, resolved.planned_facts, why, card, nullptr, whose);
     for (auto& other : resolved.other_kinds) {
-        price_one(other, other.planned_facts, why, card, {}, whose);
+        price_one(other, other.planned_facts, why, card, nullptr, whose);
     }
 }
 

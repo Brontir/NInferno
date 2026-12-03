@@ -988,9 +988,9 @@ std::vector<LoadBound> facts_load(const Profile& p) {
 }
 
 void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
-                const ProposalRows& rows) {
+                const ProposalRows* rows) {
     const Profile tune = profile; // its measurements' launch counts, where it holds any
-    price_joint(profile, facts, tune, card, rows.empty() ? nullptr : &rows);
+    price_joint(profile, facts, tune, card, rows);
     profile.load       = facts_load(profile);
     profile.load_basis = "facts";
 }
@@ -1516,7 +1516,7 @@ std::vector<LoadExamRow> load_exam(const Registry& registry) {
                 continue;
             }
             Profile priced = measured;
-            price_load(priced, *facts->round_facts, card, {});
+            price_load(priced, *facts->round_facts, card, nullptr);
             row.target_bits = facts->target_bits;
             row.priced      = priced.load;
             out.push_back(row);

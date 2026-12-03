@@ -145,10 +145,11 @@ struct RoundCostEstimate {
 // artifact's own, spec/artifact_round_facts.h, or a measured pair's) priced on `card`'s rates at
 // C = 2..kPricedStreams streams (Profile::joint_scale, plain_step_scale; the launch counts where
 // `profile`'s measurements hold them), and facts_load over it. load_basis "facts". `rows`: the
-// artifact's proposal head on this card (empty: none). Without `card`'s rates nothing is priced
+// artifact's proposal head rows on this card (an empty set: it has none, the full head; nullptr:
+// no artifact, the tune's own rows for a "+head" configuration). Without `card`'s rates nothing is priced
 // and the table is plain decode from two streams (facts_load of no price).
 void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
-                const ProposalRows& rows);
+                const ProposalRows* rows);
 
 // The exam of price_load against the lab's measured tables (#1315): every published profile with a
 // load table (spec-tune --load on its GPU class), the table priced for that class's lab board from
