@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 293,
+  "version": 299,
   "published": "2026-12-03",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -3560,76 +3560,91 @@
         {
           "applies_to": [],
           "default": {
-            "acceptance": 0.4914349276974416,
+            "acceptance": 0.49870626617167285,
             "config": "dflash2:7",
             "drafter": "dflash2",
-            "floor_tokens_per_round": 1.6559583062565328,
-            "plain_tok_s": 24.9255309263025,
-            "speedup": 2.6519131722590834,
-            "tok_s": 66.10034378901275,
-            "tokens_per_round": 4.388036809815951
+            "floor_tokens_per_round": 1.503617550161888,
+            "plain_tok_s": 24.813056296086707,
+            "speedup": 2.5999131236825916,
+            "tok_s": 64.51179070287078,
+            "tokens_per_round": 4.4284609435421505
           },
           "gpu": "NVIDIA GeForce RTX 4060 Ti",
           "gpu_class": "ad106",
-          "measured_on": "Qwen3.8-27B-IQ3-dflash2.ninferno, context 8192, kv int8, NVIDIA GeForce RTX 4060 Ti, greedy, built-in corpus",
-          "measured_at": "2026-10-11",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus",
+          "measured_at": "2026-12-03",
           "non_thinking": {
-            "acceptance": 0.4685209860093271,
+            "acceptance": 0.457801766437684,
             "config": "dflash2:7",
             "drafter": "dflash2",
-            "floor_tokens_per_round": 1.6555962144839642,
-            "plain_tok_s": 24.927502303604175,
-            "speedup": 2.589859818167477,
-            "tok_s": 64.55873658338167,
-            "tokens_per_round": 4.222222222222222
+            "floor_tokens_per_round": 1.5033030891759724,
+            "plain_tok_s": 24.813988349283157,
+            "speedup": 2.569507874587482,
+            "tok_s": 63.759738463405114,
+            "tokens_per_round": 4.144943820224719
           },
           "portable": {
             "default": {
-              "acceptance": 0.4914349276974416,
+              "acceptance": 0.49870626617167285,
               "config": "dflash2:7",
               "drafter": "dflash2",
-              "floor_tokens_per_round": 1.6559583062565328,
-              "plain_tok_s": 24.9255309263025,
-              "speedup": 2.6519131722590834,
-              "tok_s": 66.10034378901275,
-              "tokens_per_round": 4.388036809815951
+              "floor_tokens_per_round": 1.503617550161888,
+              "plain_tok_s": 24.813056296086707,
+              "speedup": 2.5999131236825916,
+              "tok_s": 64.51179070287078,
+              "tokens_per_round": 4.4284609435421505
             },
             "non_thinking": {
-              "acceptance": 0.4685209860093271,
+              "acceptance": 0.457801766437684,
               "config": "dflash2:7",
               "drafter": "dflash2",
-              "floor_tokens_per_round": 1.6555962144839642,
-              "plain_tok_s": 24.927502303604175,
-              "speedup": 2.589859818167477,
-              "tok_s": 64.55873658338167,
-              "tokens_per_round": 4.222222222222222
+              "floor_tokens_per_round": 1.5033030891759724,
+              "plain_tok_s": 24.813988349283157,
+              "speedup": 2.569507874587482,
+              "tok_s": 63.759738463405114,
+              "tokens_per_round": 4.144943820224719
             },
             "thinking": {
-              "acceptance": 0.5375083724045546,
+              "acceptance": 0.5888288288288288,
               "config": "dflash2:7",
               "drafter": "dflash2",
-              "floor_tokens_per_round": 1.6565639113004142,
-              "plain_tok_s": 24.9196186648167,
-              "speedup": 2.8572267100620135,
-              "tok_s": 71.20100005367416,
-              "tokens_per_round": 4.723897911832947
+              "floor_tokens_per_round": 1.5095878236648654,
+              "plain_tok_s": 24.795360579443408,
+              "speedup": 3.353256206826617,
+              "tok_s": 83.14519676352263,
+              "tokens_per_round": 5.054590570719603
             }
           },
-          "source": "spec-tune 2026-10-11T14:32:49Z (ninferno-spec-1, 688 s)",
+          "source": "spec-tune 2026-12-03T13:43:06Z (ninferno-spec-1, 1052 s)",
           "thinking": {
-            "acceptance": 0.5375083724045546,
+            "acceptance": 0.5888288288288288,
             "config": "dflash2:7",
             "drafter": "dflash2",
-            "floor_tokens_per_round": 1.6565639113004142,
-            "plain_tok_s": 24.9196186648167,
-            "speedup": 2.8572267100620135,
-            "tok_s": 71.20100005367416,
-            "tokens_per_round": 4.723897911832947
+            "floor_tokens_per_round": 1.5095878236648654,
+            "plain_tok_s": 24.795360579443408,
+            "speedup": 3.353256206826617,
+            "tok_s": 83.14519676352263,
+            "tokens_per_round": 5.054590570719603
           },
           "requires": [
             "dflash2"
           ],
-          "revision": "5213cc996c99"
+          "load": [
+            {
+              "depth": 3,
+              "lanes": 2
+            },
+            {
+              "depth": 7,
+              "lanes": 3
+            },
+            {
+              "depth": 2,
+              "lanes": 5
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T14:27:12Z",
+          "revision": "d9cb46285f61"
         },
         {
           "applies_to": [],
@@ -4786,71 +4801,71 @@
         {
           "applies_to": [],
           "default": {
-            "acceptance": 0.5525517605169458,
-            "config": "dflash:5",
+            "acceptance": 0.5549828178694158,
+            "config": "dflash:5+head",
             "drafter": "dflash",
-            "floor_tokens_per_round": 2.0283379357385614,
-            "plain_tok_s": 111.66567373229472,
-            "speedup": 1.8097930624781653,
-            "tok_s": 202.09176163765727,
-            "tokens_per_round": 3.734986945169713
+            "floor_tokens_per_round": 1.9631047213489907,
+            "plain_tok_s": 109.67846825873868,
+            "speedup": 1.6883767176548872,
+            "tok_s": 185.17857223610494,
+            "tokens_per_round": 3.7444444444444445
           },
           "gpu": "NVIDIA GeForce RTX 4060 Ti",
           "gpu_class": "ad106",
-          "measured_on": "Qwen3.6-35B-A3B-IQ3-dflash.ninferno, context 8192, kv int8, NVIDIA GeForce RTX 4060 Ti, greedy, built-in corpus",
-          "measured_at": "2026-10-20",
+          "measured_on": "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus",
+          "measured_at": "2026-12-03",
           "non_thinking": {
-            "acceptance": 0.48388298863424634,
-            "config": "dflash:5",
+            "acceptance": 0.48913450730610714,
+            "config": "dflash:5+head",
             "drafter": "dflash",
-            "floor_tokens_per_round": 2.018987130745831,
-            "plain_tok_s": 111.66975523972478,
-            "speedup": 1.7028094873223025,
-            "tok_s": 190.15231866916275,
-            "tokens_per_round": 3.39134438305709
+            "floor_tokens_per_round": 1.962550997300434,
+            "plain_tok_s": 109.67832821954518,
+            "speedup": 1.6652982714945928,
+            "tok_s": 182.6471304044252,
+            "tokens_per_round": 3.4198331788693235
           },
           "portable": {
             "default": {
-              "acceptance": 0.5525517605169458,
-              "config": "dflash:5",
+              "acceptance": 0.682627269490922,
+              "config": "dflash:3+head",
               "drafter": "dflash",
-              "floor_tokens_per_round": 2.0283379357385614,
-              "plain_tok_s": 111.66567373229472,
-              "speedup": 1.8097930624781653,
-              "tok_s": 202.09176163765727,
-              "tokens_per_round": 3.734986945169713
+              "floor_tokens_per_round": 1.6856658006765064,
+              "plain_tok_s": 109.67846825873868,
+              "speedup": 1.6562421722714673,
+              "tok_s": 181.65410452026052,
+              "tokens_per_round": 3.0377258235919236
             },
             "non_thinking": {
-              "acceptance": 0.48388298863424634,
-              "config": "dflash:5",
+              "acceptance": 0.6217481789802289,
+              "config": "dflash:3+head",
               "drafter": "dflash",
-              "floor_tokens_per_round": 2.018987130745831,
-              "plain_tok_s": 111.66975523972478,
-              "speedup": 1.7028094873223025,
-              "tok_s": 190.15231866916275,
-              "tokens_per_round": 3.39134438305709
+              "floor_tokens_per_round": 1.6853333362421594,
+              "plain_tok_s": 109.67832821954518,
+              "speedup": 1.6402373017391967,
+              "tok_s": 179.89848513809278,
+              "tokens_per_round": 2.8541505042668733
             },
             "thinking": {
-              "acceptance": 0.6112759643916914,
-              "config": "dflash:7",
+              "acceptance": 0.47653631284916204,
+              "config": "dflash:11+head",
               "drafter": "dflash",
-              "floor_tokens_per_round": 2.236450446794481,
-              "plain_tok_s": 111.65343099994777,
-              "speedup": 2.332889294205444,
-              "tok_s": 260.4750938410844,
-              "tokens_per_round": 5.2148337595907925
+              "floor_tokens_per_round": 2.412775680940702,
+              "plain_tok_s": 109.68112907136249,
+              "speedup": 2.531434844683281,
+              "tok_s": 277.65063193545143,
+              "tokens_per_round": 6.107784431137724
             }
           },
-          "source": "spec-tune 2026-10-11T14:27:13Z (ninferno-spec-1, 344 s)",
+          "source": "spec-tune 2026-12-03T13:30:03Z (ninferno-spec-1, 196 s)",
           "thinking": {
-            "acceptance": 0.45601291364003227,
-            "config": "dflash:11",
+            "acceptance": 0.47653631284916204,
+            "config": "dflash:11+head",
             "drafter": "dflash",
-            "floor_tokens_per_round": 2.5024911169682813,
-            "plain_tok_s": 111.65343099994777,
-            "speedup": 2.369731711704893,
-            "tok_s": 264.5886761612304,
-            "tokens_per_round": 5.9273255813953485
+            "floor_tokens_per_round": 2.412775680940702,
+            "plain_tok_s": 109.68112907136249,
+            "speedup": 2.531434844683281,
+            "tok_s": 277.65063193545143,
+            "tokens_per_round": 6.107784431137724
           },
           "requires": [
             "dflash"
@@ -4865,8 +4880,8 @@
               "lanes": 3
             }
           ],
-          "load_measured_on": "Qwen3.6-35B-A3B-IQ3-dflash.ninferno, context 8192, kv int8, NVIDIA GeForce RTX 4060 Ti, load 2,3,4, temperature 1.0, thinking on, built-in corpus, NVIDIA GeForce RTX 4060 Ti, C 2,3,4, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-20T13:09:01Z",
-          "revision": "bea23c27d393"
+          "load_measured_on": "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:43:03Z",
+          "revision": "2f735efd891c"
         },
         {
           "applies_to": [],
@@ -6484,10 +6499,10 @@
             "acceptance": 0.467163239613932,
             "config": "dflash:7",
             "drafter": "dflash",
-            "floor_tokens_per_round": 1.422761663565032,
-            "plain_tok_s": 21.67153103340893,
-            "speedup": 2.724066805246767,
-            "tok_s": 59.03469830698443,
+            "floor_tokens_per_round": 1.4223459913310383,
+            "plain_tok_s": 21.67890827173584,
+            "speedup": 2.7248971148057746,
+            "tok_s": 59.07279460179203,
             "tokens_per_round": 4.1944045911047345
           },
           "gpu": "NVIDIA GeForce RTX 4060 Ti",
@@ -6498,10 +6513,10 @@
             "acceptance": 0.4495068107092532,
             "config": "dflash:7",
             "drafter": "dflash",
-            "floor_tokens_per_round": 1.4228017292069872,
-            "plain_tok_s": 21.671802399935284,
-            "speedup": 2.7049662481916847,
-            "tok_s": 58.6214940293045,
+            "floor_tokens_per_round": 1.4224430394522014,
+            "plain_tok_s": 21.679043890746573,
+            "speedup": 2.7057013728267902,
+            "tok_s": 58.657018816765245,
             "tokens_per_round": 4.060767590618337
           },
           "portable": {
@@ -6509,42 +6524,42 @@
               "acceptance": 0.467163239613932,
               "config": "dflash:7",
               "drafter": "dflash",
-              "floor_tokens_per_round": 1.422761663565032,
-              "plain_tok_s": 21.67153103340893,
-              "speedup": 2.724066805246767,
-              "tok_s": 59.03469830698443,
+              "floor_tokens_per_round": 1.4223459913310383,
+              "plain_tok_s": 21.67890827173584,
+              "speedup": 2.7248971148057746,
+              "tok_s": 59.07279460179203,
               "tokens_per_round": 4.1944045911047345
             },
             "non_thinking": {
               "acceptance": 0.4495068107092532,
               "config": "dflash:7",
               "drafter": "dflash",
-              "floor_tokens_per_round": 1.4228017292069872,
-              "plain_tok_s": 21.671802399935284,
-              "speedup": 2.7049662481916847,
-              "tok_s": 58.6214940293045,
+              "floor_tokens_per_round": 1.4224430394522014,
+              "plain_tok_s": 21.679043890746573,
+              "speedup": 2.7057013728267902,
+              "tok_s": 58.657018816765245,
               "tokens_per_round": 4.060767590618337
             },
             "thinking": {
               "acceptance": 0.5030206677265501,
               "config": "dflash:7",
               "drafter": "dflash",
-              "floor_tokens_per_round": 1.422000606963818,
-              "plain_tok_s": 21.666376360323618,
-              "speedup": 3.146049438106988,
-              "tok_s": 68.16349117421065,
+              "floor_tokens_per_round": 1.4205023077034251,
+              "plain_tok_s": 21.676331832885854,
+              "speedup": 3.1493677879053044,
+              "tok_s": 68.26674123443705,
               "tokens_per_round": 4.469298245614035
             }
           },
-          "source": "spec-tune 2026-12-03T11:42:13Z (ninferno-spec-1, 743 s)",
+          "source": "spec-tune 2026-12-03T12:53:39Z (ninferno-spec-1, 742 s)",
           "thinking": {
             "acceptance": 0.5030206677265501,
             "config": "dflash:7",
             "drafter": "dflash",
-            "floor_tokens_per_round": 1.422000606963818,
-            "plain_tok_s": 21.666376360323618,
-            "speedup": 3.146049438106988,
-            "tok_s": 68.16349117421065,
+            "floor_tokens_per_round": 1.4205023077034251,
+            "plain_tok_s": 21.676331832885854,
+            "speedup": 3.1493677879053044,
+            "tok_s": 68.26674123443705,
             "tokens_per_round": 4.469298245614035
           },
           "load": [
@@ -6555,10 +6570,14 @@
             {
               "depth": 1,
               "lanes": 3
+            },
+            {
+              "depth": 3,
+              "lanes": 5
             }
           ],
-          "load_measured_on": "unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:18:26Z",
-          "revision": "7da2dea4d937"
+          "load_measured_on": "unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:29:59Z",
+          "revision": "df7d8b87e073"
         },
         {
           "applies_to": [],
