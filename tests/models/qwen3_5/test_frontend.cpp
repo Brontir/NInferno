@@ -1121,6 +1121,10 @@ int test_gemma4_thought_opened_after_tool_response() {
     const auto closed         = gemma.render({history[0], thought, tool}, plain);
     failures += check(!closed.starts_in_reasoning,
                       "a closed thought block before the tool call left the output in reasoning");
+    // With thinking on, the channel opened after the tool response is the last open marker,
+    // after the closed one of the call: the output starts in it.
+    failures += check(gemma.render({history[0], thought, tool}, thinking).starts_in_reasoning,
+                      "the last open thought channel after a closed one is not where the output starts");
     return failures;
 }
 
