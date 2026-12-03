@@ -145,11 +145,16 @@ def parse_flags(flags: str | None) -> tuple[str | None, tuple[str, ...]]:
 
 
 def side_of(row: dict) -> str:
-    """auto, plain, explicit (a named drafter) or forced (a depth or load without a drafter)."""
+    """auto, plain, explicit (a named drafter) or forced (a depth or load without a drafter).
+
+    A server that reports its drafter as named on the command line (`served_speculation.selection`
+    "explicit") ran an explicit row whatever the recorded flags say: tools/bench/perf_refresh.py
+    names the drafter of a row whose flags left it to the default, and keeps the flags as the
+    row's key."""
     spec, _ = parse_flags(row.get("flags"))
     if spec == "none":
         return "plain"
-    if spec not in (None, "auto"):
+    if spec not in (None, "auto") or (row.get("served_speculation") or {}).get("selection") == "explicit":
         return "explicit"
     words = shlex.split(row.get("flags") or "")
     if any(w.split("=", 1)[0] in ("--draft-tokens", "--spec-load") for w in words):
