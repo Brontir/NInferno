@@ -202,29 +202,36 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) + ": " + why);
 }
 
-// price_load over `facts`, except where this GPU class measured a table for the profile
-// (ResolvedSpeculation::class_load: spec-tune --load, published for this class, never another's,
-// whichever source resolved the profile): that measurement stands, its joint
-// verify still priced for the pool rule. A measurement on the card class answers the question the
-// price estimates (#1315 A/B, RTX 5070 Ti, Gemma 4 26B UD-IQ3_XXS mtp:4: the measured 2:3,3:2,5:3
-// against the priced 2:4,9:0, 551 / 722 / 949 against 531 / 700 / 924 tok/s at C2 / C4 / C8), and
-// the facts price no joint verify of a DFlash block at C >= 2 (DECISIONS 54). true when it stood.
+// price_load over `facts`; where it prices no joint verify of any choice the profile runs at two
+// streams (a DFlash drafter's block at C >= 2, DECISIONS 54), this GPU class's measured table
+// (ResolvedSpeculation::class_load: spec-tune --load, published for this class, never another's)
+// bounds it instead. The price decides wherever it prices (the analyzer the one decision source,
+// the published tables its exam): the #1315 A/B found a class table ahead of it by 3 % (5070 Ti
+// Gemma 4 26B, #1321) and one 17 % behind (3060 Gemma 4 12B, a table measured on an older engine:
+// 2:3,5:1 at C8 249 tok/s against the priced 2:3,5:2,9:0's 301). true when the class table stood.
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
                        const spec::CardRates& card, const spec::ProposalRows* rows) {
-    const std::vector<spec::LoadBound> measured = resolved.class_load;
     spec::price_load(resolved.profile, facts, card, rows);
-    if (measured.empty()) { return false; }
-    const std::string priced    = spec::load_label(resolved.profile.load);
-    resolved.profile.load       = measured;
+    const auto& p      = resolved.profile;
+    const bool  priced = std::any_of(
+        p.joint_scale.begin(), p.joint_scale.end(), [&](const auto& config_scales) {
+            const std::string& label = config_scales.first;
+            const bool runs = label == p.overall.config.label() || label == p.thinking.config.label() ||
+                              label == p.non_thinking.config.label();
+            return runs && config_scales.second.contains(2);
+        });
+    if (priced || resolved.class_load.empty()) { return false; }
+    resolved.profile.load       = resolved.class_load;
     resolved.profile.load_basis = "measured";
-    resolved.notes.push_back("load bounds " + spec::load_label(measured) +
-                             " measured on this GPU class (the facts would price " + priced + ")");
+    resolved.notes.push_back("load bounds " + spec::load_label(resolved.class_load) +
+                             " measured on this GPU class: the facts price no joint verify of its "
+                             "choices at two streams or more");
     return true;
 }
 
 // One resolution's load table from `facts` (nullopt: none to price with; `why` says why) on `card`
-// (#1315): a named local tune's own measured table stays; else price_or_measured (the class's
-// measured table over the price); with nothing to price with or no known one-request gain,
+// (#1315): a named local tune's own measured table stays; else price_or_measured (the price, the
+// class's measured table where it prices nothing at two streams); with nothing to price with or no known one-request gain,
 // measured_or_unpriced. `whose` names the facts in the note.
 void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::RoundFacts>& facts,
                const std::string& why, const spec::CardRates& card, const spec::ProposalRows* rows,

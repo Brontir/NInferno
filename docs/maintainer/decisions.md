@@ -3501,12 +3501,14 @@ a 20-row verify was priced as a 32-row tile column (power of two), where it comp
 facts, and `facts_load` over it. At a start the facts are the artifact's own (`spec::artifact_round_facts`: its target,
 its built-in drafter components and the drafter artifacts beside it, from the converted tensors' formats and bytes);
 in a plan before the artifact exists, the nearest registry pair's (`ResolvedSpeculation::planned_facts`). A named local
-tune that measured its own table keeps it, and so does a table this GPU class measured for the profile
-(published for this class, never another class's, whichever source resolved the profile:
-`ResolvedSpeculation::class_load`, `price_or_measured`; it is also the table where nothing prices, a card without
-rates or an artifact without facts): the A/B (below) found it ahead of the
-price where both exist, and the facts price no joint verify of a DFlash block at C >= 2 (54: its one-stream excess
-is not in the facts, its 32+ rows are the T 17-32 band the analyzer does not price yet). The exam
+tune that measured its own table keeps it. A table this GPU class measured for the profile (published for this
+class, never another class's, whichever source resolved the profile: `ResolvedSpeculation::class_load`) bounds it
+only where nothing prices: the facts price no joint verify of its choices at two streams (a DFlash block at C >= 2,
+54: its one-stream excess is not in the facts, its 32+ rows are the T 17-32 band the analyzer does not price yet),
+the card has no rates, the artifact no facts, or no one-request gain is known (`price_or_measured`,
+`measured_or_unpriced`). Where both exist the price decides, the tables being its exam: the A/B found a class table
+3 % ahead (5070 Ti Gemma 4 26B, #1321) and one 17 % behind (3060 Gemma 4 12B: its 2:3,5:1, measured on an older
+engine, 249 tok/s at C8 against the priced 2:3,5:2,9:0's 301). The exam
 (`spec-load-exam`, 77 published tables, 32 with a lab board and a pair's facts): every DFlash table priced 2:0
 against 2-7 measured deep (20), the Gemma 4 MTP ones priced deeper than measured (12: 2:5 or 2:4 against 2:3).
 Without facts or the card's rates one rule (`spec::set_unpriced_load`): one request speculates, two or more decode
@@ -3531,5 +3533,6 @@ it from the artifact. A built-in MTP of an MoE reads the target's expert split (
 | RTX 4070 Ti | Qwen3.5-4B-MTP | 332 / 585 / 982 / 1344 | 156 / 286 / 541 / 830 (plain) | 156 / 285 / 533 / 832 |
 | RTX 5070 Ti | Gemma 4 26B UD-IQ3_XXS, priced 2:4,9:0 | 353 / 531 / 700 / 924 | 353 / 551 / 722 / 949 (measured 2:3,3:2,5:3) | 247 / 388 / 565 / 660 |
 
-The last row is why a class's measured table stands over the price. Pairs that decode plainly in both (memory,
+The last row is #1321 (the price drafts deeper than the class measured); the 3060's Gemma 4 12B the other way
+(class table 2:3,5:1 249 tok/s at C8, the price 301). Pairs that decode plainly in both (memory,
 no drafter, no rates: Turing) or ran the same table matched within noise.
