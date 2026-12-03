@@ -557,15 +557,18 @@ int main() {
             // MTP by default with a drafter for thinking (#1321, the 5070 Ti's Qwen3.8 27B): the
             // drafter runs per request, so the head stands in for it; MTP everywhere has none.
             {
-                sp::Profile mixed      = p;
-                mixed.overall          = chosen("mtp:3", "mtp", 2.0);
-                mixed.non_thinking     = mixed.overall;
-                const auto mixed_head  = ninferno::product::served_head_fallback(subject_of(mixed), false);
-                failures += check(mixed_head.has_value(),
-                                  "a profile with MTP by default and a thinking drafter has no head fallback");
+                sp::Profile mixed  = p;
+                mixed.overall      = chosen("mtp:3", "mtp", 2.0);
+                mixed.non_thinking = mixed.overall;
+                const auto mixed_head =
+                    ninferno::product::served_head_fallback(subject_of(mixed), false);
+                failures += check(
+                    mixed_head.has_value(),
+                    "a profile with MTP by default and a thinking drafter has no head fallback");
                 mixed.thinking = mixed.overall;
-                failures += check(!ninferno::product::served_head_fallback(subject_of(mixed), false),
-                                  "a profile of MTP choices alone has a head fallback");
+                failures +=
+                    check(!ninferno::product::served_head_fallback(subject_of(mixed), false),
+                          "a profile of MTP choices alone has a head fallback");
             }
             p.load_basis = "facts";
             p.load.clear();
