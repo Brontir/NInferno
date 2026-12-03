@@ -1354,8 +1354,9 @@ inline constexpr std::uint32_t kQuantKldStride    = 2048;
 // first at the residual after layer 0's Q8_0 output projection (linear_add, an rmma tensor-core
 // product; its input is equal), and the sm_89 PTX, JIT-compiled on the RTX 5090, gives the RTX
 // 5090 build's bits, while the sm_86, sm_80 and sm_89 builds give one another's on GA102, AD102
-// and AD104. Volta's is not traced. The tolerance is not widened to cover them: a GB20x or Volta
-// run exits 3 against a row recorded on another generation (each row has one card's forward).
+// and AD104 (the card's tensor cores or its compiler's sm_120 lowering of the same PTX). Volta's
+// is not traced. The tolerance is not widened to cover them: the GB20x runs exited 3 against the
+// 4B's GA10x row and the V100 run against the 9B's Ada row (each row has one card's forward).
 // Beyond it the run is another forward (another file, tokenizer, corpus or a kernel that differs),
 // and its points do not stand for the row's. The check covers the Q8_0 forward alone: a quantized
 // point's decode is its format's kernel on the measuring card's arch, so a model's one-card points
