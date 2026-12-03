@@ -1080,6 +1080,49 @@ int test_selected_template_instruction_prefix() {
     return failures;
 }
 
+// Gemma 4's template opens the thought channel after a tool response when thinking is on
+// (`<|channel>thought\n` after `<tool_response|>`, no new model header): the output starts in
+// the reasoning, so a model that closes the channel at once leaves no `<channel|>` in the answer.
+int test_gemma4_thought_opened_after_tool_response() {
+    const auto gemma = fi::CompiledChatTemplate::resolve(
+        // clang-format off
+        "{% for m in messages %}"
+        "{% if m.role == 'tool' %}<|tool_response>{{ m.content }}<tool_response|>"
+        "{% else %}<|turn>{{ 'model' if m.role == 'assistant' else m.role }}\n"
+        "{% if m.reasoning_content %}<|channel>thought\n{{ m.reasoning_content }}<channel|>{% endif %}"
+        "{{ m.content }}{% for c in m.tool_calls %}<|tool_call>call:{{ c.function.name }}{}<tool_call|>"
+        "{% endfor %}{% if not m.tool_calls %}<turn|>\n{% endif %}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}{% if messages[-1].role == 'tool' %}"
+        "{% if enable_thinking %}<|channel>thought\n{% endif %}"
+        "{% else %}<|turn>model\n{% if not enable_thinking %}<|channel>thought\n<channel|>{% endif %}"
+        "{% endif %}{% endif %}");
+    // clang-format on
+    fi::ChatMessage call = chat_message(ninferno::ChatRole::Assistant, "");
+    call.tool_calls.push_back({.id = "c1", .name = "weather", .arguments_json = "{}"});
+    fi::ChatMessage tool = chat_message(ninferno::ChatRole::Tool, "rain");
+    tool.tool_call_id    = "c1";
+    const std::vector<fi::ChatMessage> history{chat_message(ninferno::ChatRole::User, "weather?"),
+                                               call, tool};
+    fi::ChatRenderOptions thinking;
+    thinking.enable_thinking = true;
+    const auto after_tool    = gemma.render(history, thinking);
+    int failures             = check(after_tool.text.ends_with("<tool_response|><|channel>thought\n"),
+                                     "the test template does not open the thought channel after the tool");
+    failures += check(after_tool.starts_in_reasoning,
+                      "the output after a tool response does not start in the opened thought channel");
+    fi::ChatRenderOptions plain;
+    plain.enable_thinking = false;
+    failures += check(!gemma.render(history, plain).starts_in_reasoning,
+                      "the output after a tool response starts in reasoning with thinking off");
+    // A closed thought block earlier in the turn does not hold the channel open.
+    fi::ChatMessage thought = call;
+    thought.reasoning_content = "check the weather";
+    const auto closed = gemma.render({history[0], thought, tool}, plain);
+    failures += check(!closed.starts_in_reasoning,
+                      "a closed thought block before the tool call left the output in reasoning");
+    return failures;
+}
+
 int test_assistant_continuation() {
     fi::ChatRenderOptions options;
     options.continuation    = ninferno::PromptContinuationMode::ContinueFinalAssistant;
@@ -4119,6 +4162,7 @@ int main() {
     failures += test_prompt_continuation();
     failures += test_developer_renders_as_system();
     failures += test_selected_template_instruction_prefix();
+    failures += test_gemma4_thought_opened_after_tool_response();
     failures += test_assistant_continuation();
     failures += test_rewrite_checkpoint_trace();
     failures += test_replacement_suffix_boundaries();

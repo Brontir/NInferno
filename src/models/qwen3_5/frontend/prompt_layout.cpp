@@ -147,11 +147,16 @@ PromptLayout inspect_prompt_layout(const text::TemplateOutput& output,
                 // Only the final assistant prefix controls the initial output channel.
                 if (reasoning) {
                     const std::string_view marker = reasoning->open;
-                    const auto open_end =
-                        body.starts_with(marker) &&
-                                template_bytes(output, body_begin, body_begin + marker.size())
-                            ? body_begin + marker.size()
-                            : std::string::npos;
+                    // The template's last reasoning open in the turn: at its start, or after a
+                    // tool response, where Gemma 4's template opens the thought channel for the
+                    // next step (`<|channel>thought\n` after `<tool_response|>` with thinking on);
+                    // the model then writes its reasoning, or closes the channel at once.
+                    std::size_t open_end = std::string::npos;
+                    for (auto at = find_marker(output, marker, body_begin);
+                         at != std::string::npos && at < content_end;
+                         at = find_marker(output, marker, at + marker.size())) {
+                        open_end = at + marker.size();
+                    }
                     const auto close_think = open_end == std::string::npos
                                                  ? std::string::npos
                                                  : find_marker(output, reasoning->close, open_end);
