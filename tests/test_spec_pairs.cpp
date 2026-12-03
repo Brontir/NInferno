@@ -599,7 +599,9 @@ int main() {
             // load facts are this model's own pair's (its repo in any case, any commit), never
             // another model's (#1315 review).
             std::string repo = both.target_repo.substr(0, both.target_repo.find('@'));
-            for (auto& c : repo) { c = static_cast<char>(std::toupper(static_cast<unsigned char>(c))); }
+            for (auto& c : repo) {
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            }
             expect(both.round_facts.has_value(), "the test pair carries round facts");
             const auto unmeasured = sp::resolve_planned_speculation(
                 std::nullopt, entry, {"mtp", "dflash"}, gpu, "planned", "", "Q8_0", "qwen3_5",
