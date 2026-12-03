@@ -626,6 +626,25 @@ int main() {
                         return pool(*head, at);
                     });
             };
+            // The drafter is the MTP itself (no head stands in): its own pool is priced as the
+            // head's would be at the same sizes, and kept where that pays.
+            if (const auto as_head = pr::served_head_fallback(subject_of(p), false)) {
+                for (const std::uint32_t head_contexts : {2u, 3u}) {
+                    const auto by_head = rule(p, head_contexts, 4, 4, head_contexts);
+                    const auto by_mtp  = pr::pool_rule(
+                        subject_of(p), false, head_contexts, 4, [&] { return pool(4, chat); },
+                        [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                            return std::nullopt;
+                        },
+                        sp::Mode::Mtp, &*as_head, pool(head_contexts, chat));
+                    failures += check((by_head.keep == pr::PoolKeep::Head) ==
+                                              (by_mtp.keep == pr::PoolKeep::Drafter) &&
+                                          by_mtp.head_price == by_head.head_price,
+                                      "a running MTP's pool is not priced as the head's");
+                }
+            } else {
+                failures += check(false, "no head to price the running MTP's pool as");
+            }
             failures += check(pr::pool_slots(pool(4, 32768)) == 51 &&
                                   pr::pool_slots(pool(3, 1024)) == 3 && pr::pool_slots({}) == 0,
                               "a pool holds its tokens' chats, at least its contexts");

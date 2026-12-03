@@ -882,13 +882,28 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
                        std::uint32_t with_drafter, std::uint32_t concurrency,
                        const std::function<PoolSize()>& plain_pool,
                        const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
-                       std::optional<spec::Mode> running) {
+                       std::optional<spec::Mode> running, const ServedSpeculation* drafted,
+                       std::optional<PoolSize> drafted_pool) {
     PoolDecision out;
     if (with_drafter == 0 || with_drafter >= concurrency) { return out; }
     const PoolSize plain = plain_pool();
     out.plain            = plain.contexts;
     if (out.plain <= with_drafter) { return out; }
     out.keep = PoolKeep::Plain;
+    // The drafter is the model's MTP already, so no head stands in for it: its own pool is priced
+    // against plain decode's over the mix as a head's is, and stays where it pays (RTX 4090,
+    // Qwen3.8 27B at 32K x 8: mtp K=5 leaves 4 of 8 contexts, plain 5; the published 366 tok/s
+    // at C8 against plain decode's 255).
+    if (running == spec::Mode::Mtp && drafted != nullptr && drafted_pool) {
+        const spec::Profile& priced = head_priced_profile(subject);
+        const HeadPrice price       = pool_head_price(
+            concurrency, *drafted_pool, plain,
+            [&](std::uint32_t streams) { return pool_head_gain(priced, *drafted, streams); },
+            [&](std::uint32_t streams) { return plain_step_price(priced, streams); });
+        out.head_price = price.over_plain;
+        if (price.pays) { out.keep = PoolKeep::Drafter; }
+        return out;
+    }
     if (auto head = served_head_fallback(subject, per_request, running)) {
         // The build sets the table it runs (head_pool), so the head is priced at those depths.
         const auto pool = head_pool(*head);
