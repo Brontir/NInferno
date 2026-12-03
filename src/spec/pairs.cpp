@@ -1314,8 +1314,13 @@ struct Siblings {
     std::vector<MeasuredPair> cards;
     std::set<std::string> quants;
 };
+// `below`: siblings of the bit class under the target's (a 4-bit target, siblings under 4 bits) in
+// place of its own class's: a lower-bit quantization of the same weights accepts at most as many
+// drafts (its quantization noise is larger), so its profile bounds the target's from below
+// (#1315: Gemma 4 31B UD-Q4_K_XL, whose Q3_K_S sibling was measured, took its group's fine-tune
+// gain of 1.45 at one request where it measures 2.83).
 Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuery& query,
-                          std::string_view repo_at_commit) {
+                          std::string_view repo_at_commit, bool below = false) {
     std::vector<std::pair<const MeasuredPair*, MeasuredPair>> carried;
     double nearest = std::numeric_limits<double>::infinity();
     for (const auto& pair : pairs) {
@@ -1325,7 +1330,9 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
         if (at == std::string_view::npos || at + 1 == revision.size() ||
             !HubRevision::parse(revision).same_as(HubRevision::parse(repo_at_commit)) ||
             pair.engine != query.engine ||
-            pair.target == query.target || !same_bit_class(pair.target_bits, query.target_bits)) {
+            pair.target == query.target ||
+            (below ? !(pair.target_bits < 4 && query.target_bits >= 4)
+                   : !same_bit_class(pair.target_bits, query.target_bits))) {
             continue;
         }
         if (auto p = carried_of(pair, query)) {
@@ -1387,7 +1394,10 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     // fine-tune's guard). Of the same repository revision only: another commit may hold other
     // weights (a new version of the model, not another quantization of it).
     if (const auto at = repo.find('@'); at != std::string_view::npos && at + 1 < repo.size()) {
-        if (const auto siblings = nearest_siblings(pairs, query, repo); !siblings.cards.empty()) {
+        auto siblings      = nearest_siblings(pairs, query, repo);
+        const bool below   = siblings.cards.empty();
+        if (below) { siblings = nearest_siblings(pairs, query, repo, true); }
+        if (!siblings.cards.empty()) {
             std::string named;
             for (const auto& q : siblings.quants) { named += (named.empty() ? "" : ", ") + q; }
             std::string note;
@@ -1397,7 +1407,10 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                               .basis   = "preliminary",
                               .source  = "registry sibling " + std::string(repo.substr(0, at)) +
                                         " " + named + " (" + std::to_string(siblings.cards.size()) +
-                                        " lab card(s); this quantization not measured)" +
+                                        " lab card(s); this quantization not measured" +
+                                        (below ? std::string(", a lower-bit one: its gain a floor")
+                                               : std::string()) +
+                                        ")" +
                                         priced(note),
                               .step = PairStep::Sibling};
         }
