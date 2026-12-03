@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -567,6 +568,16 @@ int main() {
         for (const auto& m : mtp_q4.tune.measurements) {
             if (m.config.enabled()) { both.tune.measurements.push_back(m); }
         }
+        // Round facts from the registry's own pairs (the fixture records none), so the plan's
+        // facts below have something to find.
+        for (const auto& pj : doc["pairs"]) {
+            const auto p = sp::parse_pair(pj);
+            if (p.round_facts && p.round_facts->drafters.contains("mtp") &&
+                p.round_facts->drafters.contains("dflash")) {
+                both.round_facts = p.round_facts;
+                break;
+            }
+        }
         doc["pairs"]       = nlohmann::json::array({sp::pair_json(both)});
         const auto path    = std::filesystem::temp_directory_path() / "ninferno_spec_pairs_registry.json";
         std::ofstream(path) << doc.dump();
@@ -584,15 +595,19 @@ int main() {
                    "a pair's profile keeps the model's published floors: " + resolved.basis);
             expect(resolved.drafters.contains("dflash") && resolved.drafters.contains("mtp"),
                    "every measured drafter is attached, not only the chosen one's");
-            // A target no pair measured (other weights): the plan's load facts are this model's
-            // own pair's (its repo, any commit or case), never another model's (#1315 review).
+            // A target no pair measured (other weights, another bit class: no sibling): the plan's
+            // load facts are this model's own pair's (its repo in any case, any commit), never
+            // another model's (#1315 review).
+            std::string repo = both.target_repo.substr(0, both.target_repo.find('@'));
+            for (auto& c : repo) { c = static_cast<char>(std::toupper(static_cast<unsigned char>(c))); }
+            expect(both.round_facts.has_value(), "the test pair carries round facts");
             const auto unmeasured = sp::resolve_planned_speculation(
-                std::nullopt, entry, {"mtp", "dflash"}, gpu, "planned", "", "Q4_K_M", "qwen3_5",
-                ada_q4.target_repo);
-            expect(unmeasured.planned_facts.has_value() == ada_q4.round_facts.has_value(),
+                std::nullopt, entry, {"mtp", "dflash"}, gpu, "planned", "", "Q8_0", "qwen3_5",
+                repo + "@0000000000000000000000000000000000000000");
+            expect(unmeasured.planned_facts.has_value(),
                    "an unmeasured target of the pair's model takes that model's facts");
             const auto other = sp::resolve_planned_speculation(
-                std::nullopt, entry, {"mtp", "dflash"}, gpu, "planned", "", "Q4_K_M", "qwen3_5",
+                std::nullopt, entry, {"mtp", "dflash"}, gpu, "planned", "", "Q8_0", "qwen3_5",
                 "Other/Model@0123456789");
             expect(!other.planned_facts.has_value(), "another model's facts never price a plan");
         }
