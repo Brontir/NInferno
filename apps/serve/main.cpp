@@ -197,7 +197,8 @@ int main(int argc, char** argv) {
             const ninferno::artifact::Reader reader(argv[2]);
             const auto facts = ninferno::spec::artifact_round_facts(reader.directory());
             if (!facts) {
-                std::fprintf(stderr, "no round facts: no target matrices or no drafter component\n");
+                std::fprintf(stderr,
+                             "no round facts: no target matrices or no drafter component\n");
                 return 1;
             }
             std::printf("%s\n", ninferno::spec::round_facts_json(*facts).dump(1).c_str());
