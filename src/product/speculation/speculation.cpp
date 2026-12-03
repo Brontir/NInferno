@@ -241,9 +241,10 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
         std::snprintf(gain, sizeof gain, "%.2f", runs.speedup());
         resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
                                  " from the joint verify's price on this card (the artifact's "
-                                 "round facts; " + runs.config.label() + " gains " + gain +
-                                 " at one request, R1/RC " + (scales.empty() ? "unpriced" : scales) +
-                                 ")");
+                                 "round facts; " +
+                                 runs.config.label() + " gains " + gain +
+                                 " at one request, R1/RC " +
+                                 (scales.empty() ? "unpriced" : scales) + ")");
     } catch (const std::exception& e) {
         unpriced(std::string("the artifact's round facts: ") + e.what());
     }
