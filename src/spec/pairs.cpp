@@ -1314,6 +1314,7 @@ struct Siblings {
     std::vector<MeasuredPair> cards;
     std::set<std::string> quants;
 };
+
 // `below`: siblings of the bit class under the target's (a 4-bit target, siblings under 4 bits) in
 // place of its own class's: a lower-bit quantization of the same weights accepts at most as many
 // drafts (its quantization noise is larger), so its profile bounds the target's from below
@@ -1329,8 +1330,7 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
         // The same repository (case aside) at the same commit (a prefix of it).
         if (at == std::string_view::npos || at + 1 == revision.size() ||
             !HubRevision::parse(revision).same_as(HubRevision::parse(repo_at_commit)) ||
-            pair.engine != query.engine ||
-            pair.target == query.target ||
+            pair.engine != query.engine || pair.target == query.target ||
             (below ? !(pair.target_bits < 4 && query.target_bits >= 4)
                    : !same_bit_class(pair.target_bits, query.target_bits))) {
             continue;
@@ -1394,8 +1394,8 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     // fine-tune's guard). Of the same repository revision only: another commit may hold other
     // weights (a new version of the model, not another quantization of it).
     if (const auto at = repo.find('@'); at != std::string_view::npos && at + 1 < repo.size()) {
-        auto siblings      = nearest_siblings(pairs, query, repo);
-        const bool below   = siblings.cards.empty();
+        auto siblings    = nearest_siblings(pairs, query, repo);
+        const bool below = siblings.cards.empty();
         if (below) { siblings = nearest_siblings(pairs, query, repo, true); }
         if (!siblings.cards.empty()) {
             std::string named;
@@ -1410,8 +1410,7 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                                         " lab card(s); this quantization not measured" +
                                         (below ? std::string(", a lower-bit one: its gain a floor")
                                                : std::string()) +
-                                        ")" +
-                                        priced(note),
+                                        ")" + priced(note),
                               .step = PairStep::Sibling};
         }
     }
