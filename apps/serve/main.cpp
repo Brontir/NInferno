@@ -193,12 +193,12 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "spec-load-exam") {
         // The registry's measured load tables beside price_load's for the same lab board (#1315).
         try {
-            for (const auto& r :
-                 ninferno::spec::load_exam(ninferno::spec::Registry::builtin().pairs())) {
-                std::printf("%s | %s | %.2f bits | %s gain %.2f | measured %s | priced %s\n",
+            for (const auto& r : ninferno::spec::load_exam(ninferno::spec::Registry::builtin())) {
+                std::printf("%s | %s | %.2f bits | %s gain %.2f | measured %s | priced %s%s%s\n",
                             r.target_repo.c_str(), r.gpu.c_str(), r.target_bits, r.config.c_str(),
                             r.gain, ninferno::spec::load_label(r.measured).c_str(),
-                            ninferno::spec::load_label(r.priced).c_str());
+                            ninferno::spec::load_label(r.priced).c_str(),
+                            r.skipped.empty() ? "" : " | skipped: ", r.skipped.c_str());
             }
             return 0;
         } catch (const std::exception& e) {

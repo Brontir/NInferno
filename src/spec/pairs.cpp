@@ -6,6 +6,7 @@
 #include "core/machine_facts.h"
 #include "core/quant_label.h"
 #include "spec/engine_support.h"
+#include "spec/registry.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1453,22 +1454,72 @@ std::optional<RoundFacts> nearest_pair_facts(const std::vector<const MeasuredPai
     return nearest_facts_of(group, bits);
 }
 
-std::vector<LoadExamRow> load_exam(const std::vector<MeasuredPair>& pairs) {
+std::vector<LoadExamRow> load_exam(const Registry& registry) {
+    // A GPU class's lab board, from the pairs' lab cards ("ad102:128sm" and "ad102").
+    std::map<std::string, std::uint32_t> boards;
+    for (const auto& pair : registry.pairs()) {
+        if (pair.lab_board == 0) { continue; }
+        const auto& key = pair.tune.key.gpu;
+        boards.emplace(key, pair.lab_board);
+        boards.emplace(key.substr(0, key.find(':')), pair.lab_board);
+    }
+    const auto repo_of = [](std::string_view r) { return std::string(r.substr(0, r.find('@'))); };
     std::vector<LoadExamRow> out;
-    for (const auto& pair : pairs) {
-        if (!pair.round_facts || pair.tune.load.empty() || pair.lab_board == 0) { continue; }
-        const CardRates card = card_rates_of_board(pair.lab_board);
-        if (!card.known()) { continue; }
-        Profile measured = selected(pair, true, {});
-        Profile priced   = measured;
-        price_load(priced, *pair.round_facts, card, {});
-        out.push_back(LoadExamRow{.target_repo = pair.target_repo,
-                                  .gpu         = pair.tune.key.gpu,
-                                  .config      = measured.overall.config.label(),
-                                  .target_bits = pair.target_bits,
-                                  .gain        = measured.overall.speedup(),
-                                  .measured    = measured.load,
-                                  .priced      = priced.load});
+    for (const auto& model : registry.models()) {
+        for (const auto& published : model.profiles) {
+            if (!published.contains("load")) { continue; }
+            LoadExamRow row;
+            row.gpu = published.value("gpu_class", std::string());
+            Profile measured;
+            try {
+                measured = profile_from_published(published);
+            } catch (const std::exception& e) {
+                row.skipped = std::string("does not parse: ") + e.what();
+                out.push_back(row);
+                continue;
+            }
+            row.config   = measured.overall.config.label();
+            row.gain     = measured.overall.speedup();
+            row.measured = measured.load;
+            std::vector<std::string> repos;
+            for (const auto& r : published.value("applies_to", nlohmann::json::array())) {
+                if (r.is_string()) { repos.push_back(r.get<std::string>()); }
+            }
+            if (repos.empty()) { repos = model.repos; }
+            row.target_repo = model.id + " " + (repos.empty() ? std::string() : repos.front());
+            const auto board = boards.find(row.gpu);
+            const CardRates card =
+                board != boards.end() ? card_rates_of_board(board->second) : CardRates{};
+            if (!card.known()) {
+                row.skipped = "no lab board of this class";
+                out.push_back(row);
+                continue;
+            }
+            const std::string mode = measured.overall.config.enabled()
+                                         ? mode_name(measured.overall.config.mode)
+                                         : std::string();
+            const MeasuredPair* facts = nullptr;
+            for (const auto& pair : registry.pairs()) {
+                if (!pair.round_facts || mode.empty() || !pair.round_facts->drafters.contains(mode) ||
+                    std::find(repos.begin(), repos.end(), repo_of(pair.target_repo)) == repos.end()) {
+                    continue;
+                }
+                const bool here = pair.tune.key.gpu.starts_with(row.gpu);
+                if (facts == nullptr || (here && !facts->tune.key.gpu.starts_with(row.gpu))) {
+                    facts = &pair;
+                }
+            }
+            if (facts == nullptr) {
+                row.skipped = "no registry pair of its weights and drafter has round facts";
+                out.push_back(row);
+                continue;
+            }
+            Profile priced = measured;
+            price_load(priced, *facts->round_facts, card, {});
+            row.target_bits = facts->target_bits;
+            row.priced      = priced.load;
+            out.push_back(row);
+        }
     }
     return out;
 }
