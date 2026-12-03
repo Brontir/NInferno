@@ -1250,11 +1250,11 @@ int test_registry_and_corpus() {
                               load(base) == std::vector<LoadBound>{{2, 3}},
                           "gpt-oss-20b on the RTX 5080: the RTX 5090's profile stands in, "
                           "dflash:7, 2:3");
-        failures += check(gguf != nullptr && gguf->value("gpu_class", "") == "gb202" &&
-                              label(gguf) == "dflash:5" &&
-                              load(gguf) == std::vector<LoadBound>{{2, 3}},
-                          "gpt-oss-20b (unsloth GGUF) on the RTX 5080: the RTX 5090's GGUF "
-                          "profile, dflash:5");
+        failures +=
+            check(gguf != nullptr && gguf->value("gpu_class", "") == "gb202" &&
+                      label(gguf) == "dflash:5" && load(gguf) == std::vector<LoadBound>{{2, 3}},
+                  "gpt-oss-20b (unsloth GGUF) on the RTX 5080: the RTX 5090's GGUF "
+                  "profile, dflash:5");
     } else {
         failures += check(false, "registry has openai/gpt-oss-20b");
     }
