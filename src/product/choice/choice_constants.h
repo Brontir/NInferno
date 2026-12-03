@@ -1348,12 +1348,14 @@ inline constexpr std::uint32_t kQuantKldStride    = 2048;
 // on other arches (BF16 KV removes the KV format's rounding; Turing runs the exact route without
 // BF16 tensor cores) was a prediction, checked before use (15.11): Qwen3.5-0.8B's reference on the
 // RTX 3060 (GA10x) against its row (RTX 4070 Ti) +4.6e-7, Qwen3.5-2B's on the RTX 2080 Ti
-// (Turing) against its row (RTX 4060) -5.3e-5. For GB20x the prediction failed (#921: the 4B on
-// the RTX 5090 +1.8e-4), and the cause is the card, not a kernel: the layer dump of the 4B's
-// first window departs first at layer 0's Q8_0 output projection (the rmma tensor-core product;
-// its input is equal), and the Ada build's PTX, JIT-compiled on the RTX 5090, gives the RTX 5090
-// build's bits, while the GA10x, sm_80, Ada and AD104 builds give one another's. The tolerance is
-// not widened to cover it: a GB20x run is checked against a row recorded on GB20x.
+// (Turing) against its row (RTX 4060) -5.3e-5. For GB20x and Volta the prediction failed (#921:
+// the 4B on the RTX 5090 and the RTX 5070 Ti +1.8e-4 against its GA10x row, the 9B on a V100
+// -1.5e-4). GB20x's is not a code path of ours: the layer dump of the 4B's first window departs
+// first at the residual after layer 0's Q8_0 output projection (linear_add, an rmma tensor-core
+// product; its input is equal), and the sm_89 PTX, JIT-compiled on the RTX 5090, gives the RTX
+// 5090 build's bits, while the sm_86, sm_80 and sm_89 builds give one another's on GA102, AD102
+// and AD104. Volta's is not traced. The tolerance is not widened to cover them: a GB20x or Volta
+// run exits 3 against a row recorded on another generation (each row has one card's forward).
 // Beyond it the run is another forward (another file, tokenizer, corpus or a kernel that differs),
 // and its points do not stand for the row's. The check covers the Q8_0 forward alone: a quantized
 // point's decode is its format's kernel on the measuring card's arch, so a model's one-card points

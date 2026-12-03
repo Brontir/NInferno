@@ -157,9 +157,10 @@ where `kQuantKldModels` records the model's Q8_0 reference NLL (KLD is a model c
 two cards within 0.1 %). `ninferno-perplexity --reference-model NAME` checks a new run against it
 under the curves' protocol, within `kQuantKldReferenceNllTolerance` (1.2e-4 nats per token, one
 measured card-to-card pair of the exact route), and exits 3 beyond it (#915). GB20x lies beyond it
-against Ada and GA10x rows (+1.8e-4): its tensor cores round the same Q8_0 product otherwise (the Ada
-PTX JIT-compiled on an RTX 5090 gives the RTX 5090 build's bits, #921), so a GB20x run is checked
-against a row recorded on GB20x. The check covers the Q8_0 forward
+against the 4B's GA10x row (+1.8e-4; Ada gives GA10x's bits): the card rounds the same Q8_0 product
+otherwise (the sm_89 PTX JIT-compiled on an RTX 5090 gives the RTX 5090 build's bits, #921). Volta
+lies beyond it too (the 9B, -1.5e-4, not traced). So a GB20x or Volta run passes only against a row
+recorded on its own generation (today the 27B's on GB20x). The check covers the Q8_0 forward
 alone, so a one-card model's quantized points are its card's arch until another arch re-measures
 them. A model of the family with no curve of its own, within the measured sizes, takes the 9B's
 label as a transfer where every measured size agrees within the answer noise (0.005 KLD: Q6_K,
