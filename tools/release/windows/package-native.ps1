@@ -77,8 +77,17 @@ $parallel = if ($Jobs -gt 0) { @('--parallel', $Jobs) } else { @('--parallel') }
 # Each check reads the linked engine with one cuobjdump per batch of kernels, which on Windows takes
 # about a second a kernel: one after the other they cost hours, so each runs in the background
 # while the next tree builds, and Wait-KernelFacts collects them before the archive is made.
+# At most $MaxChecks run at once, below normal priority: each cuobjdump batch holds ~1.5 GB, beside
+# a build whose ptxas needs the memory (a ptxas killed for want of it loses the build).
+# A failure anywhere stops the checks still running (the trap), so no orphan keeps an engine open.
 $checks = @()
+$MaxChecks = 3
 function Start-KernelFacts([string]$arch, [string]$exe, [string]$nvccExe) {
+    $running = @($script:checks | Where-Object { -not $_.process.HasExited })
+    while ($running.Count -ge $MaxChecks) {
+        $running[0].process.WaitForExit()
+        $running = @($script:checks | Where-Object { -not $_.process.HasExited })
+    }
     $version = (& $nvccExe --version | Select-String 'V([0-9]+\.[0-9]+\.[0-9]+)').Matches[0].Groups[1].Value
     $facts = "$Root\src\ops\generic\data\kernel_facts"
     $expected = if (Test-Path "$facts\windows\sm_$arch.txt") { "$facts\windows\sm_$arch.txt" } else { "$facts\sm_$arch.txt" }
@@ -97,8 +106,15 @@ function Start-KernelFacts([string]$arch, [string]$exe, [string]$nvccExe) {
     $process = Start-Process -FilePath (Get-Command python).Source -ArgumentList $arguments -PassThru -NoNewWindow `
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $process.Handle  # cached now, or ExitCode reads empty once the process has exited
+    try { $process.PriorityClass = 'BelowNormal' } catch { }  # cuobjdump, its child, inherits it
     $script:checks += [pscustomobject]@{ arch = $arch; process = $process; log = $log; what = $what }
 }
+function Stop-KernelFacts {
+    foreach ($check in $script:checks) {
+        if ($check.process -and -not $check.process.HasExited) { & taskkill /T /F /PID $check.process.Id 2>&1 | Out-Null }
+    }
+}
+trap { Stop-KernelFacts; break }
 function Wait-KernelFacts {
     $failed = @()
     foreach ($check in $script:checks) {
