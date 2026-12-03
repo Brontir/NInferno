@@ -81,3 +81,9 @@ issue's pattern). `src/structured/constraint.cpp` supplies the check. When updat
 To update: replace `include/`, `cpp/`, the two bundled headers and the license files from the new
 tag, keep this file and `CMakeLists.txt`, and re-run the structured-output unit tests
 (`ninferno_structured_output_test`).
+
+Local change: `cpp/fsm_builder.cc` and `cpp/fsm_builder.h`, marked "NInferno (xgrammar #949)": a
+JSON-string regex whose counted repeat exceeds the unroll threshold (128) compiles the repeated body
+as a JSON-string regex too, so the subrule keeps the filter of `"`, `\` and control bytes (upstream
+v0.2.7 dropped it: a `{1,900}` pattern inside a strict string could end the string early). The same
+change as mlc-ai/xgrammar#949 (merged 2026-11-07); drop it when updating past that fix.

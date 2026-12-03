@@ -224,7 +224,7 @@ count and its scale, or says the gain is a ceiling. Reach, stated plainly: a cou
 C = 2..`spec::kPricedVerifyRows` (8) streams where `streams x (depth + 1) <= spec::kVerifyColumnRows`
 (64), so any depth up to 7 at 8 streams. Within 8 verify rows (the measured range) a pass's
 operations are counted by its rows; past them at the rows its tiles compute
-(`spec::verify_tile_rows`: 16, 32 or 64, a column of 8-token MMA tiles; DECISIONS 81). A DFlash
+(`spec::verify_tile_rows`: whole 8-token MMA tiles; DECISIONS 81, 106). A DFlash
 drafter's block (16 rows a stream) stays unpriced from 2 streams. None of the registry's measured pairs carries a
 load table, so a registry target's profile speculates for one request only and no `/api/plan` number
 changes for it today (`tests/test_spec_round_cost.cpp` pins this: the day a pair gets a load table
@@ -232,9 +232,8 @@ the scan fails and the plans it prices are looked at). The price is taken at the
 lab record where it has one (its board's rates, its facts and launch counts: `generation_median`),
 and only a profile selected at home carries one. With one lab card of the generation, lab cards that
 do not choose alike, a median their choice does not survive, a transfer, or a profile priced by the
-facts, there is no price, and the profile's load table is plain decode from two streams, so there is
-no gain under load to price. A kept median whose cards' load tables differ, or are empty, also
-decodes plainly from two streams; the price it carries is never read. An own record without facts,
+facts, there is no price here, so there is no gain under load to price (the load table itself is
+priced at the start from the artifact's round facts, DECISIONS 106). An own record without facts,
 or without rates for its board, carries no price either, so its gain under load is a ceiling. Known
 gaps: (1) a card with no lab record of its own that the facts do not price, and a profile asked with
 no card named, take the price on the record the profile was selected on, which is another card's

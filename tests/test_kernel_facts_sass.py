@@ -882,6 +882,69 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(kernel_facts.name_batches(names, batch=0), [names])
         self.assertEqual(kernel_facts.name_batches(["a" * 50], batch=4, max_chars=10), [["a" * 50]])
 
+    def test_sass_batches_run_in_parallel_and_read_in_order(self):
+        # The batches run several at a time, a later one may finish first; the lines come back in
+        # batch order, at most one batch finished ahead of the reader, a failed batch still fails
+        # the pass, and a reader that stops early kills the runs left without an error.
+        import threading
+        import time
+        names = [f"_Zk{i}" for i in range(10)]
+        popen, cuda_tool = kernel_facts.subprocess.Popen, kernel_facts.cuda_tool
+        started, killed, release = [], [], threading.Event()
+
+        class FakePopen:
+            def __init__(self, command, stdout, stderr, **kwargs):
+                self.chunk = command[command.index("-fun") + 1]
+                self.fails = "_Zk9" in self.chunk and "fail" in command
+                self.blocks = "hang" in command and not self.chunk.startswith("_Zk0")
+                self.out, self.err, self.code = stdout, stderr, None
+                started.append(self.chunk)
+
+            def wait(self):
+                if self.blocks:
+                    release.wait(5)
+                    return self.code if self.code is not None else 0
+                time.sleep(0.05 if self.chunk.startswith("_Zk0") else 0)  # the first ends last
+                if self.fails:
+                    self.err.write("boom")
+                    return 1
+                self.out.write("".join(f"Function : {n}\n" for n in self.chunk.split(",")))
+                return 0
+
+            def kill(self):
+                killed.append(self.chunk)
+                self.code = -9
+                release.set()
+        kernel_facts.subprocess.Popen = FakePopen
+        kernel_facts.cuda_tool = lambda name, cuda_bin: "cuobjdump"
+        try:
+            lines = list(kernel_facts.sass_lines("b", None, "89", names=names, batch=3, jobs=2))
+            self.assertEqual(lines, [f"Function : {n}\n" for n in names])
+            with self.assertRaises(SystemExit):
+                list(kernel_facts.sass_lines("fail", None, "89", names=names, batch=3, jobs=2))
+            started.clear()
+            reader = kernel_facts.sass_lines("hang", None, "89", names=names, batch=3, jobs=2)
+            self.assertEqual(next(reader), "Function : _Zk0\n")
+            self.assertLessEqual(len(started), 4)  # jobs + 1 ahead, then one as the first is read
+            reader.close()  # no SystemExit: the killed runs are not failures
+            self.assertTrue(killed)
+        finally:
+            kernel_facts.subprocess.Popen, kernel_facts.cuda_tool = popen, cuda_tool
+
+    def test_sass_jobs(self):
+        environ = dict(os.environ)
+        try:
+            os.environ["NINFERNO_SASS_JOBS"] = "3"
+            self.assertEqual(kernel_facts.sass_jobs(), 3)
+            os.environ["NINFERNO_SASS_JOBS"] = "x"
+            with self.assertRaises(SystemExit):
+                kernel_facts.sass_jobs()
+            del os.environ["NINFERNO_SASS_JOBS"]
+            self.assertTrue(1 <= kernel_facts.sass_jobs() <= 8)
+        finally:
+            os.environ.clear()
+            os.environ.update(environ)
+
     def test_key_tiles(self):
         self.assertEqual(kernel_facts.key_tiles(("D", 4, 1, 2, 4, 1, 0, 0, 0)), 8)
         self.assertEqual(kernel_facts.key_tiles(("D", 4, 1, 2, 4, 1, 2, 0, 0)), 16)

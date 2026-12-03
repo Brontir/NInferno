@@ -195,6 +195,91 @@ CompiledChatTemplate CompiledChatTemplate::resolve(std::string_view source, std:
 RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messages,
                                           ChatRenderOptions options,
                                           const PreparationControl& control) const {
+    // Gemma 4's template writes an assistant message that has both text and tool calls as the
+    // calls, their responses, then the text and the turn's close, and marks the previous message a
+    // tool response: no model header follows, and the model answers outside a turn (Google's
+    // proposed template fix, ninfer-all #511, vLLM #66269). Rendered as the text, then the calls,
+    // in two assistant messages, the turn stays open as the model wrote it. Message counts map
+    // back to the request's (cache markers in, message boundaries out).
+    if (conventions_.tools.format != chat::ToolCallFormat::Gemma4) {
+        return render_retrying(messages, options, control);
+    }
+    // Only the turn after the last user message: an earlier one is closed by the user turn that
+    // follows it, and its reasoning shows (preserve_thinking) only on a message with tool calls.
+    // A late system or developer message closes the model's turn too (rendered as its own turn,
+    // or demoted to a user message where the template refuses it there: render_retrying), so the
+    // cutoff counts it as the user's (codex on #1323).
+    std::size_t after_user = 0;
+    bool began             = false;
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        const ChatRole role    = messages[i].role;
+        const bool instruction = role == ChatRole::System || role == ChatRole::Developer;
+        if (role == ChatRole::User || (instruction && began)) after_user = i + 1;
+        if (!instruction) began = true;
+    }
+    std::vector<ChatMessage> split;
+    std::vector<std::size_t> counts{0}; // counts[c]: split messages for the first c given ones
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        const auto& message = messages[i];
+        // A turn whose text the template drops for its reasoning (render_retrying) stays whole.
+        const bool text_dropped = conventions_.reasoning &&
+                                  conventions_.reasoning->refuses_text_with_thinking &&
+                                  !message.reasoning_content.empty();
+        // Text that is only whitespace (content: "") is a tool-only turn, as content: null is.
+        const bool has_text =
+            std::any_of(message.parts.begin(), message.parts.end(), [](const ChatPart& part) {
+                return part.text.find_first_not_of(" \t\r\n") != std::string::npos;
+            });
+        if (i >= after_user && message.role == ChatRole::Assistant && !message.tool_calls.empty() &&
+            has_text && !message.has_media() && !text_dropped) {
+            ChatMessage text = message;
+            text.tool_calls.clear();
+            ChatMessage calls = message;
+            calls.parts.clear();
+            calls.reasoning_content.clear();
+            split.push_back(std::move(text));
+            split.push_back(std::move(calls));
+        } else {
+            split.push_back(message);
+        }
+        counts.push_back(split.size());
+    }
+    if (split.size() == messages.size()) return render_retrying(messages, options, control);
+    const ChatRenderOptions given = options;
+    for (auto& marker : options.cache_markers) {
+        if (marker.location == PromptCacheMarkerLocation::MessageBoundary &&
+            marker.after_message_count < counts.size()) {
+            marker.after_message_count =
+                static_cast<std::uint32_t>(counts[marker.after_message_count]);
+        }
+        // A part boundary names its message by a one-based count: a split message's parts are
+        // in its text half, the first of the two.
+        if (marker.location == PromptCacheMarkerLocation::MessagePartBoundary &&
+            marker.after_message_count >= 1 && marker.after_message_count < counts.size()) {
+            marker.after_message_count =
+                static_cast<std::uint32_t>(counts[marker.after_message_count - 1] + 1);
+        }
+    }
+    RenderedChat result;
+    try {
+        result = render_retrying(split, options, control);
+    } catch (const RequestError&) { throw; } catch (const std::invalid_argument&) {
+        // A template that refuses two assistant messages in a row renders the request as given.
+        return render_retrying(messages, given, control);
+    }
+    std::vector<std::optional<std::size_t>> boundaries(messages.size() + 1);
+    for (std::size_t c = 0; c < boundaries.size(); ++c) {
+        if (counts[c] < result.message_boundaries.size()) {
+            boundaries[c] = result.message_boundaries[counts[c]];
+        }
+    }
+    result.message_boundaries = std::move(boundaries);
+    return result;
+}
+
+RenderedChat CompiledChatTemplate::render_retrying(const std::vector<ChatMessage>& messages,
+                                                   const ChatRenderOptions& options,
+                                                   const PreparationControl& control) const {
     // An instruction message's own rules hold before any retry may give it the user role.
     for (const auto& message : messages) {
         if (instruction(message.role) &&

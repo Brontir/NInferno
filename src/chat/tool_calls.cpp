@@ -2144,6 +2144,25 @@ private:
             return std::string(text.substr(begin, end - begin));
         }
 
+        // A key in ASCII quotes that parses as a JSON string and is followed by ':' (pos is left
+        // on the colon); nullopt, pos unchanged, otherwise.
+        std::optional<std::string> json_quoted_key() {
+            if (pos >= text.size() || text[pos] != '"') { return std::nullopt; }
+            std::size_t end = pos + 1;
+            while (end < text.size() && text[end] != '"') { end += text[end] == '\\' ? 2 : 1; }
+            if (end >= text.size()) { return std::nullopt; }
+            std::size_t colon = end + 1;
+            while (colon < text.size() && std::isspace(static_cast<unsigned char>(text[colon]))) {
+                ++colon;
+            }
+            if (colon >= text.size() || text[colon] != ':') { return std::nullopt; }
+            const OrderedJson parsed =
+                OrderedJson::parse(text.substr(pos, end + 1 - pos), nullptr, false);
+            if (parsed.is_discarded() || !parsed.is_string()) { return std::nullopt; }
+            pos = colon;
+            return parsed.get<std::string>();
+        }
+
         std::optional<OrderedJson> value() {
             skip();
             if (pos >= text.size()) { return std::nullopt; }
@@ -2155,15 +2174,36 @@ private:
             if (text[pos] == '{') { return object(); }
             if (text[pos] == '[') { return array(); }
             const std::size_t begin = pos;
+            // A JSON string written in ASCII quotes ("Paris, France") holds its commas and
+            // brackets: the scan skips to its closing quote before it looks for a delimiter.
+            // A quote left open, or one followed by more than a delimiter (a Windows path's
+            // unescaped last backslash, "C:\dir\", ...), is not such a string: the plain scan.
+            if (text[pos] == '"') {
+                std::size_t end = pos + 1;
+                while (end < text.size() && text[end] != '"') { end += text[end] == '\\' ? 2 : 1; }
+                std::size_t next = end + 1;
+                while (next < text.size() && std::isspace(static_cast<unsigned char>(text[next]))) {
+                    ++next;
+                }
+                if (end < text.size() && (next >= text.size() || text[next] == ',' ||
+                                          text[next] == '}' || text[next] == ']')) {
+                    pos = end + 1;
+                }
+            }
             while (pos < text.size() && text[pos] != ',' && text[pos] != '}' && text[pos] != ']') {
                 ++pos;
             }
-            const std::string_view bare = trim_format_whitespace(text.substr(begin, pos - begin));
-            if (bare.empty()) { return std::nullopt; }
-            OrderedJson literal = OrderedJson::parse(bare, nullptr, false);
-            if (!literal.is_discarded() && !literal.is_structured() && !literal.is_string()) {
-                return literal;
+            std::string_view bare = trim_format_whitespace(text.substr(begin, pos - begin));
+            // A bare value the model closed with an unpaired <|"|> (status:pending<|"|>) is the
+            // value without it (vLLM #70354).
+            if (bare.size() > kQuote.size() && bare.ends_with(kQuote)) {
+                bare = trim_format_whitespace(bare.substr(0, bare.size() - kQuote.size()));
             }
+            if (bare.empty()) { return std::nullopt; }
+            // JSON written into Gemma's syntax ("start_line": 400, "path": "a.py") is read as
+            // JSON: a scalar, or a JSON string without its quotes (vLLM #71397).
+            OrderedJson literal = OrderedJson::parse(bare, nullptr, false);
+            if (!literal.is_discarded() && !literal.is_structured()) { return literal; }
             return OrderedJson(std::string(bare));
         }
 
@@ -2185,10 +2225,18 @@ private:
                     key = std::move(*quoted_key);
                     skip();
                     if (pos >= text.size() || text[pos] != ':') { return std::nullopt; }
+                } else if (std::optional<std::string> json_key = json_quoted_key()) {
+                    // A key written as a JSON string ("urn:id": 1) keeps its colons and escapes.
+                    key = std::move(*json_key);
                 } else {
                     const std::size_t colon = text.find(':', pos);
                     if (colon == std::string_view::npos) { return std::nullopt; }
                     key = std::string(trim_format_whitespace(text.substr(pos, colon - pos)));
+                    // A key the model wrote as JSON ("start_line": 400) is the name without its
+                    // quotes: the tool would ignore "\"start_line\"" (vLLM #71397).
+                    if (key.size() >= 2 && key.front() == '"' && key.back() == '"') {
+                        key = key.substr(1, key.size() - 2);
+                    }
                     pos = colon;
                 }
                 if (key.empty()) { return std::nullopt; }

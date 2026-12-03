@@ -3481,3 +3481,62 @@ int8 call goes past the table to the cost model and its own tuned W4A8 band. `ro
 are deleted, and with them the loader, the tuner's path over a band and their tests. The selector goldens move at
 T 9-32 only (none at T <= 8).
 
+
+## 106. One load table for every speculation profile: the joint verify priced on the card (#1315, 03.12, measured)
+
+**Question.** The load table (how deep `--spec auto` drafts at C concurrent requests) came from six sources: a
+measured table at home, a published table of another GPU capped at ceil(SMs / 10) rows (`stand_in_load`), another
+profile's table (`select_load_fallback`), a facts table for a pair transferred with facts, and literal tables: 2:0
+for a transferred pair, a generation median whose cards disagree and a fine-tune group, 8:2 and 2:3 for a built-in
+drafter. Gemma 4 31B UD-Q4_K_XL on the RTX 5090 ran 2:0 (one request speculates, C >= 2 plain): auto 252 tok/s at
+C4 and 369 at C8 against 490 and 623 with the drafter forced.
+
+**Measured.** The joint verify's scale R1/R4 (gain at four requests over the gain at one), short chat, forced
+`mtp:4` against plain: RTX 5090 Gemma 31B 0.791; Qwen3.5-9B MTP Q4_K_M: RTX 4090 0.803, RTX 5070 Ti 0.713, RTX 4060
+Ti 0.857, RTX 4070 Ti 0.855, RTX 3060 0.691. The round cost priced the 5090's at 0.579 and the 5070 Ti's at 0.604:
+a 20-row verify was priced as a 32-row tile column (power of two), where it computes three 8-token tiles (0.676 and
+0.699 with whole tiles).
+
+**Decision.** Every profile's table is `spec::price_load`: the joint verify priced on this card's rates from round
+facts, and `facts_load` over it. At a start the facts are the artifact's own (`spec::artifact_round_facts`: its target,
+its built-in drafter components and the drafter artifacts beside it, from the converted tensors' formats and bytes);
+in a plan before the artifact exists, the nearest registry pair's (`ResolvedSpeculation::planned_facts`). A named local
+tune that measured its own table keeps it. A table this GPU class measured for the profile (published for this
+class, never another class's, whichever source resolved the profile: `ResolvedSpeculation::class_load`) bounds it
+where the price cannot bound every choice: the facts do not price the joint verify at two streams of each choice the
+Engine runs, at some depth up to its own (the served choices where the profile has them, as `facts_load` bounds them:
+`spec::prices_two_streams`; a DFlash block at C >= 2, 54: its one-stream excess is not in the facts, its 32+ rows are
+the T 17-32 band the analyzer does not price yet). One unpriced choice is enough: `facts_load`'s one bound serves every
+choice, so an unpriced DFlash2 thinking choice beside a priced MTP default made it 2:0 and the server decoded plainly
+(#1321: 5070 Ti Qwen3.8 27B UD-IQ3_XXS at C4, 203 tok/s against 270 forced mtp:3). Also where
+the card has no rates, the artifact no facts, or no one-request gain is known (`price_or_measured`,
+`measured_or_unpriced`). Where both exist the price decides, the tables being its exam: the A/B found a class table
+3 % ahead (5070 Ti Gemma 4 26B, #1321) and one 17 % behind (3060 Gemma 4 12B: its 2:3,5:1, measured on an older
+engine, 249 tok/s at C8 against the priced 2:3,5:2,9:0's 301). The exam
+(`spec-load-exam`, 77 published tables, 32 with a lab board and a pair's facts): every DFlash table priced 2:0
+against 2-7 measured deep (20), the Gemma 4 MTP ones priced deeper than measured (12: 2:5 or 2:4 against 2:3).
+Without facts or the card's rates one rule (`spec::set_unpriced_load`): one request speculates, two or more decode
+plainly. `stand_in_load` (another class's table capped at ceil(SMs / 10)), `select_load_fallback` (another profile's
+table), the literal tables and the basis "literal" are deleted; a published table is read for its own class only, and
+`ninferno-serve spec-load-exam` prints every one beside its price. The
+verify's compute is priced over whole 8-token tiles (`spec::verify_tile_rows`). Where the same weights have no
+same-bit-class sibling, a lower-bit sibling's profile serves in place of the fine-tune group's (its gain a floor:
+lower bits draft cheaper). A default whose one-request gain nobody measured (a built-in drafter's untuned default,
+formerly 8:2 or 2:3) has no gain to scale: the class's table, else 2:0. The drafter kinds a profile does not draft
+with (`other_kinds`) are priced by the same rule. A plan prices a target with the registry facts of that model
+only (another size's facts would price another round); none there, the class's table or 2:0, and the start prices
+it from the artifact. A built-in MTP of an MoE reads the target's expert split (its own config records none).
+
+**A/B** (new auto / old auto, tok/s at C1 / C2 / C4 / C8, short chat; few/gate/exam1315.sh):
+
+| Card | Model | New | Old | Plain |
+|---|---|---|---|---|
+| RTX 5090 | Gemma 4 31B UD-Q4_K_XL | 218 / 342 / 500 / 675 | - / - / 252 / 369 | |
+| RTX 5070 Ti | Gemma 4 12B UD-Q6_K_XL | 189 / 311 / 469 / 573 | 189 / 130 / 237 / 357 | 72 / 130 / 236 / 359 |
+| RTX 5070 Ti | Qwen3.5-9B-MTP Q4_K_M | 337 / 561 / 910 / 1268 | 154 / 287 / 548 / 824 (plain) | 154 / 287 / 548 / 824 |
+| RTX 4070 Ti | Qwen3.5-4B-MTP | 332 / 585 / 982 / 1344 | 156 / 286 / 541 / 830 (plain) | 156 / 285 / 533 / 832 |
+| RTX 5070 Ti | Gemma 4 26B UD-IQ3_XXS, priced 2:4,9:0 | 353 / 531 / 700 / 924 | 353 / 551 / 722 / 949 (measured 2:3,3:2,5:3) | 247 / 388 / 565 / 660 |
+
+The last row is #1321 (the price drafts deeper than the class measured); the 3060's Gemma 4 12B the other way
+(class table 2:3,5:1 249 tok/s at C8, the price 301). Pairs that decode plainly in both (memory,
+no drafter, no rates: Turing) or ran the same table matched within noise.

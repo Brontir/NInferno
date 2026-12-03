@@ -574,20 +574,6 @@ int test_load() {
         failures += check(rejects([&] { (void)parse_load(bad); }),
                           std::string("parse_load refuses ") + bad);
     }
-    // A stand-in profile's bounds on a smaller GPU: plain from ceil(sms / 10) rows.
-    failures += check(load_label(stand_in_load(parse_load("3:3"), 66)) == "3:3,7:0",
-                      "66 SMs: plain from 7 rows after the profile's own bounds");
-    failures += check(load_label(stand_in_load(parse_load("3:3"), 80)) == "3:3,8:0",
-                      "80 SMs: plain from 8 rows");
-    failures += check(load_label(stand_in_load(parse_load("2:7,4:3,9:1"), 80)) == "2:7,4:3,8:0",
-                      "bounds past the cap are dropped");
-    failures += check(load_label(stand_in_load(parse_load("3:3,5:0"), 80)) == "3:3,5:0",
-                      "a plain bound at or below the cap stands");
-    failures +=
-        check(load_label(stand_in_load({}, 36)) == "4:0", "36 SMs, no bounds: plain from 4");
-    failures += check(load_label(stand_in_load({}, 8)) == "2:0", "the cap is at least 2 rows");
-    failures +=
-        check(load_label(stand_in_load(parse_load("3:3"), 0)) == "3:3", "unknown SMs: unchanged");
     for (const char* bad :
          {"2:7,2:3", "3:3,2:7", "0:3", "1:3", "2", "2:x", "2:16", "2:3,", "2:0,4:3", "3:0,5:1"}) {
         failures += check(rejects([&] { (void)parse_load(bad); }),
@@ -803,45 +789,6 @@ int test_load() {
         const LoadDecision none{.choices = {}, .undecided = {2, 4}};
         failures += check(decided_load_table(none, 15).empty(), "nothing decided: no table");
     }
-
-    // A published profile without a table takes the "*" one with the same requires.
-    const Json with_star = Json::array(
-        {Json{{"gpu_class", "gb202"}, {"applies_to", Json::array({"a/b"})},
-              {"requires", Json::array({"mtp", "dflash"})}},
-         Json{{"gpu_class", "gb202"}, {"applies_to", Json::array({"a/c"})},
-              {"requires", Json::array({"mtp"})}},
-         Json{{"gpu_class", "*"}, {"applies_to", Json::array()},
-              {"requires", Json::array({"dflash", "mtp"})},
-              {"load", Json::array({Json{{"lanes", 2}, {"depth", 3}}})}},
-         Json{{"gpu_class", "*"}, {"applies_to", Json::array()},
-              {"requires", Json::array({"mtp"})}}});
-    failures += check(select_load_fallback(with_star, with_star[0]) == &with_star[2],
-                      "a profile without load takes the * table with the same requires");
-    failures += check(select_load_fallback(with_star, with_star[1]) == nullptr &&
-                          select_load_fallback(with_star, with_star[2]) == nullptr,
-                      "no * table with the same requires, or a table of its own: nothing taken");
-    // The drafter kind decides, and a sibling measured on the same GPU class comes first.
-    const Json kinds = Json::parse(R"([
-      {"gpu_class": "gb202", "applies_to": ["org/a"], "default": {"config": "mtp:10"}},
-      {"gpu_class": "gb202", "applies_to": ["org/b"], "default": {"config": "mtp:10"},
-       "load": [{"lanes": 2, "depth": 7}]},
-      {"gpu_class": "*", "applies_to": [], "default": {"config": "mtp:10"},
-       "load": [{"lanes": 2, "depth": 3}]},
-      {"gpu_class": "gb203", "applies_to": ["org/a"], "default": {"config": "mtp:5"}},
-      {"gpu_class": "gb203", "applies_to": ["org/c"], "default": {"config": "dflash2:11"}},
-      {"gpu_class": "gb202", "applies_to": ["org/d"], "default": {"config": "dflash:5"}},
-      {"gpu_class": "gb202", "applies_to": ["org/e"], "default": {"config": "mtp:10"},
-       "requires": ["mtp"]}
-    ])");
-    failures += check(select_load_fallback(kinds, kinds[0]) == &kinds[1],
-                      "a sibling on the same GPU class did not come before the * table");
-    failures += check(select_load_fallback(kinds, kinds[3]) == &kinds[2],
-                      "an MTP profile without a sibling did not take the MTP * table");
-    failures += check(select_load_fallback(kinds, kinds[4]) == nullptr &&
-                          select_load_fallback(kinds, kinds[5]) == nullptr,
-                      "a DFlash profile took an MTP table");
-    failures += check(select_load_fallback(kinds, kinds[6]) == nullptr,
-                      "a same-class sibling that requires other drafters lent its table");
 
     // The Muse Glimmer 30B profile's table in the compiled-in registry: measured, one
     // draft deep from three lanes, one lane unbounded.
@@ -1087,16 +1034,17 @@ int test_registry_and_corpus() {
             select_published(muse->profiles, rtx5080, "meta-models/Muse-Glimmer-30B-GGUF",
                              nullptr) == nullptr,
             "no Muse Glimmer profile for another repository on the RTX 5080");
-        // The RTX 3090 has a profile of its own (spec-tune: dflash:7,
-        // x2.69 over plain; under load three deep at two lanes, seven from three, three from five).
+        // The RTX 3090 has a profile of its own (spec-tune: dflash:7; under load three deep at two
+        // lanes, seven from three, two from five; re-tuned 2026-12-03, #1321).
         const auto* on3090 = select_published(
             muse->profiles, GpuKey{{"ga102:82sm", "ga102", "sm86", "*"}, 24ULL << 30},
             "unsloth/Muse-Glimmer-30B-GGUF", nullptr);
-        failures += check(on3090 != nullptr && on3090->value("gpu_class", "") == "ga102" &&
-                              profile_from_published(*on3090).overall.config.label() == "dflash:7" &&
-                              profile_from_published(*on3090).load ==
-                                  std::vector<LoadBound>{{2, 3}, {3, 7}, {5, 3}},
-                          "Muse Glimmer on the RTX 3090 drafts dflash:7");
+        failures +=
+            check(on3090 != nullptr && on3090->value("gpu_class", "") == "ga102" &&
+                      profile_from_published(*on3090).overall.config.label() == "dflash:7" &&
+                      profile_from_published(*on3090).load ==
+                          std::vector<LoadBound>{{2, 3}, {3, 7}, {5, 2}},
+                  "Muse Glimmer on the RTX 3090 drafts dflash:7");
         // Along the similarity chain an RTX 3070 (ga104, nobody measured it) takes the most similar
         // measured card's choices: no profile for ga104, ga103 or ga106, so the RTX 3090's, and
         // the note says whose.
@@ -1149,23 +1097,19 @@ int test_registry_and_corpus() {
         const GpuKey rtx4090{{"ad102:128sm", "ad102", "sm89", "*"}, 24ULL << 30};
         const auto on5090 = choice(rtx5090, "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF");
         const auto on4090 = choice(rtx4090, "bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF");
-        // Three drafts deep on both GPUs (spec-tune on the built-in corpus, the separate MTP head:
-        // RTX 5090 599.0 tok/s against plain 414.5; RTX 4090 423.7 against 275.2).
-        failures += check(on5090.overall.config.label() == "mtp:3" &&
-                              on4090.overall.config.label() == "mtp:3",
-                          "Nemotron 3.5 Lightning drafts mtp:3 on the RTX 5090 and RTX 4090");
-        // Under load the RTX 5090 drafts two deep at two lanes (x1.31 over plain) and three from
-        // three, the RTX 4090 the same (spec-tune --load 2026-10-20, C 2,4,8; before it two deep
-        // from two lanes only).
-        failures += check(on5090.load == std::vector<LoadBound>{{2, 2}, {3, 3}} &&
-                              on4090.load == std::vector<LoadBound>{{2, 2}, {3, 3}},
+        // Two drafts deep on the RTX 5090, three on the RTX 4090 (spec-tune on the built-in
+        // corpus, the separate MTP head; re-tuned 2026-12-03, #1321).
+        failures += check(
+            on5090.overall.config.label() == "mtp:2" && on4090.overall.config.label() == "mtp:3",
+            "Nemotron 3.5 Lightning drafts mtp:2 on the RTX 5090, mtp:3 on the RTX 4090");
+        // Under load both draft two deep from two lanes on (spec-tune --load, C 2,4,8).
+        failures += check(on5090.load == std::vector<LoadBound>{{2, 2}} &&
+                              on4090.load == std::vector<LoadBound>{{2, 2}},
                           "Nemotron 3.5 Lightning's load tables");
-        // The RTX 4090's table is its own measurement: it is published, so no fallback table
-        // replaces it.
+        // The RTX 4090's table is its own measurement, published.
         const auto* ad102 = select_published(
             nemo->profiles, rtx4090, "bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF", nullptr);
-        failures += check(ad102 != nullptr && ad102->contains("load") &&
-                              select_load_fallback(nemo->profiles, *ad102) == nullptr,
+        failures += check(ad102 != nullptr && ad102->contains("load"),
                           "the RTX 4090's load table is its own");
         // The RTX 5080 (gb203) is measured too: two deep, one deep from three lanes.
         const GpuKey rtx5080{{"gb203:84sm", "gb203", "sm120", "*"}, 15ULL << 30};
@@ -1173,17 +1117,15 @@ int test_registry_and_corpus() {
         failures += check(on5080.overall.config.label() == "mtp:2" &&
                               on5080.load == std::vector<LoadBound>{{3, 1}},
                           "Nemotron 3.5 Lightning drafts mtp:2 on the RTX 5080");
-        // The RTX 3090 (ga102) is measured too: three deep (x1.46 over plain), three deep at two
-        // lanes.
+        // The RTX 3090 (ga102) is measured too: two deep, two deep at two lanes, three from five.
         const GpuKey rtx3090{{"ga102:82sm", "ga102", "sm86", "*"}, 24ULL << 30};
         const auto on3090 = choice(rtx3090, "bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF");
-        failures += check(on3090.overall.config.label() == "mtp:3" &&
-                              on3090.load == std::vector<LoadBound>{{2, 3}},
-                          "Nemotron 3.5 Lightning drafts mtp:3 on the RTX 3090");
+        failures += check(on3090.overall.config.label() == "mtp:2" &&
+                              on3090.load == std::vector<LoadBound>{{2, 2}, {5, 3}},
+                          "Nemotron 3.5 Lightning drafts mtp:2 on the RTX 3090");
         // A GPU nobody measured, an RTX 3070 (its chain as ninferno::gpu_similarity_chain("ga104",
         // 46, 8, 6) builds it), takes the RTX 3090's profile: no ga104, ga103 or ga106 profile and
-        // no "*" one. Its bounds are another card's, so they are capped to its 46 SMs: plain from
-        // five rows.
+        // no "*" one (its load table is priced on the card at the start, #1315).
         const GpuKey rtx3070{{"ga104:46sm", "ga104", "sm86", "ga103", "ga106", "ga102", "ga107",
                               "ga100", "*", "ad106", "ad104", "ad103", "ad107", "ad102", "tu104",
                               "tu106", "tu102"},
@@ -1194,11 +1136,9 @@ int test_registry_and_corpus() {
         const auto* nemo3070 = select_published(
             nemo->profiles, rtx3070, "bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF", nullptr);
         failures += check(nemo3070 != nullptr && nemo3070->value("gpu_class", "") == "ga102" &&
-                              profile_from_published(*nemo3070).overall.config.label() == "mtp:3" &&
-                              measured_elsewhere(rtx3070, *nemo3070) &&
-                              stand_in_load(profile_from_published(*nemo3070).load, rtx3070.sms) ==
-                                  std::vector<LoadBound>{{2, 3}, {5, 0}},
-                          "an RTX 3070 takes the RTX 3090's Nemotron 3.5 Lightning profile, capped");
+                              profile_from_published(*nemo3070).overall.config.label() == "mtp:2" &&
+                              measured_elsewhere(rtx3070, *nemo3070),
+                          "an RTX 3070 takes the RTX 3090's Nemotron 3.5 Lightning profile");
         failures += check(nemo->vocab_fingerprint == "v1:9e123547b12f55ce" &&
                               nemo->geometry.hidden_size == 2688 &&
                               nemo->geometry.num_hidden_layers == 52 &&
@@ -1212,10 +1152,11 @@ int test_registry_and_corpus() {
                       "lineage lookup");
     // gb203 boards tune apart. The RTX 5070 Ti (70 SMs) has a profile of its SM variant
     // "gb203:70sm" for the GGUF quantizations it was measured on (unsloth UD-IQ3_XXS with the q8
-    // assistant: mtp:4, three deep from two lanes, two from three, three from five); the safetensors and NVFP4 checkpoints keep the gb203 profiles the
-    // RTX 5080 measured for them (the Engine's mtp:3, two lanes three deep), and a 5080 running a GGUF takes
-    // neither the 5070 Ti's nor a gb203 one: the RTX 5060 Ti's (gb206) stands in, capped to its
-    // 84 SMs. Chains as ninferno::gpu_similarity_chain builds them.
+    // assistant: mtp:3 at every load, re-tuned 2026-12-03, #1321); the
+    // safetensors and NVFP4 checkpoints keep the gb203 profiles the RTX 5080 measured for them (the
+    // Engine's mtp:3, two lanes three deep), and a 5080 running a GGUF takes neither the 5070 Ti's
+    // nor a gb203 one: the RTX 5060 Ti's (gb206) stands in. Chains as
+    // ninferno::gpu_similarity_chain builds them.
     if (const auto* g26 = registry.by_repo("google/gemma-4-26B-A4B-it")) {
         const GpuKey rtx5080{{"gb203:84sm", "gb203", "sm120", "gb205", "gb202", "gb206", "gb207",
                               "*"},
@@ -1241,33 +1182,26 @@ int test_registry_and_corpus() {
                           "Gemma 4 26B (google) on the RTX 5080: its gb203 profile, 2:3");
         failures += check(google5070ti == google5080,
                           "Gemma 4 26B (google) on the RTX 5070 Ti: the same gb203 profile");
-        const auto* lender =
-            redhat5070ti != nullptr ? select_load_fallback(g26->profiles, *redhat5070ti) : nullptr;
-        failures += check(redhat5070ti != nullptr &&
-                              redhat5070ti->value("gpu_class", "") == "gb203" &&
-                              label(redhat5070ti) == "mtp:3" && lender == google5080,
-                          "Gemma 4 26B (RedHatAI NVFP4) on the RTX 5070 Ti: its gb203 profile, "
-                          "the google gb203 load table");
-        failures += check(gguf5070ti != nullptr &&
-                              gguf5070ti->value("gpu_class", "") == "gb203:70sm" &&
-                              label(gguf5070ti) == "mtp:4" &&
-                              load(gguf5070ti) == std::vector<LoadBound>{{2, 3}, {3, 2}, {5, 3}} &&
-                              !measured_elsewhere(rtx5070ti, *gguf5070ti),
-                          "Gemma 4 26B (unsloth GGUF) on the RTX 5070 Ti: gb203:70sm, mtp:4, 2:3 3:2 5:3");
+        failures +=
+            check(redhat5070ti != nullptr && redhat5070ti->value("gpu_class", "") == "gb203" &&
+                      label(redhat5070ti) == "mtp:3",
+                  "Gemma 4 26B (RedHatAI NVFP4) on the RTX 5070 Ti: its gb203 profile");
+        failures +=
+            check(gguf5070ti != nullptr && gguf5070ti->value("gpu_class", "") == "gb203:70sm" &&
+                      label(gguf5070ti) == "mtp:3" && load(gguf5070ti).empty() &&
+                      !measured_elsewhere(rtx5070ti, *gguf5070ti),
+                  "Gemma 4 26B (unsloth GGUF) on the RTX 5070 Ti: gb203:70sm, mtp:3 at every load");
         failures += check(gguf5080 != nullptr && gguf5080->value("gpu_class", "") == "gb206" &&
                               label(gguf5080) == "mtp:3" &&
                               load(gguf5080) == std::vector<LoadBound>{{2, 3}} &&
-                              measured_elsewhere(rtx5080, *gguf5080) &&
-                              stand_in_load(load(gguf5080), rtx5080.sms) ==
-                                  std::vector<LoadBound>{{2, 3}, {9, 0}},
-                          "Gemma 4 26B (unsloth GGUF) on the RTX 5080: the gb206 stand-in, "
-                          "mtp:3, 2:3 capped at 9 rows");
+                              measured_elsewhere(rtx5080, *gguf5080),
+                          "Gemma 4 26B (unsloth GGUF) on the RTX 5080: the gb206 stand-in, mtp:3");
     } else {
         failures += check(false, "registry has google/gemma-4-26B-A4B-it");
     }
     // Qwen3.8 27B on the RTX 4070 Ti (ad104, 60 SMs): the GGUF it was measured on drafts dflash2:7,
-    // three deep from three lanes; the safetensors checkpoint keeps the RTX 4070 Ti SUPER's
-    // profile measured for it (ad103).
+    // five deep from three lanes, three from five; the safetensors checkpoint keeps the RTX 4070 Ti
+    // SUPER's profile measured for it (ad103).
     if (const auto* q38 = registry.by_repo("Qwen/Qwen3.8-27B")) {
         const GpuKey rtx4070ti{{"ad104:60sm", "ad104", "sm89", "ad103", "ad106", "ad102", "ad107",
                                 "*"},
@@ -1276,19 +1210,21 @@ int test_registry_and_corpus() {
                                             nullptr);
         const auto* base =
             select_published(q38->profiles, rtx4070ti, "Qwen/Qwen3.8-27B", nullptr);
-        failures += check(gguf != nullptr && gguf->value("gpu_class", "") == "ad104" &&
-                              profile_from_published(*gguf).overall.config.label() == "dflash2:7" &&
-                              profile_from_published(*gguf).load == std::vector<LoadBound>{{3, 3}},
-                          "Qwen3.8 27B (unsloth GGUF) on the RTX 4070 Ti: ad104, dflash2:7, 3:3");
+        failures +=
+            check(gguf != nullptr && gguf->value("gpu_class", "") == "ad104" &&
+                      profile_from_published(*gguf).overall.config.label() == "dflash2:7" &&
+                      profile_from_published(*gguf).load == std::vector<LoadBound>{{3, 5}, {5, 3}},
+                  "Qwen3.8 27B (unsloth GGUF) on the RTX 4070 Ti: ad104, dflash2:7, 3:5 5:3");
         failures += check(base != nullptr && base->value("gpu_class", "") == "ad103",
                           "Qwen3.8 27B (Qwen) on the RTX 4070 Ti: the ad103 profile stands in");
     } else {
         failures += check(false, "registry has Qwen/Qwen3.8-27B");
     }
-    // gpt-oss-20b was tuned on an RTX 5070 Ti, published for its SM variant "gb203:70sm": the 5070 Ti
-    // runs it as its own (dflash:7, two lanes three deep), an RTX 5080 (no gb203 profile) takes the
-    // RTX 5090's as a stand-in (dflash:7 for both, measured with the q8 DFlash drafter), its load
-    // table (2:3 for the checkpoint, 2:2 3:5 for the GGUFs) capped at 9 rows for its 84 SMs.
+    // gpt-oss-20b was tuned on an RTX 5070 Ti, published for its SM variant "gb203:70sm": the 5070
+    // Ti runs it as its own (dflash:5, two lanes three deep, two from five), an RTX 5080 (no gb203
+    // profile) takes the RTX 5090's as a stand-in (dflash:7 for the checkpoint, dflash:5 for the
+    // GGUFs, measured with the q8 DFlash drafter), its published load table (2:3 for both) as data;
+    // the start prices its own.
     if (const auto* oss = registry.by_repo("openai/gpt-oss-20b")) {
         const GpuKey rtx5080{{"gb203:84sm", "gb203", "sm120", "gb205", "gb202", "gb206", "gb207",
                               "*"},
@@ -1301,26 +1237,24 @@ int test_registry_and_corpus() {
         };
         const auto load = [](const nlohmann::json* p) { return profile_from_published(*p).load; };
         const auto* own = select_published(oss->profiles, rtx5070ti, "openai/gpt-oss-20b", nullptr);
-        failures += check(own != nullptr && own->value("gpu_class", "") == "gb203:70sm" &&
-                              label(own) == "dflash:7" &&
-                              load(own) == std::vector<LoadBound>{{2, 3}} &&
-                              !measured_elsewhere(rtx5070ti, *own),
-                          "gpt-oss-20b on the RTX 5070 Ti: its gb203:70sm profile, dflash:7, 2:3");
+        failures += check(
+            own != nullptr && own->value("gpu_class", "") == "gb203:70sm" &&
+                label(own) == "dflash:5" && load(own) == std::vector<LoadBound>{{2, 3}, {5, 2}} &&
+                !measured_elsewhere(rtx5070ti, *own),
+            "gpt-oss-20b on the RTX 5070 Ti: its gb203:70sm profile, dflash:5, 2:3 5:2");
         const auto* base = select_published(oss->profiles, rtx5080, "openai/gpt-oss-20b", nullptr);
         const auto* gguf =
             select_published(oss->profiles, rtx5080, "unsloth/gpt-oss-20b-GGUF", nullptr);
         failures += check(base != nullptr && base->value("gpu_class", "") == "gb202" &&
                               label(base) == "dflash:7" && measured_elsewhere(rtx5080, *base) &&
-                              stand_in_load(load(base), rtx5080.sms) ==
-                                  std::vector<LoadBound>{{2, 3}, {9, 0}},
+                              load(base) == std::vector<LoadBound>{{2, 3}},
                           "gpt-oss-20b on the RTX 5080: the RTX 5090's profile stands in, "
-                          "dflash:7, 2:3 capped at 9 rows");
-        failures += check(gguf != nullptr && gguf->value("gpu_class", "") == "gb202" &&
-                              label(gguf) == "dflash:7" &&
-                              stand_in_load(load(gguf), rtx5080.sms) ==
-                                  std::vector<LoadBound>{{2, 2}, {3, 5}, {9, 0}},
-                          "gpt-oss-20b (unsloth GGUF) on the RTX 5080: the RTX 5090's GGUF "
-                          "profile, dflash:7");
+                          "dflash:7, 2:3");
+        failures +=
+            check(gguf != nullptr && gguf->value("gpu_class", "") == "gb202" &&
+                      label(gguf) == "dflash:5" && load(gguf) == std::vector<LoadBound>{{2, 3}},
+                  "gpt-oss-20b (unsloth GGUF) on the RTX 5080: the RTX 5090's GGUF "
+                  "profile, dflash:5");
     } else {
         failures += check(false, "registry has openai/gpt-oss-20b");
     }
@@ -1500,6 +1434,19 @@ int test_resolve() {
     failures += check(r.found() && r.source.starts_with("local tune") &&
                           r.profile.overall.config.label() == "mtp:3+head",
                       "a named local tune wins");
+    // A tune's own table (spec-tune --load) is a measurement: basis measured, so the start keeps it
+    // (#1315 review: a table read from disk carried no basis and was priced over).
+    {
+        Profile with_load = tuned;
+        with_load.load    = parse_load("2:2,4:0");
+        write_profile(named, with_load);
+        const auto t = resolve_speculation(artifact, "aaaa", rtx5090, named);
+        failures +=
+            check(t.source.starts_with("local tune") && load_label(t.profile.load) == "2:2,4:0" &&
+                      t.profile.load_basis == "measured",
+                  "a named tune's own table is measured: " + t.profile.load_basis);
+        write_profile(named, tuned);
+    }
     {
         bool refused = false;
         try {
@@ -1536,22 +1483,16 @@ int test_resolve() {
         failures += check(refused && !r.named_tune_refused.empty(),
                           "an unreadable named tune refuses to start, naming its path");
     }
-    // The tune measured no load bounds: the published ones of its drafter kind apply.
-    failures += check(r.profile.load.empty(), "no load bounds without a published table");
+    // The tune measured no load bounds: the resolution carries none (the start prices them).
+    failures += check(r.profile.load.empty(), "no load bounds without a table of the tune's own");
     manifest["profiles"][1]["load"] =
         Json::array({Json{{"lanes", 2}, {"depth", 2}}, Json{{"lanes", 4}, {"depth", 0}}});
     write(manifest_path(artifact), manifest);
     r = resolve_speculation(artifact, "aaaa", rtx5090, named);
-    failures += check(r.source.starts_with("local tune") &&
-                          r.profile.overall.config.label() == "mtp:3+head" &&
-                          r.profile.load.size() == 2 && r.profile.load[0].depth == 2 &&
-                          r.profile.load[1].depth == 0 &&
-                          std::any_of(r.notes.begin(), r.notes.end(),
-                                      [](const std::string& n) {
-                                          return n.find("the local tune measured none") !=
-                                                 std::string::npos;
-                                      }),
-                      "a local tune takes the published load bounds of its kind");
+    failures +=
+        check(r.source.starts_with("local tune") &&
+                  r.profile.overall.config.label() == "mtp:3+head" && r.profile.load.empty(),
+              "a local tune without a table of its own borrows none: the start prices it");
     manifest["profiles"][1].erase("load");
     write(manifest_path(artifact), manifest);
     r = resolve_speculation(artifact, "aaaa", pro6000, named);
@@ -1644,6 +1585,21 @@ int test_resolve() {
     failures += check(r.found() && r.source.starts_with("manifest") &&
                           r.profile.overall.config.label() == "mtp:2+head",
                       "a bundle declaration keeps its own profiles");
+    // The class's measured table (#1315): a profile of this GPU's own class with a load table
+    // attaches it whichever source resolved; another class's table never does.
+    manifest["profiles"] = Json::parse(R"([
+        {"gpu_class": "gb202", "default": {"config": "mtp:2+head", "drafter": "mtp"},
+         "load": [{"lanes": 2, "depth": 3}, {"lanes": 5, "depth": 0}]},
+        {"gpu_class": "*", "default": {"config": "mtp:2+head", "drafter": "mtp"}}])");
+    write(manifest_path(artifact), manifest);
+    r = resolve_speculation(artifact, "aaaa", rtx5090);
+    failures += check(r.found() && load_label(r.class_load) == "2:3,5:0",
+                      "this class's measured table is attached: " + load_label(r.class_load));
+    manifest["profiles"][0]["gpu_class"] = "ad102";
+    write(manifest_path(artifact), manifest);
+    r = resolve_speculation(artifact, "aaaa", rtx5090);
+    failures += check(r.found() && r.class_load.empty(),
+                      "another class's measured table is not: " + load_label(r.class_load));
     fs::remove_all(dir);
     return failures;
 }

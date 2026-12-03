@@ -2,14 +2,17 @@
 
 #include "artifact/formats.h"
 #include "artifact/reader.h"
+#include "core/ascii.h"
 #include "core/hub_revision.h"
 #include "core/sha256.h"
 #include "spec/fingerprint.h"
 #include "spec/json_fields.h"
+#include "spec/pairs.h"
 #include "spec/registry.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -63,8 +66,9 @@ std::vector<std::string> measured_only(const Profile& p) {
 }
 
 // `published` (one of `profiles`) as this GPU runs it, into `p`: the watchdog floors of a profile
-// measured on another GPU raised to the registry's (raise_foreign_floors), another profile's load
-// bounds where it measured none, and a stand-in's bounds capped to this GPU. false, with a note, when it does not parse.
+// measured on another GPU raised to the registry's (raise_foreign_floors). Its load table is the
+// one the start prices on this card (product::resolve, spec::price_load). false, with a note, when
+// it does not parse.
 bool take_published(const Json& profiles, const Json& published, const GpuKey& gpu,
                     ResolvedSpeculation& out, Profile& p) {
     out.foreign_floors = measured_elsewhere(gpu, published);
@@ -76,21 +80,6 @@ bool take_published(const Json& profiles, const Json& published, const GpuKey& g
     }
     try {
         p = profile_from_published(published);
-        if (const auto* from = select_load_fallback(profiles, published)) {
-            const Profile source    = profile_from_published(*from);
-            p.load                  = source.load;
-            p.load_basis            = source.load_basis;
-            const auto cls          = from->value("gpu_class", std::string());
-            const auto others       = from->value("applies_to", Json::array());
-            const std::string whose = cls == "*"
-                                          ? std::string("the \"*\" profile")
-                                          : "the " + cls + " profile" +
-                                                (others.empty() || !others[0].is_string()
-                                                     ? std::string()
-                                                     : " of " + others[0].get<std::string>());
-            out.notes.push_back("load bounds " + load_label(p.load) + " from " + whose +
-                                ": none measured for this profile");
-        }
     } catch (const std::exception& e) {
         out.notes.push_back(std::string("the published profile does not parse: ") + e.what());
         return false;
@@ -98,16 +87,6 @@ bool take_published(const Json& profiles, const Json& published, const GpuKey& g
     if (out.foreign_floors) {
         out.floor_sources = profiles;
         raise_foreign_floors(p, out, out.notes);
-        const auto capped = stand_in_load(p.load, gpu.sms);
-        if (capped != p.load) {
-            out.notes.push_back("load bounds " + load_label(p.load) + " -> " + load_label(capped) +
-                                ": the profile was measured on another "
-                                "GPU, plain from " +
-                                std::to_string(capped.back().lanes) + " rows on this one's " +
-                                std::to_string(gpu.sms) + " multiprocessors");
-            p.load       = capped;
-            p.load_basis = "literal";
-        }
     }
     return true;
 }
@@ -446,6 +425,30 @@ std::map<std::string, std::string> attached_identities(const SpeculationManifest
     return out;
 }
 
+// The table spec-tune --load measured for `out`'s profile on this GPU's own class, into
+// out.class_load (ResolvedSpeculation::class_load).
+void attach_class_load(const Json& profiles, const GpuKey& gpu, std::string_view repo,
+                       ResolvedSpeculation& out) {
+    if (!out.profile.overall.config.enabled()) { return; }
+    // The profile select_published picks over the drafters this resolution runs (its requires
+    // met), as the resolution itself picked one.
+    std::vector<std::string> available;
+    for (const auto& [name, path] : out.drafters) { available.push_back(name); }
+    const auto* published =
+        select_published(profiles, gpu, repo, available.empty() ? nullptr : &available);
+    if (published == nullptr || !published->contains("load") ||
+        measured_elsewhere(gpu, *published)) {
+        return;
+    }
+    try {
+        const Profile p = profile_from_published(*published);
+        if (!p.load.empty() && p.overall.config.mode == out.profile.overall.config.mode &&
+            p.overall.config.proposal_head == out.profile.overall.config.proposal_head) {
+            out.class_load = p.load;
+        }
+    } catch (const std::exception&) {}
+}
+
 // 3. The published profile for this GPU (below).
 void resolve_manifest_profile(const SpeculationManifest& manifest,
                               const std::filesystem::path& artifact, const GpuKey& gpu,
@@ -497,6 +500,8 @@ void resolve_other_kinds(const SpeculationManifest& manifest, const std::filesys
                 alone.basis         = std::move(choice->basis);
                 alone.sha256        = registry.source_sha256();
                 alone.profile       = std::move(choice->profile);
+                alone.planned_facts = std::move(choice->facts);
+                attach_class_load(alone.floor_sources, gpu, manifest.repo, alone);
                 out.other_kinds.push_back(std::move(alone));
                 continue;
             }
@@ -616,6 +621,7 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
     out.source  = published_source(origin, *published);
     out.sha256  = std::move(digest);
     out.profile = std::move(p);
+    attach_class_load(*profiles, gpu, manifest.repo, out);
 }
 
 // 3. No manifest: the registry entry of the model the artifact is (by its shape), over the
@@ -652,6 +658,7 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     out.source  = published_source("registry " + entry.id + " by the artifact's shape", *published);
     out.sha256  = Registry::builtin().source_sha256();
     out.profile = std::move(p);
+    attach_class_load(entry.profiles, gpu, {}, out);
 }
 
 } // namespace
@@ -750,30 +757,15 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
                 if (d.status != "accepted") { continue; }
                 out.drafters[name] = d.artifact_id.empty() ? "component:" + name : d.artifact;
             }
-            // A tune measures its depths at one request; the published load bounds of its kind
-            // (deeper drafts cost more rounds as requests share the GPU) still apply.
-            if (out.profile.load.empty() && manifest) {
-                std::string origin;
-                const Json& profiles = manifest_profiles(*manifest, artifact, origin);
-                std::vector<std::string> tuned_drafters;
-                for (const auto& [name, path] : out.drafters) { tuned_drafters.push_back(name); }
-                const auto* published =
-                    select_published(profiles, gpu, manifest->repo, &tuned_drafters);
-                ResolvedSpeculation scratch;
-                Profile p;
-                if (published != nullptr && take_published(profiles, *published, gpu, scratch, p) &&
-                    !p.load.empty() && p.overall.config.mode == out.profile.overall.config.mode) {
-                    out.profile.load       = std::move(p.load);
-                    out.profile.load_basis = p.load_basis;
-                    out.notes.push_back("load bounds " + load_label(out.profile.load) + " from " +
-                                        published_source(origin, *published) +
-                                        ": the local tune measured none");
-                }
-            }
+            // A tune's own table (spec-tune --load) is a measurement it keeps; one that measured
+            // none is priced at the start (product::resolve, spec::price_load), as every other
+            // source, over its class's measured table where there is one.
+            if (!out.profile.load.empty()) { out.profile.load_basis = "measured"; }
             // The model's own floors bound a fallback the tune does not cover (the head fallback).
             if (manifest) {
                 std::string origin;
                 out.floor_sources = manifest_profiles(*manifest, artifact, origin);
+                attach_class_load(out.floor_sources, gpu, manifest->repo, out);
             }
             return out;
         }
@@ -785,12 +777,19 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
     // 2. The lab's measurement of this pair, else its group's (resolve_pair_profile); then the
     //    published profile for this GPU (manifest_profiles: the registry's, or the manifest's
     //    own copy for a bundle declaration or a registry entry this binary no longer knows).
-    if (manifest && resolve_pair_profile(*manifest, artifact, gpu, out)) { return out; }
+    if (manifest && resolve_pair_profile(*manifest, artifact, gpu, out)) {
+        std::string origin;
+        attach_class_load(manifest_profiles(*manifest, artifact, origin), gpu, manifest->repo, out);
+        return out;
+    }
     if (manifest) {
         resolve_manifest_profile(*manifest, artifact, gpu, out);
     } else if (std::set<std::string> components;
                const auto* entry = entry_by_shape(artifact, components)) {
-        if (resolve_entry_pair(*entry, components, artifact, gpu, out)) { return out; }
+        if (resolve_entry_pair(*entry, components, artifact, gpu, out)) {
+            attach_class_load(entry->profiles, gpu, {}, out);
+            return out;
+        }
         resolve_entry_profile(*entry, components, gpu, out);
     }
     return out;
@@ -837,10 +836,18 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
                 }
                 if (entry != nullptr) { out.floor_sources = entry->profiles; }
             }
-            out.source  = std::move(choice->source);
-            out.basis   = std::move(choice->basis);
-            out.sha256  = registry.source_sha256();
-            out.profile = std::move(choice->profile);
+            out.source        = std::move(choice->source);
+            out.basis         = std::move(choice->basis);
+            out.sha256        = registry.source_sha256();
+            out.profile       = std::move(choice->profile);
+            out.planned_facts = std::move(choice->facts);
+            if (manifest) {
+                std::string origin;
+                attach_class_load(manifest_profiles(*manifest, label, origin), gpu, manifest->repo,
+                                  out);
+            } else if (entry != nullptr) {
+                attach_class_load(entry->profiles, gpu, {}, out);
+            }
             if (manifest) { resolve_other_kinds(*manifest, label, gpu, weights, quant, repo, out); }
             return out;
         }
@@ -853,6 +860,47 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
     } else {
         out.notes.push_back("no drafter manifest would be written and no registry entry has this "
                             "model's shape");
+    }
+    // No pair chose the profile (a published one does): the round facts of a registry pair of
+    // this very model drafting with the profile's mode, the nearest by bits, for the plan's load
+    // table; none for another model (its facts would price another size).
+    // The modes of the choices the Engine runs (overall, thinking, non-thinking: a plain default
+    // beside a drafting thinking choice is priced too; Codex on #1319), and the registry pair of
+    // this very model whose facts hold most of them, the nearest by bits among those.
+    std::set<Mode> modes;
+    if (out.found()) {
+        const ServedChoices runs = engine_runs(out.profile);
+        for (const Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
+            if (c->config.enabled()) { modes.insert(c->config.mode); }
+        }
+    }
+    if (!modes.empty()) {
+        const auto covered = [&](const RoundFacts& f) {
+            return std::count_if(modes.begin(), modes.end(),
+                                 [&](Mode m) { return f.drafters.contains(mode_name(m)); });
+        };
+        // Repositories compared without their commit and case (HubRevision::same_as).
+        const auto name_of = [](std::string_view r) {
+            return ascii_lower(r.substr(0, r.find('@')));
+        };
+        const std::string target =
+            name_of(manifest ? std::string_view(manifest->repo) : std::string_view(repo));
+        const double bits        = label_bits(quant);
+        const MeasuredPair* best = nullptr;
+        for (const auto& pair : registry.pairs()) {
+            if (target.empty() || !pair.round_facts || covered(*pair.round_facts) == 0 ||
+                name_of(pair.target_repo) != target) {
+                continue;
+            }
+            const auto have      = covered(*pair.round_facts);
+            const auto best_have = best ? covered(*best->round_facts) : 0;
+            if (best == nullptr || have > best_have ||
+                (have == best_have &&
+                 std::abs(pair.target_bits - bits) < std::abs(best->target_bits - bits))) {
+                best = &pair;
+            }
+        }
+        if (best != nullptr) { out.planned_facts = best->round_facts; }
     }
     return out;
 }

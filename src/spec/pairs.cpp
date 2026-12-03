@@ -6,6 +6,7 @@
 #include "core/machine_facts.h"
 #include "core/quant_label.h"
 #include "spec/engine_support.h"
+#include "spec/registry.h"
 
 #include <algorithm>
 #include <cctype>
@@ -274,17 +275,17 @@ std::map<std::string, std::vector<RoundLaunches>> round_launches(const Profile& 
 // fixed cost per round (launches, a sync) it weighs more on the one-stream round than on a joint
 // one of the same launches, R_1 / R_C is then too low and the table errs towards plain decode (the
 // launch term of round_launches is added to both where counted, which is the part of it known).
-void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
-                 const ProposalRows* head_rows = nullptr) {
+void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const CardRates& lab,
+                 const ProposalRows* head_rows) {
     p.joint_scale.clear();
     p.plain_step_scale.clear();
-    if (!pair.round_facts || !lab.known()) { return; }
+    if (!lab.known()) { return; }
     // A plain step of C streams over one stream's, on the same rates: the weights read once, the
     // rows' compute C times, and the launches of a plain step (its kernels pooled over the tune's
     // plain decode, where counted and `lab` has a launch time) alike at any C. The KV and attention
     // bytes, which grow with C, are left out as in R_C, so the price errs low at more streams.
     double step_kernels = 0, steps = 0;
-    for (const Measurement& m : pair.tune.measurements) {
+    for (const Measurement& m : tune.measurements) {
         if (!m.config.enabled() && m.graph_kernels > 0 && m.graph_rounds > 0) {
             step_kernels += double(m.graph_kernels);
             steps += double(m.graph_rounds);
@@ -292,10 +293,10 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
     }
     const double step_launch =
         steps > 0 && lab.launch_bytes() > 0 ? lab.launch_bytes() * step_kernels / steps : 0.0;
-    const double one_step = plain_step_cost(*pair.round_facts, lab.kappa(), 1) + step_launch;
+    const double one_step = plain_step_cost(facts, lab.kappa(), 1) + step_launch;
     for (std::int32_t streams = 2; one_step > 0 && streams <= kPricedStreams; ++streams) {
         p.plain_step_scale[streams] =
-            (plain_step_cost(*pair.round_facts, lab.kappa(), streams) + step_launch) / one_step;
+            (plain_step_cost(facts, lab.kappa(), streams) + step_launch) / one_step;
     }
     std::vector<SpecConfig> configs;
     std::set<std::string> seen;
@@ -312,10 +313,10 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
     }
     if (p.fit_fallback) { add(p.fit_fallback->config); }
     for (const Measurement& m : p.measurements) { add(m.config); }
-    const auto launches = round_launches(pair.tune);
+    const auto launches = round_launches(tune);
     for (SpecConfig config : configs) {
         const ProposalRows rows    = head_rows != nullptr   ? *head_rows
-                                     : config.proposal_head ? pair.tune.proposal_rows
+                                     : config.proposal_head ? tune.proposal_rows
                                                             : ProposalRows{};
         const std::int32_t deepest = config.k;
         for (std::int32_t k = 1; k <= deepest; ++k) {
@@ -344,21 +345,32 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
                 for (const RoundLaunches& section : sections) {
                     // load_gain holds the bounds of a priced joint round (the verify's rows, the
                     // drafter's pass); where it prices one, both rounds below are priced.
-                    if (!load_gain(*pair.round_facts, config, lab.kappa(), 1.0, streams, rows,
+                    if (!load_gain(facts, config, lab.kappa(), 1.0, streams, rows,
                                    lab.launch_bytes(), section, lab.mma_tiles)) {
                         priced = false;
                         break;
                     }
-                    one += *joint_round_cost(*pair.round_facts, config, lab.kappa(), rows,
-                                             lab.launch_bytes(), section, 1, lab.mma_tiles);
-                    joint += *joint_round_cost(*pair.round_facts, config, lab.kappa(), rows,
-                                               lab.launch_bytes(), section, streams, lab.mma_tiles);
+                    one += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
+                                             section, 1, lab.mma_tiles);
+                    joint += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
+                                               section, streams, lab.mma_tiles);
                 }
                 if (priced) { by_streams[streams] = one / joint; }
             }
             if (by_streams.empty()) { p.joint_scale.erase(config.label()); }
         }
     }
+}
+
+// price_joint over a measured pair's record: its facts, its tune's launches and proposal head.
+void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
+                 const ProposalRows* head_rows = nullptr) {
+    if (!pair.round_facts) {
+        p.joint_scale.clear();
+        p.plain_step_scale.clear();
+        return;
+    }
+    price_joint(p, *pair.round_facts, pair.tune, lab, head_rows);
 }
 
 // select() over the pair's measurements: every depth and its load bounds at home, else the
@@ -394,8 +406,7 @@ Profile selected(const MeasuredPair& pair, bool home, const SelectOptions& optio
     if (!home) {
         std::erase_if(p.measurements,
                       [](const Measurement& m) { return m.config.k > kPortableDepth; });
-        p.load       = {LoadBound{.lanes = 2, .depth = 0}};
-        p.load_basis = "literal";
+        set_unpriced_load(p); // priced for the asking card where facts exist (price_load)
         if (p.fit_fallback && p.fit_fallback->config.k > kPortableDepth) {
             p.fit_fallback.reset();
         }
@@ -842,10 +853,7 @@ Profile generation_median(const std::vector<const MeasuredPair*>& home,
             const bool loads = std::all_of(each.begin(), each.end(), [&](const Profile& p) {
                 return p.load == each.front().load;
             });
-            if (!loads || out.load.empty()) {
-                out.load       = {LoadBound{.lanes = 2, .depth = 0}};
-                out.load_basis = "literal";
-            }
+            if (!loads || out.load.empty()) { set_unpriced_load(out); }
             // The joint verify is priced on the asking card's own record where it has one (its
             // board's rates, its facts and launch counts), not on the base record's board: the
             // base is the record that measured the most configurations, which may be another
@@ -893,6 +901,33 @@ std::vector<LoadBound> clipped_load(const std::vector<std::int32_t>& depths) {
     return out;
 }
 
+ServedChoices engine_runs(const Profile& p) {
+    return p.served ? *p.served : ServedChoices{p.overall, p.thinking, p.non_thinking};
+}
+
+bool prices_two_streams(const Profile& p) {
+    // facts_load serves every choice with one bound, and a choice it cannot price vetoes every
+    // depth: a profile with one choice unpriced at two streams (a DFlash2 thinking choice beside an
+    // MTP default, #1321's 5070 Ti Qwen3.8 27B) would decode plainly from two streams, the MTP's
+    // gain forgone (C4 203 tok/s plain against 270 forced mtp:3). So two streams are priced only
+    // where every choice the Engine runs is, at some depth up to its own.
+    const ServedChoices runs = engine_runs(p);
+    bool any                 = false;
+    for (const Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
+        if (!c->config.enabled()) { continue; }
+        bool priced = false;
+        for (std::int32_t k = 1; k <= c->config.k && !priced; ++k) {
+            SpecConfig at     = c->config;
+            at.k              = k;
+            const auto scales = p.joint_scale.find(at.label());
+            priced            = scales != p.joint_scale.end() && scales->second.contains(2);
+        }
+        if (!priced) { return false; }
+        any = true;
+    }
+    return any;
+}
+
 // The load bounds of a profile priced for another card, from the round cost on that card's rates
 // (Profile::joint_scale). A bound serves every choice at once: under a bound of d at C streams a
 // choice runs min(d, its own depth), at that depth's one-request gain times R_1 / R_C there. So
@@ -911,7 +946,7 @@ std::vector<LoadBound> clipped_load(const std::vector<std::int32_t>& depths) {
 // Past kPricedStreams streams (a plain step of more rows than the rounds were measured at), or
 // where a depth is not priced (a joint verify past kVerifyColumnRows rows, a DFlash block at two
 // streams or more: load_gain), it is not run; plain decode from the first stream count nothing is
-// priced for. Replaces stand_in_load's ceil(SMs / 10): the compute term of a joint verify
+// priced for. The compute term of a joint verify
 // overtakes the weight bytes at a row count that grows with SMs x clock x int8 rate over DRAM
 // rate, which is what the price carries. A choice's gain at a shallower depth is over its own
 // sections, as its own gain at its depth is: every section for the overall default (nullopt), the
@@ -924,8 +959,7 @@ std::vector<LoadBound> facts_load(const Profile& p) {
     // them: it runs only where the default does not fit, as every choice of a profile of its own
     // (product::served_fit_fallback), which derives its own table; so a fallback that loses at a
     // depth does not keep the default from it.
-    const ServedChoices& runs =
-        p.served ? *p.served : ServedChoices{p.overall, p.thinking, p.non_thinking};
+    const ServedChoices runs = engine_runs(p);
     std::vector<std::pair<const Choice*, std::optional<bool>>> choices;
     for (const auto& [c, thinking] :
          {std::pair<const Choice*, std::optional<bool>>{&runs.overall, std::nullopt},
@@ -977,6 +1011,47 @@ std::vector<LoadBound> facts_load(const Profile& p) {
         previous = depth;
     }
     return clipped_load(depths);
+}
+
+Profile runnable_of(const Profile& profile, const RoundFacts& facts) {
+    Profile runnable = profile;
+    const auto keep  = [&](Choice& c) {
+        if (c.config.enabled() && !facts.drafters.contains(mode_name(c.config.mode))) {
+            c.config = SpecConfig{};
+        }
+    };
+    for (Choice* c : {&runnable.overall, &runnable.thinking, &runnable.non_thinking}) { keep(*c); }
+    if (runnable.served) {
+        for (Choice* c : {&runnable.served->overall, &runnable.served->thinking,
+                          &runnable.served->non_thinking}) {
+            keep(*c);
+        }
+    }
+    return runnable;
+}
+
+void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
+                const ProposalRows* rows) {
+    const Profile tune = profile; // its measurements' launch counts, where it holds any
+    // Only the choices whose drafter the facts hold: one whose drafter is missing (an unreadable
+    // sidecar) is not served (product served_of), so it bounds nothing; priced, it would find no
+    // scale and make the table plain for the choices that run (Codex on #1319).
+    Profile runnable         = runnable_of(profile, facts);
+    const ServedChoices runs = engine_runs(runnable);
+    if (!runs.overall.config.enabled() && !runs.thinking.config.enabled() &&
+        !runs.non_thinking.config.enabled()) {
+        // No choice the Engine runs has its drafter's facts: nothing to price (an empty table
+        // would bound nothing; no scales left from an earlier price).
+        profile.joint_scale.clear();
+        profile.plain_step_scale.clear();
+        set_unpriced_load(profile);
+        return;
+    }
+    price_joint(runnable, facts, tune, card, rows);
+    profile.load             = facts_load(runnable); // before its scales move out
+    profile.joint_scale      = std::move(runnable.joint_scale);
+    profile.plain_step_scale = std::move(runnable.plain_step_scale);
+    profile.load_basis       = "facts";
 }
 
 // The steps in order: the card's own record (own_lab_pair), else another card's priced by the facts
@@ -1153,8 +1228,7 @@ std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>&
         choice.acceptance             = acceptance;
         choice.floor_tokens_per_round = floor;
     }
-    out.load       = {LoadBound{.lanes = 2, .depth = 0}};
-    out.load_basis = "literal";
+    set_unpriced_load(out); // the start prices it from the artifact's facts (price_load)
     return out;
 }
 
@@ -1295,8 +1369,14 @@ struct Siblings {
     std::vector<MeasuredPair> cards;
     std::set<std::string> quants;
 };
+
+// `below`: siblings of the bit class under the target's (a 4-bit target, siblings under 4 bits) in
+// place of its own class's: a lower-bit quantization of the same weights accepts at most as many
+// drafts (its quantization noise is larger), so its profile bounds the target's from below
+// (#1315: Gemma 4 31B UD-Q4_K_XL, whose Q3_K_S sibling was measured, took its group's fine-tune
+// gain of 1.45 at one request where it measures 2.83).
 Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuery& query,
-                          std::string_view repo_at_commit) {
+                          std::string_view repo_at_commit, bool below = false) {
     std::vector<std::pair<const MeasuredPair*, MeasuredPair>> carried;
     double nearest = std::numeric_limits<double>::infinity();
     for (const auto& pair : pairs) {
@@ -1305,8 +1385,9 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
         // The same repository (case aside) at the same commit (a prefix of it).
         if (at == std::string_view::npos || at + 1 == revision.size() ||
             !HubRevision::parse(revision).same_as(HubRevision::parse(repo_at_commit)) ||
-            pair.engine != query.engine ||
-            pair.target == query.target || !same_bit_class(pair.target_bits, query.target_bits)) {
+            pair.engine != query.engine || pair.target == query.target ||
+            (below ? !(pair.target_bits < 4 && query.target_bits >= 4)
+                   : !same_bit_class(pair.target_bits, query.target_bits))) {
             continue;
         }
         if (auto p = carried_of(pair, query)) {
@@ -1323,6 +1404,26 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
     }
     out.cards = pool_cards(std::move(at_nearest));
     return out;
+}
+
+// The round facts of the member of `repo` (the model asked for: another model's facts would price
+// another size) nearest `bits` that records them (the lowest bits among equals).
+std::optional<RoundFacts> nearest_facts_of(const std::vector<const MeasuredPair*>& group,
+                                           double bits, std::string_view repo) {
+    const auto name_of = [](std::string_view r) { return ascii_lower(r.substr(0, r.find('@'))); };
+    const MeasuredPair* best = nullptr;
+    for (const auto* p : group) {
+        if (!p->round_facts || repo.empty() || name_of(p->target_repo) != name_of(repo)) {
+            continue;
+        }
+        if (best == nullptr ||
+            std::abs(p->target_bits - bits) < std::abs(best->target_bits - bits) ||
+            (std::abs(p->target_bits - bits) == std::abs(best->target_bits - bits) &&
+             p->target_bits < best->target_bits)) {
+            best = p;
+        }
+    }
+    return best ? best->round_facts : std::nullopt;
 }
 
 std::vector<const MeasuredPair*> pointers(const std::vector<MeasuredPair>& pairs) {
@@ -1361,14 +1462,19 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
         return PairChoice{.profile = std::move(profile),
                           .basis   = "measured",
                           .source  = "registry pair " + own.front().target_repo + " (" +
-                                    std::to_string(own.size()) + " lab card(s))" + priced(note)};
+                                    std::to_string(own.size()) + " lab card(s))" + priced(note),
+                          .step  = PairStep::Own,
+                          .facts = own.front().round_facts};
     }
     // 2. Not measured, but another quantization of the same model was: the sibling nearest in
     // bits (the weights the same and quantized otherwise, so its drafters are accepted alike: no
     // fine-tune's guard). Of the same repository revision only: another commit may hold other
     // weights (a new version of the model, not another quantization of it).
     if (const auto at = repo.find('@'); at != std::string_view::npos && at + 1 < repo.size()) {
-        if (const auto siblings = nearest_siblings(pairs, query, repo); !siblings.cards.empty()) {
+        auto siblings    = nearest_siblings(pairs, query, repo);
+        const bool below = siblings.cards.empty();
+        if (below) { siblings = nearest_siblings(pairs, query, repo, true); }
+        if (!siblings.cards.empty()) {
             std::string named;
             for (const auto& q : siblings.quants) { named += (named.empty() ? "" : ", ") + q; }
             std::string note;
@@ -1378,9 +1484,12 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                               .basis   = "preliminary",
                               .source  = "registry sibling " + std::string(repo.substr(0, at)) +
                                         " " + named + " (" + std::to_string(siblings.cards.size()) +
-                                        " lab card(s); this quantization not measured)" +
-                                        priced(note),
-                              .step = PairStep::Sibling};
+                                        " lab card(s); this quantization not measured" +
+                                        (below ? std::string(", a lower-bit one: its gain a floor")
+                                               : std::string()) +
+                                        ")" + priced(note),
+                              .step  = PairStep::Sibling,
+                              .facts = siblings.cards.front().round_facts};
         }
     }
     // 3. Nobody measured it: the group of each kind it carries, the fastest overall.
@@ -1396,10 +1505,83 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                               .source  = "registry group " + std::string(engine) + " + " + kind +
                                         " (" + std::to_string(group.size()) +
                                         " measured pairs; this one not measured)",
-                              .step = PairStep::Group};
+                              .step  = PairStep::Group,
+                              .facts = nearest_facts_of(group, target_bits, repo)};
         }
     }
     return best;
+}
+
+std::vector<LoadExamRow> load_exam(const Registry& registry) {
+    // A GPU class's lab board, from the pairs' lab cards ("ad102:128sm" and "ad102").
+    std::map<std::string, std::uint32_t> boards;
+    for (const auto& pair : registry.pairs()) {
+        if (pair.lab_board == 0) { continue; }
+        const auto& key = pair.tune.key.gpu;
+        boards.emplace(key, pair.lab_board);
+        boards.emplace(key.substr(0, key.find(':')), pair.lab_board);
+    }
+    const auto repo_of = [](std::string_view r) { return std::string(r.substr(0, r.find('@'))); };
+    std::vector<LoadExamRow> out;
+    for (const auto& model : registry.models()) {
+        for (const auto& published : model.profiles) {
+            if (!published.contains("load")) { continue; }
+            LoadExamRow row;
+            row.gpu = published.value("gpu_class", std::string());
+            Profile measured;
+            try {
+                measured = profile_from_published(published);
+            } catch (const std::exception& e) {
+                row.skipped = std::string("does not parse: ") + e.what();
+                out.push_back(row);
+                continue;
+            }
+            row.config   = measured.overall.config.label();
+            row.gain     = measured.overall.speedup();
+            row.measured = measured.load;
+            std::vector<std::string> repos;
+            for (const auto& r : published.value("applies_to", nlohmann::json::array())) {
+                if (r.is_string()) { repos.push_back(r.get<std::string>()); }
+            }
+            if (repos.empty()) { repos = model.repos; }
+            row.target_repo  = model.id + " " + (repos.empty() ? std::string() : repos.front());
+            const auto board = boards.find(row.gpu);
+            const CardRates card =
+                board != boards.end() ? card_rates_of_board(board->second) : CardRates{};
+            if (!card.known()) {
+                row.skipped = "no lab board of this class";
+                out.push_back(row);
+                continue;
+            }
+            const std::string mode    = measured.overall.config.enabled()
+                                            ? mode_name(measured.overall.config.mode)
+                                            : std::string();
+            const MeasuredPair* facts = nullptr;
+            for (const auto& pair : registry.pairs()) {
+                if (!pair.round_facts || mode.empty() ||
+                    !pair.round_facts->drafters.contains(mode) ||
+                    std::find(repos.begin(), repos.end(), repo_of(pair.target_repo)) ==
+                        repos.end()) {
+                    continue;
+                }
+                const bool here = pair.tune.key.gpu.starts_with(row.gpu);
+                if (facts == nullptr || (here && !facts->tune.key.gpu.starts_with(row.gpu))) {
+                    facts = &pair;
+                }
+            }
+            if (facts == nullptr) {
+                row.skipped = "no registry pair of its weights and drafter has round facts";
+                out.push_back(row);
+                continue;
+            }
+            Profile priced = measured;
+            price_load(priced, *facts->round_facts, card, nullptr);
+            row.target_bits = facts->target_bits;
+            row.priced      = priced.load;
+            out.push_back(row);
+        }
+    }
+    return out;
 }
 
 } // namespace ninferno::spec

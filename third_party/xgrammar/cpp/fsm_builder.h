@@ -60,7 +60,10 @@ class RegexFSMBuilder {
    * \return The FSM with start and end states.
    */
   static Result<FSMWithStartEnd> Build(
-      const std::string& regex, GrammarBuilder* builder = nullptr, const std::string& rule_hint = ""
+      const std::string& regex,
+      GrammarBuilder* builder = nullptr,
+      const std::string& rule_hint = "",
+      bool json_string = false
   );
 
   /*!

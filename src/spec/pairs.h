@@ -141,6 +141,43 @@ struct RoundCostEstimate {
 // decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);
 
+// The choices facts_load bounds: those the Engine runs (the served ones where the profile has
+// them, else its own).
+[[nodiscard]] ServedChoices engine_runs(const Profile& profile);
+
+// Whether Profile::joint_scale prices two streams for every choice the Engine runs (engine_runs),
+// each at some depth up to its own: false where one is not (a DFlash block at C >= 2, DECISIONS 54:
+// facts_load's one bound would then serve none of them), the case a GPU class's measured table
+// bounds instead (product price_or_measured, #1315, #1321).
+[[nodiscard]] bool prices_two_streams(const Profile& profile);
+
+// `profile` with the choices whose drafter `facts` do not hold switched off (an unreadable
+// sidecar: not served, product served_of), as price_load prices it.
+[[nodiscard]] Profile runnable_of(const Profile& profile, const RoundFacts& facts);
+
+// The one load table every speculation profile runs under (#1315): the joint verify of `facts` (the
+// artifact's own, spec/artifact_round_facts.h, or a measured pair's) priced on `card`'s rates at
+// C = 2..kPricedStreams streams (Profile::joint_scale, plain_step_scale; the launch counts where
+// `profile`'s measurements hold them), and facts_load over it. load_basis "facts". `rows`: the
+// artifact's proposal head rows on this card (an empty set: it has none, the full head; nullptr:
+// no artifact, the tune's own rows for a "+head" configuration). Without `card`'s rates nothing is
+// priced and the table is plain decode from two streams (facts_load of no price).
+void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
+                const ProposalRows* rows);
+
+// The exam of price_load against the lab's measured tables (#1315): every published profile with a
+// load table (spec-tune --load on its GPU class), the table priced for that class's lab board from
+// the round facts of a registry pair of its weights and drafter, beside it. `skipped` says why a
+// table was not priced (no lab board of its class, no pair with facts).
+struct LoadExamRow {
+    std::string target_repo, gpu, config, skipped;
+    double target_bits = 0;
+    double gain        = 0; // the default's one-request gain
+    std::vector<LoadBound> measured, priced;
+};
+class Registry;
+[[nodiscard]] std::vector<LoadExamRow> load_exam(const Registry& registry);
+
 // The profile of a target from its pairs measured on the lab's cards (the same target and drafters),
 // the same whatever the order of `measured` (records ordered by GPU class id, then content):
 //   1. With `gpu`, a card other than the measuring one prices its rounds by the facts
@@ -209,7 +246,12 @@ struct PairChoice {
     std::string basis;
     std::string source;
     PairStep step = PairStep::Own;
+    // The round facts of the record the profile came from (its own pair's; the nearest sibling's or
+    // group member's by bits): what a plan prices the load table with before the artifact exists
+    // (spec::price_load; a start reads the artifact's own, spec/artifact_round_facts.h).
+    std::optional<RoundFacts> facts;
 };
+
 [[nodiscard]] std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                                                     std::string_view target,
                                                     std::string_view engine,
