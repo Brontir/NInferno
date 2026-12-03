@@ -96,12 +96,13 @@ bool hand_over_to_newer(const Manifest& manifest, const InstallSink& sink, const
     bool comparable = false;
     if (!version_less(NINFERNO_VERSION, manifest.version, comparable) || !comparable) { return false; }
     if (g_handed_over) {
-        throw std::runtime_error("the release's installer (" NINFERNO_VERSION ") is older than its manifest (" +
+        throw std::runtime_error("the release's installer (" NINFERNO_VERSION
+                                 ") is older than its manifest (" +
                                  manifest.version + ")");
     }
     sink.report(fmt(word(Word::NewerSetup), {widen(manifest.version)}), -1);
     const std::wstring setup = fetch_asset(manifest, "NInferno-Setup.exe", sink.report, sink.cancelled);
-    HANDLE process = spawn(quote(setup) + L" " + args + L" --handed-over");
+    HANDLE process           = spawn(quote(setup) + L" " + args + L" --handed-over");
     if (!process) { throw std::runtime_error("cannot start the new installer"); }
     CloseHandle(process);
     return true;
