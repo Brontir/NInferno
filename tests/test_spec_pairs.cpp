@@ -584,6 +584,17 @@ int main() {
                    "a pair's profile keeps the model's published floors: " + resolved.basis);
             expect(resolved.drafters.contains("dflash") && resolved.drafters.contains("mtp"),
                    "every measured drafter is attached, not only the chosen one's");
+            // A target no pair measured (other weights): the plan's load facts are this model's
+            // own pair's (its repo, any commit or case), never another model's (#1315 review).
+            const auto unmeasured = sp::resolve_planned_speculation(
+                std::nullopt, entry, {"mtp", "dflash"}, gpu, "planned", "", "Q4_K_M", "qwen3_5",
+                ada_q4.target_repo);
+            expect(unmeasured.planned_facts.has_value() == ada_q4.round_facts.has_value(),
+                   "an unmeasured target of the pair's model takes that model's facts");
+            const auto other = sp::resolve_planned_speculation(
+                std::nullopt, entry, {"mtp", "dflash"}, gpu, "planned", "", "Q4_K_M", "qwen3_5",
+                "Other/Model@0123456789");
+            expect(!other.planned_facts.has_value(), "another model's facts never price a plan");
         }
         std::filesystem::remove(path);
     }

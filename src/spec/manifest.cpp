@@ -2,6 +2,7 @@
 
 #include "artifact/formats.h"
 #include "artifact/reader.h"
+#include "core/ascii.h"
 #include "core/hub_revision.h"
 #include "core/sha256.h"
 #include "spec/fingerprint.h"
@@ -864,13 +865,15 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
     // table; none for another model (its facts would price another size).
     if (out.found() && out.profile.overall.config.enabled()) {
         const std::string mode   = mode_name(out.profile.overall.config.mode);
-        const std::string target = std::string(manifest ? std::string_view(manifest->repo) : repo);
+        // Repositories compared without their commit and case (HubRevision::same_as).
+        const auto name_of = [](std::string_view r) { return ascii_lower(r.substr(0, r.find('@'))); };
+        const std::string target =
+            name_of(manifest ? std::string_view(manifest->repo) : std::string_view(repo));
         const double bits        = label_bits(quant);
         const MeasuredPair* best = nullptr;
         for (const auto& pair : registry.pairs()) {
-            const std::string_view r = pair.target_repo;
-            if (!pair.round_facts || !pair.round_facts->drafters.contains(mode) ||
-                r.substr(0, r.find('@')) != target) {
+            if (target.empty() || !pair.round_facts || !pair.round_facts->drafters.contains(mode) ||
+                name_of(pair.target_repo) != target) {
                 continue;
             }
             if (best == nullptr ||

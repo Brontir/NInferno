@@ -1351,10 +1351,12 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
 // another size) nearest `bits` that records them (the lowest bits among equals).
 std::optional<RoundFacts> nearest_facts_of(const std::vector<const MeasuredPair*>& group,
                                            double bits, std::string_view repo) {
+    const auto name_of = [](std::string_view r) { return ascii_lower(r.substr(0, r.find('@'))); };
     const MeasuredPair* best = nullptr;
     for (const auto* p : group) {
-        const std::string_view r = p->target_repo;
-        if (!p->round_facts || repo.empty() || r.substr(0, r.find('@')) != repo) { continue; }
+        if (!p->round_facts || repo.empty() || name_of(p->target_repo) != name_of(repo)) {
+            continue;
+        }
         if (best == nullptr ||
             std::abs(p->target_bits - bits) < std::abs(best->target_bits - bits) ||
             (std::abs(p->target_bits - bits) == std::abs(best->target_bits - bits) &&

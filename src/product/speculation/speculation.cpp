@@ -235,6 +235,10 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
         return;
     }
     if (!facts) { return measured_or_unpriced(resolved, why); }
+    if (!facts->drafters.contains(spec::mode_name(resolved.profile.overall.config.mode))) {
+        return measured_or_unpriced(resolved, "no round facts of its drafter kind (" +
+                                                  resolved.profile.overall.config.label() + ")");
+    }
     if (!card.known()) {
         return measured_or_unpriced(resolved, "this GPU's rates are not in the facts table");
     }
@@ -244,7 +248,11 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
         return measured_or_unpriced(resolved, "no measured one-request gain of " +
                                                   resolved.profile.overall.config.label());
     }
-    if (price_or_measured(resolved, *facts, card, rows)) { return; }
+    try {
+        if (price_or_measured(resolved, *facts, card, rows)) { return; }
+    } catch (const std::exception& e) {
+        return measured_or_unpriced(resolved, std::string("pricing: ") + e.what());
+    }
     // The numbers behind it: the default's one-request gain and R_1 / R_C at its depth.
     const spec::Choice& runs = resolved.profile.overall;
     std::string scales;
@@ -287,7 +295,10 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
                 if (path.empty() || path.starts_with("component:") || !paths.insert(path).second) {
                     continue;
                 }
-                attached.emplace_back(path);
+                // One unreadable drafter leaves its own kind unpriced, not the others.
+                try {
+                    attached.emplace_back(path);
+                } catch (const std::exception&) {}
             }
         }
         std::vector<const artifact::Directory*> separate;
