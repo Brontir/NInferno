@@ -480,16 +480,16 @@ void test_mixed_published_profile_offers_each_drafter() {
     facts.shape.num_hidden_layers = 64;
     facts.shape.vocab_size        = 248320;
     facts.shape.builtin_mtp       = true;
-    const spec::GpuKey gpu = pr::gpu_key_of(pr::plan_device_of_stats(
+    const spec::GpuKey gpu        = pr::gpu_key_of(pr::plan_device_of_stats(
         "NVIDIA GeForce RTX 5070 Ti", 16ULL << 30, 12, 0, false, 0x2C05, 70));
-    const pr::SpeculationSubject subject = pr::planned_subject(
-        pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
-                          .facts         = facts,
-                          .gguf          = true,
-                          .with_drafters = true,
-                          .quant         = "UD-IQ3_XXS",
-                          .commit        = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
-        gpu);
+    const pr::SpeculationSubject subject =
+        pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
+                                              .facts         = facts,
+                                              .gguf          = true,
+                                              .with_drafters = true,
+                                              .quant         = "UD-IQ3_XXS",
+                                              .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
+                            gpu);
     if (!subject.resolved) {
         check(false, "the 27B resolves on the RTX 5070 Ti");
         return;
