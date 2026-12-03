@@ -332,7 +332,8 @@ def page_index(gpus, models, speed, groups):
              "Tokens per second, models converted by `ninferno-serve` from Hugging Face as published. "
              "Cell: **one stream / all streams**, superscript = concurrent streams, each at its best "
              "setting. A GPU or model opens its page; a cell opens every setting measured, with "
-             "commands ([methodology](methodology.md)).", "",
+             "commands ([methodology](methodology.md)). [How to launch each model](launch.md): the "
+             "fastest measured command per GPU and workload.", "",
              *table, "", stamp(recs, "")]
     summary = perf_compare.summary_table(groups, "compare/")
     if summary:
@@ -404,6 +405,38 @@ def page_model(m, gpus, models, speed):
         lines.append(level2_row(gpu_short(g, gpus[g], "../", full=True), speed[(g, m)], f"../runs/{g}/{m}.md"))
         recs += [r for c in speed[(g, m)].values() for r in c.values()]
     return "\n".join(lines + ["", footer(recs), ""])
+
+
+# --- launch optimums: the fastest measured command per model, GPU and workload (#1316) -------------
+
+LAUNCH_WORKLOADS = (("One chat", best_single), ("Busy server", best_multi),
+                    ("Long prompt (24K)", lambda settings: best_long(settings)[1]))
+
+
+def page_launch(gpus, models, speed):
+    lines = ["# How to launch each model", "",
+             "The fastest measured command for each model on each GPU, by workload: one chat at a time, a "
+             "server under many concurrent requests (superscript = requests), and decode after a 24K-token "
+             "prompt. `--spec auto` (the default) is right for most cases; where a row names "
+             "`--spec none` or a fixed depth, that measured faster for the workload. Generated from the "
+             "measurements ([all GPUs and models](README.md), [methodology](methodology.md)).", "",
+             "Known limit: a DFlash drafter trained on short windows proposes worse past its window "
+             "(gpt-oss-20b's DFlash drafter: 4,096 tokens). For long prompts its rows below run plain "
+             "decode (`--spec none`), which measured faster on every GPU.", ""]
+    for m in sort_present(models, {k[1] for k in speed}):
+        present = sort_present(gpus, {k[0] for k in speed if k[1] == m})
+        lines += [f"## {models[m]['name']}", "", "| GPU | Workload | Command | tok/s |", "|---|---|---|---:|"]
+        for g in present:
+            for name, best in LAUNCH_WORKLOADS:
+                found = best(speed[(g, m)])
+                r = found[0] if isinstance(found, tuple) else found
+                if r is None:
+                    continue
+                c = r["concurrency"] if name == "Busy server" else 1
+                shown = fmt(r["value"]) + (f"<sup>{c}</sup>" if c > 1 else "")
+                lines.append(f"| {gpu_short(g, gpus[g], '')} | {name} | `{command(r, c)}` | {shown} |")
+        lines.append("")
+    return "\n".join(lines)
 
 
 # --- level 3: one GPU x one model -----------------------------------------------------------------
@@ -564,6 +597,7 @@ def render():
     pages, groups = perf_compare.pages(OUT, compare_rows, gpus, models,
                                        {k[0] for k in speed}, {k[1] for k in speed})
     pages[OUT / "README.md"] = page_index(gpus, models, speed, groups)
+    pages[OUT / "launch.md"] = page_launch(gpus, models, speed)
     for g in {k[0] for k in speed}:
         pages[OUT / "gpus" / f"{g}.md"] = page_gpu(g, gpus, models, speed)
     for m in {k[1] for k in speed}:
