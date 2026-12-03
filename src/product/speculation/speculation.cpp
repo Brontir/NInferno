@@ -259,8 +259,16 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     } catch (const std::exception& e) {
         return measured_or_unpriced(resolved, std::string("pricing: ") + e.what());
     }
-    // The numbers behind it: the Engine's default's one-request gain and R_1 / R_C at its depth.
-    const spec::Choice& def = runs.overall;
+    // The numbers behind it: the one-request gain and R_1 / R_C at its depth of the first choice
+    // the Engine runs that the facts priced (the default, else the thinking or other one).
+    const spec::Choice* first = &runs.overall;
+    for (const spec::Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
+        if (c->config.enabled() && facts->drafters.contains(spec::mode_name(c->config.mode))) {
+            first = c;
+            break;
+        }
+    }
+    const spec::Choice& def = *first;
     std::string scales;
     if (const auto it = resolved.profile.joint_scale.find(def.config.label());
         it != resolved.profile.joint_scale.end()) {

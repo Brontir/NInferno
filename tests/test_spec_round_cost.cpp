@@ -1207,6 +1207,12 @@ int main() {
                        sp::load_label(mixed.load) == sp::load_label(alone.load),
                    "a DFlash choice without its facts leaves the MTP table (" +
                        sp::load_label(mixed.load) + " vs " + sp::load_label(alone.load) + ")");
+            sp::Profile none_run     = mixed;
+            none_run.overall         = sp::Choice{};
+            sp::price_load(none_run, mtp_only, sp::card_rates(small), nullptr);
+            expect(sp::load_label(none_run.load) == "2:0" && none_run.load_basis == "none",
+                   "no choice the Engine runs has its facts: unpriced 2:0, not an empty table (" +
+                       sp::load_label(none_run.load) + ", " + none_run.load_basis + ")");
         }
     }
     // facts_load on its own (synthetic tables): at each count the depth whose gain times

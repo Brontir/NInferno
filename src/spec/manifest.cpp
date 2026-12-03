@@ -7,6 +7,7 @@
 #include "core/sha256.h"
 #include "spec/fingerprint.h"
 #include "spec/json_fields.h"
+#include "spec/pairs.h"
 #include "spec/registry.h"
 
 #include <algorithm>
@@ -863,13 +864,20 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
     // No pair chose the profile (a published one does): the round facts of a registry pair of
     // this very model drafting with the profile's mode, the nearest by bits, for the plan's load
     // table; none for another model (its facts would price another size).
-    // Any choice's mode (overall, thinking, non-thinking): a plain default beside a drafting
-    // thinking choice is priced too (Codex on #1319).
-    const std::set<Mode> modes = out.found() ? drafting_modes(out.profile) : std::set<Mode>{};
+    // The modes of the choices the Engine runs (overall, thinking, non-thinking: a plain default
+    // beside a drafting thinking choice is priced too; Codex on #1319), and the registry pair of
+    // this very model whose facts hold most of them, the nearest by bits among those.
+    std::set<Mode> modes;
+    if (out.found()) {
+        const ServedChoices runs = engine_runs(out.profile);
+        for (const Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
+            if (c->config.enabled()) { modes.insert(c->config.mode); }
+        }
+    }
     if (!modes.empty()) {
-        const auto drafts_any = [&](const RoundFacts& f) {
-            return std::any_of(modes.begin(), modes.end(),
-                               [&](Mode m) { return f.drafters.contains(mode_name(m)); });
+        const auto covered = [&](const RoundFacts& f) {
+            return std::count_if(modes.begin(), modes.end(),
+                                 [&](Mode m) { return f.drafters.contains(mode_name(m)); });
         };
         // Repositories compared without their commit and case (HubRevision::same_as).
         const auto name_of = [](std::string_view r) {
@@ -880,12 +888,15 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
         const double bits        = label_bits(quant);
         const MeasuredPair* best = nullptr;
         for (const auto& pair : registry.pairs()) {
-            if (target.empty() || !pair.round_facts || !drafts_any(*pair.round_facts) ||
+            if (target.empty() || !pair.round_facts || covered(*pair.round_facts) == 0 ||
                 name_of(pair.target_repo) != target) {
                 continue;
             }
-            if (best == nullptr ||
-                std::abs(pair.target_bits - bits) < std::abs(best->target_bits - bits)) {
+            const auto have = covered(*pair.round_facts);
+            const auto best_have = best ? covered(*best->round_facts) : 0;
+            if (best == nullptr || have > best_have ||
+                (have == best_have &&
+                 std::abs(pair.target_bits - bits) < std::abs(best->target_bits - bits))) {
                 best = &pair;
             }
         }

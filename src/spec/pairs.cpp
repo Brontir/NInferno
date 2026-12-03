@@ -1023,6 +1023,14 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
             keep(*c);
         }
     }
+    const ServedChoices runs = engine_runs(runnable);
+    if (!runs.overall.config.enabled() && !runs.thinking.config.enabled() &&
+        !runs.non_thinking.config.enabled()) {
+        // No choice the Engine runs has its drafter's facts: nothing to price (an empty table
+        // would bound nothing).
+        set_unpriced_load(profile);
+        return;
+    }
     price_joint(runnable, facts, tune, card, rows);
     profile.joint_scale      = std::move(runnable.joint_scale);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
