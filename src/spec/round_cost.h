@@ -282,17 +282,21 @@ inline constexpr std::int32_t kVerifyColumnRows = 64;
 // drafter's 16-row block's tile, inside the fit; mmq_verify_rule for the codebook formats); from
 // 17 tokens the route tables and the cost model (cost_route), whose picks in the selector goldens
 // are the register MMA's columns of 8 to 32 tokens and ggml's MMQ (a column of a multiple of 8
-// tokens); Q4_K's 128x32 tile only from kRmmaMidMinTokens (33). The price takes kVerifyTokenTile x
-// the power of two of tiles that covers the rows (16, 32, 64): the rows one column of the register
-// MMA's widest fitting tile computes, at least those of a narrower column's or MMQ's. Past
-// kVerifyColumnRows: 0 (not priced).
+// tokens); Q4_K's 128x32 tile only from kRmmaMidMinTokens (33). The price takes the whole 8-token
+// tiles that cover the rows (ceil(rows / 8) x kVerifyTokenTile: 16, 24, 32, ... 64), the rows every
+// route computes. Past kVerifyColumnRows: 0 (not priced).
+// #1315 (03.12): the power of two of tiles it took before (20 rows priced as 32) put a joint
+// verify's price 27 % over the measured one: RTX 5090, Gemma 4 31B UD-Q4_K_XL with its assistant
+// at mtp:4, R_1 / R_4 0.579 priced against 0.791 measured (one server, C1 and C4, short chats; its
+// one-stream round / plain step 1.204 priced, 1.21 measured); RTX 5070 Ti, Qwen3.5-9B Q4_K_M MTP,
+// 0.604 against 0.713. Whole 8-token tiles price them 0.676 and 0.699.
 // Its limits, from the goldens (RTX 4090, Q4_K 6144x5120): the price reads each weight once, but a
 // call of several token columns reads it once a column. Small linears (n up to about 2048 rows:
 // K/V, gates) take the register MMA's one 8-token tile at 17..96 tokens, ceil(T / 8) columns;
 // under A16 the large linears take 16-token columns from 24 tokens (rmma.m1.n2: two columns at
-// T = 32, three at 48). There the operations are priced high (the power of two over the columns'
-// rows) and the bytes low (one read for several): from 17 rows (C x (k + 1) >= 17: mtp:3 from 5
-// streams, mtp:4 from 4) the price errs both ways, and the bytes' side is not counted.
+// T = 32, three at 48). There the bytes are priced low (one read for several): from 17 rows
+// (C x (k + 1) >= 17: mtp:3 from 5 streams, mtp:4 from 4) that side is not counted; the measured
+// joint verifies above still cost less than the whole tiles price them.
 [[nodiscard]] std::int32_t verify_tile_rows(std::int32_t rows) noexcept;
 
 // round_cost with the target's verify pass of streams x (k + 1) rows priced at verify_tile_rows
