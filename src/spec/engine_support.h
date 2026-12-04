@@ -51,6 +51,8 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
         return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true, .proposal_head = true};
     }
     if (model_type == "gemma4_text") { return {.mtp_depth = 15}; }
+    // Qwen4: no execution yet, so no speculation (its MTP head and DFlash2 drafter once built).
+    if (model_type == "qwen4_moe_text") { return {}; }
     if (model_type == "nemotron_h") { return {.mtp_depth = 7}; }
     // A dense or MoE decoder (gpt-oss) runs a DFlash drafter paired at load: at most a block's
     // drafts (the drafter's own block may be narrower, gpt-oss's holds 8; the Engine refuses a
