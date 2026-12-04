@@ -1,0 +1,146 @@
+# Qwen4 sparse attention (QSA)
+
+Qwen4-35B-A3B (GGUF arch `qwen4exp`) runs Qwen Sparse Attention in its 11 attention layers: the
+10 trunk layers 3, 7, ..., 39 and the MTP block. This page states the exact key set a query row
+attends, as llama.cpp master defines it (`src/models/qwen4exp.cpp` `build_qsa_sel` /
+`build_attn_qsa`, `src/llama-memory-hybrid-idx.cpp` `kpool_layout_update` / `set_input_kpool`,
+the `lightning_indexer`, `top_k` and `top_k_mask` ops), and how the NInferno Ops in
+[`qwen4_qsa.h`](../../include/ninferno/ops/qwen4_qsa.h) keep the state it needs. The FP64 oracle
+of this page is `tests/ops/qwen4_qsa_oracle.h`.
+
+## 1. Constants
+
+| name | value | source |
+|---|---:|---|
+| indexer heads `H_i` | 4 | `attention.indexer.head_count` |
+| indexer head size `d_i` | 128 | `attention.indexer.key_length` |
+| pool size (compress ratio) `P` | 4 | `attention.compress_ratios` (one ratio for every QSA layer) |
+| top-k budget | 2048 keys = 512 pools | `attention.indexer.top_k` / `P` |
+| attention | D 256, 16 query / 2 KV heads, scale 1/16 | as Qwen3.5 |
+
+## 2. Ranks
+
+llama.cpp runs the qwen4exp memory in *order mode* (`indexer_kpool_by_order = true`): a sequence's
+cells, sorted by position, are numbered by their **rank** r = 0, 1, 2, ... and pools are made of
+consecutive ranks, whatever the positions are (an image's tokens can share an M-RoPE position).
+NInferno's paged KV is addressed by the autoregressive cache ordinal, which is that rank. Below,
+r is the rank (the KV row) and `pos(r)` its RoPE position (equal to r for plain text, M-RoPE axes
+for images).
+
+## 3. The pooled keys
+
+Every token r has a **raw indexer key** `kr(r) = k_proj(x_r)` (128 values; the indexer's k_proj
+output, before any norm or rotation). Pool j holds ranks 4j .. 4j+3 and exists once all four are
+in the sequence. Its pooled key is
+
+```
+m_j  = (kr(4j) + kr(4j+1) + kr(4j+2) + kr(4j+3)) / 4
+n_j  = m_j / sqrt(mean(m_j^2) + eps) * k_norm             (rmsnorm over the 128 values)
+kp_j = rope(n_j, pos(4j))                                 (rotated at the FIRST member's position)
+```
+
+The query of row r, per indexer head h = 0..3:
+
+```
+q_h(r) = rope(rmsnorm(q_proj_h(x_r)) * q_norm, pos(r))
+```
+
+`rope` is the attention's IMRoPE (`build_rope(.., il)`): NeoX pairs (i, i + 32) over the first
+64 of the 128 dimensions, frequency theta^(-2i/64), axis i % 3 of an M-RoPE position; dimensions
+64..127 are not rotated. (Assumed from `build_rope` using the model's `n_rot` = 64; the dumps
+`indexer_q-<il>` and `indexer_pool_k_new-<il>` of llama-eval-callback settle it.)
+
+The score of pool j for row r is the lightning indexer with every head weight 1/sqrt(128):
+
+```
+s(r, j) = sum_h relu(q_h(r) . kp_j) / sqrt(128)   >= 0 for every visible pool
+```
+
+## 4. The visible key set J(r)
+
+For a row at rank r:
+
+- **visible pools**: the pools whose four members are all at or before r,
+  `V(r) = { j : 4j + 3 <= r }`, i.e. pools 0 .. nv(r) - 1 with **nv(r) = floor((r + 1) / 4)**
+  (`set_input_kpool`: `nv = min(pools, (rank + 1) / kpool)`). Pools of other sequences and pools
+  ending after r get score -inf from `pool_mask`.
+- **selected pools**: if nv(r) <= 512, all of V(r). Otherwise the 512 pools of V(r) with the
+  largest s(r, j) (`ggml_top_k`).
+- **tail**: the ranks after the last complete visible pool, `n_t = (r + 1) % 4` of them:
+  `Tail(r) = { 4 nv(r), ..., r }` (`tail_idxs`). It is empty when r completes a pool.
+
+```
+J(r) = { 4j, 4j+1, 4j+2, 4j+3 : j in Sel(r) }  U  Tail(r)          |J(r)| <= 2048 + 3
+```
+
+and the attention of row r is the plain softmax attention (scale 1/16, GQA 8:1) over the K/V
+rows J(r) of its own sequence. Consequences:
+
+1. **Up to 2051 keys it is dense.** A row with r + 1 <= 2051 has nv <= 512, selects every pool
+   and keeps its tail: J(r) = [0, r]. The first row that selects is r = 2051 (context 2052),
+   with nv = 513.
+2. **The pool a row completes is scored, not tail.** When (r + 1) % 4 == 0 the row's own pool
+   j = nv - 1 is visible and competes in the top-k; the tail is empty. Beyond 2051 keys such a
+   row attends itself only if its own pool is selected.
+3. **Fewer than 512 visible pools.** `top_k` still returns 512 indices; the invisible ones
+   (-inf) are dropped (`score > -inf` in `top_k_mask`, the live factor in the unfused path).
+   Visible scores are finite and >= 0, so a visible pool with score 0 is kept.
+4. **Ties.** relu makes many scores exactly 0, so ties at the 512th place are common (a row
+   whose positive scores are fewer than 512 picks among zeros). llama.cpp leaves the order of
+   equal scores unspecified (CPU `std::partial_sort`, CUDA top-k). NInferno's rule is
+   deterministic: **the larger score first; among equal scores the lower pool index**. The
+   selected sets can therefore differ from llama.cpp's only in exactly tied pools, and pools whose
+   scores differ by less than the BF16/F16 storage rounding of the pooled keys; the quality gate
+   against llama.cpp is KLD and per-layer difference, not set equality.
+5. **Verify rows of one round.** Rows r1 < r2 of the same sequence in one call see each other
+   only causally: r2's pools include every pool completed at or before r2, also pools completed
+   by r1 or by r2 itself in this call (they are pooled from this call's raw keys), and r1 can be
+   in r2's tail. r1 never sees anything after r1. Each row's top-k is its own.
+
+## 5. NInferno state
+
+Per QSA layer and sequence (`Qwen4QsaIndexCache`):
+
+- **Pooled keys**: BF16 [128] per pool, in the KV pages: page g of the attention KV holds the
+  pooled keys of its 16 pools (64 tokens / 4), plane `pooled [128, 16, Nphysical]` addressed by
+  the KV's block table (pool j: logical page j / 16, row j % 16). 64 B per token per layer.
+- **Tail**: per KV table row, the raw keys of the committed tokens of the incomplete pool (BF16
+  [128, 4], slot r % 4) and the RoPE position of that pool's first member.
+
+A call (a decode/verify round of W rows per sequence, or a prefill chunk) runs:
+
+1. `qwen4_qsa_index_prepare`: the rows' indexer queries (norm + rope), and the pools the call's
+   rows complete, written to their pooled slots. A pool's members come from the tail (committed
+   ranks) and from this call's raw keys.
+2. `qwen4_qsa_index_select`: the scores of every visible pool for every row (the pooled keys are
+   read once for all rows of a sequence), the per-row top 512 and the selection in two forms:
+   a per-row bitmap over 4-key blocks and per sequence the union of the rows' blocks with a
+   row mask per block.
+3. attention: `qwen4_qsa_sparse_attention` (decode and verify, W <= 16: the union-sparse kernel)
+   or `qwen4_qsa_masked_attention` (any W, prefill: the dense kernels with the block bitmap).
+4. after acceptance, `qwen4_qsa_commit` (one launch for every QSA layer): the tail becomes the
+   committed tokens of the new incomplete pool.
+
+**The state contract.** A pooled slot is meaningful only for pools whose four members are
+committed, exactly like the KV rows below the committed frontier: a round writes the pools its
+rows complete into their slots (beyond the frontier, as it appends its K/V rows there), the rows
+of that round read them, and a rejected row leaves a slot that no later read reaches before a
+later round completes that pool again and rewrites it. Persistent state that a rejection must not
+touch is only the tail, and it changes only in `qwen4_qsa_commit`. A prefix-cache snapshot taken
+at a length that is not a multiple of 4 must carry the tail with it (as the GDN and conv states);
+a restored sequence rewrites the pool its next round completes.
+
+## 6. Ops and budgets
+
+See the header for exact shapes. Per QSA layer and sequence at context N (n_pool = N / 4):
+
+| stage | bytes read | bytes written | launches |
+|---|---|---|---|
+| prepare | W x (1 KB q + 256 B k) + completed pools x 1 KB | W x 2 KB + pools x 256 B | 1 |
+| score | n_pool x 256 B pooled keys (2.1 MB at 32K) + W x 2 KB | W x n_pool x 4 B | 1 |
+| select | W x n_pool x 4 B x (<= 4 passes, L2) | W x n_pool / 8 B + n_pool x 4 B | 1 |
+| sparse attention | U x 4 x 2 x 1 KB (BF16 KV), U = union of selected blocks <= min(N/4, W x 513) | partials | 2 (+1 append) |
+| commit | <= 3 x 256 B | <= 3 x 256 B | 1 for all layers |
+
+Dense attention reads N x 2 x 1 KB = 64 MB at 32K (BF16 KV); the selected set of one row is
+2051 keys, 4.2 MB.
