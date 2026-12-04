@@ -721,10 +721,14 @@ void check_drafter(const DrafterTarget& target, const Json& config,
     } else if (d.decl.kind == "dflash" || d.decl.kind == "dflash2") {
         expect("hidden_size", spec::json_unsigned(config, "hidden_size"),
                target.geometry.hidden_size);
-        if (config.contains("num_target_layers") || (d.decl.gguf.empty() && !d.taps_only)) {
+        // A null num_target_layers (RadixArk's Qwen4 DFlash2) is unrecorded: the taps are checked.
+        const bool recorded =
+            config.contains("num_target_layers") && !config["num_target_layers"].is_null();
+        const bool null_recorded = config.contains("num_target_layers") && !recorded;
+        if (recorded || (d.decl.gguf.empty() && !d.taps_only && !null_recorded)) {
             expect("num_target_layers", spec::json_unsigned(config, "num_target_layers"),
                    target.geometry.num_hidden_layers);
-        } else if (d.taps_only) {
+        } else if (d.taps_only || null_recorded) {
             checks.push_back("note num_target_layers unrecorded: the taps alone are checked");
         } else if (d.entry_geometry.num_hidden_layers != 0) {
             // llama.cpp's DFlash GGUF records the taps only: the target has the layers of the
