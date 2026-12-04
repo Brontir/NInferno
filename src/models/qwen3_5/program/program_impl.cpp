@@ -153,8 +153,10 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     // token history and the QSA tails; startup.cpp qwen3_5_state_shape), every Qwen4 program.
     if (state_images->history().data != nullptr) {
         const Tensor& plane = state_images->history();
+        qwen4_state         = std::make_unique<execution::Qwen4RuntimeState>();
         execution::qwen4_bind_state(
-            plane, plane.ne[1] - 1, static_cast<std::int32_t>(decoder->text_kv.layers()),
+            *qwen4_state, plane, plane.ne[1] - 1,
+            static_cast<std::int32_t>(decoder->text_kv.layers()),
             decoder->mtp_kv ? static_cast<std::int32_t>(decoder->mtp_kv->layers()) : 0,
             decoder->text_kv.batch_layer_view(0).block_tables.ne[1]);
     }

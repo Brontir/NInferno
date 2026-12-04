@@ -739,6 +739,9 @@ public:
     std::size_t text_host_kv_page_stride    = 0;
     std::size_t backend_host_kv_page_stride = 0;
     std::unique_ptr<qwen3_5::StateImageDevicePool> state_images;
+    // Qwen4: the working state over state_images' history plane (execution/qwen4.h), this
+    // program's own.
+    std::unique_ptr<execution::Qwen4RuntimeState> qwen4_state;
     std::unique_ptr<qwen3_5::HostStatePool> host_state_images;
     std::unique_ptr<StateImageStore> state_store;
     std::optional<GdnReplayRecords> replay_records;

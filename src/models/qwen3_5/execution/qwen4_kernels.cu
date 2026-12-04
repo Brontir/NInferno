@@ -248,8 +248,9 @@ void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t st
 
 bool qwen4_qsa_available() noexcept { return true; }
 
-Tensor qwen4_round_index_keys(std::int32_t columns, std::int32_t layers) {
-    const Tensor& keys = qwen4_runtime_state().round_index_keys;
+Tensor qwen4_round_index_keys(const Qwen4RuntimeState& state, std::int32_t columns,
+                              std::int32_t layers) {
+    const Tensor& keys = state.round_index_keys;
     if (keys.data == nullptr ||
         std::int64_t(columns) * layers > std::int64_t(keys.ne[1]) * keys.ne[2]) {
         throw std::logic_error("Qwen4 verify round exceeds its kept QSA keys");
@@ -257,14 +258,8 @@ Tensor qwen4_round_index_keys(std::int32_t columns, std::int32_t layers) {
     return Tensor(keys.data, DType::BF16, {keys.ne[0], columns, layers});
 }
 
-Qwen4RuntimeState& qwen4_runtime_state() {
-    static Qwen4RuntimeState state;
-    return state;
-}
-
-void qwen4_bind_state(const Tensor& plane, std::int32_t conv_rows, std::int32_t trunk_layers,
-                      std::int32_t mtp_layers, std::int32_t table_rows) {
-    auto& state                   = qwen4_runtime_state();
+void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_t conv_rows,
+                      std::int32_t trunk_layers, std::int32_t mtp_layers, std::int32_t table_rows) {
     const Tensor& conv_history    = plane;
     const std::int32_t qsa_layers = trunk_layers + mtp_layers;
     if (plane.data == state.conv_history.data && state.storage.p != nullptr &&
@@ -347,9 +342,8 @@ void qwen4_bind_state(const Tensor& plane, std::int32_t conv_rows, std::int32_t 
 namespace {
 
 template <bool Store>
-void state_sync(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                std::int32_t axes, bool mtp, cudaStream_t stream) {
-    auto& state = qwen4_runtime_state();
+void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+                std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream) {
     if (state.conv_history.data == nullptr || state.token_history.data == nullptr) {
         throw std::logic_error("Qwen4 state is unbound");
     }
@@ -380,14 +374,14 @@ void state_sync(const std::int32_t* slots, const Tensor& rows, std::int32_t sequ
 
 } // namespace
 
-void qwen4_state_load(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                      cudaStream_t stream, bool mtp) {
-    state_sync<false>(slots, rows, sequences, 3, mtp, stream);
+void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+                      std::int32_t sequences, cudaStream_t stream, bool mtp) {
+    state_sync<false>(state, slots, rows, sequences, 3, mtp, stream);
 }
 
-void qwen4_state_store(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                       std::int32_t axes, cudaStream_t stream, bool mtp) {
-    state_sync<true>(slots, rows, sequences, axes, mtp, stream);
+void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+                       std::int32_t sequences, std::int32_t axes, cudaStream_t stream, bool mtp) {
+    state_sync<true>(state, slots, rows, sequences, axes, mtp, stream);
 }
 
 void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bias, Tensor& g,
@@ -407,9 +401,9 @@ void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bi
     CUDA_CHECK(cudaGetLastError());
 }
 
-void qwen4_ple_move_slots(const std::int32_t* source, const std::int32_t* destination,
-                          std::int32_t sequences, cudaStream_t stream) {
-    auto& state = qwen4_runtime_state();
+void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
+                          const std::int32_t* destination, std::int32_t sequences,
+                          cudaStream_t stream) {
     if (state.conv_history.data == nullptr) {
         throw std::logic_error("Qwen4 PLE state is unbound");
     }
@@ -420,9 +414,9 @@ void qwen4_ple_move_slots(const std::int32_t* source, const std::int32_t* destin
     CUDA_CHECK(cudaGetLastError());
 }
 
-void qwen4_ple_advance_tokens(const std::int32_t* tokens, std::int32_t rows, std::int32_t sequences,
-                              const std::int32_t* slots, cudaStream_t stream) {
-    auto& state = qwen4_runtime_state();
+void qwen4_ple_advance_tokens(Qwen4RuntimeState& state, const std::int32_t* tokens,
+                              std::int32_t rows, std::int32_t sequences, const std::int32_t* slots,
+                              cudaStream_t stream) {
     if (state.token_history.data == nullptr) {
         throw std::logic_error("Qwen4 PLE state is unbound");
     }
