@@ -688,13 +688,16 @@ int run_update_request() {
         SendMessageW(launcher, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data));
     } else {
         // No launcher: this process updates (it is not inside a distribution that stops), to a
-        // newer release only, as the launcher does (update_now): the newest one installed again
-        // would download its 2 GB archive once more.
+        // newer release than the one installed only: the newest one installed again would download
+        // its 2 GB archive once more. The installed release (the uninstall entry's version), not
+        // this program's: a downloaded NInferno-Setup.exe --update may be newer or older than the
+        // installation it updates. Nothing installed: the install goes ahead.
         try {
             const Manifest manifest = read_manifest();
+            const std::string have  = installed_version();
             bool comparable         = false;
-            if (!version_less(NINFERNO_VERSION, manifest.version, comparable)) {
-                say("done " + std::string(NINFERNO_VERSION) + " (the newest)");
+            if (!have.empty() && !version_less(have, manifest.version, comparable) && comparable) {
+                say("done " + have + " (the newest)");
                 return 0;
             }
         } catch (const std::exception& error) {
