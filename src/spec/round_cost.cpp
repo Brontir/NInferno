@@ -264,11 +264,6 @@ std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& confi
                                 bool mma_tiles) {
     if (streams < 1 || speedup <= 0) { return std::nullopt; }
     if (streams == 1) { return speedup; }
-    const auto d = facts.drafters.find(mode_name(config.mode));
-    if (d != facts.drafters.end() &&
-        streams * d->second.rows > std::max(kPricedVerifyRows, d->second.rows)) {
-        return std::nullopt;
-    }
     const auto one =
         joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches, 1, mma_tiles);
     const auto joint = joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches,

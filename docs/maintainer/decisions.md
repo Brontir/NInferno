@@ -2402,7 +2402,7 @@ R_1 and R_C both come from `spec::joint_round_cost`, so their ratio is over one 
 4) read it. The counts stay C = 2..`kPricedStreams` (8, a plain step of up to 8 rows, the same
 value as `kPricedVerifyRows`), so a facts table still ends at plain decode by 9 streams.
 
-**DFlash's block stays unpriced at 2 streams and more.** Its tiles are those the verify is now
+**DFlash's block stays unpriced at 2 streams and more** (superseded by DECISIONS 107: priced since #1337). Its tiles are those the verify is now
 priced at (32 rows at C = 2: a 32-token column). But its one-stream cost is an excess over
 kappa F that does not depend on k (54: a compute-bound q8 block on its own MMA route). Its
 operations at 32 rows would scale a term the round cost does not model.
@@ -3558,3 +3558,51 @@ it from the artifact. A built-in MTP of an MoE reads the target's expert split (
 The last row is #1321 (the price drafts deeper than the class measured); the 3060's Gemma 4 12B the other way
 (class table 2:3,5:1 249 tok/s at C8, the price 301). Pairs that decode plainly in both (memory,
 no drafter, no rates: Turing) or ran the same table matched within noise.
+
+## 107. DFlash's block is priced at two streams and more (#1337, 04.12, measured)
+
+`spec::load_gain` refused a joint round whose drafter pass was wider than both `kPricedVerifyRows`
+and its own one-stream pass: a DFlash block of 16 rows a stream from C = 2 (DECISIONS 81). Two
+outcomes followed, and both cost real speed:
+- Where no class table stood, the load table was `2:0`. The server ran the drafter for one request
+  only, and above that decoded plainly.
+- Where a class table stood, it decided in place of the analyzer.
+
+**Rule.** The block is priced at C streams as at one: its bytes once and its operations by its C x
+16 rows (`round_price`). `load_gain` now refuses only what any joint verify is refused: past
+`kVerifyColumnRows`, or past `kPricedVerifyRows` without mma.sync tiles. No constant is added.
+`kPricedStreams` still ends the table by 9 streams.
+
+**Why the excess of DECISIONS 54 does not stop it.** The block's one-stream cost carries an excess
+over kappa F that does not depend on k. Pricing C x 16 rows by operations scales that term, which
+the round cost does not model. That was a reason to doubt the price, not a measurement against
+it. The exam measured it.
+
+**Exam (predicted, then measured).** The price's R_1 / R_C at depth 7 was printed by the start log,
+built with the refusal skipped (exp/dflash-joint-price). The measured ratio is forced dflash:7 over
+`--spec none`, short chats, Qwen3.5-9B Q4_K_M 32K x 8, normalised to C = 1:
+
+| card | C2 price / measured | C4 price / measured | C8 price / measured |
+|---|---|---|---|
+| RTX 4090 (AD102) | 0.86 / 0.90 | 0.69 / 0.73 | 0.51 / 0.73 |
+| RTX 3090 (GA102) | 0.83 / 0.80 | 0.64 / 0.70 | 0.47 / 0.59 |
+
+The price is within 6 % at C = 2..4 and errs low at C = 8. A low price draws a shallower bound, so
+it is cautious, never a loss against plain decode.
+
+End to end, auto with the price (bounds 2:7,4:5,6:3,9:0 on both) against master's `2:0`:
+
+| card | C1 | C2 | C4 | C8 |
+|---|---:|---:|---:|---:|
+| RTX 4090 | x2.00 | x1.82 | x1.47 | x1.35 |
+| RTX 3090 | x0.99 | x1.46 | x1.27 | x1.15 |
+
+The RTX 4090's C1 gain over master is master serving plain there (#1344). Against the best forced
+depth per load, the price is behind on the RTX 3090 at C2 (382.3 against dflash:3's 436.7: the
+price ranks depth 7 above 3 there) and on the RTX 4090 at C8 (1029.0 against dflash:7's 1120.4: the
+low C8 price). Both are depth-ranking errors inside a large gain over plain.
+
+**On a 12 GB card the drafter costs memory, not price.** On the RTX 3060 the forced price ran C8 at
+232-246 against plain 279. Its plan held 4.5 contexts and 8 cached states, against plain decode's 8
+and 16. Under `--spec auto` the pool rule already serves plain decode there ("leaves the KV pool 5 of
+8 full contexts"). This rule does not change that.
