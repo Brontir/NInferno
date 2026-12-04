@@ -1394,5 +1394,20 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   an in-graph draft chain, whose tokens exist only on the device.
 - **Prediction (frozen before the first timing):** embed at the probe's zero-copy times; post
   2.5-4 us at T 1-8 (node + barrier + ~1.5 MB); commit 1.5-2.5 us.
-- **A/B.** Not run: the kernels are new.
-- **Decision.** Open until the family's e2e numbers against llama.cpp.
+- **A/B.** None: the kernels are new.
+- **Measured** (RTX 3090, `ninferno_qwen4_ple_test --time`, a 20-node graph chain; T 1 / 8 / 64,
+  one sequence):
+  - embed from the 11.5 GB host-mapped IQ4_NL table (GgmlPlanes, the published hash): 2.9 / 4.5
+    / 21.4 us (1.65 ms at T 2048, where the planes' two reads a row double the probe's request
+    count); from a device table 2.4 / 2.4 / 2.7 us. As predicted.
+  - post: a plain call 5.7 / 9.8 / 27.6 us, a round 3.8 / 7.3 / 30.8 us; over the prediction
+    (2.5-4 us). The first form walked each thread's rows one after another (10.8 us at T 8); one
+    row an item brought the round to 7.3 us. A plain call pays ~2 us more for its second grid
+    barrier (the state shift must follow every read of the state). The residual at T 8 is the
+    two barriers and the gate's reduction chain, not bytes. Not yet profiled.
+  - commit: 2.6 / 2.9 / 2.9 us (predicted 1.5-2.5).
+  - the projections, one BF16 [10240, 2048] `ops::linear` call (the generic route): 49.4 / 49.8 /
+    64.8 us, i.e. 849 GB/s at T 1. They are 85-90 % of the layer's time at decode.
+- **Decision.** Kept as the first form. Open: a double-buffered conv state (two 9-column halves
+  and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
+  ~10 ms token); not worth the state-contract change before the family runs e2e.
