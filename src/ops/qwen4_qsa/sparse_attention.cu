@@ -16,6 +16,7 @@
 #include "ops/common/warp.cuh"
 #include "ops/kv_cache/append/launch.h"
 #include "ops/qwen4_qsa/rows.h"
+#include "ops/qwen4_qsa/sparse_attention.h"
 #include "ops/qwen4_qsa/sparse_codec.cuh"
 
 #include <cuda_bf16.h>
@@ -487,10 +488,9 @@ int split_capacity(int max_keys, int batch, DeviceExecutionView execution) {
 }
 
 template <class Codec>
-void launch_sparse(const Tensor& q, Codec codec, RowsView rows, UnionView uni, int split_cap,
-                   Partials partials, float scale_log2, cudaStream_t stream) {
+void launch_sparse(const __nv_bfloat16* qp, Codec codec, RowsView rows, UnionView uni,
+                   int split_cap, Partials partials, float scale_log2, cudaStream_t stream) {
     const dim3 grid(kKvHeads, split_cap, rows.batch);
-    const auto* qp    = static_cast<const __nv_bfloat16*>(q.data);
     const auto launch = [&]<int RowGroups, int WarpsD>() {
         constexpr int bytes = sparse_shared_bytes<Codec>();
         static_assert(bytes <= 99 * 1024);
@@ -516,17 +516,82 @@ void launch_sparse(const Tensor& q, Codec codec, RowsView rows, UnionView uni, i
 } // namespace
 } // namespace detail::qsa
 
-using namespace detail::qsa;
+namespace detail::qsa {
 
-std::size_t qwen4_qsa_sparse_attention_workspace_bytes(std::int32_t max_keys, std::int32_t width,
-                                                       std::int32_t batch,
-                                                       DeviceExecutionView execution) {
+void sparse_attention_cached(const __nv_bfloat16* q, RowsView r, const std::uint32_t* row_blocks,
+                             int words, std::int32_t* union_count, std::int32_t max_keys,
+                             const PagedKVBatchLayerView& cache, WorkspaceArena& workspace,
+                             const __nv_bfloat16* gate, __nv_bfloat16* out,
+                             DeviceExecutionView execution) {
+    const int width = r.width, batch = r.batch;
+    const UnionView uni{row_blocks, union_count, words};
+    const int split_cap   = split_capacity(max_keys, batch, execution);
+    const std::int32_t pr = split_cap * width * batch * kQueryHeads;
+    Partials partials{static_cast<float*>(workspace.alloc(DType::FP32, {kHeadDim, pr}).data),
+                      static_cast<float*>(workspace.alloc(DType::FP32, {pr}).data),
+                      static_cast<float*>(workspace.alloc(DType::FP32, {pr}).data)};
+    const float scale_log2 = 0.0625F * kLog2E;
+    const int stride       = cache.block_tables.ne[0];
+    const auto* tables     = static_cast<const std::int32_t*>(cache.block_tables.data);
+    // Quantized K rows hold R k: their scores take R q.
+    const auto rotated_query = [&]() {
+        Tensor rq = workspace.alloc(DType::BF16, {kHeadDim, kQueryHeads, width, batch});
+        qsa_rotate_query_kernel<<<dim3(kQueryHeads, width, batch), kHeadDim, 0, execution.stream>>>(
+            q, static_cast<__nv_bfloat16*>(rq.data));
+        CUDA_CHECK(cudaGetLastError());
+        return static_cast<const __nv_bfloat16*>(rq.data);
+    };
+    switch (cache.storage) {
+    case KvCacheStorage::BFloat16:
+        launch_sparse(q,
+                      Bf16Codec{tables, stride,
+                                static_cast<const __nv_bfloat16*>(cache.k_pages.data),
+                                static_cast<const __half*>(cache.v_pages.data)},
+                      r, uni, split_cap, partials, scale_log2, execution.stream);
+        break;
+    case KvCacheStorage::Fp8E4M3Row256:
+        launch_sparse(rotated_query(),
+                      Fp8Codec{tables, stride, static_cast<const std::uint8_t*>(cache.k_pages.data),
+                               static_cast<const std::uint8_t*>(cache.v_pages.data),
+                               static_cast<const __half*>(cache.k_scale_pages.data),
+                               static_cast<const __half*>(cache.v_scale_pages.data)},
+                      r, uni, split_cap, partials, scale_log2, execution.stream);
+        break;
+    case KvCacheStorage::Int8Group64:
+        launch_sparse(rotated_query(),
+                      Int8Codec{tables, stride, static_cast<const std::int8_t*>(cache.k_pages.data),
+                                static_cast<const std::int8_t*>(cache.v_pages.data),
+                                static_cast<const __half*>(cache.k_scale_pages.data),
+                                static_cast<const __half*>(cache.v_scale_pages.data)},
+                      r, uni, split_cap, partials, scale_log2, execution.stream);
+        break;
+    default:
+        throw std::invalid_argument(
+            "qwen4 QSA attention: BFloat16, Fp8E4M3Row256 or Int8Group64 KV storage");
+    }
+    qsa_sparse_merge_kernel<<<dim3(kQueryHeads, width, batch), kHeadDim, 0, execution.stream>>>(
+        partials, r, uni, split_cap, gate, out);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+std::size_t sparse_attention_cached_bytes(std::int32_t max_keys, std::int32_t width,
+                                          std::int32_t batch, DeviceExecutionView execution) {
     const std::size_t splits = split_capacity(max_keys, batch, execution);
     const std::size_t rows   = splits * width * batch * kQueryHeads;
     const auto pad           = [](std::size_t bytes) { return (bytes + 255) / 256 * 256; };
     // The partials, and R q for the quantized caches.
     return pad(rows * kHeadDim * 4) + 2 * pad(rows * 4) +
            pad(std::size_t(width) * batch * kQueryHeads * kHeadDim * 2);
+}
+
+} // namespace detail::qsa
+
+using namespace detail::qsa;
+
+std::size_t qwen4_qsa_sparse_attention_workspace_bytes(std::int32_t max_keys, std::int32_t width,
+                                                       std::int32_t batch,
+                                                       DeviceExecutionView execution) {
+    return sparse_attention_cached_bytes(max_keys, width, batch, execution);
 }
 
 void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& v,
@@ -554,60 +619,16 @@ void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& 
     }
     const auto r = rows_view(rows, width, batch, op);
     const auto s = selection_view(selection, width, batch, op);
-    const UnionView uni{s.row_blocks, s.union_count, s.words};
 
     detail::kv_cache_append_batch_launch(k, v, rows.positions, rows.valid_columns, rows.table_rows,
                                          cache, execution.stream);
 
-    const int split_cap   = split_capacity(selection.max_keys, batch, execution);
-    auto scope            = workspace.scope();
-    const std::int32_t pr = split_cap * width * batch * kQueryHeads;
-    Partials partials{static_cast<float*>(workspace.alloc(DType::FP32, {kHeadDim, pr}).data),
-                      static_cast<float*>(workspace.alloc(DType::FP32, {pr}).data),
-                      static_cast<float*>(workspace.alloc(DType::FP32, {pr}).data)};
-    const float scale_log2 = 0.0625F * kLog2E;
-    const int stride       = cache.block_tables.ne[0];
-    const auto* tables     = static_cast<const std::int32_t*>(cache.block_tables.data);
-    // Quantized K rows hold R k: their scores take R q.
-    const auto rotated_query = [&]() {
-        Tensor rq = workspace.alloc(DType::BF16, {kHeadDim, kQueryHeads, width, batch});
-        qsa_rotate_query_kernel<<<dim3(kQueryHeads, width, batch), kHeadDim, 0, execution.stream>>>(
-            static_cast<const __nv_bfloat16*>(q.data), static_cast<__nv_bfloat16*>(rq.data));
-        CUDA_CHECK(cudaGetLastError());
-        return rq;
-    };
-    switch (cache.storage) {
-    case KvCacheStorage::BFloat16:
-        launch_sparse(q,
-                      Bf16Codec{tables, stride,
-                                static_cast<const __nv_bfloat16*>(cache.k_pages.data),
-                                static_cast<const __half*>(cache.v_pages.data)},
-                      r, uni, split_cap, partials, scale_log2, execution.stream);
-        break;
-    case KvCacheStorage::Fp8E4M3Row256:
-        launch_sparse(rotated_query(),
-                      Fp8Codec{tables, stride, static_cast<const std::uint8_t*>(cache.k_pages.data),
-                               static_cast<const std::uint8_t*>(cache.v_pages.data),
-                               static_cast<const __half*>(cache.k_scale_pages.data),
-                               static_cast<const __half*>(cache.v_scale_pages.data)},
-                      r, uni, split_cap, partials, scale_log2, execution.stream);
-        break;
-    case KvCacheStorage::Int8Group64:
-        launch_sparse(rotated_query(),
-                      Int8Codec{tables, stride, static_cast<const std::int8_t*>(cache.k_pages.data),
-                                static_cast<const std::int8_t*>(cache.v_pages.data),
-                                static_cast<const __half*>(cache.k_scale_pages.data),
-                                static_cast<const __half*>(cache.v_scale_pages.data)},
-                      r, uni, split_cap, partials, scale_log2, execution.stream);
-        break;
-    default:
-        throw std::invalid_argument(std::string(op) +
-                                    ": BFloat16, Fp8E4M3Row256 or Int8Group64 KV storage");
-    }
-    qsa_sparse_merge_kernel<<<dim3(kQueryHeads, width, batch), kHeadDim, 0, execution.stream>>>(
-        partials, r, uni, split_cap, gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr,
-        static_cast<__nv_bfloat16*>(out.data));
-    CUDA_CHECK(cudaGetLastError());
+    auto scope = workspace.scope();
+    detail::qsa::sparse_attention_cached(
+        static_cast<const __nv_bfloat16*>(q.data), r, s.row_blocks, s.words, s.union_count,
+        selection.max_keys, cache, workspace,
+        gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr,
+        static_cast<__nv_bfloat16*>(out.data), execution);
 }
 
 } // namespace ninferno::ops

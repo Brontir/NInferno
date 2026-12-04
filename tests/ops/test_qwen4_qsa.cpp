@@ -391,9 +391,8 @@ struct Fixture {
         DeviceArena arena(
             ops::qwen4_qsa_selection_bytes(max_keys, width, batch) +
             ops::qwen4_qsa_sparse_attention_workspace_bytes(max_keys, width, batch, execution) +
-            ops::causal_softmax_attention_workspace_capacity_bytes(
-                {256, 16, 2}, KvCacheStorage::BFloat16, {1, std::uint32_t(max_keys)}, batch, width,
-                width, execution) +
+            ops::qwen4_qsa_masked_attention_workspace_bytes(c.storage, {1, std::uint32_t(max_keys)},
+                                                            width, batch, execution) +
             (1 << 20));
         const auto selection = ops::qwen4_qsa_allocate_selection(arena, max_keys, width, batch);
         ops::qwen4_qsa_index_select(query, rows, cache, selection, stream);
@@ -407,7 +406,7 @@ struct Fixture {
         Tensor out_sparse(d_out_sparse.p, DType::BF16, {kD, kHq, width, batch});
         Tensor out_masked(d_out_masked.p, DType::BF16, {kD, kHq, width, batch});
         const bool run_sparse = width <= ops::kQwen4QsaMaxSparseRows;
-        const bool run_masked = c.storage == KvCacheStorage::BFloat16;
+        const bool run_masked = true;
         if (run_sparse)
             ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, selection, kv_view(), arena,
                                             out_sparse, execution, c.gate ? &gt : nullptr);
@@ -846,6 +845,22 @@ int main(int argc, char** argv) {
         c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
+        // Quantized prefill through the masked op (16-row chunks): a partial last chunk, an inert
+        // tail of the second sequence and the gate.
+        for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
+            c.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "int8") +
+                     "_prefill_ctx3000_T45_B2";
+            c.width    = 45;
+            c.contexts = {3000, 2100};
+            c.valid    = {45, 21};
+            c.storage  = storage;
+            c.gate     = true;
+            c.seed     = seed++;
+            cases.push_back(c);
+        }
+        c.valid    = {};
+        c.storage  = KvCacheStorage::BFloat16;
+        c.gate     = false;
         c.name     = "prefill_ctx4500_T300_B1";
         c.width    = 300;
         c.contexts = {4500};

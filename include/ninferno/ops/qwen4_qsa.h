@@ -164,9 +164,11 @@ void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& 
                                                                      DeviceExecutionView execution);
 
 /**
- * Op: the same attention through the dense causal kernels with selection.row_blocks as a key
- * mask (any W, prefill included; BFloat16 storage). Same inputs, append and result as
- * causal_softmax_attention restricted to J(r); envelope as there.
+ * Op: the same attention for any W, prefill included. Same inputs, append and result as
+ * causal_softmax_attention restricted to J(r); envelope as there. BFloat16 storage runs the dense
+ * causal kernels with selection.row_blocks as a key mask (not under the invariant route profile);
+ * Fp8E4M3Row256 and Int8Group64 run the union-sparse kernel over 16-row column chunks of each
+ * sequence (ceil(W / 16) x B launches of it).
  */
 void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                 const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,
@@ -174,6 +176,11 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
                                 CausalAttentionExecutionEnvelope envelope,
                                 WorkspaceArena& workspace, Tensor& out,
                                 DeviceExecutionView execution, const Tensor* gate = nullptr);
+
+/// The workspace qwen4_qsa_masked_attention takes for this storage, envelope, W and B.
+[[nodiscard]] std::size_t qwen4_qsa_masked_attention_workspace_bytes(
+    KvCacheStorage storage, CausalAttentionExecutionEnvelope envelope, std::int32_t width,
+    std::int32_t batch, DeviceExecutionView execution);
 
 /**
  * Op: commit after acceptance, every QSA layer in one launch. committed is device I32 [B], the

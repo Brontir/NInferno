@@ -25,6 +25,8 @@ struct RowsView {
     int width;
     int batch;
     int axes;
+    // A view of columns [column0, column0 + width) of a wider call (valid counts that call's rows).
+    int column0 = 0;
 };
 
 struct SelectionView {
@@ -50,7 +52,7 @@ inline SelectionExtent selection_extent(std::int32_t max_keys) {
 
 #ifdef __CUDACC__
 __device__ __forceinline__ int live_rows(const RowsView& rows, int b) {
-    return rows.valid ? rows.valid[b] : rows.width;
+    return rows.valid ? max(0, min(rows.width, rows.valid[b] - rows.column0)) : rows.width;
 }
 
 __device__ __forceinline__ int rope_position(const RowsView& rows, int i, int b, int axis) {
@@ -82,7 +84,8 @@ inline RowsView rows_view(const Qwen4QsaRows& rows, int width, int batch, const 
             static_cast<const std::int32_t*>(rows.table_rows.data),
             width,
             batch,
-            axes};
+            axes,
+            0};
 }
 
 inline SelectionView selection_view(const Qwen4QsaSelection& s, int width, int batch,

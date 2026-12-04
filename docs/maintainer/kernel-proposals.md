@@ -1376,3 +1376,9 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   38-45 / 140-160 us. QSA total against dense: 4K about even (T 1), 8K 1.3-2x, 32K 3-5x; at T 8
   the union of correlated rows is 1.5-3 rows' worth, so 32K stays above 2x and 4K may lose.
 - Acceptance: QSA total below dense at 8K and 32K for T 1 and T 8; at 4K report as measured.
+- Measured (2026-12-04, RTX 4070 Ti, B = 1, cold L2, graph timing; QSA chain / dense, us): 4K
+  42.0 / 34.7 (T 1), 49.6 / 45.5 (T 8); 8K 41.5 / 59.3, 51.2 / 69.1; 32K 49.8 / 206.7, 65.3 /
+  217.4. FP8 KV 32K: 53 / 119, 71 / 135. Accepted at 8K and 32K (1.4x and 4.1x at T 1); 4K loses
+  by ~7 us: the chain is latency-bound (prepare, score, select and the attention's append, main
+  and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
+  32K (cold L2), QSA ~1.5x slower (select latency).
