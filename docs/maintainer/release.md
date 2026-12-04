@@ -103,8 +103,12 @@ stops the release without it ("the sm_120a kernels differ from their snapshot").
    write access to the repository).
    - It checks `latest.json`'s signature against the release key, the three Windows files against
      their `.sha256` and against that manifest, and that the tag is on origin.
-   - It makes a draft release with the notes and the three Windows files plus their `.sha256`.
-   - Look the draft over, then publish it: `gh release edit v<VERSION> --draft=false`.
+   - It makes a draft release. Its body is the notes plus a Downloads section that links, on the
+     release server, the Linux archive and every Windows file of 2 GiB or more (GitHub refuses
+     those: 0.1.0-beta.1's zip is 2.2 GB). The other Windows files are uploaded with their
+     `.sha256`.
+   - Look the draft over, and open the server-only links once (each answers 200). Then publish
+     it: `gh release edit v<VERSION> --draft=false`.
    - A version with a label (0.2.0-rc1) is marked a pre-release.
 10. **Move `main` to the release:** `git push origin v<VERSION>^{commit}:refs/heads/main` (only
     forward; [branches.md](branches.md)).
