@@ -166,8 +166,12 @@ def main() -> int:
             return result
 
         def artifact_of(cache, repo):
-            return (work / cache / f"models--{repo.replace('/', '--')}" / "ninferno" / COMMIT /
-                    "model.gemma4_26b_a4b_nvfp4.ninferno")
+            # A conversion with non-default options (--no-drafters among them) lives in its
+            # options-<key> directory beside the default one (acquire.cpp conversion_directory).
+            commit = work / cache / f"models--{repo.replace('/', '--')}" / "ninferno" / COMMIT
+            name = "model.gemma4_26b_a4b_nvfp4.ninferno"
+            keyed = sorted(commit.glob(f"options-*/{name}"))
+            return commit / name if (commit / name).exists() or not keyed else keyed[0]
 
         def manifest_of(cache, repo):
             path = Path(str(artifact_of(cache, repo)) + ".speculation.json")

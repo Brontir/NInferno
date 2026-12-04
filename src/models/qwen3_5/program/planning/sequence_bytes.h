@@ -68,7 +68,8 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
 // Whether a family's MTP round runs copy rounds (ModelTraits::copy_rounds: the families' traits
 // take it from here): Qwen 3.5 / 3.6 and Gemma 4.
 [[nodiscard]] constexpr bool family_copy_rounds(models::StateFamily family) noexcept {
-    return family == models::StateFamily::Qwen35 || family == models::StateFamily::Gemma4;
+    return family == models::StateFamily::Qwen35 || family == models::StateFamily::Qwen4 ||
+           family == models::StateFamily::Gemma4;
 }
 
 // The copy window (SpeculativeOptions::ngram_draft_tokens) a plan takes: an automatic one

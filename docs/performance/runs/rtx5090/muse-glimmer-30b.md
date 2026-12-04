@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 182 tok/s:
+One stream, 193 tok/s:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 758 tok/s over all streams:
+8 concurrent chats, 743 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
@@ -22,9 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×3 | auto (bf16) | fast | – | – | – | 482 | 758 | 2026-12-03 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×3 | auto (bf16) | fast | 4,242 | 202 | 193 | 484 | 743 | 2026-12-04 |
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto (bf16) | fast | 4,234 | 214 | 182 | 525 | 677 | 2026-12-03 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 4,322 | 93.7 | 96.0 | 348 | 532 | 2026-12-02 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 4,325 | 93.7 | 96.0 | 348 | 539 | 2026-12-04 |
 
 ## Against other engines
 
@@ -61,7 +61,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5090: driver 615.71.09, power limit 575 W.
-- NInferno 0.1.0-beta.1.
+- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

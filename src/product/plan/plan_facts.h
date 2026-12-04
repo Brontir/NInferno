@@ -70,6 +70,13 @@ struct PlanTargetShape {
     // text/token_embedding the output head does not share): a decode step gathers one row of it, so
     // the speed estimate leaves it out of the weights a step reads. 0: unknown or tied.
     std::uint64_t input_table_bytes = 0;
+    // A family that runs on another family's decode graph and adds ops of its own to it (Qwen4's
+    // text model runs on the Qwen 3.5 executor, models/qwen3_5 config_.qwen4): that family's
+    // model_type, whose launch census (choice_constants.h kDecodeLaunches) the step's kernels
+    // extend, and the kernels its own ops add a step, counted from its geometry. "": its own.
+    std::string decode_graph;
+    double added_weight_kernels = 0; // weight-reading kernels a step adds (its own linears)
+    double added_small_kernels  = 0; // small kernels a step adds (its own gathers, prepares)
     // The whole-model calls a prefill runs after a prompt's own chunks (the generation prompt's
     // execution boundaries, read from the artifact's frontend: set_prompt_tail_calls_source); each
     // costs a decode step. 0 where no frontend read it (a GGUF or checkpoint not yet converted).
@@ -126,6 +133,13 @@ struct PlanSourceFacts {
 // From a .ninferno artifact: its text config and its tensors (Artifact). Throws
 // std::runtime_error when the file is no artifact.
 [[nodiscard]] PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact);
+
+// Where a start places the artifact's host table (Qwen4's engram;
+// PlanModelFacts::host_table_bytes): options.host_table when given; under Auto, the dry run's
+// choice (runtime::dry_run_plan, DryRunPlan::host_table_placement) for options.artifact_path on
+// options.device at its free memory now. Auto stays where the artifact has no host table or the
+// card cannot be read (the loader then maps the table into pinned host memory).
+[[nodiscard]] HostTablePlacement plan_host_table(const EngineOptions& options);
 // The same from an artifact's directory as read (no file, no prompt tail calls: those are the
 // frontend's, plan_facts_of_artifact asks them); `where` names it in an error. Throws
 // std::runtime_error when it has no text component.
@@ -163,6 +177,12 @@ plan_drafter_state_of_config(const nlohmann::json& config, std::uint32_t target_
 // weights replaced (basis as given), the bits-per-weight of the rule from the parameter count.
 [[nodiscard]] PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
                                            runtime::WeightBasis basis);
+
+// A split GGUF's host table (PlanModelFacts::host_table_bytes) where the facts' model has one and
+// its tensor table did not say (a part 0 header): a Qwen4 quantization keeps its per-layer token
+// table (the engram) alone in its last part, `last_part_bytes` (unsloth's -0000N-of-0000N; its
+// header's few hundred bytes counted with it). Unchanged for any other model.
+[[nodiscard]] PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes);
 
 // Whether this host shares its GPUs through WDDM (native Windows; WSL 2, /dev/dxg).
 [[nodiscard]] bool host_paravirtual();

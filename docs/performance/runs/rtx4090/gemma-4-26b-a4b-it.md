@@ -7,7 +7,7 @@
 One stream, 376 tok/s:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3
 ```
 
 8 concurrent chats, 1,069 tok/s over all streams:
@@ -22,9 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 13,546 | 359 | 376 | 787 | 1,010 | 2026-12-03 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 13,595 | 373 | 376 | 785 | 1,010 | 2026-12-04 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 13,598 | 375 | 374 | 793 | 1,069 | 2026-12-02 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 13,578 | 200 | 213 | 491 | 663 | 2026-12-02 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 13,606 | 200 | 213 | 491 | 661 | 2026-12-04 |
 
 ## Against other engines
 
@@ -107,16 +107,16 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-beta.1.
+- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 1 --spec none
---max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 

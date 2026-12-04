@@ -387,6 +387,11 @@ struct PlanModelFacts {
     std::uint64_t drafter_kv_bytes_per_token = 0;
     // The vision encoder's weights, on the Device under --vision (0: none or unknown).
     std::uint64_t vision_bytes = 0;
+    // A table a start may keep in pinned, device-mapped host memory instead of on the Device
+    // (Qwen4's engram, per_layer_token_embd: 11.5 to 41 GB, of which a token gathers 16 rows): a
+    // share of weight_bytes, 0 when none or unknown. dry_run_plan places it (DryRunPlan::
+    // host_table_placement).
+    std::uint64_t host_table_bytes = 0;
     // The persistent state the family's planner lays out (models::StateShape), when the facts name
     // it whole: the rung bytes are then the family planner's (estimate_basis "family_planner").
     // Its drafter: a DFlash drafter's own state (an artifact's dflash component, or a separate
@@ -600,6 +605,12 @@ void set_plan_prefill_route_query(PlanPrefillRouteQuery query);
 
 // ---- The dry run.
 
+// The context a plan keeps the host table on the Device for: below it (or below the model's own
+// ceiling, when shorter) the table moves to pinned host memory and the KV takes its place. A
+// gathered row read over PCIe costs ~1.2 KB a decode round; 32K tokens is the shortest context the
+// product's agent and RAG requests run at.
+inline constexpr std::uint32_t kHostTableUsefulContext = 32768;
+
 struct DryRunRung {
     PlanRung rung;
     PlanRungBytes bytes;
@@ -623,6 +634,12 @@ struct DryRunPlan {
     // drafter's, the vision encoder's under --vision.
     std::uint64_t weight_bytes       = 0;
     std::uint64_t free_after_weights = 0;
+    // The model's host table (PlanModelFacts::host_table_bytes): "device" where the Device holds
+    // it beside the weights and a useful context (plan_host_table_on_device), "host" (pinned,
+    // read through its device mapping; not in weight_bytes, its bytes in host_table_bytes)
+    // otherwise; "" without one.
+    std::string host_table_placement;
+    std::uint64_t host_table_bytes = 0;
     // Where the rung bytes come from: "family_planner" (the family planner's byte functions; the
     // workspace estimated) or "approximate" (plan_rung_estimate), and why.
     std::string estimate_basis = "approximate";

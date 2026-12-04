@@ -484,7 +484,7 @@ int test_declared_frontend_semantics() {
              {"/pre_tokenizer/pretokenizers/1/add_prefix_space", true},
              {"/decoder/type", "WordPiece"},
              {"/model/dropout", 0.1},
-             {"/model/ignore_merges", true}}) {
+             {"/model/ignore_merges", "yes"}}) {
         auto changed                                = tokenizer;
         changed[nlohmann::json::json_pointer(path)] = value;
         source.tokenizer_json                       = changed.dump();
@@ -656,6 +656,32 @@ int test_bpe_merge_order() {
                      tokenizer.encode("aaaa") == std::vector<int>({1, 1}) &&
                      tokenizer.encode("abc") == std::vector<int>{6},
                  "priority BPE changed rank or leftmost merge semantics");
+}
+
+// tokenizer.json model.ignore_merges (Qwen4): a pre-token the vocabulary holds whole is that one
+// token; without it the merges decide, and a pre-token outside the vocabulary merges as before.
+int test_bpe_ignore_merges() {
+    const auto make = [](bool ignore) {
+        const std::string tokenizer_json = nlohmann::json{
+            {"model",
+             {{"type", "BPE"},
+              {"vocab", {{"a", 0}, {"b", 1}, {"c", 2}, {"bc", 3}, {"abc", 4}}},
+              {"merges", nlohmann::json::array({nlohmann::json::array({"b", "c"})})},
+              {"ignore_merges", ignore}}},
+            {"added_tokens",
+             nlohmann::json::array()}}.dump();
+        const std::string tokenizer_config_json =
+            nlohmann::json{{"added_tokens_decoder", nlohmann::json::object()}}.dump();
+        return fi::Tokenizer({.tokenizer_json         = tokenizer_json,
+                              .tokenizer_config_json  = tokenizer_config_json,
+                              .generation_config_json = R"({"eos_token_id":0})"});
+    };
+    const fi::Tokenizer merged  = make(false);
+    const fi::Tokenizer ignored = make(true);
+    return check(merged.encode("abc") == std::vector<int>({0, 3}) &&
+                     ignored.encode("abc") == std::vector<int>{4} &&
+                     ignored.encode("bcb") == std::vector<int>({3, 1}),
+                 "ignore_merges did not take a whole pre-token from the vocabulary");
 }
 
 int test_boundary_aware_tokenization() {
@@ -4214,6 +4240,7 @@ int main() {
     failures += test_tokenizer_config_merge();
     failures += test_transformers5_tokenizer_layout();
     failures += test_bpe_merge_order();
+    failures += test_bpe_ignore_merges();
     failures += test_boundary_aware_tokenization();
     failures += test_rendered_special_tokens();
     failures += test_repeated_special_tokens_scan_linearly();

@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (int8) | fast | 1,567 | 110 | 104 | 217 | – | 2026-12-02 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | – | – | – | – | 304 | 2026-12-02 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | 1,574 | 99.4 | 91.3 | 206 | 283 | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | fast | 1,588 | 45.4 | 45.8 | 137 | 200 | 2026-12-02 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (int8) | fast | 1,567 | 108 | 104 | 217 | – | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | 1,585 | 107 | 93.9 | 207 | 304 | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | 1,589 | 113 | 91.7 | 206 | 281 | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | fast | 1,597 | 45.5 | 45.9 | 137 | 203 | 2026-12-04 |
 
 ## Against other engines
 
@@ -138,7 +138,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
-- NInferno 0.1.0-beta.1.
+- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -146,9 +146,11 @@ Server flags of the measured settings:
 ```
 --max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec dflash2 --draft-tokens 7
+--max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 4 --spec dflash2 --draft-tokens 7
+--max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --spec mtp --draft-tokens 3

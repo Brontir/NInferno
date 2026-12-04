@@ -179,10 +179,10 @@ void launch_cyclic_profile(const Tensor& k, const Tensor& v, const Tensor& posit
     const auto* lane    = static_cast<const std::int32_t*>(lanes.data);
     const int padded    = static_cast<int>(cache.padded_capacity);
 
-    const auto launch = [&]<int HeadDim, int Threads>() {
-        constexpr int UnitsPerToken = kKVCacheAppendPrefixHeads * HeadDim / 8;
+    const auto launch = [&]<int HeadDim, int Threads, int Heads = kKVCacheAppendPrefixHeads>() {
+        constexpr int UnitsPerToken = Heads * HeadDim / 8;
         const dim3 grid((plan.max_count * UnitsPerToken + Threads - 1) / Threads, k.ne[3], 1);
-        kv_cache_append_prefix_cyclic_kernel<HeadDim, Capacity, Threads>
+        kv_cache_append_prefix_cyclic_kernel<HeadDim, Capacity, Threads, Heads>
             <<<grid, Threads, 0, stream>>>(input_k, input_v, pos, count, lane, cache_k, cache_v,
                                            plan.min_count, plan.max_count, plan.tokens, padded);
         CUDA_CHECK(cudaGetLastError());
@@ -190,7 +190,10 @@ void launch_cyclic_profile(const Tensor& k, const Tensor& v, const Tensor& posit
     // A half-token per CTA exposes enough independent copies for decode prefixes. At
     // larger envelopes, one token per CTA reduces scheduling cost without serializing copies.
     const bool small = plan.max_count * k.ne[3] <= 128;
-    if (cache.head_dim == 64) {
+    if (cache.num_kv_heads == 2) {
+        // Qwen4's DFlash2 drafter (D128, 2 heads): 32 units a token, one token a 32-thread CTA.
+        launch.template operator()<128, 32, 2>();
+    } else if (cache.head_dim == 64) {
         if (small) {
             launch.template operator()<64, 32>();
         } else {

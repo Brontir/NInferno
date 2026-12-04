@@ -3,19 +3,23 @@
 #include "ops/softmax_attention/dense/causal_cache/bf16/tile_io.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/softmax.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/epilogue.cuh"
+#include "ops/softmax_attention/common/key_block_mask.h"
 #include <math_constants.h>
 
 namespace ninferno::ops::detail {
 
 // Online attention, one CTA per (query tile, query head), with
 // bottom-right causal alignment (query row i sees keys [0, base_pos + i]).
-template <typename Geometry, class Schedule, typename Metadata>
+// KeyMask: key_mask (Qwen4 QSA's selection) restricts every row's keys further; every tile then
+// takes the masked path.
+template <typename Geometry, class Schedule, typename Metadata, bool KeyMask = false>
 __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     void bf16_kv_tiled_mma_kernel(const __nv_bfloat16* __restrict__ q,
                                   const __nv_bfloat16* __restrict__ cache_k,
                                   const __half* __restrict__ cache_v, Metadata metadata,
                                   const std::int32_t* __restrict__ positions, float scale,
-                                  __nv_bfloat16* __restrict__ out, std::int32_t width) {
+                                  __nv_bfloat16* __restrict__ out, std::int32_t width,
+                                  CausalKeyBlockMask key_mask = {}) {
     constexpr int D             = Geometry::kHeadDim;   // 256
     constexpr int Br            = Schedule::kQueryRows; // 64 query rows
     constexpr int Bc            = Schedule::kKeyRows;   // 64 key cols
@@ -237,6 +241,16 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
                 score[nt][1]   = (qrow0 < tokens && key1 <= qabs0) ? score[nt][1] : -CUDART_INF_F;
                 score[nt][2]   = (qrow1 < tokens && key0 <= qabs1) ? score[nt][2] : -CUDART_INF_F;
                 score[nt][3]   = (qrow1 < tokens && key1 <= qabs1) ? score[nt][3] : -CUDART_INF_F;
+                if constexpr (KeyMask) {
+                    if (qrow0 < tokens && !key_mask.allows(qrow0, key0))
+                        score[nt][0] = -CUDART_INF_F;
+                    if (qrow0 < tokens && !key_mask.allows(qrow0, key1))
+                        score[nt][1] = -CUDART_INF_F;
+                    if (qrow1 < tokens && !key_mask.allows(qrow1, key0))
+                        score[nt][2] = -CUDART_INF_F;
+                    if (qrow1 < tokens && !key_mask.allows(qrow1, key1))
+                        score[nt][3] = -CUDART_INF_F;
+                }
                 bm0            = fmaxf(bm0, fmaxf(score[nt][0], score[nt][1]));
                 bm1            = fmaxf(bm1, fmaxf(score[nt][2], score[nt][3]));
             }
@@ -369,7 +383,8 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
             acc[n2 + 1][3] += p3.y;
         }
     };
-    const int full_blocks = q0 + Br <= tokens ? min(n_block_max, (base_pos + q0 + 1) / Bc) : 0;
+    const int full_blocks =
+        !KeyMask && q0 + Br <= tokens ? min(n_block_max, (base_pos + q0 + 1) / Bc) : 0;
     for (int kb = 0; kb < full_blocks; ++kb) step.template operator()<true>(kb);
     for (int kb = full_blocks; kb < n_block_max; ++kb) step.template operator()<false>(kb);
 

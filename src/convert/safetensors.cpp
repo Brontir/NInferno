@@ -60,8 +60,10 @@ const std::regex& split_name() {
     return pattern;
 }
 
-// Every part of the split `file` belongs to, in order (the file alone when it is not a split).
-std::vector<std::filesystem::path> split_parts(const std::filesystem::path& file) {
+// Every part of the split `file` belongs to, in order (the file alone when it is not a split);
+// `missing_ok`: the parts that exist.
+std::vector<std::filesystem::path> split_parts(const std::filesystem::path& file,
+                                               bool missing_ok = false) {
     std::smatch match;
     const auto name = file.filename().string();
     if (!std::regex_match(name, match, split_name())) { return {file}; }
@@ -73,6 +75,7 @@ std::vector<std::filesystem::path> split_parts(const std::filesystem::path& file
         auto part = file.parent_path() /
                     (match[1].str() + "-" + number + "-of-" + match[3].str() + ".gguf");
         if (!std::filesystem::is_regular_file(part)) {
+            if (missing_ok) { continue; }
             throw std::runtime_error("GGUF split part missing: " + part.string());
         }
         out.push_back(std::move(part));
@@ -83,9 +86,14 @@ std::vector<std::filesystem::path> split_parts(const std::filesystem::path& file
 } // namespace
 
 std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path& path) {
+    return gguf_model_files(path, false);
+}
+
+std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path& path,
+                                                    bool missing_ok) {
     namespace fs = std::filesystem;
     if (fs::is_regular_file(path)) {
-        return ascii_lower(path.extension().string()) == ".gguf" ? split_parts(path)
+        return ascii_lower(path.extension().string()) == ".gguf" ? split_parts(path, missing_ok)
                                                                  : std::vector<fs::path>{};
     }
     if (!fs::is_directory(path) || fs::exists(path / "model.safetensors.index.json") ||
@@ -113,7 +121,7 @@ std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path&
         throw std::runtime_error(path.string() + " holds several GGUF models (" + names +
                                  "); pass one file");
     }
-    return split_parts(models.begin()->second);
+    return split_parts(models.begin()->second, missing_ok);
 }
 
 std::size_t dtype_bytes(SourceDType dtype) noexcept {
@@ -138,15 +146,20 @@ std::uint64_t TensorInfo::elements() const noexcept {
     return out;
 }
 
-Checkpoint::Checkpoint(const std::filesystem::path& path, GgufRequest request) {
+Checkpoint::Checkpoint(const std::filesystem::path& path, GgufRequest request,
+                       const std::filesystem::path& ple_table) {
     namespace fs         = std::filesystem;
     path_string_         = py_path_str(path.string());
     const bool directory = fs::is_directory(path);
     root_                = directory ? path : path.parent_path();
     if (root_.empty()) { root_ = "."; }
-    if (const auto files = gguf_model_files(path); !files.empty()) {
-        open_gguf(files, request);
+    if (const auto files = gguf_model_files(path, !ple_table.empty()); !files.empty()) {
+        open_gguf(files, request, ple_table);
         return;
+    }
+    if (!ple_table.empty()) {
+        throw std::runtime_error("--ple " + ple_table.string() + ": " + path.string() +
+                                 " is not a GGUF model");
     }
     const auto config_path = root_ / "config.json";
     config_                = fs::is_regular_file(config_path)
@@ -228,15 +241,34 @@ void Checkpoint::map_file(Shard& shard) {
     shard.base = static_cast<std::byte*>(base);
 }
 
-void Checkpoint::open_gguf(const std::vector<std::filesystem::path>& files, GgufRequest request) {
-    for (std::size_t i = 0; i < files.size(); ++i) {
-        shards_.push_back({files[i]});
+void Checkpoint::open_gguf(const std::vector<std::filesystem::path>& files, GgufRequest request,
+                           const std::filesystem::path& ple_table) {
+    // The per-layer token table (per_layer_token_embd.weight and its .scale): the --ple file's,
+    // in place of the one a model part holds (llama.cpp --ple skips that part's table).
+    constexpr std::string_view kPleTable = "per_layer_token_embd.";
+    auto parts                           = files;
+    if (!ple_table.empty()) {
+        if (!std::filesystem::is_regular_file(ple_table)) {
+            throw std::runtime_error("--ple " + ple_table.string() + ": no such file");
+        }
+        parts.push_back(ple_table);
+    }
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const bool table_file = !ple_table.empty() && i + 1 == parts.size();
+        shards_.push_back({parts[i]});
         auto& shard = shards_.back();
         map_file(shard);
         gguf_.push_back(parse_gguf(shard.base, shard.bytes, shard.path.string()));
         const auto& file   = gguf_.back();
         shard.header_bytes = file.data_offset;
         for (const auto& tensor : file.tensors) {
+            if (!ple_table.empty() && tensor.name.starts_with(kPleTable) != table_file) {
+                if (table_file) {
+                    throw std::runtime_error("--ple " + ple_table.string() + ": holds " +
+                                             tensor.name + ", not a per-layer token table only");
+                }
+                continue; // the model part's own table, replaced
+            }
             TensorInfo info;
             info.name       = tensor.name;
             info.shape      = tensor.shape();

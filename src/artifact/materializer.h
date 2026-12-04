@@ -3,6 +3,7 @@
 #include "artifact/schema.h"
 #include "core/arena.h"
 #include "core/device.h"
+#include "core/host_memory.h"
 #include "core/weight_view.h"
 #include "ninferno/types.h"
 
@@ -93,5 +94,12 @@ private:
 [[nodiscard]] MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& plan,
                                                DeviceContext& device,
                                                const StartupObserver* startup_observer = nullptr);
+
+// Throws std::runtime_error, with every number and what to do, when `mapped_bytes` (a plan's
+// mapped objects: a host-placed table, such as Qwen4's engram table under --host-table auto|host)
+// exceed what `memory` can pin (pinned_host_limit, the Host tier's rule). materialize calls it with
+// read_host_memory() before pinning: a pinned overcommit stalls or reboots the host (#1373).
+void require_mapped_host_fits(std::uint64_t mapped_bytes, std::size_t mapped_objects,
+                              const HostMemory& memory);
 
 } // namespace ninferno::artifact

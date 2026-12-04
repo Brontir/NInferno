@@ -6,7 +6,12 @@ conversion is the only way to get a model. The output holds the configuration, e
 logical bindings and frontend resources. A converted file runs on any supported GPU (Volta `sm_70`
 through Blackwell `sm_120`). NVFP4 weights run natively on `sm_120` (RTX 50); older GPUs run them on slower generic kernels, where a GGUF or FP8 checkpoint is the measured choice.
 
-Run the commands below from the repository root.
+Most users never run the converter: `ninferno-serve` and the local page convert a model on its
+first start. An installed release has it as `ninferno-convert` (on the `PATH` after the Linux
+installer; `ninferno-convert.exe` beside `ninferno-serve.exe` on Windows,
+[command line](windows.md#command-line)). The commands below are written for a source build, run
+from the repository root (`./build/apps/ninferno-convert`); with a release, drop `./build/apps/`.
+`python3 -m tools.convert` needs the repository.
 
 ## Quick start
 
@@ -21,7 +26,7 @@ For explicit control, use `ninferno-convert`:
 ./build/apps/ninferno-convert --fetch org/name --out models/name.ninferno
 
 # a published GGUF quantization: --quant picks the file, --with-drafters adds the drafters
-./build/apps/ninferno-convert --fetch unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters \
+./build/apps/ninferno-convert --fetch unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters \
   --out models/qwen3_6_35b_a3b.ninferno
 
 # convert a local checkpoint directory or a GGUF file
@@ -101,6 +106,11 @@ python3 -m tools.convert \
   has a BF16 recipe (dense decoders, MoE decoders, Qwen3.5 Dense, Gemma 4). An unquantized
   Qwen3.5 MoE (Qwen3.6-35B-A3B) has none: convert a quantized checkpoint of it (a GGUF, or one
   `qwen3_5_published` keeps), or quantize it with `--maintainer-quantize`.
+- One exception: Qwen4-35B-A3B's Hugging Face checkpoint (FP8). Its default recipe, `qwen4_q4`
+  (also `qwen4_q4_q8`, `qwen4_nvfp4`), decodes the FP8 experts and quantizes them again, as
+  `--maintainer-quantize` would, and records the artifact as NInferno's own quantization; only
+  `qwen4_published` keeps them as published. The checkpoint is too large for a consumer card as
+  published (below).
 - A published quantization the engine cannot run as published is refused, with the reason and the
   alternatives. It is never dequantized and quantized again.
 - A recipe that would quantize an unquantized checkpoint is refused too (`dense_q8`, `dense_fp8`,
@@ -123,6 +133,11 @@ select kernels. Recipes are Python functions in
 | Qwen3.8-27B | `qwen3_8_27b` | Q4/Q5 projections, Q8 vocabulary | MTP, DFlash2 |
 | Qwen3.6-35B-A3B | `qwen3_6_35b_a3b` | Q4 experts, Q5/Q6 expert down, Q8 shared/projection | MTP, DFlash |
 | Qwen3.6-35B-A3B NVFP4 | `qwen3_6_35b_a3b_nvfp4` | Imported NVFP4 routed and shared experts, Q8 projections, Q8/Q6 vocabulary; needs `--source quantized=PATH` | MTP, DFlash |
+| Qwen4-35B-A3B (GGUF) | `qwen4_published` | Every tensor as published (k-/i-quants, the engram table's IQ4_NL / Q5_1 / Q8_0: 11.52 GB as IQ4_NL up to `UD-Q4_K_XL`¹) | MTP, DFlash2 |
+| Qwen4-35B-A3B (HF FP8) | `qwen4_q4` (default) | NInferno's own: Q4 routed experts, Q6 rest and head, Q8 mixers and engram table; ~19.3 GB on the Device plus the 21.8 GB table¹, 32K on a 24 GB card | MTP, DFlash2 |
+| Qwen4-35B-A3B (HF FP8) | `qwen4_q4_q8` | Q4 routed experts, Q8 rest, Q6 head (~19.9 GB on the Device plus the 21.8 GB table¹: a headless 24 GB card, one driving no display, or 32 GB) | MTP, DFlash2 |
+| Qwen4-35B-A3B (HF FP8) | `qwen4_nvfp4` | Round-to-nearest NVFP4 routed experts (BF16 activations), Q8 rest, Q6 head (~20.8 GB on the Device plus the 21.8 GB table¹; Blackwell) | MTP, DFlash2 |
+| Qwen4-35B-A3B (HF FP8) | `qwen4_published` | FP8 experts with their block scales, BF16 rest (~40 GB on the Device plus the 21.8 GB table¹) | MTP, DFlash2 |
 | Qwen3.6-27B NVFP4 | `qwen3_6_27b_nvfp4` | Imported NVFP4, selected BF16 projections, Q8 vocabulary; needs `--source quantized=PATH` | MTP, DFlash |
 | Qwen3.8-27B NVFP4 | `qwen3_8_27b_nvfp4` | Imported NVFP4/FP8 as the checkpoint publishes each projection, FP8 embedding generated from BF16 (and the head, where the checkpoint has it in NVFP4); needs `--source quantized=PATH` (`unsloth/Qwen3.8-27B-NVFP4` or `nvidia/Qwen3.8-27B-NVFP4`) | MTP, DFlash2 |
 | Qwen3.5 Dense, any size | `qwen3_5_bf16`, `qwen3_5_q8` | BF16 / Q8 (a DFlash drafter Q8 in both) | MTP, DFlash |
@@ -135,6 +150,22 @@ select kernels. Recipes are Python functions in
 | MoE decoders (gpt-oss, Qwen3-MoE, Nemotron-H) | `moe_published`, `moe_q8` | `moe_published` keeps MXFP4 and NVFP4 experts as published | DFlash |
 | NemotronH MTP sidecar | `nemotron_h_mtp_published` (default) | GGUF Q4_0/Q8_0 blocks kept word for word, rest as stored | (is a drafter) |
 | Block-diffusion drafter (Muse Glimmer assistant, `dflash` GGUF) | `dflash_published` | Quantizes nothing | (is a drafter) |
+
+¹ Qwen4's engram table is part of the converted file but not of the Device sizes: with
+`--host-table auto` it goes to the card only where a 32K context still fits beside it (a 48 GB card, for one),
+else it stays in pinned system RAM ([Qwen4 in the README](../README.md#qwen4-35b-a3b)). System RAM:
+32 GB for a GGUF up to `UD-Q4_K_XL` (11.52 GB table), 48 GB or more for the FP8 recipes (21.8 GB
+table). Only the GGUF quants are measured in this release; the FP8 recipes' speed and quality are not.
+In 0.1.0-beta.2 a start from the official `Qwen/Qwen4-35B-A3B-FP8` checkpoint converts but then stops
+on its tokenizer ([#1391](https://github.com/Brontir/NInferno/issues/1391)); use the GGUF until the next update.
+
+Converting Qwen/Qwen4-35B-A3B-FP8: the download is 60.2 GB (56 files) into the Hugging Face cache,
+and the cache's disk must hold it before anything is fetched. Before writing, the converter checks
+that the output's disk has room for the whole converted file plus 64 MiB (about 19.3 GB plus the
+21.8 GB table for `qwen4_q4`), so both together need about 101 GB; `--consume-source` deletes source
+shards as they are converted and needs less. There is no RAM estimate: the shards are mapped
+read-only and the write queue is bounded, so the conversion takes what free RAM there is as page
+cache; serving it needs the 48 GB above.
 
 Notes on the table:
 

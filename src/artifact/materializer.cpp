@@ -156,6 +156,16 @@ std::string device_shortage(const MaterializationPlan& plan, const char* error) 
 
 } // namespace
 
+void require_mapped_host_fits(std::uint64_t mapped_bytes, std::size_t mapped_objects,
+                              const HostMemory& memory) {
+    require_pinned_host_fits(
+        mapped_bytes, memory,
+        "the host-placed weight table (" + std::to_string(mapped_objects) +
+            " object(s) in pinned Host memory the GPU reads in place)",
+        "Use a smaller quantization (Qwen4-35B-A3B's UD-IQ3_XXS and below keep an 11.5 GB table), "
+        "free memory, or start with --host-table device on a card that holds the table.");
+}
+
 const WeightParent& MaterializedArtifact::device_parent(ObjectHandle handle) const {
     if (!has_device(handle)) { throw ArtifactError("object has no device weight backing"); }
     return *objects_[handle.index].device;
@@ -246,6 +256,16 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
                 read_divisor(reader, placement.object, geometry, storage.host_data, out.stats_);
             check_order(reader, placement.object, geometry, storage.host_data, out.stats_);
             storage.host = WeightParent{geometry, storage.host_data.data(), divisor};
+        }
+    }
+    std::uint64_t mapped_total = 0;
+    for (const auto handle : plan.mapped_objects) {
+        reader.validate_object(handle);
+        mapped_total = checked_add(mapped_total, reader.geometry(handle).bytes, "mapped bytes");
+    }
+    if (mapped_total != 0) {
+        if (const std::optional<HostMemory> memory = read_host_memory()) {
+            require_mapped_host_fits(mapped_total, plan.mapped_objects.size(), *memory);
         }
     }
     for (const auto handle : plan.mapped_objects) {

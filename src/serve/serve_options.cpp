@@ -58,7 +58,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--response-store-max-records N] [--response-store-max-mib N] "
            "[--kv-dtype auto|bf16|int8|fp8|nvfp4|k8v4] [--sliding-kv-dtype bf16|fp8] "
            "[--state-dtype f32|bf16|f16] "
-           "[--activations exact|fast|int8] [--rope-yarn-factor F] "
+           "[--activations exact|fast|int8] [--rope-yarn-factor F] [--host-table auto|device|host] "
            "[--spec none|mtp|dflash|dflash2 --draft-tokens N] "
            "[--ngram-draft-tokens N [--ngram-min-match M]] "
            "[--drafter DRAFTER.ninferno] [--draft-width block|drafts] "
@@ -167,6 +167,10 @@ std::string serve_usage_text(const char* argv0) {
            "once another has finished (a request that cannot: media, penalties, a constraint, "
            "waits while others run, and ends with its output limit only "
            "when every running request waits) (default 4096; 0 reserves the whole output)\n"
+           "       --host-table places a model's host table (Qwen4's engram): auto (the plan's "
+           "choice: "
+           "Device memory where a 32K context still fits beside it, else pinned host memory the "
+           "GPU reads), device, or host\n"
            "       --kv-capacity defaults to auto with an automatic context, to --max-context "
            "with one slot, and with several to auto within --max-concurrency x --max-context "
            "(at least one context); auto takes the ladder rung's pool (from every slot's "
@@ -482,6 +486,17 @@ ServeOptions parse_serve_options(int argc, char** argv) {
         } else if (arg == "--activations") {
             options.activations = product::parse_activation_mode(require_value("--activations"));
             options.activations_given = true;
+        } else if (arg == "--host-table") {
+            const std::string value = require_value("--host-table");
+            if (value == "auto") {
+                options.host_table = ninferno::HostTablePlacement::Auto;
+            } else if (value == "device") {
+                options.host_table = ninferno::HostTablePlacement::Device;
+            } else if (value == "host") {
+                options.host_table = ninferno::HostTablePlacement::Host;
+            } else {
+                throw std::invalid_argument("--host-table must be auto, device or host");
+            }
         } else if (arg == "--rope-yarn-factor") {
             options.rope_yarn_factor =
                 parse_float_in(require_value("--rope-yarn-factor"), "rope-yarn-factor", 1.0F, 64.0F);

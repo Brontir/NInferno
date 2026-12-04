@@ -467,6 +467,12 @@ struct MaintainerOptions {
     bool operator==(const MaintainerOptions&) const = default;
 };
 
+// Where a model's host table (Qwen4's engram: 160M rows, 11-22 GB) lives. Auto: the plan decides
+// (ninferno-serve: product::plan_host_table, the dry run's host_table_placement; a bare Engine:
+// Host); Device: in Device memory; Host: in pinned host memory mapped into the Device (or, where
+// the host cannot pin it, gathered on the host a step).
+enum class HostTablePlacement : std::uint8_t { Auto, Device, Host };
+
 struct EngineOptions {
     std::filesystem::path artifact_path;
     std::filesystem::path chat_template_path;
@@ -533,6 +539,7 @@ struct EngineOptions {
     // checkpoint's own context as original_max_position_embeddings) and admit F times that
     // context. 1, the default: the checkpoint's RoPE. Other families refuse any other value.
     float rope_yarn_factor = 1.0F;
+    HostTablePlacement host_table = HostTablePlacement::Auto; // --host-table
     SpeculativeOptions speculative;
     std::size_t media_cache_bytes = kDefaultMediaCacheBytes;
     std::size_t media_live_bytes  = kDefaultMediaLiveBytes;

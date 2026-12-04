@@ -1,0 +1,143 @@
+#pragma once
+
+// The Qwen4 family's hyper-connection Ops (llama.cpp src/models/qwen4exp.cpp: build_hc_mix,
+// build_hc_combine, hc_stream_mean and the wide residual's initialisation). Each states its
+// mathematics per token column t; tests/ops/test_qwen4_hc.cpp evaluates it in FP64 from the
+// represented inputs.
+//
+// The residual is S = 4 parallel streams of H values, FP32 [S*H, T]: stream s of column t is
+// R[s*H .. s*H + H - 1, t] (llama.cpp's [n_embd, hc, T]). Every sublayer (40 trunk layers x
+// attention and FFN, the MTP block's two) reads it through a mix and writes back through a
+// combine; the head mix (and the MTP head's) is the mix without the inject rows, and is the model's
+// output norm.
+
+#include "core/arena.h"
+#include "core/tensor.h"
+#include "core/weight.h"
+#include "ninferno/ops/linear.h"
+
+#include <cuda_runtime.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace ninferno::ops {
+
+/// The residual's streams (hyper_connection.count) and the mix's low rank (low_rank).
+inline constexpr std::int32_t kQwen4HcStreams = 4;
+inline constexpr std::int32_t kQwen4HcRank    = 256;
+/// The widest call the fused decode / verify kernels take; wider calls run the prefill form.
+inline constexpr std::int32_t kQwen4HcFusedMaxTokens = 16;
+
+/**
+ * What the mix does to the residual before it mixes (the update the previous step owes):
+ *
+ *   Combine  R'[sH + c, t] = R[sH + c, t] + 2 sigmoid(inject[s, t]) * block_out[c, t]
+ *            (build_hc_combine of the previous sublayer, its block output and inject)
+ *   Init     R'[sH + c, t] = block_out[c, t]          (the embedding, copied to every stream)
+ *   Widen    R'[k, t]      = block_out[k, t]           (a BF16 [S*H, T] residual: MTP eh_proj)
+ *   Plain    R'            = R                         (already updated, e.g. by the PLE)
+ *
+ * residual: FP32 [S*H, T] (Combine, Plain); block_out: BF16 [H, T] (Combine, Init) or BF16
+ * [S*H, T] (Widen); inject: FP32 [S, T] (Combine). Unused tensors may be empty.
+ */
+enum class Qwen4HcEntry : std::uint8_t { Combine, Init, Widen, Plain };
+
+struct Qwen4HcEntryInputs {
+    Qwen4HcEntry kind = Qwen4HcEntry::Combine;
+    Tensor residual;
+    Tensor block_out;
+    Tensor inject;
+};
+
+/**
+ * One mix's parameters. gamma: FP32 [S*H], already 1 + w (the converter folds it; hc_*_norm).
+ * down: [256 + J, S*H] with J = 4 inject rows (a sublayer's hc_*_down_inject: the 256 low-rank
+ * rows, then the 4 inject rows) or J = 0 (a head's hc_head_down). up: [S*H, 256] (hc_*_up). The
+ * formats: GGUF Q8_0 (q8_g32_fp16 RowSplit), Q4_K and Q5_K (GgmlBlocks), Q6_K (GgmlPlanes) and
+ * BF16 (Contiguous), as unsloth's quantizations of Qwen4-35B-A3B ship them; down and up may differ.
+ */
+struct Qwen4HcMixWeights {
+    Tensor gamma;
+    Weight down;
+    Weight up;
+};
+
+/// residual: FP32 [S*H, T]; mixed: BF16 [H, T]; inject: FP32 [S, T] when down has inject rows,
+/// else empty.
+struct Qwen4HcMixOutputs {
+    Tensor residual;
+    Tensor mixed;
+    Tensor inject;
+};
+
+/**
+ * Op: hyper-connection mix (build_hc_mix after the entry update), per column t:
+ *
+ *   R'                                       the entry update (Qwen4HcEntry)
+ *   xn[sH + c]   = R'[sH + c] / sqrt(mean_c' R'[sH + c']^2 + eps) * gamma[sH + c]
+ *   y[n]         = (1/S) sum_k down[n, k] xn[k]                   n < 256 + J
+ *   lo[n]        = silu(y[n])                                     n < 256
+ *   inject[j]    = y[256 + j]                                     j < J
+ *   gate[k]      = sum_n up[k, n] lo[n]                           k < S*H
+ *   mixed[c]     = (1/S) sum_s xn[sH + c] sigmoid(gate[sH + c])   c < H
+ *
+ * and out.residual = R' (the residual the block's combine then adds to, and for the head mix
+ * after the last layer the MTP head's h). H = mixed.ne[0] (a multiple of 512), T = mixed.ne[1].
+ *
+ * Decode and verify (T <= kQwen4HcFusedMaxTokens) run two kernels: the entry update, the grouped
+ * norm and the down projection with its SiLU (each CTA recomputes its slice of the norm, the four
+ * 1/rms factors multiply the per-stream partial sums, a last-CTA ticket sums the slices); then the
+ * up projection with the gate, the norm and the stream mean in its epilogue. Every weight byte is
+ * read once for all T columns; everything else is FP32 up to the BF16 mixed. Wider calls run the
+ * prefill form: the entry update and norm (xn rounded to BF16), linear() for down and up (BF16
+ * outputs), and the elementwise SiLU and gate-mix kernels.
+ *
+ * Aliasing: out.residual equals entry.residual exactly in Plain (nothing is written), and is
+ * disjoint from it otherwise (ping-pong buffers; the decode kernels read R while others write
+ * R'). out.inject is disjoint from entry.inject. out.mixed may alias entry.block_out. `policy` is
+ * the projections' (prefill form only). `workspace` provides qwen4_hc_mix_workspace_bytes of
+ * call-scoped storage; the decode form takes its ticket from the arena's ticket page
+ * (arena_tickets::kQwen4Hc) or zeroes one in its workspace.
+ */
+[[nodiscard]] std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden, const Weight& down,
+                                                       const Weight& up, LinearPolicy policy,
+                                                       std::int32_t max_tokens);
+
+void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,
+                  LinearPolicy policy, Qwen4HcMixOutputs& out, WorkspaceArena& workspace,
+                  cudaStream_t stream);
+
+/**
+ * Op: combine alone (build_hc_combine), for a residual update no mix follows directly (the one
+ * before the PLE of layer 1):
+ *
+ *   out[sH + c, t] = residual[sH + c, t] + 2 sigmoid(inject[s, t]) * block_out[c, t]
+ *
+ * residual, out: FP32 [S*H, T] (out may alias residual exactly); block_out: BF16 [H, T]; inject:
+ * FP32 [S, T].
+ */
+void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
+                      Tensor& out, cudaStream_t stream);
+
+/**
+ * Op: the streams' mean (hc_stream_mean, a DFlash drafter's layer input):
+ *
+ *   out[c, t] = (1/S) sum_s residual[sH + c, t]
+ *
+ * residual: FP32 [S*H, T]; out: BF16 [H, T].
+ */
+void qwen4_hc_stream_mean(const Tensor& residual, Tensor& out, cudaStream_t stream);
+
+/**
+ * Op: grouped RMSNorm of the residual (the MTP block's hnorm on h):
+ *
+ *   out[sH + c, t] = residual[sH + c, t] / sqrt(mean_c' residual[sH + c', t]^2 + eps)
+ *                    * weight[sH + c]
+ *
+ * residual: FP32 [S*H, T]; weight: FP32 [S*H]; out: BF16 [S*H, T]. H a multiple of 512.
+ */
+void qwen4_hc_group_rmsnorm(const Tensor& residual, const Tensor& weight, float eps, Tensor& out,
+                            cudaStream_t stream);
+
+} // namespace ninferno::ops

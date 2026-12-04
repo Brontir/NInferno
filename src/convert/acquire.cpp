@@ -1558,6 +1558,24 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
         std::error_code ignored;
         fs::remove(out.artifact.string() + ".conversion.json", ignored);
     }
+    // So is an artifact (or one of its .part-NNNN files) without its report: a conversion writes
+    // them in place and the report last, so a stop or a kill on the way leaves them, and convert
+    // refuses to write over them. Only in the own cache, under its lock; a --consume-source
+    // conversion's journal resumes its partial files instead.
+    if (default_out && !fs::exists(out.artifact.string() + ".conversion.json") &&
+        !fs::exists(out.artifact.string() + ".journal")) {
+        bool leftover = fs::exists(out.artifact);
+        std::error_code ec;
+        const auto part = out.artifact.filename().string() + ".part-";
+        for (const auto& entry : fs::directory_iterator(out.artifact.parent_path(), ec)) {
+            leftover = leftover || entry.path().filename().string().starts_with(part);
+        }
+        if (leftover) {
+            say(options,
+                "converting " + fetched.repo + " again: an earlier conversion did not finish");
+            remove_artifact(out.artifact);
+        }
+    }
 
     if (drafters_on && !fetched.commit.empty()) {
         // What the model says about its drafters: a bundle declaration, and the model card's

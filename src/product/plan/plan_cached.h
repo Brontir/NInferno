@@ -23,6 +23,9 @@ namespace ninferno::product {
 [[nodiscard]] convert::GgufFile read_local_head(const std::filesystem::path& path);
 // Every part of a split GGUF beside `path` ("x-00001-of-00003.gguf"), or the file alone.
 [[nodiscard]] std::uint64_t local_gguf_bytes(const std::filesystem::path& path);
+// The last part of a split GGUF beside `path` (where a Qwen4 quantization keeps its engram:
+// product::with_host_table), 0 for a file alone or a last part not there.
+[[nodiscard]] std::uint64_t local_gguf_last_part_bytes(const std::filesystem::path& path);
 // The GGUF quantizations of hub repository `repo` on `hub` ("huggingface" | "modelscope") at
 // `revision` ("": main, as a start without a revision) in the hub cache at `hub_root`, each with
 // its file: a downloaded GGUF (the first part of a split one) in the revision's snapshot; where

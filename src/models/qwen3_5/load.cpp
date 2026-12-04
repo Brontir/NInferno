@@ -51,9 +51,19 @@ ModelWeights bind_model(loading::Bindings& bindings, const artifact::Directory& 
                         std::uint32_t public_tokens, bool read_ids) {
     ModelWeights out;
     const auto& text = config.text;
-    out.text         = loading::bind_text(bindings, text, options);
+    if (text.architecture == Architecture::Qwen4Moe) {
+        // Qwen4: its own blocks (load/qwen4.cpp); the text weights carry the embedding and head.
+        auto qwen4 = std::make_shared<Qwen4Weights>(
+            loading::bind_qwen4(bindings, text, config.mtp, options.host_table,
+                                config.draft ? options.speculative_component() : ""));
+        out.text.token_embedding = qwen4->text.token_embedding;
+        out.text.output_head     = qwen4->text.output_head;
+        out.qwen4                = std::move(qwen4);
+    } else {
+        out.text = loading::bind_text(bindings, text, options);
+    }
     if (config.vision) { out.vision = loading::bind_vision(bindings, *config.vision, text); }
-    if (config.mtp) { out.mtp = loading::bind_mtp(bindings, text, out.text); }
+    if (config.mtp && !out.qwen4) { out.mtp = loading::bind_mtp(bindings, text, out.text); }
     if (config.draft) {
         out.draft = loading::bind_draft(bindings, *config.draft, text, out.text,
                                         std::string(options.speculative_component()));
@@ -76,6 +86,11 @@ ModelWeights bind_model(loading::Bindings& bindings, const artifact::Directory& 
         if (out.draft) { out.draft->output_head = out.proposal->head; }
     }
     out.text.output_head_use = bindings.use(out.text.output_head, "text/final_hidden");
+    if (out.qwen4) {
+        auto qwen4                  = std::make_shared<Qwen4Weights>(*out.qwen4);
+        qwen4->text.output_head_use = out.text.output_head_use;
+        out.qwen4                   = std::move(qwen4);
+    }
     if (out.mtp) {
         out.mtp->output_head_use = bindings.use(out.mtp->output_head, "mtp/final_hidden");
     }

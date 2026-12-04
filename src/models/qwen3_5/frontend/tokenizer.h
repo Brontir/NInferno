@@ -82,6 +82,10 @@ private:
     std::array<int, 256> byte_token_ids_{};
     // tokenizer.json declares the Qwen2 Split regex: combining marks outside letter runs.
     bool qwen2_split_ = false;
+    // tokenizer.json model.ignore_merges (Qwen4): a pre-token in the vocabulary is one token;
+    // whole_word_ids_ maps each ordinary vocabulary token's bytes to its id.
+    bool ignore_merges_ = false;
+    std::unordered_map<std::string, int> whole_word_ids_;
     // The most input bytes one BPE token covers (EncodeOptions::overflow_check_only).
     std::size_t max_token_bytes_ = 0;
     std::vector<AddedToken> added_tokens_;

@@ -41,6 +41,12 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
                 qwen3_5::detail::qwen_parameters(execution).model.resources().public_token_count),
             frame.sampling, execution.work, execution.device.stream);
     }
+    if (qwen3_5::detail::qwen_parameters(execution).qwen4) {
+        // Qwen4: the PLE history and the QSA tails advance along the accepted rows.
+        card.qwen4_commit_round(frame.ids, frame.cache_positions, frame.rope_positions,
+                                frame.valid_columns, frame.kv_table_rows, frame.state_source_slots,
+                                frame.state_destination_slots, frame.accepted_drafts);
+    }
     ops::speculative_select_accepted_hidden(frame.target_hidden, frame.accepted_drafts,
                                             frame.selected_hidden, execution.device.stream);
     ops::scatter(frame.selected_hidden, frame.state_destination_slots, continuation_hidden_store,

@@ -111,7 +111,7 @@ void num_target_layers() {
     auto d = plan.drafters[0];
     cv::check_drafter(plan.target, gguf_config({0, 3}), "", d, registry());
     expect(d.compatible, "taps up to L-1 and the entry's layer count pass", d.reason);
-    expect(has_check(d, "ok num_target_layers unrecorded (a GGUF drafter)"),
+    expect(has_check(d, "ok num_target_layers unrecorded (a GGUF drafter, or null)"),
            "the layer count is checked against the entry's");
 
     d = plan.drafters[0];

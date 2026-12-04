@@ -141,3 +141,10 @@ q4_ksplit_mma_kernel<.*> ?
 # (Decoder<type>::table(), a static device table complete before any call) into shared memory; '?'
 # is that table's address. The activations, the weight and the outputs are read after the wait.
 ggml_mmq::detail::vec_kernel< ?
+
+# Qwen4 hyper-connection mixer (ops/qwen4_hc/qwen4_hc.cu): the down / up projections (SIMT and
+# register-MMA) stream their weight rows before the wait - the WRef's codes (0), high bits (8),
+# scales (16), row stride (24) and block count (32) - with the row clamped by the call's row count
+# (40: DownParams::n) or placed by its hidden width (40: UpParams::hidden). The residual, block
+# output, injects, gamma and the partial sums are read after it.
+ninferno::ops::(down|up)(_mma)?_kernel<\(ninferno::ops::Fmt\) 0,8,16,24,32,40

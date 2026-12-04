@@ -11,6 +11,7 @@
 #include "core/weight_view.h"
 #include "models/qwen3_5/config.h"
 #include "models/qwen3_5/execution/parameter_types.h"
+#include "models/qwen3_5/qwen4_weights.h"
 #include "models/qwen3_5/weights.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/weight_input.h"
@@ -113,7 +114,10 @@ public:
 
     FfnParameters ffn(const BlockWeights& w) const {
         if (const auto* d = std::get_if<DenseWeights>(&w.ffn)) { return dense(*d); }
-        const auto& moe  = std::get<MoeWeights>(w.ffn);
+        return moe_ffn(std::get<MoeWeights>(w.ffn));
+    }
+
+    FfnParameters moe_ffn(const MoeWeights& moe) const {
         const auto top_k = std::get<MoeConfig>(model_.config().text.ffn).num_experts_per_tok;
         std::vector<ops::WeightInput> gate_up, down;
         gate_up.reserve(2 * moe.experts.size());
@@ -235,6 +239,129 @@ public:
         out.output      = linear(a.output);
         out.ffn         = ffn(w.layer);
         out.output_head = linear(w.output_head_use);
+        return out;
+    }
+
+    // ---- Qwen4 (qwen4_weights.h): the Qwen 3.5 MoE block forms without norms, plus its HC
+    // mixers, indexer and PLE. The FP32 norm and convolution vectors stay as stored here;
+    // Parameters (a start) converts the ones the Qwen 3.5 Ops read in BF16.
+    Qwen4HcMixParameters hc_mix(const HcMixerWeights& w) const {
+        const auto down = linear(w.down_inject);
+        const auto up   = linear(w.up);
+        return {ops::Qwen4HcMixWeights{tensor(w.norm), down.weight, up.weight}, down.policy};
+    }
+
+    BlockParameters qwen4_base(const Qwen4BlockWeights& w) const {
+        BlockParameters out;
+        out.ffn = moe_ffn(w.moe);
+        if (const auto* a = std::get_if<AttentionWeights>(&w.mixer)) {
+            out.mixer = AttentionParameters{
+                ops::prepare_attn_input_proj_weights(model_.input(a->query), model_.input(a->key),
+                                                     model_.input(a->gate), model_.input(a->value)),
+                tensor(a->query_norm), tensor(a->key_norm), linear(a->output)};
+            out.projection_prefetch =
+                prefetch(std::get<AttentionParameters>(out.mixer).projection, a->query);
+        } else {
+            const auto& g = std::get<GdnWeights>(w.mixer);
+            out.mixer     = GdnParameters{
+                ops::prepare_gdn_input_proj_weights(model_.input(g.query), model_.input(g.key),
+                                                        model_.input(g.value), model_.input(g.z)),
+                ops::prepare_gdn_gating_proj_weights(model_.input(g.a_projection),
+                                                         model_.input(g.b_projection)),
+                tensor(g.a_log),
+                tensor(g.dt_bias),
+                tensor(g.convolution),
+                tensor(g.norm),
+                linear(g.output)};
+            out.projection_prefetch =
+                prefetch(std::get<GdnParameters>(out.mixer).projection, g.query);
+        }
+        return out;
+    }
+
+    Qwen4BlockParameters qwen4_block(const Qwen4BlockWeights& w) const {
+        Qwen4BlockParameters out;
+        out.hc_attention = hc_mix(w.hc_attention);
+        out.hc_ffn       = hc_mix(w.hc_ffn);
+        if (const auto* g = std::get_if<GdnWeights>(&w.mixer)) {
+            // beta rows then alpha rows: one projection where they are one parent's.
+            const std::array control{model_.input(g->b_projection), model_.input(g->a_projection)};
+            if (ops::consecutive_rows_of_one_parent(control)) {
+                out.gdn_control = ops::ProjectionWeights{ops::prepare_linear_weight(control)};
+            } else {
+                out.gdn_control =
+                    ops::ProjectionWeights{ops::prepare_segmented_projection_weights(control)};
+            }
+        }
+        if (w.indexer) {
+            Qwen4IndexerParameters indexer{linear(w.indexer->query), linear(w.indexer->key),
+                                           std::nullopt, tensor(w.indexer->query_norm),
+                                           tensor(w.indexer->key_norm)};
+            const std::array rows{model_.input(w.indexer->query), model_.input(w.indexer->key)};
+            if (ops::consecutive_rows_of_one_parent(rows)) {
+                indexer.query_key = ops::prepare_linear_weight(rows);
+            }
+            out.indexer = std::move(indexer);
+        }
+        if (w.ple) {
+            Qwen4PleParameters ple{linear(w.ple->key), linear(w.ple->value), std::nullopt, {}};
+            const std::array rows{model_.input(w.ple->key), model_.input(w.ple->value)};
+            if (ops::consecutive_rows_of_one_parent(rows)) {
+                ple.key_value = ops::prepare_linear_weight(rows);
+            }
+            ple.post.norm_key   = tensor(w.ple->norm_key);
+            ple.post.norm_query = tensor(w.ple->norm_query);
+            ple.post.norm_conv  = tensor(w.ple->norm_conv);
+            ple.post.conv       = tensor(w.ple->convolution);
+            ple.post.eps        = model_.config().text.rms_norm_eps;
+            out.ple             = std::move(ple);
+        }
+        return out;
+    }
+
+    Qwen4TextParameters qwen4_text(const Qwen4TextWeights& w) const {
+        const auto& text = model_.config().text;
+        Qwen4TextParameters out;
+        out.head = hc_mix(w.hc_head);
+        out.layers.reserve(w.layers.size());
+        for (std::size_t i = 0; i < w.layers.size(); ++i) {
+            out.layers.push_back(with_context("text/layers/" + std::to_string(i),
+                                              [&] { return qwen4_block(w.layers[i]); }));
+        }
+        if (w.ple_table && text.qwen4 && text.qwen4->ple) {
+            const auto& p        = *text.qwen4->ple;
+            out.ple_table        = native_weight(model_.weight(*w.ple_table).view);
+            out.ple_layer        = static_cast<std::int32_t>(p.layer);
+            out.ple_missing      = static_cast<std::int32_t>(p.missing_token());
+            auto& hash           = out.ple_hash;
+            hash.ngram           = static_cast<std::int32_t>(p.ngram_size);
+            hash.heads_per_ngram = static_cast<std::int32_t>(p.heads_per_ngram);
+            hash.eos             = static_cast<std::int32_t>(p.eos_token_id);
+            if (p.ngram_size > ops::kQwen4PleMaxNgram || hash.heads() > ops::kQwen4PleMaxHeads ||
+                p.layer_multipliers.size() < p.ngram_size ||
+                p.head_offsets.size() < std::size_t(hash.heads()) ||
+                p.head_vocab_sizes.size() < std::size_t(hash.heads())) {
+                throw std::invalid_argument("Qwen4 PLE hash geometry exceeds the Ops");
+            }
+            for (std::uint32_t i = 0; i < p.ngram_size; ++i) {
+                hash.multipliers[i] = p.layer_multipliers[i];
+            }
+            for (std::int32_t h = 0; h < hash.heads(); ++h) {
+                hash.head_offsets[h] = p.head_offsets[std::size_t(h)];
+                hash.head_vocab[h]   = p.head_vocab_sizes[std::size_t(h)];
+            }
+        }
+        return out;
+    }
+
+    Qwen4MtpParameters qwen4_mtp(const Qwen4MtpWeights& w) const {
+        Qwen4MtpParameters out;
+        out.input_projection = linear(w.input_projection);
+        out.embedding_norm   = tensor(w.embedding_norm);
+        out.hidden_norm      = tensor(w.hidden_norm);
+        out.head             = hc_mix(w.hc_head);
+        out.base             = qwen4_base(w.layer);
+        out.block            = qwen4_block(w.layer);
         return out;
     }
 
@@ -384,12 +511,28 @@ PreparedParameters prepare_parameters(const Source& source, bool note_moe_choice
     const auto& w            = source.weights();
     out.text.token_embedding = native_weight(source.weight(w.text.token_embedding).view);
     out.text.output_head     = prepare.linear(w.text.output_head_use);
-    out.text.final_norm      = prepare.tensor(w.text.final_norm);
-    out.text.layers.reserve(w.text.layers.size());
-    for (std::size_t i = 0; i < w.text.layers.size(); ++i) {
-        out.text.layers.push_back(with_context("text/layers/" + std::to_string(i),
-                                               [&] { return prepare.block(w.text.layers[i]); }));
+    if (w.qwen4) {
+        // Qwen4: no norms; its blocks' attention / GDN / MoE forms are Qwen 3.5's.
+        out.text.layers.reserve(w.qwen4->text.layers.size());
+        for (std::size_t i = 0; i < w.qwen4->text.layers.size(); ++i) {
+            out.text.layers.push_back(with_context("text/layers/" + std::to_string(i), [&] {
+                return prepare.qwen4_base(w.qwen4->text.layers[i]);
+            }));
+        }
+        out.qwen4 = prepare.qwen4_text(w.qwen4->text);
+        if (w.qwen4->mtp) {
+            out.qwen4_mtp = with_context("mtp", [&] { return prepare.qwen4_mtp(*w.qwen4->mtp); });
+        }
+    } else {
+        out.text.final_norm = prepare.tensor(w.text.final_norm);
+        out.text.layers.reserve(w.text.layers.size());
+        for (std::size_t i = 0; i < w.text.layers.size(); ++i) {
+            out.text.layers.push_back(with_context("text/layers/" + std::to_string(i), [&] {
+                return prepare.block(w.text.layers[i]);
+            }));
+        }
     }
+
     if (w.mtp) {
         out.mtp = with_context("mtp", [&] { return prepare.mtp(*w.mtp); });
     }

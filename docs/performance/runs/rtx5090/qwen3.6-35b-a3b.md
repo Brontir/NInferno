@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 653 tok/s:
+One stream, 680 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
 ```
 
-8 concurrent chats, 1,368 tok/s over all streams:
+8 concurrent chats, 1,624 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --spec dflash --draft-tokens 7 --max-concurrency 8
+ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 23,394 | 607 | 653 | 1,171 | 1,368 | 2026-12-03 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 24,089 | 374 | 393 | 1,050 | 1,356 | 2026-12-02 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 23,932 | 621 | 680 | 1,330 | 1,624 | 2026-12-04 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 24,299 | 374 | 393 | 1,050 | 1,356 | 2026-12-04 |
 
 ## Against other engines
 
@@ -155,16 +155,16 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5090: driver 615.71.09, power limit 575 W.
-- NInferno 0.1.0-beta.1.
+- NInferno 0.1.0-beta.2-rc.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
 --max-context 32768 --max-concurrency 1 
---max-context 32768 --max-concurrency 1 --spec none 
---max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7 
---max-context 32768 --max-concurrency 4 --spec none 
---max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7 
---max-context 32768 --max-concurrency 8 --spec none 
+--max-context 32768 --max-concurrency 1 --spec none
+--max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec none
+--max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8 --spec none
 ```

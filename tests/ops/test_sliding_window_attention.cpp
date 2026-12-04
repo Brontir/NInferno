@@ -25,15 +25,66 @@ using namespace ninferno::test;
 
 namespace {
 constexpr int Lanes = 8;
-// The profile under test (use_profile): D128 with 32/8 heads, then D64 with 64/8 (#564).
+// The profile under test (use_profile): D128 with 32/8 heads, then D64 with 64/8 (#564), then
+// D128 with 16/2 (Qwen4's DFlash2 drafter), whose block is causal (Causal) or symmetric.
 int D       = 128;
 int Hq      = 32;
 int Hkv     = 8;
 float Scale = 0.08838834764831844055f;
 ops::AttentionHeadGeometry Geometry{D, Hq, Hkv};
-// BF16 output alone can round by 1/256 relative. Allow that final rounding plus
-// FP16 P/V arithmetic, while bounding aggregate error more tightly than the old BF16 partial route.
-constexpr ReductionCriterion Criterion{2.3e-3, 3e-4, 4.5e-3};
+bool Causal = false;
+// The error bound of one output element, derived from the kernel's arithmetic (not fitted). With
+// w_j the exact softmax weights and M = sum_j w_j |v_j| (the oracle run on |v|):
+//   * P enters the PV MMA as FP16 (relative rounding <= 2^-11) while the row sum adds the FP32 p:
+//     <= 2^-11 M;
+//   * scores are FP32 sums of D exact BF16 products: |ds| <= scale D 2^-24 |q| |k| (Cauchy-Schwarz
+//     over the largest query and key norms), moving every weight by a factor within e^(+-2 ds):
+//     <= 2 ds M (2 ds e^(2 ds), ds << 1);
+//   * ex2.approx and the split merge's FP32 rescales: relative <= 2^-20 a weight: <= 2^-20 M;
+//   * V is exact in FP16 (FP16 rings, BF16 query rows inside FP16 range), PV accumulates in FP32.
+// That is acc = (2^-11 + 2 ds + 2^-20) M before the store; the BF16 store adds at most half a BF16
+// ulp of the stored value, 2^-8 (|ref| + acc).
+constexpr double kPRounding = 1.0 / 2048.0, kApprox = 1.0 / 1048576.0, kHalfUlp = 1.0 / 256.0;
+
+int verify_bound(const std::string& label, const std::vector<double>& got,
+                 const std::vector<double>& ref, const std::vector<double>& magnitude,
+                 double score_error) {
+    int bad        = 0;
+    double worst   = 0.0;
+    std::size_t at = 0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        if (!std::isfinite(got[i])) {
+            std::cerr << label << ": non-finite value at index " << i << '\n';
+            return 1;
+        }
+        const double acc   = (kPRounding + 2.0 * score_error + kApprox) * magnitude[i];
+        const double bound = acc + kHalfUlp * (std::fabs(ref[i]) + acc) + 1e-30;
+        const double ratio = std::fabs(got[i] - ref[i]) / bound;
+        if (ratio > worst) {
+            worst = ratio;
+            at    = i;
+        }
+        if (ratio > 1.0) ++bad;
+    }
+    if (bad) {
+        std::cerr << label << ": " << bad << " element(s) past the derived bound; worst index "
+                  << at << " actual=" << got[at] << " reference=" << ref[at]
+                  << " |err|/bound=" << worst << '\n';
+        return 1;
+    }
+    return 0;
+}
+
+// The largest L2 norm of `rows` rows of D values.
+double max_row_norm(const std::vector<float>& x) {
+    double best = 0.0;
+    for (std::size_t row = 0; row + D <= x.size(); row += D) {
+        double sum = 0.0;
+        for (int d = 0; d < D; ++d) sum += double(x[row + d]) * x[row + d];
+        best = std::max(best, std::sqrt(sum));
+    }
+    return best;
+}
 constexpr std::array<int, 8> LaneOrder{7, 0, 4, 2, 6, 1, 5, 3};
 
 std::vector<std::uint16_t> bf16_bits(const std::vector<float>& v) {
@@ -57,10 +108,10 @@ std::vector<std::uint16_t> fp16_bits(std::vector<float>& v) {
 // the FP16 G64 scales [2] x padded x heads.
 int Int8Row = D + 2 * (D / 64);
 
-void use_profile(int d, int query_heads) {
+void use_profile(int d, int query_heads, int kv_heads = 8) {
     D        = d;
     Hq       = query_heads;
-    Hkv      = 8;
+    Hkv      = kv_heads;
     Scale    = 1.0f / std::sqrt(static_cast<float>(d));
     Geometry = {D, Hq, Hkv};
     Int8Row  = D + 2 * (D / 64);
@@ -198,7 +249,9 @@ struct Cache {
 std::vector<double> oracle(const Cache& cache, int width, int batch, const std::vector<float>& q,
                            const std::vector<float>& qk, const std::vector<float>& qv,
                            const std::vector<int>& positions, const std::vector<int>& valid,
-                           const std::vector<int>& lanes) {
+                           const std::vector<int>& lanes, bool magnitude = false) {
+    // magnitude: the same weights over |v| (M of the error bound).
+    const auto value_of = [magnitude](double x) { return magnitude ? std::fabs(x) : x; };
     std::vector<double> out(static_cast<std::size_t>(D) * Hq * width * batch, 0.0);
     std::vector<std::thread> workers;
     for (int b = 0; b < batch; ++b)
@@ -227,17 +280,21 @@ std::vector<double> oracle(const Cache& cache, int width, int batch, const std::
                                                             d]);
                     },
                     [&](int d, int h, int key) {
-                        return key < context_count
-                                   ? static_cast<double>(
-                                         cache.v[cache.index(lanes[b], h, start + key, d)])
-                                   : static_cast<double>(qv[((static_cast<std::size_t>(b) * width +
-                                                              key - context_count) *
-                                                                 Hkv +
-                                                             h) *
-                                                                D +
-                                                            d]);
+                        return value_of(
+                            key < context_count
+                                ? static_cast<double>(
+                                      cache.v[cache.index(lanes[b], h, start + key, d)])
+                                : static_cast<double>(qv[((static_cast<std::size_t>(b) * width +
+                                                           key - context_count) *
+                                                              Hkv +
+                                                          h) *
+                                                             D +
+                                                         d]));
                     },
                     [&](int, int key) {
+                        // A causal block: query row j visible to token i only when j <= i.
+                        if (Causal && key >= context_count && key - context_count > token)
+                            return false;
                         const int kp = key < context_count
                                            ? start + key
                                            : positions[b * width + key - context_count];
@@ -308,7 +365,7 @@ int run_case(Cache& cache, int width, int batch, int base_context, int envelope_
     DeviceContext device;
     const auto launch = [&] {
         ops::sliding_window_attention(tq, tk, tv, tp, tvalid, tlane, Geometry, cache.window, Scale,
-                                      context, envelope, workspace, to, device.stream);
+                                      context, envelope, workspace, to, device.stream, Causal);
     };
     DecodeGraphDefinition definition;
     DecodeGraphExecutable graph;
@@ -358,14 +415,20 @@ int run_case(Cache& cache, int width, int batch, int base_context, int envelope_
             launch();
         cuda_synchronize(device.stream);
         const auto expected = oracle(cache, width, batch, q, qk, value, positions, valid, lanes);
-        const std::string label = std::string(cache.int8 ? "SWA int8" : "SWA") +
-                                  " window=" + std::to_string(cache.window) +
-                                  " W=" + std::to_string(width) + " B=" + std::to_string(batch) +
-                                  " L=" + std::to_string(base_context) +
-                                  " envelope=" + std::to_string(envelope_max) +
-                                  (replay ? " graph " : " eager ") + std::to_string(phase);
-        failures +=
-            verify_reduction(label, from_device_bf16(output.data(), q_count), expected, Criterion);
+        const std::string label =
+            std::string(cache.int8 ? "SWA int8" : "SWA") + " D" + std::to_string(D) + " " +
+            std::to_string(Hq) + "/" + std::to_string(Hkv) + (Causal ? " causal" : "") +
+            " window=" + std::to_string(cache.window) + " W=" + std::to_string(width) +
+            " B=" + std::to_string(batch) + " L=" + std::to_string(base_context) +
+            " envelope=" + std::to_string(envelope_max) + (replay ? " graph " : " eager ") +
+            std::to_string(phase);
+        const auto magnitude =
+            oracle(cache, width, batch, q, qk, value, positions, valid, lanes, true);
+        const double score_error = static_cast<double>(Scale) * D * std::ldexp(1.0, -24) *
+                                   max_row_norm(q) *
+                                   std::max(max_row_norm(qk), max_row_norm(cache.k));
+        failures += verify_bound(label, from_device_bf16(output.data(), q_count), expected,
+                                 magnitude, score_error);
         const auto out_bits = from_device<std::uint16_t>(output.data(), q_count);
         bool zero           = true;
         for (int b = 0; b < batch; ++b)
@@ -666,6 +729,37 @@ int qualify() {
         failures += append_bf16_case(4096, 1, 2, 5);
         failures += append_bf16_case(2048, 16, 1, 1);
     }
+    // Qwen4-35B-A3B's DFlash2 drafter: D128, 16/2 heads (group 8: key tile 64 above 8 columns),
+    // BF16 rings, its causal block and the symmetric one, both windows, the direct and split
+    // routes, every width, wrapped rings, a full window, inert tails and graph replay.
+    use_profile(128, 16, 2);
+    for (const bool causal : {true, false}) {
+        Causal = causal;
+        Cache ring(2048);
+        for (int width = 1; width <= 16; ++width)
+            failures += run_case(ring, width, width % 8 + 1, -1, width % 2 ? 96 : 2048,
+                                 Prefix::Mixed, width == 1 || width == 8 || width == 16);
+        for (int width : {8, 9, 16})
+            for (int batch : {1, 4, 8}) {
+                failures += run_case(ring, width, batch, 2048, 2048, Prefix::Mixed, false);
+                failures += run_case(ring, width, batch, 4103, 262144, Prefix::Mixed, true);
+            }
+        failures += run_case(ring, 8, 8, 2048, 262144, Prefix::Zero, true);
+        failures += run_case(ring, 8, 1, 2048, 2048, Prefix::Full, true);
+        failures += ring.verify();
+        Cache wide(4096);
+        failures += run_case(wide, 8, 2, 8194, 8194, Prefix::Mixed, true);
+        failures += run_case(wide, 16, 1, 96, 4096, Prefix::Full, true);
+        failures += wide.verify();
+        // The FP16 range edge: large V at the window's far end and in the last query row.
+        Cache edge(2048, true);
+        for (int width : {3, 8, 16})
+            failures += run_case(edge, width, width == 3 ? 8 : 1, 2048, 2048, Prefix::Full, true);
+        failures += edge.verify();
+    }
+    Causal = false;
+    failures += append_bf16_case(2048, 8, 3, 2040);
+    failures += append_bf16_case(2048, 16, 8, 0);
     use_profile(128, 32);
     failures += append_bf16_case(2048, 16, 3, 2040);
     failures += append_bf16_case(4096, 1, 8, 4095);
