@@ -61,29 +61,50 @@ Qwen4RuntimeState& qwen4_runtime_state() {
     return state;
 }
 
-void qwen4_bind_state(const Tensor& conv_history) {
+void qwen4_bind_state(const Tensor& conv_history, std::int32_t qsa_layers,
+                      std::int32_t table_rows) {
     auto& state = qwen4_runtime_state();
     if (conv_history.data == state.conv_history.data && state.storage.p != nullptr) { return; }
     if (conv_history.dtype != DType::FP32 || conv_history.ne[0] % 4 != 0) {
         throw std::invalid_argument("Qwen4 PLE history plane must be FP32 [channels, rows, slots]");
     }
-    const std::int32_t slots      = conv_history.ne[2];
-    state.conv_history            = conv_history;
+    const auto align         = [](std::size_t bytes) { return (bytes + 255) & ~std::size_t(255); };
+    const std::int32_t slots = conv_history.ne[2];
+    state.conv_history       = conv_history;
     const std::size_t token_bytes = std::size_t(2) * slots * sizeof(std::int32_t);
     const std::size_t parent_bytes =
         std::size_t(kChainRows) * kChainSequences * sizeof(std::int32_t);
-    state.storage = DeviceBuffer(((token_bytes + 255) & ~std::size_t(255)) + parent_bytes);
-    std::vector<std::int32_t> host(std::size_t(2) * slots, -1);
+    const std::size_t parent_offset = align(token_bytes);
+    const std::size_t ones_offset   = parent_offset + align(parent_bytes);
+    state.storage                   = DeviceBuffer(ones_offset + 256);
+    const std::vector<std::int32_t> host(std::size_t(2) * slots, -1);
     state.storage.copy_from_host(host.data(), token_bytes);
     std::vector<std::int32_t> parents(std::size_t(kChainRows) * kChainSequences);
     for (int b = 0; b < kChainSequences; ++b) {
         for (int t = 0; t < kChainRows; ++t) { parents[std::size_t(b) * kChainRows + t] = t - 1; }
     }
-    const std::size_t parent_offset = (token_bytes + 255) & ~std::size_t(255);
     state.storage.copy_from_host(parents.data(), parent_bytes, parent_offset);
-    state.token_history = Tensor(state.storage.p, DType::I32, {2, slots});
-    state.chain_parents = Tensor(static_cast<std::byte*>(state.storage.p) + parent_offset,
-                                 DType::I32, {kChainRows, kChainSequences});
+    const std::vector<std::int32_t> ones(32, 1);
+    state.storage.copy_from_host(ones.data(), ones.size() * sizeof(std::int32_t), ones_offset);
+    auto* base          = static_cast<std::byte*>(state.storage.p);
+    state.token_history = Tensor(base, DType::I32, {2, slots});
+    state.chain_parents = Tensor(base + parent_offset, DType::I32, {kChainRows, kChainSequences});
+    state.ones          = Tensor(base + ones_offset, DType::I32, {32});
+    // The QSA tails: per layer BF16 [128, 4, rows] then I32 [3, rows].
+    const std::size_t key_bytes = align(std::size_t(128) * 4 * table_rows * 2);
+    const std::size_t pos_bytes = align(std::size_t(3) * table_rows * 4);
+    state.tail_keys.clear();
+    state.tail_positions.clear();
+    if (qsa_layers > 0 && table_rows > 0) {
+        state.tail_storage = DeviceBuffer(std::size_t(qsa_layers) * (key_bytes + pos_bytes));
+        state.tail_storage.fill(0);
+        auto* tails = static_cast<std::byte*>(state.tail_storage.p);
+        for (std::int32_t l = 0; l < qsa_layers; ++l) {
+            auto* at = tails + std::size_t(l) * (key_bytes + pos_bytes);
+            state.tail_keys.push_back(Tensor(at, DType::BF16, {128, 4, table_rows}));
+            state.tail_positions.push_back(Tensor(at + key_bytes, DType::I32, {3, table_rows}));
+        }
+    }
 }
 
 void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bias, Tensor& g,

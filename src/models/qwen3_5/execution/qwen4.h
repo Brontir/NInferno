@@ -10,6 +10,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace ninferno::models::qwen3_5::execution {
 
@@ -23,13 +24,25 @@ struct Qwen4RuntimeState {
     // I32 [32, 8]: parent t - 1 of row t (-1 for row 0) for every sequence, the linear chains of
     // a verify round.
     Tensor chain_parents;
+    // I32 [32]: ones (every row of a plain decode commits).
+    Tensor ones;
     DeviceBuffer storage;
+    // The QSA tails (ninferno/ops/qwen4_qsa.h), one per QSA layer (the trunk's, then the MTP
+    // block's) a KV table row: the open pool's raw keys BF16 [128, 4, rows] and the RoPE position
+    // of its first member I32 [3, rows].
+    std::vector<Tensor> tail_keys;
+    std::vector<Tensor> tail_positions;
+    DeviceBuffer tail_storage;
 };
 
 [[nodiscard]] Qwen4RuntimeState& qwen4_runtime_state();
 
-// Binds the history plane and allocates the token history for its slots (idempotent per plane).
-void qwen4_bind_state(const Tensor& conv_history);
+// Whether this build has the QSA Ops (until then Qwen4 attends densely).
+[[nodiscard]] bool qwen4_qsa_available() noexcept;
+
+// Binds the history plane and allocates the token history for its slots and the QSA tails of
+// `qsa_layers` layers over `table_rows` KV table rows (idempotent per plane).
+void qwen4_bind_state(const Tensor& conv_history, std::int32_t qsa_layers, std::int32_t table_rows);
 
 // g[h, t] = -exp(a_log[h]) softplus(alpha[h, t] + dt_bias[h]), beta[h, t] = sigmoid(beta_in[h, t])
 // from the control projection ba BF16 [2 heads, T] (beta rows, then alpha rows); FP32 outputs.

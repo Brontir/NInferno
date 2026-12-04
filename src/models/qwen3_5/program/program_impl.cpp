@@ -151,7 +151,11 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         std::make_unique<qwen3_5::StateImageDevicePool>(backing, plan.persistent.state_images);
     // Qwen4: the PLE convolution history plane (and the n-gram token history beside it).
     if (state_images->history().data != nullptr) {
-        execution::qwen4_bind_state(state_images->history());
+        execution::qwen4_bind_state(
+            state_images->history(),
+            static_cast<std::int32_t>(decoder->text_kv.layers()) +
+                (decoder->mtp_kv ? static_cast<std::int32_t>(decoder->mtp_kv->layers()) : 0),
+            decoder->text_kv.batch_layer_view(0).block_tables.ne[1]);
     }
     // Host StateImages and Host KV are pinned: refuse, with the numbers, before pinning more than
     // the host can spare (a pinned-memory overcommit stalls or reboots the host, it does not fail).

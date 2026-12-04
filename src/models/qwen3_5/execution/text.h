@@ -12,6 +12,7 @@
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/ops/qwen4_ple.h"
+#include "ninferno/ops/qwen4_qsa.h"
 #include "ninferno/ops/sparse_moe.h"
 #include "models/qwen3_5/state/decoder_state.h"
 #include "models/qwen3_5/frontend/prepared_prompt.h"
@@ -69,6 +70,12 @@ class VisionPrefillSession;
 
 // Where a Qwen4 call's PLE layer finds its n-gram tokens and convolution state
 // (ninferno/ops/qwen4_ple.h): the token form, the state, the rows a sequence.
+struct Qwen4QsaRowsView {
+    ops::Qwen4QsaRows rows;
+    std::int32_t width = 0;
+    std::int32_t batch = 0;
+};
+
 struct Qwen4PleCall {
     ops::Qwen4PleTokens tokens;
     ops::Qwen4PleConvState state;
@@ -182,8 +189,16 @@ private:
     // residual [S*H, T] (the MTP head's h; a workspace view).
     template <class Tap>
     void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
-                       Tensor& hidden, Tensor* residual);
+                       Tensor& hidden, Tensor* residual, const Tensor* qsa_committed);
     void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
+    [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns) const;
+    [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
+                                                          std::int32_t axes) const;
+    bool qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor& hidden, const Tensor& qn,
+                             const Tensor& kn, const Tensor& v, const Tensor& gate, Tensor& a,
+                             Phase phase);
+    // Every trunk QSA layer's tail after the call: `committed` device I32 [B] rows a sequence.
+    void qwen4_qsa_commit(std::int32_t columns, const Tensor& committed);
     // The decode / verify PLE call of `ids` [W, B] (chain form over the token history).
     [[nodiscard]] Qwen4PleCall qwen4_chain_call(const Tensor& ids, std::int32_t width,
                                                 std::int32_t batch, const Tensor& slots,
@@ -271,6 +286,10 @@ private:
     // Qwen4: the sublayer input (the HC mixer's output) and the output a mixer stores to.
     const Tensor* q4_input_ = nullptr;
     Tensor* q4_output_      = nullptr;
+    // The trunk QSA layers' raw indexer keys of the call, BF16 [128, T, layers] (for the commit),
+    // and the MTP block's.
+    Tensor q4_index_keys_;
+    Tensor q4_mtp_index_keys_;
 };
 
 } // namespace ninferno::models::qwen3_5::execution

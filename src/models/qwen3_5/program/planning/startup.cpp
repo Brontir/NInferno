@@ -279,8 +279,8 @@ StateShape qwen3_5_state_shape(const qwen3_5::Config& config, std::int32_t publi
     if (text.qwen4) {
         // As the plan without the weights (product/plan/plan_facts.cpp): the indexer plane, the
         // PLE convolution history, the hyper-connection streams.
-        const auto& q     = *text.qwen4;
-        out.family        = StateFamily::Qwen4;
+        const auto& q = *text.qwen4;
+        out.family    = StateFamily::Qwen4;
         // C's pooled plane (ninferno/ops/qwen4_qsa.h): a cell holds 1 / compress_ratio of a
         // pooled key (a 64-cell page: 16 pools x 128); the open pool's raw keys live in the tail.
         out.indexer_width = dimension(q.indexer.head_dim / q.indexer.compress_ratio);
