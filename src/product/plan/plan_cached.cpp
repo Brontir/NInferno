@@ -109,15 +109,18 @@ std::uint64_t local_gguf_bytes(const fs::path& path) {
 
 // The last part of a split GGUF beside `path` (its -0000N-of-0000N), 0 for a file alone.
 std::uint64_t local_gguf_last_part_bytes(const fs::path& path) {
-    static const std::regex split(R"((.*)-\d{5}-of-(\d{5})\.gguf)", std::regex::icase);
+    static const std::regex split(R"((.*)-(\d{5})-of-(\d{5})\.gguf)", std::regex::icase);
     std::smatch match;
     const std::string name = utf8(path.filename());
     if (!std::regex_match(name, match, split)) { return 0; }
-    const std::string last = std::string(match[1]) + "-" + std::string(match[2]) + "-of-" +
-                             std::string(match[2]) + ".gguf";
-    std::error_code error;
-    const std::uint64_t bytes = fs::file_size(path.parent_path() / fs::u8path(last), error);
-    return error ? 0 : bytes;
+    for (const auto& entry : fs::directory_iterator(path.parent_path())) {
+        std::smatch other;
+        const std::string n = utf8(entry.path().filename());
+        if (std::regex_match(n, other, split) && other[1] == match[1] && other[2] == match[3]) {
+            return entry.file_size();
+        }
+    }
+    return 0;
 }
 
 // The GGUF quantizations of a hub repository already in the local hub cache, each with its file:
