@@ -205,8 +205,9 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
 
 ## Not done
 
-- Speculation profiles: MTP on GA102, AD102, GB202 and the `*` fallback (mtp:1, mtp:2 when
-  thinking). No DFlash2 row ships: on chat prompts its acceptance (13-24 % on the RTX 3090, as
+- Speculation profiles: MTP through the ranked draft head (#1364) on AD102, GB202 and the `*`
+  fallback (mtp:2+head); GA102 keeps the full-head row (mtp:1, mtp:2 when thinking) until its
+  +head tune lands. No DFlash2 row ships: on chat prompts its acceptance (13-24 % on the RTX 3090, as
   llama.cpp's with the same drafter) loses to mtp:1 at every concurrency; the built-in corpus
   favours it (math, code, thinking: 0.63-0.71 at dflash2:3) (#1367).
 - The engram placement: `EngineOptions::host_table` / `LoadOptions::host_table` (`--host-table`);
