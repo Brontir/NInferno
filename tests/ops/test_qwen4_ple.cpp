@@ -812,10 +812,8 @@ void time_host_table() {
     const std::size_t bytes = scales_at + std::size_t(rows) * 8;
     void* pinned            = nullptr;
     if (cudaHostAlloc(&pinned, bytes, cudaHostAllocMapped) != cudaSuccess) {
-        std::cout << "time host table: pinning " << bytes
-                  << " bytes failed
-                     ";
-            cudaGetLastError();
+        std::cout << "time host table: pinning " << bytes << " bytes failed\n";
+        cudaGetLastError();
         return;
     }
     std::memset(pinned, 0x11, bytes);
@@ -834,21 +832,19 @@ void time_host_table() {
     const RefHparams hp;
     for (int T : {1, 8, 64, 2048}) {
         std::vector<std::int32_t> ctx(std::size_t(T) * 3);
-        std::mt19937 rng(std::uint32_t(T));
+        std::mt19937 rng(static_cast<std::uint32_t>(T));
         for (auto& t : ctx) { t = std::int32_t(rng() % 248320); }
         auto dctx = to_device_i32(ctx);
         DeviceBuffer emb(std::size_t(T) * 2048 * 2);
         Tensor temb(emb.p, DType::BF16, {2048, T});
         ops::Qwen4PleTokens tk;
         tk.context = static_cast<const std::int32_t*>(dctx.p);
-        // the same contexts every replay: the rows repeat, so this is the cached-read floor
-        // only if the GPU caches host reads; the probe in kernel-proposals.md moves them
+        // the same rows every replay (the probe in kernel-proposals.md moves them between calls)
         const double us = graph_us(
             [&](cudaStream_t s) { ops::qwen4_ple_embed(op_hash(hp), tk, T, w, 1.0f, temb, s); }, 20,
             T >= 2048 ? 10 : 100);
         std::cout << "time T=" << T << ": embed from the 11.5 GB host-mapped table " << us
-                  << " us
-                     ";
+                  << " us\n";
     }
     cudaFreeHost(pinned);
 }
