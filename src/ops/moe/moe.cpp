@@ -1683,7 +1683,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // dependents (moe_router_simt.cu): an early trigger let the routed experts' CTAs sit resident
     // through the router and the shared expert's branch stream waited behind them (RTX 5090,
     // Qwen3.6-35B C=4 -6.1 %); triggering at exit it is +1.1 % (#617 K).
-    const bool route_in_router = router_simt && t <= kRouterSimtWarps && a <= 32 && frt_route();
+    const bool route_in_router = router_simt && t <= kRouterSimtWarps && a <= 32 &&
+                                 g.experts <= kRouterRouteExperts && c.top_k <= kRouterRouteTopK &&
+                                 frt_route();
     // 1. Router logits.
     {
         GemmArgs args;
