@@ -129,7 +129,7 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             matrix(layout, DType::BF16, h, last); // the head mixer's output
             matrix(layout, DType::BF16, ops::kQwen4QsaIndexDim,
                    last * dimension(config.full_attention_layers)); // the indexer's raw keys
-            matrix(layout, DType::I32, 3, last);                     // PLE contexts
+            matrix(layout, DType::I32, 3, last);                    // PLE contexts
             std::size_t mix_bytes  = 0;
             const auto mix_scratch = [&](const execution::Qwen4HcMixParameters& m) {
                 mix_bytes =
