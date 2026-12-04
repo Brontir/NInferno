@@ -1528,7 +1528,9 @@ async function search(q) {
       const known = archKnown[hubName + ":" + h.id];
       if (known) Object.assign(h, known);
     }
-    if (hubName === "huggingface") j.hub = picksFirst(j.hub, j.picks);
+    // The server's picks match an empty or one-letter query to nearly every catalog model; the
+    // hub's own list leads there.
+    if (hubName === "huggingface" && q.trim().length >= 2) j.hub = picksFirst(j.hub, j.picks);
     found = j;
     renderResults(j.error);
     verifyDoubtful();

@@ -2072,6 +2072,9 @@ Json App::catalog_json(int gpu, const product::LaunchAsk& launch) {
     }
     Json models        = Json::array();
     const auto catalog = this->catalog();
+    // One plan per repository for this drawing: a kept plan's lookup still walks the hub's
+    // directories (plan_key's stamps), and a model asks for its plan once per quant.
+    std::map<std::string, std::optional<Json>> docs;
     for (const auto& listed : catalog->models()) {
         if (stopping_) { break; } // a closing UI (the prefetch thread's warm-up) plans no more
         // The plan without the weights for a repository whose shape is read already (no network
@@ -2079,13 +2082,19 @@ Json App::catalog_json(int gpu, const product::LaunchAsk& launch) {
         // One plan per repository at the user's context x streams: its rows' states, and the
         // rule's pick (product/plan/plan_quants.h) as the quant the catalog adds.
         const auto doc_of = [&](const std::string& repo) -> std::optional<Json> {
+            if (const auto it = docs.find(repo); it != docs.end()) { return it->second; }
+            std::optional<Json> doc;
+            bool known = false;
             {
                 std::lock_guard lock(sizes_mutex_);
-                if (!plan_facts_.contains(hub_key(repo, "huggingface"))) { return std::nullopt; }
+                known = plan_facts_.contains(hub_key(repo, "huggingface"));
             }
-            try {
-                return plan_json_idle(repo, "huggingface", gpu, "", launch);
-            } catch (const std::exception&) { return std::nullopt; }
+            if (known) {
+                try {
+                    doc = plan_json_idle(repo, "huggingface", gpu, "", launch);
+                } catch (const std::exception&) { doc.reset(); }
+            }
+            return docs.emplace(repo, std::move(doc)).first->second;
         };
         const auto fits = [&](const std::string& repo, const Json& q) -> std::optional<bool> {
             const auto doc = doc_of(repo);
