@@ -177,8 +177,15 @@ std::int32_t state_image_slots(const SequencePlanImpl& plan, const char* not_nor
 bool dflash_local_int8(std::int64_t head_dim, bool dflash2) { return head_dim == 128 && !dflash2; }
 
 // ---- Qwen 3.5 / 3.6: the paged KV of the full layers and the MTP layer, GatedDeltaNet states and
-// their replay records, a DFlash drafter's ring and pool.
+// their replay records, a DFlash drafter's ring and pool. Qwen4 adds a QSA indexer plane to every
+// attention layer's pages (the MTP layer's too), the PLE convolution's history to every
+// StateImage slot, and the hyper-connection residual to the Program's buffers.
 PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl& plan) {
+    const bool qwen4 = shape.family == StateFamily::Qwen4;
+    if (qwen4 && (shape.indexer_width <= 0 || shape.hc_streams < 2 ||
+                  (shape.ple_conv_channels != 0) != (shape.ple_conv_rows != 0))) {
+        throw std::invalid_argument("Qwen4 state geometry is invalid");
+    }
     if (!plan.context_cache.device_state_slots) {
         throw std::logic_error("Qwen3.5 context cache options are not normalized");
     }
@@ -220,6 +227,7 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
                      .kv_table_rows             = static_cast<std::int32_t>(plan.max_concurrency),
                      .text_physical_page_groups = physical_pages,
                      .mtp_physical_page_groups  = mtp_physical_pages,
+                     .indexer_width             = qwen4 ? shape.indexer_width : 0,
                  });
     qwen3_5::StateImageSpec state_image_spec{
         .linear =
@@ -237,6 +245,10 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
             },
         .hidden = shape.hidden,
     };
+    if (qwen4 && shape.ple_conv_channels != 0) {
+        state_image_spec.history = qwen3_5::HistoryPlaneSpec{.channels = shape.ple_conv_channels,
+                                                             .rows     = shape.ple_conv_rows};
+    }
     if (plan.features.masked_draft()) {
         const DrafterStateShape& draft = drafter_of(shape);
         state_image_spec.dflash_local  = qwen3_5::DFlashLocalStateSpec{
@@ -272,6 +284,20 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
         out.dflash              = plan_drafter_state(builder, draft, plan,
                                         drafter_int8 ? KvCacheStorage::Int8Group64
                                                                   : KvCacheStorage::BFloat16);
+    }
+    if (qwen4) {
+        // The widest call: a prefill chunk, or every lane's round.
+        const std::uint64_t round = static_cast<std::uint64_t>(plan.max_concurrency) *
+                                    (static_cast<std::uint64_t>(plan.draft_window) + 1U);
+        const std::uint64_t widest =
+            std::max<std::uint64_t>(std::min(plan.prefill_chunk, plan.capacity), round);
+        out.hc_residual =
+            add_tensor(builder, DType::FP32,
+                       {dimension(checked_mul(static_cast<std::uint64_t>(shape.hc_streams),
+                                              static_cast<std::uint64_t>(shape.hidden),
+                                              "hyper-connection residual width")),
+                        checked_i32(widest, "hyper-connection residual columns exceed int32"), 2},
+                       "hyper-connection residual");
     }
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
     out.kv_payload_bytes =
@@ -546,6 +572,7 @@ PersistentLayout inkling2_layout(const StateShape& shape, const SequencePlanImpl
 PersistentLayout plan_persistent_layout(const StateShape& shape, const SequencePlanImpl& plan) {
     switch (shape.family) {
     case StateFamily::Qwen35:
+    case StateFamily::Qwen4:
         return qwen3_5_layout(shape, plan);
     case StateFamily::DenseDecoder:
         return dense_layout(shape, plan);
@@ -576,6 +603,7 @@ void validate_ring_decoder_storage(const EngineOptions& options, std::string_vie
 void validate_state_storage(const StateShape& shape, const EngineOptions& options) {
     switch (shape.family) {
     case StateFamily::Qwen35:
+    case StateFamily::Qwen4:
         if (options.sliding_kv_cache != KvCacheStorage::BFloat16) {
             throw std::invalid_argument(
                 "Qwen 3.5 has no sliding-window layers (--sliding-kv-dtype is for their rings)");

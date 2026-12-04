@@ -42,11 +42,16 @@ struct Gpt2Pre {
     bool digits;        // split == nullptr: each digit alone before the ByteLevel regex
 };
 
+// Qwen/Qwen3.5-* and Qwen/Qwen4-*'s Split regex.
+constexpr const char* kQwen35Split =
+    R"re((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)re";
+
 constexpr Gpt2Pre kGpt2Pres[] = {
     // Qwen/Qwen3.5-*
-    {"qwen35",
-     R"re((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)re",
-     true, false, false, false},
+    {"qwen35", kQwen35Split, true, false, false, false},
+    // Qwen/Qwen4-* (llama.cpp's qwen4: Qwen 3.5's split and NFC, tiktoken-encoded: a whole
+    // pre-token in the vocabulary is one token)
+    {"qwen4", kQwen35Split, true, true, false, false},
     // Qwen/Qwen2*, Qwen/Qwen3-*
     {"qwen2",
      R"re((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)re",
@@ -505,7 +510,8 @@ RebuiltResources gguf_frontend_resources(const GgufFile& file) {
     const auto* arch_v = file.find("general.architecture");
     const auto arch_s  = arch_v && arch_v->is_string() ? arch_v->get<std::string>() : std::string();
     const bool qwen35_model =
-        kind == "gpt2" && (pre_s == "qwen35" || arch_s == "qwen35" || arch_s == "qwen35moe");
+        kind == "gpt2" && (pre_s == "qwen35" || pre_s == "qwen4" || arch_s == "qwen35" ||
+                           arch_s == "qwen35moe" || arch_s == "qwen4exp");
     const bool declared = add_bos && add_bos->is_boolean();
     // llama.cpp's defaults: per gpt2 pre-tokenizer, and true for SentencePiece.
     const bool adds_bos = declared ? add_bos->get<bool>() : (gpt2 && gpt2->add_bos) || kind == "llama";

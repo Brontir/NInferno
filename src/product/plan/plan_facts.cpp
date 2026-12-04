@@ -138,7 +138,31 @@ struct Geometry {
     // Inkling 2: its convolution history's channels a visit slot (keys, values, the attention and
     // the expert outputs). Its full_layers / sliding_layers count visit slots, not layers.
     std::int32_t conv_channels = 0;
+    // Qwen4 (qwen4_extras): the hyper-connection streams and their mixers' rank, the QSA indexer's
+    // query heads and key width, and the PLE convolution's history rows (0: no PLE layer).
+    std::uint32_t hc_streams = 0, hc_low_rank = 0, indexer_heads = 0, indexer_key = 0;
+    std::uint32_t ple_conv_rows = 0;
 };
+
+// Qwen4's mechanisms beside its Qwen 3.6 MoE geometry (models/qwen3_5/qwen4_config.h), from a GGUF
+// header's qwen4exp.* keys (`gguf`) or a text config's (gguf_model.cpp map_qwen4exp writes them;
+// Hugging Face's own spell hc_count and ple_layer_ids the same way).
+void qwen4_extras(Geometry& g, const json& j, const std::string& p, bool gguf) {
+    const auto key = [&](const char* gguf_key, const char* config_key) {
+        return gguf ? p + gguf_key : std::string(config_key);
+    };
+    g.hc_streams      = u32(number(j, key("hyper_connection.count", "hc_count")));
+    g.hc_low_rank     = u32(number(j, key("hyper_connection.low_rank", "hc_low_rank")));
+    g.indexer_heads   = u32(number(j, key("attention.indexer.head_count", "index_n_heads")));
+    g.indexer_key     = u32(number(j, key("attention.indexer.key_length", "index_head_dim")));
+    const auto layers = j.find(key("ple.layers", "ple_layers"));
+    const auto hf     = j.find("ple_layer_ids");
+    const bool ple    = (layers != j.end() && layers->is_array() && !layers->empty()) ||
+                     (!gguf && hf != j.end() && hf->is_array() && !hf->empty());
+    const double taps  = number(j, key("ple.conv_kernel", "ple_conv_kernel"));
+    const double ngram = number(j, key("ple.ngram_size", "ple_ngram_size"));
+    g.ple_conv_rows    = ple && taps > 1 && ngram > 0 ? u32((taps - 1) * ngram) : 0;
+}
 
 // One attention layer: its projections (queries and output at heads x key and heads x value; keys
 // and values, one projection when the keys are the values, where it keeps its own) and its KV.
@@ -178,6 +202,8 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
     const std::string& type = g.model_type;
     if (type == "qwen3_5_text" || type == "qwen3_5_moe_text") {
         s.family = models::StateFamily::Qwen35;
+    } else if (type == "qwen4_moe_text") {
+        s.family = models::StateFamily::Qwen4;
     } else if (type == "dense_decoder" || type == "moe_decoder") {
         s.family = models::StateFamily::DenseDecoder;
     } else if (type == "gemma4_text") {
@@ -226,6 +252,7 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
         }
         break;
     case models::StateFamily::Qwen35:
+    case models::StateFamily::Qwen4:
     case models::StateFamily::NemotronH:
         if (s.sliding_layers != 0) { return "sliding layers in a family without rings"; }
         break;
@@ -239,7 +266,22 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
         s.conv_channels    = g.conv_channels;
         return {};
     }
-    if (s.family == models::StateFamily::Qwen35 || s.family == models::StateFamily::NemotronH) {
+    const bool gdn =
+        s.family == models::StateFamily::Qwen35 || s.family == models::StateFamily::Qwen4;
+    if (s.family == models::StateFamily::Qwen4) {
+        // The indexer's raw and pooled key a cell, the PLE convolution's history (hc x hidden
+        // channels), the hyper-connection streams.
+        if (g.hc_streams < 2 || g.indexer_key == 0) {
+            return "the hyper-connection or QSA indexer geometry is unknown";
+        }
+        s.indexer_width = static_cast<std::int32_t>(2 * g.indexer_key);
+        s.hc_streams    = static_cast<std::int32_t>(g.hc_streams);
+        if (g.ple_conv_rows != 0) {
+            s.ple_conv_channels = static_cast<std::int32_t>(g.hc_streams * g.hidden);
+            s.ple_conv_rows     = static_cast<std::int32_t>(g.ple_conv_rows);
+        }
+    }
+    if (gdn || s.family == models::StateFamily::NemotronH) {
         const auto heads = static_cast<std::uint64_t>(g.ssm_heads);
         if (g.recurrent_layers == 0 || heads == 0 || g.ssm_state <= 0 || g.ssm_groups <= 0 ||
             static_cast<std::uint64_t>(g.ssm_inner) % heads != 0) {
@@ -251,9 +293,8 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
         s.key_heads = static_cast<std::int32_t>(g.ssm_groups);
         s.key_dim   = static_cast<std::int32_t>(g.ssm_state);
         // GatedDeltaNet's convolution kernel (Mamba2's layout keeps its own rows).
-        s.conv_kernel =
-            s.family == models::StateFamily::Qwen35 ? static_cast<std::int32_t>(g.ssm_conv) : 0;
-        if (s.family == models::StateFamily::Qwen35 && s.conv_kernel < 2) {
+        s.conv_kernel = gdn ? static_cast<std::int32_t>(g.ssm_conv) : 0;
+        if (gdn && s.conv_kernel < 2) {
             return "the recurrent mixers' convolution kernel is unknown";
         }
     } else if (g.recurrent_layers != 0) {
@@ -346,7 +387,7 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
         m.params = a + r * mixer + f * (dense + shared + routed) + table * (g.tied ? 1 : 2);
         // The linears by shape (DECISIONS 66). Qwen 3.5's attention gates its output: its query
         // projection is twice the heads' width.
-        const bool gate = g.model_type.rfind("qwen3_5", 0) == 0;
+        const bool gate = g.model_type.rfind("qwen3_5", 0) == 0 || g.model_type == "qwen4_moe_text";
         for (std::size_t i = 0; i < g.attention_linears.size(); ++i) {
             runtime::PlanLinear l = g.attention_linears[i];
             if (gate && i % 2 == 0) { l.n += g.attention_queries[i / 2]; }
@@ -370,7 +411,30 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
             m.linears.push_back({up * g.expert_ffn, hidden, f * g.experts_used, true, up == 2});
             m.linears.push_back({hidden, g.expert_ffn, f * g.experts_used, true});
         }
-        s.active_params        = a + r * mixer + f * (dense + shared + taken) + table;
+        // Qwen4: a hyper-connection mixer before every sublayer and the head (down/inject and up),
+        // the QSA indexer's projections on every attention layer, PLE's key and value on its one
+        // layer.
+        double qwen4 = 0;
+        if (g.hc_streams > 1 && g.hc_low_rank > 0) {
+            const double hc        = static_cast<double>(g.hc_streams) * hidden;
+            const double sublayers = 2.0 * g.layers + 1;
+            const double rank      = g.hc_low_rank;
+            m.linears.push_back({rank + g.hc_streams, hc, sublayers, false, false});
+            m.linears.push_back({hc, rank, sublayers, false, false});
+            qwen4 += sublayers * hc * (2 * rank + g.hc_streams);
+            if (g.indexer_key > 0 && g.full_layers > 0) {
+                const double width = (g.indexer_heads + 1.0) * g.indexer_key;
+                m.linears.push_back(
+                    {width, hidden, static_cast<double>(g.full_layers), false, false});
+                qwen4 += g.full_layers * width * hidden;
+            }
+            if (g.ple_conv_rows != 0) {
+                m.linears.push_back({hc + hidden, hidden, 1, false, false});
+                qwen4 += (hc + hidden) * hidden;
+            }
+        }
+        m.params += qwen4;
+        s.active_params        = a + r * mixer + f * (dense + shared + taken) + table + qwen4;
         s.routed_expert_params = f * routed;
     }
     return out;
@@ -484,7 +548,7 @@ Geometry geometry_of_gguf(const json& md, const std::function<bool(const std::st
     // default); another hybrid by its interval; else a layer without attention is a recurrent
     // mixer when the model has a state and no feed-forward of its own there (NemotronH's MoE
     // layers have neither attention nor a state).
-    const bool qwen35          = arch == "qwen35" || arch == "qwen35moe";
+    const bool qwen35          = arch == "qwen35" || arch == "qwen35moe" || arch == "qwen4exp";
     const bool has_state       = number(md, p + "ssm.state_size") > 0;
     const auto ffn_it          = md.find(p + "feed_forward_length");
     const bool ffn_per_layer   = ffn_it != md.end() && ffn_it->is_array();
@@ -525,6 +589,7 @@ Geometry geometry_of_gguf(const json& md, const std::function<bool(const std::st
     g.shared_ffn   = number(md, p + "expert_shared_feed_forward_length") *
                    std::max(1.0, number(md, p + "expert_shared_count", 1));
     g.dense_beside_experts = arch == "gemma4";
+    if (arch == "qwen4exp") { qwen4_extras(g, md, p, true); }
     if (g.model_type == "inkling2_text") {
         std::vector<bool> full(layers);
         for (std::size_t i = 0; i < layers; ++i) { full[i] = !sliding[i]; }
@@ -1080,6 +1145,7 @@ Geometry geometry_of_config(const json& config) {
     }
     g.ffn_matrices = starts_with(type, "nemotron_h") || g.model_type == "nemotron_h" ? 2 : 3;
     g.dense_beside_experts = g.model_type == "gemma4_text";
+    if (g.model_type == "qwen4_moe_text") { qwen4_extras(g, c, "", false); }
     if (g.model_type == "inkling2_text") {
         std::vector<bool> full(kinds.size());
         for (std::size_t i = 0; i < kinds.size(); ++i) { full[i] = kinds[i] == "full_attention"; }
@@ -1095,9 +1161,9 @@ Geometry geometry_of_config(const json& config) {
 }
 
 bool is_family(std::string_view type) {
-    return type == "qwen3_5_text" || type == "qwen3_5_moe_text" || type == "gemma4_text" ||
-           type == "dense_decoder" || type == "moe_decoder" || type == "nemotron_h" ||
-           type == "inkling2_text";
+    return type == "qwen3_5_text" || type == "qwen3_5_moe_text" || type == "qwen4_moe_text" ||
+           type == "gemma4_text" || type == "dense_decoder" || type == "moe_decoder" ||
+           type == "nemotron_h" || type == "inkling2_text";
 }
 
 std::string normalized_board(std::string_view name) {
@@ -1114,6 +1180,7 @@ std::string plan_model_type_of_gguf(const json& metadata) {
     const std::string arch = metadata.value("general.architecture", std::string());
     if (arch == "qwen35") { return "qwen3_5_text"; }
     if (arch == "qwen35moe") { return "qwen3_5_moe_text"; }
+    if (arch == "qwen4exp") { return "qwen4_moe_text"; }
     if (arch == "gemma4") { return "gemma4_text"; }
     if (arch == "gpt-oss" || arch == "qwen3moe") { return "moe_decoder"; }
     if (arch == "nemotron_h_moe") { return "nemotron_h"; }
@@ -1135,6 +1202,9 @@ std::string plan_model_type_of_config(const json& config) {
         arch = (*it)[0].get<std::string>();
     }
     if (starts_with(arch, "Qwen3_5Moe")) { return "qwen3_5_moe_text"; }
+    // Hugging Face's Qwen4MoeForConditionalGeneration / Qwen4ForCausalLM and the converter's
+    // Qwen4MoeForCausalLM (llama.cpp reads them all as qwen4exp).
+    if (starts_with(arch, "Qwen4")) { return "qwen4_moe_text"; }
     if (starts_with(arch, "Qwen3_5")) { return "qwen3_5_text"; }
     if (starts_with(arch, "Gemma4")) {
         return arch.find("Assistant") == std::string::npos ? "gemma4_text" : "";
@@ -1380,6 +1450,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     };
     double elements = 0;
     std::uint64_t input_table_bytes = 0;
+    std::uint64_t host_table_bytes  = 0; // Qwen4's per-layer token table (the engram)
     std::uint64_t output_bytes = 0, embedding_bytes = 0, routed = 0, mtp_routed = 0;
     ExpertRoutes expert_routes;
     // The trunk's linears' formats by role, weighted by their elements (split_linears_by_format).
@@ -1394,6 +1465,11 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     std::uint64_t head_rows = 0;
     for (const auto& t : head.tensors) {
         tensor_bytes += t.bytes;
+        if (starts_with(t.name, "per_layer_token_embd.") && g.model_type == "qwen4_moe_text") {
+            host_table_bytes += t.bytes;
+            elements += static_cast<double>(t.elements());
+            continue; // a table, not a layer's weights
+        }
         if (t.name == "output.weight") { output_bytes = t.bytes; }
         if (t.name == "token_embd.weight") { embedding_bytes = t.bytes; }
         elements += static_cast<double>(t.elements());
@@ -1477,6 +1553,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
         out.shape.base_models = {std::move(*base)};
     }
     out.model.mtp_bytes      = whole ? mtp_bytes : 0;
+    out.model.host_table_bytes = whole ? host_table_bytes : 0;
     // The input table apart from the output head (a part that lists output.weight says so).
     out.shape.input_table_bytes = has_output ? input_table_bytes : 0;
     out.model.head_bytes     = !whole ? 0 : has_output ? output_bytes : embedding_bytes;
@@ -1948,9 +2025,21 @@ PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
         facts.model.expert_prefill_assumed = false;
         facts.model.expert_layers.clear();
         facts.model.artifact_directory.reset(); // its bindings are this file's too
+        // Nor its host table (one table beside many quantizations, not in proportion: a listed
+        // row's own from with_host_table).
+        facts.model.host_table_bytes = 0;
     }
     facts.model.weight_bytes      = bytes;
     facts.model.weight_basis      = basis;
+    return facts;
+}
+
+PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes) {
+    auto& m = facts.model;
+    if (m.model_type == "qwen4_moe_text" && m.state.ple_conv_rows != 0 && m.host_table_bytes == 0 &&
+        last_part_bytes != 0 && last_part_bytes < m.weight_bytes) {
+        m.host_table_bytes = last_part_bytes;
+    }
     return facts;
 }
 

@@ -74,6 +74,9 @@ struct PersistentLayout {
     std::optional<DFlashPersistentLayout> dflash;
     qwen3_5::RoundStateLayout round;
     TensorLayout prefill_hidden;
+    // Qwen4: the hyper-connection residual, FP32 [streams x hidden, widest call, 2] (a ping-pong
+    // pair: a sublayer reads one and writes the other).
+    std::optional<TensorLayout> hc_residual;
     std::optional<TensorLayout> score_hidden;
     std::optional<TensorLayout> token_counts;
     std::optional<TensorLayout> sampling_config;

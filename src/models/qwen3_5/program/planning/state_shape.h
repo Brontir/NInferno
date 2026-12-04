@@ -21,6 +21,8 @@ enum class StateFamily : std::uint8_t {
     Gemma4,       // Gemma 4 (gemma4_text)
     NemotronH,    // NemotronH hybrids (nemotron_h)
     Inkling2,     // Inkling 2 (inkling2_text): a slot a visit of the looped schedule
+    Qwen4,        // Qwen4 (qwen4_moe_text): Qwen 3.5's state, plus the QSA indexer cache, the
+                  // PLE convolution history and the hyper-connection residual
 };
 
 // A DFlash drafter's own state: its full layers' paged KV and, per StateImage slot, its sliding
@@ -71,6 +73,14 @@ struct StateShape {
     // Inkling 2: the short convolutions' channels a visit slot (keys, values, the attention and
     // the MoE outputs), each an FP32 history of three inputs; recurrent_layers counts the slots.
     std::int32_t conv_channels = 0;
+    // Qwen4 (docs/maintainer/qwen4-model.md): the values a cell of every attention layer's (and
+    // the MTP layer's) QSA indexer cache holds (the raw and the pooled key: 2 x 128); the PLE
+    // convolution's FP32 history a sequence ([channels, rows]: hc x hidden, (taps - 1) x
+    // dilation); the hyper-connection streams (the residual: streams x hidden FP32 a token).
+    std::int32_t indexer_width     = 0;
+    std::int32_t ple_conv_channels = 0;
+    std::int32_t ple_conv_rows     = 0;
+    std::int32_t hc_streams        = 0;
     // The Program's buffers: the residual width, the head's rows, the ids a request may carry.
     std::int32_t hidden        = 0;
     std::int32_t output_rows   = 0;

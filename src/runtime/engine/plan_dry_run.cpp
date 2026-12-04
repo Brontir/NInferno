@@ -240,6 +240,8 @@ constexpr FamilyStorageRow kFamilyStorage[] = {
     {"moe_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"nemotron_h", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
     {"inkling2_text", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
+    // Qwen 3.6's attention and GatedDeltaNet storage (the QSA kernels read its KV codecs).
+    {"qwen4_moe_text", {KvCacheStorage::Int8Group64, RecurrentStateStorage::FP16}},
 };
 
 } // namespace
@@ -594,8 +596,10 @@ std::optional<DeviceClass> sizing_class(const PlanDeviceFacts& device) {
 
 } // namespace
 
-DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& device,
-                        EngineOptions options) {
+namespace {
+
+DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFacts& device,
+                               EngineOptions options) {
     // The registered queries sizing the rungs read the device class: `device`'s (#829).
     std::optional<ScopedDeviceClass> board;
     if (std::optional<DeviceClass> sizing = sizing_class(device)) {
@@ -809,6 +813,32 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
                      gib_text(tier > out.free_after_weights ? tier - out.free_after_weights : 0) +
                      " more is needed";
     }
+    return out;
+}
+
+} // namespace
+
+DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& device,
+                        EngineOptions options) {
+    if (model.host_table_bytes == 0 || model.host_table_bytes > model.weight_bytes) {
+        return dry_run_plan_placed(model, device, std::move(options));
+    }
+    // The host table on the Device where the plan then still serves a useful context
+    // (kHostTableUsefulContext, or the model's own ceiling when shorter) on a rung that is not a
+    // survival one; else in pinned host memory, the Device's bytes going to the KV.
+    DryRunPlan on_device           = dry_run_plan_placed(model, device, options);
+    on_device.host_table_placement = "device";
+    if (const DryRunRung* chosen = on_device.chosen();
+        chosen != nullptr && !chosen->rung.survival &&
+        chosen->rung.max_context >=
+            std::min(kHostTableUsefulContext, on_device.axes.context_ceiling)) {
+        return on_device;
+    }
+    PlanModelFacts on_host = model;
+    on_host.weight_bytes -= model.host_table_bytes;
+    DryRunPlan out           = dry_run_plan_placed(on_host, device, std::move(options));
+    out.host_table_placement = "host";
+    out.host_table_bytes     = model.host_table_bytes;
     return out;
 }
 

@@ -575,7 +575,8 @@ QuantKld quant_kld(double bits, std::string_view label, std::string_view files, 
 }
 
 bool qwen_family(const ModelFacts& model) noexcept {
-    return model.family == "qwen3_5_text" || model.family == "qwen3_5_moe_text";
+    return model.family == "qwen3_5_text" || model.family == "qwen3_5_moe_text" ||
+           model.family == "qwen4_moe_text";
 }
 
 std::string activation_name(ActivationMode mode) {

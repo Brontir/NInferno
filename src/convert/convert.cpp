@@ -17,6 +17,7 @@
 #include "convert/formats.h"
 #include "convert/gemma4.h"
 #include "convert/inkling2.h"
+#include "convert/qwen4.h"
 #include "convert/ggml_quants.h"
 #include "convert/qwen3_5.h"
 #include "convert/numerics.h"
@@ -1581,7 +1582,7 @@ ConvertResult convert(const ConvertOptions& options) {
     }
     // The MTP head alone: a NemotronH GGUF that keeps its NextN block converts it as the drafter.
     const auto request = gguf_request_for(options.components);
-    Checkpoint base(options.model, request);
+    Checkpoint base(options.model, request, options.ple_table);
     OJson gguf_summary;
     if (const auto* gguf = base.gguf()) {
         // What the GGUF holds and what reading it as its Hugging Face checkpoint undid.
@@ -1607,7 +1608,9 @@ ConvertResult convert(const ConvertOptions& options) {
         gguf_summary["mapping"]      = base.mapping_notes();
         if (!base.gguf_mapper().empty()) { gguf_summary["mapper"] = base.gguf_mapper(); }
     }
-    if (options.components_auto && is_qwen3_5_architecture(declared_architecture(base.config()))) {
+    refuse_qwen4_safetensors(declared_architecture(base.config()));
+    if (options.components_auto && (is_qwen3_5_architecture(declared_architecture(base.config())) ||
+                                    is_qwen4_architecture(declared_architecture(base.config())))) {
         const auto keep = [&](const std::string& component, const std::string& why) {
             if (std::find(components.begin(), components.end(), component) != components.end()) {
                 return;
@@ -1642,6 +1645,8 @@ ConvertResult convert(const ConvertOptions& options) {
     if (is_qwen3_5_architecture(declared_architecture(base.config()))) {
         model       = build_qwen3_5_model(base, components, companions, options.resources);
         bf16_recipe = model.config().contains("num_experts") ? "" : "qwen3_5_bf16";
+    } else if (is_qwen4_architecture(declared_architecture(base.config()))) {
+        model = build_qwen4_model(base, components, options.resources);
     } else if (is_inkling2_architecture(declared_architecture(base.config()))) {
         if (components != std::vector<std::string>{"text"}) {
             throw std::runtime_error("--components " + options.components +
@@ -1709,6 +1714,8 @@ ConvertResult convert(const ConvertOptions& options) {
             apply_qwen3_5_recipe(options.recipe, model, recipe, sources);
         } else if (is_inkling2_recipe(options.recipe)) {
             apply_inkling2_recipe(options.recipe, model, recipe, sources.get("base"));
+        } else if (is_qwen4_recipe(options.recipe)) {
+            apply_qwen4_recipe(options.recipe, model, recipe, sources.get("base"));
         } else if (is_dense_recipe(options.recipe)) {
             vocabulary = apply_dense_recipe(options.recipe, model, recipe, sources.get("base"),
                                             options.vocab);
@@ -2232,7 +2239,8 @@ const std::string& supported_architectures_text() {
             "Gemma4AssistantForCausalLM, Gemma4UnifiedAssistantForCausalLM, DFlashDraftModel "
             "(Gemma 4 drafters), MuseGlimmerAssistantModel (Muse Glimmer's DFlash drafter), "
             "Qwen3_5ForCausalLM, Qwen3_5ForConditionalGeneration, Qwen3_5MoeForCausalLM, "
-            "Qwen3_5MoeForConditionalGeneration, Inkling2LoopForCausalLM (Inkling 2, GGUF); dense, "
+            "Qwen3_5MoeForConditionalGeneration, Inkling2LoopForCausalLM (Inkling 2, GGUF), "
+            "Qwen4MoeForCausalLM (Qwen4-35B-A3B, GGUF); dense, "
             "MoE and "
             "hybrid decoders:";
         const char* separator = " ";
@@ -2496,6 +2504,11 @@ RecipeChoice choose_recipe(const std::filesystem::path& checkpoint, GgufRequest 
     }
     if (is_inkling2_architecture(architecture)) {
         out.recipe = default_inkling2_recipe(config);
+        return out;
+    }
+    refuse_qwen4_safetensors(architecture);
+    if (is_qwen4_architecture(architecture)) {
+        out.recipe = default_qwen4_recipe(config);
         return out;
     }
     try {
