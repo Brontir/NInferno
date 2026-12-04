@@ -120,6 +120,16 @@ Qwen4TextConfig qwen4_text(const Json& value, const TextConfig& text) {
             ? json_u32(value.at("mtp_num_hidden_layers"), "mtp_num_hidden_layers", false)
             : 0;
     if (!text.attention) { throw ArtifactError("Qwen4 needs attention layers"); }
+    // The converters state the trunk's fixed choices; the execution implements exactly these.
+    const auto fixed = [&](const char* key, const Json& expected) {
+        if (value.contains(key) && value.at(key) != expected) {
+            throw ArtifactError(std::string("Qwen4 ") + key + " must be " + expected.dump());
+        }
+    };
+    fixed("hidden_act", "silu");
+    fixed("attention_bias", false);
+    fixed("attn_output_gate", true);
+    fixed("mamba_ssm_dtype", "float32");
 
     IndexerConfig& idx = out.indexer;
     idx.heads          = json_dimension(value, "index_n_heads");
@@ -214,7 +224,8 @@ TextConfig text(const Json& value, bool mtp) {
                      "index_n_heads", "index_head_dim", "index_topk", "compress_ratios",
                      "ple_layers", "ple_ngram_size", "ple_heads_per_ngram", "ple_conv_kernel",
                      "ple_eos_token_id", "ple_image_token_id", "ple_dim", "ple_layer_multipliers",
-                     "ple_head_offsets", "ple_head_vocab_sizes", "ple_table_rows"},
+                     "ple_head_offsets", "ple_head_vocab_sizes", "ple_table_rows", "hidden_act",
+                     "attention_bias", "attn_output_gate", "mamba_ssm_dtype"},
                     "text config");
     TextConfig out;
     out.architecture = resolve_architecture(
@@ -295,7 +306,8 @@ TextConfig text(const Json& value, bool mtp) {
     } else {
         for (const auto* key :
              {"linear_output_gate", "hc_count", "hc_low_rank", "index_n_heads", "index_head_dim",
-              "index_topk", "compress_ratios", "ple_layers", "ple_dim"}) {
+              "index_topk", "compress_ratios", "ple_layers", "ple_dim", "hidden_act",
+              "attention_bias", "attn_output_gate", "mamba_ssm_dtype"}) {
             if (value.contains(key)) {
                 throw ArtifactError(std::string("a Qwen 3.5 config carries the Qwen4 field ") +
                                     key);
