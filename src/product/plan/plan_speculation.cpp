@@ -445,7 +445,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                                 : spec::measured_gain(profile, config, std::nullopt);
                         if (gain) { r.gains[label] = *gain; }
                     }
-                    }
+                }
                 }
             }
         }
