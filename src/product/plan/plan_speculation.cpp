@@ -435,11 +435,16 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                     const spec::Profile& profile = subject->resolved->profile;
                     r.round_cost                 = spec::profile_round_costs(profile);
                     r.joint_scale                = profile.joint_scale;
+                    // The gain facts_load takes for each label: the overall choice's own at its
+                    // depth (Choice::speedup), measured_gain over every section below it.
                     for (const auto& [label, by_streams] : profile.joint_scale) {
-                        if (const auto gain = spec::measured_gain(
-                                profile, spec::SpecConfig::parse(label), std::nullopt)) {
-                            r.gains[label] = *gain;
-                        }
+                        const spec::SpecConfig config = spec::SpecConfig::parse(label);
+                        const std::optional<double> gain =
+                            config.label() == profile.overall.config.label()
+                                ? std::optional<double>(profile.overall.speedup())
+                                : spec::measured_gain(profile, config, std::nullopt);
+                        if (gain) { r.gains[label] = *gain; }
+                    }
                     }
                 }
             }
@@ -679,8 +684,10 @@ Json to_json(const SpeculationReport& r) {
             {"fallbacks", std::move(fallbacks)},
             {"notes", r.notes},
             {"round_cost", r.round_cost},
-            {"joint_scale", joint_scale},
-            {"gains", r.gains},
+            // Only where the bounds come from this price (load_basis "facts"); else a scale priced
+            // on the lab board's rates would sit beside a table it did not produce.
+            {"joint_scale", r.load_basis == "facts" ? joint_scale : Json::object()},
+            {"gains", r.load_basis == "facts" ? Json(r.gains) : Json::object()},
             {"by_thinking", r.with_thinking && r.without_thinking
                                 ? Json{{"thinking",
                                         {{"config", r.with_thinking->label},
