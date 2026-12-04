@@ -293,10 +293,13 @@ def build_gguf(c: Checkpoint, root: Path) -> Path:
             g.bf16(s + "ple_value.weight", v[x + "value_proj.weight"])
             for n in ("norm_key", "norm_query", "norm_conv"):
                 norm(s + "ple_" + n + ".weight", x + n + ".weight")
-            g.f32(s + "ple_conv1d.weight", v[x + "conv1d.weight"][:, 0])
+            # F16, as unsloth's files store it
+            conv = v[x + "conv1d.weight"][:, 0].astype(np.float16)
+            g.writer.add_tensor(s + "ple_conv1d.weight", conv)
+            g.values[s + "ple_conv1d.weight"] = conv.astype(np.float32)
         x = p + "mlp."
         g.bf16(s + "ffn_gate_inp.weight", v[x + "gate.weight"])
-        g.f32(s + "ffn_gate_inp_shexp.weight", v[x + "shared_expert_gate.weight"])
+        g.f32(s + "ffn_gate_inp_shexp.weight", v[x + "shared_expert_gate.weight"].reshape(-1))  # 1-D
         for gname, role in (("ffn_gate_shexp", "gate_proj"), ("ffn_up_shexp", "up_proj"),
                             ("ffn_down_shexp", "down_proj")):
             g.bf16(s + gname + ".weight", v[x + "shared_expert." + role + ".weight"])
@@ -460,6 +463,8 @@ def main() -> int:
                 gap = float(np.abs(ours - theirs).max()) if ours.size else 0.0
                 if name == "text/ple_table":
                     limit = bound
+                elif name.endswith("/ple/convolution"):
+                    limit = 1e-4 * float(np.abs(ours).max())  # F16 in the twin
                 elif name.endswith("/a_log"):
                     limit = 1e-5 * float(np.abs(ours).max() + 1)
                 else:
