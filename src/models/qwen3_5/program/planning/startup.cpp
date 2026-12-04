@@ -299,9 +299,10 @@ WorkspacePlan prepared_workspace_plan(const qwen3_5::Config& config, std::int32_
                                       const SequencePlanImpl& plan) {
     // The text, MTP, proposal and drafter arenas over the prepared forms (workspace_plan.h), then
     // the Vision encoder's region above them.
-    WorkspacePlan out = build_workspace_plan(
-        workspace_inputs(config, public_tokens, forms.text, forms.mtp, forms.proposal, forms.draft),
-        plan);
+    WorkspacePlan out =
+        build_workspace_plan(workspace_inputs(config, public_tokens, forms.text, forms.mtp,
+                                              forms.proposal, forms.draft, forms.qwen4),
+                             plan);
     if (plan.features.vision) {
         if (!config.vision || !forms.vision) {
             throw std::invalid_argument("workspace inputs: a Vision plan without the encoder");

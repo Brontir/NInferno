@@ -11,6 +11,7 @@
 #include "core/weight.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/softmax_attention.h"
+#include "ninferno/ops/qwen4_ple.h"
 #include "ninferno/ops/sparse_moe.h"
 #include "models/qwen3_5/state/decoder_state.h"
 #include "models/qwen3_5/frontend/prepared_prompt.h"
@@ -65,6 +66,16 @@ struct DFlashFeatureSink {
 };
 
 class VisionPrefillSession;
+
+// Where a Qwen4 call's PLE layer finds its n-gram tokens and convolution state
+// (ninferno/ops/qwen4_ple.h): the token form, the state, the rows a sequence.
+struct Qwen4PleCall {
+    ops::Qwen4PleTokens tokens;
+    ops::Qwen4PleConvState state;
+    ops::Qwen4PleRound round;
+    std::int32_t rows_per_sequence = 0;
+    std::int32_t sequences         = 0;
+};
 
 class TextContext {
 public:
@@ -166,6 +177,17 @@ private:
     void run_layers(Tensor& x, Phase phase);
     template <class Tap>
     void run_layers(Tensor& x, Phase phase, Tap& tap);
+    // Qwen4: the layers over the hyper-connection residual, from the embedding to the head
+    // mixer's output (`hidden`, BF16 [H, T]); `residual`, when given, receives the final FP32
+    // residual [S*H, T] (the MTP head's h; a workspace view).
+    template <class Tap>
+    void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
+                       Tensor& hidden, Tensor* residual);
+    void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
+    // The decode / verify PLE call of `ids` [W, B] (chain form over the token history).
+    [[nodiscard]] Qwen4PleCall qwen4_chain_call(const Tensor& ids, std::int32_t width,
+                                                std::int32_t batch, const Tensor& slots,
+                                                bool round);
     template <class Tap>
     void target_verify_batch_impl(const Tensor& ids, const Tensor& cache_positions,
                                   const Tensor& rope_positions, const Tensor& valid_columns,
@@ -246,6 +268,9 @@ private:
     int proposal_head_n_                        = 0;
     const ops::SamplingConfig* sampling_config_ = nullptr;
     const MtpParameters* mtp_                   = nullptr;
+    // Qwen4: the sublayer input (the HC mixer's output) and the output a mixer stores to.
+    const Tensor* q4_input_ = nullptr;
+    Tensor* q4_output_      = nullptr;
 };
 
 } // namespace ninferno::models::qwen3_5::execution

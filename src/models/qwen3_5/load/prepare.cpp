@@ -42,6 +42,22 @@ WeightId Bindings::parameter(std::string name, artifact::Shape shape,
     return id;
 }
 
+WeightId Bindings::mapped(std::string name, artifact::Shape shape) {
+    if (parameters_.contains(name)) {
+        throw artifact::ArtifactError(name + ": duplicate model parameter declaration");
+    }
+    PendingWeight pending;
+    pending.reference = binder.parameter(name, std::move(shape), artifact::Residency::Mapped);
+    for (const auto& part : pending.reference.binding.parts) {
+        pending.source_objects.push_back(
+            artifact::object_id(binder.reader().directory().object(part.object)));
+    }
+    const WeightId id{weights.size()};
+    parameters_.emplace(std::move(name), id);
+    weights.push_back(std::move(pending));
+    return id;
+}
+
 WeightId Bindings::direct(std::string name, artifact::Shape shape, QType format) {
     return parameter(std::move(name), std::move(shape), {}, format);
 }

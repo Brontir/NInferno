@@ -16,6 +16,8 @@
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/linear_topk.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/qwen4_hc.h"
+#include "ninferno/ops/qwen4_ple.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/sliding_window_attention.h"
@@ -108,6 +110,54 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         // and everything else under the speed profile; the capacity queries answer for the active
         // one.
         const ops::ScopedPrefillRoutes route_profile(phase == qwen3_5::TextPhase::Prefill);
+        if (inputs.qwen4 != nullptr && config.qwen4) {
+            // Qwen4 (TextContext::qwen4_forward): the residual pair, the injects, the mixer's
+            // output and the block output (and a DFlash capture's mean) for the whole call, then
+            // the widest of a mix's scratch, the PLE layer's and the GDN control's.
+            const auto h       = dimension(config.hidden_size);
+            const auto hc      = dimension(config.qwen4->hc.residual_width(config.hidden_size));
+            const auto streams = dimension(config.qwen4->hc.count);
+            layout.op("qwen4.roots");
+            matrix(layout, DType::FP32, hc, last);
+            matrix(layout, DType::FP32, hc, last);
+            matrix(layout, DType::FP32, streams, last);
+            matrix(layout, DType::FP32, streams, last);
+            matrix(layout, DType::BF16, h, last);
+            matrix(layout, DType::BF16, h, last);
+            matrix(layout, DType::BF16, h, last);
+            std::size_t mix_bytes  = 0;
+            const auto mix_scratch = [&](const execution::Qwen4HcMixParameters& m) {
+                mix_bytes =
+                    std::max(mix_bytes, ops::qwen4_hc_mix_workspace_bytes(
+                                            h, m.weights.down, m.weights.up, m.policy, last));
+            };
+            mix_scratch(inputs.qwen4->head);
+            for (const auto& b : inputs.qwen4->layers) {
+                mix_scratch(b.hc_attention);
+                mix_scratch(b.hc_ffn);
+            }
+            {
+                auto stage = layout.scope();
+                layout.op("qwen4.mix");
+                (void)layout.alloc_bytes(mix_bytes);
+            }
+            if (config.qwen4->ple) {
+                auto stage = layout.scope();
+                layout.op("qwen4.ple");
+                const auto gathered = dimension(config.qwen4->ple->gathered_width());
+                matrix(layout, DType::BF16, gathered, last);
+                matrix(layout, DType::BF16, hc + h, last);
+                (void)layout.alloc_bytes(ops::qwen4_ple_post_workspace_bytes(last) + 4096);
+                // the projections' scratch (BF16 weights: small)
+                (void)layout.alloc_bytes(std::size_t(1) << 20);
+            }
+            // The GDN control's beta|alpha rows, beside each GDN mixer (taken here once).
+            if (config.gdn) {
+                matrix(layout, DType::BF16, 2 * dimension(config.gdn->linear_num_value_heads),
+                       last);
+                (void)layout.alloc_bytes(std::size_t(1) << 20);
+            }
+        }
         int index = 0;
         for (const auto& block : inputs.text.layers) {
             // The op names a recorded region carries (WorkspaceLayoutBuilder::record, #615 W5).

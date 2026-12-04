@@ -3,6 +3,7 @@
 #include "artifact/binder.h"
 #include "models/qwen3_5/config.h"
 #include "models/qwen3_5/frontend/resources.h"
+#include "models/qwen3_5/qwen4_weights.h"
 #include "models/qwen3_5/weights.h"
 
 #include <map>
@@ -29,6 +30,8 @@ public:
                                      std::optional<QType> exact_format = {});
     [[nodiscard]] WeightId direct(std::string name, artifact::Shape shape,
                                   QType format = QType::BF16);
+    // A table read in place from pinned host memory mapped into the device (Residency::Mapped).
+    [[nodiscard]] WeightId mapped(std::string name, artifact::Shape shape);
 
     [[nodiscard]] const PendingWeight& at(WeightId id) const { return weights.at(id.index); }
 
@@ -64,6 +67,8 @@ void bind_dflash2(Bindings& bindings, DraftWeights& weights, const DraftConfig& 
 [[nodiscard]] ProposalWeights bind_proposal(Bindings& bindings, const artifact::Proposal& proposal,
                                             const TextConfig& target, const LoadOptions& options,
                                             std::uint32_t public_tokens, bool read_ids = true);
+// Qwen4's parameters (load/qwen4.cpp); `mtp`: bind the MTP component.
+[[nodiscard]] Qwen4Weights bind_qwen4(Bindings& bindings, const TextConfig& config, bool mtp);
 [[nodiscard]] std::vector<BoundWeight>
 resolve_weights(std::vector<PendingWeight>&& pending,
                 const artifact::MaterializedArtifact& materialized);

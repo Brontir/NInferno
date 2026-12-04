@@ -29,7 +29,7 @@ namespace {
 
 void rmsnorm_impl(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
                   const Tensor* z, Tensor& out, std::int32_t multiprocessor_count,
-                  cudaStream_t stream, std::int32_t groups = 0) {
+                  cudaStream_t stream, std::int32_t groups = 0, bool sigmoid_gate = false) {
     if (x.dtype != DType::BF16 || weight.dtype != DType::BF16 || out.dtype != DType::BF16 ||
         (z != nullptr && z->dtype != DType::BF16)) {
         throw std::invalid_argument("rmsnorm: x/weight/z/out must be BF16");
@@ -68,7 +68,7 @@ void rmsnorm_impl(const Tensor& x, const Tensor& weight, float eps, bool unit_of
         throw std::invalid_argument("gated_rmsnorm_regrouped: groups must divide the heads");
     }
     detail::rmsnorm_launch(x, weight, eps, unit_offset, z, out, multiprocessor_count, x.ne[1],
-                           groups, stream);
+                           groups, stream, sigmoid_gate);
 }
 
 } // namespace
@@ -79,11 +79,12 @@ void rmsnorm(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
 }
 
 void gated_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor& z, float eps, Tensor& out,
-                   DeviceExecutionView execution) {
+                   DeviceExecutionView execution, GateActivation gate) {
     if (execution.multiprocessor_count <= 0) {
         throw std::invalid_argument("gated_rmsnorm: positive multiprocessor count required");
     }
-    rmsnorm_impl(x, weight, eps, false, &z, out, execution.multiprocessor_count, execution.stream);
+    rmsnorm_impl(x, weight, eps, false, &z, out, execution.multiprocessor_count, execution.stream,
+                 0, gate == GateActivation::Sigmoid);
 }
 
 bool gated_rmsnorm_regroups(const Tensor& x, const Tensor& weight, const Tensor& z,
@@ -110,14 +111,15 @@ bool gated_rmsnorm_regroups(const Tensor& x, const Tensor& weight, const Tensor&
 }
 
 void gated_rmsnorm_regrouped(const Tensor& x, const Tensor& weight, const Tensor& z, float eps,
-                             std::int32_t groups, Tensor& out, DeviceExecutionView execution) {
+                             std::int32_t groups, Tensor& out, DeviceExecutionView execution,
+                             GateActivation gate) {
     if (execution.multiprocessor_count <= 0 || groups <= 0 ||
         !gated_rmsnorm_regroups(x, weight, z, out)) {
         throw std::invalid_argument("gated_rmsnorm_regrouped: positive SM count and groups, D "
                                     "64..256 by 64, aligned tensors, out apart from x and z");
     }
     rmsnorm_impl(x, weight, eps, false, &z, out, execution.multiprocessor_count, execution.stream,
-                 groups);
+                 groups, gate == GateActivation::Sigmoid);
 }
 
 } // namespace ninferno::ops

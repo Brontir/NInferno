@@ -7,6 +7,8 @@
 
 #include "core/tensor.h"
 #include "core/weight.h"
+#include "ninferno/ops/qwen4_hc.h"
+#include "ninferno/ops/qwen4_ple.h"
 #include "ninferno/ops/weight_input.h"
 
 #include <array>
@@ -155,6 +157,53 @@ struct ProposalParameters {
     std::uint32_t rows = 0;
 };
 
+// Qwen4 (docs/maintainer/qwen4-model.md): what its blocks add to the Qwen 3.5 MoE block forms
+// (TextParameters::layers keeps those: the mixers and the MoE, no norms).
+struct Qwen4HcMixParameters {
+    ops::Qwen4HcMixWeights weights; // gamma FP32 [S*H]; down [256 (+4), S*H]; up [S*H, 256]
+    ops::LinearPolicy policy = ops::LinearPolicy::A16Only;
+};
+
+struct Qwen4IndexerParameters {
+    LinearParameters query, key; // [512, H], [128, H]
+    // query then key rows of one parent where the artifact keeps them so: one projection.
+    std::optional<LinearParameters> query_key;
+    Tensor query_norm, key_norm; // FP32 [128], the multiplier as stored
+};
+
+struct Qwen4PleParameters {
+    LinearParameters key, value;               // [S*H, 2048], [H, 2048] (BF16 in the GGUF)
+    std::optional<LinearParameters> key_value; // key then value rows of one parent
+    ops::Qwen4PleWeights post;
+};
+
+struct Qwen4BlockParameters {
+    Qwen4HcMixParameters hc_attention, hc_ffn;
+    // GDN beta then alpha rows (the control without Qwen 3.5's fused input norm).
+    std::optional<ops::ProjectionWeights> gdn_control;
+    std::optional<Qwen4IndexerParameters> indexer;
+    std::optional<Qwen4PleParameters> ple;
+};
+
+struct Qwen4TextParameters {
+    Qwen4HcMixParameters head;
+    std::vector<Qwen4BlockParameters> layers;
+    std::optional<Weight> ple_table;
+    float ple_table_scale = 1.0F;
+    ops::Qwen4PleHash ple_hash;
+    std::int32_t ple_layer   = -1;
+    std::int32_t ple_missing = 0; // the token a missing predecessor reads
+};
+
+struct Qwen4MtpParameters {
+    LinearParameters input_projection; // eh_proj [H, 2H]
+    Tensor embedding_norm;             // FP32 [H]
+    Tensor hidden_norm;                // FP32 [S*H]
+    Qwen4HcMixParameters head;
+    BlockParameters base; // its attention and MoE (no norms)
+    Qwen4BlockParameters block;
+};
+
 // Every part's prepared forms (prepare.h, prepare_parameters): what Parameters owns for a start,
 // and what a plan without the weights prepares over a described model.
 struct PreparedParameters {
@@ -163,6 +212,9 @@ struct PreparedParameters {
     std::optional<VisionParameters> vision;
     std::optional<DraftParameters> draft;
     std::optional<ProposalParameters> proposal;
+    std::optional<Qwen4TextParameters> qwen4;
+    // Qwen4's MTP block: mtp keeps its attention/MoE forms (no norms), this its HC parts.
+    std::optional<Qwen4MtpParameters> qwen4_mtp;
 };
 
 } // namespace ninferno::models::qwen3_5::execution

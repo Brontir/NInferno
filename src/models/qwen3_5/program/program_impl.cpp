@@ -2,6 +2,7 @@
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/execution/linear.h"
+#include "models/qwen3_5/execution/qwen4.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
 #include "core/debug_poison.h"
 #include "core/startup.h"
@@ -148,6 +149,10 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         decoder->text_kv.execution_tables().logical_page_capacity());
     state_images =
         std::make_unique<qwen3_5::StateImageDevicePool>(backing, plan.persistent.state_images);
+    // Qwen4: the PLE convolution history plane (and the n-gram token history beside it).
+    if (state_images->history().data != nullptr) {
+        execution::qwen4_bind_state(state_images->history());
+    }
     // Host StateImages and Host KV are pinned: refuse, with the numbers, before pinning more than
     // the host can spare (a pinned-memory overcommit stalls or reboots the host, it does not fail).
     const std::uint64_t host_image_bytes = state_images->host_layout().image_bytes;

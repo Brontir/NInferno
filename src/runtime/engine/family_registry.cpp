@@ -12,14 +12,6 @@
 namespace ninferno::runtime {
 namespace {
 
-// Qwen4 (qwen4_moe_text): converted and planned (--plan --no-load), its execution not built yet
-// (docs/maintainer/qwen4-model.md): a start refuses before it reads the weights.
-FamilyLoad load_qwen4(const EngineOptions&, DeviceContext&) {
-    throw std::invalid_argument(
-        "Qwen4 (qwen4_moe_text) execution is not built yet in this NInferno: the artifact converts "
-        "and plans (--plan --no-load), but it cannot be served");
-}
-
 // The families of this build, by the model_type their artifacts declare. A family is added by one
 // row here and its loader; nothing else in the Engine or the server changes.
 // Their automatic storages are one table beside the plan's (plan_dry_run.cpp kFamilyStorage): a new
@@ -32,7 +24,7 @@ constexpr std::array kFamilies{
     FamilyEntry{"moe_decoder", &load_dense},
     FamilyEntry{"nemotron_h", &load_nemotron_h}, // one row a family
     FamilyEntry{"inkling2_text", &load_inkling2},
-    FamilyEntry{"qwen4_moe_text", &load_qwen4},
+    FamilyEntry{"qwen4_moe_text", &load_qwen3_5}, // Qwen4: the Qwen 3.5 program
 };
 
 } // namespace
