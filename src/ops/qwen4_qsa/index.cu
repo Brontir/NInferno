@@ -166,10 +166,6 @@ __global__ void __launch_bounds__(P* RS)
     constexpr int RR = R / RS, Threads = P * RS;
     const int pool = tid % P, rs = tid / P;
     const int j0 = blockIdx.x * P, j = j0 + pool;
-    if (blockIdx.y == 0) {
-        if (j < sel.blocks) sel.block_rows[static_cast<std::int64_t>(b) * sel.blocks + j] = 0U;
-        if (blockIdx.x == 0 && tid == 0) sel.tickets[b] = 0;
-    }
     const int width = rows.width, live = live_rows(rows, b);
     if (i0 >= live) return;
     const int first     = rows.positions[b * width];
@@ -304,13 +300,12 @@ __device__ __forceinline__ unsigned score_key(float s) { return __float_as_uint(
 // selects one row; the CTA that finishes a sequence's last row compacts the union of its blocks.
 // Thread t owns the contiguous pools [t c, t c + c), c = ceil(n / 1024), where order matters.
 __global__ void __launch_bounds__(kSelectThreads)
-    qsa_select_kernel(RowsView rows, SelectionView sel, bool row_masks) {
+    qsa_select_kernel(RowsView rows, SelectionView sel) {
     extern __shared__ __align__(16) unsigned char select_smem[];
     auto* hist = reinterpret_cast<int*>(select_smem);
     auto* bits = reinterpret_cast<std::uint32_t*>(hist + kRadixBins);
     __shared__ int warp_totals[kSelectWarps];
     __shared__ int found[2];
-    __shared__ bool last_row;
     const int tid = threadIdx.x, i = blockIdx.x, b = blockIdx.y;
     const int width = rows.width, live = live_rows(rows, b);
     const int first = rows.positions[b * width];
@@ -402,78 +397,7 @@ __global__ void __launch_bounds__(kSelectThreads)
         if (tid == 0 && (rank + 1) % kPool != 0) bits[nv >> 5] |= 1U << (nv & 31);
         __syncthreads();
     }
-    for (int w = tid; w < sel.words; w += kSelectThreads) {
-        const std::uint32_t word = bits[w];
-        row_out[w]               = word;
-        if (row_masks && word) {
-            std::uint32_t rest = word;
-            while (rest) {
-                const int bit = __ffs(rest) - 1;
-                rest &= rest - 1;
-                atomicOr(sel.block_rows + static_cast<std::int64_t>(b) * sel.blocks + w * 32 + bit,
-                         1U << i);
-            }
-        }
-    }
-    if (!row_masks) return;
-    __threadfence();
-    __syncthreads();
-    if (tid == 0) last_row = atomicAdd(sel.tickets + b, 1) == width - 1;
-    __syncthreads();
-    if (!last_row) return;
-    __threadfence();
-    // The union: the blocks up to the last live row's tail block, in order.
-    const int n_blocks         = live > 0 ? (first + live) / kPool + 1 : 0;
-    const std::uint32_t* masks = sel.block_rows + static_cast<std::int64_t>(b) * sel.blocks;
-    std::int32_t* list         = sel.union_blocks + static_cast<std::int64_t>(b) * sel.blocks;
-    // Rounds of 1024 consecutive blocks, the masks of every round loaded at once; each round's
-    // warp counts go to shared memory and one warp turns them into the rounds' offsets.
-    constexpr int kRounds = 16;
-    __shared__ int round_counts[kRounds * kSelectWarps];
-    int total = 0;
-    for (int base = 0; base < n_blocks; base += kRounds * kSelectThreads) {
-        bool used[kRounds];
-#pragma unroll
-        for (int e = 0; e < kRounds; ++e) {
-            const int j = base + e * kSelectThreads + tid;
-            used[e]     = j < n_blocks && __ldcg(masks + j) != 0U;
-        }
-        const int lane = tid & 31, warp = tid >> 5;
-        unsigned ballots[kRounds];
-#pragma unroll
-        for (int e = 0; e < kRounds; ++e) {
-            ballots[e] = __ballot_sync(0xffffffffU, used[e]);
-            if (lane == 0) round_counts[e * kSelectWarps + warp] = __popc(ballots[e]);
-        }
-        __syncthreads();
-        if (warp == 0) {
-            int carry = total;
-            for (int e = 0; e < kRounds * kSelectWarps; e += 32) {
-                int x         = round_counts[e + lane];
-                const int own = x;
-#pragma unroll
-                for (int o = 1; o < 32; o <<= 1) {
-                    const int y = __shfl_up_sync(0xffffffffU, x, o);
-                    if (lane >= o) x += y;
-                }
-                round_counts[e + lane] = carry + x - own; // exclusive offset
-                carry += __shfl_sync(0xffffffffU, x, 31);
-            }
-            if (lane == 0) warp_totals[0] = carry;
-        }
-        __syncthreads();
-#pragma unroll
-        for (int e = 0; e < kRounds; ++e)
-            if (used[e])
-                list[round_counts[e * kSelectWarps + warp] +
-                     __popc(ballots[e] & ((1U << lane) - 1U))] = base + e * kSelectThreads + tid;
-        total = warp_totals[0];
-        __syncthreads();
-    }
-    if (tid == 0) {
-        sel.union_count[b] = total;
-        sel.tickets[b]     = 0;
-    }
+    for (int w = tid; w < sel.words; w += kSelectThreads) row_out[w] = bits[w];
 }
 
 struct CommitLayers {
@@ -544,21 +468,17 @@ std::size_t qwen4_qsa_selection_bytes(std::int32_t max_keys, std::int32_t width,
     const auto e   = selection_extent(max_keys);
     const auto pad = [](std::size_t bytes) { return (bytes + 255) / 256 * 256; };
     return pad(std::size_t(std::max(e.pools, 1)) * width * batch * 4) +
-           pad(std::size_t(e.words) * width * batch * 4) +
-           2 * pad(std::size_t(e.blocks) * batch * 4) + 2 * pad(std::size_t(batch) * 4);
+           pad(std::size_t(e.words) * width * batch * 4) + pad(std::size_t(batch) * 4);
 }
 
 Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena, std::int32_t max_keys,
                                                std::int32_t width, std::int32_t batch) {
     const auto e = selection_extent(max_keys);
     Qwen4QsaSelection s;
-    s.max_keys     = max_keys;
-    s.scores       = arena.alloc(DType::FP32, {std::max(e.pools, 1), width, batch});
-    s.row_blocks   = arena.alloc(DType::I32, {e.words, width, batch});
-    s.block_rows   = arena.alloc(DType::I32, {e.blocks, batch});
-    s.union_blocks = arena.alloc(DType::I32, {e.blocks, batch});
-    s.union_count  = arena.alloc(DType::I32, {batch});
-    s.tickets      = arena.alloc(DType::I32, {batch});
+    s.max_keys    = max_keys;
+    s.scores      = arena.alloc(DType::FP32, {std::max(e.pools, 1), width, batch});
+    s.row_blocks  = arena.alloc(DType::I32, {e.words, width, batch});
+    s.union_count = arena.alloc(DType::I32, {batch});
     return s;
 }
 
@@ -625,8 +545,7 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
                                         cudaFuncAttributeMaxDynamicSharedMemorySize,
                                         static_cast<int>(shared)));
     }
-    qsa_select_kernel<<<dim3(width, batch), kSelectThreads, shared, stream>>>(
-        r, s, width <= kQwen4QsaMaxSparseRows);
+    qsa_select_kernel<<<dim3(width, batch), kSelectThreads, shared, stream>>>(r, s);
     CUDA_CHECK(cudaGetLastError());
 }
 

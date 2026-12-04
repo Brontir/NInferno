@@ -44,12 +44,38 @@ struct Partials {
     float* sum;     // [16, W, S, B]
 };
 
+// The selection's row bitmaps (I32 [words, W, B]); each CTA forms the union of its sequence's rows
+// from them, and the CTA of split 0, KV head 0 stores its size for the merge.
 struct UnionView {
-    const std::int32_t* blocks; // [blocks, B]
-    const std::int32_t* count;  // [B]
-    const std::uint32_t* rows;  // [blocks, B]
-    int stride;
+    const std::uint32_t* row_blocks;
+    std::int32_t* count; // [B]
+    int words;
 };
+
+constexpr int kMaxThreads = 256;
+
+// Exclusive scan of one int per thread over a block of Threads threads; also the total.
+template <int Threads>
+__device__ __forceinline__ int block_exclusive_scan(int x, int* warp_totals, int& total) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    int inclusive = x;
+#pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        const int y = __shfl_up_sync(0xffffffffU, inclusive, o);
+        if (lane >= o) inclusive += y;
+    }
+    if (lane == 31) warp_totals[warp] = inclusive;
+    __syncthreads();
+    int before = 0;
+    total      = 0;
+#pragma unroll
+    for (int w = 0; w < Threads / 32; ++w) {
+        if (w < warp) before += warp_totals[w];
+        total += warp_totals[w];
+    }
+    __syncthreads();
+    return before + inclusive - x;
+}
 
 // The split law, shared by the kernel and the merge. A split's partials are V x 16 KB (16 heads,
 // FP32) against 32 KB of KV a tile, so from V = 3 a split takes at least max(4, V / 2) tiles: the
@@ -134,14 +160,29 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int gid = lane >> 2, lid = lane & 3;
     const int width = rows.width, live = live_rows(rows, b);
-    const int first  = rows.positions[b * width];
-    const int count  = uni.count[b];
+    const int first = rows.positions[b * width];
+    // The union of the rows' blocks: thread t owns the bitmap words [w0, w1) of the sequence (up to
+    // the last live row's tail block); the words are OR-ed over the live rows.
+    __shared__ int warp_totals[Threads / 32];
+    const std::uint32_t* bits = uni.row_blocks + static_cast<std::int64_t>(b) * width * uni.words;
+    const int n_words         = live > 0 ? ((first + live) / kPool + 32) / 32 : 0;
+    const int per             = (n_words + Threads - 1) / Threads;
+    const int w0 = min(n_words, tid * per), w1 = min(n_words, w0 + per);
+    const auto union_word = [&](int w) {
+        std::uint32_t u = 0;
+        for (int i = 0; i < live; ++i)
+            u |= __ldg(bits + static_cast<std::int64_t>(i) * uni.words + w);
+        return u;
+    };
+    int own = 0;
+    for (int w = w0; w < w1; ++w) own += __popc(union_word(w));
+    int count            = 0;
+    const int own_offset = block_exclusive_scan<Threads>(own, warp_totals, count);
+    if (kvh == 0 && split == 0 && tid == 0) uni.count[b] = count;
     const auto range = split_range(count, live, split_cap, split);
     if (range.begin >= range.end) return;
     const std::int32_t* table =
         codec.tables + static_cast<std::int64_t>(rows.table_rows[b]) * codec.table_stride;
-    const std::int32_t* blocks = uni.blocks + static_cast<std::int64_t>(b) * uni.stride;
-    const std::uint32_t* masks = uni.rows + static_cast<std::int64_t>(b) * uni.stride;
 
     // Metadata of tiles [from, from + kMetaTiles) of the range.
     const auto meta_at = [&](int tile) {
@@ -149,12 +190,39 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     };
     const auto stage_metadata = [&](int from) {
         for (int e = tid; e < kMetaTiles * kTileBlocks; e += Threads) {
-            const int at   = from * kTileBlocks + e;
-            const int j    = at < min(count, range.end * kTileBlocks) ? __ldg(blocks + at) : -1;
-            const int slot = meta_at(from) + e;
-            block_m[slot]  = j;
-            page_m[slot]   = j >= 0 ? __ldg(table + j / kPagePools) : 0;
-            mask_m[slot]   = j >= 0 ? __ldg(masks + j) : 0U;
+            block_m[meta_at(from) + e] = -1;
+            mask_m[meta_at(from) + e]  = 0U;
+        }
+        __syncthreads();
+        // The union entries [lo, hi), in block order, from each thread's own words.
+        const int lo = from * kTileBlocks;
+        const int hi = min(count, min(from + kMetaTiles, range.end) * kTileBlocks);
+        int rank     = own_offset;
+        for (int w = w0; w < w1 && rank < hi; ++w) {
+            std::uint32_t row_words[kQwen4QsaMaxSparseRows];
+            std::uint32_t u = 0;
+            for (int i = 0; i < live; ++i) {
+                row_words[i] = __ldg(bits + static_cast<std::int64_t>(i) * uni.words + w);
+                u |= row_words[i];
+            }
+            if (rank + __popc(u) <= lo) {
+                rank += __popc(u);
+                continue;
+            }
+            while (u && rank < hi) {
+                const int bit = __ffs(u) - 1;
+                u &= u - 1;
+                if (rank >= lo) {
+                    const int j        = w * 32 + bit;
+                    const int slot     = meta_at(from) + rank - lo;
+                    std::uint32_t mask = 0;
+                    for (int i = 0; i < live; ++i) mask |= ((row_words[i] >> bit) & 1U) << i;
+                    block_m[slot] = j;
+                    page_m[slot]  = __ldg(table + j / kPagePools);
+                    mask_m[slot]  = mask;
+                }
+                ++rank;
+            }
         }
         __syncthreads();
     };
@@ -486,7 +554,7 @@ void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& 
     }
     const auto r = rows_view(rows, width, batch, op);
     const auto s = selection_view(selection, width, batch, op);
-    const UnionView uni{s.union_blocks, s.union_count, s.block_rows, s.blocks};
+    const UnionView uni{s.row_blocks, s.union_count, s.words};
 
     detail::kv_cache_append_batch_launch(k, v, rows.positions, rows.valid_columns, rows.table_rows,
                                          cache, execution.stream);

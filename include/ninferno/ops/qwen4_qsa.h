@@ -102,18 +102,13 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
  * scores:       FP32 [pools, W, B]   s(r, j) for j < nv(r); other entries unspecified.
  * row_blocks:   I32  [words, W, B]   bit j % 32 of word j / 32: block j (keys 4j..4j+3) is
  *                                    attended by the row: j selected, or j the row's tail block.
- * block_rows:   I32  [blocks, B]     bit i: row i attends block j (W <= 16 only).
- * union_blocks: I32  [blocks, B]     the blocks some row of the sequence attends, ascending.
- * union_count:  I32  [B]             their number.
- * tickets:      I32  [B]             internal.
+ * union_count:  I32  [B]             written by qwen4_qsa_sparse_attention: the number of blocks
+ *                                    some live row of the sequence attends.
  */
 struct Qwen4QsaSelection {
     Tensor scores;
     Tensor row_blocks;
-    Tensor block_rows;
-    Tensor union_blocks;
     Tensor union_count;
-    Tensor tickets;
     std::int32_t max_keys = 0;
 };
 
@@ -136,8 +131,8 @@ struct Qwen4QsaSelection {
  *   attended blocks = Sel(r), plus block nv when (r + 1) % 4 != 0 (the tail; the attention
  *   masks its keys after r)
  *
- * written to selection (all of row_blocks of every row; block_rows / union for W <= 16). The
- * pooled keys are read once per sequence for all its rows. Two launches; CUDA Graph capturable.
+ * written to selection.row_blocks (every word of every row). The pooled keys are read once per
+ * sequence for all its rows. Two launches; CUDA Graph capturable.
  */
 void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
                             const Qwen4QsaIndexCache& cache, const Qwen4QsaSelection& selection,
@@ -154,8 +149,9 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
  *   J(r) = { k : block floor(k / 4) attended by the row (selection.row_blocks), k <= r }.
  *
  * The kernel reads each block of the sequence's union once for all its rows (bytes <= the dense
- * read and <= W x the one-row read). gate, when given, multiplies the output by sigmoid(gate) as
- * causal_softmax_attention does. Inert rows produce exact zeros.
+ * read and <= W x the one-row read); each CTA forms the union from the rows' bitmaps. gate, when
+ * given, multiplies the output by sigmoid(gate) as causal_softmax_attention does. Inert rows
+ * produce exact zeros.
  */
 void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                 const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,

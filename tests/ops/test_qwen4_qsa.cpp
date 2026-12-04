@@ -422,18 +422,14 @@ struct Fixture {
             const int pools = max_keys / 4, blocks = pools + 1;
             return std::array<int, 3>{pools, blocks, (blocks + 31) / 32};
         }();
-        const int pools = e[0], blocks = e[1], words = e[2];
+        const int pools = e[0], words = e[2];
         auto h_query = from_device<float>(d_query.p, std::size_t(batch) * width * 512);
         auto h_pooled =
             from_device<std::uint16_t>(d_pooled.p, std::size_t(128) * 16 * physical_pages);
-        auto h_scores = from_device<float>(selection.scores.data,
-                                           std::size_t(std::max(pools, 1)) * width * batch);
-        auto h_bits   = from_device<std::uint32_t>(selection.row_blocks.data,
-                                                   std::size_t(words) * width * batch);
-        auto h_brows =
-            from_device<std::uint32_t>(selection.block_rows.data, std::size_t(blocks) * batch);
-        auto h_union =
-            from_device<std::int32_t>(selection.union_blocks.data, std::size_t(blocks) * batch);
+        auto h_scores                = from_device<float>(selection.scores.data,
+                                                          std::size_t(std::max(pools, 1)) * width * batch);
+        auto h_bits                  = from_device<std::uint32_t>(selection.row_blocks.data,
+                                                                  std::size_t(words) * width * batch);
         auto h_ucount                = from_device<std::int32_t>(selection.union_count.data, batch);
         const std::size_t vectors    = std::size_t(kPage) * kHkv * physical_pages;
         const std::size_t code_bytes = c.storage == KvCacheStorage::BFloat16 ? 2 : 1;
@@ -520,11 +516,6 @@ struct Fixture {
                             check(std::abs(oscores[j] - t) <= 2e-2,
                                   label + ": pool taken far from the threshold");
                 }
-                // Row masks and union.
-                if (width <= ops::kQwen4QsaMaxSparseRows)
-                    for (int j : expect)
-                        check((h_brows[std::size_t(b) * blocks + j] >> i) & 1U,
-                              label + ": block row mask");
                 // FP64 attention over J(r) of the kernel's selection.
                 const auto keys = oq::visible_keys(rank, std::vector<int>(got.begin(), got.end()));
                 const bool rotate = c.storage != KvCacheStorage::BFloat16;
@@ -563,16 +554,16 @@ struct Fixture {
                     }
                 }
             }
-            // The union: every block some live row attends, ascending, once.
-            if (width <= ops::kQwen4QsaMaxSparseRows) {
-                std::vector<int> expect_union;
-                for (int j = 0; j < blocks; ++j)
-                    if (h_brows[std::size_t(b) * blocks + j]) expect_union.push_back(j);
-                check(h_ucount[b] == int(expect_union.size()), label + ": union count");
-                for (std::size_t x = 0; x < expect_union.size() && x < std::size_t(h_ucount[b]);
-                     ++x)
-                    check(h_union[std::size_t(b) * blocks + x] == expect_union[x],
-                          label + ": union list");
+            // The union size the sparse attention reports: the blocks some live row attends.
+            if (run_sparse) {
+                int expect_union = 0;
+                for (int w = 0; w < words; ++w) {
+                    std::uint32_t u = 0;
+                    for (int i = 0; i < valid[b]; ++i)
+                        u |= h_bits[(std::size_t(b) * width + i) * words + w];
+                    expect_union += std::popcount(u);
+                }
+                check(h_ucount[b] == expect_union, label + ": union count");
             }
         }
         // Outputs of live rows (in the order att_ref was built), zeros of inert rows.
