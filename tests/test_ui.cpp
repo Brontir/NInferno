@@ -567,9 +567,11 @@ void test_catalog() {
         check(speculation_plan(qwen4->id, gb202).profile == "own", "Qwen4: 5090 own profile");
         const SizeTable q4_sizes{
             {size_key("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q4_K_M"), 35'200'000'000ULL},
-            {size_key("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ3_XXS"), 28'700'000'000ULL}};
+            {size_key("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ3_XXS"), 28'700'000'000ULL},
+            {size_key("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ2_XXS"), 23'400'000'000ULL}};
         e = estimate(catalog, *qwen4, blackwell, q4_sizes);
-        check(!e.recommended, "Qwen4 by size alone: nothing fits a 32 GB card");
+        check(e.preferred && qwen4->sources[e.sources[*e.preferred].source].quant == "UD-IQ2_XXS",
+              "Qwen4 by size alone: only UD-IQ2_XXS fits a 32 GB card");
         const PlannedFit planned = [](const CatalogSource& s) -> std::optional<std::string> {
             return s.quant == "UD-Q4_K_M" ? std::optional<std::string>("fits") : std::nullopt;
         };
