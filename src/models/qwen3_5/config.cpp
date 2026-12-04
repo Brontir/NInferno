@@ -312,10 +312,29 @@ TextConfig text(const Json& value, bool mtp) {
     if (out.architecture == Architecture::Qwen4Moe) {
         out.qwen4 = qwen4_text(value, out);
     } else {
-        for (const auto* key :
-             {"linear_output_gate", "hc_count", "hc_low_rank", "index_n_heads", "index_head_dim",
-              "index_topk", "compress_ratios", "ple_layers", "ple_dim", "hidden_act",
-              "attention_bias", "attn_output_gate", "mamba_ssm_dtype"}) {
+        for (const auto* key : {"linear_output_gate",
+                                "hc_count",
+                                "hc_low_rank",
+                                "index_n_heads",
+                                "index_head_dim",
+                                "index_topk",
+                                "compress_ratios",
+                                "ple_layers",
+                                "ple_dim",
+                                "hidden_act",
+                                "attention_bias",
+                                "attn_output_gate",
+                                "mamba_ssm_dtype",
+                                "mtp_num_hidden_layers",
+                                "ple_ngram_size",
+                                "ple_heads_per_ngram",
+                                "ple_conv_kernel",
+                                "ple_eos_token_id",
+                                "ple_image_token_id",
+                                "ple_layer_multipliers",
+                                "ple_head_offsets",
+                                "ple_head_vocab_sizes",
+                                "ple_table_rows"}) {
             if (value.contains(key)) {
                 throw ArtifactError(std::string("a Qwen 3.5 config carries the Qwen4 field ") +
                                     key);

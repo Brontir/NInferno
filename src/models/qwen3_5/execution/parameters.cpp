@@ -50,6 +50,8 @@ Parameters::Parameters(const Model& source)
     }
     std::vector<__nv_bfloat16> host(total);
     std::vector<float> values;
+    // Load time, once: the weights' uploads (any stream) are finished before the host reads them.
+    CUDA_CHECK(cudaDeviceSynchronize());
     for (const auto& c : conversions) {
         const auto n = static_cast<std::size_t>(c.target->numel());
         values.resize(n);
