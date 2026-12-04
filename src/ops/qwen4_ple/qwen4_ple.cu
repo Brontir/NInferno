@@ -480,15 +480,19 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
         const int slot = a.slots != nullptr ? a.slots[b] : b;
         float* st      = a.state + std::int64_t(slot) * a.slot_stride + c;
         const float wn = a.norm_conv[c];
-        // ascending m: column T + m is read before anything writes it
+        // every source first (column T + m of the old state, or a row's u), then the nine stores
+        float u[kQwen4PleConvHistory];
+#pragma unroll
         for (int m = 0; m < kQwen4PleConvHistory; ++m) {
             const int row = first + m;
-            const float u =
-                row < 0
-                    ? st[std::int64_t(a.T + m) * kQwen4PleChannels]
-                    : __bfloat162float(a.value[std::int64_t(b * a.T + row) * a.value_ld + cin]) *
-                          nsc_cache[m] * wn;
-            st[std::int64_t(m) * kQwen4PleChannels] = u;
+            u[m]          = row < 0
+                                ? st[std::int64_t(a.T + m) * kQwen4PleChannels]
+                                : __bfloat162float(a.value[std::int64_t(b * a.T + row) * a.value_ld + cin]) *
+                             nsc_cache[m] * wn;
+        }
+#pragma unroll
+        for (int m = 0; m < kQwen4PleConvHistory; ++m) {
+            st[std::int64_t(m) * kQwen4PleChannels] = u[m];
         }
         __syncthreads();
     }
