@@ -78,6 +78,24 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     return {};
 }
 
+// The registry engine family a model type serves in (engine_family_support's inverse; "" for a
+// type no Engine family speculates in). The plan (product/plan/plan_speculation.cpp) and the start
+// (spec::engine_for_architecture, by the artifact's architecture) name one family for one model.
+[[nodiscard]] constexpr std::string_view engine_family_of(std::string_view model_type) noexcept {
+    if (model_type == "qwen3_5_text" || model_type == "qwen3_5_moe_text") { return "qwen3_5"; }
+    if (model_type == "qwen4_moe_text") { return "qwen4"; }
+    if (model_type == "gemma4_text") { return "gemma4"; }
+    if (model_type == "nemotron_h") { return "nemotron_h"; }
+    if (model_type == "dense_decoder" || model_type == "moe_decoder") { return "dense"; }
+    return {};
+}
+
+static_assert(engine_family_support(engine_family_of("qwen4_moe_text")).proposal_head &&
+                  engine_family_support(engine_family_of("qwen3_5_moe_text")).proposal_head &&
+                  engine_family_support(engine_family_of("gemma4_text")).mtp_depth ==
+                      engine_support("gemma4_text").mtp_depth,
+              "engine_family_of is engine_family_support's inverse");
+
 // Whether an engine family serves a drafter of `kind` (the registry's kinds): a family's own
 // format (Qwen's MTP layers, Gemma 4's assistant, NemotronH's MTP block) on that family, a DFlash
 // drafter (it reads any target's tapped layers) on any, and either only where the family's Engine
