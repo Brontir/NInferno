@@ -1627,7 +1627,7 @@ PlanSourceFacts plan_facts_of_config(const json& config, std::uint64_t weight_by
         out.model.host_table_bytes = static_cast<std::uint64_t>(g.ple_table_elements * 34.0 / 32.0);
     }
     // The Hugging Face Qwen4 checkpoint runs as its default recipe converts it (convert/qwen4.cpp
-    // qwen4_q4): the routed experts q4_g64_fp16 (4.25 bits a weight), every other weight Q6
+    // qwen4_q4): the routed experts 4.25 bits a weight, the mixers 8.5, every other weight Q6
     // (6.25), the table beside them; not as its ~60 GB of files.
     if (g.model_type == "qwen4_moe_text" &&
         config.value("model_type", std::string()) != "qwen4_moe_text" && out.model.params > 0) {
@@ -1640,6 +1640,20 @@ PlanSourceFacts plan_facts_of_config(const json& config, std::uint64_t weight_by
         out.model.weight_bytes = static_cast<std::uint64_t>(
                                      routed * 4.25 / 8.0 + mixers * 8.5 / 8.0 + rest * 6.25 / 8.0) +
                                  out.model.host_table_bytes;
+        // Its MTP block (an attention block, its two mixers and head mixer, eh_proj) as qwen4_q4
+        // stores it, in place of the checkpoint's FP8 / BF16 bytes.
+        const auto text = config.find("text_config");
+        const json& tc  = text != config.end() && text->is_object() ? *text : config;
+        if (number(tc, "mtp_num_hidden_layers") > 0 && g.attention_layers > 0) {
+            const double h            = g.hidden;
+            const double hc           = static_cast<double>(g.hc_streams) * h;
+            const double block_routed = g.experts * 3.0 * h * g.expert_ffn;
+            const double block_mixers = 3.0 * hc * (2.0 * g.hc_low_rank + g.hc_streams);
+            const double block_other =
+                g.attention_params / g.attention_layers + 3.0 * h * g.shared_ffn + 2.0 * h * h;
+            out.model.mtp_bytes = static_cast<std::uint64_t>(
+                block_routed * 4.25 / 8.0 + block_mixers * 8.5 / 8.0 + block_other * 6.25 / 8.0);
+        }
     }
     return out;
 }
