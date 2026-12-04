@@ -28,7 +28,9 @@ namespace ninferno::ops::detail::moe {
 namespace {
 
 // Warps a token in the routing router's selection: its four warps over T tokens.
-constexpr int router_select_wpt(int tokens) { return tokens == 1 ? 4 : tokens == 2 ? 2 : 1; }
+__host__ __device__ constexpr int router_select_wpt(int tokens) {
+    return tokens == 1 ? 4 : tokens == 2 ? 2 : 1;
+}
 
 // Steps of 256 values (32 lanes x 8) whose loads a warp has in flight at once: a whole row of
 // up to 3072 values.
