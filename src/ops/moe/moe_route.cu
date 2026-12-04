@@ -28,6 +28,19 @@ constexpr int kCombineThreads = 64;
 // Experts whose runs a thread has in flight before it sums them.
 constexpr int kCombineBatch = 8;
 
+// select_plan_kernel's fast selection: up to eight tokens of at most 256 experts, top-k 8, its
+// kPlanWarps warps shared out as 8, 4 or 2 a token.
+constexpr int kSelectWarpsTokens = kPlanWarps / 2;
+
+__host__ __device__ constexpr int select_plan_wpt(int tokens) {
+    return tokens <= 2 ? 8 : tokens <= 4 ? 4 : 2;
+}
+
+__host__ __device__ inline bool select_warps_fits(const SelectArgs& s) {
+    return s.tokens <= kSelectWarpsTokens && s.experts <= kRouterRouteExperts &&
+           s.top_k <= kRouterRouteTopK;
+}
+
 __global__ __launch_bounds__(kSelectWarps * 32) void select_kernel(SelectArgs a) {
     const int lane  = static_cast<int>(threadIdx.x) & 31;
     const int token = static_cast<int>(blockIdx.x) * kSelectWarps + (static_cast<int>(threadIdx.x) >> 5);
@@ -42,14 +55,32 @@ __global__ __launch_bounds__(kPlanWarps * 32) void plan_kernel(PlanArgs a) {
 
 // A call of at most kPlanWarps tokens selects and plans in one CTA: warp t selects token t (as
 // select_kernel's warp does), and after the barrier the plan reads the ids the CTA wrote. The
-// same arithmetic as the two launches, one launch fewer.
+// same arithmetic as the two launches, one launch fewer. Up to kSelectWarpsTokens tokens of at
+// most 256 experts, top-k 8 (verify widths 5..8), select_warps spreads the selection over the
+// CTA's warps (Wpt = select_plan_wpt(tokens)); its shared bytes come before the plan's, which
+// reuses them after the barrier.
 __global__ __launch_bounds__(kPlanWarps * 32) void select_plan_kernel(SelectArgs s, PlanArgs p) {
-    extern __shared__ int plan_smem[];
+    extern __shared__ __align__(16) unsigned char select_plan_smem[];
     const int lane = static_cast<int>(threadIdx.x) & 31;
     const int warp = static_cast<int>(threadIdx.x) >> 5;
-    if (warp < s.tokens) select_token(s, warp, lane);
+    auto* smem     = select_plan_smem;
+    if (select_warps_fits(s)) {
+        switch (select_plan_wpt(s.tokens)) {
+        case 8:
+            select_warps<8>(s, warp, lane, smem, nullptr);
+            break;
+        case 4:
+            select_warps<4>(s, warp, lane, smem, nullptr);
+            break;
+        default:
+            select_warps<2>(s, warp, lane, smem, nullptr);
+            break;
+        }
+    } else if (warp < s.tokens) {
+        select_token(s, warp, lane);
+    }
     __syncthreads();
-    plan_body<kPlanWarps>(p, plan_smem);
+    plan_body<kPlanWarps>(p, reinterpret_cast<int*>(select_plan_smem));
 }
 
 // The same with plan_warp: one warp per token (at least one), no per-expert counters. The ids
@@ -192,9 +223,17 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
                                select_plan_warp_kernel, select, plan));
         return;
     }
-    const std::size_t smem = plan_shared_bytes(plan.experts);
+    const std::size_t smem =
+        std::max(plan_shared_bytes(plan.experts),
+                 select_warps_fits(select)
+                     ? select_warps_smem_bytes(select.tokens, select_plan_wpt(select.tokens))
+                     : std::size_t{0});
     static ::ninferno::PerDevice<bool> attribute;
-    ::ninferno::allow_dynamic_smem(attribute, select_plan_kernel, static_cast<int>(kPlanSharedCeiling));
+    ::ninferno::allow_dynamic_smem(
+        attribute, select_plan_kernel,
+        static_cast<int>(std::max(
+            kPlanSharedCeiling,
+            select_warps_smem_bytes(kSelectWarpsTokens, select_plan_wpt(kSelectWarpsTokens)))));
     CUDA_CHECK(pdl::launch({dim3(1), dim3(kPlanWarps * 32), smem, stream}, false, true,
                            select_plan_kernel, select, plan));
 }

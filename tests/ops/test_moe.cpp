@@ -1686,7 +1686,9 @@ int check_warp_plan() {
     namespace mo = ops::detail::moe;
     int failures = 0;
     std::mt19937 rng(20261001U);
-    constexpr int kMaxA = 32, kMaxT = 16;
+    // Up to 128 assignments: past 32 the fused kernel is select_plan_kernel (its warps' selection
+    // up to eight tokens, select_warps), within 32 select_plan_warp_kernel.
+    constexpr int kMaxA = 128, kMaxT = 16;
     float* logits = nullptr;
     int* ints     = nullptr;
     float* w      = nullptr;
