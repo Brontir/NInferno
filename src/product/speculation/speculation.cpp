@@ -920,7 +920,12 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         out.weighed     = "the head " + head->menu.primary.config.label() +
                       (pool ? " in " + std::to_string(pool->contexts) + " contexts"
                             : std::string(" does not fit"));
-        if (pool) {
+        // A head the plan holds only on a survival rung where plain decode holds a floor-quality
+        // one gives way: the rule prices contexts, not the cached states and chunk that rung
+        // drops (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M with DFlash, rung 66 of 68, 0 cached
+        // states, chunk 512: C8 550 tok/s against plain decode's 643).
+        if (pool && pool->survival && !plain.survival) { out.weighed += " (a survival rung)"; }
+        if (pool && !(pool->survival && !plain.survival)) {
             // The profile that measured the model's MTP prices the head (served_head_fallback's).
             const HeadPrice price = pool_head_price(
                 concurrency, *pool, plain,
@@ -958,11 +963,15 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         // drafter of another mode gives way, as it did before any drafter was priced (Opus on
         // #1341: a built-in DFlash's table is a literal, never a price).
         const bool literal = !price.over_plain && drafted->menu.mode != spec::Mode::Mtp;
-        if (literal) { price.pays = false; }
-        out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
-                       : literal        ? " (unpriced: gives way)"
-                                        : (price.pays ? " (unpriced, holds four fifths)"
-                                                      : " (unpriced, below four fifths)");
+        // The drafter's plan on a survival rung beside plain decode's floor-quality one gives way,
+        // priced or not (as the head above).
+        const bool survival = drafted_pool->survival && !plain.survival;
+        if (literal || survival) { price.pays = false; }
+        out.weighed += survival           ? " (a survival rung: gives way)"
+                       : price.over_plain ? (price.pays ? " pays" : " does not pay")
+                       : literal          ? " (unpriced: gives way)"
+                                          : (price.pays ? " (unpriced, holds four fifths)"
+                                                        : " (unpriced, below four fifths)");
         if (price.pays) {
             out.keep       = PoolKeep::Drafter;
             out.head_price = price.over_plain;

@@ -374,7 +374,8 @@ product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
     if (contexts == 0) { return {}; }
     return {.contexts = contexts,
             .tokens   = memory.kv_capacity,
-            .context  = static_cast<std::uint32_t>(memory.max_context)};
+            .context  = static_cast<std::uint32_t>(memory.max_context),
+            .survival = memory.plan.chosen.survival};
 }
 
 ninferno::EngineOptions engine_options_of(const ServeOptions& options) {

@@ -829,6 +829,28 @@ int main() {
                         check(pays.keep == pr::PoolKeep::Drafter && pays.head_price &&
                                   *pays.head_price > 1.0 && pays.priced == "dflash:7",
                               "a priced DFlash that pays over the mix: kept, " + pays.weighed);
+                    // The same drafter on a survival rung beside plain decode's floor-quality
+                    // one: it gives way, priced or not (#1337: the rule prices contexts, not the
+                    // cached states and chunk that rung drops).
+                    {
+                        sp::Profile priced = d;
+                        for (std::int32_t c = 2; c <= 8; ++c) {
+                            priced.joint_scale["dflash:7"][c] = 0.6;
+                        }
+                        auto drafted = *pr::served_speculation(subject_of(priced), false, false);
+                        pr::PoolSize rung   = pool(4, 32768);
+                        rung.survival       = true;
+                        const auto survival = pr::pool_rule(
+                            subject_of(priced), false, 4, 8, [&] { return pool(8, 32768); },
+                            [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                                return std::nullopt;
+                            },
+                            drafted.menu.mode, &drafted, rung);
+                        failures +=
+                            check(survival.keep == pr::PoolKeep::Plain &&
+                                      survival.weighed.find("survival") != std::string::npos,
+                                  "a priced DFlash on a survival rung: plain, " + survival.weighed);
+                    }
                     // x0.8 at two streams and more: plain decode.
                     const auto loses = by_drafter(d, 0.4);
                     failures +=
