@@ -2,12 +2,13 @@
 //
 // qwen4_ple_embed / gather: a warp per (column, table row), each lane four values; the hash runs
 // in every lane of the warp (no dependent load before the table read, which on a host-mapped
-// table is a PCIe round trip). qwen4_ple_post: one cooperative kernel, two phases split by one
-// grid barrier: (1) per (column, stream, 256-channel chunk) the partial sums the gate needs
-// (sum k^2, sum r^2, sum k wk r wq, and a 64-channel share of sum v^2); (2) per (256 channels,
-// sequence, chunk of 16 rows) the gate and norm factors of the rows it touches, then gated, u, the
-// dilated conv over u's ancestors (recomputed from value, not stored), SiLU and the residual add.
-// The conv state of a channel and sequence is read and replaced by one thread only.
+// table is a PCIe round trip). qwen4_ple_post: one cooperative kernel in phases split by grid
+// barriers: (1) per (column, stream, 256-channel chunk) the partial sums the gate needs (sum k^2,
+// sum r^2, sum k wk r wq, and a 64-channel share of sum v^2); (2) per (row, 256 channels) the gate
+// and norm factors of the row and its three conv ancestors, then gated, u, the dilated conv (the
+// ancestors' u recomputed from value, not stored), SiLU and the residual add, every load of a
+// thread issued before its one store; (3) plain calls only, after a second barrier: the conv
+// state's shift, so no block replaces a state another block still reads.
 #include "ninferno/ops/qwen4_ple.h"
 
 #include "core/device.h" // CUDA_CHECK
@@ -350,8 +351,7 @@ __device__ __forceinline__ float sigmoid(float x) { return 1.0f / (1.0f + expf(-
 
 // The gate and the norm factor of u (g / sqrt(g^2 mean(v^2) + eps)) of column j, stream s, from
 // phase 1's partial sums (fixed order: the result is the same in every block and call).
-__device__ __forceinline__ void row_gate(const PostArgs& a, int j, int s, float& gate,
-                                         float& nsc) {
+__device__ __forceinline__ void row_gate(const PostArgs& a, int j, int s, float& gate, float& nsc) {
     const float inv_h = 1.0f / float(kQwen4PleHidden);
     const float4* p   = a.part + std::int64_t(j) * kChannelBlocks;
     float sk = 0, sr = 0, sd = 0, sv = 0;
@@ -431,18 +431,18 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
             nsc_cache[tid]  = n;
         }
         __syncthreads();
-        const int cin  = (cb - s * kStreamChunks) * kPostThreads + tid; // within the stream
-        const int c    = s * kQwen4PleHidden + cin;
-        const int slot = a.slots != nullptr ? a.slots[b] : b;
-        const float* st = a.state + std::int64_t(slot) * a.slot_stride + c;
+        const int cin         = (cb - s * kStreamChunks) * kPostThreads + tid; // within the stream
+        const int c           = s * kQwen4PleHidden + cin;
+        const int slot        = a.slots != nullptr ? a.slots[b] : b;
+        const float* st       = a.state + std::int64_t(slot) * a.slot_stride + c;
         const std::int64_t at = std::int64_t(j) * kQwen4PleChannels + c;
         float x[4];
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
-            x[i] = rows[i] >= 0 ? __bfloat162float(
-                                      a.value[std::int64_t(b * a.T + rows[i]) * a.value_ld + cin])
-                                : st[std::int64_t(kQwen4PleConvHistory + rows[i]) *
-                                     kQwen4PleChannels];
+            x[i] =
+                rows[i] >= 0
+                    ? __bfloat162float(a.value[std::int64_t(b * a.T + rows[i]) * a.value_ld + cin])
+                    : st[std::int64_t(kQwen4PleConvHistory + rows[i]) * kQwen4PleChannels];
         }
         const float r_in = a.r_in[at];
         const float wn   = a.norm_conv[c];
@@ -484,10 +484,10 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
         for (int m = 0; m < kQwen4PleConvHistory; ++m) {
             const int row = first + m;
             const float u =
-                row < 0 ? st[std::int64_t(a.T + m) * kQwen4PleChannels]
-                        : __bfloat162float(
-                              a.value[std::int64_t(b * a.T + row) * a.value_ld + cin]) *
-                              nsc_cache[m] * wn;
+                row < 0
+                    ? st[std::int64_t(a.T + m) * kQwen4PleChannels]
+                    : __bfloat162float(a.value[std::int64_t(b * a.T + row) * a.value_ld + cin]) *
+                          nsc_cache[m] * wn;
             st[std::int64_t(m) * kQwen4PleChannels] = u;
         }
         __syncthreads();
