@@ -163,29 +163,30 @@ are downloaded from Hugging Face only when you name one.
 ### Qwen4-35B-A3B
 
 New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
-[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF):
+[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), and pass it with
+`--quant`:
 
 | GPU memory | `--quant` | Download |
 |---|---|---|
-| 16 GB | `UD-IQ2_XXS`³ | 11.88 + 11.52 GB |
+| 16 GB | `UD-IQ2_XXS` (about 185K context measured at one request on an RTX 4070 Ti SUPER) | 11.88 + 11.52 GB |
 | 24 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
-| 32 GB | `UD-Q4_K_M` | 23.66 + 11.52 GB |
+| 32 GB | `UD-IQ3_XXS` for speed (measured on the RTX 5090); `UD-Q4_K_M` for higher precision, its speed being measured | 17.21 + 11.52 GB; 23.66 + 11.52 GB |
 
-³ About 185K of context at one request (RTX 4070 Ti SUPER). The [local page](docs/ui.md) still
-marks `UD-IQ2_M` (15.09 + 11.52 GB) with ★ on 16 GB cards, but a real start of it keeps only
-about 8K with speculation on: the plan over-counts its room
-([#1386](https://github.com/Brontir/NInferno/issues/1386)). Pick `UD-IQ2_XXS` there.
-
-- **Two files per quant.** The second, 11.52 GB, is the engram table (a lookup table that layer 1
-  reads 16 rows of per token), the same file for every quant. `--quant` fetches both.
+- **The local page** marks a quant with ★ by its own fit rule; for Qwen4, pick the table's quant
+  ([#1386](https://github.com/Brontir/NInferno/issues/1386)).
+  Without `--quant`, `ninferno-serve` also picks by that rule, not by this table.
+- **Two files per quant.** The second is the engram table (a lookup table that layer 1 reads 16
+  rows of per token): 11.52 GB, the same file for every quant up to `UD-Q4_K_XL`, 15.36 GB for the
+  `UD-Q5_K` quants and 21.76 GB from `UD-Q6_K` on. `--quant` fetches both.
 - **12 GB or less: it does not fit.** Even `UD-IQ2_XXS`'s main file is 11.88 GB. On those cards run
   Qwen3.8-27B (`UD-IQ2_XXS`) or Qwen3.5-9B (`Q4_K_M`), both measured on 11-12 GB cards
   ([how to launch each model](docs/performance/launch.md)).
 - **Why one quant below Qwen3.6-35B-A3B on the same card:** at the same quant Qwen4's main file is
-  larger (`UD-Q4_K_M`: 23.66 GB, more than a 24 GB card holds next to a context), its residual is
+  larger (`UD-Q4_K_M`: 23.66 GB, too much for a 24 GB card driving a Windows desktop, by the plan),
+  its residual is
   4 streams wide, which widens the activations and saved states, and its engram table would take
   another 11.5 GB of the card. So the table goes to system RAM, and the next smaller quant keeps a
-  useful context on the card.
+  long context on the card.
 - **First start** converts the download once (about 82 s for `UD-IQ3_XXS` on an RTX 3090 machine)
   into a ~28.7 GB `.ninferno` file, table included, and reuses it afterwards. `ninferno-serve` keeps
   the download in the Hugging Face cache, so the disk holds both (about 58 GB for `UD-IQ3_XXS`); the
@@ -193,13 +194,19 @@ about 8K with speculation on: the plan over-counts its room
   with `--keep-originals`.
 - **System RAM: 32 GB recommended.** Where the table does not fit on the card beside a 32K context
   (every card of 32 GB or less), it lives in pinned system memory, which the GPU reads over PCIe
-  (`--host-table auto`, the default; `host` or `device` forces it). That is 11.5 GB that cannot be
+  (`--host-table auto`, the default; `host` or `device` forces it). That is 11.5 GB (up to
+  `UD-Q4_K_XL`) that cannot be
   swapped out. The prompt cache's host tier (`--host-kv-mib`, 8 GiB by default) then takes at most
   half of what is left to pin, after a reserve of max(4 GiB, an eighth of the RAM) for the system,
   so it shrinks by itself on a smaller machine. By that arithmetic 24 GB can still start, with a
-  small prompt cache; 16 GB is too little (the table alone would pin two thirds of it). When the
-  table cannot be pinned the start stops with an error.
-  NInferno's own conversions of the FP8 checkpoint keep a 21.8 GB table: 48 GB of RAM or more
+  small prompt cache; 16 GB is too little (the table alone, 11.52 GB = 10.7 GiB, would pin two
+  thirds of 16 GiB). Nothing checks the RAM for the table before the download: it is pinned when
+  the model loads, after the download and the conversion, and without a check of its own. When the
+  driver refuses the pin, the start stops with a `cudaMallocHost failed` error; when it grants it
+  on a machine that is short of RAM, the system may swap or stall instead
+  ([#1373](https://github.com/Brontir/NInferno/issues/1373)).
+  The GGUF quants from `UD-Q6_K` on and NInferno's own
+  conversions of the FP8 checkpoint keep a 21.8 GB table: 48 GB of RAM or more
   ([weight conversion](docs/weight-conversion.md)).
 - **Speculation:** leave it at the default, `--spec auto`. It runs the model's own MTP block at depth
   2 with the ranked draft head, from profiles measured on the RTX 3090, 4090 and 5090; other GPUs
@@ -217,6 +224,20 @@ about 8K with speculation on: the plan over-counts its room
 ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS                      # one user, 24 GB card
 ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --max-concurrency 8  # a server for several
 ```
+
+**Context per user.** The 8 requests of the second line share one KV pool. On a 24 GB RTX 4090
+under Linux with no display attached, the plan holds 480,768 tokens (int8 KV, the engram table in
+system RAM): one request may grow to all of it, and 8 long ones get about 60K each. With 1 request
+the plan holds 547,456 tokens; the model's own limit is 1,048,576. So 128K fits on a 24 GB card at
+the default KV, and `--max-context` is not needed; give one only to cap every request. When the pool
+runs short, the request admitted last pauses and resumes from its text later; its stream does not
+break. On Windows with the card driving the display, the [desktop reserve](docs/serving.md#memory-context-and-concurrency)
+brings the 8-request pool to 115,072 tokens (about 14K each when all 8 are long). A 16 GB RTX
+5070 Ti driving a Windows desktop keeps 18,624 tokens with `UD-IQ2_XXS` at one request by the plan
+(298,496 without the reserve). These are the plan's estimates; the start decides and logs the
+context it got (`plan | ...`). Check your own
+card without loading anything: add `--plan --no-load` (and `--plan-device "RTX 4090"` for another
+card, [names](docs/serving.md#start-the-server)).
 
 Measured on short chats, tok/s over all requests, `--spec auto` (plain decoding in brackets);
 `UD-IQ3_XXS` on the 24-32 GB cards, `UD-IQ2_XXS` on the 16 GB card:
@@ -299,14 +320,19 @@ build of your own is not installed this way. The commands it links:
   the newest kept version older than the installed one). `--check` only says whether there is one:
   it exits 0 when a newer release is out and 1 otherwise, also when the manifest cannot be read or
   is refused, so read its message (`NInferno X is the newest release.` or an error naming the
-  manifest);
+  manifest). Nothing needs stopping first: the update installs beside the running version and
+  keeps it, so running models and `ninferno-ui` go on with the files they started with until you
+  restart them (the update says so). The page's **Update** runs the same update while the models
+  keep serving; its restart then stops them (10 s for each to finish) and starts the new page,
+  where you start them again;
 - `ninferno-kit`, the [measurement kit](docs/maintainer/user-measurement-kit.md).
 
 `ninferno-serve --version` prints the installed version.
 
-To remove it, run the installer with `--uninstall` (`curl -fsSL .../install.sh | sh -s -- --uninstall`;
+To remove it, run the installer with `--uninstall` (`curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh -s -- --uninstall`;
 it asks first unless `--yes` is added). It removes the releases and the command links it made;
-downloaded models stay. `--help` lists the options.
+downloaded and converted models (the Hugging Face cache, `~/.cache/ninferno/converted`) and the
+Hugging Face token stay. `--help` lists the options.
 
 ### 2. Run with the GUI
 
@@ -354,6 +380,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 - [Serving](docs/serving.md), [CLI](docs/cli.md) and [weight conversion](docs/weight-conversion.md)
   list every option; the [performance pages](docs/performance/README.md) show what fits and how
   fast it runs.
+- Something wrong? [Troubleshooting](docs/serving.md#troubleshooting).
+- An app in Docker (Open WebUI) or on another machine: [connect a chat client](docs/serving.md#connect-a-chat-client).
 
 ### 4. Manual settings
 
@@ -365,7 +393,10 @@ draft as more requests run at once), so give `--spec-load` too. Each `L:D` pair 
 requests decoding at once, draft at most `D` tokens deep", and `D` = 0 turns drafting off. For
 example, `--spec mtp --draft-tokens 2 --spec-load 3:1,6:0` drafts 2 tokens with one or two requests,
 1 with three to five, none from six. The startup log prints the table `auto` chose
-(`speculation | ...`); copy it rather than guess.
+(`speculation | ...`); copy it rather than guess. Speculation does not change answer quality: the
+model verifies every drafted token, so greedy output equals `--spec none`'s up to the rounding of a
+batched call, and sampling keeps the model's own distribution
+([how](docs/serving.md#speculative-decoding)). `--spec none` is only slower.
 
 | Flag | Automatic | Set it to |
 |---|---|---|
@@ -500,6 +531,7 @@ NInferno is open source (Apache 2.0). There is a lot to do:
 - [Documentation index](docs/README.md)
 - [Performance by GPU and model](docs/performance/README.md)
 - [The local page (GUI)](docs/ui.md) · [Windows](docs/windows.md) · [HTTP serving](docs/serving.md) · [CLI](docs/cli.md) · [Weight conversion](docs/weight-conversion.md)
+- [Troubleshooting](docs/serving.md#troubleshooting): where the log is, what its lines say, what to put in an issue
 - [Building from source](docs/building.md)
 - [Perplexity evaluation](docs/perplexity.md)
 - [Maintainer documentation](docs/maintainer/) · [Contributing](CONTRIBUTING.md)
