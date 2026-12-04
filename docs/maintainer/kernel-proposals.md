@@ -1421,3 +1421,40 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Open: kept as the correct form; next, the row group's slices as a thread-block
   cluster reducing through distributed shared memory (sm_90+, the ticket below it), and 4x the up
   kernel's warps (a warp a gate row, the stream sum through shared memory).
+
+### AA. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
+- **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
+  prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
+  of 16 rows of a 160M-row engram table (`qwen4_ple_embed` / `_rows` / `_gather`), the gate,
+  norms, dilated causal conv and residual add (`qwen4_ple_post`), and a round's commit
+  (`qwen4_ple_commit`). The two projections (`ple_key` 8192 x 2048, `ple_value` 2048 x 2048,
+  BF16, 42 MB a step) are `ops::linear` calls and are not part of this entry.
+- **Budget, stated before the code** (bytes a call at T = 1 / T = 8, one sequence):
+  - embed: 16 rows x 72 B (IQ4_NL) = 1.2 / 9.2 KB of table reads, 4 / 32 KB written; one node.
+    The table is 11.5 GB, so it lives in mapped pinned host memory (`materializer.cpp` maps it
+    with `cudaHostGetDevicePointer`), and the time is the PCIe round-trip latency, not bytes.
+  - post: weights 3 x 32 KB of norms + 128 KB of conv taps; key 16 KB, value 4 KB, residual 32 KB
+    in and 32 KB out per column; state 288 KB read and 288 KB written (the 9 x 8192 FP32 shift).
+    About 0.9 / 1.5 MB, or 1.0 / 1.6 us of DRAM at 936 GB/s. One cooperative node (one grid
+    barrier between the gate's partial sums and the elementwise conv).
+  - commit (speculative rounds only): at most 9 rows of `u` + 288 KB of state in and out; one node.
+- **Law.** Each kernel reads well under the bytes a microsecond of DRAM moves, so the floor is one
+  graph node plus one dependent latency: the post's grid barrier, and for embed the PCIe read.
+- **Probe** (RTX 3090, PCIe 4.0 x16, 11.52 GB fake IQ4_NL table in `cudaHostAlloc` mapped
+  memory, 16 random rows a token dequantized to FP32, a 20-node graph chain; empty node 0.65 us):
+  zero-copy 3.1 / 5.8 / 28.8 / 906 us at T 1 / 8 / 64 / 2048, against 2.1 / 2.1 / 2.8 / 31 us
+  from a device-resident table and 5.8 / 7.0 / 24.8 / 940 us for a host gather plus one H2D copy.
+  The zero-copy time follows PCIe read requests and their latency, not bytes: 64 B and 128 B rows
+  cost the same as 72 B ones. A 64 MB address window takes ~30 % off, so TLB misses are a minor
+  term; transparent huge pages behind `cudaHostRegister` change nothing. `ulimit -l` (8 MB) does
+  not bind CUDA pinning (21.5 GiB as root, 10.8 GiB as an unprivileged user); an impossible pin
+  returns `cudaErrorMemoryAllocation`.
+- **Placement.** Zero-copy from pinned host memory, with the embed launched on a forked graph
+  branch at the step's start and joined before layer 1's post. This hides its 3-6 us behind the
+  token embedding and layer 0. The fallback, used when pinning fails, gathers on the host into pinned
+  staging, makes one H2D copy and runs `qwen4_ple_gather` over the compact rows. It cannot serve
+  an in-graph draft chain, whose tokens exist only on the device.
+- **Prediction (frozen before the first timing):** embed at the probe's zero-copy times; post
+  2.5-4 us at T 1-8 (node + barrier + ~1.5 MB); commit 1.5-2.5 us.
+- **A/B.** Not run: the kernels are new.
+- **Decision.** Open until the family's e2e numbers against llama.cpp.
