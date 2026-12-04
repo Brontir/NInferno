@@ -1131,11 +1131,12 @@ int main() {
     // the depth falls (a table is clipped to its running minimum). From theory, not read back from
     // the product's tables: C x (k + 1) verify rows are priced at C = 2..kPricedStreams (8)
     // streams up to kVerifyColumnRows (64), past 8 rows at their tiles' rows (#795); a DFlash
-    // choice's block (16 rows) is not priced at 2 streams at all, which holds a profile with one at
-    // plain from 2. Gemma's 2:3,5:2,9:0 is that computed result: a depth-3 round verifies 8, 12 and
-    // 16 rows at 2 to 4 streams (8, 16 and 16 of tiles) and gains there; at 5 streams its 20 rows
-    // are 32 of tiles, and depth 2's 15 rows (16 of tiles) gain more; 9 streams are past the
-    // priced counts (plain). It is a computed result, not a measurement.
+    // choice is priced from 2 streams at its k + 1 columns a stream (DECISIONS 107; before it, its
+    // block was not priced there and held the 9B's profile at plain from 2: 2:0, now 2:3,9:0, the
+    // test's own run of the price). Gemma's 2:3,5:2,9:0 is that computed result: a depth-3 round
+    // verifies 8, 12 and 16 rows at 2 to 4 streams (8, 16 and 16 of tiles) and gains there; at 5
+    // streams its 20 rows are 32 of tiles, and depth 2's 15 rows (16 of tiles) gain more; 9 streams
+    // are past the priced counts (plain). It is a computed result, not a measurement.
     {
         const auto no_counts = [](sp::MeasuredPair pair) {
             for (auto& m : pair.tune.measurements) { m.graph_kernels = m.graph_rounds = 0; }
@@ -1146,7 +1147,7 @@ int main() {
         const sp::GpuKey small = card("ad106:34sm", "ad106", "sm89", 89, 34, 2535, 288);
         const sp::GpuKey large = card("ad102:128sm", "ad102", "sm89", 89, 128, 2520, 1008);
         for (const auto& [target, expected] :
-             {std::pair<std::string, const char*>{std::string(kQ9), "2:0"},
+             {std::pair<std::string, const char*>{std::string(kQ9), "2:3,9:0"},
               std::pair<std::string, const char*>{gemma, "2:3,5:2,9:0"}}) {
             // With the registry's kernel counts (the launch term in both rounds) the tables are the
             // same; without them the scale below is the round cost's own ratio.
