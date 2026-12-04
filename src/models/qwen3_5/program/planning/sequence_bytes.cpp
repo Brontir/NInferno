@@ -591,10 +591,6 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
     switch (shape.family) {
     case StateFamily::Qwen35:
     case StateFamily::Qwen4:
-        // Qwen4's QSA attention (ninferno/ops/qwen4_qsa.h) reads BF16 planes only.
-        if (shape.family == StateFamily::Qwen4 && options.kv_cache != KvCacheStorage::BFloat16) {
-            throw std::invalid_argument("Qwen4 keeps keys and values in BF16 (--kv-dtype bf16)");
-        }
         if (options.sliding_kv_cache != KvCacheStorage::BFloat16) {
             throw std::invalid_argument(
                 "Qwen 3.5 has no sliding-window layers (--sliding-kv-dtype is for their rings)");
