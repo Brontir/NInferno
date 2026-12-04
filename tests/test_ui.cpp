@@ -564,7 +564,10 @@ void test_catalog() {
     }
     check(qwen4 != nullptr, "Qwen4 35B listed");
     if (qwen4 != nullptr) {
-        check(speculation_plan(qwen4->id, gb202).profile == "own", "Qwen4: 5090 own profile");
+        const auto q4spec = speculation_plan(qwen4->id, gb202);
+        check(q4spec.profile == "own", "Qwen4: 5090 own profile");
+        check(q4spec.drafters == std::vector<std::string>{"mtp"},
+              "Qwen4: the chip names only the drafter its profiles run (MTP, not DFlash2)");
         const SizeTable q4_sizes{
             {size_key("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q4_K_M"), 35'200'000'000ULL},
             {size_key("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ3_XXS"), 28'700'000'000ULL},
