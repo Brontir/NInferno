@@ -284,10 +284,7 @@ OJson draft_config(const OJson& raw, const OJson& target, const std::string& bac
     if (!causal.is_boolean()) { throw std::runtime_error(backend + ".is_causal must be boolean"); }
     fixed(raw, "hidden_size", target["hidden_size"], backend);
     fixed(raw, "vocab_size", target["vocab_size"], backend);
-    // RadixArk's Qwen4 DFlash2 records null: the taps below are checked against the target alone.
-    if (present(member(raw, "num_target_layers"))) {
-        fixed(raw, "num_target_layers", target["num_hidden_layers"], backend);
-    }
+    fixed(raw, "num_target_layers", target["num_hidden_layers"], backend);
     OJson result            = OJson::object();
     result["architectures"] = OJson::array({architecture});
     result["model_type"]    = "qwen3";
