@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "spec/round_cost.h"
 
 #include "core/generation.h"
@@ -265,7 +266,9 @@ std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& confi
     if (streams < 1 || speedup <= 0) { return std::nullopt; }
     if (streams == 1) { return speedup; }
     const auto d = facts.drafters.find(mode_name(config.mode));
-    if (d != facts.drafters.end() &&
+    // EXPERIMENT (#1337, not for merge): NINFERNO_EXP_DRAFT_JOINT prices the drafter's block at
+    // C >= 2 as round_price does (its bytes once, its rows' operations), to examine that price.
+    if (d != facts.drafters.end() && std::getenv("NINFERNO_EXP_DRAFT_JOINT") == nullptr &&
         streams * d->second.rows > std::max(kPricedVerifyRows, d->second.rows)) {
         return std::nullopt;
     }
