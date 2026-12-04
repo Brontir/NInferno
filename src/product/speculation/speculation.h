@@ -288,6 +288,10 @@ struct HeadPrice {
 // other_kinds: this model's lab measurement, its rounds priced by this card's facts) where that
 // measured one, else the subject's own.
 [[nodiscard]] const spec::Profile& head_priced_profile(const SpeculationSubject& subject);
+// The same for any drafter mode (#1337): the profile that measured `mode` (in its measurements or
+// as a choice it made), the subject's own first, else the subject's own.
+[[nodiscard]] const spec::Profile& drafter_priced_profile(const SpeculationSubject& subject,
+                                                          spec::Mode mode);
 
 // The served MTP head's gain over plain decode at `streams` active streams, from `priced`
 // (head_priced_profile): the depth its load table runs there (the table's last bound at or below
@@ -312,7 +316,12 @@ pool_head_gain(const spec::Profile& priced, const ServedSpeculation& head, std::
 // mix (pool_head_price: the head's load table's gain at each number of active streams,
 // pool_head_gain, against plain decode's, under the plain step's price, plain_step_price; both
 // from head_priced_profile; unpriced, the four fifths of plain decode's contexts that ruled before
-// #777), else plain decode. One context always fits a drafter, so a server of one request never
+// #777), else plain decode. The served drafter itself (`drafted`, any mode: the model's MTP or a
+// separate DFlash) is priced the same way over its own pool (`drafted_pool`), from the profile that
+// measured its mode (drafter_priced_profile), and stays where that pays (#1337: RTX 3060,
+// Qwen3.5-9B at 32K x 8: dflash K=7 leaves 4.7 of 8 contexts, which hold every short chat; forced,
+// 308.7 tok/s at C8 and 255.4 at C4 against plain decode's 278.6 and 192.6, which the rule served
+// when it weighed only an MTP). One context always fits a drafter, so a server of one request never
 // loses it. `plain_pool` is called only inside the rule's range, `head_pool` only when plain decode
 // holds more; each builds or plans its configuration as `fits` above does. `head_pool` sets the
 // head's `engine.load` to the table its build runs (a --spec-load table, bounds moved to captured
@@ -325,7 +334,10 @@ struct PoolDecision {
     // The head pool's tokens/s over plain decode's at the mix (HeadPrice::over_plain), where the
     // head fits and both are priced.
     std::optional<double> head_price;
-    // What the rule weighed beside plain decode (the head, the running MTP), for the start's log.
+    // Whose pool head_price is ("the MTP head", or the running drafter's label: "dflash:7").
+    std::string priced;
+    // What the rule weighed beside plain decode (the head, the running drafter), for the start's
+    // log.
     std::string weighed;
 };
 
