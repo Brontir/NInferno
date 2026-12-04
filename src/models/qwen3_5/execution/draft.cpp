@@ -333,7 +333,7 @@ void prepare_dynamic_branch(ExecutionCore& execution, const Tensor& residual, co
     const int width = residual.ne[1], batch = residual.ne[2];
     WorkspaceArena scratch(execution.work.alloc_bytes(
         ops::rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
-            weights.kernel_projection.weight.qtype, width, width, batch, batch)));
+            weights.kernel_projection.weight.qtype, width, width, batch, batch, residual.ne[0])));
     ops::rmsnorm_dynamic_grouped_conv_prepare(
         residual, norm, eps, weights.base_kernel, weights.kernel_projection.weight, branch.prepared,
         branch.finish_delta, scratch, execution.device.stream);
@@ -346,7 +346,7 @@ void finish_dynamic_branch(ExecutionCore& execution, const Tensor& input,
     const int width = input.ne[1], batch = input.ne[2];
     WorkspaceArena scratch(
         execution.work.alloc_bytes(ops::linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
-            projection.weight.qtype, input.ne[0], width, width, batch, batch)));
+            projection.weight.qtype, input.ne[0], width, width, batch, batch, residual.ne[0])));
     ops::linear_dynamic_grouped_conv_add(input, projection.weight, weights.base_kernel,
                                          finish_delta, residual, scratch, execution.device.stream);
 }
