@@ -729,8 +729,9 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             (void)cudaDeviceSynchronize();
             const double without = free_mib();
             engine_              = std::make_unique<ninferno::Engine>(engine_options);
-            std::fprintf(stderr, "EXP rebuild %d: free %.0f MiB with, %.0f destroyed, %.0f rebuilt%c", i + 1,
-                         with, without, free_mib(), 10);
+            std::fprintf(stderr,
+                         "EXP rebuild %d: free %.0f MiB with, %.0f destroyed, %.0f rebuilt%c",
+                         i + 1, with, without, free_mib(), 10);
         }
     }
     // The prefill chunk an automatic fit narrowed to fit the served context. Whether the drafter
