@@ -495,7 +495,7 @@ void update_now(bool from_page) {
         DeleteFileW(status_path().c_str());
         try {
             const Manifest manifest = read_manifest();
-            bool comparable = false;
+            bool comparable         = false;
             if (!version_less(NINFERNO_VERSION, manifest.version, comparable)) {
                 status("done " + std::string(NINFERNO_VERSION) + " (the newest)");
                 g_launcher.updating = false;
@@ -535,7 +535,7 @@ void check_updates(bool said_by_user) {
     std::thread([said_by_user] {
         try {
             const Manifest manifest = read_manifest();
-            bool comparable = false;
+            bool comparable         = false;
             const bool newer = version_less(NINFERNO_VERSION, manifest.version, comparable) && comparable;
             bool required    = false;
             if (!manifest.min_version.empty()) {
@@ -687,7 +687,23 @@ int run_update_request() {
         COPYDATASTRUCT data{1, 0, nullptr};
         SendMessageW(launcher, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data));
     } else {
-        // No launcher: this process updates (it is not inside a distribution that stops).
+        // No launcher: this process updates (it is not inside a distribution that stops), to a
+        // newer release than the one installed only: the newest one installed again would download
+        // its 2 GB archive once more. The installed release (the uninstall entry's version), not
+        // this program's: a downloaded NInferno-Setup.exe --update may be newer or older than the
+        // installation it updates. Nothing installed: the install goes ahead.
+        try {
+            const Manifest manifest = read_manifest();
+            const std::string have  = installed_version();
+            bool comparable         = false;
+            if (!have.empty() && !version_less(have, manifest.version, comparable) && comparable) {
+                say("done " + have + " (the newest)");
+                return 0;
+            }
+        } catch (const std::exception& error) {
+            say(std::string("failed: ") + error.what());
+            return 1;
+        }
         std::thread([] { run_quiet_install(false, false); }).detach();
     }
     // Follow update.status until it says done or failed (or until this process ends with the
