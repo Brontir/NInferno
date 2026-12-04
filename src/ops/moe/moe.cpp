@@ -1432,6 +1432,7 @@ bool frt_fork_after() {
     static const bool v = std::getenv("NINFERNO_FRT_FORK_AFTER") != nullptr;
     return v;
 }
+
 bool frt_route() {
     static const bool v = std::getenv("NINFERNO_FRT_NO_ROUTE") == nullptr;
     return v;
