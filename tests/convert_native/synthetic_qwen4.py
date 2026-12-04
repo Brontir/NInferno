@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""A small Hugging Face Qwen4 checkpoint (Qwen/Qwen4-35B-A3B-FP8's layout: BF16, block-scaled FP8
+experts, the FP8 n-gram table in shards under one scale, int64 hash constants, the tokenizer in
+tokenizer-compat/) converted by ninferno-convert: the artifact's names, its config, and the values
+the conversion folds (norms 1 + w except the GDN norm, down / inject stacked, index_qk_proj split,
+the MTP fc halves by columns, the table times its scale as q8_g32_fp16).
+
+usage: synthetic_qwen4.py NINFERNO_CONVERT [REPOSITORY]   (exit 77: numpy/torch missing)
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+try:
+    import numpy as np
+    import torch
+except ImportError:
+    sys.exit(77)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from synthetic_gemma4 import VOCAB, resources  # noqa: E402
+from artifact_directory import directory  # noqa: E402
+
+H, LAYERS, HEADS, KV, HD = 128, 4, 2, 1, 64
+NK, DK, NV, DV, TAPS = 2, 32, 4, 32, 4
+EXPERTS, TOP, FFN, SHARED = 4, 2, 128, 128
+STREAMS, RANK = 4, 32
+IHEADS, IDIM, RATIO = 2, 32, 4
+NGRAM, PER, PLE_TAPS = 3, 2, 4
+PLE_HEADS = (NGRAM - 1) * PER
+PLE_DIM = H // PLE_HEADS
+SHARD_ROWS = (50, 50)
+HC = STREAMS * H
+TYPES = ["linear_attention", "linear_attention", "linear_attention", "full_attention"]
+
+
+def bf16(values):
+    return torch.from_numpy(np.ascontiguousarray(values, np.float32)).to(torch.bfloat16)
+
+
+class Checkpoint:
+    def __init__(self, rng):
+        self.rng = rng
+        self.tensors = {}  # name -> (dtype, shape, bytes)
+        self.values = {}   # name -> float32 values as the checkpoint stores them
+
+    def put(self, name, dtype, shape, data):
+        self.tensors[name] = (dtype, list(shape), data)
+
+    def bf16(self, name, shape, scale=0.05):
+        values = bf16(self.rng.normal(0, scale, shape)).float().numpy()
+        self.put(name, "BF16", shape, bf16(values).view(torch.int16).numpy().tobytes())
+        self.values[name] = values
+
+    def f32(self, name, shape, scale=0.05):
+        values = self.rng.normal(0, scale, shape).astype(np.float32)
+        self.put(name, "F32", shape, values.tobytes())
+        self.values[name] = values
+
+    def fp8(self, name, shape):
+        values = torch.from_numpy(self.rng.normal(0, 1, shape).astype(np.float32)).to(torch.float8_e4m3fn)
+        self.put(name, "F8_E4M3", shape, values.view(torch.uint8).numpy().tobytes())
+        self.values[name] = values.float().numpy()
+
+    def i64(self, name, values):
+        array = np.asarray(values, np.int64)
+        self.put(name, "I64", array.shape, array.tobytes())
+
+    def save(self, root: Path, config: dict):
+        root.mkdir(parents=True)
+        header, blobs, offset = {}, [], 0
+        for name in sorted(self.tensors):
+            dtype, shape, data = self.tensors[name]
+            header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [offset, offset + len(data)]}
+            blobs.append(data)
+            offset += len(data)
+        encoded = json.dumps(header).encode()
+        encoded += b" " * (-len(encoded) % 8)
+        (root / "model.safetensors").write_bytes(struct.pack("<Q", len(encoded)) + encoded + b"".join(blobs))
+        (root / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
+        # The tokenizers-library files under tokenizer-compat/, a tiktoken config at the top.
+        compat = root / "tokenizer-compat"
+        compat.mkdir()
+        resources(compat)
+        shutil.move(str(compat / "generation_config.json"), str(root / "generation_config.json"))
+        (root / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "TikTokenTokenizer"}),
+                                                    encoding="utf-8")
+
+
+def mixer(c: Checkpoint, prefix: str, head: bool):
+    c.bf16(prefix + "hc_norm.weight", [HC])
+    c.bf16(prefix + "input_mix_weight_down.weight", [RANK, HC])
+    c.bf16(prefix + "input_mix_weight_up.weight", [HC, RANK])
+    if not head:
+        c.bf16(prefix + "block_inject_weight.weight", [STREAMS, HC])
+
+
+def block(c: Checkpoint, s: str, attends: bool, ple: bool):
+    mixer(c, s + "attn_hyper_connection.", False)
+    mixer(c, s + "mlp_hyper_connection.", False)
+    if attends:
+        a = s + "self_attn."
+        c.bf16(a + "q_proj.weight", [2 * HEADS * HD, H])
+        c.bf16(a + "k_proj.weight", [KV * HD, H])
+        c.bf16(a + "v_proj.weight", [KV * HD, H])
+        c.bf16(a + "o_proj.weight", [H, HEADS * HD])
+        c.bf16(a + "q_norm.weight", [HD])
+        c.bf16(a + "k_norm.weight", [HD])
+        c.bf16(a + "indexer.index_qk_proj.weight", [(IHEADS + 1) * IDIM, H])
+        c.bf16(a + "indexer.q_layernorm.weight", [IDIM])
+        c.bf16(a + "indexer.k_layernorm.weight", [IDIM])
+    else:
+        l = s + "linear_attn."
+        ch = 2 * NK * DK + NV * DV
+        c.bf16(l + "in_proj_qkv.weight", [ch, H])
+        c.bf16(l + "in_proj_z.weight", [NV * DV, H])
+        c.bf16(l + "in_proj_a.weight", [NV, H])
+        c.bf16(l + "in_proj_b.weight", [NV, H])
+        c.bf16(l + "conv1d.weight", [ch, 1, TAPS])
+        c.f32(l + "A_log", [NV])
+        c.f32(l + "dt_bias", [NV])
+        c.f32(l + "norm.weight", [DV])
+        c.bf16(l + "out_proj.weight", [H, NV * DV])
+    if ple:
+        e = s + "ple."
+        c.bf16(e + "key_proj.weight", [HC, H])
+        c.bf16(e + "value_proj.weight", [H, H])
+        for norm in ("norm_key", "norm_query", "norm_conv"):
+            c.bf16(e + norm + ".weight", [HC])
+        c.bf16(e + "conv1d.weight", [HC, 1, PLE_TAPS])
+        t = e + "ple_embedding."
+        for i, rows in enumerate(SHARD_ROWS):
+            c.fp8(t + f"ngram_embedding.shard_{i}.weight", [rows, PLE_DIM])
+        c.put(t + "ngram_embedding.weight_scale", "BF16", [1],
+              bf16([0.0625]).view(torch.int16).numpy().tobytes())
+        c.i64(t + "layer_multipliers", [1, 1000003, 999999937])
+        c.i64(t + "ngram_heads_offsets", [25 * h for h in range(PLE_HEADS)])
+        c.i64(t + "ngram_heads_vocab_sizes", [25] * PLE_HEADS)
+    m = s + "mlp."
+    c.bf16(m + "gate.weight", [EXPERTS, H])
+    c.bf16(m + "shared_expert_gate.weight", [1, H])
+    for e in range(EXPERTS):
+        x = m + f"experts.{e}."
+        for role, shape in (("gate_proj", [FFN, H]), ("up_proj", [FFN, H]), ("down_proj", [H, FFN])):
+            c.fp8(x + role + ".weight", shape)
+            c.put(x + role + ".weight_scale_inv", "F32", [1, 1], np.asarray([[0.01]], np.float32).tobytes())
+    for role, shape in (("gate_proj", [SHARED, H]), ("up_proj", [SHARED, H]), ("down_proj", [H, SHARED])):
+        c.bf16(m + "shared_expert." + role + ".weight", shape)
+
+
+def build(root: Path) -> Checkpoint:
+    c = Checkpoint(np.random.default_rng(7))
+    t = "model.language_model."
+    c.bf16(t + "embed_tokens.weight", [VOCAB, H])
+    c.bf16("lm_head.weight", [VOCAB, H])
+    mixer(c, t + "hyper_connection_mixer.", True)
+    for i, kind in enumerate(TYPES):
+        block(c, t + f"layers.{i}.", kind == "full_attention", i == 1)
+    c.bf16("mtp.fc_embedding.weight", [H, H])
+    c.bf16("mtp.fc_hidden.weight", [H, H])
+    c.bf16("mtp.pre_fc_norm_embedding.weight", [H])
+    c.bf16("mtp.pre_fc_norm_hidden.weight", [HC])
+    mixer(c, "mtp.hyper_connection_mixer.", True)
+    block(c, "mtp.layers.0.", True, False)
+    text = {
+        "model_type": "qwen4_moe_text", "hidden_size": H, "num_hidden_layers": LAYERS,
+        "layer_types": TYPES, "num_attention_heads": HEADS, "num_key_value_heads": KV, "head_dim": HD,
+        "max_position_embeddings": 65536, "vocab_size": VOCAB, "rms_norm_eps": 1e-6,
+        "rope_parameters": {"rope_type": "default", "rope_theta": 10000000, "partial_rotary_factor": 0.25,
+                            "mrope_section": [3, 3, 2], "mrope_interleaved": True},
+        "linear_num_key_heads": NK, "linear_key_head_dim": DK, "linear_num_value_heads": NV,
+        "linear_value_head_dim": DV, "linear_conv_kernel_dim": TAPS,
+        "num_experts": EXPERTS, "num_experts_per_tok": TOP, "moe_intermediate_size": FFN,
+        "shared_expert_intermediate_size": SHARED, "hidden_act": "silu", "attention_bias": False,
+        "tie_word_embeddings": False, "output_gate_type": "sigmoid", "mtp_num_hidden_layers": 1,
+        "hc_count": STREAMS, "hc_lowrank": RANK, "indexer_n_heads": IHEADS, "indexer_head_dim": IDIM,
+        "indexer_budget": 64, "indexer_compress_ratio": RATIO, "ngram_size": NGRAM,
+        "heads_per_ngram": PER, "ple_conv_kernel_size": PLE_TAPS, "ple_embed_dim": H,
+        "ple_layer_ids": [2], "split_ngram_parts": len(SHARD_ROWS), "eos_token_id": 2,
+    }
+    config = {"architectures": ["Qwen4MoeForConditionalGeneration"], "model_type": "qwen4_moe",
+              "image_token_id": 3, "tie_word_embeddings": False, "text_config": text,
+              "quantization_config": {"quant_method": "fp8", "activation_scheme": "dynamic",
+                                      "weight_block_size": [128, 128]}}
+    c.save(root, config)
+    return c
+
+
+def values_of(value, objects, data, offset, parameter):
+    from tools.artifact.codecs.direct import decode_direct
+    from tools.artifact.codecs.row_split import dequantize_row_split
+    b = value["bindings"][parameter]
+    parts = b["parts"] if "parts" in b else [{"object": b["object"], "range": b.get("range")}]
+    out = []
+    for p in parts:
+        o = objects[p["object"]]
+        words = data[offset + o["offset"]:offset + o["offset"] + o["bytes"]]
+        if o["format"] in ("bf16", "fp32"):
+            full = decode_direct(words, o["format"], o["shape"]).float().numpy().reshape(-1)
+        else:
+            full = dequantize_row_split(words, o["format"], o["shape"], dtype=torch.float32).numpy().reshape(-1)
+        begin, end = p.get("range") or (0, full.size)
+        out.append(full[begin:end])
+    return np.concatenate(out), [objects[p["object"]]["format"] for p in parts]
+
+
+def main() -> int:
+    native = Path(sys.argv[1]).resolve()
+    repository = Path(sys.argv[2] if len(sys.argv) > 2 else Path(__file__).resolve().parents[2])
+    errors = []
+    with tempfile.TemporaryDirectory(prefix="ninferno-qwen4-") as tmp:
+        root = Path(tmp) / "hf"
+        c = build(root)
+        out = Path(tmp) / "qwen4.ninferno"
+        run = subprocess.run([str(native), f"--model={root}", f"--out={out}", "--components=text,mtp"],
+                             cwd=repository, capture_output=True, text=True)
+        if run.returncode:
+            print("conversion failed\n" + run.stderr[-3000:])
+            return 1
+        value, objects, data, offset = directory(out)
+        config = value["components"]["text"]["config"]
+        for key, want in (("model_type", "qwen4_moe_text"), ("hc_low_rank", RANK), ("index_topk", 64),
+                          ("compress_ratios", [0, 0, 0, RATIO, RATIO]), ("ple_layers", [1]),
+                          ("ple_table_rows", sum(SHARD_ROWS)), ("ple_dim", PLE_DIM),
+                          ("ple_eos_token_id", 2), ("ple_image_token_id", 3),
+                          ("ple_head_offsets", [0, 25, 50, 75]),
+                          ("ple_layer_multipliers", [1, 1000003, 999999937]),
+                          ("linear_output_gate", "sigmoid")):
+            if config.get(key) != want:
+                errors.append(f"config {key}: {config.get(key)} != {want}")
+        names = set(value["bindings"])
+        for name in ("text/token_embedding", "text/output_head", "text/hc_head/down", "text/ple_table",
+                     "text/layers/1/ple/convolution", "text/layers/3/indexer/query",
+                     "text/layers/0/gdn/a_log", "text/layers/0/moe/experts/3/down",
+                     "mtp/input_projection", "mtp/hc_head/up", "mtp/layers/0/indexer/key_norm"):
+            if name not in names:
+                errors.append(f"missing parameter {name}")
+        if "text/ple_table_scale" in names:
+            errors.append("an HF table keeps no scale parameter")
+
+        def check(parameter, want, what, tolerance=0.0):
+            got, formats = values_of(value, objects, data, offset, parameter)
+            want = np.asarray(want, np.float32).reshape(-1)
+            if got.shape != want.shape:
+                errors.append(f"{what}: {got.shape} != {want.shape} ({formats})")
+                return
+            gap = float(np.abs(got - want).max())
+            if gap > tolerance:
+                errors.append(f"{what}: off by {gap} ({formats})")
+
+        t = "model.language_model."
+        v = c.values
+        check("text/hc_head/norm", 1 + v[t + "hyper_connection_mixer.hc_norm.weight"], "hc norm 1 + w")
+        check("text/layers/0/gdn/norm", v[t + "layers.0.linear_attn.norm.weight"], "gdn norm as stored")
+        check("text/layers/3/attention/query_norm", 1 + v[t + "layers.3.self_attn.q_norm.weight"],
+              "q_norm 1 + w")
+        check("text/layers/1/ple/norm_conv", 1 + v[t + "layers.1.ple.norm_conv.weight"], "ple norm 1 + w")
+        check("mtp/hidden_norm", 1 + v["mtp.pre_fc_norm_hidden.weight"], "mtp hidden norm 1 + w")
+        check("text/layers/3/indexer/key_norm", 1 + v[t + "layers.3.self_attn.indexer.k_layernorm.weight"],
+              "indexer norm 1 + w")
+        a = t + "layers.3.attn_hyper_connection."
+        check("text/layers/3/hc_attention/down_inject",
+              np.concatenate([v[a + "input_mix_weight_down.weight"], v[a + "block_inject_weight.weight"]]),
+              "down / inject stacked")
+        qk = v[t + "layers.3.self_attn.indexer.index_qk_proj.weight"]
+        check("text/layers/3/indexer/query", qk[:IHEADS * IDIM], "indexer query rows")
+        check("text/layers/3/indexer/key", qk[IHEADS * IDIM:], "indexer key rows")
+        check("mtp/input_projection",
+              np.concatenate([v["mtp.fc_embedding.weight"], v["mtp.fc_hidden.weight"]], axis=1),
+              "mtp fc halves by columns")
+        check("text/layers/0/gdn/convolution",
+              np.transpose(v[t + "layers.0.linear_attn.conv1d.weight"], (2, 0, 1)), "gdn conv taps-major")
+        table = np.concatenate([v[t + f"layers.1.ple.ple_embedding.ngram_embedding.shard_{i}.weight"]
+                                for i in range(len(SHARD_ROWS))]) * 0.0625
+        groups = np.abs(table.reshape(-1, 32)).max(axis=1, keepdims=True)
+        bound = float((groups * (1.0 / 127 + 2.0 ** -8)).max()) + 1e-6
+        check("text/ple_table", table, "engram table times its scale (q8)", bound)
+        _, formats = values_of(value, objects, data, offset, "text/ple_table")
+        if formats != ["q8_g32_fp16"]:
+            errors.append(f"engram table stored as {formats}, not q8_g32_fp16")
+        resources_of = json.dumps(value["components"]["text"].get("resources", {}))
+        if "tokenizer" not in resources_of:
+            errors.append("no tokenizer resources")
+    for e in errors:
+        print(e)
+    if not errors:
+        print("synthetic qwen4 OK")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -144,6 +144,9 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 - **HC residual**: FP32 `[hc x hidden, widest call, 2]` (a ping-pong pair; widest call = the
   prefill chunk or every lane's round), in the workspace arena (workspace_plan.cpp), not a
   persistent buffer.
+- **Program hidden**: the whole residual, `hc x hidden` = 8192 BF16 a column (prefill and round
+  hidden buffers, the StateImage continuation hidden: the MTP head reads every stream);
+  StateShape::hidden is that width in the plan and at the start.
 - **N-gram predecessors**: two tokens a slot in the execution's own device buffer, rewritten from
   the host tokens at every prefill chunk end (no StateImage plane).
 - **Engram table**: on the Device when the plan still serves a useful context beside it
