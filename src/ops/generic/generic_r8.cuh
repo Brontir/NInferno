@@ -131,7 +131,7 @@ __global__ __launch_bounds__(S::kThreads) void r8_kernel(GemmArgs a, W4a8Activat
     // codec of kGroup blocks a lane (Q6_K: 4) spread the lanes kGroup words apart, and every
     // 128-bit shared load took kGroup times the wavefronts: the L1 datapath bound at T 2-4
     // (#1248, RTX 3090 q6k w4r1 T 4: L1/TEX 88 %, 1.97x its T 1 time).
-    const auto slot = [groups](int kb) { return (kb % kGroup) * groups + kb / kGroup; };
+    const auto slot  = [groups](int kb) { return (kb % kGroup) * groups + kb / kGroup; };
     auto* x_lo       = reinterpret_cast<uint4*>(r8_shared);
     auto* x_hi       = x_lo + NT * blocks;
     auto* x_scale    = reinterpret_cast<float*>(x_hi + NT * blocks);
@@ -194,10 +194,10 @@ __global__ __launch_bounds__(S::kThreads) void r8_kernel(GemmArgs a, W4a8Activat
             w4a8_load_block(x + static_cast<std::int64_t>(token) * a.ldx + b * 32, v);
             w4a8_quantize_block(v, words, scale, qsum);
         }
-        const int at  = token * blocks + slot(b);
-        x_lo[at]      = make_uint4(words[0], words[1], words[2], words[3]);
-        x_hi[at]      = make_uint4(words[4], words[5], words[6], words[7]);
-        x_scale[at]   = scale;
+        const int at = token * blocks + slot(b);
+        x_lo[at]     = make_uint4(words[0], words[1], words[2], words[3]);
+        x_hi[at]     = make_uint4(words[4], words[5], words[6], words[7]);
+        x_scale[at]  = scale;
         if constexpr (C::kMin) x_sum[at] = scale * static_cast<float>(qsum);
     }
     if constexpr (!kPre) __syncthreads();
