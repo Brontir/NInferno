@@ -14,6 +14,70 @@ namespace {
 constexpr std::int32_t kChainRows      = 32;
 constexpr std::int32_t kChainSequences = 8;
 
+// The aux row of a slot (bytes from its start): the token history (2 I32), then from byte 256 the
+// tails' keys (layer l: 128 x 4 BF16 at 256 + 1024 l), then their positions (layer l: 3 I32 at
+// 256 + 1024 L + 12 l), L the bound QSA layers.
+constexpr std::size_t kAuxKeys  = 256;
+constexpr std::size_t kTailKeyB = 128 * 4 * 2;
+
+struct SyncArgs {
+    float* plane;
+    std::int64_t slot_stride; // floats
+    std::int64_t aux_offset;  // floats
+    const std::int32_t* slots;
+    const std::int32_t* rows;
+    std::int32_t* tokens;
+    std::byte* tails;
+    std::size_t layer_bytes;
+    std::size_t key_bytes; // a layer's keys block (aligned), then its [3, rows], then its [1, rows]
+    std::size_t pos_bytes;
+    int layers; // synced (the trunk's)
+    int bound_layers;
+    int axes;
+};
+
+template <bool Store>
+__global__ void state_sync_kernel(SyncArgs a) {
+    const int b    = blockIdx.x;
+    const int slot = a.slots[b];
+    const int row  = a.rows[b];
+    if (slot < 0 || row < 0) { return; }
+    auto* aux =
+        reinterpret_cast<std::byte*>(a.plane + std::int64_t(slot) * a.slot_stride + a.aux_offset);
+    auto* aux_tokens = reinterpret_cast<std::int32_t*>(aux);
+    if (threadIdx.x < 2) {
+        if constexpr (Store) {
+            aux_tokens[threadIdx.x] = a.tokens[2 * slot + threadIdx.x];
+        } else {
+            a.tokens[2 * slot + threadIdx.x] = aux_tokens[threadIdx.x];
+        }
+    }
+    auto* aux_pos = reinterpret_cast<std::int32_t*>(aux + kAuxKeys + kTailKeyB * a.bound_layers);
+    for (int l = 0; l < a.layers; ++l) {
+        std::byte* layer = a.tails + std::size_t(l) * a.layer_bytes;
+        auto* keys       = reinterpret_cast<std::uint32_t*>(layer + std::size_t(row) * kTailKeyB);
+        auto* aux_keys   = reinterpret_cast<std::uint32_t*>(aux + kAuxKeys + kTailKeyB * l);
+        for (int i = threadIdx.x; i < int(kTailKeyB / 4); i += blockDim.x) {
+            if constexpr (Store) {
+                aux_keys[i] = keys[i];
+            } else {
+                keys[i] = aux_keys[i];
+            }
+        }
+        auto* pos3 = reinterpret_cast<std::int32_t*>(layer + a.key_bytes) + 3 * row;
+        auto* pos1 = reinterpret_cast<std::int32_t*>(layer + a.key_bytes + a.pos_bytes) + row;
+        if (threadIdx.x < 3) {
+            std::int32_t* p = aux_pos + 3 * l + threadIdx.x;
+            if constexpr (Store) {
+                *p = a.axes == 3 ? pos3[threadIdx.x] : pos1[0];
+            } else {
+                pos3[threadIdx.x] = *p;
+                if (threadIdx.x == 0) { pos1[0] = *p; }
+            }
+        }
+    }
+}
+
 __global__ void gdn_gating_kernel(const __nv_bfloat16* ba, const float* a_log, const float* dt_bias,
                                   float* g, float* beta, int heads, int tokens) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -196,16 +260,33 @@ Qwen4RuntimeState& qwen4_runtime_state() {
     return state;
 }
 
-void qwen4_bind_state(const Tensor& conv_history, std::int32_t qsa_layers,
-                      std::int32_t table_rows) {
-    auto& state = qwen4_runtime_state();
-    if (conv_history.data == state.conv_history.data && state.storage.p != nullptr) { return; }
-    if (conv_history.dtype != DType::FP32 || conv_history.ne[0] % 4 != 0) {
-        throw std::invalid_argument("Qwen4 PLE history plane must be FP32 [channels, rows, slots]");
+void qwen4_bind_state(const Tensor& plane, std::int32_t conv_rows, std::int32_t trunk_layers,
+                      std::int32_t mtp_layers, std::int32_t table_rows) {
+    auto& state                   = qwen4_runtime_state();
+    const Tensor& conv_history    = plane;
+    const std::int32_t qsa_layers = trunk_layers + mtp_layers;
+    if (plane.data == state.conv_history.data && state.storage.p != nullptr &&
+        plane.ne[0] == state.conv_history.ne[0] && plane.ne[1] == state.conv_history.ne[1] &&
+        plane.ne[2] == state.conv_history.ne[2] && conv_rows == state.conv_rows &&
+        trunk_layers == state.trunk_layers &&
+        qsa_layers == static_cast<std::int32_t>(state.tail_keys.size()) &&
+        table_rows == state.tail_rows) {
+        return;
+    }
+    if (plane.dtype != DType::FP32 || plane.ne[0] % 4 != 0 || plane.ne[1] != conv_rows + 1 ||
+        conv_rows < 0 || trunk_layers < 0 || mtp_layers < 0) {
+        throw std::invalid_argument(
+            "Qwen4 state plane must be FP32 [channels, conv rows + 1, slots]");
+    }
+    if (kAuxKeys + (kTailKeyB + 12) * std::size_t(qsa_layers) >
+        std::size_t(plane.ne[0]) * sizeof(float)) {
+        throw std::invalid_argument("Qwen4 state plane's aux row is too small for the QSA tails");
     }
     const auto align         = [](std::size_t bytes) { return (bytes + 255) & ~std::size_t(255); };
     const std::int32_t slots = conv_history.ne[2];
     state.conv_history       = conv_history;
+    state.conv_rows          = conv_rows;
+    state.trunk_layers       = trunk_layers;
     const std::size_t token_bytes = std::size_t(2) * slots * sizeof(std::int32_t);
     const std::size_t parent_bytes =
         std::size_t(kChainRows) * kChainSequences * sizeof(std::int32_t);
@@ -237,21 +318,72 @@ void qwen4_bind_state(const Tensor& conv_history, std::int32_t qsa_layers,
             Tensor(round + keys_bytes, DType::FP32, {conv_history.ne[0], kRoundColumns});
         state.round_committed = Tensor(round + keys_bytes + inputs_bytes, DType::I32, {32});
     }
-    // The QSA tails: per layer BF16 [128, 4, rows] then I32 [3, rows].
-    const std::size_t key_bytes = align(std::size_t(128) * 4 * table_rows * 2);
-    const std::size_t pos_bytes = align(std::size_t(3) * table_rows * 4);
+    // The QSA tails: per layer BF16 [128, 4, rows], then I32 [3, rows], then I32 [1, rows].
+    const std::size_t key_bytes  = align(std::size_t(128) * 4 * table_rows * 2);
+    const std::size_t pos_bytes  = align(std::size_t(3) * table_rows * 4);
+    const std::size_t pos1_bytes = align(std::size_t(table_rows) * 4);
     state.tail_keys.clear();
     state.tail_positions.clear();
+    state.tail_positions1.clear();
+    state.tail_storage     = DeviceBuffer{};
+    state.tail_layer_bytes = key_bytes + pos_bytes + pos1_bytes;
+    state.tail_rows        = table_rows;
     if (qsa_layers > 0 && table_rows > 0) {
-        state.tail_storage = DeviceBuffer(std::size_t(qsa_layers) * (key_bytes + pos_bytes));
+        state.tail_storage = DeviceBuffer(std::size_t(qsa_layers) * state.tail_layer_bytes);
         state.tail_storage.fill(0);
         auto* tails = static_cast<std::byte*>(state.tail_storage.p);
         for (std::int32_t l = 0; l < qsa_layers; ++l) {
-            auto* at = tails + std::size_t(l) * (key_bytes + pos_bytes);
+            auto* at = tails + std::size_t(l) * state.tail_layer_bytes;
             state.tail_keys.push_back(Tensor(at, DType::BF16, {128, 4, table_rows}));
             state.tail_positions.push_back(Tensor(at + key_bytes, DType::I32, {3, table_rows}));
+            state.tail_positions1.push_back(
+                Tensor(at + key_bytes + pos_bytes, DType::I32, {1, table_rows}));
         }
     }
+}
+
+namespace {
+
+template <bool Store>
+void state_sync(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
+                std::int32_t axes, cudaStream_t stream) {
+    auto& state = qwen4_runtime_state();
+    if (state.conv_history.data == nullptr || state.token_history.data == nullptr) {
+        throw std::logic_error("Qwen4 state is unbound");
+    }
+    if (rows.dtype != DType::I32 || rows.numel() < sequences || sequences <= 0 ||
+        (axes != 1 && axes != 3)) {
+        throw std::invalid_argument("qwen4 state sync: I32 [B] rows and 1 or 3 axes expected");
+    }
+    const std::int32_t rows_n = state.tail_rows;
+    SyncArgs a{};
+    a.plane        = static_cast<float*>(state.conv_history.data);
+    a.slot_stride  = std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1];
+    a.aux_offset   = std::int64_t(state.conv_history.ne[0]) * state.conv_rows;
+    a.slots        = slots;
+    a.rows         = static_cast<const std::int32_t*>(rows.data);
+    a.tokens       = static_cast<std::int32_t*>(state.token_history.data);
+    a.tails        = static_cast<std::byte*>(state.tail_storage.p);
+    a.layer_bytes  = state.tail_layer_bytes;
+    a.key_bytes    = (std::size_t(128) * 4 * rows_n * 2 + 255) & ~std::size_t(255);
+    a.pos_bytes    = (std::size_t(3) * rows_n * 4 + 255) & ~std::size_t(255);
+    a.layers       = a.tails != nullptr ? state.trunk_layers : 0;
+    a.bound_layers = static_cast<int>(state.tail_keys.size());
+    a.axes         = axes;
+    state_sync_kernel<Store><<<sequences, 256, 0, stream>>>(a);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace
+
+void qwen4_state_load(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
+                      cudaStream_t stream) {
+    state_sync<false>(slots, rows, sequences, 3, stream);
+}
+
+void qwen4_state_store(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
+                       std::int32_t axes, cudaStream_t stream) {
+    state_sync<true>(slots, rows, sequences, axes, stream);
 }
 
 void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bias, Tensor& g,

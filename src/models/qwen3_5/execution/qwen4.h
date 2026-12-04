@@ -14,12 +14,18 @@
 
 namespace ninferno::models::qwen3_5::execution {
 
-// The PLE state of the sequences, by linear-state slot: the convolution history (the StateImage
-// pool's history plane, FP32 [8192, 9, slots]) and the n-gram token history (I32 [2, slots]:
-// entry e - 1 the token e positions before the next one, -1 none). Bound once by the program
-// (qwen4_bind_state) before any capture; process-wide, as one program serves a process.
+// The per-sequence state, by linear-state slot, in the StateImage pool's history plane (FP32
+// [S*H, conv_rows + 1, slots]: StateImages, snapshots and slot copies carry all of it): the PLE
+// convolution history (its first conv_rows rows) and the aux row, which keeps the n-gram token
+// history and every trunk QSA layer's tail (qwen4_state_load / qwen4_state_store; layout in
+// qwen4_kernels.cu). A call works on the working copies below: the token history (I32 [2, slots]:
+// entry e - 1 the token e positions before the next one, -1 none) and the tails by KV table row,
+// which the QSA Ops index. Bound by the program (qwen4_bind_state) before any capture;
+// process-wide, as one program serves a process (a new plane or geometry binds again).
 struct Qwen4RuntimeState {
-    Tensor conv_history;
+    Tensor conv_history; // the whole plane
+    std::int32_t conv_rows    = 0;
+    std::int32_t trunk_layers = 0; // trunk QSA layers (the MTP block's tail follows them)
     Tensor token_history;
     // I32 [32, 8]: parent t - 1 of row t (-1 for row 0) for every sequence, the linear chains of
     // a verify round.
@@ -29,10 +35,14 @@ struct Qwen4RuntimeState {
     DeviceBuffer storage;
     // The QSA tails (ninferno/ops/qwen4_qsa.h), one per QSA layer (the trunk's, then the MTP
     // block's) a KV table row: the open pool's raw keys BF16 [128, 4, rows] and the RoPE position
-    // of its first member I32 [3, rows].
+    // of its first member, I32 [3, rows] for calls with three RoPE axes and I32 [1, rows] for
+    // calls with one (the Ops index a row by the call's axes).
     std::vector<Tensor> tail_keys;
     std::vector<Tensor> tail_positions;
+    std::vector<Tensor> tail_positions1;
     DeviceBuffer tail_storage;
+    std::size_t tail_layer_bytes = 0;
+    std::int32_t tail_rows       = 0;
     // A verify round's state its commit reads after the acceptance: the QSA layers' raw indexer
     // keys BF16 [128, columns, layers], the PLE convolution inputs FP32 [S*H, columns], and the
     // rows a sequence commits I32 [8].
@@ -50,9 +60,20 @@ struct Qwen4RuntimeState {
 // Whether this build has the QSA Ops (until then Qwen4 attends densely).
 [[nodiscard]] bool qwen4_qsa_available() noexcept;
 
-// Binds the history plane and allocates the token history for its slots and the QSA tails of
-// `qsa_layers` layers over `table_rows` KV table rows (idempotent per plane).
-void qwen4_bind_state(const Tensor& conv_history, std::int32_t qsa_layers, std::int32_t table_rows);
+// Binds the history plane (conv_rows PLE rows, then the aux row) and allocates the working token
+// history for its slots and the QSA tails of trunk_layers + mtp_layers layers over table_rows KV
+// table rows (again whenever the plane or the geometry differs from the bound one).
+void qwen4_bind_state(const Tensor& plane, std::int32_t conv_rows, std::int32_t trunk_layers,
+                      std::int32_t mtp_layers, std::int32_t table_rows);
+
+// Before a call: each sequence's working token history (at slots[b]) and its trunk QSA tails (at
+// KV row rows[b]) from the aux row of slot slots[b]. After a call that committed: back into that
+// aux row; `axes` is the call's RoPE axes (a one-axis position stands for all three). Device I32
+// [B] slots and rows.
+void qwen4_state_load(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
+                      cudaStream_t stream);
+void qwen4_state_store(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
+                       std::int32_t axes, cudaStream_t stream);
 
 // g[h, t] = -exp(a_log[h]) softplus(alpha[h, t] + dt_bias[h]), beta[h, t] = sigmoid(beta_in[h, t])
 // from the control projection ba BF16 [2 heads, T] (beta rows, then alpha rows); FP32 outputs.

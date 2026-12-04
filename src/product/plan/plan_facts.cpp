@@ -311,10 +311,10 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
         // hidden buffers and the continuation hidden, which the MTP head reads), as the start's
         // state shape (program/planning/startup.cpp).
         s.hidden = static_cast<std::int32_t>(g.hc_streams * g.hidden);
-        if (g.ple_conv_rows != 0) {
-            s.ple_conv_channels = static_cast<std::int32_t>(g.hc_streams * g.hidden);
-            s.ple_conv_rows     = static_cast<std::int32_t>(g.ple_conv_rows);
-        }
+        // The per-slot state plane: the PLE convolution history, then one aux row (the token
+        // history and the QSA tails), as the start's (program/planning/startup.cpp).
+        s.ple_conv_channels = static_cast<std::int32_t>(g.hc_streams * g.hidden);
+        s.ple_conv_rows     = static_cast<std::int32_t>(g.ple_conv_rows + 1);
     }
     if (gdn || s.family == models::StateFamily::NemotronH) {
         const auto heads = static_cast<std::uint64_t>(g.ssm_heads);
@@ -2135,7 +2135,7 @@ HostTablePlacement plan_host_table(const EngineOptions& options) {
 
 PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes) {
     auto& m = facts.model;
-    if (m.model_type == "qwen4_moe_text" && m.state.ple_conv_rows != 0 && m.host_table_bytes == 0 &&
+    if (m.model_type == "qwen4_moe_text" && m.state.ple_conv_rows > 1 && m.host_table_bytes == 0 &&
         last_part_bytes != 0 && last_part_bytes < m.weight_bytes) {
         m.host_table_bytes = last_part_bytes;
     }

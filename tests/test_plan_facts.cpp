@@ -1876,7 +1876,7 @@ int qwen4() {
         failures += same(f.model.state.indexer_width, 32, what + " indexer width");
         failures += same(f.model.state.hc_streams, 4, what + " streams");
         failures += same(f.model.state.hidden, 8192, what + " program hidden (the residual)");
-        failures += same(f.model.state.ple_conv_rows, 9, what + " PLE history rows");
+        failures += same(f.model.state.ple_conv_rows, 10, what + " PLE history rows + the aux row");
         failures += same(f.model.state.ple_conv_channels, 8192, what + " PLE channels");
         failures += same(f.model.host_table_bytes, table_bytes, what + " table bytes");
     };
@@ -1938,7 +1938,7 @@ int qwen4() {
                      "qwen4 gguf family");
     failures += same(g.model.state.indexer_width, 32, "qwen4 gguf indexer width");
     failures += same(g.model.state.hc_streams, 4, "qwen4 gguf streams");
-    failures += same(g.model.state.ple_conv_rows, 9, "qwen4 gguf PLE history rows");
+    failures += same(g.model.state.ple_conv_rows, 10, "qwen4 gguf PLE history rows + the aux row");
     return failures;
 }
 

@@ -287,10 +287,10 @@ StateShape qwen3_5_state_shape(const qwen3_5::Config& config, std::int32_t publi
         // pooled key (a 64-cell page: 16 pools x 128); the open pool's raw keys live in the tail.
         out.indexer_width = dimension(q.indexer.head_dim / q.indexer.compress_ratio);
         out.hc_streams    = dimension(q.hc.count);
-        if (q.ple) {
-            out.ple_conv_channels = dimension(q.hc.residual_width(text.hidden_size));
-            out.ple_conv_rows     = dimension(q.ple->conv_history());
-        }
+        // The per-slot state plane: the PLE convolution history (none without PLE), then one aux
+        // row for the n-gram token history and the QSA tails (execution/qwen4.h).
+        out.ple_conv_channels = dimension(q.hc.residual_width(text.hidden_size));
+        out.ple_conv_rows     = dimension((q.ple ? q.ple->conv_history() : 0) + 1);
     }
     if (config.draft) {
         const DraftConfig& draft = *config.draft;

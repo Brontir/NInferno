@@ -812,6 +812,7 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
             const auto* destination =
                 static_cast<const std::int32_t*>(linear_state_destination_slots.data);
             qwen4_ple_move_slots(source, destination, batch, stream);
+            qwen4_state_load(destination, kv_table_rows, batch, stream);
             const Qwen4PleCall call =
                 qwen4_chain_call(ids, 1, batch, linear_state_destination_slots, nullptr);
             const Tensor committed = qwen4_runtime_state().ones.slice(0, 0, batch);
@@ -819,6 +820,8 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
             qwen4_forward(x, Phase::Verify, tap, call, head, &hidden, &committed);
             qwen4_ple_advance_tokens(static_cast<const std::int32_t*>(ids.data), 1, batch,
                                      destination, stream);
+            qwen4_state_store(destination, kv_table_rows, batch,
+                              static_cast<std::int32_t>(rope_positions.numel() / batch), stream);
             project(head, *lm_head_, logits, work_, stream);
         } else {
             run_layers(x, Phase::Verify, tap);
@@ -883,6 +886,8 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         if (config_.qwen4) {
             // The round reads each sequence's PLE state at its source slot along the draft chain
             // and keeps its rows' QSA keys and PLE inputs for qwen4_commit_round.
+            qwen4_state_load(static_cast<const std::int32_t*>(linear_state_source_slots.data),
+                             kv_table_rows, batch, stream);
             Tensor parents = work_.alloc(DType::I32, {width, batch});
             qwen4_fill_chain_parents(parents, stream);
             const Qwen4PleCall call =
@@ -1380,6 +1385,7 @@ ops::Qwen4QsaIndexCache TextContext::qwen4_qsa_cache(std::int32_t fidx, bool mtp
     if (kv == nullptr || tail >= state.tail_keys.size()) {
         throw std::logic_error("Qwen4 QSA state is not bound to this program");
     }
+    if (axes != 1 && axes != 3) { throw std::logic_error("Qwen4 QSA takes 1 or 3 RoPE axes"); }
     const Tensor pages = kv->indexer_pages(layer);
     ops::Qwen4QsaIndexCache out;
     out.pooled =
@@ -1388,9 +1394,8 @@ ops::Qwen4QsaIndexCache TextContext::qwen4_qsa_cache(std::int32_t fidx, bool mtp
                         pages.numel() / (ops::kQwen4QsaIndexDim * ops::kQwen4QsaPoolsPerPage))});
     out.block_tables = kv->batch_layer_view(layer).block_tables;
     out.tail_keys    = state.tail_keys[tail];
-    const auto rows  = state.tail_positions[tail].ne[1];
-    out.tail_positions =
-        state.tail_positions[tail].view({3 * rows}).slice(0, 0, axes * rows).view({axes, rows});
+    // A row's first-member position in the call's axes (qwen4_state_load fills both forms).
+    out.tail_positions = axes == 3 ? state.tail_positions[tail] : state.tail_positions1[tail];
     return out;
 }
 
@@ -1575,10 +1580,12 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
     cudaStream_t s           = ctx_.stream;
     auto& state              = qwen4_runtime_state();
     const auto columns       = width * batch;
+    const auto* source       = static_cast<const std::int32_t*>(source_slots.data);
+    const auto* destination  = static_cast<const std::int32_t*>(destination_slots.data);
+    // The whole slot (convolution and aux row) moves; the working tails and token history are the
+    // round's (loaded from the source by the verify call).
+    qwen4_ple_move_slots(source, destination, batch, s);
     if (parameters_.qwen4->ple_table) {
-        const auto* source      = static_cast<const std::int32_t*>(source_slots.data);
-        const auto* destination = static_cast<const std::int32_t*>(destination_slots.data);
-        qwen4_ple_move_slots(source, destination, batch, s);
         Tensor parents = work_.alloc(DType::I32, {width, batch});
         qwen4_fill_chain_parents(parents, s);
         ops::Qwen4PleConvState conv;
@@ -1606,6 +1613,8 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
         qwen4_qsa_commit(columns, committed);
         q4_index_keys_ = Tensor{};
     }
+    qwen4_state_store(destination, kv_table_rows, batch,
+                      static_cast<std::int32_t>(rope_positions.numel() / columns), s);
 }
 
 void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
@@ -1999,6 +2008,13 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                                                static_cast<std::size_t>(stride) * sizeof(float),
                                                cudaMemcpyDeviceToDevice, s));
                 }
+                // The sequence's token history and QSA tails from its slot (a restored or
+                // continued state brings its own), back after the chunk's commit.
+                Tensor state_slot = work_.alloc(DType::I32, {1});
+                ops::set_i32_scalar(state_slot, linear_state_destination_slot_, s);
+                const auto state_rows = qwen4_qsa_rows(len);
+                const auto* slot_ptr  = static_cast<const std::int32_t*>(state_slot.data);
+                qwen4_state_load(slot_ptr, state_rows.rows.table_rows, 1, s);
                 Qwen4PleCall call;
                 call.tokens.context    = static_cast<const std::int32_t*>(context.data);
                 call.state.data        = conv + stride * linear_state_destination_slot_;
@@ -2015,6 +2031,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 CUDA_CHECK(cudaMemcpyAsync(hist + 2 * linear_state_destination_slot_,
                                            ple_token_tail, sizeof(ple_token_tail),
                                            cudaMemcpyHostToDevice, s));
+                qwen4_state_store(slot_ptr, state_rows.rows.table_rows, 1,
+                                  state_rows.rows.rope_positions.ne[2], s);
             } else {
                 run_layers(x, Phase::Prefill, tap);
             }
