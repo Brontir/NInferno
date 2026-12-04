@@ -36,6 +36,7 @@ constexpr int kSimtSteps = 12;
 
 // EXPERIMENT: phase stamps (globaltimer), NINFERNO_FRT_TIMING.
 __device__ int g_frt_on                 = 0;
+__device__ int g_frt_slow               = 0;
 __device__ unsigned long long g_frt_min = ~0ULL, g_frt_wait = 0, g_frt_xs = 0, g_frt_dot = 0;
 __device__ unsigned long long g_frt_acc[8];
 
@@ -313,7 +314,7 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         int* ids     = reinterpret_cast<int*>(router_smem);
         int* jobs_at = ids + 32;
         if constexpr (T <= 2) {
-            if (s.experts <= kFastExperts && s.top_k <= kFastTopK) {
+            if (s.experts <= kFastExperts && s.top_k <= kFastTopK && g_frt_slow == 0) {
                 select_fast<T>(s, warp, lane, router_smem + 64 * sizeof(int), ids);
             } else if (warp < s.tokens) {
                 select_token(s, warp, lane, ids);
@@ -411,6 +412,10 @@ void frt_report() {
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream, const SelectArgs* select,
                         const PlanArgs* plan, int* route_ticket) {
     static const bool frt_once = [] {
+        if (std::getenv("NINFERNO_FRT_SLOW") != nullptr) {
+            const int one = 1;
+            CUDA_CHECK(cudaMemcpyToSymbol(g_frt_slow, &one, sizeof(one)));
+        }
         if (std::getenv("NINFERNO_FRT_TIMING") == nullptr) return false;
         const int one = 1;
         CUDA_CHECK(cudaMemcpyToSymbol(g_frt_on, &one, sizeof(one)));
