@@ -804,6 +804,55 @@ double graph_us(const std::function<void(cudaStream_t)>& body, int chain = 20, i
     return double(ms) * 1000.0 / (double(reps) * chain);
 }
 
+// The published table's size (160003584 rows, IQ4_NL GgmlPlanes, 11.5 GB) in mapped pinned host
+// memory, with the published hash: what one embed call costs read in place over PCIe.
+void time_host_table() {
+    const std::int64_t rows = 160003584;
+    const std::size_t codes = std::size_t(rows) * 64, scales_at = (codes + 255) / 256 * 256;
+    const std::size_t bytes = scales_at + std::size_t(rows) * 8;
+    void* pinned            = nullptr;
+    if (cudaHostAlloc(&pinned, bytes, cudaHostAllocMapped) != cudaSuccess) {
+        std::cout << "time host table: pinning " << bytes
+                  << " bytes failed
+                     ";
+            cudaGetLastError();
+        return;
+    }
+    std::memset(pinned, 0x11, bytes);
+    void* mapped = nullptr;
+    cuda_check(cudaHostGetDevicePointer(&mapped, pinned, 0), "cudaHostGetDevicePointer");
+    Weight w{};
+    w.qtype    = QType::GGML_IQ4_NL;
+    w.layout   = QuantLayout::GgmlPlanes;
+    w.qdata    = mapped;
+    w.scales   = static_cast<const std::uint8_t*>(mapped) + scales_at;
+    w.n        = std::int32_t(rows);
+    w.k        = 128;
+    w.shape[0] = w.padded_shape[0] = w.n;
+    w.shape[1] = w.padded_shape[1] = 128;
+    w.ndim                         = 2;
+    const RefHparams hp;
+    for (int T : {1, 8, 64, 2048}) {
+        std::vector<std::int32_t> ctx(std::size_t(T) * 3);
+        std::mt19937 rng(std::uint32_t(T));
+        for (auto& t : ctx) { t = std::int32_t(rng() % 248320); }
+        auto dctx = to_device_i32(ctx);
+        DeviceBuffer emb(std::size_t(T) * 2048 * 2);
+        Tensor temb(emb.p, DType::BF16, {2048, T});
+        ops::Qwen4PleTokens tk;
+        tk.context = static_cast<const std::int32_t*>(dctx.p);
+        // the same contexts every replay: the rows repeat, so this is the cached-read floor
+        // only if the GPU caches host reads; the probe in kernel-proposals.md moves them
+        const double us = graph_us(
+            [&](cudaStream_t s) { ops::qwen4_ple_embed(op_hash(hp), tk, T, w, 1.0f, temb, s); }, 20,
+            T >= 2048 ? 10 : 100);
+        std::cout << "time T=" << T << ": embed from the 11.5 GB host-mapped table " << us
+                  << " us
+                     ";
+    }
+    cudaFreeHost(pinned);
+}
+
 void time_kernels() {
     const RefHparams hp = small_hparams();
     const Table table   = make_table(QType::GGML_IQ4_NL, 17000, 5);
@@ -867,6 +916,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "--time") {
         time_kernels();
+        time_host_table();
         return 0;
     }
     int failures = 0;
