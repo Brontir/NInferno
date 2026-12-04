@@ -161,7 +161,7 @@ public:
                                   const Tensor& cache_positions, const Tensor& rope_positions,
                                   const Tensor& valid_columns, const Tensor& kv_table_rows,
                                   ops::CausalAttentionExecutionEnvelope envelope,
-                                  Tensor& mtp_hidden);
+                                  Tensor& mtp_hidden, bool commit = false);
     void mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens);
     void mtp_forward_batch(const Tensor& ids, const Tensor& hidden, const Tensor& positions,
                            ops::CausalAttentionExecutionEnvelope envelope, Tensor& mtp_hidden,
@@ -205,7 +205,8 @@ private:
     void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
     void qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
                            Tensor& mtp_hidden);
-    [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns) const;
+    // The call's QSA rows: the trunk's KV rows, or the MTP block's (`mtp`).
+    [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns, bool mtp = false) const;
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
                                                           std::int32_t axes) const;
     bool qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor& hidden, const Tensor& qn,
@@ -305,6 +306,8 @@ private:
     Tensor q4_index_keys_;
     bool q4_mtp_ = false; // the mixers run Qwen4's MTP block (its cache, dense)
     Tensor q4_mtp_index_keys_;
+    // Rows a sequence the MTP call commits (its QSA tail advances), device I32 [B]; null: a draft.
+    const Tensor* q4_mtp_committed_ = nullptr;
 };
 
 } // namespace ninferno::models::qwen3_5::execution

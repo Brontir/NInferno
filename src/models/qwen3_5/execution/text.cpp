@@ -530,8 +530,12 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
     cudaStream_t s     = ctx_.stream;
     auto scratch_scope = work_.scope();
     if (config_.qwen4) {
-        // Every column through the MTP block (its KV appended), the last one's hidden and draft.
+        // Every column through the MTP block (its KV appended, its QSA tail committed), the last
+        // one's hidden and draft.
         Tensor mtp_hidden = work_.alloc(DType::BF16, {carried_hidden(), T});
+        Tensor committed  = work_.alloc(DType::I32, {1});
+        ops::set_i32_scalar(committed, T, s);
+        ScopedValue<const Tensor*> commit_binding(q4_mtp_committed_, &committed);
         mtp_forward_core(ids, hidden, positions, rope_positions, envelope, mtp_hidden,
                          input_embeddings);
         if (final_chunk) {
@@ -723,6 +727,14 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
                !rope_positions->is_contiguous() || rope_positions->data == nullptr) {
         throw std::invalid_argument("MTP explicit rope positions must be [T] or [T,3]");
     }
+    // Qwen4: the bridge's columns are the prompt's last tokens, committed.
+    Tensor committed;
+    if (config_.qwen4) {
+        committed = work_.alloc(DType::I32, {1});
+        ops::set_i32_scalar(committed, T, ctx_.stream);
+    }
+    ScopedValue<const Tensor*> commit_binding(q4_mtp_committed_,
+                                              config_.qwen4 ? &committed : nullptr);
     mtp_forward_core(ids, hidden, positions, *rope_positions, envelope, mtp_hidden,
                      input_embeddings);
 
@@ -922,7 +934,7 @@ void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidd
                                            const Tensor& rope_positions,
                                            const Tensor& valid_columns, const Tensor& kv_table_rows,
                                            ops::CausalAttentionExecutionEnvelope envelope,
-                                           Tensor& mtp_hidden) {
+                                           Tensor& mtp_hidden, bool commit) {
     if (batch_mtp_kv_ == nullptr) { throw std::runtime_error("MTP forward is not enabled"); }
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
@@ -947,6 +959,9 @@ void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidd
     ScopedValue<std::int32_t> batch_binding(active_sequence_batch_, batch);
     const ops::ScopedRoundLanes lanes_binding(batch);
     ScopedValue<std::int32_t> width_binding(active_sequence_width_, width);
+    // Qwen4: a committing call (the round's alignment) advances the MTP block's QSA tail by the
+    // valid columns; the draft steps leave it.
+    ScopedValue<const Tensor*> commit_binding(q4_mtp_committed_, commit ? &valid_columns : nullptr);
     mtp_forward_core(ids, hidden, cache_positions, rope_positions, envelope, mtp_hidden, nullptr);
 }
 
@@ -1011,14 +1026,14 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
 
     Tensor a = results.attention.view({dimension(config_.attention->head_dim),
                                        dimension(config_.attention->num_attention_heads), T});
-    // Qwen4's MTP block reads its own cache (the backend rows); it attends densely.
+    // Qwen4's MTP block reads its own cache (the backend rows) and its own QSA pools and tail.
     const Tensor& kv_table_rows =
         q4_mtp_ ? (active_backend_kv_table_rows_ != nullptr ? *active_backend_kv_table_rows_
                                                             : io_.backend_kv_table_row)
         : active_kv_table_rows_ != nullptr ? *active_kv_table_rows_
                                            : io_.text_kv_table_row;
-    const bool qsa_done = q4_input_ != nullptr && !q4_mtp_ &&
-                          qwen4_qsa_attention(fidx, false, *q4_input_, qn, kn, v, gate, a, ph);
+    const bool qsa_done = q4_input_ != nullptr &&
+                          qwen4_qsa_attention(fidx, q4_mtp_, *q4_input_, qn, kn, v, gate, a, ph);
     if (qsa_done) {
         // QSA selected the keys and attended (the gate applied).
     } else if (active_sequence_batch_ != 0) {
@@ -1331,7 +1346,7 @@ void TextContext::run_layers(Tensor& x, Phase ph) {
     run_layers(x, ph, tap);
 }
 
-Qwen4QsaRowsView TextContext::qwen4_qsa_rows(std::int32_t columns) const {
+Qwen4QsaRowsView TextContext::qwen4_qsa_rows(std::int32_t columns, bool mtp) const {
     const std::int32_t batch = active_sequence_batch_ != 0 ? active_sequence_batch_ : 1;
     const std::int32_t width = active_sequence_batch_ != 0 ? active_sequence_width_ : columns;
     const Tensor& cache_positions =
@@ -1339,7 +1354,10 @@ Qwen4QsaRowsView TextContext::qwen4_qsa_rows(std::int32_t columns) const {
     const Tensor& rope_positions =
         active_rope_positions_ != nullptr ? *active_rope_positions_ : io_.rope_pos;
     const Tensor& kv_table_rows =
-        active_kv_table_rows_ != nullptr ? *active_kv_table_rows_ : io_.text_kv_table_row;
+        mtp ? (active_backend_kv_table_rows_ != nullptr ? *active_backend_kv_table_rows_
+                                                        : io_.backend_kv_table_row)
+        : active_kv_table_rows_ != nullptr ? *active_kv_table_rows_
+                                           : io_.text_kv_table_row;
     Qwen4QsaRowsView out;
     out.width               = width;
     out.batch               = batch;
@@ -1396,22 +1414,22 @@ bool TextContext::qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor&
     if (indexer == nullptr || !qwen4_qsa_available()) { return false; }
     cudaStream_t s   = ctx_.stream;
     const int T      = hidden.ne[1];
-    const auto view  = qwen4_qsa_rows(T);
+    const auto view  = qwen4_qsa_rows(T, mtp);
     const auto axes  = view.rows.rope_positions.ne[2];
     const auto cache = qwen4_qsa_cache(fidx, mtp, axes);
     const auto dim   = ops::kQwen4QsaIndexDim;
     const auto heads = ops::kQwen4QsaIndexHeads;
     // The raw keys stay until the commit (qwen4_forward's root); the queries are this call's.
-    Tensor keys    = q4_index_keys_.data != nullptr && !mtp
-                         ? q4_index_keys_.slice(2, fidx, 1).view({dim, T})
-                         : work_.alloc(DType::BF16, {dim, T});
+    Tensor keys    = mtp ? (q4_mtp_index_keys_.data != nullptr ? q4_mtp_index_keys_.view({dim, T})
+                                                           : work_.alloc(DType::BF16, {dim, T}))
+                     : q4_index_keys_.data != nullptr ? q4_index_keys_.slice(2, fidx, 1).view({dim, T})
+                                                      : work_.alloc(DType::BF16, {dim, T});
     Tensor queries = work_.alloc(DType::BF16, {dim * heads, T});
     {
         auto call = work_.scope();
         ops::linear(hidden, indexer->query.weight, queries, indexer->query.policy, work_, s);
         ops::linear(hidden, indexer->key.weight, keys, indexer->key.policy, work_, s);
     }
-    if (mtp) { q4_mtp_index_keys_ = keys; }
     Tensor query = work_.alloc(DType::FP32, {dim, heads, view.width, view.batch});
     const ops::Qwen4QsaIndexNorms norms{indexer->query_norm, indexer->key_norm,
                                         config_.rms_norm_eps, config_.rope_parameters->rope_theta};
@@ -1493,6 +1511,10 @@ void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
                         work_.alloc(DType::FP32, {streams, T})};
     Tensor mixed     = work_.alloc(DType::BF16, {h, T});
     Tensor block     = work_.alloc(DType::BF16, {h, T});
+    // A committing call keeps the indexer's raw keys until its tail commit below.
+    const bool commit  = q4_mtp_committed_ != nullptr && qwen4_qsa_available() &&
+                         parameters_.qwen4_mtp->block.indexer.has_value();
+    q4_mtp_index_keys_ = commit ? work_.alloc(DType::BF16, {ops::kQwen4QsaIndexDim, T}) : Tensor{};
     {
         auto scope = work_.scope();
         ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Widen, Tensor{}, widened.view({hc, T}),
@@ -1518,6 +1540,15 @@ void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
         q4_output_ = nullptr;
         q4_mtp_    = false;
     }
+    if (commit) {
+        const auto view = qwen4_qsa_rows(T, true);
+        const auto axes = view.rows.rope_positions.ne[2];
+        const Tensor keys[1] = {
+            q4_mtp_index_keys_.view({ops::kQwen4QsaIndexDim, view.width, view.batch})};
+        const ops::Qwen4QsaIndexCache caches[1] = {qwen4_qsa_cache(0, true, axes)};
+        ops::qwen4_qsa_commit(keys, caches, view.rows, *q4_mtp_committed_, s);
+    }
+    q4_mtp_index_keys_ = Tensor{};
     {
         auto scope = work_.scope();
         ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Combine, res[0], block, inject[0]};

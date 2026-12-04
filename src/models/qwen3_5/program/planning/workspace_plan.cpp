@@ -409,6 +409,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             matrix(layout, DType::FP32, streams, tokens);
             matrix(layout, DType::BF16, h, tokens);
             matrix(layout, DType::BF16, h, tokens);
+            matrix(layout, DType::BF16, ops::kQwen4QsaIndexDim, tokens); // kept raw index keys
+            matrix(layout, DType::I32, 1, 1);                              // committed rows
             auto stage = layout.scope();
             (void)workspace::text_attention_projection(layout, config, tokens);
             (void)workspace::text_attention_results(layout, config, tokens);
@@ -418,6 +420,22 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                          dimension(config.attention->num_attention_heads),
                          dimension(config.attention->num_key_value_heads)},
                         plan.kv_storage, text_envelope, batch, width, width, device_execution));
+            {
+                // QSA (TextContext::qwen4_qsa_attention with mtp): as the trunk's attention.
+                auto qsa         = layout.scope();
+                const auto dim   = ops::kQwen4QsaIndexDim;
+                const auto heads = ops::kQwen4QsaIndexHeads;
+                matrix(layout, DType::BF16, dim * heads, tokens);
+                matrix(layout, DType::BF16, dim, tokens);
+                matrix(layout, DType::FP32, dim * heads, tokens);
+                const auto keys = static_cast<std::int32_t>(text_envelope.max_visible_keys);
+                (void)layout.alloc_bytes(ops::qwen4_qsa_selection_bytes(keys, width, batch) +
+                                         4096);
+                if (width <= ops::kQwen4QsaMaxSparseRows) {
+                    scratch(layout, ops::qwen4_qsa_sparse_attention_workspace_bytes(
+                                        keys, width, batch, device_execution));
+                }
+            }
             if (attention_block != nullptr) {
                 const auto& attention =
                     std::get<execution::AttentionParameters>(attention_block->mixer);

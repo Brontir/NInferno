@@ -142,7 +142,8 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                                         state.execution.device.stream);
             card.mtp_forward_decode_batch(
                 fb.alignment_ids, fb.target_hidden, fb.target_positions, fb.target_rope_positions,
-                fb.licensed_counts, fb.mtp_kv_table_rows, envelopes.batch, fb.alignment_hidden);
+                fb.licensed_counts, fb.mtp_kv_table_rows, envelopes.batch, fb.alignment_hidden,
+                /*commit=*/true);
             ops::speculative_select_accepted_hidden(fb.alignment_hidden, fb.accepted_drafts,
                                                     fb.ar_hidden, state.execution.device.stream);
 
