@@ -123,9 +123,12 @@ def measured(pair):
 
 
 def family(p):
+    # Qwen4 is a family of its own: its verify adds the hyper-connection mixers and QSA, whose
+    # small-T shares the Qwen 3.5 rows do not measure (its 12 rounds moved every row 3-13 %).
     k = p["target_repo"]
     return ("gemma" if p["engine"] == "gemma4" else "nemotron" if p["engine"] == "nemotron_h"
-            else "gpt-oss" if "oss" in k else "muse" if "Muse" in k else "qwen")
+            else "gpt-oss" if "oss" in k else "muse" if "Muse" in k
+            else "qwen4" if "Qwen4" in k else "qwen")
 
 
 def rows_of_registry():
