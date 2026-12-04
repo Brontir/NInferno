@@ -464,7 +464,13 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             }
             matrix(layout, DType::FP32, hc, tokens); // proposal: the head's residual
             matrix(layout, DType::BF16, h, tokens);
-            linear_scratch(layout, inputs.text.output_head, tokens, tokens);
+            if (optimized_head) {
+                // The ranked draft head's logits (TextContext::proposal_argmax).
+                matrix(layout, DType::BF16, dimension(inputs.proposal->rows), tokens);
+                linear_scratch(layout, inputs.proposal->head, tokens, tokens);
+            } else {
+                linear_scratch(layout, inputs.text.output_head, tokens, tokens);
+            }
             (void)layout.alloc_bytes(std::size_t(16) << 20); // mix and linear scratch margin
         };
         WorkspaceLayoutBuilder mtp_prefill;

@@ -544,6 +544,45 @@ def main() -> int:
                 if float(np.abs(got - want.reshape(-1)).max()) > limit:
                     errors.append("default: gdn query Q6 values off")
             print(f"{label}: {len(ov['bindings'])} parameters, recipe {ov['provenance']['recipe']}")
+
+        # The ranked draft head (#1364): the MTP layer drafts from a proposal head of the ranking's
+        # most frequent rows, the target's head rows gathered, Q4.
+        ranking = Path(tmp) / "ranking.i64"
+        counts = torch.randint(0, 1000, (VOCAB,), generator=torch.Generator().manual_seed(7))
+        ranking.write_bytes(counts.to(torch.int64).numpy().tobytes())
+        proposed = Path(tmp) / "qwen4-proposal.ninferno"
+        run = subprocess.run([str(native), f"--model={root}", f"--out={proposed}", "--components=text,mtp",
+                              "--proposal", "--proposal-rows=64", f"--ranking={ranking}"],
+                             cwd=repository, capture_output=True, text=True)
+        if run.returncode:
+            errors.append("proposal conversion failed\n" + run.stderr[-3000:])
+        else:
+            pv, pobjects, pdata, poffset = directory(proposed)
+            proposal = pv["components"]["text"].get("proposal", {})
+            if proposal.get("rows") != 64 or proposal.get("domain") != "indexed":
+                errors.append(f"proposal: {proposal}")
+            if not {"proposal/head", "proposal/token_ids"} <= set(pv["bindings"]):
+                errors.append("proposal: head or token ids missing")
+            else:
+                from tools.artifact.codecs.direct import decode_direct
+                o = pobjects[pv["bindings"]["proposal/token_ids"]["object"]]
+                ids = decode_direct(pdata[poffset + o["offset"]:poffset + o["offset"] + o["bytes"]],
+                                    o["format"], o["shape"]).numpy().reshape(-1).astype(np.int64)
+                if ids.shape != (64,) or len(set(ids.tolist())) != 64 or ids.min() < 0 or ids.max() >= VOCAB:
+                    errors.append(f"proposal token ids: {ids.shape}, range {ids.min()}..{ids.max()}")
+                else:
+                    head, _ = values_of(pv, pobjects, pdata, poffset, "text/output_head")
+                    rows, formats = values_of(pv, pobjects, pdata, poffset, "proposal/head")
+                    want = head.reshape(VOCAB, H)[ids]
+                    groups = np.abs(want.reshape(-1, 64)).max(axis=1, keepdims=True)
+                    limit = float((groups * (1.0 / 7 + 2.0 ** -8)).max()) + 1e-6
+                    if formats != ["q4_g64_fp16"] or rows.shape != (64 * H,) or \
+                            float(np.abs(rows - want.reshape(-1)).max()) > limit:
+                        errors.append(f"proposal head: {formats}, {rows.shape}, not the head's ranked rows")
+            fed = {u.get("input") for u in pv.get("uses", []) if u.get("parameter") == "proposal/head"}
+            if "mtp/final_hidden" not in fed:
+                errors.append(f"proposal head inputs {fed}: not the MTP layer's final hidden")
+            print(f"proposal: {proposal.get('rows')} rows for {sorted(fed)}")
     for e in errors:
         print(e)
     if not errors:
