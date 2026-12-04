@@ -208,6 +208,8 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   The GGUF quants from `UD-Q6_K` on and NInferno's own
   conversions of the FP8 checkpoint keep a 21.8 GB table: 48 GB of RAM or more
   ([weight conversion](docs/weight-conversion.md)).
+  In 0.1.0-beta.2 a start from the official `Qwen/Qwen4-35B-A3B-FP8` checkpoint converts but then
+  stops on its tokenizer ([#1391](https://github.com/Brontir/NInferno/issues/1391)); use the GGUF until the next update.
 - **Speculation:** leave it at the default, `--spec auto`. It runs the model's own MTP block at depth
   2 with the ranked draft head, from profiles measured on the RTX 3090, 4090 and 5090; other GPUs
   take a fallback profile measured on the RTX 4090. With several requests at once the depth drops to

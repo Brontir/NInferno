@@ -156,6 +156,8 @@ select kernels. Recipes are Python functions in
 else it stays in pinned system RAM ([Qwen4 in the README](../README.md#qwen4-35b-a3b)). System RAM:
 32 GB for a GGUF up to `UD-Q4_K_XL` (11.52 GB table), 48 GB or more for the FP8 recipes (21.8 GB
 table). Only the GGUF quants are measured in this release; the FP8 recipes' speed and quality are not.
+In 0.1.0-beta.2 a start from the official `Qwen/Qwen4-35B-A3B-FP8` checkpoint converts but then stops
+on its tokenizer ([#1391](https://github.com/Brontir/NInferno/issues/1391)); use the GGUF until the next update.
 
 Converting Qwen/Qwen4-35B-A3B-FP8: the download is 60.2 GB (56 files) into the Hugging Face cache,
 and the cache's disk must hold it before anything is fetched. Before writing, the converter checks
