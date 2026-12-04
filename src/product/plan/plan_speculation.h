@@ -178,6 +178,12 @@ struct SpeculationReport {
     // source says the rounds were priced from the weights' bytes, else the measuring card's.
     // Empty with no profile.
     std::map<std::string, double> round_cost;
+    // Under --spec auto, what facts_load multiplies into the load bounds: per configuration label,
+    // R_1 / R_C at each stream count it prices (spec::Profile::joint_scale) and the one-request
+    // gain over the mix (spec::measured_gain, every section; absent where not measured). Empty
+    // with no profile or no price.
+    std::map<std::string, std::map<std::int32_t, double>> joint_scale;
+    std::map<std::string, double> gains;
 };
 
 // Whether the speculation `report` serves drafts with one of `subject`'s separate drafters
