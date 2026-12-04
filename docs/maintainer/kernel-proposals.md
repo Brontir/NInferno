@@ -1403,3 +1403,21 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   38-45 / 140-160 us. QSA total against dense: 4K about even (T 1), 8K 1.3-2x, 32K 3-5x; at T 8
   the union of correlated rows is 1.5-3 rows' worth, so 32K stays above 2x and 4K may lose.
 - Acceptance: QSA total below dense at 8K and 32K for T 1 and T 8; at 4K report as measured.
+
+- **A/B** (RTX 5090 l5090, `ninferno_qwen4_hc_bench`, 83-mix graph chain, distinct random
+  weights, median of 31 replays; f4d9e1104). Q8_0 / Q8_0, us a mix (DRAM bound 2.68):
+  T 1 / 2 / 4 / 8 / 16: 7.01 / 7.87 / 9.08 / 11.99 / 25.6. linear(down) + linear(up) alone (no
+  elementwise kernels) on the same chain: 7.77 / 7.16 / 7.23 / 7.25. Other formats (T 1 / 8):
+  Q8_0 / Q4_K 7.21 / 12.1, Q5_K 9.20 / 13.0, Q6_K 7.43 / 12.8, BF16 7.35 / 11.6.
+  - Refuted: T 1 is at the 7.0 bound, T 8 is 50 % over its 8.0, and the chain loses to the two
+    linears at T 2-8. ncu (T 1 / 8, cold): down 7.4 / 11.6 us, up 4.0 / 7.9 us. The missing terms:
+    (a) the ticket reduction is three dependent memory steps after the dots (part store and
+    fence, the atomic, the reducer's L2 reads), about 1.5-2 us at every T; (b) issue latency,
+    not bytes, binds the per-column work: 10-12 warps an SM (1664 down warps, 2048 up warps), 23
+    cycles an issued instruction, so each column adds ~0.7 us.
+  - The first form's column-conditional loads (one L2 round trip a column) and per-column
+    5-shuffle sums made it 3.3 us a column (31.7 us a mix at T 8); batching the loads and a
+    reduce-scatter brought it to the numbers above.
+- **Decision.** Open: kept as the correct form; next, the row group's slices as a thread-block
+  cluster reducing through distributed shared memory (sm_90+, the ticket below it), and 4x the up
+  kernel's warps (a warp a gate row, the stream sum through shared memory).
