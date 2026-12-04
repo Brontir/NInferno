@@ -27,7 +27,7 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
    Qwen4 on a 16 GB card at Auto context and 1 request, ★ is `UD-IQ2_M` (about 44K of context);
    choose `UD-IQ2_XXS` instead for long prompts (about 185K), as the
    [README's table](../README.md#qwen4-35b-a3b) says.
-3. Leave the generation speed-up (speculation) on **Auto**, and the precision on Auto, then
+3. Leave the generation speed-up (speculation) on **Auto**, and **Activations** on Auto, then
    **Download**. **Downloads** shows the progress.
 4. The model then appears under **My models**: **Run** it. The first start converts it once; after
    that it starts from the converted file, and the page deletes the download it no longer needs
@@ -83,6 +83,22 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
 - **Start:** a model with the measured speculation and its precision (exact output or the
   faster default), then a chat window on it, or its OpenAI-compatible address for other apps
   (`http://127.0.0.1:PORT/v1`, the port on the model's line in its GPU card).
+- **Activations** (under the pick, with the KV cache): the precision of the inputs the matrix
+  multiplies take. **Auto** is the engine's choice; **16-bit** (`--activations exact`) is the
+  closest to the original model and reads prompts slowest; **mixed (fast)**, the usual default,
+  takes 8 bits on wide calls (prompt reading, speculative checks) and 16 when generating; **8-bit
+  everywhere** is for Qwen models only.
+- **Log:** the **Log** button on a model's line in its GPU card shows its start and serving log
+  (the last 2,000 lines, kept in memory: there is no log file, on Linux or Windows, and it is gone
+  when `ninferno-ui` exits). For a log file, start the model with `ninferno-serve` yourself and
+  redirect its output.
+- **Other machines:** a model the page starts listens on 127.0.0.1 only. To use it from your
+  network, run the page with `--listen 0.0.0.0` (it then requires its access key, see Options) and
+  call `http://HOST:8090/chat/ID/v1/chat/completions` (and `/v1/models`) with
+  `Authorization: Bearer KEY`, the page's key. Set `NINFERNO_API_KEY` for `ninferno-ui` as well to
+  make the models themselves ask for a key. Only chat completions and the model list pass through
+  the page. For the whole API on the LAN, start the model yourself:
+  `ninferno-serve ... --host 0.0.0.0 --api-key-file FILE`.
 - **Calibrate (⚙):** measures speculation for a converted model on the chosen GPU
   (`ninferno-serve spec-tune`, about two minutes; a Gemma 4 model needs `ninferno-gemma4` from a
   source build, and the page says so without it) and writes `<model>.ninferno.spec_profile.json` beside
