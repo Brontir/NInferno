@@ -12,6 +12,7 @@
 #include <iostream>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -193,18 +194,18 @@ void execute(Launch launch, Reset reset, bool graph) {
     cuda_check(cudaStreamDestroy(stream), "destroy stream");
 }
 
-int run_pair_case(int width, int batch, int first_position, std::uint32_t seed,
-                  bool graph = false) {
+int run_pair_case(int width, int batch, int first_position, std::uint32_t seed, bool graph = false,
+                  int query_heads = kQueryHeads, int key_heads = kKeyHeads) {
     const int tokens              = width * batch;
-    const std::size_t q_count     = static_cast<std::size_t>(kHeadDim) * kQueryHeads * tokens;
-    const std::size_t k_count     = static_cast<std::size_t>(kHeadDim) * kKeyHeads * tokens;
+    const std::size_t q_count     = static_cast<std::size_t>(kHeadDim) * query_heads * tokens;
+    const std::size_t k_count     = static_cast<std::size_t>(kHeadDim) * key_heads * tokens;
     const auto q                  = make_bf16_values(q_count, seed, -4.0F, 4.0F);
     const auto k                  = make_bf16_values(k_count, seed + 1U, -4.0F, 4.0F);
     const auto q_weight           = make_bf16_values(kHeadDim, seed + 2U, 0.25F, 1.75F);
     const auto k_weight           = make_bf16_values(kHeadDim, seed + 3U, 0.25F, 1.75F);
     const auto positions          = make_positions(tokens, first_position);
-    const OracleResult q_expected = fused_oracle(q, q_weight, positions, kQueryHeads);
-    const OracleResult k_expected = fused_oracle(k, k_weight, positions, kKeyHeads);
+    const OracleResult q_expected = fused_oracle(q, q_weight, positions, query_heads);
+    const OracleResult k_expected = fused_oracle(k, k_weight, positions, key_heads);
     const auto q_bits             = bf16_bits(q);
     const auto k_bits             = bf16_bits(k);
     const auto q_weight_bits      = bf16_bits(q_weight);
@@ -217,8 +218,8 @@ int run_pair_case(int width, int batch, int first_position, std::uint32_t seed,
     DeviceBuffer q_weight_device = to_device(q_weight_bits);
     DeviceBuffer k_weight_device = to_device(k_weight_bits);
     DeviceBuffer position_device = to_device(positions);
-    Tensor q_tensor(q_device.data(), DType::BF16, {kHeadDim, kQueryHeads, width, batch});
-    Tensor k_tensor(k_device.data(), DType::BF16, {kHeadDim, kKeyHeads, width, batch});
+    Tensor q_tensor(q_device.data(), DType::BF16, {kHeadDim, query_heads, width, batch});
+    Tensor k_tensor(k_device.data(), DType::BF16, {kHeadDim, key_heads, width, batch});
     Tensor q_weight_tensor(q_weight_device.p, DType::BF16, {kHeadDim});
     Tensor k_weight_tensor(k_weight_device.p, DType::BF16, {kHeadDim});
     Tensor position_tensor(position_device.p, DType::I32, {width, batch});
@@ -237,7 +238,8 @@ int run_pair_case(int width, int batch, int first_position, std::uint32_t seed,
         },
         graph);
 
-    const std::string label = "rmsnorm_rope pair W=" + std::to_string(width) +
+    const std::string label = "rmsnorm_rope pair " + std::to_string(query_heads) + "/" +
+                              std::to_string(key_heads) + " W=" + std::to_string(width) +
                               " graph=" + std::to_string(graph) + " B=" + std::to_string(batch) +
                               " P=" + std::to_string(first_position);
     int failures =
@@ -256,6 +258,28 @@ int run_pair_case(int width, int batch, int first_position, std::uint32_t seed,
                              from_device<std::uint16_t>(k_weight_device, k_weight_bits.size()),
                              k_weight_bits);
     return failures;
+}
+
+// A pair geometry outside {32/8, 16/2} is refused before any launch.
+int expect_pair_refused(int query_heads, int key_heads) {
+    constexpr int kWidth = 4;
+    DeviceBuffer q_device(static_cast<std::size_t>(kHeadDim) * query_heads * kWidth * 2);
+    DeviceBuffer k_device(static_cast<std::size_t>(kHeadDim) * key_heads * kWidth * 2);
+    DeviceBuffer weight_device(static_cast<std::size_t>(kHeadDim) * 2 * 2);
+    DeviceBuffer position_device(kWidth * sizeof(std::int32_t));
+    Tensor q(q_device.p, DType::BF16, {kHeadDim, query_heads, kWidth, 1});
+    Tensor k(k_device.p, DType::BF16, {kHeadDim, key_heads, kWidth, 1});
+    Tensor q_weight(weight_device.p, DType::BF16, {kHeadDim});
+    Tensor k_weight(static_cast<std::uint16_t*>(weight_device.p) + kHeadDim, DType::BF16,
+                    {kHeadDim});
+    Tensor positions(position_device.p, DType::I32, {kWidth, 1});
+    try {
+        ops::rmsnorm_rope(positions, q_weight, k_weight, q, k, nullptr);
+    } catch (const std::invalid_argument&) { return 0; }
+    std::cerr << "rmsnorm_rope pair " << query_heads << "/" << key_heads
+              << " was not refused
+                 ";
+        return 1;
 }
 
 int run_single_case(int tokens, int first_position, std::uint32_t seed, bool graph = false) {
@@ -507,6 +531,17 @@ int main() {
                                       0x1000U + width * 8 + batch);
     failures += run_pair_case(3, 3, 0, 0x1001U, true);
     failures += run_pair_case(16, 8, 262000, 0x1002U, true);
+    // The Qwen4-35B DFlash2 drafter's 16 query / 2 KV heads: its block widths and batches, a
+    // partially filled key CTA (two live warps of eight), and both graph modes.
+    for (int width = 2; width <= 16; ++width)
+        for (const int batch : {1, 2, 3, 8})
+            failures += run_pair_case(width, batch, width == 2 && batch == 1 ? 0 : 262000,
+                                      0x1100U + width * 8 + batch, false, 16, 2);
+    failures += run_pair_case(3, 3, 0, 0x1101U, true, 16, 2);
+    failures += run_pair_case(16, 8, 262000, 0x1102U, true, 16, 2);
+    failures += expect_pair_refused(16, 8);
+    failures += expect_pair_refused(32, 2);
+    failures += expect_pair_refused(24, 4);
     failures += run_single_case(1, 0, 0x2001U, true);
     failures += run_single_case(2048, 260000, 0x2002U, true);
     failures += run_single_case(1, 0, 0x2001U);
