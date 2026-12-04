@@ -857,7 +857,7 @@ Tokenizer::Tokenizer(TokenizerResources resources) {
     const Json root = read_json_asset(resources.tokenizer_json, tokenizer_label);
     const Json tokenizer_config =
         read_json_asset(resources.tokenizer_config_json, tokenizer_config_label);
-    const Json& model = require_object_field(root, "model", tokenizer_label);
+    const Json& model       = require_object_field(root, "model", tokenizer_label);
     const Pipeline pipeline = validate_pipeline(root, model);
     qwen2_split_            = pipeline.qwen2_split;
     nfc_                    = pipeline.nfc;
