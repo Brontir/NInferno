@@ -586,7 +586,7 @@ void run_post(const PostWeights& w, PostDevice& d, const CallInputs& in, int T, 
 }
 
 std::vector<History> random_history(int B, std::uint32_t seed, bool zero_first) {
-    std::vector<History> h(std::size_t(B));
+    std::vector<History> h(static_cast<std::size_t>(B));
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> dist(-1.5f, 1.5f);
     for (int b = 0; b < B; ++b) {
@@ -658,7 +658,7 @@ int post_round_case(int T, int B, bool tree, std::uint32_t seed) {
     auto hist           = random_history(B, seed + 3, false);
     PostDevice d        = make_state(B, hist);
     std::mt19937 rng(seed);
-    std::vector<std::int32_t> parents(std::size_t(T) * B), tips(std::size_t(B));
+    std::vector<std::int32_t> parents(std::size_t(T) * B), tips(static_cast<std::size_t>(B));
     for (int b = 0; b < B; ++b) {
         for (int t = 0; t < T; ++t) {
             parents[std::size_t(b) * T + t] =
@@ -825,7 +825,7 @@ void time_kernels() {
         kv.fill(0);
         res.fill(0);
         state.fill(0);
-        std::vector<std::int32_t> parents(std::size_t(T)), tips { T - 1 };
+        std::vector<std::int32_t> parents(static_cast<std::size_t>(T)), tips { T - 1 };
         for (int t = 0; t < T; ++t) { parents[std::size_t(t)] = t - 1; }
         auto dpar = to_device_i32(parents), dtips = to_device_i32(tips);
         ops::Qwen4PleTokens tk;
