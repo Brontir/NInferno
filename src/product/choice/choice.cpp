@@ -599,11 +599,30 @@ void canonical(std::vector<T>& values, const T (&order)[N]) {
     values.erase(std::unique(values.begin(), values.end()), values.end());
 }
 
-// The order among candidates: the larger worth, then the longer own context, then the
-// enumeration order.
+// Whether `a`'s drafter dominates `b`'s below the asked streams: a gain no smaller at every
+// lighter load (1 .. streams - 1) and larger by more than the tie at one (#1344).
+bool gains_dominate(const Scored& a, const Scored& b) noexcept {
+    const std::size_t n = std::max(a.lighter_gains.size(), b.lighter_gains.size());
+    bool larger         = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double ga = i < a.lighter_gains.size() ? a.lighter_gains[i] : 1.0;
+        const double gb = i < b.lighter_gains.size() ? b.lighter_gains[i] : 1.0;
+        if (std::log(ga / gb) < -kWorthTie) { return false; }
+        larger = larger || std::log(ga / gb) > kWorthTie;
+    }
+    return larger;
+}
+
+// The order among candidates: the larger worth, then the longer own context, then the drafter
+// that dominates at the lighter loads (gains_dominate: the server runs every load up to the asked
+// streams, and a drafter its load table turns plain at the asked streams weighs there as plain
+// decode does; #1344, the 9B's DFlash at 8 streams lost to plain decode on the label order alone,
+// at half its speed for one request), then the enumeration order.
 bool better(const Scored& a, std::size_t ia, const Scored& b, std::size_t ib) {
     if (std::abs(a.worth - b.worth) > kWorthTie) { return a.worth > b.worth; }
     if (a.own_context != b.own_context) { return a.own_context > b.own_context; }
+    if (gains_dominate(a, b)) { return true; }
+    if (gains_dominate(b, a)) { return false; }
     return ia < ib;
 }
 
@@ -620,6 +639,12 @@ Scored score(const ModelFacts& model, const ModelFacts& reference_model, const C
     s.candidate   = c;
     if (c.drafter > 0 && c.drafter <= model.drafters.size()) { s.drafter = model.drafters[c.drafter - 1].label; }
     s.own_context = own_context ? own_context(c) : 0;
+    if (c.drafter > 0 && c.drafter <= model.drafters.size()) {
+        const DrafterOption& d = model.drafters[c.drafter - 1];
+        for (std::uint32_t streams = 1; streams < task.concurrency; ++streams) {
+            s.lighter_gains.push_back(d.measured_at(streams) ? d.speedup_at(streams) : 1.0);
+        }
+    }
     s.speed       = speed_of(model, card, quant, c, task.concurrency, task.prompt + task.answer / 2.0,
                              task.prompt);
     s.accuracy    = accuracy_of(model, quant, c, card);
@@ -2938,6 +2963,10 @@ std::vector<Alternative> explain(const Choice& choice) {
                        s.own_context != chosen.own_context) {
                 alt.why_code = "tie_context";
                 alt.why_not  = "the same worth: the chosen keeps more context per stream";
+            } else if (std::abs(s.worth - chosen.worth) <= kWorthTie && gains_dominate(chosen, s)) {
+                alt.why_code = "tie_lighter_load";
+                alt.why_not  = "the same worth at the asked streams: the chosen's drafter decodes "
+                               "faster at fewer streams and no slower at any";
             } else if (std::abs(s.worth - chosen.worth) <= kWorthTie) {
                 alt.why_code = "tie_order";
                 alt.why_not  = axis == Axis::Activations

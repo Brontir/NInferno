@@ -803,6 +803,11 @@ struct Scored {
     double worth = 0;              // -ln(decision_seconds) - lambda kld (0 without a reference)
     bool variant = false;          // a coupled storage's other value beside the chosen (not eligible)
     std::string drafter = "plain"; // its drafter's configuration (DrafterOption::label)
+    // Its drafter's decode gain at 1 .. the task's streams - 1 (DrafterOption::speedup_at where
+    // measured_at, else 1; plain decode: empty, every gain 1). Breaks a tie of worth at the asked
+    // streams (better(): a drafter its load table turns plain there gains nothing at the asked
+    // streams, all it gains is below them).
+    std::vector<double> lighter_gains;
     // The measured error of its prefill estimate (`speed`, at the task's short prompt), shown only.
     PrefillBand prefill_band;
 };
@@ -903,7 +908,7 @@ struct Alternative {
     std::string why_not;  // "" for the chosen value
     std::string
         why_code; // "" (chosen), no_fit, lower_worth, within_resolution, outside_resolution,
-                  // tie_context, tie_order, default, unmeasured, coupled
+                  // tie_context, tie_lighter_load, tie_order, default, unmeasured, coupled
 };
 [[nodiscard]] std::vector<Alternative> explain(const Choice& choice);
 
