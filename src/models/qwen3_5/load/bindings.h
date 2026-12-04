@@ -5,6 +5,7 @@
 #include "models/qwen3_5/frontend/resources.h"
 #include "models/qwen3_5/qwen4_weights.h"
 #include "models/qwen3_5/weights.h"
+#include "ninferno/types.h"
 
 #include <map>
 #include <span>
@@ -68,7 +69,9 @@ void bind_dflash2(Bindings& bindings, DraftWeights& weights, const DraftConfig& 
                                             const TextConfig& target, const LoadOptions& options,
                                             std::uint32_t public_tokens, bool read_ids = true);
 // Qwen4's parameters (load/qwen4.cpp); `mtp`: bind the MTP component.
-[[nodiscard]] Qwen4Weights bind_qwen4(Bindings& bindings, const TextConfig& config, bool mtp);
+// `table`: where the engram table lives (Device: device memory; Host or Auto: mapped pinned host).
+[[nodiscard]] Qwen4Weights bind_qwen4(Bindings& bindings, const TextConfig& config, bool mtp,
+                                      HostTablePlacement table);
 [[nodiscard]] std::vector<BoundWeight>
 resolve_weights(std::vector<PendingWeight>&& pending,
                 const artifact::MaterializedArtifact& materialized);

@@ -54,7 +54,7 @@ ModelWeights bind_model(loading::Bindings& bindings, const artifact::Directory& 
     if (text.architecture == Architecture::Qwen4Moe) {
         // Qwen4: its own blocks (load/qwen4.cpp); the text weights carry the embedding and head.
         auto qwen4 =
-            std::make_shared<Qwen4Weights>(loading::bind_qwen4(bindings, text, config.mtp));
+            std::make_shared<Qwen4Weights>(loading::bind_qwen4(bindings, text, config.mtp, options.host_table));
         out.text.token_embedding = qwen4->text.token_embedding;
         out.text.output_head     = qwen4->text.output_head;
         out.qwen4                = std::move(qwen4);
