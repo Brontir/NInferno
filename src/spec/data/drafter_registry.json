@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 303,
+  "version": 304,
   "published": "2026-12-04",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -4432,7 +4432,14 @@
           "requires": [
             "mtp"
           ],
-          "revision": "df9bf626683f"
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            }
+          ],
+          "load_measured_on": "Qwen4-35B-A3B UD-IQ3_XXS GGUF (unsloth), NVIDIA GeForce RTX 4090, built-in corpus, context 8192, spec-tune --load at spec/qwen4-profile 7d11cf36a (its MTP block), C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-04T14:20:20Z",
+          "revision": "bf44f9aa7854"
         },
         {
           "gpu_class": "*",
@@ -4458,7 +4465,14 @@
             "drafter": "mtp",
             "floor_tokens_per_round": 1.5983741793429516
           },
-          "revision": "065532dd7ce8"
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            }
+          ],
+          "load_measured_on": "fallback for unmeasured GPUs: NVIDIA GeForce RTX 4090 (ad102), Qwen4-35B-A3B UD-IQ3_XXS GGUF (unsloth), NVIDIA GeForce RTX 4090, built-in corpus, context 8192, spec-tune --load at spec/qwen4-profile 7d11cf36a (its MTP block), C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-04T14:20:20Z",
+          "revision": "858cc65326a6"
         }
       ],
       "evidence": "2026-12-04: drafters declared by their publishers (the DFlash2 drafter reads the mean of the target's 4 hyper-connection streams at its tapped layers, causal inside its block); the MTP profiles below are measured on the built-in corpus (RTX 4090, UD-IQ3_XXS: MTP 1 by default, 2 for thinking; K 3-5 lose to K 1-2 on every section); DFlash2 not measured yet"
