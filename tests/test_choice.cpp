@@ -2699,6 +2699,66 @@ void load_bounds_the_gain(const json& fixture) {
     }
 }
 
+// A drafter its load table turns plain at the asked streams weighs there as plain decode does
+// (#1344: the 9B's DFlash, plain from 2 streams, asked for 8): the same worth, and it gains below
+// the asked streams, so it takes the tie the label order handed plain decode; a drafter no faster
+// at any lighter load leaves the tie to the order.
+void lighter_load_breaks_the_drafter_tie(const json& fixture) {
+    Bench b = nine_b(fixture, "RTX 4090");
+    ch::DrafterOption d{"dflash:7", "dflash", 2.2, 0, "measured"};
+    d.plain_from_streams = 2;
+    check(d.measured_at(8) && d.speedup_at(8) == 1.0 && d.speedup_at(1) == 2.2,
+          "plain from two streams: measured, x1 at 8, x2.2 at one");
+    b.model.drafters        = {d};
+    b.model.default_drafter = 0; // the resolved profile's: plain decode
+    const ch::Gates open{true, true};
+    const auto allowed = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    ch::Task task;
+    task.contexts    = {32768};
+    task.concurrency = 8;
+    const ch::Choice c =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, oracle(b, 40e9), open);
+    check(c.chosen && chosen(c).candidate.drafter == 1 &&
+              c.why.find("speculation dflash:7") != std::string::npos,
+          "the tie at 8 streams goes to the drafter that gains below them: " + c.why);
+    bool explained = false;
+    for (const ch::Alternative& a : ch::explain(c)) {
+        if (a.axis == ch::Axis::Drafter && a.value == "plain") {
+            check(a.why_code == "tie_lighter_load", "plain decode: " + a.why_code);
+            explained = true;
+        }
+    }
+    check(explained, "plain decode explained beside DFlash");
+    // A pick the resolution rule moves (a more accurate candidate inside the band): plain decode
+    // and the drafter tie there on KLD and seconds, and the drafter's lighter loads take it.
+    {
+        ch::Scored anchor, plain, drafted;
+        anchor.decision_seconds = plain.decision_seconds = drafted.decision_seconds = 1.0;
+        anchor.accuracy.kld                                                         = 0.02;
+        plain.accuracy.kld = drafted.accuracy.kld = 0.01;
+        drafted.lighter_gains                     = {2.2, 1, 1, 1, 1, 1, 1};
+        const std::vector<ch::Scored> scored      = {anchor, plain, drafted};
+        check(ch::resolve_within_resolution(scored, {0, 1, 2}, 0, 0.05) == 2,
+              "the moved pick: the drafter faster at the lighter loads, not the earlier plain "
+              "decode");
+    }
+    // At one stream the gain decides by worth, as before.
+    task.concurrency = 1;
+    const ch::Choice one =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, oracle(b, 40e9), open);
+    check(one.chosen && chosen(one).candidate.drafter == 1, "one stream: DFlash by worth");
+    // A drafter that gains nothing below the asked streams either (plain from one stream on
+    // would be no drafter; here x1 measured at every count): the order stands, plain decode.
+    ch::DrafterOption flat{"dflash:7", "dflash", 1.0, 0, "measured"};
+    flat.plain_from_streams = 2;
+    b.model.drafters        = {flat};
+    task.concurrency        = 8;
+    const ch::Choice even =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, oracle(b, 40e9), open);
+    check(even.chosen && chosen(even).candidate.drafter == 0,
+          "no gain anywhere: the order, plain decode");
+}
+
 // The joint verify's price scales the gain counted at the streams it is priced for (#303): the
 // bound's one-request gain times R_1 / R_C, below 1 where the round no longer pays (plain decode
 // then wins the drafter axis); streams not priced keep the one-request ceiling, plain decode's 1
@@ -2840,8 +2900,10 @@ void joint_price_replays(const json& fixture) {
             return true;
         } catch (const std::invalid_argument&) { return false; }
     };
+    // Scales that keep plain decode ahead at three streams (2 x 0.45 < 1), so the record holds
+    // every own context the replay asks (#1344: a tie there goes to the drafter's lighter loads).
     check(reads(nlohmann::ordered_json::array(
-              {{{"streams", 2}, {"scale", 0.5}}, {{"streams", 3}, {"scale", 0.6}}})),
+              {{{"streams", 2}, {"scale", 0.5}}, {{"streams", 3}, {"scale", 0.45}}})),
           "ascending joint scales are read");
     check(!reads(nlohmann::ordered_json::array(
               {{{"streams", 3}, {"scale", 0.5}}, {{"streams", 2}, {"scale", 0.6}}})),
@@ -4900,6 +4962,7 @@ int main() {
     weighs_the_drafters(fixture);
     drafter_order_does_not_decide(fixture);
     load_bounds_the_gain(fixture);
+    lighter_load_breaks_the_drafter_tie(fixture);
     joint_price_scales_the_gain(fixture);
     joint_price_keeps_the_gain_monotone();
     joint_price_replays(fixture);
