@@ -175,9 +175,10 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   quantization of at least 3.5 bits per weight with which each request keeps 32K tokens of its
   own (then 16K, 8K; [the rule](docs/serving.md#start-the-server)), and logs it on a `quant |`
   line. By the plan, on a card with no display under Linux: `UD-Q6_K_XL` on an RTX 5090 (32 GB,
-  149,248 tokens), `UD-Q4_K_M` on an RTX 4090 (24 GB, 38,912 tokens). Those are larger files with
-  less context than the table's, and not measured; the speeds below are the table's quants, so
-  pass `--quant`.
+  149,248 tokens), `UD-Q4_K_M` on an RTX 4090 (24 GB, 38,912 tokens), `UD-IQ2_M` on an RTX 5070 Ti
+  (16 GB, 38,912 tokens); on an RTX 4090 driving a Windows desktop, `UD-IQ3_S` (77,888 tokens).
+  Where that differs from the table, it is a larger file with less context and not measured; the
+  speeds below are the table's quants, so pass `--quant`.
 - **Two files per quant.** The second, 11.52 GB, is the engram table (a lookup table that layer 1
   reads 16 rows of per token), the same file for every quant. `--quant` fetches both.
 - **12 GB or less: it does not fit.** Even `UD-IQ2_XXS`'s main file is 11.88 GB. On those cards run
