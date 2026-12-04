@@ -46,6 +46,7 @@
 #include "core/pdl.cuh"
 #include "ops/common/math.cuh"
 #include "ops/common/math.h"
+#include "ops/softmax_attention/common/causal_softmax.cuh"
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
 #include "ops/common/warp.cuh"
@@ -926,10 +927,10 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         // exp2(-inf - base) is an exact zero instead of NaN.
         const float nm0    = fmaxf(m_run[0], bm0);
         const float nm1    = fmaxf(m_run[1], bm1);
-        const float base0  = nm0 == NegInf ? 0.0f : nm0 * scale_log2;
-        const float base1  = nm1 == NegInf ? 0.0f : nm1 * scale_log2;
-        const float alpha0 = exp2_approx(__fmaf_rn(m_run[0], scale_log2, -base0));
-        const float alpha1 = exp2_approx(__fmaf_rn(m_run[1], scale_log2, -base1));
+        const float base0  = nm0 == NegInf ? 0.0f : __fmul_rn(nm0, scale_log2);
+        const float base1  = nm1 == NegInf ? 0.0f : __fmul_rn(nm1, scale_log2);
+        const float alpha0 = causal_rescale(m_run[0], base0, scale_log2);
+        const float alpha1 = causal_rescale(m_run[1], base1, scale_log2);
         m_run[0]           = nm0;
         m_run[1]           = nm1;
 
