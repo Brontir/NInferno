@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 118 tok/s:
+One stream, 117 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters
 ```
 
-8 concurrent chats, 327 tok/s over all streams:
+8 concurrent chats, 334 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M --with-drafters --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | dflash ×7 | auto (int8) | fast | 1,931 | 120 | 118 | 257 | 327 | 2026-12-04 |
-| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | off | auto (int8) | fast | 1,981 | 57.8 | 61.4 | 191 | 273 | 2026-12-04 |
+| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | dflash ×7 | auto (int8) | fast | 1,923 | 119 | 117 | 254 | 334 | 2026-12-04 |
+| `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | off | auto (int8) | fast | 1,976 | 57.7 | 61.4 | 192 | 273 | 2026-12-04 |
 
 ## Against other engines
 

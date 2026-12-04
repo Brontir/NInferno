@@ -7,13 +7,13 @@
 One stream, 301 tok/s:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3
 ```
 
-4 concurrent chats, 555 tok/s over all streams:
+8 concurrent chats, 672 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,9 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16) | fast | 5,452 | 278 | 301 | 555 | – | 2026-12-03 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16) | fast | 5,498 | 274 | 301 | 554 | 672 | 2026-12-04 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×6 | auto (bf16) | fast | 5,498 | 253 | 270 | 532 | – | 2026-12-02 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 5,482 | 163 | 181 | 386 | 479 | 2026-12-02 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 5,509 | 163 | 181 | 386 | 480 | 2026-12-04 |
 
 ## Against other engines
 
@@ -107,17 +107,18 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
-- NInferno 0.1.0-beta.1.
+- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 6
 --max-context 32768 --max-concurrency 1 --spec none
---max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 6
 --max-context 32768 --max-concurrency 4 --spec none
+--max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --spec none
 ```

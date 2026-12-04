@@ -26,6 +26,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | mtp ×2 | auto (int8) | fast | 4,777 | 264 | 251 | 489 | 625 | 2026-12-04 |
 | `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8) | fast | 4,732 | 256 | 235 | 441 | – | 2026-12-04 |
 | `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | off | auto (int8) | fast | 4,927 | 167 | 170 | 423 | 512 | 2026-12-04 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-Q4_K_M | dflash2 ×7 | auto (int8) | fast | 5,306 | 169 | 184 | – | – | 2026-12-04 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-Q4_K_M | mtp ×2 | auto (int8) | fast | 5,159 | 261 | 243 | – | – | 2026-12-04 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-Q4_K_M | mtp ×3 | auto (int8) | fast | 5,123 | 248 | 231 | 434 | – | 2026-12-04 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 5,356 | 158 | 161 | 407 | 507 | 2026-12-04 |
 
 ## Measurement
 
