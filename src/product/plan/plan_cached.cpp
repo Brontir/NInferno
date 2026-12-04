@@ -107,6 +107,22 @@ std::uint64_t local_gguf_bytes(const fs::path& path) {
     return total;
 }
 
+// The last part of a split GGUF beside `path` (its -0000N-of-0000N), 0 for a file alone.
+std::uint64_t local_gguf_last_part_bytes(const fs::path& path) {
+    static const std::regex split(R"((.*)-(\d{5})-of-(\d{5})\.gguf)", std::regex::icase);
+    std::smatch match;
+    const std::string name = utf8(path.filename());
+    if (!std::regex_match(name, match, split)) { return 0; }
+    for (const auto& entry : fs::directory_iterator(path.parent_path())) {
+        std::smatch other;
+        const std::string n = utf8(entry.path().filename());
+        if (std::regex_match(n, other, split) && other[1] == match[1] && other[2] == match[3]) {
+            return entry.file_size();
+        }
+    }
+    return 0;
+}
+
 // The GGUF quantizations of a hub repository already in the local hub cache, each with its file:
 // a downloaded GGUF (the first part of a split one) in the revision's snapshot; where the snapshot
 // was removed, the artifact a start serves in its place (convert::kept_artifact: the conversion in

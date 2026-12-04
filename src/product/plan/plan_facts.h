@@ -70,6 +70,13 @@ struct PlanTargetShape {
     // text/token_embedding the output head does not share): a decode step gathers one row of it, so
     // the speed estimate leaves it out of the weights a step reads. 0: unknown or tied.
     std::uint64_t input_table_bytes = 0;
+    // A family that runs on another family's decode graph and adds ops of its own to it (Qwen4's
+    // text model runs on the Qwen 3.5 executor, models/qwen3_5 config_.qwen4): that family's
+    // model_type, whose launch census (choice_constants.h kDecodeLaunches) the step's kernels
+    // extend, and the kernels its own ops add a step, counted from its geometry. "": its own.
+    std::string decode_graph;
+    double added_weight_kernels = 0; // weight-reading kernels a step adds (its own linears)
+    double added_small_kernels  = 0; // small kernels a step adds (its own gathers, prepares)
     // The whole-model calls a prefill runs after a prompt's own chunks (the generation prompt's
     // execution boundaries, read from the artifact's frontend: set_prompt_tail_calls_source); each
     // costs a decode step. 0 where no frontend read it (a GGUF or checkpoint not yet converted).

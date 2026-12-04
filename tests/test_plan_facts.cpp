@@ -1879,6 +1879,21 @@ int qwen4() {
         failures += same(f.model.state.ple_conv_rows, 10, what + " PLE history rows + the aux row");
         failures += same(f.model.state.ple_conv_channels, 8192, what + " PLE channels");
         failures += same(f.model.host_table_bytes, table_bytes, what + " table bytes");
+        // Its decode step: the Qwen 3.5 MoE graph's launches and its own ops' (the mixers' down
+        // and up before 81 sublayers, two indexer projections on 10 attention layers, PLE's key
+        // and value; 10 indexer prepares, the QSA commit, PLE's four small kernels).
+        failures += same(f.shape.decode_graph, std::string("qwen3_5_moe_text"), what + " graph");
+        failures +=
+            same(f.shape.added_weight_kernels, 2.0 * 81 + 2 * 10 + 1, what + " weight kernels");
+        failures += same(f.shape.added_small_kernels, 10.0 + 1 + 4, what + " small kernels");
+        // A decode step gathers 16 rows of the engram: its bytes are not the step's reads.
+        const auto q       = pr::quant_option_of(f);
+        const double reads = static_cast<double>(f.model.weight_bytes - f.model.mtp_bytes);
+        failures += same(q.weight_bytes, reads - table_bytes, what + " step reads, no table");
+        // A Gated DeltaNet hybrid: the choice prices and chooses its state's storage.
+        const auto model = pr::choice_model_of(f);
+        failures += same(model.recurrent, true, what + " GDN state axis");
+        failures += same(static_cast<bool>(model.state_bytes), true, what + " state bytes");
     };
     // 16 heads x 10M rows x 128 values at q8_g32_fp16 (34 bytes a 32).
     check(pr::plan_facts_of_config(hf, 1, rt::WeightBasis::FileSize), "qwen4 hf",
@@ -1902,8 +1917,8 @@ int qwen4() {
     own["ple_conv_kernel"]     = 4;
     own["ple_dim"]             = 128;
     own["ple_table_rows"]      = 160003584ULL;
-    check(pr::plan_facts_of_config(own, 1, rt::WeightBasis::Artifact), "qwen4 artifact config",
-          static_cast<std::uint64_t>(160003584.0 * 128 * 34 / 32));
+    check(pr::plan_facts_of_config(own, 40'000'000'000ULL, rt::WeightBasis::Artifact),
+          "qwen4 artifact config", static_cast<std::uint64_t>(160003584.0 * 128 * 34 / 32));
     // unsloth/Qwen4-35B-A3B-GGUF's header metadata (Q8_0; tokenizer keys left out, the vocabulary
     // given): the same state from the GGUF keys.
     const json gguf = json::parse(
