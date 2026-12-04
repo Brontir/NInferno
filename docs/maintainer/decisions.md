@@ -3568,8 +3568,13 @@ outcomes followed, and both cost real speed:
   only, and above that decoded plainly.
 - Where a class table stood, it decided in place of the analyzer.
 
-**Rule.** The block is priced at C streams as at one: its bytes once and its operations by its C x
-16 rows (`round_price`). `load_gain` now refuses only what any joint verify is refused: past
+**Rule.** The drafter is priced at C streams at the width the engine drafts there
+(`program::dflash_draft_width`): its whole block for one stream, and from two streams the anchor and
+the k drafts the round verifies, k + 1 columns a stream (at most the block). Its bytes count once,
+its operations by those rows (`round_price`). The first form of this rule priced the 16-row block at
+every count. That overpriced the drafter at C >= 2 by 16 / (k + 1) and drew the bounds below
+(RTX 5090 2:7,8:0; RTX 5070 Ti 2:7,7:0; RTX 3060 2:7,4:3,7:0), plain or shallow at 7-8 streams
+where dflash:3 measured +20-39 %. `load_gain` now refuses only what any joint verify is refused: past
 `kVerifyColumnRows`, or past `kPricedVerifyRows` without mma.sync tiles. Without the tiles the
 drafter's wider pass stays refused too (an unmeasured route; no such card carries a price today). No constant is added.
 `kPricedStreams` still ends the table by 9 streams.
@@ -3619,3 +3624,17 @@ over plain:
 to a class's measured table only where a choice was unpriced at two streams, and a DFlash block was
 the only such choice on the cards that carry a price (ada, ga10x, gb20x: all with mma.sync tiles).
 The analyzer is the one decision source (DECISIONS 106), and the tables are its exam.
+
+**The first form's high-load error, measured** (forced depths, short chats, Qwen3.5-9B Q4_K_M 32K x
+8, master 605e1f5c5). Best K, with its gain over plain at that load:
+
+| card | C1 | C2 | C4 | C8 |
+|---|---|---|---|---|
+| RTX 3090 | K6 x1.89 | K3 x1.68 | K3 x1.34 | K3 x1.19 |
+| RTX 5070 Ti | K7 x1.96 | K7 x1.81 | K3 x1.53 | K3 x1.39 |
+
+The first form's auto (#1345 + this rule) on the RTX 5090: 496 / 805 / 1160 / 1149 against master
+266 / 492 / 877 / 1249. C8 was -8 %: bounds 2:7,8:0, so the rows past the bound turned plain beside
+rows still drafting 7. On the RTX 3060 (bounds 2:7,4:3,7:0): 117.7 / 171.6 / 263 / 247 against
+master's 2:0, 117.8 / 110.2 / 195.7 / 280, so C8 was -12 %. The k + 1 width is the derivation's
+correction. Its bounds and end-to-end numbers follow below once measured.
