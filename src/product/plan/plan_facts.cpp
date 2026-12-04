@@ -1627,15 +1627,15 @@ PlanSourceFacts plan_facts_of_config(const json& config, std::uint64_t weight_by
         out.model.host_table_bytes = static_cast<std::uint64_t>(g.ple_table_elements * 34.0 / 32.0);
     }
     // The Hugging Face Qwen4 checkpoint runs as its default recipe converts it (convert/qwen4.cpp
-    // qwen4_q4): the routed experts q4_g64_fp16 (4.25 bits a weight), every other weight Q8 (8.5;
-    // the Q6 head counted so), the table beside them; not as its ~60 GB of files.
+    // qwen4_q4): the routed experts q4_g64_fp16 (4.25 bits a weight), every other weight Q6
+    // (6.25), the table beside them; not as its ~60 GB of files.
     if (g.model_type == "qwen4_moe_text" &&
         config.value("model_type", std::string()) != "qwen4_moe_text" && out.model.params > 0) {
         const double routed =
             static_cast<double>(g.layers) * g.experts * 3.0 * g.hidden * g.expert_ffn;
         const double rest = std::max(0.0, out.model.params - routed);
         out.model.weight_bytes =
-            static_cast<std::uint64_t>(routed * 4.25 / 8.0 + rest * 8.5 / 8.0) +
+            static_cast<std::uint64_t>(routed * 4.25 / 8.0 + rest * 6.25 / 8.0) +
             out.model.host_table_bytes;
     }
     return out;
@@ -2091,6 +2091,29 @@ PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
     facts.model.weight_bytes      = bytes;
     facts.model.weight_basis      = basis;
     return facts;
+}
+
+HostTablePlacement plan_host_table(const EngineOptions& options) {
+    if (options.host_table != HostTablePlacement::Auto || options.artifact_path.empty()) {
+        return options.host_table;
+    }
+    try {
+        const artifact::Reader reader(options.artifact_path);
+        const auto text = reader.directory().components.find("text");
+        if (text == reader.directory().components.end() ||
+            text->second.config.value("model_type", std::string()) != "qwen4_moe_text") {
+            return HostTablePlacement::Auto;
+        }
+        const PlanSourceFacts facts =
+            directory_facts(reader.directory(), options.artifact_path.string());
+        if (facts.model.host_table_bytes == 0) { return HostTablePlacement::Auto; }
+        const runtime::PlanDeviceFacts device =
+            plan_device_of_cuda(options.device, true, runtime::plan_automatic_fit(options));
+        const runtime::DryRunPlan plan = runtime::dry_run_plan(facts.model, device, options);
+        if (plan.host_table_placement == "device") { return HostTablePlacement::Device; }
+        if (plan.host_table_placement == "host") { return HostTablePlacement::Host; }
+    } catch (const std::exception&) {} // the loader's own default
+    return HostTablePlacement::Auto;
 }
 
 PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes) {
