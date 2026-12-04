@@ -13,6 +13,7 @@
 #include "product/logging/startup_log.h"
 #include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
+#include "product/speculation/speculation.h"
 #include "runtime/engine/plan_moe_routes.h"
 #include "runtime/engine/plan_prefill_routes.h"
 #include "runtime/engine/plan_workspace.h"
@@ -189,9 +190,15 @@ int main(int argc, char** argv) {
         return ninferno::tools::selector_facts_main(argc - 1, argv + 1);
     }
     if (argc >= 2 && std::string_view(argv[1]) == "spec-load-exam") {
-        // The registry's measured load tables beside price_load's for the same lab board (#1315).
+        // The registry's measured load tables beside price_load's for the same lab board (#1315),
+        // its dense linears shaped by the route analyzer as a start prices them (#1350); --law:
+        // by the bytes-and-operations law alone.
+        const bool law = argc >= 3 && std::string_view(argv[2]) == "--law";
         try {
-            for (const auto& r : ninferno::spec::load_exam(ninferno::spec::Registry::builtin())) {
+            std::function<ninferno::spec::LinearCostFn(std::uint32_t)> analyzer;
+            if (!law) { analyzer = ninferno::product::analyzer_linear_cost_of_board; }
+            for (const auto& r :
+                 ninferno::spec::load_exam(ninferno::spec::Registry::builtin(), analyzer)) {
                 std::printf("%s | %s | %.2f bits | %s gain %.2f | measured %s | priced %s%s%s\n",
                             r.target_repo.c_str(), r.gpu.c_str(), r.target_bits, r.config.c_str(),
                             r.gain, ninferno::spec::load_label(r.measured).c_str(),
@@ -247,7 +254,10 @@ int main(int argc, char** argv) {
                 std::printf("%s\n", ninferno::spec::round_facts_json(*facts).dump(1).c_str());
                 return 0;
             }
-            const auto rates = ninferno::spec::card_rates_of_board(board);
+            auto rates = ninferno::spec::card_rates_of_board(board);
+            if (rates.known()) {
+                rates.linear_ns = ninferno::product::analyzer_linear_cost_of_board(board);
+            }
             if (!rates.known()) {
                 std::fprintf(stderr, "board 0x%x: not in the facts table\n", board);
                 return 1;

@@ -49,7 +49,11 @@ add_library(ninferno_product_speculation STATIC
   speculation/speculation.cpp
 )
 ninferno_internal_includes(ninferno_product_speculation)
-target_link_libraries(ninferno_product_speculation PUBLIC ninferno_spec PRIVATE ninferno::core)
+# The route analyzer prices the joint verify's linears in the rows (product::analyzer_linear_cost,
+# #1350): ninferno::ops, which holds the analyzer's host objects and the device seams they reach
+# (ninferno::ops_host alone would leave those to every consumer's own stubs).
+target_link_libraries(ninferno_product_speculation PUBLIC ninferno_spec
+  PRIVATE ninferno::ops ninferno::core)
 
 # The plan without the weights (runtime/engine/plan_dry_run.h) from what a model says about itself
 # and what a device is, the speculation a start would serve with, and the largest quantization that

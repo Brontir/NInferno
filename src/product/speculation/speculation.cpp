@@ -1,6 +1,8 @@
 #include "product/speculation/speculation.h"
 
 #include "artifact/reader.h"
+#include "core/machine_facts.h"
+#include "ops/generic/route_analyzer.h"
 #include "product/choice/choice.h"
 #include "product/choice/choice_constants.h"
 #include "spec/artifact_round_facts.h"
@@ -17,10 +19,14 @@
 #include <cstdlib>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
 namespace ninferno::product {
 
@@ -332,7 +338,7 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
         facts.reset();
         why = std::string("the artifact's round facts: ") + e.what();
     }
-    const spec::CardRates card = spec::card_rates(gpu);
+    const spec::CardRates card = priced_card_rates(gpu);
     // The artifact's own head rows, an empty set where it has none (the full head).
     price_one(resolved, facts, why, card, &rows, "the artifact's round facts");
     for (auto& other : resolved.other_kinds) {
@@ -604,7 +610,86 @@ spec::Profile fallback_profile(const spec::Profile& profile) {
     return out;
 }
 
+// analyzer_linear_cost on an analyzer card of `chip`: nothing where the engine's analyzer entry
+// does not decide for the card (device_routes: sm_75 / 86 / 89 / 120 with tensor cores).
+spec::LinearCostFn linear_cost_on(std::optional<ops::route_analyzer::Card> card, std::string chip,
+                                  bool mma_slow) {
+    namespace ra = ops::route_analyzer;
+    if (!card || mma_slow ||
+        (card->cc != 75 && card->cc != 86 && card->cc != 89 && card->cc != 120)) {
+        return {};
+    }
+
+    // One card's prices, shared by the function's copies: price_joint asks the same calls for
+    // every depth and stream count.
+    struct Prices {
+        ra::Card card;
+        std::string chip;
+        std::mutex mu;
+        std::map<std::tuple<QType, std::int64_t, std::int64_t, std::int32_t>, std::optional<double>>
+            memo;
+    };
+
+    auto prices  = std::make_shared<Prices>();
+    prices->card = std::move(*card);
+    prices->chip = std::move(chip);
+    return [prices](const spec::LinearGroup& linear, std::int32_t tokens) -> std::optional<double> {
+        const auto format   = spec::linear_format(linear.format);
+        constexpr auto most = std::numeric_limits<std::int32_t>::max();
+        if (!format || tokens < 1 || !ra::answers_width(prices->chip, tokens) || linear.n < 1 ||
+            linear.k < 1 || linear.n > most || linear.k > most) {
+            return std::nullopt;
+        }
+        const auto key = std::make_tuple(*format, linear.n, linear.k, tokens);
+        {
+            const std::lock_guard lock(prices->mu);
+            if (const auto it = prices->memo.find(key); it != prices->memo.end()) {
+                return it->second;
+            }
+        }
+        // The engine's walk takes the cheapest route its policy admits: the first (device_routes).
+        const auto ranked =
+            ra::rank(prices->card, ra::Call{.qtype    = *format,
+                                            .epilogue = ops::detail::generic::Epilogue::Store,
+                                            .n        = std::int32_t(linear.n),
+                                            .k        = std::int32_t(linear.k),
+                                            .tokens   = tokens});
+        const std::optional<double> ns =
+            ranked.empty() ? std::nullopt : std::optional<double>(ranked.front().ns);
+        const std::lock_guard lock(prices->mu);
+        prices->memo.emplace(key, ns);
+        return ns;
+    };
+}
+
+// The chip a key names: its chain's second key where the key holds id, chip and architecture
+// (DeviceClass::class_chain); "" where its chip is unknown (the chain's second key the
+// architecture).
+std::string chip_of(const spec::GpuKey& gpu) {
+    return gpu.own_keys >= 3 && gpu.chain.size() >= 2 ? gpu.chain[1] : std::string();
+}
+
 } // namespace
+
+spec::LinearCostFn analyzer_linear_cost(const spec::GpuKey& gpu) {
+    const std::string chip = chip_of(gpu);
+    return linear_cost_on(ops::route_analyzer::card_of(gpu.compute_capability, gpu.sms,
+                                                       gpu.sm_clock_khz * 1e-3, gpu.dram_gbps,
+                                                       chip),
+                          chip, gpu.mma_slow);
+}
+
+spec::LinearCostFn analyzer_linear_cost_of_board(std::uint32_t pci_device_id) {
+    const GpuFactsRow* row = pci_device_id != 0 ? find_gpu_facts(pci_device_id) : nullptr;
+    if (row == nullptr) { return {}; }
+    return linear_cost_on(ops::route_analyzer::card_of(*row), row->chip, row->mma_slow);
+}
+
+spec::CardRates priced_card_rates(const spec::GpuKey& gpu) {
+    spec::CardRates card = spec::card_rates(gpu);
+    if (card.known()) { card.linear_ns = analyzer_linear_cost(gpu); }
+    return card;
+}
 
 SpeculationSubject speculation_subject(const std::filesystem::path& artifact, int device,
                                        const std::filesystem::path& local_profile) {
@@ -631,7 +716,7 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
     }
     // The planned target's load tables by the same rule as a start's (price_one), on the registry
     // record's round facts of this model until the artifact exists.
-    const spec::CardRates card = spec::card_rates(gpu);
+    const spec::CardRates card = priced_card_rates(gpu);
     const std::string why      = "no registry pair of this model prices its joint verify; the "
                                  "start prices it from the artifact's facts";
     const std::string whose = "the registry pair's round facts; the artifact's own once converted";

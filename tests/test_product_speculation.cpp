@@ -1723,6 +1723,92 @@ int main() {
         }
     }
 
+    // The route analyzer's price of a linear call (product::analyzer_linear_cost, #1350): the
+    // widths it answers on the chip (T 1-16 on GA102, a verify chip; T 1-8 on GA106), none for a
+    // format no QType names or a card it does not decide for (Volta), memoized alike. Then the
+    // joint verify it shapes: Qwen3.5-9B Q4_K_M with its DFlash drafter on the lab boards of the
+    // RTX 3090 and 3060, R_1 / R_2 by the law and with the analyzer (printed), and the load exam's
+    // tables both ways.
+    {
+        namespace sp       = ninferno::spec;
+        const auto rtx3090 = ninferno::product::analyzer_linear_cost_of_board(0x2204);
+        const auto rtx3060 = ninferno::product::analyzer_linear_cost_of_board(0x2503);
+        const sp::LinearGroup q4k{.format = "gguf:Q4_K", .n = 4096, .k = 4096, .count = 1};
+        failures += check(rtx3090 && rtx3060, "the analyzer prices linears on GA102 and GA106");
+        if (rtx3090 && rtx3060) {
+            const auto t1 = rtx3090(q4k, 1), t8 = rtx3090(q4k, 8), t16 = rtx3090(q4k, 16);
+            failures += check(t1 && t8 && t16 && *t1 > 0 && *t8 >= *t1 && !rtx3090(q4k, 17),
+                              "GA102: a Q4_K call priced at T 1, 8 and 16, not past 16");
+            failures += check(rtx3090(q4k, 8) == t8, "a price asked again is the same");
+            failures += check(rtx3060(q4k, 8).has_value() && !rtx3060(q4k, 9),
+                              "GA106: priced to T 8, not past it");
+            const sp::LinearGroup awq{.format = "int4", .n = 4096, .k = 4096, .count = 1};
+            failures += check(!rtx3090(awq, 1), "a format no QType names: no price");
+            std::printf("analyzer Q4_K 4096x4096 RTX 3090: T1 %.0f ns, T8 %.0f, T16 %.0f\n",
+                        t1 ? *t1 : 0.0, t8 ? *t8 : 0.0, t16 ? *t16 : 0.0);
+        }
+        failures += check(!ninferno::product::analyzer_linear_cost_of_board(0x1DBA),
+                          "Volta: no analyzer price (the engine's analyzer does not decide there)");
+        for (const auto& [gpu, board] :
+             {std::pair<const char*, std::uint32_t>{"ga102:82sm", 0x2204},
+              std::pair<const char*, std::uint32_t>{"ga106:28sm", 0x2503}}) {
+            const sp::MeasuredPair* pair = nullptr;
+            for (const auto& p : sp::Registry::builtin().pairs()) {
+                if (p.target_repo.starts_with("unsloth/Qwen3.5-9B-GGUF@3885219b") &&
+                    p.tune.key.gpu == gpu && p.round_facts) {
+                    pair = &p;
+                }
+            }
+            failures += check(pair != nullptr, std::string("the 9B DFlash pair on ") + gpu);
+            if (pair == nullptr) { continue; }
+            const auto rates = sp::card_rates_of_board(board);
+            const auto cost  = ninferno::product::analyzer_linear_cost_of_board(board);
+            for (const char* label : {"dflash:3", "dflash:7"}) {
+                const auto config = sp::SpecConfig::parse(label);
+                const auto law    = sp::load_gain(*pair->round_facts, config, rates.kappa(), 1.0, 2,
+                                                  {}, 0, {}, rates.mma_tiles);
+                const auto analyzed = sp::load_gain(*pair->round_facts, config, rates.kappa(), 1.0,
+                                                    2, {}, 0, {}, rates.mma_tiles, cost);
+                failures += check(law && analyzed, std::string("priced at C2: ") + label);
+                // GA102 answers both widths: depth 3's 8 rows priced no dearer than 4 (above the
+                // law), depth 7's 16 dearer than the law prices them (#1350's measured 1.04 and
+                // 0.818 against the law's 0.968 and 0.869).
+                if (law && analyzed && board == 0x2204) {
+                    failures += check(std::string_view(label) == "dflash:3" ? *analyzed > *law
+                                                                            : *analyzed < *law,
+                                      std::string("the RTX 3090's ") + label +
+                                          " R_1 / R_2 moves from the law towards the measured");
+                }
+                std::printf("Qwen3.5-9B %s %s R_1 / R_2: law %.4f, analyzer %.4f\n", gpu, label,
+                            law ? *law : 0.0, analyzed ? *analyzed : 0.0);
+            }
+            // The load table of the lab's own tune of the pair, priced both ways (price_load).
+            sp::Profile by_law = pair->tune, by_analyzer = pair->tune;
+            auto priced      = rates;
+            priced.linear_ns = cost;
+            sp::price_load(by_law, *pair->round_facts, rates, nullptr);
+            sp::price_load(by_analyzer, *pair->round_facts, priced, nullptr);
+            std::printf(
+                "Qwen3.5-9B %s %s: measured load %s, law %s, analyzer %s\n", gpu,
+                pair->tune.overall.config.label().c_str(), sp::load_label(pair->tune.load).c_str(),
+                sp::load_label(by_law.load).c_str(), sp::load_label(by_analyzer.load).c_str());
+        }
+        const std::function<sp::LinearCostFn(std::uint32_t)> analyzer =
+            ninferno::product::analyzer_linear_cost_of_board;
+        const auto law_rows      = sp::load_exam(sp::Registry::builtin());
+        const auto analyzer_rows = sp::load_exam(sp::Registry::builtin(), analyzer);
+        failures += check(law_rows.size() == analyzer_rows.size(), "the exam's rows both ways");
+        for (std::size_t i = 0; i < law_rows.size() && i < analyzer_rows.size(); ++i) {
+            const auto& a = law_rows[i];
+            const auto& b = analyzer_rows[i];
+            if (!a.skipped.empty()) { continue; }
+            std::printf("exam %s | %s | %s | measured %s | law %s | analyzer %s\n",
+                        a.target_repo.c_str(), a.gpu.c_str(), a.config.c_str(),
+                        sp::load_label(a.measured).c_str(), sp::load_label(a.priced).c_str(),
+                        sp::load_label(b.priced).c_str());
+        }
+    }
+
     std::filesystem::remove_all(dir);
     if (failures == 0) { std::cout << "product speculation: ok\n"; }
     return failures == 0 ? 0 : 1;
