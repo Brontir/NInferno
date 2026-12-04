@@ -133,7 +133,7 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
                 return b.direct(name, {hc}, QType::FP32);
             }
             if (leaf == "convolution") {
-                return b.direct(name, {std::uint64_t(q.ple->conv_kernel), hc}, QType::FP32);
+                return b.direct(name, {hc, std::uint64_t(q.ple->conv_kernel)}, QType::FP32);
             }
         }
         if (name.starts_with(l + "moe/")) {
