@@ -3,9 +3,12 @@
 experts, the FP8 n-gram table in shards under one scale, int64 hash constants, the tokenizer in
 tokenizer-compat/) converted by ninferno-convert: the artifact's names, its config, and the values
 the conversion folds (norms 1 + w except the GDN norm, down / inject stacked, index_qk_proj split,
-the MTP fc halves by columns, the table times its scale as q8_g32_fp16).
+the MTP fc halves by columns, the table times its scale as q8_g32_fp16); and its llama.cpp twin
+(a qwen4exp GGUF written as conversion/qwen4exp.py writes one: norms folded, value heads tiled,
+merged and paired projections, -exp(A_log), the MTP block as block LAYERS) converted to the same
+parameters, names, config and values.
 
-usage: synthetic_qwen4.py NINFERNO_CONVERT [REPOSITORY]   (exit 77: numpy/torch missing)
+usage: synthetic_qwen4.py NINFERNO_CONVERT [REPOSITORY]   (exit 77: numpy/torch/gguf missing)
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import tempfile
 try:
     import numpy as np
     import torch
+    import gguf  # noqa: F401
 except ImportError:
     sys.exit(77)
 
@@ -28,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from synthetic_gemma4 import VOCAB, resources  # noqa: E402
 from artifact_directory import directory  # noqa: E402
+from synthetic_gguf import G  # noqa: E402
 
 H, LAYERS, HEADS, KV, HD = 128, 4, 2, 1, 64
 NK, DK, NV, DV, TAPS = 2, 32, 4, 32, 4
@@ -194,6 +199,133 @@ def build(root: Path) -> Checkpoint:
     return c
 
 
+def tiled(values, dim, head_dim):
+    """llama.cpp's _reorder_v_heads: grouped-by-key-head value heads to tiled, along `dim`."""
+    shape = list(values.shape)
+    out = values.reshape(shape[:dim] + [NK, NV // NK, head_dim] + shape[dim + 1:])
+    return np.ascontiguousarray(np.swapaxes(out, dim, dim + 1)).reshape(shape)
+
+
+def build_gguf(c: Checkpoint, root: Path) -> Path:
+    """The checkpoint as llama.cpp's qwen4exp converter writes it."""
+    root.mkdir(parents=True)
+    path = root / "qwen4.gguf"
+    g = G(path, "qwen4exp", np.random.default_rng(3))
+    v, t, a = c.values, "model.language_model.", "qwen4exp."
+    w = g.writer
+    for key, value in (("block_count", LAYERS + 1), ("context_length", 65536), ("embedding_length", H),
+                       ("attention.head_count", HEADS), ("attention.head_count_kv", KV),
+                       ("expert_count", EXPERTS), ("expert_used_count", TOP), ("attention.key_length", HD),
+                       ("attention.value_length", HD), ("expert_feed_forward_length", FFN),
+                       ("expert_shared_feed_forward_length", SHARED), ("nextn_predict_layers", 1),
+                       ("ssm.conv_kernel", TAPS), ("ssm.state_size", DK), ("ssm.group_count", NK),
+                       ("ssm.time_step_rank", NV), ("ssm.inner_size", NV * DV), ("full_attention_interval", 4),
+                       ("rope.dimension_count", HD // 4), ("hyper_connection.count", STREAMS),
+                       ("hyper_connection.low_rank", RANK), ("attention.indexer.head_count", IHEADS),
+                       ("attention.indexer.key_length", IDIM), ("attention.indexer.top_k", 64),
+                       ("ple.ngram_size", NGRAM), ("ple.heads_per_ngram", PER), ("ple.conv_kernel", PLE_TAPS),
+                       ("ple.eos_token_id", 2), ("ple.image_token_id", 3),
+                       ("embedding_length_per_layer_input", PLE_DIM)):
+        w.add_uint32(a + key, value)
+    w.add_float32(a + "rope.freq_base", 10000000.0)
+    w.add_float32(a + "attention.layer_norm_rms_epsilon", 1e-6)
+    w.add_array(a + "rope.dimension_sections", [3, 3, 2, 0])
+    w.add_array(a + "attention.recurrent_layers", [k == "linear_attention" for k in TYPES] + [False])
+    w.add_array(a + "attention.compress_ratios", [RATIO if k == "full_attention" else 0 for k in TYPES] + [RATIO])
+    w.add_array(a + "ple.layers", [1])
+    w.add_array(a + "ple.layer_multipliers", [1, 1000003, 999999937])
+    w.add_array(a + "ple.head_offsets", [25 * h for h in range(PLE_HEADS)])
+    w.add_array(a + "ple.head_vocab_sizes", [25] * PLE_HEADS)
+
+    def norm(name, hf):  # llama.cpp folds 1 + w
+        g.f32(name, (1 + v[hf]).astype(np.float32))
+
+    def fp8_bank(prefix, role):
+        return np.stack([v[prefix + f"experts.{e}.{role}.weight"] * np.float32(0.01) for e in range(EXPERTS)])
+
+    def block(s, p, attends, ple, merged):
+        for site, hf in (("hc_attn", "attn_hyper_connection."), ("hc_ffn", "mlp_hyper_connection.")):
+            x = p + hf
+            norm(s + site + "_norm.weight", x + "hc_norm.weight")
+            down, inject = v[x + "input_mix_weight_down.weight"], v[x + "block_inject_weight.weight"]
+            if merged:
+                g.bf16(s + site + "_down_inject.weight", np.concatenate([down, inject]))
+            else:
+                g.bf16(s + site + "_down.weight", down)
+                g.bf16(s + site + "_inject.weight", inject)
+            g.bf16(s + site + "_up.weight", v[x + "input_mix_weight_up.weight"])
+        if attends:
+            x = p + "self_attn."
+            for gname, role in (("attn_q", "q_proj"), ("attn_k", "k_proj"), ("attn_v", "v_proj"),
+                                ("attn_output", "o_proj")):
+                g.bf16(s + gname + ".weight", v[x + role + ".weight"])
+            norm(s + "attn_q_norm.weight", x + "q_norm.weight")
+            norm(s + "attn_k_norm.weight", x + "k_norm.weight")
+            qk = v[x + "indexer.index_qk_proj.weight"]
+            g.bf16(s + "indexer.q_proj.weight", qk[:IHEADS * IDIM])
+            g.bf16(s + "indexer.k_proj.weight", qk[IHEADS * IDIM:])
+            norm(s + "indexer.q_norm.weight", x + "indexer.q_layernorm.weight")
+            norm(s + "indexer.k_norm.weight", x + "indexer.k_layernorm.weight")
+        else:
+            x = p + "linear_attn."
+            kg = NK * DK
+            qkv = v[x + "in_proj_qkv.weight"]
+            qkv = np.concatenate([qkv[:2 * kg], tiled(qkv[2 * kg:], 0, DV)])
+            z = tiled(v[x + "in_proj_z.weight"], 0, DV)
+            beta, alpha = tiled(v[x + "in_proj_b.weight"], 0, 1), tiled(v[x + "in_proj_a.weight"], 0, 1)
+            if merged:
+                g.bf16(s + "attn_qkv_gate.weight", np.concatenate([qkv, z]))
+                g.bf16(s + "ssm_beta_alpha.weight", np.concatenate([beta, alpha]))
+            else:
+                g.bf16(s + "attn_qkv.weight", qkv)
+                g.bf16(s + "attn_gate.weight", z)
+                g.bf16(s + "ssm_beta.weight", beta)
+                g.bf16(s + "ssm_alpha.weight", alpha)
+            g.bf16(s + "ssm_out.weight", tiled(v[x + "out_proj.weight"], 1, DV))
+            g.f32(s + "ssm_norm.weight", v[x + "norm.weight"])
+            conv = v[x + "conv1d.weight"][:, 0]
+            g.f32(s + "ssm_conv1d.weight", np.concatenate([conv[:2 * kg], tiled(conv[2 * kg:], 0, DV)]))
+            g.f32(s + "ssm_a", tiled(-np.exp(v[x + "A_log"].astype(np.float64)).astype(np.float32), 0, 1))
+            g.f32(s + "ssm_dt.bias", tiled(v[x + "dt_bias"], 0, 1))
+        if ple:
+            x = p + "ple."
+            g.bf16(s + "ple_key.weight", v[x + "key_proj.weight"])
+            g.bf16(s + "ple_value.weight", v[x + "value_proj.weight"])
+            for n in ("norm_key", "norm_query", "norm_conv"):
+                norm(s + "ple_" + n + ".weight", x + n + ".weight")
+            g.f32(s + "ple_conv1d.weight", v[x + "conv1d.weight"][:, 0])
+        x = p + "mlp."
+        g.bf16(s + "ffn_gate_inp.weight", v[x + "gate.weight"])
+        g.f32(s + "ffn_gate_inp_shexp.weight", v[x + "shared_expert_gate.weight"])
+        for gname, role in (("ffn_gate_shexp", "gate_proj"), ("ffn_up_shexp", "up_proj"),
+                            ("ffn_down_shexp", "down_proj")):
+            g.bf16(s + gname + ".weight", v[x + "shared_expert." + role + ".weight"])
+        for gname, role in (("ffn_gate_exps", "gate_proj"), ("ffn_up_exps", "up_proj"),
+                            ("ffn_down_exps", "down_proj")):
+            g.bf16(s + gname + ".weight", fp8_bank(x, role))
+
+    g.bf16("token_embd.weight", v[t + "embed_tokens.weight"])
+    g.bf16("output.weight", v["lm_head.weight"])
+    norm("output_hc_norm.weight", t + "hyper_connection_mixer.hc_norm.weight")
+    g.bf16("output_hc_down.weight", v[t + "hyper_connection_mixer.input_mix_weight_down.weight"])
+    g.bf16("output_hc_up.weight", v[t + "hyper_connection_mixer.input_mix_weight_up.weight"])
+    table = np.concatenate([v[t + f"layers.1.ple.ple_embedding.ngram_embedding.shard_{i}.weight"]
+                            for i in range(len(SHARD_ROWS))]) * np.float32(0.0625)
+    g.bf16("per_layer_token_embd.weight", table)
+    for i, kind in enumerate(TYPES):
+        block(f"blk.{i}.", t + f"layers.{i}.", kind == "full_attention", i == 1, merged=i % 2 == 0)
+    m = f"blk.{LAYERS}."
+    block(m, "mtp.layers.0.", True, False, merged=False)
+    g.bf16(m + "nextn.eh_proj.weight", np.concatenate([v["mtp.fc_embedding.weight"], v["mtp.fc_hidden.weight"]], 1))
+    norm(m + "nextn.enorm.weight", "mtp.pre_fc_norm_embedding.weight")
+    norm(m + "nextn.hnorm.weight", "mtp.pre_fc_norm_hidden.weight")
+    norm(m + "nextn.hc_head_norm.weight", "mtp.hyper_connection_mixer.hc_norm.weight")
+    g.bf16(m + "nextn.hc_head_down.weight", v["mtp.hyper_connection_mixer.input_mix_weight_down.weight"])
+    g.bf16(m + "nextn.hc_head_up.weight", v["mtp.hyper_connection_mixer.input_mix_weight_up.weight"])
+    g.save(root)
+    return path
+
+
 def values_of(value, objects, data, offset, parameter):
     from tools.artifact.codecs.direct import decode_direct
     from tools.artifact.codecs.row_split import dequantize_row_split
@@ -289,6 +421,53 @@ def main() -> int:
         resources_of = json.dumps(value["components"]["text"].get("resources", {}))
         if "tokenizer" not in resources_of:
             errors.append("no tokenizer resources")
+
+        # The llama.cpp twin: the same parameters and config, the same values (the experts and the
+        # table within the FP8 / Q8 encodings the checkpoint path keeps; A_log through -exp).
+        gguf_file = build_gguf(c, Path(tmp) / "gguf")
+        twin = Path(tmp) / "qwen4-gguf.ninferno"
+        run = subprocess.run([str(native), f"--model={gguf_file}", f"--out={twin}", "--components=text,mtp"],
+                             cwd=repository, capture_output=True, text=True)
+        if run.returncode:
+            errors.append("GGUF twin conversion failed\n" + run.stderr[-3000:])
+        else:
+            gv, gobjects, gdata, goffset = directory(twin)
+            gconfig = gv["components"]["text"]["config"]
+            for key in ("layer_types", "compress_ratios", "hc_count", "hc_low_rank", "index_n_heads",
+                        "index_head_dim", "index_topk", "ple_layers", "ple_ngram_size", "ple_heads_per_ngram",
+                        "ple_conv_kernel", "ple_eos_token_id", "ple_image_token_id", "ple_dim",
+                        "ple_layer_multipliers", "ple_head_offsets", "ple_head_vocab_sizes", "ple_table_rows",
+                        "num_attention_heads", "num_key_value_heads", "head_dim", "linear_output_gate",
+                        "mtp_num_hidden_layers", "tie_word_embeddings", "rope_parameters"):
+                if gconfig.get(key) != config.get(key):
+                    errors.append(f"GGUF twin config {key}: {gconfig.get(key)} != {config.get(key)}")
+            gnames = set(gv["bindings"])
+            if gnames != names:
+                errors.append(f"GGUF twin parameters differ: only GGUF {sorted(gnames - names)[:6]}, "
+                              f"only HF {sorted(names - gnames)[:6]}")
+            plain = ("bf16", "fp32")
+            compared = 0
+            for name in sorted(names & gnames):
+                theirs, tformats = values_of(gv, gobjects, gdata, goffset, name)
+                if not all(f in plain for f in tformats):
+                    continue
+                if "/experts/" in name:
+                    continue  # FP8 blocks kept on the checkpoint path, BF16 in the twin
+                ours, oformats = values_of(value, objects, data, offset, name)
+                if ours.shape != theirs.shape:
+                    errors.append(f"GGUF twin {name}: {theirs.shape} != {ours.shape}")
+                    continue
+                gap = float(np.abs(ours - theirs).max()) if ours.size else 0.0
+                if name == "text/ple_table":
+                    limit = bound
+                elif name.endswith("/a_log"):
+                    limit = 1e-5 * float(np.abs(ours).max() + 1)
+                else:
+                    limit = 0.0
+                compared += 1
+                if gap > limit:
+                    errors.append(f"GGUF twin {name}: off by {gap} ({oformats} vs {tformats})")
+            print(f"GGUF twin: {compared} of {len(gnames)} parameters compared by value")
     for e in errors:
         print(e)
     if not errors:
