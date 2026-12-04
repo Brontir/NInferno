@@ -434,7 +434,20 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                     r.notes.push_back(note);
                 }
                 if (subject->resolved->found()) {
-                    r.round_cost = spec::profile_round_costs(subject->resolved->profile);
+                    const spec::Profile& profile = subject->resolved->profile;
+                    r.round_cost                 = spec::profile_round_costs(profile);
+                    r.joint_scale                = profile.joint_scale;
+                    // The gain facts_load takes for each label: the overall choice's own at its
+                    // depth (Choice::speedup), measured_gain over every section below it.
+                    for (const auto& [label, by_streams] : profile.joint_scale) {
+                        const spec::SpecConfig config = spec::SpecConfig::parse(label);
+                        const std::optional<double> gain =
+                            config.label() == profile.overall.config.label()
+                                ? std::optional<double>(profile.overall.speedup())
+                                : spec::measured_gain(profile, config, std::nullopt);
+                        if (gain) { r.gains[label] = *gain; }
+                    }
+                }
                 }
             }
         }
@@ -651,6 +664,13 @@ Json to_json(const SpeculationReport& r) {
                              {"served", s.served},
                              {"note", s.note}});
     }
+    // By configuration label, R_1 / R_C keyed by the stream count (a JSON object's keys are text).
+    Json joint_scale = Json::object();
+    for (const auto& [label, by_streams] : r.joint_scale) {
+        Json streams = Json::object();
+        for (const auto& [count, scale] : by_streams) { streams[std::to_string(count)] = scale; }
+        joint_scale[label] = std::move(streams);
+    }
     const bool drafts = r.engine.backend != SpeculativeBackend::None;
     return {{"ask", r.ask},
             {"served", r.label},
@@ -669,11 +689,17 @@ Json to_json(const SpeculationReport& r) {
             {"fallbacks", std::move(fallbacks)},
             {"notes", r.notes},
             {"round_cost", r.round_cost},
+            // Only where the bounds come from this price (load_basis "facts"); else a scale priced
+            // on the lab board's rates would sit beside a table it did not produce.
+            {"joint_scale", r.load_basis == "facts" ? joint_scale : Json::object()},
+            {"gains", r.load_basis == "facts" ? Json(r.gains) : Json::object()},
             {"by_thinking", r.with_thinking && r.without_thinking
-                                ? Json{{"thinking", {{"config", r.with_thinking->label},
-                                                     {"speedup", r.with_thinking->speedup}}},
-                                       {"non_thinking", {{"config", r.without_thinking->label},
-                                                         {"speedup", r.without_thinking->speedup}}},
+                                ? Json{{"thinking",
+                                        {{"config", r.with_thinking->label},
+                                         {"speedup", r.with_thinking->speedup}}},
+                                       {"non_thinking",
+                                        {{"config", r.without_thinking->label},
+                                         {"speedup", r.without_thinking->speedup}}},
                                        {"per_request", r.per_request}}
                                 : Json(nullptr)}};
 }
