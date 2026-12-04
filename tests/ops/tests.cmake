@@ -5,6 +5,7 @@ set(ninferno_op_tests
   dense_fused
   gemma4_fused
   inkling2
+  qwen4_hc
   gemma4_vision
   silu_mul
   residual_add
