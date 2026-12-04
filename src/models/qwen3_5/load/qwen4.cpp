@@ -25,8 +25,7 @@ bool ends(const std::string& name, std::string_view suffix) { return name.ends_w
 
 // The parameters of a Qwen4 artifact (docs/maintainer/qwen4-model.md, "Parameters"): each name
 // bind_qwen4_weights asks for, bound with the shape and the inputs convert/qwen4.cpp gives it.
-Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp,
-                        HostTablePlacement table) {
+Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTablePlacement table) {
     if (!config.qwen4 || !config.attention || !config.gdn) {
         throw std::invalid_argument("bind_qwen4: not a Qwen4 text config");
     }
