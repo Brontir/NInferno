@@ -3638,3 +3638,67 @@ The first form's auto (#1345 + this rule) on the RTX 5090: 496 / 805 / 1160 / 11
 rows still drafting 7. On the RTX 3060 (bounds 2:7,4:3,7:0): 117.7 / 171.6 / 263 / 247 against
 master's 2:0, 117.8 / 110.2 / 195.7 / 280, so C8 was -12 %. The k + 1 width is the derivation's
 correction. Its bounds and end-to-end numbers follow below once measured.
+
+## 109. Without a per-request choice the load table judges the one configuration the Engine runs (#1350, 04.12, measured)
+
+**Question.** `facts_load` bounds every choice the Engine runs and lets each run min(bound, its own
+depth) at its own sections' gain: the thinking choice on the thinking section, the non-thinking
+choice on math, code and prose. That holds where the Engine picks per request (`--spec-select
+thinking`, `per_request`). Without that, it runs one configuration, the primary (`spec::pick` at the
+server's thinking flag), for every request and every section of it. On the RTX 5090 (Qwen3.6-35B-A3B
+UD-Q4_K_M, 32K, DFlash) the primary is dflash:7+head, picked for the thinking section (x2.38 against
+x1.96 at depth 3). Over every section its depths gain alike (x1.650 / 1.638 / 1.639 at 3 / 5 / 7), and
+so does the forced-depth grid at one request (663 / 663 / 655 tok/s). The table judged depth 7 on the
+thinking section, ran it from two streams (2:7,6:3,9:0), and lost 7-11 % to depth 3 at C2-C4
+(970.6 / 1355.1 tok/s at depth 3, 902.5 / 1209.7 at depth 7).
+
+The price is not the error there. R_1 / R_2 from the grid at depths 3 / 7 is 0.85 / 0.80, and the
+round cost prices 0.95 / 0.87: it ranks depth 7 below depth 3 more steeply than measured (0.91
+against 0.94), and still the table ran 7.
+
+**Rule.** One table for what the server runs (`product::served_load`), read by `served_of` (the
+Engine's `load`) and by the configuration choice's drafter axis (`plan_choice`: its gains under
+load, joint price and plain-from count), so the choice weighs the table the server runs:
+- With a per-request choice, the profile's table (`facts_load`), as before.
+- Without one, where the table is priced from the facts, `spec::facts_load_one`: the same leximin
+  over the depths, over the primary's measured gain on each group of sections the server's
+  requests decode, times R_1 / R_C. The groups are the answers (math, code and prose) and, where the
+  server thinks (its thinking flag), the thinking section. A group the profile did not measure the
+  primary on is left out; where it measured none, the profile's table stays.
+- **The worst group vetoes a depth.** A depth where any group's gain times R_1 / R_C is at most 1
+  is not run, though another group gains there: that group's requests would decode slower than
+  plainly. So a configuration that wins the thinking section but loses the answers at a depth is
+  bounded shallower, or decodes plainly, as `facts_load` does for a choice that loses.
+- A profile that already runs one configuration as every choice (a shallower draft, a fit
+  fallback, the model's MTP head: `load_for` priced its table for that configuration over every
+  section) keeps its table.
+
+The plan reports which table `load` is (`load_rule`: `per_choice` or `one_configuration`) and, for
+the latter, the gains it takes per group (`section_gains`), with a note naming both tables.
+
+**Exam (computed tables, measured grids).** The plan's table (`--plan --no-load --json
+--plan-device '<card>,headless,linux'`, concurrency 8), the depth it runs at C1 / C2 / C4 / C8, and
+that depth's regret against the best forced depth of the grid at that load (r1297 grids, 04.12):
+
+| card, model | master table | regret C1/C2/C4/C8 | this table | regret C1/C2/C4/C8 |
+|---|---|---|---|---|
+| RTX 5090, 35B UD-Q4_K_M 32K | 2:7,6:3,9:0 | 1.3 / 7.0 / 10.7 / 0.0 % | 2:3,9:0 | 1.3 / 0.0 / 0.0 / 0.0 % |
+| RTX 5070 Ti, 35B UD-IQ3_XXS 16K | plain (served none) | 36.5 / 22.6 / 16.2 / 12.4 % | 2:3,9:0 | 7.7 / 0.0 / 0.0 / 0.0 % |
+| RTX 4090, 35B UD-Q4_K_M 16K | 2:3,9:0 | 1.0 / 0.0 / 0.0 / 0.6 % | 2:3,9:0 | unchanged |
+| RTX 3060, 9B Q4_K_M 32K | 2:7,4:3,9:0 | 1.1 / 12.2 / 0.0 / 0.0 % | 2:7,4:3,9:0 | unchanged |
+| RTX 4070 Ti SUPER, 9B Q4_K_M 32K | 2:7,4:3,9:0 | 0.3 / 2.5 / 3.4 / 2.8 % | 2:7,4:3,9:0 | unchanged |
+| RTX 4090, 9B Q4_K_M 32K | 2:7,4:3,9:0 | 0.0 / 0.0 / 1.9 / 5.6 % | 2:7,4:3,9:0 | unchanged |
+
+On the 5070 Ti, master's table (deep from two streams) made the configuration choice decode
+plainly at concurrency 8; the new one serves the drafter. Its C1 is the one-request choice, not the
+table: dflash:7, picked on the thinking section, 7.7 % below depth 3. The 9B rows do not move:
+there dflash:7 gains more than depth 3 on the answers too (x1.84 against x1.62 on the RTX 3060), so
+the one table is the profile's. Their misses are the round cost's: the 3060's C2 is a 16-row verify
+the law prices at R_1 / R_2 0.87 where 0.82 was measured, and the 4090's C8 and the 4070 Ti
+SUPER's C4 are the greedy order (a table never deepens once depth 3 is best). The GV100 (rates not
+in the facts: 2:0), the RTX 2080 Ti and the RTX 4070 Ti (35B served plain) do not change.
+tests/test_plan_drafter_kinds.cpp asserts the 5090 35B's and the 3060 9B's tables from the shipped
+registry, both rules.
+
+**Not measured yet.** No end-to-end A/B of the new tables has run: auto at C1 / C2 / C4 / C8 on the
+RTX 5090 and the RTX 5070 Ti 35B against the forced-depth grids decides whether it stands.

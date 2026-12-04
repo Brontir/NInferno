@@ -184,6 +184,15 @@ struct SpeculationReport {
     // with no profile or no price.
     std::map<std::string, std::map<std::int32_t, double>> joint_scale;
     std::map<std::string, double> gains;
+    // Which table the load bounds are (#1350): "per_choice" (facts_load: each choice the Engine
+    // runs at its own depth and sections, `gains` the overall default's) or "one_configuration"
+    // (served_load without a per-request choice: the served configuration on each group of
+    // sections its requests decode, spec::facts_load_one). For the latter, `section_gains` holds
+    // the gains that table takes: per group ("thinking" where the server thinks, "answer": math,
+    // code and prose), per configuration label, spec::measured_gain over that group. Empty under
+    // a given --spec or with no price.
+    std::string load_rule;
+    std::map<std::string, std::map<std::string, double>> section_gains;
 };
 
 // Whether the speculation `report` serves drafts with one of `subject`'s separate drafters

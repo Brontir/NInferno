@@ -462,7 +462,7 @@ namespace {
 ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& primary,
                             const spec::ResolvedSpeculation& resolved,
                             const SpeculationSubject& subject, bool per_request,
-                            ServedSpeculation out) {
+                            std::optional<bool> thinking, ServedSpeculation out) {
     const spec::EngineSupport& can = subject.support;
     out.menu = spec::build_menu(profile, primary, [&](const spec::Choice& choice) {
         return drafter_present(choice, resolved) && can.runs(choice.config);
@@ -505,7 +505,16 @@ ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& pr
             out.engine.request_draft_tokens.push_back(step.draft_tokens);
         }
     }
-    out.engine.load = engine_load(profile.load, speculative_window(out.engine));
+    ServedLoad load = served_load(profile, out.menu.primary.config, per_request, thinking);
+    out.engine.load = engine_load(load.load, speculative_window(out.engine));
+    out.load_one_configuration = load.one_configuration;
+    if (load.one_configuration) {
+        out.notes.push_back("load bounds " + spec::load_label(load.load) + " for " +
+                            out.menu.primary.config.label() +
+                            " on every request (no per-request choice), judged on " +
+                            (*thinking ? "the thinking section and the answers" : "the answers") +
+                            "; each choice at its own depth: " + spec::load_label(profile.load));
+    }
     out.load_basis              = profile.load_basis;
     out.engine.context_limit = profile.context_limit;
     out.engine.decision_sources = decision_sources_of(resolved);
@@ -735,7 +744,7 @@ std::optional<ServedSpeculation> served_speculation(const SpeculationSubject& su
     const spec::Choice& other = spec::pick(profile, !thinking);
     const spec::Choice& primary =
         per_request && !own.config.enabled() && other.config.enabled() ? other : own;
-    return served_of(profile, primary, *resolved, subject, per_request, std::move(out));
+    return served_of(profile, primary, *resolved, subject, per_request, thinking, std::move(out));
 }
 
 std::optional<ServedSpeculation> served_speculation(const std::filesystem::path& artifact,
@@ -798,7 +807,8 @@ std::optional<ServedSpeculation> served_shallower(const SpeculationSubject& subj
         resolved->source + " (" + profile->overall.config.label() + ", shallower to fit)";
     out.basis = resolved->basis;
     out.notes = resolved->notes;
-    out = served_of(*profile, profile->overall, *resolved, subject, per_request, std::move(out));
+    out       = served_of(*profile, profile->overall, *resolved, subject, per_request, std::nullopt,
+                          std::move(out));
     if (out.menu.mode == spec::Mode::None) { return std::nullopt; }
     return out;
 }
@@ -843,6 +853,19 @@ std::optional<ServedSpeculation> deepest_fitting_shallower(
     // A deeper candidate was refused after `best` was built: build `best` again.
     if (!best_built && !fits(*best)) { return std::nullopt; }
     return best;
+}
+
+ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& primary,
+                       bool per_request, std::optional<bool> thinking) {
+    ServedLoad out{.load = profile.load};
+    if (per_request || !thinking || profile.load_basis != "facts") { return out; }
+    spec::Choice runs;
+    runs.config = primary;
+    if (auto one = spec::facts_load_one(profile, runs, *thinking)) {
+        out.load              = std::move(*one);
+        out.one_configuration = true;
+    }
+    return out;
 }
 
 spec::Profile served_choices(const spec::Profile& profile) { return engine_choices(profile, nullptr); }
@@ -1168,7 +1191,8 @@ std::optional<ServedSpeculation> served_fit_fallback(const SpeculationSubject& s
     out.basis                   = resolved->basis;
     out.notes  = resolved->notes;
     const spec::Profile profile = fallback_profile(resolved->profile);
-    out = served_of(profile, profile.overall, *resolved, subject, per_request, std::move(out));
+    out = served_of(profile, profile.overall, *resolved, subject, per_request, std::nullopt,
+                    std::move(out));
     if (out.menu.mode == spec::Mode::None) { return std::nullopt; }
     return out;
 }
@@ -1245,7 +1269,8 @@ std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& 
                  head.profile.overall.config.label() + ")";
     out.basis  = "builtin";
     out.notes  = resolved->notes;
-    out = served_of(head.profile, head.profile.overall, head, subject, per_request, std::move(out));
+    out = served_of(head.profile, head.profile.overall, head, subject, per_request, std::nullopt,
+                    std::move(out));
     if (out.menu.mode == spec::Mode::None) { return std::nullopt; }
     return out;
 }

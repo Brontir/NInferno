@@ -185,7 +185,11 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         option.measured = !split && c.tok_s > 0 && c.plain_tok_s > 0;
         option.basis   = one.resolved->basis;
         const bool thinking = split ? !ask.thinking : ask.thinking;
-        for (const spec::LoadBound& bound : p.load) {
+        // The table the server runs (served_load, as served_speculation's engine.load): without a
+        // per-request choice, the primary's on every group of sections its requests decode.
+        const std::vector<spec::LoadBound> load =
+            served_load(p, served->menu.primary.config, per_request, ask.thinking).load;
+        for (const spec::LoadBound& bound : load) {
             if (bound.depth == 0) {
                 option.plain_from_streams = static_cast<std::uint32_t>(bound.lanes);
                 break;
@@ -222,7 +226,7 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
             }
             // The last bound at or below these streams, as the load table above reads it.
             std::int32_t depth = c.config.k;
-            for (const spec::LoadBound& bound : p.load) {
+            for (const spec::LoadBound& bound : load) {
                 if (bound.lanes > streams) { break; }
                 depth = std::min(bound.depth, c.config.k);
             }

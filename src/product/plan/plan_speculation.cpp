@@ -451,6 +451,18 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                                 : spec::measured_gain(profile, config, std::nullopt);
                         if (gain) { r.gains[label] = *gain; }
                     }
+                    const bool one = served && served->load_one_configuration;
+                    r.load_rule    = one ? "one_configuration" : "per_choice";
+                    for (const bool group : {true, false}) {
+                        if (!one || (group && !ask.thinking)) { continue; }
+                        for (const auto& [label, by_streams] : profile.joint_scale) {
+                            const auto gain =
+                                spec::measured_gain(profile, spec::SpecConfig::parse(label), group);
+                            if (gain) {
+                                r.section_gains[group ? "thinking" : "answer"][label] = *gain;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -696,6 +708,8 @@ Json to_json(const SpeculationReport& r) {
             // on the lab board's rates would sit beside a table it did not produce.
             {"joint_scale", r.load_basis == "facts" ? joint_scale : Json::object()},
             {"gains", r.load_basis == "facts" ? Json(r.gains) : Json::object()},
+            {"load_rule", r.load_basis == "facts" ? Json(r.load_rule) : Json(nullptr)},
+            {"section_gains", r.load_basis == "facts" ? Json(r.section_gains) : Json::object()},
             {"by_thinking", r.with_thinking && r.without_thinking
                                 ? Json{{"thinking",
                                         {{"config", r.with_thinking->label},
