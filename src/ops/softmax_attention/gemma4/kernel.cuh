@@ -929,8 +929,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         const float nm1    = fmaxf(m_run[1], bm1);
         const float base0  = nm0 == NegInf ? 0.0f : __fmul_rn(nm0, scale_log2);
         const float base1  = nm1 == NegInf ? 0.0f : __fmul_rn(nm1, scale_log2);
-        const float alpha0 = causal_rescale(m_run[0], base0, scale_log2);
-        const float alpha1 = causal_rescale(m_run[1], base1, scale_log2);
+        const float alpha0 = detail::causal_rescale(m_run[0], base0, scale_log2);
+        const float alpha1 = detail::causal_rescale(m_run[1], base1, scale_log2);
         m_run[0]           = nm0;
         m_run[1]           = nm1;
 
