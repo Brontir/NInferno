@@ -675,7 +675,7 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     // under the others' loops: a round's chain carries out / (the CTAs the round puts on an SM, at
     // most the occupancy) (#1207, #1219).
     const auto rnd = [&](double nc) {
-        const double here = std::max(1.0, std::min(std::ceil(nc / sms), slots / sms));
+        const double here = 1.0; // EXPERIMENT (#1299): no amortisation of the code outside the loop
         return std::hypot(chain + out / here, dram(nc));
     };
     // Two bounds (#1287): the warps' chain against the weights, round by round; and the load path,
