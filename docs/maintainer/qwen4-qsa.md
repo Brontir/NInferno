@@ -158,6 +158,26 @@ FP8 KV at 32K: 53 / 119 (T = 1), 71 / 135 (T = 8). At 4K the chain is latency-bo
 launches, about 8 us each at least); the integrator may keep the dense attention there (section
 7: the QSA set is dense up to 2051 keys; above it the selection must run).
 
+Prefill of a 24K-token prompt in 2048-row chunks, per QSA layer (same board, sum over the 12
+chunks; "spread" is the noise of the rows' indexer queries around a shared base: 1.0 makes the
+rows' selections nearly independent, 0.1 strongly overlapping):
+
+| path | spread 1.0 | 0.3 | 0.1 |
+|---|---|---|---|
+| indexer (prepare + score + select) | 7.7 ms | 7.7 | 7.7 |
+| masked attention, BF16 KV (dense kernels + key mask) | 86.0 | 86.0 | 86.0 |
+| masked attention, INT8 KV (union-sparse, 8-row groups) | 93.2 | 59.1 | 41.1 |
+| masked attention, FP8 KV | 86.6 | 55.0 | |
+| plain dense causal attention: BF16 / INT8 / FP8 (not QSA) | 70.6 / 49.4 / 55.4 | | |
+
+The union-sparse prefill is tensor-core bound: a group of 8 rows multiplies its union of blocks
+(up to the whole context when selections are independent), with BF16/F16 MMA and FP32
+accumulation, while the dense INT8 prompt kernel uses INT8 QK and FP16-accumulated PV. It beats
+the BF16 masked path unless the rows' selections are nearly independent. The next step for
+long 8-bit prefill is the key mask inside the INT8 / FP8 dense prompt kernels (expected within
+about 10-20 % of their dense time whatever the selections), chosen per chunk against the sparse
+path.
+
 ## 7. Integration notes
 
 - The pooled plane is one more page-major plane of the Main Text KV pool: BF16, leading extent
