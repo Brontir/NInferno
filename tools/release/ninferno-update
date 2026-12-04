@@ -190,6 +190,11 @@ kept=""
 if [ -n "$want" ]; then
   while read -r v dir; do
     [ "$v" = "$latest" ] && [ -n "$dir" ] || continue
+    # Only the directory an install of this release made here: its exact name, a real directory
+    # (not a link to one elsewhere) and this user's. The recorded SHA-256 is no signature (the
+    # manifest's is public), so a copy anyone else could have placed is downloaded instead.
+    [ "$(basename "$dir")" = "ninferno-$latest-linux-x86_64" ] && [ ! -L "$dir" ] && [ -O "$dir" ] ||
+      continue
     if [ "$(sed -n 1p "$dir/share/ninferno/archive.sha256" 2> /dev/null)" = "$want" ]; then kept=$dir; fi
   done << EOF
 $(kept_versions)
