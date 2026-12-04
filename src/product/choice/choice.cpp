@@ -2436,7 +2436,11 @@ Accuracy accuracy_of(const ModelFacts& model, const QuantOption& quant, const Ca
 Allowed allowed_axes(const ModelFacts& model, KvCacheStorage automatic_kv) {
     Allowed out;
     out.automatic_kv = automatic_kv;
-    if (qwen_family(model)) {
+    if (model.family == "qwen4_moe_text") {
+        // Qwen4's QSA attention reads BF16 planes only (sequence_bytes.cpp validate_state_storage).
+        out.kv          = {KvCacheStorage::BFloat16};
+        out.activations = {ActivationMode::Fast, ActivationMode::Exact, ActivationMode::Int8};
+    } else if (qwen_family(model)) {
         out.kv = {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256,
                   KvCacheStorage::Fp8KeyNvfp4Value, KvCacheStorage::Nvfp4Group16};
         out.activations = {ActivationMode::Fast, ActivationMode::Exact, ActivationMode::Int8};

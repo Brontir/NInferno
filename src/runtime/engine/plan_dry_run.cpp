@@ -240,8 +240,9 @@ constexpr FamilyStorageRow kFamilyStorage[] = {
     {"moe_decoder", {KvCacheStorage::Fp8E4M3Row256, RecurrentStateStorage::FP32}},
     {"nemotron_h", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
     {"inkling2_text", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP32}},
-    // Qwen 3.6's attention and GatedDeltaNet storage (the QSA kernels read its KV codecs).
-    {"qwen4_moe_text", {KvCacheStorage::Int8Group64, RecurrentStateStorage::FP16}},
+    // Qwen4: the QSA attention reads BF16 planes only (ninferno/ops/qwen4_qsa.h); its ten
+    // attention layers' K/V are ~22 KB a token in BF16. The GatedDeltaNet state as Qwen 3.6's.
+    {"qwen4_moe_text", {KvCacheStorage::BFloat16, RecurrentStateStorage::FP16}},
 };
 
 } // namespace
