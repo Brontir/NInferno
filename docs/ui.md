@@ -21,17 +21,26 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
 1. Open **Find** and search for the model (for Qwen4: `Qwen4-35B-A3B`), then pick its repository
    on the left (unsloth's `-GGUF` repositories hold the quantizations measured here).
 2. The table on the right lists the repository's quantizations with their size and the context,
-   concurrency and speed each leaves on your GPU. **★** marks the one we would pick for this card
-   (✓: already downloaded); one that does not fit says so. Set the context and the number of
-   parallel requests you want first: the pick follows them.
-3. Leave the generation speed-up (speculation) on **Auto**, and the precision on Auto, then
+   concurrency and speed each leaves on your GPU. **★** marks the largest quantization that fits
+   this card at the context and the number of parallel requests you ask for (✓: already
+   downloaded); one that does not fit says so. Set those two first: the pick follows them. For
+   Qwen4 on a 16 GB card at Auto context and 1 request, ★ is `UD-IQ2_M` (about 44K of context);
+   choose `UD-IQ2_XXS` instead for long prompts (about 185K), as the
+   [README's table](../README.md#qwen4-35b-a3b) says.
+3. Leave the generation speed-up (speculation) on **Auto**, and **Activations** on Auto, then
    **Download**. **Downloads** shows the progress.
-4. The model then appears under **My models**: **Run** it. The first start converts it once
-   (about a minute and a half for Qwen4 on an RTX 3090 machine); after that it starts from the
-   converted file, and the page deletes the download it no longer needs (`--keep-originals` keeps
-   it).
-5. Chat with it in the **Chat** tab, or point another app at the address the page shows for it
-   ([connect a chat client](serving.md#connect-a-chat-client)).
+4. The model then appears under **My models**: **Run** it. The first start converts it once; after
+   that it starts from the converted file, and the page deletes the download it no longer needs
+   (`--keep-originals` keeps it). For Qwen4 `UD-IQ2_XXS` on an RTX 4070 Ti SUPER machine the
+   conversion took 2 min 18 s and the first answer came 3 min 45 s after **Run**; until the
+   download is deleted the disk holds both (about twice the download).
+5. Chat with it in the **Chat** tab, or point another app at it
+   ([connect a chat client](serving.md#connect-a-chat-client)). Each model the page starts serves
+   the OpenAI API on this machine only, at `http://127.0.0.1:PORT/v1`: the port is on the model's
+   line in its GPU card (`:8100` for the first model, the next free port for the next; hover it for
+   the address). From another machine, use the page's own address instead,
+   `http://HOST:8090/chat/ID/v1` (ID: the number in the chat window's address, `/chat/ID/`), with
+   the access key (see `--listen` below).
 
 ## What the page does
 
@@ -61,9 +70,35 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
   when you leave them automatic, and "What another value would change" lists, for every other
   value, the context each stream keeps, decode, prefill, a typical request's time, the accuracy
   (KLD) and why it was not chosen.
+  Qwen4 35B-A3B (`unsloth/Qwen4-35B-A3B-GGUF`): every quantization is two files, and the second
+  (about 11.5 GB) is the engram table, which a start keeps in pinned system RAM, not on the card.
+  The size column is the download (both files: UD-IQ2_XXS 23.4 GB, UD-IQ3_XXS 28.7 GB, UD-Q4_K_M
+  35.2 GB); the fit and the pick count only what the card holds, and the pick line names the
+  system RAM the table takes. The page picks the largest quantization that fits at the context
+  and streams you ask for: on a 16 GB card at automatic context and 1 stream that is UD-IQ2_M,
+  with about 44K of context; UD-IQ2_XXS, smaller, leaves far more (a start on an RTX 4070 Ti
+  SUPER took 185K). Type a longer context and the pick moves down. Its speed-up is the model's
+  own MTP block: nothing more to download.
 - **Downloads:** progress of every download and conversion.
 - **Start:** a model with the measured speculation and its precision (exact output or the
-  faster default), then a chat window on it, or its OpenAI-compatible address for other apps.
+  faster default), then a chat window on it, or its OpenAI-compatible address for other apps
+  (`http://127.0.0.1:PORT/v1`, the port on the model's line in its GPU card).
+- **Activations** (under the pick, with the KV cache): the precision of the inputs the matrix
+  multiplies take. **Auto** is the engine's choice; **16-bit** (`--activations exact`) is the
+  closest to the original model and reads prompts slowest; **mixed (fast)**, the usual default,
+  takes 8 bits on wide calls (prompt reading, speculative checks) and 16 when generating; **8-bit
+  everywhere** is for Qwen models only.
+- **Log:** the **Log** button on a model's line in its GPU card shows its start and serving log
+  (the last 2,000 lines, kept in memory: there is no log file, on Linux or Windows, and it is gone
+  when `ninferno-ui` exits). For a log file, start the model with `ninferno-serve` yourself and
+  redirect its output.
+- **Other machines:** a model the page starts listens on 127.0.0.1 only. To use it from your
+  network, run the page with `--listen 0.0.0.0` (it then requires its access key, see Options) and
+  call `http://HOST:8090/chat/ID/v1/chat/completions` (and `/v1/models`) with
+  `Authorization: Bearer KEY`, the page's key. Set `NINFERNO_API_KEY` for `ninferno-ui` as well to
+  make the models themselves ask for a key. Only chat completions and the model list pass through
+  the page. For the whole API on the LAN, start the model yourself:
+  `ninferno-serve ... --host 0.0.0.0 --api-key-file FILE`.
 - **Calibrate (⚙):** measures speculation for a converted model on the chosen GPU
   (`ninferno-serve spec-tune`, about two minutes; a Gemma 4 model needs `ninferno-gemma4` from a
   source build, and the page says so without it) and writes `<model>.ninferno.spec_profile.json` beside
