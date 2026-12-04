@@ -18,8 +18,10 @@
 #include "ops/moe/moe_route.cuh"
 
 #include <cuda_bf16.h>
+#include <math_constants.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +43,149 @@ __device__ __forceinline__ unsigned long long frt_now() {
     unsigned long long t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
+}
+
+// The last CTA's selection at one or two tokens of at most 256 experts and top-k <= 8 (decode
+// at one or two streams): select_token's picks, their order, scores and weights bit for bit, but
+// the arg-max rounds spread over the CTA's warps. One warp walking a token's 256 experts (sort its
+// eight candidates, then eight rounds of the warp's 64-bit maximum) ran ~1600 dependent
+// instructions after the ticket: 3.4 us of the router's 7.4 in the Qwen3.6-35B decode on the RTX
+// 4090, 5.3 of 14.4 on the RTX 3060 (phase stamps). Here warp t computes token t's scores as
+// select_token does (the same lanes, sums and butterflies, so the same softmax sum), keeps them in
+// shared memory, each of the token's Wpt warps takes the top-k of its slice of the experts (C
+// candidates a lane), and warp t takes the top-k of those Wpt x k: the order (key, then the lower
+// id) is total, so the picks are the same.
+inline constexpr int kFastExperts = 256;
+inline constexpr int kFastTopK    = 8;
+
+// The fast selection's shared bytes past the ids and job offsets (64 ints): scores, keys and expert
+// scales [T][256], the warps' picks [T][Wpt * 8].
+[[nodiscard]] constexpr std::size_t fast_select_smem_bytes(int tokens) {
+    return static_cast<std::size_t>(tokens) * kFastExperts * 12 +
+           static_cast<std::size_t>(kRouterSimtWarps) * kFastTopK * 8;
+}
+
+template <int C>
+__device__ __forceinline__ void sort_desc(unsigned long long (&c)[C]) {
+    const auto cas = [&](int i, int j) {
+        const unsigned long long hi = c[i] > c[j] ? c[i] : c[j];
+        const unsigned long long lo = c[i] > c[j] ? c[j] : c[i];
+        c[i]                        = hi;
+        c[j]                        = lo;
+    };
+    if constexpr (C == 2) {
+        cas(0, 1);
+    } else {
+        static_assert(C == 4);
+        cas(0, 1);
+        cas(2, 3);
+        cas(0, 2);
+        cas(1, 3);
+        cas(1, 2);
+    }
+}
+
+template <int T>
+__device__ __forceinline__ void select_fast(const SelectArgs& a, int warp, int lane,
+                                            unsigned char* smem, int* ids_shared) {
+    constexpr int Wpt = kRouterSimtWarps / T; // warps a token
+    constexpr int C   = kFastTopK / Wpt;      // candidates a lane: Wpt x 32 x C = 256 experts
+    static_assert(Wpt * T == kRouterSimtWarps && Wpt * 32 * C == kFastExperts);
+    auto* score_s      = reinterpret_cast<float*>(smem);
+    auto* escale_s     = score_s + T * kFastExperts;
+    auto* key_s        = reinterpret_cast<unsigned*>(escale_s + T * kFastExperts);
+    auto* picks        = reinterpret_cast<unsigned long long*>(key_s + T * kFastExperts);
+    const float NegInf = -CUDART_INF_F;
+    // 1. Token `warp`'s scores and keys, select_token_lanes' arithmetic in its lane order.
+    float z = 0.0F;
+    if (warp < T) {
+        const float* logits = a.logits + static_cast<std::int64_t>(warp) * a.experts;
+        float l[8], bias[8], escale[8];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int e   = lane + 32 * i;
+            const bool in = e < a.experts;
+            l[i]          = in ? logits[e] : NegInf;
+            bias[i]       = in && a.selection_bias != nullptr ? a.selection_bias[e] : 0.0F;
+            escale[i]     = in && a.expert_scale != nullptr ? a.expert_scale[e] : 1.0F;
+        }
+        float m = NegInf;
+        if (!a.sigmoid) {
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                if (lane + 32 * i < a.experts) m = fmaxf(m, l[i]);
+            }
+            for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffU, m, o));
+        }
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int e  = lane + 32 * i;
+            float score  = 0.0F;
+            unsigned key = 0U;
+            if (e < a.experts) {
+                score = a.sigmoid ? 1.0F / (1.0F + expf(-l[i])) : expf(l[i] - m);
+                z += a.sigmoid ? 0.0F : score;
+                const float r = score + bias[i];
+                key           = rank_key(r != r ? NegInf : r);
+            }
+            score_s[warp * kFastExperts + e]  = score;
+            escale_s[warp * kFastExperts + e] = escale[i];
+            key_s[warp * kFastExperts + e]    = key;
+        }
+        if (!a.sigmoid) {
+            for (int o = 16; o > 0; o >>= 1) z += __shfl_xor_sync(0xffffffffU, z, o);
+        }
+    }
+    __syncthreads();
+    // 2. Each warp's top-k of its token's slice: C candidates a lane as (key, ~id), 0 absent.
+    {
+        const int token = warp / Wpt;
+        const int base  = (warp % Wpt) * 32 * C;
+        unsigned long long c[C];
+#pragma unroll
+        for (int j = 0; j < C; ++j) {
+            const int e      = base + 32 * j + lane;
+            const unsigned k = key_s[token * kFastExperts + e];
+            c[j]             = k == 0U ? 0ULL
+                                       : (static_cast<unsigned long long>(k) << 32) | static_cast<unsigned>(~e);
+        }
+        sort_desc(c);
+        unsigned long long mine = 0ULL;
+        for (int k = 0; k < a.top_k; ++k) {
+            const unsigned long long top = warp_max64(c[0]);
+            if (c[0] == top) {
+#pragma unroll
+                for (int j = 0; j + 1 < C; ++j) c[j] = c[j + 1];
+                c[C - 1] = 0ULL;
+            }
+            if (lane == k) mine = top;
+        }
+        if (lane < kFastTopK) picks[warp * kFastTopK + lane] = mine;
+    }
+    __syncthreads();
+    // 3. Token `warp`'s top-k of its warps' picks, then select_token_lanes' weights.
+    if (warp < T) {
+        unsigned long long v = lane < Wpt * kFastTopK ? picks[warp * Wpt * kFastTopK + lane] : 0ULL;
+        int my_id            = 0;
+        for (int k = 0; k < a.top_k; ++k) {
+            const unsigned long long top = warp_max64(v);
+            if (v == top) v = 0ULL;
+            if (lane == k) my_id = static_cast<int>(~static_cast<unsigned>(top));
+        }
+        float my_score       = score_s[warp * kFastExperts + my_id];
+        const float my_scale = escale_s[warp * kFastExperts + my_id];
+        if (!a.sigmoid) my_score /= z;
+        float picked_sum = 0.0F;
+        for (int k = 0; k < a.top_k; ++k) picked_sum += __shfl_sync(0xffffffffU, my_score, k);
+        if (lane < a.top_k) {
+            float w = a.renormalize ? my_score / picked_sum : my_score;
+            w *= a.routed_scale;
+            if (a.expert_scale != nullptr) w *= my_scale;
+            a.ids[static_cast<std::int64_t>(warp) * a.top_k + lane]     = my_id;
+            a.weights[static_cast<std::int64_t>(warp) * a.top_k + lane] = w;
+            ids_shared[warp * a.top_k + lane]                           = my_id;
+        }
+    }
 }
 
 // The route ticket (`ticket`, Route only) is one int of the arena's ticket page (zero since the
@@ -167,7 +312,15 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         __threadfence();
         int* ids     = reinterpret_cast<int*>(router_smem);
         int* jobs_at = ids + 32;
-        if (warp < s.tokens) select_token(s, warp, lane, ids);
+        if constexpr (T <= 2) {
+            if (s.experts <= kFastExperts && s.top_k <= kFastTopK) {
+                select_fast<T>(s, warp, lane, router_smem + 64 * sizeof(int), ids);
+            } else if (warp < s.tokens) {
+                select_token(s, warp, lane, ids);
+            }
+        } else if (warp < s.tokens) {
+            select_token(s, warp, lane, ids);
+        }
         __syncthreads();
         const unsigned long long t_sel = frt ? frt_now() : 0;
         if (warp == 0) plan_warp(p, lane, ids, jobs_at);
@@ -198,9 +351,12 @@ template <int T, bool Route, bool Staged>
 void launch_route(const GemmArgs& args, const SelectArgs& select, const PlanArgs& plan, int* ticket,
                   cudaStream_t stream) {
     const dim3 grid(static_cast<unsigned>((args.rows + kRouterSimtWarps - 1) / kRouterSimtWarps));
-    // The route's ids and job offsets reuse x's staging: 64 ints.
-    const std::size_t smem = std::max<std::size_t>(
-        Staged ? router_simt_smem_bytes(T, args.w.k) : 0, Route ? 64 * sizeof(int) : 0);
+    // The route's ids and job offsets reuse x's staging: 64 ints, then the fast selection's
+    // scores, keys and picks.
+    const std::size_t route_smem =
+        64 * sizeof(int) + (T <= 2 ? fast_select_smem_bytes(T) : std::size_t{0});
+    const std::size_t smem = std::max<std::size_t>(Staged ? router_simt_smem_bytes(T, args.w.k) : 0,
+                                                   Route ? route_smem : 0);
     const auto kernel = router_simt_kernel<T, Route, Staged>;
     // Urgent: a decode layer's shared expert runs beside it on the branch stream (moe.cpp
     // shared_branch), and its pending CTAs otherwise go first.
