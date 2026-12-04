@@ -149,6 +149,24 @@ SpeculationPlan speculation_plan(const std::string& registry_id, const TargetGpu
     if (std::find(chain.begin(), chain.end(), "*") == chain.end()) { chain.push_back("*"); }
     for (const auto& key : chain) {
         if (std::find(classes.begin(), classes.end(), key) == classes.end()) { continue; }
+        // The drafters the reached class's profiles serve (their defaults and thinking variants),
+        // not every one the registry lists: a drafter no configuration runs is not shown (#1378).
+        std::vector<std::string> used;
+        for (const auto& profile : entry->profiles) {
+            if (profile.value("gpu_class", std::string()) != key) { continue; }
+            for (const char* variant : {"default", "thinking", "non_thinking"}) {
+                const auto it = profile.find(variant);
+                if (it == profile.end() || !it->is_object()) { continue; }
+                const std::string name = it->value("drafter", std::string());
+                for (const auto& drafter : entry->drafters) {
+                    if (drafter.name == name &&
+                        std::find(used.begin(), used.end(), drafter.kind) == used.end()) {
+                        used.push_back(drafter.kind);
+                    }
+                }
+            }
+        }
+        if (!used.empty()) { out.drafters = std::move(used); }
         out.profile_class = key;
         if (key == "*") {
             out.profile = "generic";
