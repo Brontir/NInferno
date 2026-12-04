@@ -1359,3 +1359,20 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (top-1 100 %: the same logits as master's exact route); Z fast 0.001057
   (top-1 99.135 %, PPL ratio 1.0001). Within the bound: Z's f16 operands add no measurable error.
 - **Decision.** Kept (PR #1277).
+
+### AA. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
+- Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
+  above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
+- Law: the dense causal kernel is DRAM-bound on the KV it reads: N x 2 heads x 1 KB (BF16) per
+  sequence and layer, 8 / 16 / 64 MB at 4K / 8K / 32K. QSA attends at most 2051 keys a row, so the
+  bytes it must read are the union U of the rows' selected 4-key blocks, U x 8 KB, plus the
+  indexer's pooled keys (N / 4 x 256 B) and launch latency of its stages (prepare, score, select,
+  append, attention, merge: 6 nodes).
+- Variant: `src/ops/qwen4_qsa/sparse_attention.cu`: one CTA per (KV head, split, sequence) over a
+  contiguous run of the union list, 32 keys a tile, per-block row masks, BF16 MMA; split-K merge.
+- Prediction (frozen 2026-12-04, RTX 4070 Ti, 504 GB/s, B = 1): sparse attention alone
+  U x 8 KB / ~450 GB/s + ~5 us (append, merge): T 1 ~ 14 us at every context above 4K; the
+  indexer stages ~10-20 us (score reads 0.26 / 0.5 / 2.1 MB, select is latency-bound). Dense: 20-25 /
+  38-45 / 140-160 us. QSA total against dense: 4K about even (T 1), 8K 1.3-2x, 32K 3-5x; at T 8
+  the union of correlated rows is 1.5-3 rows' worth, so 32K stays above 2x and 4K may lose.
+- Acceptance: QSA total below dense at 8K and 32K for T 1 and T 8; at 4K report as measured.
