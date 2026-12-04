@@ -1141,8 +1141,8 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         }
         execution::PrefillContext schedule_state{
             {device, model, work, *state_images, replay_records ? &*replay_records : nullptr, io,
-             prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width,
-             &speculation_load},
+             prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load,
+             qwen4_state.get()},
             text_kv_view(sequence),
             mtp_kv_view(sequence),
             decoder->text_kv,

@@ -447,10 +447,11 @@ void ProgramImpl::enqueue_dflash_context_append(std::span<const std::uint32_t> l
     ops::prepare_ragged_prefix(dflash->pending_features, active_lane_tensor, device_starts,
                                device_ends, features, positions, device_counts, device.stream);
 
-    execution::DFlashAppendContext state{
-        {device, model, work, *state_images, replay_records ? &*replay_records : nullptr, io,
-         prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load},
-        *dflash};
+    execution::DFlashAppendContext state{{device, model, work, *state_images,
+                                          replay_records ? &*replay_records : nullptr, io,
+                                          prefill_hidden, prefill_chunk, capacity, proposal_head,
+                                          draft_width, &speculation_load, qwen4_state.get()},
+                                         *dflash};
     mark_workspace_usage(workspace_plan.dflash_round_append);
     model.dflash_append_context(state, features, positions, device_counts, state_destination_tensor,
                                 table_rows, {minimum_count, maximum_count});
@@ -918,7 +919,8 @@ std::uint32_t ProgramImpl::launch_ordinary(const LaunchRows& part, runtime::Mask
 
     execution::OrdinaryBatchContext schedule_state{
         {device, model, work, *state_images, replay_records ? &*replay_records : nullptr, io,
-         prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load},
+         prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load,
+         qwen4_state.get()},
         decoder->text_kv,
         *io.ordinary,
         *ordinary_host_ingress,
@@ -1146,7 +1148,8 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
 
     execution::MtpBatchContext schedule_state{
         {device, model, work, *state_images, window.records ? &*window.records : nullptr, io,
-         prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load},
+         prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load,
+         qwen4_state.get()},
         decoder->text_kv,
         decoder->mtp_cache(),
         *window.mtp,
@@ -1297,7 +1300,8 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
 
     execution::DFlashBatchContext schedule_state{
         {device, model, work, *state_images, window.records ? &*window.records : nullptr, io,
-         prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load},
+         prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load,
+         qwen4_state.get()},
         decoder->text_kv,
         *dflash,
         *window.dflash,
