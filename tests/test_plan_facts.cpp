@@ -1890,8 +1890,8 @@ int qwen4() {
         const auto q = pr::quant_option_of(f);
         failures +=
             same(q.weight_bytes,
-                 static_cast<double>(f.model.weight_bytes - f.model.mtp_bytes - table_bytes),
-                 what + " step reads without the table");
+                            static_cast<double>(f.model.weight_bytes - f.model.mtp_bytes - table_bytes),
+                            what + " step reads without the table");
     };
     // 16 heads x 10M rows x 128 values at q8_g32_fp16 (34 bytes a 32).
     check(pr::plan_facts_of_config(hf, 1, rt::WeightBasis::FileSize), "qwen4 hf",
