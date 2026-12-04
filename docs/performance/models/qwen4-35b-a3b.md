@@ -1,0 +1,22 @@
+# Qwen4-35B-A3B
+
+[`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) · Qwen4 MoE, 35B total, 3B active · [all GPUs and models](../README.md)
+
+Qwen 3.6's MoE trunk (40 layers: GatedDeltaNet on three of four, gated attention on every fourth; 256 experts x 8 and a shared one) with three new parts. **Hyper-connections**: the residual is 4 streams of 2048 values, mixed before every sublayer and the head in place of the layer norms. **QSA sparse attention**: a lightning indexer pools the keys by 4 cells and each query attends to its top 512 pools (2048 cells) plus the open tail; below that the attention is dense. **PLE engram**: layer 1 gathers 16 rows a token, hashed from its 2- and 3-grams, from a 160M-row table (11.5 GB as IQ4_NL in the GGUF, 21.8 GB as NInferno's Q8 from the FP8 checkpoint) that the plan keeps in pinned host memory, read by the GPU over PCIe, wherever the card would otherwise lose context to it (`--host-table`).
+
+Speculation: `--spec auto` runs the checkpoint's MTP block at depth 2 with the ranked draft head (depth 1 under load), from profiles measured on the RTX 3090, 4090 and 5090 and the RTX 4090's on other GPUs; it needs no download. The [RadixArk DFlash2 drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (5 layers, it reads the mean of the 4 streams at its tapped layers; `--with-drafters` fetches it) runs with `--spec dflash2` but is not chosen by `auto` in this release: it loses on chat prompts (#1367).
+
+Weights: unsloth's GGUF, `UD-IQ2_XXS` for 16 GB cards, `UD-IQ3_XXS` for 24 GB (the one measured in 0.1.0-beta.2), `UD-Q4_K_M` for 32 GB and up; each is its main file plus the same 11.52 GB engram table. 12 GB cards cannot hold it. NInferno's own `qwen4_q4` from [`Qwen/Qwen4-35B-A3B-FP8`](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8) (Q4 routed experts, Q6 rest, Q8 mixers and a 21.8 GB engram table: `ninferno-serve Qwen/Qwen4-35B-A3B-FP8`) is not measured yet.
+
+Measured with [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF). Fine-tunes and other checkpoints of the same architecture run the same way.
+
+Tokens per second, each column at its best setting: one stream, all streams (superscript = concurrent streams), prefill of a 24K-token prompt, one stream after it.
+
+| GPU | Weights | One stream | All streams | Prefill 24K | Decode @24K | |
+|---|---|---:|---:|---:|---:|---|
+| [RTX&nbsp;5090](../gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF "unsloth/Qwen4-35B-A3B-GGUF") | 474 | 1,313<sup>8</sup> | 16,938 | 489 | [details](../runs/rtx5090/qwen4-35b-a3b.md) |
+| [RTX&nbsp;5070&nbsp;Ti](../gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | [`UD-IQ2_XXS`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF "unsloth/Qwen4-35B-A3B-GGUF") | 320 | 770<sup>8</sup> | 8,232 | 344 | [details](../runs/rtx5070ti/qwen4-35b-a3b.md) |
+| [RTX&nbsp;4090](../gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF "unsloth/Qwen4-35B-A3B-GGUF") | 335 | 939<sup>8</sup> | 12,237 | 354 | [details](../runs/rtx4090/qwen4-35b-a3b.md) |
+| [RTX&nbsp;3090](../gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF "unsloth/Qwen4-35B-A3B-GGUF") | 251 | 625<sup>8</sup> | 4,927 | 264 | [details](../runs/rtx3090/qwen4-35b-a3b.md) |
+
+<sub>Measured 2026-12-04 · NInferno 0.1.0-beta.2-rc · NVIDIA GeForce RTX 3090, driver 615.71.09, 390 W · NVIDIA GeForce RTX 4090, driver 615.71.09, 450 W · NVIDIA GeForce RTX 5070 Ti, driver 615.71.09, 300 W · NVIDIA GeForce RTX 5090, driver 615.71.09, 575 W · [methodology](../methodology.md)</sub>
