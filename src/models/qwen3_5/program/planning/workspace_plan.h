@@ -34,6 +34,7 @@ struct WorkspaceInputs {
     const execution::ProposalParameters* proposal = nullptr;
     const DraftConfig* draft_config               = nullptr;
     const execution::DraftParameters* draft       = nullptr;
+    const execution::Qwen4TextParameters* qwen4   = nullptr;
 };
 
 // The view of a start's own prepared forms: what qwen3_5_workspace_plan passes for its Parameters.
@@ -42,14 +43,16 @@ workspace_inputs(const Config& config, std::int32_t public_tokens,
                  const execution::TextParameters& text,
                  const std::optional<execution::MtpParameters>& mtp,
                  const std::optional<execution::ProposalParameters>& proposal,
-                 const std::optional<execution::DraftParameters>& draft) {
+                 const std::optional<execution::DraftParameters>& draft,
+                 const std::optional<execution::Qwen4TextParameters>& qwen4 = std::nullopt) {
     return {.config        = config.text,
             .public_tokens = public_tokens,
             .text          = text,
             .mtp           = mtp ? &*mtp : nullptr,
             .proposal      = proposal ? &*proposal : nullptr,
             .draft_config  = config.draft ? &*config.draft : nullptr,
-            .draft         = draft ? &*draft : nullptr};
+            .draft         = draft ? &*draft : nullptr,
+            .qwen4         = qwen4 ? &*qwen4 : nullptr};
 }
 
 // The arenas of `plan` over `inputs`: the text prefill (and the causal score), the ordinary round,

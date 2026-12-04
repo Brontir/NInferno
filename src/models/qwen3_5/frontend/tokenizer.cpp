@@ -93,7 +93,7 @@ Pipeline validate_pipeline(const Json& root, const Json& model) {
     for (const char* field : {"continuing_subword_prefix", "end_of_word_suffix"}) {
         require(!model.contains(field) || model[field].is_null() || model[field] == "", field);
     }
-    require(model.value("ignore_merges", Json(false)) == false, "model.ignore_merges");
+    require(model.value("ignore_merges", Json(false)).is_boolean(), "model.ignore_merges");
     return pipeline;
 }
 
@@ -628,10 +628,13 @@ std::array<int, 256> load_byte_token_ids(const std::unordered_map<std::string, i
 // overflow_token_bytes, when not 0, is the most bytes one token covers: the rest of the text needs
 // at least its bytes / overflow_token_bytes tokens, so once that passes max_tokens the encoding
 // stops with max_tokens ids that are not its prefix (EncodeOptions::overflow_check_only).
+// whole_words, when given (tokenizer.json model.ignore_merges: Qwen4), maps a pre-token's bytes to
+// its vocabulary id: a pre-token in the vocabulary is that one token, without merges.
 bool append_normalized_bpe_ids(std::vector<int>& ids, std::string_view normalized, bool qwen2_split,
                                const BpeMergeTable& merge_rules,
-                               const std::array<int, 256>& byte_token_ids, std::size_t max_tokens,
-                               std::size_t overflow_token_bytes,
+                               const std::array<int, 256>& byte_token_ids,
+                               const std::unordered_map<std::string, int>* whole_words,
+                               std::size_t max_tokens, std::size_t overflow_token_bytes,
                                std::vector<std::size_t>* token_ends = nullptr,
                                std::vector<BpeWordEnd>* word_ends   = nullptr) {
     if (normalized.empty()) { return true; }
@@ -650,6 +653,19 @@ bool append_normalized_bpe_ids(std::vector<int>& ids, std::string_view normalize
         const std::size_t end = qwen2_split ? qwen_word_end<false>(normalized, begin)
                                             : qwen_word_end<true>(normalized, begin);
         const std::string_view word(normalized.data() + begin, end - begin);
+        if (whole_words != nullptr) {
+            if (const auto it = whole_words->find(std::string(word)); it != whole_words->end()) {
+                ids.push_back(it->second);
+                if (token_ends != nullptr) { token_ends->push_back(end); }
+                if (ids.size() == max_tokens) { return false; }
+                if (word_ends != nullptr) {
+                    word_ends->push_back(
+                        BpeWordEnd{.normalized_offset = end, .token_frontier = ids.size()});
+                }
+                begin = end;
+                continue;
+            }
+        }
         std::vector<BpeNode> nodes(word.size());
         for (std::size_t index = 0; index < word.size(); ++index) {
             const unsigned char byte = static_cast<unsigned char>(word[index]);
@@ -733,8 +749,9 @@ struct IndexedByteBoundary {
 bool append_ordinary_text(BoundaryEncodedText& encoded, std::string_view text,
                           std::size_t text_offset, std::span<const IndexedByteBoundary> boundaries,
                           bool qwen2_split, bool nfc, const BpeMergeTable& merge_rules,
-                          const std::array<int, 256>& byte_token_ids, std::size_t max_tokens,
-                          std::size_t overflow_token_bytes) {
+                          const std::array<int, 256>& byte_token_ids,
+                          const std::unordered_map<std::string, int>* whole_words,
+                          std::size_t max_tokens, std::size_t overflow_token_bytes) {
     const auto normalize = [nfc](std::string_view raw) {
         return nfc ? uni::normalize_nfc(raw) : std::string(raw);
     };
@@ -757,7 +774,7 @@ bool append_ordinary_text(BoundaryEncodedText& encoded, std::string_view text,
     std::vector<BpeWordEnd> word_ends;
     if (has_internal_boundary) { token_ends.reserve(normalized.size()); }
     if (!append_normalized_bpe_ids(encoded.input_ids, normalized, qwen2_split, merge_rules,
-                                   byte_token_ids, max_tokens, overflow_token_bytes,
+                                   byte_token_ids, whole_words, max_tokens, overflow_token_bytes,
                                    has_internal_boundary ? &token_ends : nullptr,
                                    has_internal_boundary ? &word_ends : nullptr)) {
         return false;
@@ -882,9 +899,13 @@ Tokenizer::Tokenizer(TokenizerResources resources) {
     bpe_merge_rules_        = load_bpe_merge_rules(model, tokenizer_label, vocab_token_to_id_);
     byte_token_ids_         = load_byte_token_ids(vocab_token_to_id_);
     default_stop_token_ids_ = load_default_stop_token_ids(resources.generation_config_json);
+    ignore_merges_          = model.value("ignore_merges", false);
     for (std::size_t index = 0; index < decoded_token_bytes_.size(); ++index) {
         if (valid_token_ids_[index] && !added_token_ids[index]) {
             max_token_bytes_ = std::max(max_token_bytes_, decoded_token_bytes_[index].size());
+            if (ignore_merges_) {
+                whole_word_ids_.emplace(decoded_token_bytes_[index], static_cast<int>(index));
+            }
         }
     }
 }
@@ -927,12 +948,13 @@ BoundaryEncodedText Tokenizer::encode_with_boundaries(
     };
     const auto append_ordinary = [&](std::size_t begin, std::size_t end) {
         const std::size_t request_end = boundary_end_through(end);
-        const bool complete           = append_ordinary_text(
-            encoded, text.substr(begin, end - begin), begin,
-            std::span<const IndexedByteBoundary>(boundaries)
-                .subspan(boundary_cursor, request_end - boundary_cursor),
-            qwen2_split_, nfc_, bpe_merge_rules_, byte_token_ids_, options.max_tokens,
-            options.overflow_check_only ? max_token_bytes_ : 0);
+        const bool complete =
+            append_ordinary_text(encoded, text.substr(begin, end - begin), begin,
+                                 std::span<const IndexedByteBoundary>(boundaries)
+                                     .subspan(boundary_cursor, request_end - boundary_cursor),
+                                 qwen2_split_, nfc_, bpe_merge_rules_, byte_token_ids_,
+                                 ignore_merges_ ? &whole_word_ids_ : nullptr, options.max_tokens,
+                                 options.overflow_check_only ? max_token_bytes_ : 0);
         boundary_cursor = request_end;
         return complete;
     };

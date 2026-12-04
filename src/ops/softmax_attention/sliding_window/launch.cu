@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 namespace {
@@ -64,7 +65,8 @@ sliding_window_attention_resolve_plan(std::uint32_t window, std::int32_t tokens,
     // FP32 partial writes and merge traffic as the batch/query block grows.
     const int direct_context_limit = window == 2048 && tokens > 8 && batch >= 6 ? 128 : 96;
     const bool direct = envelope.max_context <= static_cast<std::uint32_t>(direct_context_limit);
-    const int key_block = sliding_window_key_block(geometry.head_dim, tokens);
+    const int key_block =
+        sliding_window_key_block(geometry.query_heads / geometry.kv_heads, tokens);
     const int reduce_warps           = window == 2048 ? 4 : 1;
     const std::uint32_t context_rows = std::min(envelope.max_context, window - 1u);
     const std::int32_t context_tiles = (context_rows + key_block - 1u) / key_block;
@@ -112,10 +114,10 @@ void launch_profile(const Tensor& q, const Tensor& query_k, const Tensor& query_
                     const Tensor& positions, const Tensor& valid_columns, const Tensor& lanes,
                     float scale, const CyclicKVCacheLayerView& context,
                     const SlidingWindowAttentionPlan& plan, Tensor& partial_acc, Tensor& partial_m,
-                    Tensor& partial_l, Tensor& out, cudaStream_t stream) {
+                    Tensor& partial_l, Tensor& out, cudaStream_t stream, bool causal_block) {
     const bool direct = plan.route == SlidingWindowAttentionRoute::Direct;
     dispatch_tokens<Geo>(q.ne[2], [&]<int Tokens, int Warps>() {
-        constexpr int KeyBlock          = sliding_window_key_block(Geo::D, Tokens);
+        constexpr int KeyBlock          = sliding_window_key_block(Geo::Group, Tokens);
         constexpr std::size_t SmemBytes = 2u * KeyBlock * Geo::D * sizeof(__nv_bfloat16);
         // Window determines visibility and ring addressing, not the MMA storage layout.
         const auto partial_typed = [&]<bool Direct, typename KT, typename VT>() {
@@ -136,11 +138,11 @@ void launch_profile(const Tensor& q, const Tensor& query_k, const Tensor& query_
                 static_cast<int>(context.padded_capacity), plan.window - 1, plan.max_context,
                 Direct ? 1 : plan.split_capacity, scale, static_cast<float*>(partial_acc.data),
                 static_cast<float*>(partial_m.data), static_cast<float*>(partial_l.data),
-                static_cast<__nv_bfloat16*>(out.data));
+                static_cast<__nv_bfloat16*>(out.data), causal_block);
             CUDA_CHECK(cudaGetLastError());
         };
         const auto partial = [&]<bool Direct>() {
-            if constexpr (Geo::D == 128) {
+            if constexpr (std::is_same_v<Geo, ContextQueryD128>) {
                 if (context.int8) {
                     partial_typed.template operator()<Direct, std::int8_t, std::int8_t>();
                     return;
@@ -181,11 +183,12 @@ void sliding_window_attention_launch(const Tensor& q, const Tensor& query_k, con
                                      float scale, const CyclicKVCacheLayerView& context,
                                      const SlidingWindowAttentionPlan& plan, Tensor& partial_acc,
                                      Tensor& partial_m, Tensor& partial_l, Tensor& out,
-                                     cudaStream_t stream) {
+                                     cudaStream_t stream, bool causal_block) {
     const bool direct = plan.route == SlidingWindowAttentionRoute::Direct;
     if ((plan.window != 2048 && plan.window != 4096) ||
-        context.capacity != static_cast<std::uint32_t>(plan.window) ||
-        plan.key_block != sliding_window_key_block(geometry.head_dim, plan.tokens) ||
+        context.capacity != static_cast<std::uint32_t>(plan.window) || geometry.kv_heads <= 0 ||
+        plan.key_block !=
+            sliding_window_key_block(geometry.query_heads / geometry.kv_heads, plan.tokens) ||
         plan.reduce_warps != (plan.window == 2048 ? 4 : 1) || plan.split_capacity < 1 ||
         plan.split_capacity > kSlidingWindowMaxSplits || (direct && plan.split_capacity != 1) ||
         plan.tokens != q.ne[2]) {
@@ -194,12 +197,17 @@ void sliding_window_attention_launch(const Tensor& q, const Tensor& query_k, con
     if (geometry.head_dim == 128 && geometry.query_heads == 32 && geometry.kv_heads == 8) {
         launch_profile<ContextQueryD128>(q, query_k, query_v, positions, valid_columns, lanes,
                                          scale, context, plan, partial_acc, partial_m, partial_l,
-                                         out, stream);
+                                         out, stream, causal_block);
+    } else if (geometry.head_dim == 128 && geometry.query_heads == 16 && geometry.kv_heads == 2 &&
+               !context.int8) {
+        launch_profile<ContextQueryD128G8>(q, query_k, query_v, positions, valid_columns, lanes,
+                                           scale, context, plan, partial_acc, partial_m, partial_l,
+                                           out, stream, causal_block);
     } else if (geometry.head_dim == 64 && geometry.query_heads == 64 && geometry.kv_heads == 8 &&
                !context.int8) {
         launch_profile<ContextQueryD64>(q, query_k, query_v, positions, valid_columns, lanes, scale,
                                         context, plan, partial_acc, partial_m, partial_l, out,
-                                        stream);
+                                        stream, causal_block);
     } else {
         throw std::invalid_argument("sliding_window_attention: unsupported head geometry");
     }

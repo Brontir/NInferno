@@ -54,6 +54,16 @@ struct ModelRead {
 
 std::string weights_of(const convert::RepoQuant& q) { return spec::weights_identity(q.digests()); }
 
+// A split GGUF's last part's bytes (0: one file), where a Qwen4 quantization keeps its per-layer
+// token table (product::with_host_table).
+std::uint64_t last_part_bytes(const convert::RepoQuant& q) {
+    if (q.format != "gguf" || q.files.size() < 2) { return 0; }
+    // The parts' names differ in their -0000N- index alone: the last one sorts last.
+    return std::max_element(q.files.begin(), q.files.end(),
+                            [](const auto& a, const auto& b) { return a.path < b.path; })
+        ->size;
+}
+
 std::string ascii_lower(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -211,12 +221,13 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
     const convert::RepoQuant* weights = nullptr;
     const convert::RepoQuant* native  = nullptr;
     for (const auto& q : quants) {
-        out.listing.push_back({.quant   = q.quant,
-                               .format  = q.format,
-                               .bytes   = q.bytes,
-                               .bits    = q.bits,
-                               .drafter = q.drafter,
-                               .weights = weights_of(q)});
+        out.listing.push_back({.quant           = q.quant,
+                               .format          = q.format,
+                               .bytes           = q.bytes,
+                               .bits            = q.bits,
+                               .drafter         = q.drafter,
+                               .weights         = weights_of(q),
+                               .last_part_bytes = last_part_bytes(q)});
         if (q.drafter) { continue; }
         if (q.format == "gguf") {
             if (quant.empty() && (header == nullptr || q.bytes < header->bytes)) { header = &q; }
@@ -251,7 +262,8 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
                 const auto file =
                     convert::parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
                                              head.bytes.size(), head.size, head.path);
-                out.facts = product::plan_facts_of_gguf(file, header->bytes);
+                out.facts = product::with_host_table(
+                    product::plan_facts_of_gguf(file, header->bytes), last_part_bytes(*header));
                 out.facts.shape.weights = out.weights;
                 // A split model's head from the part that holds it (table and --quant alike).
                 product::complete_split_gguf_head(out.facts, spec, fetch, header->quant);
@@ -291,7 +303,9 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
         const Json config = convert::fetch_config(spec, fetch);
         out.facts         = product::plan_facts_of_config(config, weights->bytes,
                                                           runtime::WeightBasis::FileSize);
-        out.facts.model.mtp_bytes = weights->mtp_bytes;
+        // The files' MTP bytes, unless the facts price a converted MTP block (Qwen4's checkpoint
+        // runs as its default recipe converts it).
+        if (out.facts.model.mtp_bytes == 0) { out.facts.model.mtp_bytes = weights->mtp_bytes; }
         out.facts.shape.base_models = base_models;
         out.weights               = weights_of(*weights);
         // MTP layers are what the weights hold, declared or not: a part of their own
@@ -349,7 +363,11 @@ ModelRead read_model(const ServeOptions& options) {
         if (ascii_lower(path.extension().string()) == ".gguf") {
             out.kind  = "gguf";
             out.gguf  = true;
-            out.facts = product::plan_facts_of_gguf(read_local_head(path), local_gguf_bytes(path));
+            // A split Qwen4 quantization's engram in its last part, as a hub row's
+            // (last_part_bytes).
+            out.facts = product::with_host_table(
+                product::plan_facts_of_gguf(read_local_head(path), local_gguf_bytes(path)),
+                product::local_gguf_last_part_bytes(path));
             return out;
         }
         out.kind     = "artifact";

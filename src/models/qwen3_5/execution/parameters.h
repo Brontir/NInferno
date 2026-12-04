@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/arena.h"
 #include "models/qwen3_5/execution/parameter_types.h"
 #include "models/qwen3_5/model.h"
 #include "ninferno/ops/weight_input.h"
@@ -21,6 +22,11 @@ public:
     Parameters& operator=(Parameters&&)      = delete;
 
     const Model& model;
+
+private:
+    // Qwen4: the BF16 copies of its FP32 vectors that the Qwen 3.5 Ops read (attention q/k norms
+    // as w - 1 for their unit offset, the GDN convolution and output norm).
+    DeviceBuffer qwen4_converted_;
 };
 
 } // namespace ninferno::models::qwen3_5::execution

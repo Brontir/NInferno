@@ -1151,6 +1151,10 @@ Json plan_json(const runtime::DryRunPlan& plan, bool ladder) {
                                    {"estimate_basis", plan.estimate_basis},
                                    {"estimate_reason", plan.estimate_reason},
                                    {"reason", plan.reason}};
+    if (!plan.host_table_placement.empty()) {
+        out["host_table"] = {{"placement", plan.host_table_placement},
+                             {"host_bytes", plan.host_table_bytes}};
+    }
     const PlanReasonCode reason = plan_reason_code(plan);
     out["reason_code"]          = reason.code;
     out["reason_params"]        = reason.params;
@@ -1555,7 +1559,8 @@ std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts) {
 }
 
 PlanSourceFacts row_facts(const PlanSourceFacts& shape, const QuantRow& row) {
-    PlanSourceFacts out = with_weights(shape, row.weight_bytes, row.basis);
+    PlanSourceFacts out = with_host_table(with_weights(shape, row.weight_bytes, row.basis),
+                                          row.listing.last_part_bytes);
     // The source artifact's directory (the start's forms) only for the row that is that file:
     // equal bytes do not make another packing's or quantization's bindings this file's (codex on
     // #832). Identity is the files' digests; unknown on either side, the row has no directory.

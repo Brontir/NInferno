@@ -5,6 +5,8 @@ set(ninferno_op_tests
   dense_fused
   gemma4_fused
   inkling2
+  qwen4_hc
+  qwen4_ple
   gemma4_vision
   silu_mul
   residual_add
@@ -32,7 +34,8 @@ set(ninferno_op_tests
   scatter_bf16_batch
   target_logprobs
   token_distribution
-  position)
+  position
+  qwen4_qsa)
 foreach(op IN LISTS ninferno_op_tests)
   ninferno_add_op_test(ninferno_${op}_test
     SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_${op}.cpp"

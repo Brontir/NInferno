@@ -3,6 +3,8 @@
 #include "core/device.h"
 #include "core/tensor.h"
 
+#include <cstdint>
+
 namespace ninferno::ops {
 
 /**
@@ -20,8 +22,12 @@ namespace ninferno::ops {
  * side effect. `execution` supplies the stream and the selected device's positive physical SM
  * count for launch selection.
  */
+// The gate's activation: SiLU(z) (Qwen 3.5) or sigmoid(z) (Qwen4's GatedDeltaNet), the formula
+// above with SiLU replaced.
+enum class GateActivation : std::uint8_t { Silu, Sigmoid };
+
 void gated_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor& z, float eps, Tensor& out,
-                   DeviceExecutionView execution);
+                   DeviceExecutionView execution, GateActivation gate = GateActivation::Silu);
 
 // gated_rmsnorm of x [D, H, ...] written in llama.cpp's tiled head order, the input order of a
 // GGUF linear-attention out_proj: head g * (H / groups) + j of a token lands at j * groups + g.
@@ -31,6 +37,8 @@ void gated_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor& z, float
 [[nodiscard]] bool gated_rmsnorm_regroups(const Tensor& x, const Tensor& weight, const Tensor& z,
                                           const Tensor& out);
 void gated_rmsnorm_regrouped(const Tensor& x, const Tensor& weight, const Tensor& z, float eps,
-                             std::int32_t groups, Tensor& out, DeviceExecutionView execution);
+                             std::int32_t groups, Tensor& out, DeviceExecutionView execution,
+                             GateActivation gate = GateActivation::Silu);
+
 
 } // namespace ninferno::ops

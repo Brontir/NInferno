@@ -11,6 +11,8 @@ namespace ninferno::ops::detail {
 // heads, groups: the head regroup of the output (groups 0: none; launch_rmsnorm's warp route).
 void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
                     const Tensor* z, Tensor& out, std::int32_t multiprocessor_count,
-                    std::int32_t heads, std::int32_t groups, cudaStream_t stream);
+                    std::int32_t heads, std::int32_t groups, cudaStream_t stream,
+                    bool sigmoid_gate = false);
+
 
 } // namespace ninferno::ops::detail

@@ -137,7 +137,9 @@ std::string progress_line_candidate(const PhasePresentation& phase, const Startu
         out << " | "
             << format_pretty_bytes(static_cast<std::uint64_t>(state.smoothed_bytes_per_second))
             << "/s";
-        if (include_eta && event.current < event.total) {
+        // No ETA before 5 %: the rate of the first chunks carries the start's stall (a cold page
+        // cache after a conversion read 64 MiB in 22 s, then 11 GiB in 7 s: "ETA 1h 3m", #1379).
+        if (include_eta && event.current < event.total && event.current >= event.total / 20) {
             const double eta =
                 static_cast<double>(event.total - event.current) / state.smoothed_bytes_per_second;
             out << " | ETA " << format_pretty_duration(eta);

@@ -4,6 +4,7 @@
 #include "ops/softmax_attention/dense/causal_cache/bf16/softmax.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/split_policy.h"
 #include "ops/common/arch_limits.h"
+#include "ops/softmax_attention/common/key_block_mask.h"
 
 namespace ninferno::ops::detail {
 
@@ -42,14 +43,18 @@ bf16_kv_load_grouped_tile(__nv_bfloat16* key_tile, __half* value_tile, const __n
 
 // Packed-query tiles and KV partitions are independent grid axes. Each KV row
 // has one append owner; all query CTAs read new rows from the immutable inputs.
-template <class G, class S, bool MultiBatch, bool Masked, class Input, bool Aligned = false>
+// KeyMask: key_mask (Qwen4 QSA's selection) restricts every row's keys further.
+template <class G, class S, bool MultiBatch, bool Masked, class Input, bool Aligned = false,
+          bool KeyMask = false>
 __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
     void bf16_kv_grouped_mma_kernel(const __nv_bfloat16* q, Input input, const int* positions,
                                     typename Bf16KvCacheView<Input::writes_cache>::Key* cache_k,
                                     typename Bf16KvCacheView<Input::writes_cache>::Value* cache_v,
                                     const int* tables, const int* validity, const int* table_rows,
                                     int table_stride, int runtime_width, float scale,
-                                    Bf16KvPartition partition, CausalPartialView partial) {
+                                    Bf16KvPartition partition, CausalPartialView partial,
+                                    CausalKeyBlockMask key_mask = {}) {
+    static_assert(!KeyMask || !Aligned);
     const int width = S::kFixedWidth ? S::kFixedWidth : runtime_width;
     constexpr int D = G::kHeadDim, M = S::kQueryRows, N = S::kKeyRows;
     constexpr int NK = N / S::kWarpsKV, QKNt = NK / 8, QKKs = D / 16;
@@ -315,6 +320,12 @@ __launch_bounds__(S::kLaunchBoundThreads, S::kMinBlocks) __global__
             for (int j = 0; j < 2 * kRowHalves; ++j) {
                 const int key = k0 + warp_kv * NK + n * 8 + 2 * lid + (j & 1);
                 if (key >= end || key > qabs[j / 2]) score[n][j] = -CUDART_INF_F;
+                if constexpr (KeyMask) {
+                    if (key < end && key <= qabs[j / 2] &&
+                        !key_mask.allows(static_cast<std::int64_t>(batch) * width + tokens[j / 2],
+                                         key))
+                        score[n][j] = -CUDART_INF_F;
+                }
                 maximum[j / 2] = fmaxf(maximum[j / 2], score[n][j]);
             }
         }

@@ -294,6 +294,9 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     // artifact holds a Q8 input table beside its Q6 head); 0 where one object serves both.
     out.input_table_bytes = static_cast<double>(s.input_table_bytes);
     out.layers            = static_cast<std::uint32_t>(s.num_hidden_layers);
+    out.decode_graph         = s.decode_graph;
+    out.added_weight_kernels = s.added_weight_kernels;
+    out.added_small_kernels  = s.added_small_kernels;
     out.hidden            = static_cast<double>(s.hidden_size);
     out.prompt_tail_calls = s.prompt_tail_calls;
     out.kv_bytes_per_token = [m](KvCacheStorage storage) {
@@ -310,12 +313,15 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
             return runtime::plan_state_bytes(m, storage);
         };
     }
-    // The Qwen 3.5 families' Gated DeltaNet state takes --state-dtype; Nemotron-H keeps FP32.
     for (const runtime::PlanLinear& l : m.linears) {
         out.linears.push_back({l.n, l.k, l.per_token, l.expert, l.gated, l.format});
     }
     out.recurrent_state_elements = static_cast<double>(m.recurrent_state_elements);
-    out.recurrent = m.recurrent_layers != 0 && m.model_type.rfind("qwen3_5", 0) == 0;
+    // The Qwen 3.5 families' Gated DeltaNet state takes --state-dtype, and so does Qwen4's (a GDN
+    // hybrid on the same executor: its state is Qwen 3.5's, models::StateFamily::Qwen4, and its
+    // default FP16, plan_dry_run.cpp kFamilyStorage); Nemotron-H keeps FP32.
+    out.recurrent = m.recurrent_layers != 0 && (m.model_type.rfind("qwen3_5", 0) == 0 ||
+                                                m.state.family == models::StateFamily::Qwen4);
     // FP8 sliding rings: Gemma 4 and the dense decoders (types.h sliding_kv_cache).
     out.fp8_ring = m.model_type == "gemma4_text" || m.model_type == "dense_decoder";
     return out;
@@ -506,9 +512,11 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
         facts.model.weight_bytes > aside ? facts.model.weight_bytes - aside : facts.model.weight_bytes;
     quant.bits_per_weight = facts.model.bits_per_weight(static_cast<double>(target));
     // What one token's decode step reads: the trunk, not the MTP layers (read by an MTP round
-    // only, which the drafter's gain prices).
-    quant.weight_bytes = static_cast<double>(target > facts.model.mtp_bytes ? target - facts.model.mtp_bytes
-                                                                            : target);
+    // only, which the drafter's gain prices), nor a host table (Qwen4's engram, 11.5 GB and up:
+    // a token gathers 16 rows of it, ~1 KB, wherever the plan places it; PlanModelFacts::
+    // host_table_bytes).
+    const std::uint64_t unread = facts.model.mtp_bytes + facts.model.host_table_bytes;
+    quant.weight_bytes         = static_cast<double>(target > unread ? target - unread : target);
     quant.routed_expert_bytes = static_cast<double>(facts.model.routed_expert_bytes);
     static_assert(static_cast<int>(runtime::ExpertPrefill::Mxfp4) == static_cast<int>(choice::ExpertBanks::Mxfp4));
     quant.expert_banks        = static_cast<choice::ExpertBanks>(facts.model.expert_prefill);

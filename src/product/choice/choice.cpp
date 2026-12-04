@@ -253,30 +253,49 @@ StepKernels kernels_of(const ModelFacts& model, const DecodeLaunches& row, doubl
             row.fixed_small + (row.small[at] - row.fixed_small) * scale};
 }
 
-StepKernels step_kernels(const ModelFacts& model, WeightClass weights, double rows, bool& transferred) noexcept {
-    const auto find = [](std::string_view family, WeightClass w) -> const DecodeLaunches* {
+// The census of `family`'s decode graph at the model's layers.
+StepKernels census_kernels(const ModelFacts& model, std::string_view family, WeightClass weights,
+                           double rows, bool& transferred) noexcept {
+    const auto find = [](std::string_view name, WeightClass w) -> const DecodeLaunches* {
         for (const DecodeLaunches& r : kDecodeLaunches) {
-            if (!r.moe && r.family == family && r.weights == w) { return &r; } // a dense model's rows
+            if (!r.moe && r.family == name && r.weights == w) { return &r; } // a dense model's rows
         }
         return nullptr;
     };
     if (model.moe()) {
         for (const DecodeLaunches& r : kDecodeLaunches) {
-            if (r.moe && r.family == model.family) { return kernels_of(model, r, rows, transferred); }
+            if (r.moe && r.family == family) { return kernels_of(model, r, rows, transferred); }
         }
         transferred = true; // an MoE without its graph's census: a dense row's launches
     }
-    const DecodeLaunches* row = find(model.family, weights);
+    const DecodeLaunches* row = find(family, weights);
     if (row == nullptr) {
         transferred = true;
-        row         = find(model.family, WeightClass::KQuant);
+        row         = find(family, WeightClass::KQuant);
     }
     for (const DecodeLaunches& r : kDecodeLaunches) {
-        if (row == nullptr && !r.moe && r.family == model.family) { row = &r; }
+        if (row == nullptr && !r.moe && r.family == family) { row = &r; }
     }
     if (row == nullptr) { row = find(kDecodeLaunches[0].family, weights); }
     if (row == nullptr) { row = &kDecodeLaunches[0]; }
     return kernels_of(model, *row, rows, transferred);
+}
+
+// A step's kernels: the family's own census; a family without one that runs on another's graph
+// (ModelFacts::decode_graph), that graph's and the kernels its own ops add, counted, not measured
+// (transferred).
+StepKernels step_kernels(const ModelFacts& model, WeightClass weights, double rows,
+                         bool& transferred) noexcept {
+    const bool own = std::any_of(std::begin(kDecodeLaunches), std::end(kDecodeLaunches),
+                                 [&](const DecodeLaunches& r) { return r.family == model.family; });
+    if (own || model.decode_graph.empty()) {
+        return census_kernels(model, model.family, weights, rows, transferred);
+    }
+    transferred     = true;
+    StepKernels out = census_kernels(model, model.decode_graph, weights, rows, transferred);
+    out.gemv += model.added_weight_kernels;
+    out.small += model.added_small_kernels;
+    return out;
 }
 
 const PrefillEta* prefill_row(bool moe, std::string_view generation, Route route) noexcept {
@@ -575,7 +594,8 @@ QuantKld quant_kld(double bits, std::string_view label, std::string_view files, 
 }
 
 bool qwen_family(const ModelFacts& model) noexcept {
-    return model.family == "qwen3_5_text" || model.family == "qwen3_5_moe_text";
+    return model.family == "qwen3_5_text" || model.family == "qwen3_5_moe_text" ||
+           model.family == "qwen4_moe_text";
 }
 
 std::string activation_name(ActivationMode mode) {
@@ -2435,7 +2455,12 @@ Accuracy accuracy_of(const ModelFacts& model, const QuantOption& quant, const Ca
 Allowed allowed_axes(const ModelFacts& model, KvCacheStorage automatic_kv) {
     Allowed out;
     out.automatic_kv = automatic_kv;
-    if (qwen_family(model)) {
+    if (model.family == "qwen4_moe_text") {
+        // Qwen4's QSA attention reads BF16, INT8 groups and FP8 rows (validate_state_storage).
+        out.kv          = {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64,
+                           KvCacheStorage::Fp8E4M3Row256};
+        out.activations = {ActivationMode::Fast, ActivationMode::Exact, ActivationMode::Int8};
+    } else if (qwen_family(model)) {
         out.kv = {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256,
                   KvCacheStorage::Fp8KeyNvfp4Value, KvCacheStorage::Nvfp4Group16};
         out.activations = {ActivationMode::Fast, ActivationMode::Exact, ActivationMode::Int8};
@@ -2540,6 +2565,11 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             // --activations exact refuses a rounded recurrent state the user pinned.
             if (mode == ActivationMode::Exact && model.recurrent && pins.state &&
                 *pins.state != RecurrentStateStorage::FP32) {
+                continue;
+            }
+            // Qwen4's BF16 QSA prefill has no invariant form (validate_state_storage).
+            if (mode == ActivationMode::Exact && kv == KvCacheStorage::BFloat16 &&
+                model.family == "qwen4_moe_text") {
                 continue;
             }
             const Coupled coupled = coupled_storages(model, kv, mode, pins);

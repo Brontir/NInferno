@@ -675,9 +675,22 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
     if (!card.known() || !home.known()) { return out; }
     std::string raised;
     const auto launches = round_launches(pair.tune);
-    for (const auto& [label, measured] : round_costs(pair.tune)) {
+    const auto measured_costs = round_costs(pair.tune);
+    for (const auto& [label, measured] : measured_costs) {
         const auto config = SpecConfig::parse(label);
         if (!config.enabled() || config.k > kPortableDepth) { continue; }
+        // A start whose artifact serves this drafter through its proposal head drafts every round
+        // through it (product model_draft_head), whatever the label: where the lab measured the
+        // "+head" twin too, a label measured with the full head is not what the start runs. Its
+        // acceptance is the full head's, and priced at the start's head rows it would look both
+        // cheaper and more accepting than either measurement (Qwen4's sibling quantizations took
+        // mtp:3 over the measured mtp:2+head this way).
+        if (!config.proposal_head && head_rows != nullptr &&
+            head_rows->of(mode_name(config.mode)) > 0) {
+            SpecConfig twin    = config;
+            twin.proposal_head = true;
+            if (measured_costs.contains(twin.label())) { continue; }
+        }
         // The lab drafted a "+head" configuration through its artifact's proposal head, any other
         // with the full head (spec-tune: ProposalHead::Full); a start drafts through the head
         // wherever its artifact's serves the drafter (product model_draft_head), whatever the label.

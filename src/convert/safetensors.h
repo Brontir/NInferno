@@ -49,8 +49,11 @@ struct TensorInfo {
 class Checkpoint {
 public:
     // `path` is the --model argument: a directory (the published form) or one .safetensors file.
-    explicit Checkpoint(const std::filesystem::path& path,
-                        GgufRequest request = GgufRequest::Model);
+    // `ple_table` (--ple, a GGUF model only): a file holding a per-layer token table
+    // (per_layer_token_embd.*, Qwen4's engram) read in place of the model's own, whose split part
+    // may then be missing (llama.cpp --ple).
+    explicit Checkpoint(const std::filesystem::path& path, GgufRequest request = GgufRequest::Model,
+                        const std::filesystem::path& ple_table = {});
     ~Checkpoint();
     Checkpoint(const Checkpoint&)            = delete;
     Checkpoint& operator=(const Checkpoint&) = delete;
@@ -150,7 +153,8 @@ private:
 
     int shard_for(const std::byte* pointer) const noexcept;
     void load_shard(int index);
-    void open_gguf(const std::vector<std::filesystem::path>& files, GgufRequest request);
+    void open_gguf(const std::vector<std::filesystem::path>& files, GgufRequest request,
+                   const std::filesystem::path& ple_table);
     void map_file(Shard& shard);
     const TensorInfo* find(std::string_view name) const;
 
@@ -173,5 +177,9 @@ private:
 // The GGUF files of the model at `path` (a .gguf file, possibly the first of a split, or a
 // directory holding one model's GGUF files and no safetensors), or empty when it is not one.
 [[nodiscard]] std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path& path);
+// gguf_model_files with the split parts that exist (`missing_ok`: a part may be absent, as the
+// table part of a quant whose per-layer token table comes from --ple).
+[[nodiscard]] std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path& path,
+                                                                  bool missing_ok);
 
 } // namespace ninferno::convert

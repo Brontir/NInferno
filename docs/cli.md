@@ -83,7 +83,7 @@ Exactly one of `--prompt` and `--messages` is required. The model path is the fi
 | `--max-context N` | `2048` | Per-sequence logical context ceiling. |
 | `--kv-capacity N\|auto` | `--max-context` (`2048`) | Shared Main Text KV pool size. `auto` takes the plan ladder's pool rung the free GPU memory fits. Must be at least `--max-context`. |
 | `--prefill-chunk N` | `1024` | Text-prefill chunk. Positive multiple of 128. |
-| `--plan --no-load` | off | Print the plan these options give without loading the weights (the plan ladder, the step that fits, the speculation it would run), then exit; no `--prompt` needed. `--json` prints it as JSON (`ninferno-dry-plan/1`), `--plan-device NAME` plans for a named board. An estimate: the start decides ([reference](reference/serving.md#the-plan-without-the-weights)). |
+| `--plan --no-load` | off | Print the plan these options give without loading the weights (the plan ladder, the step that fits, the speculation it would run), then exit; no `--prompt` needed. `--json` prints it as JSON (`ninferno-dry-plan/1`), `--plan-device NAME` plans for a named board (a name of the GPU table such as `"RTX 3060"`, or a PCI id such as `0x2684`, then optionally `,headless`/`,display` and `,linux`/`,wddm`; [rule](serving.md#start-the-server)). An estimate: the start decides ([reference](reference/serving.md#the-plan-without-the-weights)). |
 | `--kv-dtype auto\|bf16\|int8\|fp8\|nvfp4\|k8v4` | `auto` | KV storage. `auto`: the [configuration choice](maintainer/configuration-choice.md) for the model on this GPU, logged on a `choice \|` line (see [KV storage](#kv-storage-and-context)). |
 | `--sliding-kv-dtype bf16\|fp8` | follows the KV cache | Storage of sliding-window KV: `fp8` under a narrower KV codec where the family's rings take it, else `bf16`. |
 | `--state-dtype f32\|bf16\|f16` | one step finer than the KV cache | Recurrent-state storage: `f32` under a `bf16` KV cache and under `--activations exact`, else `f16` (Qwen 3.5). |
@@ -264,8 +264,8 @@ GPU residency is fixed when the Engine starts. The defaults give the smallest re
 
 - No `--spec` (and no model profile): MTP/DFlash/DFlash2 weights, their state and the optimized
   proposal head are omitted.
-- `--spec mtp`, `--spec dflash` and `--spec dflash2` (Qwen3.8-27B) load only the selected
-  backend.
+- `--spec mtp`, `--spec dflash` and `--spec dflash2` (Qwen3.8-27B, Qwen4-35B-A3B) load only the
+  selected backend.
 - A backend used with the full proposal head omits the optimized proposal head.
 - Vision is off by default: its weights and Vision-specific workspace extent are omitted.
   `--vision` loads the weights, expands the one Program workspace for Vision encode/handoff, and
@@ -285,10 +285,15 @@ Speculation follows `--spec` (see the options table). One backend per Engine.
 - MTP: up to the model's own depth (five for Qwen3.5, seven for Nemotron-H, 15 for the Gemma 4
   assistant).
 - DFlash (Qwen, and dense and MoE decoders such as gpt-oss with a paired drafter) and DFlash2
-  (Qwen3.8-27B): one to fifteen, or fewer where the drafter's block is narrower
+  (Qwen3.8-27B, Qwen4-35B-A3B): one to fifteen, or fewer where the drafter's block is narrower
   (gpt-oss's holds eight). Seven forms block length eight;
   fifteen gives the maximum block length sixteen.
 - `--lm-head-draft` needs a selected backend.
+- Qwen4-35B-A3B: its MTP block is part of the model, so MTP needs no separate download. The
+  DFlash2 drafter (RadixArk/Qwen4-35B-A3B-Dflash2, `--with-drafters` for a GGUF) runs, but the
+  default `--spec auto` does not choose it in this release: on chat prompts it loses to MTP
+  ([#1367](https://github.com/Brontir/NInferno/issues/1367)). `auto` runs MTP at depth 2 with the
+  ranked draft head.
 - DFlash2 needs an artifact with the companion weights; without them, selecting it reports a
   missing DFlash2 component. `groupwise-int` and `nvfp4` artifacts use the same Engine route,
   including CUDA Graph, concurrent requests, sampling penalties and prefix reuse.

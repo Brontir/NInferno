@@ -229,6 +229,16 @@ target_link_libraries(ninferno_qwen3_5_spec_probe PRIVATE ninferno_engine)
 add_executable(ninferno_qwen3_5_prefix_probe "${CMAKE_CURRENT_LIST_DIR}/prefix_probe.cpp")
 target_link_libraries(ninferno_qwen3_5_prefix_probe PRIVATE ninferno_engine ninferno::json)
 
+# Two Engines (two Programs) of NINFERNO_TEST_ARTIFACT in one process, interleaved: each one's
+# greedy output is its own (Programs share no state); skipped without the artifact or room for two.
+ninferno_add_test(ninferno_qwen3_5_two_programs_real_test LABELS real gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_two_programs_real.cpp"
+  LIBRARIES ninferno_engine)
+
+set_tests_properties(
+  ninferno_qwen3_5_two_programs_real_test
+  PROPERTIES SKIP_RETURN_CODE 77)
+
 # Determinism contracts (solo, sampling parameters, batch composition, A->B->A with the prefix
 # cache, process restarts) on NINFERNO_TEST_ARTIFACT; skipped without it.
 ninferno_add_test(ninferno_qwen3_5_determinism_real_test LABELS real gpu slow

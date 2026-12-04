@@ -24,6 +24,8 @@ Models download to `%USERPROFILE%\.cache\huggingface\hub`, the cache Hugging Fac
 
 ### Native engine or WSL 2
 
+A 0.1.0-beta.2 install gets the native engine: the release carries it, and WSL 2 is not used
+(unless `NINFERNO_FORCE_WSL=1`, below).
 The release carries the native Windows engine (`ninferno-windows-x86_64.zip`): an engine per GPU
 generation behind one `ninferno-serve.exe`, which starts the one for the GPU a model runs on: RTX 20
 to 50 and their workstation cards, V100, A100, and H100/H200 and B200/B300 (these two built, not
@@ -44,12 +46,22 @@ starts and once a day, and never waits for it:
 - a newer release shows a notification, and a bar on the page with **Update**; one click downloads the
   new installer (its SHA-256 checked against the manifest), which installs the new engine beside the
   old one and starts NInferno again; your models stay;
+- you need not stop anything first, but the update does: it closes NInferno, and the page and every
+  model it started end with it at once (answers still running are cut off). After the install
+  NInferno starts again with the page; start the models again from there;
 - a release older than the manifest's `min_version` is out of date: NInferno asks to update at every
   start.
 
 `NINFERNO_UPDATE_CHECK=0` (or `off`, `no`, `false`) turns the daily check off, in the engine and the
 tray launcher (Check for updates in the tray menu still checks); `NINFERNO_UPDATE_URL`
 points it at another manifest.
+
+Which version runs: *Settings → Apps → Installed apps → NInferno* shows it, and so does
+`ninferno-serve.exe --version` in the engine folder (below). An update unpacks the new engine
+beside the old one and keeps the one before it; `engine\current.txt` names the one in use.
+
+`ninferno-update` and `ninferno-start` are Linux commands: on Windows the tray icon and the page
+update NInferno, and the page lists and starts the models measured on your GPU.
 
 ## Uninstall
 
@@ -58,12 +70,30 @@ engine leaves the downloaded models in the Hugging Face cache, which other tools
 `%USERPROFILE%\.cache\huggingface\hub` yourself to free that space. With WSL, the `NInferno`
 distribution goes, and the models in it with it.
 
+What goes and what stays (native engine):
+
+- removed: the program folder `%LOCALAPPDATA%\Programs\NInferno` and the data folder
+  `%LOCALAPPDATA%\NInferno` (with `setup.log` and `converted\`, the conversions of local model
+  folders and files), the Start menu and desktop shortcuts and the registry keys;
+- kept: the Hugging Face cache `%USERPROFILE%\.cache\huggingface\hub`, which also holds the
+  converted hub models (`models--org--name\ninferno\`), and the Hugging Face token the page saves
+  where `hf auth login` keeps it (`%USERPROFILE%\.cache\huggingface\token`, unless `HF_TOKEN_PATH`
+  or `HF_HOME` say otherwise);
+- kept: the driver's compile cache for a GPU newer than the release (NInferno sets only its size,
+  `CUDA_CACHE_MAXSIZE`, not its place; the driver keeps it in its default folder).
+
 ## Command line
 
-The native engine's programs are in `%LOCALAPPDATA%\Programs\NInferno\engine\<release>\bin`:
+The native engine's programs are in `%LOCALAPPDATA%\Programs\NInferno\engine\<release>\bin`, where
+`<release>` is the folder of the installed version, `ninferno-<version>-windows-x86_64` (for
+0.1.0-beta.2: `engine\ninferno-0.1.0-beta.2-windows-x86_64\bin`). The folder changes with every
+update, so look it up in `engine\current.txt` rather than putting it on the `PATH` for good.
 `ninferno-serve.exe`, `ninferno-convert.exe` and `ninferno-ui.exe` take the same options as on Linux
-(see [serving](serving.md)). `ninferno-serve.exe unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL`
-downloads, converts and serves a model on `http://localhost:8080`.
+(see [serving](serving.md)). `ninferno-serve.exe unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M`
+downloads, converts and serves a model on `http://localhost:8080`, and
+`ninferno-serve.exe unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS` serves Qwen4 on a 24 GB card
+([Qwen4 in the README](../README.md#qwen4-35b-a3b)). The models the page starts run the same
+programs.
 
 ## Build from source
 

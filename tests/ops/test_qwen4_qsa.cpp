@@ -1,0 +1,938 @@
+// Qwen4 sparse attention Ops (ninferno/ops/qwen4_qsa.h) against the FP64 oracle of
+// docs/maintainer/qwen4-qsa.md (tests/ops/qwen4_qsa_oracle.h). Each case builds B sequences whose
+// history is pooled by the Ops themselves (prefill chunks + commit), runs two rounds of W rows
+// (the second after a partial commit, so it rewrites the rejected rows' ranks and pools) and
+// checks: the indexer queries and pooled keys; the scores; the selection exactly against the tie
+// rule applied to the kernel's scores and within score ties of the FP64 selection; the union and
+// row masks; both attentions against FP64 attention over J(r); the committed tail.
+#include "core/arena.h"
+#include "core/device.h"
+#include "core/paged_kv_cache.h"
+#include "ninferno/ops/kv_cache_append.h"
+#include "ninferno/ops/qwen4_qsa.h"
+#include "ninferno/ops/softmax_attention.h"
+#include "ops/op_tester.h"
+#include "ops/qwen4_qsa_oracle.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <numeric>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace ninferno;
+using namespace ninferno::test;
+namespace oq = ninferno::test::qsa;
+
+namespace {
+
+constexpr int kD = 256, kHq = 16, kHkv = 2, kPage = 64;
+constexpr double kEps   = 1.0e-6;
+constexpr double kTheta = 1.0e7;
+
+constexpr ReductionCriterion kBf16Criterion{2.8e-3, 1.0e-3, 2.7e-3};
+constexpr ReductionCriterion kInt8Criterion{2.0e-2, 1.1e-3, 4.0e-2};
+constexpr ReductionCriterion kFp8Criterion{8.0e-2, 4.0e-3, 1.1e-1};
+
+float half_bits_to_f32(std::uint16_t bits) {
+    const int exp = (bits >> 10) & 0x1f, mant = bits & 0x3ff;
+    float m = exp == 0    ? std::ldexp(float(mant), -24)
+              : exp == 31 ? INFINITY
+                          : std::ldexp(1.0F + mant / 1024.0F, exp - 15);
+    return (bits & 0x8000) ? -m : m;
+}
+
+float e4m3_to_f32(std::uint8_t code) {
+    const int e = (code >> 3) & 0xf, m = code & 7;
+    const float v = e == 0 ? std::ldexp(float(m), -9) : std::ldexp(1.0F + m / 8.0F, e - 7);
+    return (code & 0x80) ? -v : v;
+}
+
+void hadamard(std::array<double, kD>& x) {
+    for (int s = 1; s < kD; s <<= 1)
+        for (int b = 0; b < kD; b += 2 * s)
+            for (int o = 0; o < s; ++o) {
+                const double lo = x[b + o], hi = x[b + o + s];
+                x[b + o]     = lo + hi;
+                x[b + o + s] = lo - hi;
+            }
+    for (double& v : x) v *= 0.0625;
+}
+
+std::vector<float> bf16_random(std::size_t n, std::mt19937& g, float lo, float hi) {
+    std::uniform_real_distribution<float> d(lo, hi);
+    std::vector<float> v(n);
+    for (float& x : v) x = bf16_to_f32(f32_to_bf16(d(g)));
+    return v;
+}
+
+DeviceBuffer upload_bf16(const float* data, std::size_t n) {
+    std::vector<std::uint16_t> bits(n);
+    for (std::size_t i = 0; i < n; ++i) bits[i] = f32_to_bf16(data[i]);
+    return to_device(bits);
+}
+
+struct Case {
+    std::string name;
+    std::vector<int> contexts; // per sequence: r + 1 of the first round's last live row
+    int width;
+    std::vector<int> valid; // live rows per sequence (empty: all)
+    KvCacheStorage storage = KvCacheStorage::BFloat16;
+    int axes               = 1;
+    bool ties              = false;
+    bool gate              = false;
+    std::uint32_t seed     = 1;
+};
+
+// Host copy of one sequence's inputs, by rank.
+struct Sequence {
+    std::vector<float> raw_k; // [rank][128]
+    std::vector<float> k, v;  // [rank][2][256]
+    int committed = 0;
+};
+
+struct Fixture {
+    const Case& c;
+    int batch, width, axes, logical_pages, physical_pages;
+    std::vector<int> table; // [b][logical]
+    std::vector<Sequence> seqs;
+    std::vector<float> q_norm, k_norm;
+    DeviceBuffer d_q_norm, d_k_norm, d_table, d_pooled, d_tail, d_tail_pos, d_table_rows;
+    DeviceBuffer d_kpages, d_vpages, d_kscale, d_vscale;
+    std::mt19937 rng;
+    int errors = 0;
+
+    explicit Fixture(const Case& c_) : c(c_), rng(c_.seed) {
+        batch          = int(c.contexts.size());
+        width          = c.width;
+        axes           = c.axes;
+        int max_ctx    = *std::max_element(c.contexts.begin(), c.contexts.end());
+        logical_pages  = (max_ctx + 2 * width) / kPage + 2;
+        physical_pages = batch * logical_pages;
+        std::vector<int> perm(physical_pages);
+        std::iota(perm.begin(), perm.end(), 0);
+        std::shuffle(perm.begin(), perm.end(), rng);
+        table.assign(perm.begin(), perm.end());
+        d_table = to_device_i32(table);
+        std::vector<int> rows(batch);
+        std::iota(rows.begin(), rows.end(), 0);
+        d_table_rows = to_device_i32(rows);
+        q_norm       = bf16_random(128, rng, 0.5F, 1.5F);
+        k_norm       = bf16_random(128, rng, 0.5F, 1.5F);
+        if (c.ties)
+            for (int d = 0; d < 64; ++d) k_norm[d] = 0.0F;
+        d_q_norm   = to_device_f32(q_norm);
+        d_k_norm   = to_device_f32(k_norm);
+        d_pooled   = DeviceBuffer(std::size_t(128) * 16 * physical_pages * 2);
+        d_tail     = DeviceBuffer(std::size_t(128) * 4 * batch * 2);
+        d_tail_pos = DeviceBuffer(std::size_t(axes) * batch * 4);
+        d_pooled.fill(0x7f); // poison
+        const std::size_t vectors = std::size_t(kPage) * kHkv * physical_pages;
+        switch (c.storage) {
+        case KvCacheStorage::BFloat16:
+            d_kpages = DeviceBuffer(vectors * kD * 2);
+            d_vpages = DeviceBuffer(vectors * kD * 2);
+            break;
+        case KvCacheStorage::Fp8E4M3Row256:
+            d_kpages = DeviceBuffer(vectors * kD);
+            d_vpages = DeviceBuffer(vectors * kD);
+            d_kscale = DeviceBuffer(vectors * 2);
+            d_vscale = DeviceBuffer(vectors * 2);
+            break;
+        default:
+            d_kpages = DeviceBuffer(vectors * kD);
+            d_vpages = DeviceBuffer(vectors * kD);
+            d_kscale = DeviceBuffer(vectors * 4 * 2);
+            d_vscale = DeviceBuffer(vectors * 4 * 2);
+            break;
+        }
+        seqs.resize(batch);
+    }
+
+    int rope_pos(int rank, int axis) const { return rank + 5 * axis; }
+
+    // Inputs of ranks [from, to) of sequence b (fresh values; the second round rewrites ranks).
+    void generate(int b, int from, int to) {
+        auto& s = seqs[b];
+        s.raw_k.resize(std::size_t(to) * 128);
+        s.k.resize(std::size_t(to) * kHkv * kD);
+        s.v.resize(std::size_t(to) * kHkv * kD);
+        for (int r = from; r < to; ++r) {
+            auto kr = bf16_random(128, rng, -1.0F, 1.0F);
+            if (c.ties) {
+                // Five distinct pools repeated, so many pools score exactly the same.
+                std::mt19937 pg(1000 + (r / 4) % 5 * 4 + r % 4);
+                kr = bf16_random(128, pg, -1.0F, 1.0F);
+            }
+            std::copy(kr.begin(), kr.end(), s.raw_k.begin() + std::size_t(r) * 128);
+            auto kk = bf16_random(kHkv * kD, rng, -2.0F, 2.0F);
+            auto vv = bf16_random(kHkv * kD, rng, -1.0F, 1.0F);
+            std::copy(kk.begin(), kk.end(), s.k.begin() + std::size_t(r) * kHkv * kD);
+            std::copy(vv.begin(), vv.end(), s.v.begin() + std::size_t(r) * kHkv * kD);
+        }
+    }
+
+    ops::Qwen4QsaIndexCache index_cache() {
+        ops::Qwen4QsaIndexCache cache;
+        cache.pooled         = Tensor(d_pooled.p, DType::BF16, {128, 16, physical_pages});
+        cache.block_tables   = Tensor(d_table.p, DType::I32, {logical_pages, batch});
+        cache.tail_keys      = Tensor(d_tail.p, DType::BF16, {128, 4, batch});
+        cache.tail_positions = Tensor(d_tail_pos.p, DType::I32, {axes, batch});
+        return cache;
+    }
+
+    PagedKVBatchLayerView kv_view() {
+        PagedKVBatchLayerView v;
+        const bool bf16 = c.storage == KvCacheStorage::BFloat16;
+        const bool fp8  = c.storage == KvCacheStorage::Fp8E4M3Row256;
+        v.k_pages       = Tensor(d_kpages.p,
+                           bf16  ? DType::BF16
+                                 : fp8 ? DType::FP8_E4M3FN
+                                       : DType::I8,
+                                 {kD, kPage, kHkv, physical_pages});
+        v.v_pages       = Tensor(d_vpages.p,
+                           bf16  ? DType::FP16
+                                 : fp8 ? DType::FP8_E4M3FN
+                                       : DType::I8,
+                                 {kD, kPage, kHkv, physical_pages});
+        if (!bf16) {
+            const int extent = fp8 ? 1 : 4;
+            v.k_scale_pages =
+                Tensor(d_kscale.p, DType::FP16, {extent, kPage, kHkv, physical_pages});
+            v.v_scale_pages =
+                Tensor(d_vscale.p, DType::FP16, {extent, kPage, kHkv, physical_pages});
+        }
+        v.block_tables = Tensor(d_table.p, DType::I32, {logical_pages, batch});
+        v.head_dim     = kD;
+        v.num_kv_heads = kHkv;
+        v.storage      = c.storage;
+        return v;
+    }
+
+    // History of ranks [0, L) of sequence b: K/V appended, indexer pooled in prefill chunks.
+    void build_history(int b, int L, cudaStream_t stream) {
+        auto& s = seqs[b];
+        if (L > 0) {
+            PagedKVLayerView view;
+            auto batch_view    = kv_view();
+            view.k_pages       = batch_view.k_pages;
+            view.v_pages       = batch_view.v_pages;
+            view.k_scale_pages = batch_view.k_scale_pages;
+            view.v_scale_pages = batch_view.v_scale_pages;
+            view.block_table  = Tensor(static_cast<int*>(d_table.p) + b * logical_pages, DType::I32,
+                                       {logical_pages});
+            view.head_dim     = kD;
+            view.num_kv_heads = kHkv;
+            view.storage      = c.storage;
+            auto dk           = upload_bf16(s.k.data(), std::size_t(L) * kHkv * kD);
+            auto dv           = upload_bf16(s.v.data(), std::size_t(L) * kHkv * kD);
+            std::vector<int> pos(L);
+            std::iota(pos.begin(), pos.end(), 0);
+            auto dpos = to_device_i32(pos);
+            ops::kv_cache_append(Tensor(dk.p, DType::BF16, {kD, kHkv, L}),
+                                 Tensor(dv.p, DType::BF16, {kD, kHkv, L}),
+                                 Tensor(dpos.p, DType::I32, {L}), view, stream);
+            cuda_synchronize(stream);
+        }
+        constexpr int kChunk = 3000; // not a multiple of 4: chunks end inside pools
+        std::vector<int> row{b};
+        auto d_row = to_device_i32(row);
+        for (int from = 0; from < L; from += kChunk) {
+            const int w = std::min(kChunk, L - from);
+            std::vector<float> zeros(std::size_t(w) * 512, 0.0F);
+            auto dq = upload_bf16(zeros.data(), zeros.size());
+            auto dk = upload_bf16(s.raw_k.data() + std::size_t(from) * 128, std::size_t(w) * 128);
+            std::vector<int> pos(w), rope(std::size_t(w) * axes);
+            for (int i = 0; i < w; ++i) {
+                pos[i] = from + i;
+                for (int a = 0; a < axes; ++a) rope[std::size_t(a) * w + i] = rope_pos(from + i, a);
+            }
+            auto dpos = to_device_i32(pos), drope = to_device_i32(rope);
+            DeviceBuffer query(std::size_t(w) * 512 * 4);
+            ops::Qwen4QsaRows rows{Tensor(dpos.p, DType::I32, {w, 1}),
+                                   Tensor(drope.p, DType::I32, {w, 1, axes}), Tensor{},
+                                   Tensor(d_row.p, DType::I32, {1})};
+            Tensor qt(query.p, DType::FP32, {128, 4, w, 1});
+            ops::qwen4_qsa_index_prepare(Tensor(dq.p, DType::BF16, {128, 4, w, 1}),
+                                         Tensor(dk.p, DType::BF16, {128, w, 1}), norms(), rows,
+                                         sub_cache(b), qt, stream);
+            std::vector<int> committed{w};
+            auto dc = to_device_i32(committed);
+            const Tensor kt(dk.p, DType::BF16, {128, w, 1});
+            const auto cache = sub_cache(b);
+            ops::qwen4_qsa_commit({&kt, 1}, {&cache, 1}, rows, Tensor(dc.p, DType::I32, {1}),
+                                  stream);
+            cuda_synchronize(stream);
+        }
+        s.committed = L;
+    }
+
+    // The cache with the block table and tail of every row (the row picked by table_rows).
+    ops::Qwen4QsaIndexCache sub_cache(int) { return index_cache(); }
+
+    ops::Qwen4QsaIndexNorms norms() {
+        return {Tensor(d_q_norm.p, DType::FP32, {128}), Tensor(d_k_norm.p, DType::FP32, {128}),
+                float(kEps), float(kTheta)};
+    }
+
+    std::vector<double> oracle_pool(int b, int j) {
+        const auto& s = seqs[b];
+        const float* members[4];
+        for (int m = 0; m < 4; ++m) members[m] = s.raw_k.data() + std::size_t(4 * j + m) * 128;
+        int pos[3];
+        for (int a = 0; a < axes; ++a) pos[a] = rope_pos(4 * j, a);
+        return oq::pooled_key(members, k_norm.data(), kEps, pos, axes, kTheta);
+    }
+
+    double cache_value(const std::vector<std::uint8_t>& kpages,
+                       const std::vector<std::uint8_t>& kscale, int b, int rank, int head,
+                       int d) const {
+        const int page = table[b * logical_pages + rank / kPage], o = rank % kPage;
+        const std::size_t vec = (std::size_t(page) * kHkv + head) * kPage + o;
+        if (c.storage == KvCacheStorage::BFloat16) {
+            std::uint16_t bits;
+            std::memcpy(&bits, kpages.data() + (vec * kD + d) * 2, 2);
+            return double(bf16_to_f32(bits));
+        }
+        if (c.storage == KvCacheStorage::Fp8E4M3Row256) {
+            std::uint16_t sb;
+            std::memcpy(&sb, kscale.data() + vec * 2, 2);
+            return double(e4m3_to_f32(kpages[vec * kD + d])) * double(half_bits_to_f32(sb));
+        }
+        std::uint16_t sb;
+        std::memcpy(&sb, kscale.data() + (vec * 4 + d / 64) * 2, 2);
+        return double(static_cast<std::int8_t>(kpages[vec * kD + d])) *
+               double(half_bits_to_f32(sb));
+    }
+
+    double value_value(const std::vector<std::uint8_t>& vpages,
+                       const std::vector<std::uint8_t>& vscale, int b, int rank, int head,
+                       int d) const {
+        if (c.storage == KvCacheStorage::BFloat16) {
+            const int page = table[b * logical_pages + rank / kPage], o = rank % kPage;
+            const std::size_t vec = (std::size_t(page) * kHkv + head) * kPage + o;
+            std::uint16_t bits;
+            std::memcpy(&bits, vpages.data() + (vec * kD + d) * 2, 2);
+            return double(half_bits_to_f32(bits));
+        }
+        return cache_value(vpages, vscale, b, rank, head, d);
+    }
+
+    void check(bool ok, const std::string& what) {
+        if (!ok) {
+            ++errors;
+            std::cerr << c.name << ": " << what << '\n';
+        }
+    }
+
+    void round(int round_index, std::vector<int> valid, DeviceExecutionView execution) {
+        const cudaStream_t stream = execution.stream;
+        const std::string label   = c.name + " round " + std::to_string(round_index);
+        std::vector<int> first(batch);
+        int max_keys = 1;
+        for (int b = 0; b < batch; ++b) {
+            first[b] = seqs[b].committed;
+            generate(b, first[b], first[b] + width);
+            max_keys = std::max(max_keys, first[b] + valid[b]);
+        }
+        // Round inputs.
+        std::vector<float> index_q(std::size_t(batch) * width * 512),
+            index_k(std::size_t(batch) * width * 128);
+        std::vector<float> q(std::size_t(batch) * width * kHq * kD),
+            k(std::size_t(batch) * width * kHkv * kD), v(k.size()), gate(q.size());
+        std::vector<int> pos(std::size_t(batch) * width), rope(std::size_t(batch) * width * axes);
+        auto iq = bf16_random(index_q.size(), rng, -1.0F, 1.0F);
+        index_q = iq;
+        q       = bf16_random(q.size(), rng, -1.0F, 1.0F);
+        gate    = bf16_random(gate.size(), rng, -3.0F, 3.0F);
+        if (c.ties)
+            for (int e = 0; e < 512; ++e) index_q[e] = 0.0F; // row 0 of sequence 0 scores all zero
+        for (int b = 0; b < batch; ++b)
+            for (int i = 0; i < width; ++i) {
+                const int rank                  = first[b] + i;
+                pos[std::size_t(b) * width + i] = rank;
+                for (int a = 0; a < axes; ++a)
+                    rope[(std::size_t(a) * batch + b) * width + i] = rope_pos(rank, a);
+                std::copy_n(seqs[b].raw_k.begin() + std::size_t(rank) * 128, 128,
+                            index_k.begin() + (std::size_t(b) * width + i) * 128);
+                std::copy_n(seqs[b].k.begin() + std::size_t(rank) * kHkv * kD, kHkv * kD,
+                            k.begin() + (std::size_t(b) * width + i) * kHkv * kD);
+                std::copy_n(seqs[b].v.begin() + std::size_t(rank) * kHkv * kD, kHkv * kD,
+                            v.begin() + (std::size_t(b) * width + i) * kHkv * kD);
+            }
+        const bool all_live =
+            std::all_of(valid.begin(), valid.end(), [&](int x) { return x == width; });
+        auto d_iq = upload_bf16(index_q.data(), index_q.size());
+        auto d_ik = upload_bf16(index_k.data(), index_k.size());
+        auto d_q = upload_bf16(q.data(), q.size()), d_k = upload_bf16(k.data(), k.size()),
+             d_v = upload_bf16(v.data(), v.size()), d_g = upload_bf16(gate.data(), gate.size());
+        auto d_pos = to_device_i32(pos), d_rope = to_device_i32(rope),
+             d_valid = to_device_i32(valid);
+        ops::Qwen4QsaRows rows{Tensor(d_pos.p, DType::I32, {width, batch}),
+                               Tensor(d_rope.p, DType::I32, {width, batch, axes}),
+                               all_live ? Tensor{} : Tensor(d_valid.p, DType::I32, {batch}),
+                               Tensor(d_table_rows.p, DType::I32, {batch})};
+        DeviceBuffer d_query(std::size_t(batch) * width * 512 * 4);
+        Tensor query(d_query.p, DType::FP32, {128, 4, width, batch});
+        const auto cache = index_cache();
+        ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, batch}),
+                                     Tensor(d_ik.p, DType::BF16, {128, width, batch}), norms(),
+                                     rows, cache, query, stream);
+        DeviceArena arena(
+            ops::qwen4_qsa_selection_bytes(max_keys, width, batch) +
+            ops::qwen4_qsa_sparse_attention_workspace_bytes(max_keys, width, batch, execution) +
+            ops::qwen4_qsa_masked_attention_workspace_bytes(c.storage, {1, std::uint32_t(max_keys)},
+                                                            width, batch, execution) +
+            (1 << 20));
+        const auto selection = ops::qwen4_qsa_allocate_selection(arena, max_keys, width, batch);
+        ops::qwen4_qsa_index_select(query, rows, cache, selection, stream);
+        DeviceBuffer d_out_sparse(q.size() * 2), d_out_masked(q.size() * 2);
+        d_out_sparse.fill(0x55);
+        d_out_masked.fill(0x55);
+        const Tensor qt(d_q.p, DType::BF16, {kD, kHq, width, batch});
+        const Tensor kt(d_k.p, DType::BF16, {kD, kHkv, width, batch});
+        const Tensor vt(d_v.p, DType::BF16, {kD, kHkv, width, batch});
+        const Tensor gt(d_g.p, DType::BF16, {kD, kHq, width, batch});
+        Tensor out_sparse(d_out_sparse.p, DType::BF16, {kD, kHq, width, batch});
+        Tensor out_masked(d_out_masked.p, DType::BF16, {kD, kHq, width, batch});
+        const bool run_sparse = width <= ops::kQwen4QsaMaxSparseRows;
+        const bool run_masked = true;
+        if (run_sparse)
+            ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, selection, kv_view(), arena,
+                                            out_sparse, execution, c.gate ? &gt : nullptr);
+        if (run_masked)
+            ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, selection, kv_view(),
+                                            {1, std::uint32_t(max_keys)}, arena, out_masked,
+                                            execution, c.gate ? &gt : nullptr);
+        cuda_synchronize(stream);
+
+        // Device state back.
+        const auto e = [&] {
+            const int pools = max_keys / 4, blocks = pools + 1;
+            return std::array<int, 3>{pools, blocks, (blocks + 31) / 32};
+        }();
+        const int pools = e[0], words = e[2];
+        auto h_query = from_device<float>(d_query.p, std::size_t(batch) * width * 512);
+        auto h_pooled =
+            from_device<std::uint16_t>(d_pooled.p, std::size_t(128) * 16 * physical_pages);
+        auto h_scores                = from_device<float>(selection.scores.data,
+                                                          std::size_t(std::max(pools, 1)) * width * batch);
+        auto h_bits                  = from_device<std::uint32_t>(selection.row_blocks.data,
+                                                                  std::size_t(words) * width * batch);
+        auto h_ucount                = from_device<std::int32_t>(selection.union_count.data, batch);
+        const std::size_t vectors    = std::size_t(kPage) * kHkv * physical_pages;
+        const std::size_t code_bytes = c.storage == KvCacheStorage::BFloat16 ? 2 : 1;
+        auto h_k = from_device<std::uint8_t>(d_kpages.p, vectors * kD * code_bytes);
+        auto h_v = from_device<std::uint8_t>(d_vpages.p, vectors * kD * code_bytes);
+        std::vector<std::uint8_t> h_ks, h_vs;
+        if (d_kscale.p) {
+            h_ks = from_device<std::uint8_t>(d_kscale.p, d_kscale.bytes);
+            h_vs = from_device<std::uint8_t>(d_vscale.p, d_vscale.bytes);
+        }
+
+        std::vector<double> query_got, query_ref, pool_got, pool_ref, score_got, score_ref;
+        std::vector<double> sparse_got, masked_got, att_ref;
+        int near_tie_swaps = 0, selections = 0;
+        for (int b = 0; b < batch; ++b) {
+            const int L = first[b], V = valid[b];
+            const int* tb = table.data() + b * logical_pages;
+            // Pooled keys of every complete pool of the live prefix.
+            const int n_pools = (L + V) / 4;
+            std::vector<std::vector<double>> kernel_pool(n_pools), oracle_pools(n_pools);
+            for (int j = 0; j < n_pools; ++j) {
+                oracle_pools[j] = oracle_pool(b, j);
+                const auto& ref = oracle_pools[j];
+                kernel_pool[j].resize(128);
+                const std::size_t row = (std::size_t(tb[j / 16]) * 16 + j % 16) * 128;
+                for (int d = 0; d < 128; ++d) {
+                    kernel_pool[j][d] = bf16_to_f32(h_pooled[row + d]);
+                    pool_got.push_back(kernel_pool[j][d]);
+                    pool_ref.push_back(ref[d]);
+                }
+            }
+            for (int i = 0; i < width; ++i) {
+                const std::size_t col = std::size_t(b) * width + i;
+                if (i >= V) {
+                    for (int w = 0; w < words; ++w)
+                        check(h_bits[col * words + w] == 0, label + ": inert row bits");
+                    continue;
+                }
+                const int rank = L + i;
+                int p3[3];
+                for (int a = 0; a < axes; ++a) p3[a] = rope_pos(rank, a);
+                const auto qref = oq::index_query(index_q.data() + col * 512, q_norm.data(), kEps,
+                                                  p3, axes, kTheta);
+                for (int e2 = 0; e2 < 512; ++e2) {
+                    query_got.push_back(h_query[col * 512 + e2]);
+                    query_ref.push_back(qref[e2]);
+                }
+                const int nv = oq::visible_pools(rank);
+                // Scores against the kernel's own pooled keys (FP32 arithmetic only).
+                std::vector<float> kscores(nv);
+                std::vector<double> oscores(nv);
+                for (int j = 0; j < nv; ++j) {
+                    oscores[j] = oq::score(qref, oracle_pools[j].data());
+                    if (nv > oq::kTopPools) {
+                        kscores[j] = h_scores[col * std::max(pools, 1) + j];
+                        score_got.push_back(kscores[j]);
+                        score_ref.push_back(oq::score(qref, kernel_pool[j].data()));
+                    }
+                }
+                // Exact selection by the tie rule on the kernel's scores.
+                const auto sel_k =
+                    nv > oq::kTopPools ? oq::select_pools(kscores) : oq::select_pools(oscores);
+                const auto blocks_k = oq::attended_blocks(rank, sel_k);
+                std::set<int> expect(blocks_k.begin(), blocks_k.end()), got;
+                for (int w = 0; w < words; ++w)
+                    for (int bit = 0; bit < 32; ++bit)
+                        if ((h_bits[col * words + w] >> bit) & 1U) got.insert(w * 32 + bit);
+                check(got == expect, label + ": selection of row " + std::to_string(i) + " seq " +
+                                         std::to_string(b) + " differs from the tie rule");
+                // Against the FP64 selection: differences only between near-equal scores.
+                const auto sel_o = oq::select_pools(oscores);
+                if (nv > oq::kTopPools) {
+                    ++selections;
+                    const double t = oq::threshold_score(oscores);
+                    std::set<int> so(sel_o.begin(), sel_o.end()), sk(sel_k.begin(), sel_k.end());
+                    for (int j : so)
+                        if (!sk.count(j)) {
+                            ++near_tie_swaps;
+                            check(std::abs(oscores[j] - t) <= 2e-2,
+                                  label + ": oracle pool dropped far from the threshold");
+                        }
+                    for (int j : sk)
+                        if (!so.count(j))
+                            check(std::abs(oscores[j] - t) <= 2e-2,
+                                  label + ": pool taken far from the threshold");
+                }
+                // FP64 attention over J(r) of the kernel's selection.
+                const auto keys = oq::visible_keys(rank, std::vector<int>(got.begin(), got.end()));
+                const bool rotate = c.storage != KvCacheStorage::BFloat16;
+                std::vector<double> kdec(std::size_t(kHkv) * keys.size() * kD), vdec(kdec.size());
+                for (int kvh = 0; kvh < kHkv; ++kvh)
+                    for (std::size_t x = 0; x < keys.size(); ++x)
+                        for (int d = 0; d < kD; ++d) {
+                            const std::size_t at = (kvh * keys.size() + x) * kD + d;
+                            kdec[at]             = cache_value(h_k, h_ks, b, int(keys[x]), kvh, d);
+                            vdec[at]             = value_value(h_v, h_vs, b, int(keys[x]), kvh, d);
+                        }
+                for (int h = 0; h < kHq; ++h) {
+                    const int kvh = h / 8;
+                    std::array<double, kD> qr{};
+                    for (int d = 0; d < kD; ++d) qr[d] = q[(col * kHq + h) * kD + d];
+                    if (rotate) hadamard(qr);
+                    std::vector<double> sc(keys.size());
+                    double mx = -INFINITY;
+                    for (std::size_t x = 0; x < keys.size(); ++x) {
+                        double dot = 0;
+                        for (int d = 0; d < kD; ++d)
+                            dot += qr[d] * kdec[(kvh * keys.size() + x) * kD + d];
+                        sc[x] = dot * 0.0625;
+                        mx    = std::max(mx, sc[x]);
+                    }
+                    double den = 0;
+                    for (double& s : sc) den += (s = std::exp(s - mx));
+                    std::vector<double> o(kD, 0.0);
+                    for (std::size_t x = 0; x < keys.size(); ++x)
+                        for (int d = 0; d < kD; ++d)
+                            o[d] += sc[x] / den * vdec[(kvh * keys.size() + x) * kD + d];
+                    for (int d = 0; d < kD; ++d) {
+                        double y = o[d];
+                        if (c.gate) y /= 1.0 + std::exp(-double(gate[(col * kHq + h) * kD + d]));
+                        att_ref.push_back(y);
+                    }
+                }
+            }
+            // The union size the sparse attention reports: the blocks some live row attends.
+            if (run_sparse) {
+                int expect_union = 0;
+                for (int w = 0; w < words; ++w) {
+                    std::uint32_t u = 0;
+                    for (int i = 0; i < valid[b]; ++i)
+                        u |= h_bits[(std::size_t(b) * width + i) * words + w];
+                    expect_union += std::popcount(u);
+                }
+                check(h_ucount[b] == expect_union, label + ": union count");
+            }
+        }
+        // Outputs of live rows (in the order att_ref was built), zeros of inert rows.
+        auto h_sparse = from_device<std::uint16_t>(d_out_sparse.p, q.size());
+        auto h_masked = from_device<std::uint16_t>(d_out_masked.p, q.size());
+        for (int b = 0; b < batch; ++b)
+            for (int i = 0; i < width; ++i) {
+                const std::size_t base = (std::size_t(b) * width + i) * kHq * kD;
+                for (int e2 = 0; e2 < kHq * kD; ++e2) {
+                    if (i < valid[b]) {
+                        sparse_got.push_back(bf16_to_f32(h_sparse[base + e2]));
+                        masked_got.push_back(bf16_to_f32(h_masked[base + e2]));
+                    } else {
+                        if (run_sparse)
+                            check(h_sparse[base + e2] == 0, label + ": sparse inert row not zero");
+                        if (run_masked)
+                            check(h_masked[base + e2] == 0, label + ": masked inert row not zero");
+                    }
+                }
+            }
+        errors += verify_pointwise(label + " query", query_got, query_ref, {1.0e-4, 1.0e-4});
+        if (!pool_got.empty())
+            errors +=
+                verify_pointwise(label + " pooled keys", pool_got, pool_ref, {1.0e-3, 8.0e-3});
+        if (!score_got.empty())
+            errors += verify_pointwise(label + " scores", score_got, score_ref, {1.0e-4, 1.0e-4});
+        const auto criterion = c.storage == KvCacheStorage::BFloat16        ? kBf16Criterion
+                               : c.storage == KvCacheStorage::Fp8E4M3Row256 ? kFp8Criterion
+                                                                            : kInt8Criterion;
+        if (run_sparse)
+            errors += verify_reduction(label + " sparse attention", sparse_got, att_ref, criterion);
+        if (run_masked)
+            errors += verify_reduction(label + " masked attention", masked_got, att_ref, criterion);
+        if (selections)
+            std::cout << label << ": " << selections << " selecting rows, " << near_tie_swaps
+                      << " near-tie swaps against FP64\n";
+
+        // Commit a random prefix of each sequence's live rows; check the tail.
+        std::vector<int> committed(batch);
+        for (int b = 0; b < batch; ++b)
+            committed[b] = std::uniform_int_distribution<int>(0, valid[b])(rng);
+        auto d_committed = to_device_i32(committed);
+        const Tensor ik(d_ik.p, DType::BF16, {128, width, batch});
+        ops::qwen4_qsa_commit({&ik, 1}, {&cache, 1}, rows,
+                              Tensor(d_committed.p, DType::I32, {batch}), stream);
+        cuda_synchronize(stream);
+        auto h_tail = from_device<std::uint16_t>(d_tail.p, std::size_t(128) * 4 * batch);
+        auto h_tpos = from_device<std::int32_t>(d_tail_pos.p, std::size_t(axes) * batch);
+        for (int b = 0; b < batch; ++b) {
+            const int next = first[b] + committed[b], head = next / 4 * 4;
+            for (int r = head; r < next; ++r)
+                for (int d = 0; d < 128; ++d)
+                    check(bf16_to_f32(h_tail[(std::size_t(b) * 4 + r % 4) * 128 + d]) ==
+                              seqs[b].raw_k[std::size_t(r) * 128 + d],
+                          label + ": tail key");
+            if (next % 4)
+                for (int a = 0; a < axes; ++a)
+                    check(h_tpos[b * axes + a] == rope_pos(head, a), label + ": tail position");
+            seqs[b].committed = next;
+        }
+    }
+};
+
+int run_case(const Case& c, DeviceExecutionView execution) {
+    const auto start = std::chrono::steady_clock::now();
+    Fixture f(c);
+    std::vector<int> valid = c.valid.empty() ? std::vector<int>(f.batch, c.width) : c.valid;
+    for (int b = 0; b < f.batch; ++b) {
+        const int L = c.contexts[b] - valid[b];
+        f.generate(b, 0, L);
+        f.build_history(b, L, execution.stream);
+    }
+    f.round(1, valid, execution);
+    f.round(2, valid, execution);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::cout << c.name << (f.errors ? " FAILED" : " ok") << " (" << seconds << " s)\n";
+    return f.errors;
+}
+
+// Per-layer times of the QSA stages and of the dense attention at one context (B = 1, W rows).
+// The rows' indexer queries share a base plus 10 % noise, so their selections overlap as
+// consecutive tokens' do.
+struct BenchTimes {
+    float prepare = 0, select = 0, sparse = 0, chain = 0, masked = 0, dense = 0;
+};
+
+BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionView execution,
+                      float spread = 0.1F) {
+    Case c;
+    c.name     = "bench";
+    c.width    = width;
+    c.contexts = {context};
+    c.storage  = storage;
+    c.seed     = 7;
+    Fixture f(c);
+    const int L = context - width;
+    f.generate(0, 0, context);
+    f.build_history(0, L, execution.stream);
+    std::mt19937 g(3);
+    auto base = bf16_random(512, g, -1.0F, 1.0F);
+    std::vector<float> iq(std::size_t(width) * 512), ik(std::size_t(width) * 128);
+    std::normal_distribution<float> noise(0.0F, spread);
+    for (int i = 0; i < width; ++i)
+        for (int e = 0; e < 512; ++e) iq[std::size_t(i) * 512 + e] = base[e] + noise(g);
+    std::copy_n(f.seqs[0].raw_k.begin() + std::size_t(L) * 128, std::size_t(width) * 128,
+                ik.begin());
+    auto q = bf16_random(std::size_t(width) * kHq * kD, g, -1.0F, 1.0F);
+    std::vector<float> k(f.seqs[0].k.begin() + std::size_t(L) * kHkv * kD, f.seqs[0].k.end());
+    std::vector<float> v(f.seqs[0].v.begin() + std::size_t(L) * kHkv * kD, f.seqs[0].v.end());
+    auto d_iq = upload_bf16(iq.data(), iq.size()), d_ik = upload_bf16(ik.data(), ik.size());
+    auto d_q = upload_bf16(q.data(), q.size()), d_k = upload_bf16(k.data(), k.size()),
+         d_v = upload_bf16(v.data(), v.size());
+    std::vector<int> pos(width), row0{0};
+    std::iota(pos.begin(), pos.end(), L);
+    auto d_pos = to_device_i32(pos), d_row = to_device_i32(row0);
+    ops::Qwen4QsaRows rows{Tensor(d_pos.p, DType::I32, {width, 1}),
+                           Tensor(d_pos.p, DType::I32, {width, 1, 1}), Tensor{},
+                           Tensor(d_row.p, DType::I32, {1})};
+    DeviceBuffer d_query(std::size_t(width) * 512 * 4), d_out(q.size() * 2);
+    Tensor query(d_query.p, DType::FP32, {128, 4, width, 1});
+    Tensor out(d_out.p, DType::BF16, {kD, kHq, width, 1});
+    const Tensor qt(d_q.p, DType::BF16, {kD, kHq, width, 1});
+    const Tensor kt(d_k.p, DType::BF16, {kD, kHkv, width, 1});
+    const Tensor vt(d_v.p, DType::BF16, {kD, kHkv, width, 1});
+    const auto cache = f.index_cache();
+    const ops::CausalAttentionExecutionEnvelope env{1, std::uint32_t(context)};
+    DeviceArena arena(
+        ops::qwen4_qsa_selection_bytes(context, width, 1) +
+        ops::qwen4_qsa_sparse_attention_workspace_bytes(context, width, 1, execution) +
+        ops::causal_softmax_attention_workspace_capacity_bytes({256, 16, 2}, storage, env, 1, width,
+                                                               width, execution) +
+        (1 << 20));
+    const auto sel = ops::qwen4_qsa_allocate_selection(arena, context, width, 1);
+    // Each call starts with a cold L2 (a decode step streams the other layers' weights between two
+    // attention layers): 128 MB written before every timed call.
+    DeviceBuffer flush(std::size_t(128) << 20);
+    const auto time = [&](auto&& fn) {
+        for (int i = 0; i < 3; ++i) fn();
+        // Timed as a CUDA Graph, as the engine runs a round.
+        cudaGraph_t graph;
+        cudaGraphExec_t exec;
+        cuda_check(cudaStreamBeginCapture(execution.stream, cudaStreamCaptureModeRelaxed),
+                   "capture");
+        fn();
+        cuda_check(cudaStreamEndCapture(execution.stream, &graph), "end capture");
+        cuda_check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
+        cudaEvent_t a, b;
+        cudaEventCreate(&a);
+        cudaEventCreate(&b);
+        constexpr int kIters = 40;
+        float total          = 0;
+        for (int i = 0; i < kIters; ++i) {
+            cudaMemsetAsync(flush.p, i & 0xff, flush.bytes, execution.stream);
+            cudaEventRecord(a, execution.stream);
+            cudaGraphLaunch(exec, execution.stream);
+            cudaEventRecord(b, execution.stream);
+            cudaEventSynchronize(b);
+            float ms = 0;
+            cudaEventElapsedTime(&ms, a, b);
+            total += ms;
+        }
+        cudaEventDestroy(a);
+        cudaEventDestroy(b);
+        cudaGraphExecDestroy(exec);
+        cudaGraphDestroy(graph);
+        return total * 1000.0F / kIters;
+    };
+    const float t_prepare = time([&] {
+        ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
+                                     Tensor(d_ik.p, DType::BF16, {128, width, 1}), f.norms(), rows,
+                                     cache, query, execution.stream);
+    });
+    const float t_select =
+        time([&] { ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream); });
+    const bool sparse    = width <= ops::kQwen4QsaMaxSparseRows;
+    const float t_sparse = !sparse ? 0.0F : time([&] {
+        ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
+    });
+    // The decode chain as one graph, as a round runs it.
+    const float t_chain  = !sparse ? 0.0F : time([&] {
+        ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
+                                      Tensor(d_ik.p, DType::BF16, {128, width, 1}), f.norms(), rows,
+                                      cache, query, execution.stream);
+        ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream);
+        ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
+    });
+    const float t_masked = time([&] {
+        ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, sel, f.kv_view(), env, arena, out,
+                                        execution);
+    });
+    const float t_dense  = time([&] {
+        ops::causal_softmax_attention(qt, kt, vt, rows.positions, Tensor{}, rows.table_rows,
+                                       {256, 16, 2}, 0.0625F, f.kv_view(), env, arena, out,
+                                       execution);
+    });
+    cuda_synchronize(execution.stream);
+    const int u      = sparse ? from_device<std::int32_t>(sel.union_count.data, 1)[0] : 0;
+    const char* name = storage == KvCacheStorage::BFloat16        ? "bf16"
+                       : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
+                                                                  : "int8";
+    std::printf("bench %s ctx %6d T %2d: union %5d blocks (%5.2f x one row) | prepare %6.1f us "
+                "select %6.1f us sparse %6.1f us masked %6.1f us | QSA chain %6.1f us | dense "
+                "%6.1f us\n",
+                name, context, width, u, u / 513.0, t_prepare, t_select, t_sparse, t_masked,
+                t_chain, t_dense);
+    std::fflush(stdout);
+    return {t_prepare, t_select, t_sparse, t_chain, t_masked, t_dense};
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (cuda_unavailable()) return 0;
+    int sms = 0;
+    cuda_check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0), "sm count");
+    cudaStream_t stream = nullptr;
+    cuda_check(cudaStreamCreate(&stream), "stream");
+    const DeviceExecutionView execution{stream, sms};
+    const std::string only = argc > 1 ? argv[1] : "";
+    if (only == "--bench-prefill" && argc >= 5) {
+        // A prompt of `total` tokens in chunks of `chunk` rows: per-layer attention time summed.
+        const int total = std::atoi(argv[2]), chunk = std::atoi(argv[3]);
+        const std::string st = argv[4];
+        const float spread   = argc >= 6 ? std::strtof(argv[5], nullptr) : 1.0F;
+        const auto storage   = st == "fp8"    ? KvCacheStorage::Fp8E4M3Row256
+                               : st == "int8" ? KvCacheStorage::Int8Group64
+                                              : KvCacheStorage::BFloat16;
+        BenchTimes sum;
+        for (int end = chunk; end <= total; end += chunk) {
+            const auto t = bench_case(end, chunk, storage, execution, spread);
+            sum.prepare += t.prepare;
+            sum.select += t.select;
+            sum.masked += t.masked;
+            sum.dense += t.dense;
+        }
+        std::printf("prefill %s %d tokens in %d-row chunks, spread %.2f: prepare %.2f ms select "
+                    "%.2f ms masked %.2f ms | QSA %.2f ms | dense %.2f ms (per layer)\n",
+                    st.c_str(), total, chunk, spread, sum.prepare / 1e3, sum.select / 1e3,
+                    sum.masked / 1e3, (sum.prepare + sum.select + sum.masked) / 1e3,
+                    sum.dense / 1e3);
+        cuda_check(cudaStreamDestroy(stream), "stream destroy");
+        return 0;
+    }
+    if (only == "--bench" && argc >= 5) {
+        const std::string st = argv[4];
+        bench_case(std::atoi(argv[2]), std::atoi(argv[3]),
+                   st == "fp8"    ? KvCacheStorage::Fp8E4M3Row256
+                   : st == "int8" ? KvCacheStorage::Int8Group64
+                                  : KvCacheStorage::BFloat16,
+                   execution, argc >= 6 ? std::strtof(argv[5], nullptr) : 0.1F);
+        cuda_check(cudaStreamDestroy(stream), "stream destroy");
+        return 0;
+    }
+    if (only == "--bench") {
+        for (const auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Fp8E4M3Row256})
+            for (const int context : {4096, 8192, 32768})
+                for (const int width : {1, 8}) bench_case(context, width, storage, execution);
+        cuda_check(cudaStreamDestroy(stream), "stream destroy");
+        return 0;
+    }
+
+    std::vector<Case> cases;
+    std::uint32_t seed = 11;
+    for (const int context : {100, 2051, 2052, 5000, 33000})
+        for (const int width : {1, 4, 8})
+            for (const int batch : {1, 3}) {
+                if (context == 33000 && batch == 3 && width != 8) continue; // time
+                Case c;
+                c.name = "ctx" + std::to_string(context) + "_T" + std::to_string(width) + "_B" +
+                         std::to_string(batch);
+                c.width = width;
+                for (int b = 0; b < batch; ++b) c.contexts.push_back(context + b); // tails vary
+                if (batch == 3 && width > 1) c.valid = {width, width - 1, width};
+                c.seed = seed++;
+                cases.push_back(c);
+            }
+    for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64})
+        for (const int width : {1, 8}) {
+            Case c;
+            c.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "int8") +
+                     "_ctx5000_T" + std::to_string(width) + "_B3";
+            c.width    = width;
+            c.contexts = {5000, 2600, 3001};
+            c.storage  = storage;
+            c.seed     = seed++;
+            cases.push_back(c);
+        }
+    {
+        Case c;
+        c.name     = "ties_ctx6000_T4_B2";
+        c.width    = 4;
+        c.contexts = {6000, 4003};
+        c.ties     = true;
+        c.seed     = seed++;
+        cases.push_back(c);
+        c.name     = "mrope_gate_ctx3000_T16_B2";
+        c.width    = 16;
+        c.contexts = {3000, 2700};
+        c.ties     = false;
+        c.axes     = 3;
+        c.gate     = true;
+        c.seed     = seed++;
+        cases.push_back(c);
+        // Eight sequences of 16 random rows: splits of more than 32 tiles (the metadata ring).
+        c.name     = "ring_ctx20000_T16_B8";
+        c.width    = 16;
+        c.contexts = {20000, 20001, 20002, 20003, 19000, 18001, 17002, 16003};
+        c.axes     = 1;
+        c.gate     = false;
+        c.seed     = seed++;
+        cases.push_back(c);
+        // Quantized prefill through the masked op (16-row chunks): a partial last chunk, an inert
+        // tail of the second sequence and the gate.
+        for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
+            c.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "int8") +
+                     "_prefill_ctx3000_T45_B2";
+            c.width    = 45;
+            c.contexts = {3000, 2100};
+            c.valid    = {45, 21};
+            c.storage  = storage;
+            c.gate     = true;
+            c.seed     = seed++;
+            cases.push_back(c);
+        }
+        // Wide quantized prefill: the dense prompt kernels with the key mask (the shape rule's
+        // pick at 2600 keys), and past the rule's switch the union-sparse kernel (240 groups of 8
+        // rows: one split a group on 60 SMs, the output written by the main kernel, no merge).
+        // The rule (masked_attention.cu dense_masked_takes) takes sparse when
+        // 2.2 N (1 - (1 - 2052 / N)^8) < N - W / 2: at W = 1920 from N of about 29.5K; at 32000
+        // keys 28952 < 31040 (on sm < 80 every quantized prompt is sparse).
+        c.name     = "int8_prefill_ctx2600_T1920_B1";
+        c.width    = 1920;
+        c.contexts = {2600};
+        c.valid    = {};
+        c.storage  = KvCacheStorage::Int8Group64;
+        c.gate     = true;
+        c.seed     = seed++;
+        cases.push_back(c);
+        c.name     = "int8_prefill_sparse_ctx32000_T1920_B1";
+        c.contexts = {32000};
+        c.seed     = seed++;
+        cases.push_back(c);
+        for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
+            c.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "int8") +
+                     "_prefill_dense_ctx3000_T200_B2";
+            c.width    = 200;
+            c.contexts = {3000, 2300};
+            c.valid    = {200, 77};
+            c.storage  = storage;
+            c.gate     = true;
+            c.seed     = seed++;
+            cases.push_back(c);
+        }
+        c.valid    = {};
+        c.storage  = KvCacheStorage::BFloat16;
+        c.gate     = false;
+        c.name     = "prefill_ctx4500_T300_B1";
+        c.width    = 300;
+        c.contexts = {4500};
+        c.axes     = 1;
+        c.gate     = false;
+        c.seed     = seed++;
+        cases.push_back(c);
+    }
+    int failures = 0;
+    for (const auto& c : cases)
+        if (only.empty() || c.name.find(only) != std::string::npos)
+            failures += run_case(c, execution) ? 1 : 0;
+    cuda_check(cudaStreamDestroy(stream), "stream destroy");
+    std::cout << (failures ? "FAILED " : "PASSED ") << failures << " case(s) failed\n";
+    return failures ? 1 : 0;
+}

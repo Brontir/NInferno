@@ -27,7 +27,9 @@ Inputs (docs/performance/data/):
   gpus.json     {"<slug>": {"name", "chip", "sm", "vram_gb", "match": [nvidia-smi names]}}
   models.json   {"<slug>": {"name", "hf", "family", "params", "label": [line, line],
                 "readme": true when the project README's table shows it, "native": the format its own
-                checkpoint ships in, e.g. "MXFP4"}}, in table order
+                checkpoint ships in, e.g. "MXFP4", "about": paragraphs its model page opens with}}, in
+                table order. A recipe "org/name --recipe NAME" (NInferno's own conversion of a
+                checkpoint) is labelled by its recipe, as "org/name --quant LABEL" by its label.
   compare.jsonl the strict engine comparisons' rows, NInferno's and other engines' (perf_compare.py)
 
 bench.jsonl holds NInferno's speed rows and the quality rows; other engines' speed rows belong in
@@ -114,7 +116,7 @@ def weights(recipe, link=True):
     m = HUB_REPO.match(recipe)
     if not m:
         return recipe
-    label = (m.group(2) or "").replace("--quant ", "").strip()
+    label = re.sub(r"--(quant|recipe)[\s=]+", "", m.group(2) or "").strip()
     repo = f"[`{m.group(1)}`](https://huggingface.co/{m.group(1)})" if link else f"`{m.group(1)}`"
     return f"{repo} {label}".rstrip()
 
@@ -127,7 +129,7 @@ def weights_short(recipe):
         return f"`{quant(recipe)}`"
     # No --quant: the publisher's own checkpoint, named by its format where models.json gives one
     # ("native": "MXFP4" for gpt-oss). Inline code: a quant name copies whole and does not wrap.
-    label = quant(recipe) if re.search(r"--quant[\s=]+\S", recipe) else NATIVE.get(m.group(1).lower(), "original")
+    label = quant(recipe) if re.search(r"--(quant|recipe)[\s=]+\S", recipe) else NATIVE.get(m.group(1).lower(), "original")
     return f"[`{label}`](https://huggingface.co/{m.group(1)}{hint(m.group(1))})"
 
 
@@ -152,7 +154,7 @@ def gpu_short(g, info, base, full=False):
 
 def quant(recipe):
     """The quantization alone, for the narrow columns: "UD-Q4_K_XL", or the repository name."""
-    m = re.search(r"--quant[\s=]+(\S+)", recipe)
+    m = re.search(r"--(?:quant|recipe)[\s=]+(\S+)", recipe)
     return m.group(1) if m else recipe.split()[0].split("/")[-1]
 
 
@@ -403,6 +405,7 @@ def page_model(m, gpus, models, speed):
     lines = [f"# {info['name']}", "",
              f"[`{info['hf']}`](https://huggingface.co/{info['hf']}) · {info['family']}, {info['params']} · "
              "[all GPUs and models](../README.md)", "",
+             *[line for p in info.get("about", []) for line in (p, "")],
              (f"Measured with {measured}. " if (measured := repos(s[0] for g in present for s in speed[(g, m)]))
               else "") + "Fine-tunes and other checkpoints of the same architecture run the same way.", "",
              "Tokens per second, each column at its best setting: one stream, all streams (superscript = "

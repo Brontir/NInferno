@@ -8,11 +8,11 @@
 namespace ninferno::ops::detail {
 namespace {
 
-template <bool Pair>
+template <int QHeads, int KHeads>
 void launch_fixed(const Tensor& positions, const Tensor* q_norm_weight, const Tensor& k_norm_weight,
                   Tensor* q, Tensor& k, std::int32_t tokens, cudaStream_t stream) {
-    const dim3 grid(tokens, Pair ? 5 : 1);
-    rmsnorm_rope_d128_kernel<Pair><<<grid, 256, 0, stream>>>(
+    const dim3 grid(tokens, QHeads / 8 + (KHeads + 7) / 8);
+    rmsnorm_rope_d128_kernel<QHeads, KHeads><<<grid, 256, 0, stream>>>(
         static_cast<const std::int32_t*>(positions.data),
         q_norm_weight == nullptr ? nullptr : static_cast<const __nv_bfloat16*>(q_norm_weight->data),
         static_cast<const __nv_bfloat16*>(k_norm_weight.data),
@@ -65,15 +65,20 @@ int text_kernel_resident_ctas(std::int32_t query_heads, std::int32_t key_heads) 
 void rmsnorm_rope_pair_launch(const Tensor& positions, const Tensor& q_norm_weight,
                               const Tensor& k_norm_weight, Tensor& q, Tensor& k,
                               std::int32_t tokens, cudaStream_t stream) {
-    // Five independent head groups per token expose parallelism even at short block widths.
-    launch_fixed<true>(positions, &q_norm_weight, k_norm_weight, &q, k, tokens, stream);
+    // Independent head groups per token expose parallelism even at short block widths: five for
+    // 32/8, three for 16/2. The Op has validated the geometry.
+    if (q.ne[1] == 16) {
+        launch_fixed<16, 2>(positions, &q_norm_weight, k_norm_weight, &q, k, tokens, stream);
+    } else {
+        launch_fixed<32, 8>(positions, &q_norm_weight, k_norm_weight, &q, k, tokens, stream);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
 void rmsnorm_rope_single_launch(const Tensor& positions, const Tensor& norm_weight, Tensor& x,
                                 std::int32_t tokens, cudaStream_t stream) {
     // One warp owns each K head while the CTA shares one coefficient table.
-    launch_fixed<false>(positions, nullptr, norm_weight, nullptr, x, tokens, stream);
+    launch_fixed<0, 8>(positions, nullptr, norm_weight, nullptr, x, tokens, stream);
     CUDA_CHECK(cudaGetLastError());
 }
 
