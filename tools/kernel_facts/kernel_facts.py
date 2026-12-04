@@ -1918,7 +1918,10 @@ def sass_unstable(family, key):
 # kernel_facts_families.sh build of the r8 units (KFF_FAMILIES=r8) at 714a05ced on another stand's
 # CPU; the r8 kernel files are unchanged between those trees, a few headers they include changed.
 # Host, build kind and tree all differ between the two counts, so this is a counted pair, not a
-# cause. No price reads the row (the R8 law prices T = 1 only, #966).
+# cause. Its <128> sibling, the same row shape and kernel source, the same pair: 162 (the
+# committed count) in the 0.1.0-beta.2 release build of 5d510342f, 160 in that of 453492434 (the
+# Qwen4 merge: no file under src/ops/generic changed), both ninferno-relbuild:24.04,
+# nvcc 13.4.92, release flags, lgv100. No price reads the row (the R8 law prices T = 1 only, #966).
 # mmq (key FAMILIES["mmq"].key_columns: type, J, fallback, prec): sm_70's mul_mat_q<2, 16, 0, 30>
 # 95 / 96 and <2, 128, 0, 30> 172 / 177 registers, the stack, local and shared bytes equal, in clean
 # (CCACHE_DISABLE=1) Quadro GV100 builds of one source with identical compile commands (the 19
@@ -1956,6 +1959,7 @@ REGISTER_ALLOCATIONS = {
     "r8": {
         "80": {
             ("W4a8U4ZpG<64>", 4, 2, 8, 1, 1): (160, 162),
+            ("W4a8U4ZpG<128>", 4, 2, 8, 1, 1): (160, 162),
         },
     },
     "mmq": {
