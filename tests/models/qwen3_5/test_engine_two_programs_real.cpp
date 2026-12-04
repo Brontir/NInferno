@@ -21,6 +21,8 @@ ninferno::EngineOptions options_for(const std::string& artifact, std::uint32_t c
     options.artifact_path = artifact;
     options.max_context   = context;
     options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(context);
+    // A Qwen4 engram table in pinned host memory: two Engines' Device weights then fit one card.
+    options.host_table = ninferno::HostTablePlacement::Host;
     return options;
 }
 
