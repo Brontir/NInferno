@@ -205,9 +205,10 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
 
 ## Not done
 
-- Speculation profiles: MTP on AD102, GB202 and the `*` fallback (mtp:1, mtp:2 when thinking);
-  GA102 is measured next. No DFlash2 row ships: on chat prompts its acceptance (13-24 % on the
-  RTX 3090) loses to mtp:1 at every concurrency; the built-in corpus favours it (#1367).
+- Speculation profiles: MTP on GA102, AD102, GB202 and the `*` fallback (mtp:1, mtp:2 when
+  thinking). No DFlash2 row ships: on chat prompts its acceptance (13-24 % on the RTX 3090, as
+  llama.cpp's with the same drafter) loses to mtp:1 at every concurrency; the built-in corpus
+  favours it (math, code, thinking: 0.63-0.71 at dflash2:3) (#1367).
 - The engram placement: `EngineOptions::host_table` / `LoadOptions::host_table` (`--host-table`);
   ninferno-serve resolves `auto` with the dry run before the load (product::plan_host_table). The
   loader binds Device -> Residency::Device, Host / Auto -> mapped pinned host memory, and where
