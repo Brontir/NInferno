@@ -3638,3 +3638,83 @@ The first form's auto (#1345 + this rule) on the RTX 5090: 496 / 805 / 1160 / 11
 rows still drafting 7. On the RTX 3060 (bounds 2:7,4:3,7:0): 117.7 / 171.6 / 263 / 247 against
 master's 2:0, 117.8 / 110.2 / 195.7 / 280, so C8 was -12 %. The k + 1 width is the derivation's
 correction. Its bounds and end-to-end numbers follow below once measured.
+
+## 108. The joint verify's linears are priced by the route analyzer in the rows (#1350, 04.12, structural)
+
+**Question.** A load table's depth at C streams is the depth whose one-request gain x R_1 / R_C is
+highest (`facts_load`), R_C the price of a joint round of C streams (`spec::joint_round_cost`). That
+price was the bytes-and-operations law of DECISIONS 53, C(r) = B(r) + kappa F(r): every row adds
+kappa x 2 x the pass's parameters. A decode GEMV is weight-read-bound instead: its time is flat in
+the rows until the kernel changes its tiles or columns. The law's shape in the rows is wrong where
+it matters most, at the depths the table picks between (#1350; RTX 3090 / RTX 3060, Qwen3.5-9B
+Q4_K_M with its DFlash drafter, two streams):
+
+| depth | verify rows at C2 | R_1 / R_2 measured | priced by the law |
+|---|---:|---:|---:|
+| 3 | 2 x 4 = 8 | ~1.04 | 0.968 |
+| 7 | 2 x 8 = 16 | 0.818 | 0.869 |
+
+Eight rows cost no more than four, while the law charges them; sixteen rows cost more than the
+law charges. The table ran depth 7 at C2 where depth 3 is faster (DECISIONS 107's RTX 3090 C2
+row: auto at depth 7 382.3 tok/s, forced dflash:3 436.7).
+
+**Rule.** A pass's dense linears (`PassFacts::linears` that are neither the output head's nor
+routed experts') are priced by the engine's own route analyzer, the law that picks their kernels
+at run time (`ops::route_analyzer::rank`, its cheapest route, the one the engine's analyzer entry
+takes first). Each such linear is priced at the law's own one-row price (its stored bytes,
+`stored_bits` of its format, plus kappa x 2 n k, times its count) x the analyzer's ns at the pass's
+rows over its ns at one row. The analyzer gives the shape in the rows. The law keeps its units, so
+R stays a ratio of like terms whichever passes the analyzer prices, and at one row the price is
+the law's. The rest of the pass stays in the law, its bytes and parameters less the priced
+linears': norms and convolutions, the output head (its own pass, and its rows in the verify), the
+routed experts (their kernels and the rows they route are not the dense verify's), a linear whose
+format no QType names (`spec::linear_format`: F32, AWQ int4, checkpoint fp8), and one the analyzer
+prices at no width on the card. The launch term is unchanged.
+
+**Fallback, by construction.** Nothing is extrapolated. A linear the analyzer prices at one row but
+not at the pass's rows (past the widths it answers: T 1-8, 9-16 on `kVerifyChips`) leaves that pass
+to the law. Where that pass is the target's plain step or verify, the whole round goes to the law,
+and with it the other round of the same joint price (`spec::joint_rounds`: R_1 and R_C by one
+pricing), so the two large terms of a round's ratio are never of two shapes. The first form of this
+rule left only the pass to the law: on GA106 (answered to T 8) a verify of more than 8 rows by the
+law over a plain step flat in its rows made the 9B's DFlash table 2:3,7:0, plain from 7 streams,
+against the law's 2:7,4:3,9:0. A drafter's pass the analyzer refuses is the law's alone (an addend
+of its own, the two prices agreeing at one row): otherwise the DFlash block's 16 rows at one
+stream, past T 8 on most chips, would leave every DFlash round there to the law. A pass whose
+priced linears would hold more bytes or parameters than the pass is the law's. Without a price
+(`CardRates::linear_ns` empty: `spec::card_rates` everywhere in spec, and a card the engine's
+analyzer does not decide for, that is not sm_75 / 86 / 89 / 120 with tensor cores) the law stands to
+the bit: every existing test's numbers are unchanged. `load_gain`'s refusals, `verify_tile_rows`
+and the class tables are unchanged.
+
+**Where it is priced.** The product's card (`product::priced_card_rates`: a start's
+`price_resolved_load` and a plan's `apply_builtin_default`) carries the analyzer's price
+(`product::analyzer_linear_cost`), and `price_joint` shapes the plain steps' and both rounds'
+passes by it (`Profile::joint_scale`, `plain_step_scale`). `ninferno-serve spec-load-exam` prices
+the lab boards the same way (`--law`: the law alone), and `spec-round-facts --board` too. An
+artifact's round facts (`spec::artifact_round_facts`) list its linears beside the head, as the
+registry's facts do (tools/spec/round_facts.py), so a start prices the same linears a plan does.
+The held chips and formats (`kHeldChips`, `kHeldFormats`: the engine keeps its route tables there
+at T 1-8) are priced like the rest; their hold is the analyzer's -1 % end-to-end gate on its route
+picks, not a misprice of the calls' shape. spec does not link ops: the price is a function
+(`spec::LinearCostFn`) the product builds.
+
+**Priced (computed, not measured).** Qwen3.5-9B Q4_K_M with its DFlash drafter, R_1 / R_2 on the
+lab boards' rates (tests/test_product_speculation.cpp prints them; measured above: ~1.04 at depth 3,
+0.818 at depth 7), and the load table `price_load` gives the lab's own tune of the pair:
+
+| card | depth 3: law / analyzer | depth 7: law / analyzer | table: law / analyzer |
+|---|---|---|---|
+| RTX 3090 (GA102) | 0.969 / 1.073 | 0.875 / 0.844 | 2:7,4:3,9:0 / 2:3,9:0 |
+| RTX 3060 (GA106) | 0.967 / 1.071 | 0.869 / 0.869 (the law's) | 2:7,4:3,9:0 / 2:7,4:3,9:0 |
+
+On the RTX 3090 the table now drafts depth 3 from two streams, the depth DECISIONS 107 measured
+best there at C2, C4 and C8 (x1.68, x1.34, x1.19). On the RTX 3060 it does not move: GA106 is
+answered to T 8, so depth 7's 16-row verify at C2 stays the law's and still ranks above depth 3.
+That half of #1350 waits for the analyzer's T 9-16 on GA106 (`kVerifyChips`). The load exam
+(`spec-load-exam`, both ways) moves none of its 39 priced tables. The test's synthetic
+prices (tests/test_spec_round_cost.cpp): a price flat in the rows raises depth 3's R_1 / R_2 to at
+least the law's; one that steps past 8 rows ranks depth 7 lower against depth 3 than the law does.
+
+**Not measured yet.** No end-to-end A/B of this rule has run. Auto at C1 / C2 / C4 / C8 on the RTX
+3090 (Qwen3.5-9B Q4_K_M DFlash) against master decides whether it stands.
