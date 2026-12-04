@@ -30,7 +30,7 @@ Qwen4BlockWeights block(const Find& find, const std::string& p, bool attends, bo
         out.mixer =
             GdnWeights{find(g + "query"), find(g + "key"),          find(g + "value"),
                        find(g + "z"),     find(g + "a_projection"), find(g + "b_projection"),
-                       find(g + "a"),     find(g + "dt_bias"),      find(g + "convolution"),
+                       find(g + "a_log"), find(g + "dt_bias"),      find(g + "convolution"),
                        find(g + "norm"),  find(g + "output")};
     }
     if (ple) {

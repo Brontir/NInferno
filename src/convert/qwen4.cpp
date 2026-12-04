@@ -213,8 +213,7 @@ void gdn(Builder& b, const std::string& p, const std::string& s, const OJson& c)
           {.direct       = QType::FP32,
            .source_shape = Shape{ch, 1, taps},
            .transpose    = std::vector<std::size_t>{2, 0, 1}});
-    // A = -exp(A_log) as llama.cpp stores it (not A_log), and dt_bias.
-    b.vector(p + "gdn/a", l + "A", {nv});
+    b.vector(p + "gdn/a_log", l + "A_log", {nv});
     b.vector(p + "gdn/dt_bias", l + "dt_bias", {nv});
     b.vector(p + "gdn/norm", l + "norm.weight", {dv});
     b.add(p + "gdn/output", l + "out_proj.weight", {h, vg}, {.inputs = {p + "gdn/gated_output"}});

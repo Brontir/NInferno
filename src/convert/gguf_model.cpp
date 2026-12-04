@@ -1418,10 +1418,12 @@ void map_qwen4exp(Mapper& m) {
             auto conv               = m.whole(conv_tensor);
             reorder_rows(conv, 2 * kg, nk, per, dv);
             m.add(l + "conv1d.weight", {2 * kg + vg, 1, conv_tensor.shape.back()}, std::move(conv));
-            // A = -exp(A_log) as stored (llama.cpp's ssm_a), regrouped; dt_bias regrouped.
+            // A_log, as map_qwen35 reads it back from llama.cpp's -exp(A_log); dt_bias.
             auto a = m.whole(m.need(s + "ssm_a"));
             reorder_columns(a, nk, per, 1);
-            m.add(l + "A", {nv}, std::move(a));
+            a.transform = Transform::NegExpLog;
+            a.note      = "-exp(A_log) stored";
+            m.add(l + "A_log", {nv}, std::move(a));
             auto dt = m.whole(m.need(s + "ssm_dt.bias"));
             reorder_columns(dt, nk, per, 1);
             m.add(l + "dt_bias", {nv}, std::move(dt));
