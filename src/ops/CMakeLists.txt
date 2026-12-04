@@ -46,11 +46,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/linear_pair/sources.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/linear_swiglu/sources.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/linear_topk/sources.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/mamba2/sources.cmake")
-<<<<<<< HEAD
 include("${CMAKE_CURRENT_LIST_DIR}/qwen4_hc/sources.cmake")
-=======
 include("${CMAKE_CURRENT_LIST_DIR}/qwen4_qsa/sources.cmake")
->>>>>>> origin/feat/qwen4-c
 include("${CMAKE_CURRENT_LIST_DIR}/rmsnorm_rope/sources.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/softmax_attention/sources.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/gemma4_moe/sources.cmake")
