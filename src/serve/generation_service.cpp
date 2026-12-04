@@ -713,6 +713,16 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 engine_ = std::make_unique<ninferno::Engine>(engine_options);
             }
         }
+        // What the rule weighed where it kept a drafter or the head, in the start log (#1337: a
+        // kept drafter said nothing of the pool it was kept in).
+        if (served_speculation_) {
+            served_speculation_->notes.push_back(
+                "the pool rule: " + std::to_string(with_drafter) + " of " +
+                std::to_string(options_.max_concurrency) + " full contexts beside the drafter" +
+                (drafting.plan.chosen.survival ? " (a survival rung)" : "") +
+                (pool.plain != 0 ? ", plain decode " + std::to_string(pool.plain) : "") +
+                (pool.weighed.empty() ? std::string() : "; weighed " + pool.weighed));
+        }
     }
     // The prefill chunk an automatic fit narrowed to fit the served context. Whether the drafter
     // is why is not said: the loaded components (the target with its drafter) cannot be planned
