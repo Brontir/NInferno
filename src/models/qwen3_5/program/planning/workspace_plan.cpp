@@ -18,6 +18,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/qwen4_hc.h"
 #include "ninferno/ops/qwen4_ple.h"
+#include "ninferno/ops/qwen4_qsa.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/sliding_window_attention.h"
@@ -183,6 +184,28 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                                          dimension(config.attention->num_key_value_heads)},
                                         plan.kv_storage, envelope, batch_size, min_width, max_width,
                                         device_execution));
+                    if (inputs.qwen4 != nullptr && config.qwen4) {
+                        // QSA (TextContext::qwen4_qsa_attention): the indexer's queries and
+                        // their FP32 prepared form, then the selection and the sparse attention.
+                        at("attention.qsa");
+                        auto qsa         = layout.scope();
+                        const auto dim   = ops::kQwen4QsaIndexDim;
+                        const auto heads = ops::kQwen4QsaIndexHeads;
+                        matrix(layout, DType::BF16, dim * heads, last);
+                        matrix(layout, DType::BF16, dim, last);
+                        matrix(layout, DType::FP32, dim * heads, last);
+                        const std::int32_t width =
+                            phase == qwen3_5::TextPhase::Prefill ? last : std::max(max_width, 1);
+                        const std::int32_t rows =
+                            phase == qwen3_5::TextPhase::Prefill ? 1 : std::max(batch_size, 1);
+                        const auto keys = static_cast<std::int32_t>(envelope.max_visible_keys);
+                        (void)layout.alloc_bytes(ops::qwen4_qsa_selection_bytes(keys, width, rows) +
+                                                 4096);
+                        if (width <= ops::kQwen4QsaMaxSparseRows) {
+                            scratch(layout, ops::qwen4_qsa_sparse_attention_workspace_bytes(
+                                                keys, width, rows, device_execution));
+                        }
+                    }
                     at("attention.output");
                     add_scratch(layout, attention->output, first, last);
                 } else {

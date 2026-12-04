@@ -112,18 +112,23 @@ void ModelExecution::dflash_decode_batch(execution::DFlashBatchContext&, std::in
 Qwen35Execution::Qwen35Execution(const execution::Parameters& parameters)
     : parameters_(parameters),
       traits_{
-          .hidden        = execution::dimension(parameters.model.config().text.hidden_size),
+          // Qwen4 carries its whole hyper-connection residual (TextContext::carried_hidden).
+          .hidden =
+              execution::dimension(parameters.model.config().text.qwen4
+                                       ? parameters.model.config().text.qwen4->hc.residual_width(
+                                             parameters.model.config().text.hidden_size)
+                                       : parameters.model.config().text.hidden_size),
           .output_rows   = execution::dimension(parameters.model.config().text.vocab_size),
           .public_tokens = execution::dimension(parameters.model.resources().public_token_count),
           .weight_bytes  = parameters.model.storage_stats().device_capacity_bytes,
           .draft_feature_rows =
               parameters.draft ? parameters.draft->feature_projection.weight.k : 0,
-          .max_positions = parameters.draft
-                               ? std::min<std::uint64_t>(
-                                     parameters.model.config().text.max_position_embeddings,
-                                     parameters.model.config().draft->position_capacity())
-                               : parameters.model.config().text.max_position_embeddings,
-          .copy_rounds   = family_copy_rounds(models::StateFamily::Qwen35),
+          .max_positions =
+              parameters.draft
+                  ? std::min<std::uint64_t>(parameters.model.config().text.max_position_embeddings,
+                                            parameters.model.config().draft->position_capacity())
+                  : parameters.model.config().text.max_position_embeddings,
+          .copy_rounds = family_copy_rounds(models::StateFamily::Qwen35),
       },
       invariant_(parameters.model.options().activations == ActivationMode::Exact) {}
 

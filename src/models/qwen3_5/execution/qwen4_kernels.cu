@@ -4,6 +4,7 @@
 
 #include <cuda_bf16.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <vector>
 
@@ -54,7 +55,29 @@ __global__ void advance_tokens_kernel(const std::int32_t* tokens, int rows, int 
     h[1]                    = prev;
 }
 
+__global__ void residual_bf16_kernel(const float4* in, __nv_bfloat162* out, std::int64_t quads) {
+    for (std::int64_t i = blockIdx.x * std::int64_t(blockDim.x) + threadIdx.x; i < quads;
+         i += std::int64_t(gridDim.x) * blockDim.x) {
+        const float4 v = in[i];
+        out[2 * i]     = __floats2bfloat162_rn(v.x, v.y);
+        out[2 * i + 1] = __floats2bfloat162_rn(v.z, v.w);
+    }
+}
+
 } // namespace
+
+void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream) {
+    if (residual.dtype != DType::FP32 || out.dtype != DType::BF16 ||
+        residual.numel() != out.numel() || residual.numel() % 4 != 0 || !residual.is_contiguous() ||
+        !out.is_contiguous()) {
+        throw std::invalid_argument("qwen4_residual_to_bf16: shapes or dtypes mismatch");
+    }
+    const std::int64_t quads = residual.numel() / 4;
+    const int blocks         = static_cast<int>(std::min<std::int64_t>((quads + 255) / 256, 1024));
+    residual_bf16_kernel<<<blocks, 256, 0, stream>>>(static_cast<const float4*>(residual.data),
+                                                     static_cast<__nv_bfloat162*>(out.data), quads);
+    CUDA_CHECK(cudaGetLastError());
+}
 
 bool qwen4_qsa_available() noexcept { return true; }
 

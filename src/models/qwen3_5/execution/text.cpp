@@ -501,8 +501,7 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
     nvtx::ScopedRange mtp_prefill_range(nvtx::Name::PrefillMtpChunk, nvtx::Category::Mtp,
                                         static_cast<std::uint64_t>(T));
     require_tensor_shape(ids, DType::I32, {T}, "MTP prefill ids");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), T},
-                         "MTP prefill hidden");
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), T}, "MTP prefill hidden");
     require_tensor_shape(positions, DType::I32, {T}, "MTP prefill positions");
     if (rope_positions.dtype != DType::I32 || rope_positions.ne[0] != T ||
         (rope_positions.ne[1] != 1 && rope_positions.ne[1] != 3) || rope_positions.ne[2] != 1 ||
@@ -663,7 +662,7 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
     }
     require_tensor_shape(ids, DType::I32, {T}, "MTP ids");
     require_tensor_shape(positions, DType::I32, {T}, "MTP positions");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), T}, "MTP hidden");
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), T}, "MTP hidden");
     require_tensor_shape(mtp_hidden, DType::BF16, {dimension(config_.hidden_size), T},
                          "MTP output hidden");
     if (logits_column >= T) { throw std::invalid_argument("MTP logits column out of range"); }
@@ -740,8 +739,7 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
                          "ordinary decode Linear Attention source slots");
     require_tensor_shape(linear_state_destination_slots, DType::I32, {batch},
                          "ordinary decode Linear Attention destination slots");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), batch},
-                         "ordinary decode hidden");
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), batch}, "ordinary decode hidden");
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), batch},
                          "ordinary decode logits");
 
@@ -771,14 +769,16 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
             const Qwen4PleCall call =
                 qwen4_chain_call(ids, 1, batch, linear_state_destination_slots, false);
             const Tensor committed = qwen4_runtime_state().ones.slice(0, 0, batch);
-            qwen4_forward(x, Phase::Verify, tap, call, hidden, nullptr, &committed);
+            Tensor head = work_.alloc(DType::BF16, {dimension(config_.hidden_size), batch});
+            qwen4_forward(x, Phase::Verify, tap, call, head, &hidden, &committed);
             qwen4_ple_advance_tokens(static_cast<const std::int32_t*>(ids.data), 1, batch,
                                      destination, stream);
+            project(head, *lm_head_, logits, work_, stream);
         } else {
             run_layers(x, Phase::Verify, tap);
             ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, hidden, stream);
+            project(hidden, *lm_head_, logits, work_, stream);
         }
-        project(hidden, *lm_head_, logits, work_, stream);
     }
     work_.reset();
 }
@@ -808,7 +808,7 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
     require_tensor_shape(kv_table_rows, DType::I32, {batch}, "target verify batch KV rows");
     require_tensor_shape(linear_state_source_slots, DType::I32, {batch},
                          "target verify batch Linear Attention slots");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), width, batch},
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), width, batch},
                          "target verify batch hidden");
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), width, batch},
                          "target verify batch logits");
@@ -836,7 +836,7 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         if constexpr (requires { tap.capture_positions(cache_positions, stream); }) {
             tap.capture_positions(cache_positions, stream);
         }
-        Tensor flat_hidden = hidden.view({dimension(config_.hidden_size), columns});
+        Tensor flat_hidden = hidden.view({carried_hidden(), columns});
         Tensor flat_logits = logits.view({dimension(config_.vocab_size), columns});
         Tensor flat_tokens = target_tokens.view({columns});
         ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, flat_hidden, stream);
@@ -885,7 +885,7 @@ void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidd
         throw std::invalid_argument("MTP decode batch shape is outside the supported domain");
     }
     require_tensor_shape(ids, DType::I32, {width, batch}, "MTP decode batch ids");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), width, batch},
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), width, batch},
                          "MTP decode batch target hidden");
     require_tensor_shape(cache_positions, DType::I32, {width, batch},
                          "MTP decode batch cache positions");
@@ -1474,7 +1474,7 @@ Qwen4PleCall TextContext::qwen4_chain_call(const Tensor& ids, std::int32_t width
 // each between a mix and a combine (the combine fused into the next mix); the head mixer last.
 template <class Tap>
 void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
-                                const Qwen4PleCall& ple, Tensor& hidden, Tensor* residual,
+                                const Qwen4PleCall& ple, Tensor& hidden, Tensor* carried,
                                 const Tensor* qsa_committed) {
     const auto& q      = *parameters_.qwen4;
     const auto& cfg    = *config_.qwen4;
@@ -1587,7 +1587,7 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
     }
     t_dump_layer = 99;
     mix(q.head, true, hidden);
-    if (residual != nullptr) { *residual = res[cur]; }
+    if (carried != nullptr) { qwen4_residual_to_bf16(res[cur], *carried, s); }
     if (qsa_committed != nullptr && qwen4_qsa_available()) { qwen4_qsa_commit(T, *qsa_committed); }
     q4_index_keys_ = Tensor{};
 }
@@ -1752,7 +1752,12 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             t_dump_p0 = static_cast<long long>(base_i) + t0;
             Tensor xf = prefill_hidden_.data != nullptr
                             ? matrix_window(prefill_hidden_, len)
-                            : work_.alloc(DType::BF16, {dimension(config_.hidden_size), len});
+                            : work_.alloc(DType::BF16, {carried_hidden(), len});
+            // Qwen4: xf carries the final residual (BF16 [S*H, len], the MTP head's h); the head
+            // mixer's output, which the head reads, is xh.
+            Tensor xh = config_.qwen4
+                            ? work_.alloc(DType::BF16, {dimension(config_.hidden_size), len})
+                            : xf;
             if (config_.qwen4) {
                 // The n-gram contexts of the chunk's columns from the prompt's tokens (the
                 // tokens before the cache base come from the full prompt).
@@ -1797,7 +1802,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 ple_committed_host     = len;
                 Tensor committed       = work_.alloc(DType::I32, {1});
                 copy_from_host(&ple_committed_host, committed, s);
-                qwen4_forward(x, Phase::Prefill, tap, call, xf, nullptr, &committed);
+                qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed);
                 const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
                 ple_token_tail[0]      = ple_context_host[last];
                 ple_token_tail[1]      = ngram > 1 ? ple_context_host[last + 1] : -1;
@@ -1818,7 +1823,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             t_dump_p0 = -1;
 
             if (is_last) {
-                Tensor last_xf = xf.slice(1, len - 1, 1);
+                Tensor last_xf = xh.slice(1, len - 1, 1);
                 Tensor logits  = matrix_window(io_.logits, 1);
                 project(last_xf, *lm_head_, logits, work_, s);
                 // Set io_.pos to the bonus token's absolute position (base + T) before picking so
@@ -1923,8 +1928,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             if (split_rel > 0 && t0 + len == split_rel &&
                 rewrite_checkpoint_hidden_output_ != nullptr) {
                 require_tensor_shape(*rewrite_checkpoint_hidden_output_, DType::BF16,
-                                     {dimension(config_.hidden_size), 1},
-                                     "rewrite checkpoint hidden output");
+                                     {carried_hidden(), 1}, "rewrite checkpoint hidden output");
                 const Tensor checkpoint_hidden = xf.slice(1, len - 1, 1);
                 CUDA_CHECK(cudaMemcpyAsync(rewrite_checkpoint_hidden_output_->data,
                                            checkpoint_hidden.data, checkpoint_hidden.bytes(),

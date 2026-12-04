@@ -49,6 +49,9 @@ void qwen4_bind_state(const Tensor& conv_history, std::int32_t qsa_layers, std::
 void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bias, Tensor& g,
                       Tensor& beta, cudaStream_t stream);
 
+// out[k, t] = BF16_RNE(residual[k, t]): the FP32 residual as the BF16 hidden the program carries.
+void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream);
+
 // Before a call that writes sequence b's PLE state at destination[b] from source[b]: copies the
 // convolution and token history of each sequence whose slots differ. Device I32 [B] slots.
 void qwen4_ple_move_slots(const std::int32_t* source, const std::int32_t* destination,

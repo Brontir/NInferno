@@ -172,6 +172,12 @@ public:
                              const Tensor& position, ops::CausalAttentionExecutionEnvelope envelope,
                              Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token);
 private:
+    // The hidden a call hands on (prefill, decode and verify outputs, the MTP's input): the final
+    // norm's H values, or Qwen4's whole residual (S*H, BF16).
+    [[nodiscard]] std::int32_t carried_hidden() const {
+        return config_.qwen4 ? dimension(config_.qwen4->hc.residual_width(config_.hidden_size))
+                             : dimension(config_.hidden_size);
+    }
     [[nodiscard]] bool mtp_enabled() const noexcept {
         return mtp_kv_.valid() || batch_mtp_kv_ != nullptr;
     }
@@ -185,11 +191,11 @@ private:
     template <class Tap>
     void run_layers(Tensor& x, Phase phase, Tap& tap);
     // Qwen4: the layers over the hyper-connection residual, from the embedding to the head
-    // mixer's output (`hidden`, BF16 [H, T]); `residual`, when given, receives the final FP32
-    // residual [S*H, T] (the MTP head's h; a workspace view).
+    // mixer's output (`hidden`, BF16 [H, T]); `carried`, when given, receives the final residual
+    // as BF16 [S*H, T] (the hidden a Qwen4 program carries: the MTP head's h).
     template <class Tap>
     void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
-                       Tensor& hidden, Tensor* residual, const Tensor* qsa_committed);
+                       Tensor& hidden, Tensor* carried, const Tensor* qsa_committed);
     void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns) const;
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
