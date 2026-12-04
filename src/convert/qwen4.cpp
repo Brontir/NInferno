@@ -695,24 +695,25 @@ namespace {
 // NInferno's own quantizations of the Hugging Face checkpoint (a ~60 GB BF16 / FP8 model) for a
 // 24-32 GB card, as qwen3_6_35b_a3b quantizes Qwen3.6-35B-A3B. The routed experts (trunk and MTP)
 // 4-bit: q4_g64_fp16, or round-to-nearest NVFP4 with one divisor a layer's bank and BF16
-// activations. Every other projection (attention, GDN, shared experts, the indexer, PLE) and the
-// token embedding at `rest`, the hyper-connection mixers Q8, the head Q6. The routers, the GDN
-// a/b projections, the norms, the convolutions and the GDN vectors as published; the engram table
-// q8_g32_fp16 (the plan keeps it in host memory where the card is short). The FP8 experts are
-// decoded on purpose (their decode is declared): the artifact is NInferno's own quantization,
-// recorded so in its provenance (convert.cpp: as --maintainer-quantize).
+// activations. Every other projection (attention, GDN, shared experts, the indexer, PLE) at
+// `rest`, the token embedding at `embedding`, the hyper-connection mixers Q8, the head Q6. The
+// routers, the GDN a/b projections, the norms, the convolutions and the GDN vectors as published;
+// the engram table q8_g32_fp16 (the plan keeps it in host memory where the card is short). The FP8
+// experts are decoded on purpose (their decode is declared): the artifact is NInferno's own
+// quantization, recorded so in its provenance (convert.cpp: as --maintainer-quantize).
 //   qwen4_q4 (the checkpoint's default): Q4 experts, the rest Q6 - about 19.3 GB on the Device,
 //     32K context on a 24 GB card that drives a display under Windows (its 3 GB reserve);
 //   qwen4_q4_q8: Q4 experts, the rest Q8 (19.9 GB: 32K on a headless 24 GB or a 32 GB card);
 //   qwen4_nvfp4: NVFP4 experts, the rest Q8 (20.8 GB; Blackwell's native FP4 path, 32 GB cards).
 struct Consumer {
-    bool nvfp4 = false;
-    QType rest = QType::Q6_G64_FP16;
+    bool nvfp4      = false;
+    QType rest      = QType::Q6_G64_FP16;
+    QType embedding = QType::Q6_G64_FP16; // the embedding gathers read Q6, Q8, BF16, FP8 rows
 };
 
 Consumer consumer_of(std::string_view name) {
-    if (name == "qwen4_q4_q8") { return {false, QType::Q8_G32_FP16}; }
-    if (name == "qwen4_nvfp4") { return {true, QType::Q8_G32_FP16}; }
+    if (name == "qwen4_q4_q8") { return {false, QType::Q8_G32_FP16, QType::Q8_G32_FP16}; }
+    if (name == "qwen4_nvfp4") { return {true, QType::Q8_G32_FP16, QType::Q8_G32_FP16}; }
     return {};
 }
 
@@ -754,7 +755,7 @@ void consumer_recipe(std::string_view name, Model& model, Recipe& recipe, const 
         const auto& name      = parameter.name;
         if (name.starts_with("dflash2/")) { continue; } // qwen_drafter_recipe's
         if (name == "text/token_embedding") {
-            grouped(i, c.rest);
+            grouped(i, c.embedding);
             continue;
         }
         if (name == "text/ple_table") {

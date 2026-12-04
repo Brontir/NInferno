@@ -303,7 +303,9 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
         const Json config = convert::fetch_config(spec, fetch);
         out.facts         = product::plan_facts_of_config(config, weights->bytes,
                                                           runtime::WeightBasis::FileSize);
-        out.facts.model.mtp_bytes = weights->mtp_bytes;
+        // The files' MTP bytes, unless the facts price a converted MTP block (Qwen4's checkpoint
+        // runs as its default recipe converts it).
+        if (out.facts.model.mtp_bytes == 0) { out.facts.model.mtp_bytes = weights->mtp_bytes; }
         out.facts.shape.base_models = base_models;
         out.weights               = weights_of(*weights);
         // MTP layers are what the weights hold, declared or not: a part of their own
