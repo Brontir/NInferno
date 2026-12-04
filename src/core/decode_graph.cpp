@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,6 +20,20 @@ void destroy_graph_exec(cudaGraphExec_t& exec) noexcept {
         log_cuda_error("cudaGraphExecDestroy", cudaGraphExecDestroy(exec));
         exec = nullptr;
     }
+}
+
+// NINFERNO_GRAPH_DOT=DIR: each graph instantiated is also written as DIR/graph_<n>.dot
+// (cudaGraphDebugDotPrint with kernel parameters), to compare two builds' graph topologies
+// (#1299: the same kernels and node gaps, a different whole-graph time on GB203).
+void dump_graph_dot(cudaGraph_t graph) noexcept {
+    static const char* dir = std::getenv("NINFERNO_GRAPH_DOT");
+    if (dir == nullptr || *dir == '\0') { return; }
+    static std::atomic<int> next{0};
+    const std::string path = std::string(dir) + "/graph_" + std::to_string(next++) + ".dot";
+    log_cuda_error("cudaGraphDebugDotPrint",
+                   cudaGraphDebugDotPrint(graph, path.c_str(),
+                                          cudaGraphDebugDotFlagsKernelNodeParams |
+                                              cudaGraphDebugDotFlagsHandles));
 }
 
 void destroy_graph(cudaGraph_t& graph) noexcept {
@@ -145,6 +160,7 @@ void DecodeGraphExecutable::instantiate(const DecodeGraphDefinition& definition)
     }
     reset();
 
+    dump_graph_dot(definition.graph_);
     cudaGraphExec_t exec  = nullptr;
     // The nodes' own priorities (an urgent launch's, pdl::launch), not the launch stream's.
     const cudaError_t err = cudaGraphInstantiateWithFlags(&exec, definition.graph_,
