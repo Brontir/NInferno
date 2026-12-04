@@ -192,11 +192,21 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
    stay; the pool holding p is rebuilt in the tail from the snapshot's tail (or p is rounded down
    to a pool boundary); the PLE history and GDN state come from the snapshot at p.
 
+## Verified
+
+- Against llama.cpp on the same UD-IQ3_XXS GGUF (RTX 3090): per-layer outputs from layer 0 on
+  (relative error 0.004-0.05 through layer 7, growing with the quantization noise), KLD 0.012
+  short and 0.012 at 4914 tokens (QSA past 2051 keys), top-1 95 %, PPL ratio 1.00 (BF16 or INT8
+  KV, exact or fast activations alike).
+- MTP acceptance equals llama.cpp's `draft-mtp` on the same prompts (about 50 % a token at K=3,
+  75 % at K=1).
+- Layout contracts: every new multi-dimensional direct tensor (the PLE conv, channel-major
+  `conv[k + 4 c]`) is pinned by the op's shape check and the synthetic convert test.
+
 ## Not done
 
-- Execution (HC, QSA, PLE kernels and their composition): agents B-D and the integrator.
-- The DFlash2 drafter's stream-mean taps and the MTP / DFlash2 rounds in the execution; no
-  speculation profile is measured.
+- Speculation profiles: AD102 and the `*` fallback (mtp:1, mtp:2 when thinking); GA102 and the
+  DFlash2 rows are measured next.
 - The engram placement: `EngineOptions::host_table` / `LoadOptions::host_table` (`--host-table`);
   ninferno-serve resolves `auto` with the dry run before the load (product::plan_host_table). The
   loader binds Device -> Residency::Device, Host / Auto -> mapped pinned host memory, and where

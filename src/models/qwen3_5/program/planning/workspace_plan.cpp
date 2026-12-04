@@ -625,19 +625,19 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                                 prepare_bytes,
                                 ops::rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
                                     (*conv)->kernel_projection.weight.qtype, width, width, batch,
-                                    batch));
+                                    batch, dimension(config.hidden_size)));
                         }
                         attention_add =
                             std::max(attention_add,
                                      ops::linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
                                          block.output.weight.qtype,
                                          dimension(draft->attention.query_width()), width, width,
-                                         batch, batch));
+                                         batch, batch, dimension(config.hidden_size)));
                         mlp_add = std::max(
                             mlp_add,
                             ops::linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
                                 block.mlp.down.weight.qtype, dimension(draft->intermediate_size),
-                                width, width, batch, batch));
+                                width, width, batch, batch, dimension(config.hidden_size)));
                     }
                     const auto prepare = [&] {
                         (void)workspace::dflash2_branch(layout, config, *draft, width, batch);

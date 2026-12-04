@@ -489,7 +489,9 @@ void ple(Builder& b, const std::string& p, const std::string& s, const OJson& c)
     const auto taps = count(c, "ple_conv_kernel");
     // Channel-major (conv[k + taps c]) as qwen4_ple_post reads it, unlike the taps-major GDN conv.
     b.add(p + "ple/convolution", e + "conv1d.weight", {hc, taps},
-          {.direct = QType::FP32, .source_shape = Shape{hc, 1, taps}});
+          {.direct       = QType::FP32,
+           .source_shape = Shape{hc, 1, taps},
+           .transpose    = std::vector<std::size_t>{0, 2, 1}});
 }
 
 void moe(Builder& b, Model& model, const std::string& p, const std::string& s, const OJson& c) {

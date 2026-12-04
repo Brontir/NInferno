@@ -19,8 +19,11 @@
 namespace ninferno::ops {
 namespace {
 
+// The fused kernels' width (Qwen3.8 27B's DFlash2); the decomposed routes take every registered
+// width (registered_hidden).
 constexpr std::int32_t kHidden          = 5120;
 constexpr std::int32_t kGroups          = 320;
+constexpr std::int32_t kGroupWidth      = 16;
 constexpr std::int32_t kTaps            = 2;
 constexpr std::int32_t kSides           = 2;
 constexpr std::int32_t kCoefficientRows = kGroups * kTaps * kSides;
@@ -35,12 +38,20 @@ void require_tensor(const Tensor& tensor, DType dtype, std::int32_t d0, std::int
     }
 }
 
-// The fused kernels' formats; any other projection takes the decomposed route.
+// The registered target widths: 5120 (Qwen3.8 27B) and 2048 (Qwen4-35B-A3B, Qwen3.6-35B-A3B).
+bool registered_hidden(std::int32_t hidden) { return hidden == kHidden || hidden == 2048; }
+
+// The fused kernels' formats at their width; any other projection or width takes the decomposed
+// route.
 // FUSION-SITE: dgc_prepare
-bool fused_prepare(QType format) { return format == QType::BF16; }
+bool fused_prepare(QType format, std::int32_t hidden = kHidden) {
+    return format == QType::BF16 && hidden == kHidden;
+}
 
 // FUSION-SITE: dgc_add
-bool fused_add(QType format) { return format == QType::Q8_G32_FP16; }
+bool fused_add(QType format, std::int32_t hidden = kHidden) {
+    return format == QType::Q8_G32_FP16 && hidden == kHidden;
+}
 
 void require_projection(const Weight& weight, std::int32_t rows, std::int32_t cols,
                         const char* op) {
@@ -148,8 +159,11 @@ std::size_t rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
 
 std::size_t rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
     QType kernel_projection, std::int32_t min_width, std::int32_t max_width,
-    std::int32_t min_batch_size, std::int32_t max_batch_size) {
-    if (fused_prepare(kernel_projection)) {
+    std::int32_t min_batch_size, std::int32_t max_batch_size, std::int32_t hidden) {
+    if (!registered_hidden(hidden)) {
+        throw std::invalid_argument("dynamic grouped conv prepare workspace: unregistered width");
+    }
+    if (fused_prepare(kernel_projection, hidden)) {
         return rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
             min_width, max_width, min_batch_size, max_batch_size);
     }
@@ -157,9 +171,9 @@ std::size_t rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
         max_batch_size > 8 || max_batch_size < min_batch_size) {
         throw std::invalid_argument("dynamic grouped conv prepare workspace: invalid interval");
     }
-    // n [5120, W*B] and d [1280, W*B], then Linear's own scratch.
-    return decomposed_capacity(kernel_projection, kCoefficientRows, kHidden, kHidden, max_width,
-                               max_batch_size);
+    // n [H, W*B] and d [H/4, W*B], then Linear's own scratch.
+    return decomposed_capacity(kernel_projection, hidden / kGroupWidth * kTaps * kSides, hidden,
+                               hidden, max_width, max_batch_size);
 }
 
 void rmsnorm_dynamic_grouped_conv_prepare(const Tensor& residual, const Tensor& norm_weight,
@@ -179,19 +193,25 @@ void rmsnorm_dynamic_grouped_conv_prepare(const Tensor& residual, const Tensor& 
     if (batch_size < 1 || batch_size > 8) {
         throw std::invalid_argument("dynamic grouped conv prepare: B must be in [1,8]");
     }
-    require_tensor(residual, DType::BF16, kHidden, width, batch_size, 1, kPrepareOp, "residual");
-    require_tensor(norm_weight, DType::BF16, kHidden, 1, 1, 1, kPrepareOp, "norm_weight");
-    require_tensor(base_kernel, DType::BF16, kHidden, kTaps, kSides, 1, kPrepareOp, "base_kernel");
-    require_tensor(prepared, DType::BF16, kHidden, width, batch_size, 1, kPrepareOp, "prepared");
-    require_tensor(finish_delta, DType::BF16, kGroups, kTaps, width, batch_size, kPrepareOp,
+    const std::int32_t hidden = residual.ne[0];
+    if (!registered_hidden(hidden)) {
+        throw std::invalid_argument("dynamic grouped conv prepare: H must be 5120 or 2048");
+    }
+    const std::int32_t groups = hidden / kGroupWidth;
+    require_tensor(residual, DType::BF16, hidden, width, batch_size, 1, kPrepareOp, "residual");
+    require_tensor(norm_weight, DType::BF16, hidden, 1, 1, 1, kPrepareOp, "norm_weight");
+    require_tensor(base_kernel, DType::BF16, hidden, kTaps, kSides, 1, kPrepareOp, "base_kernel");
+    require_tensor(prepared, DType::BF16, hidden, width, batch_size, 1, kPrepareOp, "prepared");
+    require_tensor(finish_delta, DType::BF16, groups, kTaps, width, batch_size, kPrepareOp,
                    "finish_delta");
-    if (!fused_prepare(kernel_projection_weight.qtype)) {
-        require_projection(kernel_projection_weight, kCoefficientRows, kHidden, kPrepareOp);
+    if (!fused_prepare(kernel_projection_weight.qtype, hidden)) {
+        const std::int32_t coefficient_rows = groups * kTaps * kSides;
+        require_projection(kernel_projection_weight, coefficient_rows, hidden, kPrepareOp);
         const std::int32_t columns = width * batch_size;
         auto scope                 = workspace.scope();
-        Tensor n = workspace.alloc(DType::BF16, {kHidden, columns}, 256);
-        Tensor d = workspace.alloc(DType::BF16, {kCoefficientRows, columns}, 256);
-        rmsnorm(residual.view({kHidden, columns}), norm_weight, eps, false, n, stream);
+        Tensor n                   = workspace.alloc(DType::BF16, {hidden, columns}, 256);
+        Tensor d                   = workspace.alloc(DType::BF16, {coefficient_rows, columns}, 256);
+        rmsnorm(residual.view({hidden, columns}), norm_weight, eps, false, n, stream);
         linear(n, kernel_projection_weight, d, LinearPolicy::A16Only, workspace, stream);
         detail::generic_dynamic_grouped_conv_prepare_launch(n, d, base_kernel, prepared,
                                                             finish_delta, width, columns, stream);
@@ -217,8 +237,12 @@ std::size_t linear_dynamic_grouped_conv_add_workspace_capacity_bytes(std::int32_
 
 std::size_t linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
     QType projection, std::int32_t input_rows, std::int32_t min_width, std::int32_t max_width,
-    std::int32_t min_batch_size, std::int32_t max_batch_size) {
-    if (fused_add(projection)) {
+    std::int32_t min_batch_size, std::int32_t max_batch_size, std::int32_t hidden) {
+    if (!registered_hidden(hidden)) {
+        throw std::invalid_argument(
+            "linear dynamic grouped conv add workspace: unregistered width");
+    }
+    if (fused_add(projection, hidden)) {
         return linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
             input_rows, min_width, max_width, min_batch_size, max_batch_size);
     }
@@ -226,11 +250,11 @@ std::size_t linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
         max_batch_size > 8 || max_batch_size < min_batch_size || input_rows <= 0) {
         throw std::invalid_argument("linear dynamic grouped conv add workspace: invalid interval");
     }
-    // z [5120, W*B], then Linear's own scratch (one BF16 plane fewer than prepare: none).
+    // z [H, W*B], then Linear's own scratch (one BF16 plane fewer than prepare: none).
     WorkspaceLayoutBuilder layout;
     const std::int32_t columns = max_width * max_batch_size;
-    (void)layout.alloc(DType::BF16, {kHidden, columns}, 256);
-    (void)layout.alloc_bytes(linear_workspace_capacity_bytes(projection, kHidden, input_rows,
+    (void)layout.alloc(DType::BF16, {hidden, columns}, 256);
+    (void)layout.alloc_bytes(linear_workspace_capacity_bytes(projection, hidden, input_rows,
                                                              LinearPolicy::A16Only, 1, columns));
     return layout.peak_bytes();
 }
@@ -244,22 +268,31 @@ void linear_dynamic_grouped_conv_add(const Tensor& x, const Weight& projection_w
     const std::int32_t width      = x.ne[1];
     if (width < 2 || width > 16)
         throw std::invalid_argument("linear dynamic grouped conv add: W must be in [2,16]");
-    if (input_rows != 4096 && input_rows != 17408) {
+    const std::int32_t hidden = residual.ne[0];
+    if (!registered_hidden(hidden)) {
+        throw std::invalid_argument("linear dynamic grouped conv add: H must be 5120 or 2048");
+    }
+    // The fused kernels take C 4096 or 17408 (Qwen3.8 27B); the decomposed route any C.
+    if (fused_add(projection_weight.qtype, hidden) && input_rows != 4096 && input_rows != 17408) {
         throw std::invalid_argument("linear dynamic grouped conv add: C must be 4096 or 17408");
+    }
+    if (input_rows <= 0) {
+        throw std::invalid_argument("linear dynamic grouped conv add: C must be positive");
     }
     if (batch_size < 1 || batch_size > 8) {
         throw std::invalid_argument("linear dynamic grouped conv add: B must be in [1,8]");
     }
+    const std::int32_t groups = hidden / kGroupWidth;
     require_tensor(x, DType::BF16, input_rows, width, batch_size, 1, kAddOp, "x");
-    require_tensor(base_kernel, DType::BF16, kHidden, kTaps, kSides, 1, kAddOp, "base_kernel");
-    require_tensor(finish_delta, DType::BF16, kGroups, kTaps, width, batch_size, kAddOp,
+    require_tensor(base_kernel, DType::BF16, hidden, kTaps, kSides, 1, kAddOp, "base_kernel");
+    require_tensor(finish_delta, DType::BF16, groups, kTaps, width, batch_size, kAddOp,
                    "finish_delta");
-    require_tensor(residual, DType::BF16, kHidden, width, batch_size, 1, kAddOp, "residual");
-    if (!fused_add(projection_weight.qtype)) {
-        require_projection(projection_weight, kHidden, input_rows, kAddOp);
+    require_tensor(residual, DType::BF16, hidden, width, batch_size, 1, kAddOp, "residual");
+    if (!fused_add(projection_weight.qtype, hidden)) {
+        require_projection(projection_weight, hidden, input_rows, kAddOp);
         const std::int32_t columns = width * batch_size;
         auto scope                 = workspace.scope();
-        Tensor z = workspace.alloc(DType::BF16, {kHidden, columns}, 256);
+        Tensor z                   = workspace.alloc(DType::BF16, {hidden, columns}, 256);
         linear(x.view({input_rows, columns}), projection_weight, z, LinearPolicy::A16Only,
                workspace, stream);
         detail::generic_linear_dynamic_grouped_conv_add_launch(z, base_kernel, finish_delta,

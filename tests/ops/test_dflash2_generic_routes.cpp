@@ -290,6 +290,143 @@ int test_conv_add(std::int32_t input_rows, std::int32_t width, std::int32_t batc
     return check(gap < 2e-2, "conv add generic C=" + std::to_string(input_rows));
 }
 
+// Width 2048 (Qwen4-35B-A3B's and Qwen3.6-35B-A3B's DFlash2: G = 128 groups of 16, two taps):
+// every projection format takes the decomposed route; each result is checked against the Op
+// contract's formula in FP64 from the represented inputs. The route rounds three values to BF16
+// on the way (n, d or z, the output), each by at most 2^-9 relative: relative L2 <= 3 x 2^-9 and
+// no element past 4 x 2^-8 of the largest reference.
+constexpr ReductionCriterion kW2048Criterion{3.0 / 512.0, 1.0e-4, 4.0 / 256.0};
+
+std::vector<double> bits_to_double(const std::vector<std::uint16_t>& bits) {
+    std::vector<double> out(bits.size());
+    for (std::size_t i = 0; i < bits.size(); ++i) out[i] = bf16_to_f32(bits[i]);
+    return out;
+}
+
+int test_conv_prepare_w2048(std::int32_t width, std::int32_t batch, bool q8) {
+    constexpr std::int32_t kH = 2048, kG = kH / 16, kRows = 4 * kG;
+    const std::int32_t columns = width * batch;
+    const Matrix m             = make_matrix(kRows, kH, 61U + static_cast<std::uint32_t>(width));
+    std::size_t scales         = 0;
+    DeviceBuffer payload       = q8 ? q8_payload(m, scales) : bf16_payload(m);
+    const Weight w             = q8 ? q8_weight(m, payload, scales) : bf16_weight(m, payload);
+    const auto r_bits     = random_bf16(static_cast<std::size_t>(kH) * columns, 71U, -2.0F, 2.0F);
+    const auto n_bits     = random_bf16(kH, 72U, 0.5F, 1.5F);
+    const auto b_bits     = random_bf16(static_cast<std::size_t>(kH) * 4, 73U, -0.5F, 0.5F);
+    DeviceBuffer residual = to_device(r_bits), norm = to_device(n_bits), base = to_device(b_bits);
+    DeviceBuffer out(static_cast<std::size_t>(kH) * columns * 2);
+    DeviceBuffer fd(static_cast<std::size_t>(kG) * 2 * columns * 2);
+    Tensor tr(residual.p, DType::BF16, {kH, width, batch});
+    Tensor tn(norm.p, DType::BF16, {kH});
+    Tensor tb(base.p, DType::BF16, {kH, 2, 2});
+    Tensor tp(out.p, DType::BF16, {kH, width, batch});
+    Tensor tf(fd.p, DType::BF16, {kG, 2, width, batch});
+    const auto bytes = ops::rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
+        w.qtype, width, width, batch, batch, kH);
+    DeviceBuffer scratch(std::max<std::size_t>(bytes, 1));
+    WorkspaceArena workspace(DeviceSpan{scratch.p, scratch.bytes});
+    ops::rmsnorm_dynamic_grouped_conv_prepare(tr, tn, 1e-6F, tb, w, tp, tf, workspace, nullptr);
+    cuda_synchronize();
+
+    // The contract in FP64: n = residual / rms * norm_weight, d[row] = W n with row (s*2+t)*G+g,
+    // prepared = (base[h,0,0] + d[0,0,g]) n[i] + I(i>0) (base[h,1,0] + d[0,1,g]) n[i-1],
+    // finish_delta[g,t] = d[1,t,g]; base_kernel [channel, tap, side].
+    const auto r = bits_to_double(r_bits), nw = bits_to_double(n_bits), b = bits_to_double(b_bits);
+    std::vector<double> n(static_cast<std::size_t>(kH) * columns),
+        d(static_cast<std::size_t>(kRows) * columns);
+    for (std::int32_t c = 0; c < columns; ++c) {
+        double sum = 0.0;
+        for (std::int32_t h = 0; h < kH; ++h) sum += r[c * kH + h] * r[c * kH + h];
+        const double inv = 1.0 / std::sqrt(sum / kH + 1e-6);
+        for (std::int32_t h = 0; h < kH; ++h) n[c * kH + h] = r[c * kH + h] * inv * nw[h];
+        for (std::int32_t row = 0; row < kRows; ++row) {
+            double acc = 0.0;
+            for (std::int32_t h = 0; h < kH; ++h) acc += m.value(row, h) * n[c * kH + h];
+            d[static_cast<std::size_t>(c) * kRows + row] = acc;
+        }
+    }
+    std::vector<double> want_p(static_cast<std::size_t>(kH) * columns),
+        want_f(static_cast<std::size_t>(kG) * 2 * columns);
+    for (std::int32_t c = 0; c < columns; ++c) {
+        const std::int32_t i = c % width;
+        const double* dc     = d.data() + static_cast<std::size_t>(c) * kRows;
+        for (std::int32_t h = 0; h < kH; ++h) {
+            const std::int32_t g = h / 16;
+            double value         = (b[h] + dc[g]) * n[c * kH + h];
+            if (i > 0) value += (b[kH + h] + dc[kG + g]) * n[(c - 1) * kH + h];
+            want_p[static_cast<std::size_t>(c) * kH + h] = value;
+        }
+        for (std::int32_t t = 0; t < 2; ++t)
+            for (std::int32_t g = 0; g < kG; ++g)
+                want_f[(static_cast<std::size_t>(c) * 2 + t) * kG + g] = dc[(2 + t) * kG + g];
+    }
+    const std::string label = std::string("conv prepare H=2048 ") + (q8 ? "Q8" : "BF16") +
+                              " W=" + std::to_string(width) + " B=" + std::to_string(batch);
+    int failures = verify_reduction(label + " prepared",
+                                    from_device_bf16(out, static_cast<std::size_t>(kH) * columns),
+                                    want_p, kW2048Criterion);
+    failures += verify_reduction(label + " finish_delta",
+                                 from_device_bf16(fd, static_cast<std::size_t>(kG) * 2 * columns),
+                                 want_f, kW2048Criterion);
+    return failures;
+}
+
+int test_conv_add_w2048(std::int32_t input_rows, std::int32_t width, std::int32_t batch, bool q8) {
+    constexpr std::int32_t kH = 2048, kG = kH / 16;
+    const std::int32_t columns = width * batch;
+    const Matrix m     = make_matrix(kH, input_rows, 81U + static_cast<std::uint32_t>(input_rows));
+    std::size_t scales = 0;
+    DeviceBuffer payload = q8 ? q8_payload(m, scales) : bf16_payload(m);
+    const Weight w       = q8 ? q8_weight(m, payload, scales) : bf16_weight(m, payload);
+    const auto x_bits =
+        random_bf16(static_cast<std::size_t>(input_rows) * columns, 82U, -1.0F, 1.0F);
+    const auto b_bits = random_bf16(static_cast<std::size_t>(kH) * 4, 83U, -0.5F, 0.5F);
+    const auto f_bits = random_bf16(static_cast<std::size_t>(kG) * 2 * columns, 84U, -0.25F, 0.25F);
+    const auto s_bits = random_bf16(static_cast<std::size_t>(kH) * columns, 85U, -1.0F, 1.0F);
+    DeviceBuffer x = to_device(x_bits), base = to_device(b_bits), fd = to_device(f_bits);
+    DeviceBuffer residual = to_device(s_bits);
+    Tensor tx(x.p, DType::BF16, {input_rows, width, batch});
+    Tensor tb(base.p, DType::BF16, {kH, 2, 2});
+    Tensor tf(fd.p, DType::BF16, {kG, 2, width, batch});
+    Tensor tr(residual.p, DType::BF16, {kH, width, batch});
+    const auto bytes = ops::linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
+        w.qtype, input_rows, width, width, batch, batch, kH);
+    DeviceBuffer scratch(std::max<std::size_t>(bytes, 1));
+    WorkspaceArena workspace(DeviceSpan{scratch.p, scratch.bytes});
+    ops::linear_dynamic_grouped_conv_add(tx, w, tb, tf, tr, workspace, nullptr);
+    cuda_synchronize();
+
+    // residual += (base[h,0,1] + fd[g,0]) z[i] + I(i>0) (base[h,1,1] + fd[g,1]) z[i-1], z = W x.
+    const auto xs = bits_to_double(x_bits), b = bits_to_double(b_bits);
+    const auto f = bits_to_double(f_bits), start = bits_to_double(s_bits);
+    std::vector<double> z(static_cast<std::size_t>(kH) * columns);
+    for (std::int32_t c = 0; c < columns; ++c)
+        for (std::int32_t h = 0; h < kH; ++h) {
+            double acc = 0.0;
+            for (std::int32_t k = 0; k < input_rows; ++k)
+                acc += m.value(h, k) * xs[static_cast<std::size_t>(c) * input_rows + k];
+            z[static_cast<std::size_t>(c) * kH + h] = acc;
+        }
+    std::vector<double> want(start);
+    for (std::int32_t c = 0; c < columns; ++c) {
+        const std::int32_t i = c % width;
+        const double* fc     = f.data() + static_cast<std::size_t>(c) * 2 * kG;
+        for (std::int32_t h = 0; h < kH; ++h) {
+            const std::int32_t g = h / 16;
+            double value = (b[2 * kH + h] + fc[g]) * z[static_cast<std::size_t>(c) * kH + h];
+            if (i > 0)
+                value += (b[3 * kH + h] + fc[kG + g]) * z[static_cast<std::size_t>(c - 1) * kH + h];
+            want[static_cast<std::size_t>(c) * kH + h] += value;
+        }
+    }
+    const std::string label = std::string("conv add H=2048 ") + (q8 ? "Q8" : "BF16") +
+                              " C=" + std::to_string(input_rows) + " W=" + std::to_string(width) +
+                              " B=" + std::to_string(batch);
+    return verify_reduction(label,
+                            from_device_bf16(residual, static_cast<std::size_t>(kH) * columns),
+                            want, kW2048Criterion);
+}
+
 // The host decode of each payload the packers above write, independent of the kernels: ggml Q4_0
 // (low nibble = value j, high = j + 16, binary16 d per block), Q8_G32_FP16 RowSplit (int8 codes,
 // then binary16 scales per 32 values), BF16 contiguous. Row-major [n, k] floats.
@@ -475,6 +612,15 @@ int main() {
         failures += test_conv_add(17408, 9, 1);
         failures += test_qkv_bank(8);  // one lane, depth 7
         failures += test_qkv_bank(32); // four lanes
+        // Width 2048: the attention output (C 2048) and the MLP (C 6144) of Qwen4's drafter.
+        for (const bool q8 : {false, true}) {
+            failures += test_conv_prepare_w2048(2, 1, q8);
+            failures += test_conv_prepare_w2048(8, 3, q8);
+            failures += test_conv_prepare_w2048(16, 2, q8);
+            failures += test_conv_add_w2048(2048, 8, 3, q8);
+            failures += test_conv_add_w2048(6144, 16, 1, q8);
+            failures += test_conv_add_w2048(2048, 2, 8, q8);
+        }
         std::cout << (failures == 0 ? "OK" : "FAIL") << " dflash / dflash2 generic routes\n";
         return failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {
