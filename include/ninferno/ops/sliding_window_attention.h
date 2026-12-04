@@ -19,11 +19,13 @@ struct SlidingWindowAttentionExecutionEnvelope {
 };
 
 /**
- * Symmetric non-causal sliding-window grouped-query attention.
+ * Sliding-window grouped-query attention of a query block over a cyclic context, the block
+ * symmetric (non-causal) or causal.
  *
- * The registered profiles are D=128, Hq=32, Hkv=8 (group 4; the Qwen, Gemma 4 and Muse drafters)
- * and D=64, Hq=64, Hkv=8 (group 8; gpt-oss's drafter, whose full layers read their trained window,
- * BF16 context only), window/cyclic capacity 2048 or 4096, scale=1/sqrt(D), T=1..16, and B=1..8.
+ * The registered profiles are D=128, Hq=32, Hkv=8 (group 4; the Qwen, Gemma 4 and Muse drafters),
+ * D=128, Hq=16, Hkv=2 (group 8; Qwen4-35B-A3B's DFlash2 drafter, BF16 context only) and D=64,
+ * Hq=64, Hkv=8 (group 8; gpt-oss's drafter, whose full layers read their trained window, BF16
+ * context only), window/cyclic capacity 2048 or 4096, scale=1/sqrt(D), T=1..16, and B=1..8.
  * q/out are contiguous BF16 [D,Hq,T,B], query_k/query_v are contiguous BF16 [D,Hkv,T,B],
  * positions is contiguous device I32 [T,B], and
  * valid_columns and lanes are contiguous device I32 [B]. Row b has V=valid_columns[b] live query
@@ -35,8 +37,10 @@ struct SlidingWindowAttentionExecutionEnvelope {
  * a separate BF16 segment at [L,L+V). For live query position p_i, a populated context or
  * temporary key at p_j is visible
  * exactly when abs(p_j-p_i)<window. Thus distance window-1 is included and distance window is
- * excluded; every live query also sees every live temporary query row in its batch row. Query
- * head h reads KV head floor(h/group).
+ * excluded. Within the block, live query i sees every live temporary query row j of its batch row
+ * (causal_block false: the DFlash drafters' bidirectional block) or exactly the rows j <= i
+ * (causal_block true: a causal drafter, config is_causal). Query head h reads KV head
+ * floor(h/group).
  *
  * The independent oracle evaluates the complete formula naively in FP64 from represented BF16
  * query/context K and BF16 query V / FP16 cached V, using a stable Softmax over exactly that
@@ -56,7 +60,8 @@ void sliding_window_attention(const Tensor& q, const Tensor& query_k, const Tens
                               std::uint32_t window, float scale,
                               const CyclicKVCacheLayerView& context,
                               SlidingWindowAttentionExecutionEnvelope envelope,
-                              WorkspaceArena& workspace, Tensor& out, cudaStream_t stream);
+                              WorkspaceArena& workspace, Tensor& out, cudaStream_t stream,
+                              bool causal_block = false);
 
 /**
  * Return transient capacity for every T in the inclusive optimized interval at the exact batch

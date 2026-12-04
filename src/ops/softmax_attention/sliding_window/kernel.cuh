@@ -4,7 +4,8 @@
 
 namespace ninferno::ops {
 
-// Geometry: ContextQueryD128 (the Qwen, Gemma 4 and Muse drafters) or ContextQueryD64 (gpt-oss's).
+// Geometry: ContextQueryD128 (the Qwen, Gemma 4 and Muse drafters), ContextQueryD128G8 (Qwen4's
+// DFlash2 drafter, 16/2 heads) or ContextQueryD64 (gpt-oss's).
 template <class Geometry>
 struct SlidingWindowAttentionPolicy {
     using Geo                        = Geometry;
@@ -16,6 +17,8 @@ struct SlidingWindowAttentionPolicy {
     // Int8 ring only: the lane's FP16 G64 scales, [2] x padded x heads (core/cyclic_kv_cache.h).
     const __half* k_scale = nullptr;
     const __half* v_scale = nullptr;
+    // The query block's causal half only (context_query_block_allows).
+    bool causal_block = false;
 
     __device__ __forceinline__ int context_count(int value) const { return min(value, window_mask); }
 
@@ -57,7 +60,7 @@ __launch_bounds__(WarpsPerCta * 32, 2) __global__
         const KT* __restrict__ context_k, const VT* __restrict__ context_v, int padded_context,
         int window_mask, int max_context, int split_capacity, float scale,
         float* __restrict__ partial_acc, float* __restrict__ partial_m,
-        float* __restrict__ partial_l, __nv_bfloat16* __restrict__ out) {
+        float* __restrict__ partial_l, __nv_bfloat16* __restrict__ out, bool causal_block) {
     constexpr bool Int8 = std::is_same_v<KT, std::int8_t>;
     static_assert(Int8 == std::is_same_v<VT, std::int8_t>);
     const int batch = static_cast<int>(blockIdx.z);
@@ -70,6 +73,7 @@ __launch_bounds__(WarpsPerCta * 32, 2) __global__
         .positions      = batch_positions,
         .padded_context = padded_context,
         .window_mask    = window_mask,
+        .causal_block   = causal_block,
     };
     if constexpr (Int8) {
         policy.k_scale = reinterpret_cast<const __half*>(context_k + rows * Geo::D);

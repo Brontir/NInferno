@@ -278,13 +278,17 @@ OJson draft_config(const OJson& raw, const OJson& target, const std::string& bac
     fixed(raw, "model_type", "qwen3", backend);
     fixed(raw, "hidden_act", "silu", backend);
     fixed(raw, "attention_bias", false, backend);
-    fixed(raw, "is_causal", false, backend);
+    // is_causal: the draft block attends causally (Qwen4's DFlash2 drafter) or bidirectionally
+    // (absent or false: every other drafter); recorded only when true.
+    const auto causal = get_or(raw, "is_causal", false);
+    if (!causal.is_boolean()) { throw std::runtime_error(backend + ".is_causal must be boolean"); }
     fixed(raw, "hidden_size", target["hidden_size"], backend);
     fixed(raw, "vocab_size", target["vocab_size"], backend);
     fixed(raw, "num_target_layers", target["num_hidden_layers"], backend);
     OJson result            = OJson::object();
     result["architectures"] = OJson::array({architecture});
     result["model_type"]    = "qwen3";
+    if (causal.get<bool>()) { result["is_causal"] = true; }
     for (const char* key : {"intermediate_size", "num_attention_heads", "num_key_value_heads",
                             "head_dim", "num_hidden_layers", "max_position_embeddings"}) {
         result[key] = positive(member(raw, key), backend + "." + key);

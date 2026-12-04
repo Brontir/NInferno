@@ -388,7 +388,7 @@ DraftConfig draft(const Json& value, const TextConfig& target, bool dflash2) {
                      "num_key_value_heads", "head_dim", "num_hidden_layers",
                      "max_position_embeddings", "rms_norm_eps", "rope_parameters", "layer_types",
                      "dflash_config"},
-                    {"sliding_window"}, "draft config");
+                    {"sliding_window", "is_causal"}, "draft config");
     if (architecture(value) != (dflash2 ? "DFlash2DraftModel" : "DFlashDraftModel") ||
         value.at("model_type") != "qwen3") {
         throw ArtifactError("draft architecture/model_type mismatch");
@@ -424,6 +424,16 @@ DraftConfig draft(const Json& value, const TextConfig& target, bool dflash2) {
     }
     if (sliding || value.contains("sliding_window")) {
         out.sliding_window = json_dimension(value, "sliding_window");
+    }
+    if (value.contains("is_causal")) {
+        if (!value.at("is_causal").is_boolean()) {
+            throw ArtifactError("draft is_causal must be boolean");
+        }
+        out.causal_block = value.at("is_causal").get<bool>();
+        // sliding_window_attention takes the causal block; the full-layer ops see it whole.
+        if (out.causal_block && out.full_layer_count() != 0) {
+            throw ArtifactError("a causal draft block needs every draft layer sliding");
+        }
     }
     const auto& config = value.at("dflash_config");
     if (dflash2) {
