@@ -735,6 +735,16 @@ __device__ __forceinline__ void mma_chunk(const MDec& d, const __nv_bfloat16* ac
     }
 }
 
+// Resident CTAs an SM the tensor-core kernels are compiled for. Without an early start (sm_80-89)
+// the grids run cold, so occupancy is what keeps the weight loads in flight: 4 down CTAs (64
+// registers) and 8 up CTAs an SM, for the 8-column instantiations (the 16-column ones spill under
+// that cap: 61 -> 77 us a mix at T 16 on an RTX 3060). With one (sm_90 on) the default bounds.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
+constexpr int kDownMinBlocks = 4, kUpMinBlocks = 8;
+#else
+constexpr int kDownMinBlocks = 1, kUpMinBlocks = 1;
+#endif
+
 constexpr int kMRows    = 32;  // down rows a CTA (two m16 tiles)
 constexpr int kMSlice   = 512; // down K values a CTA
 constexpr int kMPitch   = kMSlice + 16;
@@ -745,7 +755,8 @@ constexpr int kMCluster = 16; // the slices of a row group at H 2048: one cluste
 // m tile w & 1, chunks 4 (w >> 1) .. + 3). Cluster: the row group's 16 slices reduce through
 // distributed shared memory (rank j sums rows 2j, 2j + 1); else the last-CTA ticket.
 template <Fmt F, int TB, bool kCluster>
-__global__ void __launch_bounds__(kThreads) down_mma_kernel(DownParams p) {
+__global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
+    down_mma_kernel(DownParams p) {
     constexpr int NT = TB > 8 ? 2 : 1, NB = 8 * NT;
     __shared__ __align__(16) __nv_bfloat16 act[2][NB][kMPitch];
     __shared__ float asum[NB][kMChunks];
@@ -774,11 +785,13 @@ __global__ void __launch_bounds__(kThreads) down_mma_kernel(DownParams p) {
     }
     pdl::trigger_dependents();
     // The weight fragments decoded under the previous kernel's tail, then the wait.
+#if NINFERNO_HAS_PDL
     MDec dec[4];
-#pragma unroll
+#    pragma unroll
     for (int i = 0; i < 4; ++i) {
         dec[i] = mdecode<F>(ha, hb, ca[i], cb[i], k_base + (kq * 4 + i) * 32);
     }
+#endif
     pdl::wait_for_dependencies();
 
     // The entry update of the slice (two values a thread), squares, gamma * R' split hi / lo.
@@ -843,7 +856,12 @@ __global__ void __launch_bounds__(kThreads) down_mma_kernel(DownParams p) {
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
         const int kl = (kq * 4 + i) * 32;
-        mma_chunk<F, NT>(dec[i], &act[0][0][0], kMPitch, NB * kMPitch, kl, &asum[0][kq * 4 + i],
+#if NINFERNO_HAS_PDL
+        const MDec& di = dec[i];
+#else // no early start to hide it under: decode as the codes arrive, in fewer registers
+        const MDec di = mdecode<F>(ha, hb, ca[i], cb[i], k_base + kl);
+#endif
+        mma_chunk<F, NT>(di, &act[0][0][0], kMPitch, NB * kMPitch, kl, &asum[0][kq * 4 + i],
                          kMChunks, lane, acc);
     }
 #pragma unroll
@@ -948,7 +966,7 @@ constexpr int kUpChunks  = L / 32;
 // the 4 streams s (tile row i = 4 s + j), all of K = 256. The epilogue: the lane's two streams,
 // the other two from lane ^ 16, the gate times the norm, the streams' mean.
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kUpThreads) up_mma_kernel(UpParams p) {
+__global__ void __launch_bounds__(kUpThreads, TB > 8 ? 1 : kUpMinBlocks) up_mma_kernel(UpParams p) {
     constexpr int NT = TB > 8 ? 2 : 1, NB = 8 * NT;
     __shared__ __align__(16) __nv_bfloat16 los[2][NB][kUpPitch];
     __shared__ float lsum[NB][kUpChunks];
@@ -966,9 +984,11 @@ __global__ void __launch_bounds__(kUpThreads) up_mma_kernel(UpParams p) {
         cb[i] = load_mchunk<F>(p.w, rb, i * 32, q);
     }
     pdl::trigger_dependents();
+#if NINFERNO_HAS_PDL
     MDec dec[kUpChunks];
-#pragma unroll
+#    pragma unroll
     for (int i = 0; i < kUpChunks; ++i) { dec[i] = mdecode<F>(ha, hb, ca[i], cb[i], i * 32); }
+#endif
     pdl::wait_for_dependencies();
 
     // lo (two values a thread a column) and the epilogue's normalized inputs, loads together.
@@ -1010,8 +1030,13 @@ __global__ void __launch_bounds__(kUpThreads) up_mma_kernel(UpParams p) {
     float acc[NT][4] = {};
 #pragma unroll
     for (int i = 0; i < kUpChunks; ++i) {
-        mma_chunk<F, NT>(dec[i], &los[0][0][0], kUpPitch, NB * kUpPitch, i * 32, &lsum[0][i],
-                         kUpChunks, lane, acc);
+#if NINFERNO_HAS_PDL
+        const MDec& di = dec[i];
+#else
+        const MDec di = mdecode<F>(ha, hb, ca[i], cb[i], i * 32);
+#endif
+        mma_chunk<F, NT>(di, &los[0][0][0], kUpPitch, NB * kUpPitch, i * 32, &lsum[0][i], kUpChunks,
+                         lane, acc);
     }
 #pragma unroll
     for (int nt = 0; nt < NT; ++nt) {
@@ -1054,41 +1079,43 @@ __device__ __forceinline__ float entry_value(const EntryNormParams& p, int t, in
     return fmaf(2.0F * sigmoidf_(p.inj_in[t * S + s]), b, p.res_in[at]);
 }
 
-// One CTA a column: R' (written unless Plain), the four 1/rms, BF16 gamma * R' / rms.
+// R' (written unless Plain), the 1/rms of each stream, BF16 gamma * R' / rms: a CTA a stream a
+// column.
 __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParams p) {
-    __shared__ float part[kNormThreads / 32][S];
-    __shared__ float rstd_s[S];
-    const int t = blockIdx.x, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    const int K = S * p.hidden;
-    float ss[S];
+    // A CTA a (stream, column), four consecutive channels a thread a pass.
+    __shared__ float part[kNormThreads / 32];
+    __shared__ float rstd_s;
+    const int s = blockIdx.x, t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const long long base = static_cast<long long>(t) * S * p.hidden + s * p.hidden;
+    float ss             = 0.0F;
+    for (int c = 4 * tid; c < p.hidden; c += 4 * kNormThreads) {
+        float r[4];
 #pragma unroll
-    for (int s = 0; s < S; ++s) {
-        ss[s] = 0.0F;
-        for (int c = tid; c < p.hidden; c += kNormThreads) {
-            const float r = entry_value(p, t, s, c);
-            if (p.res_out != nullptr) {
-                p.res_out[static_cast<long long>(t) * K + s * p.hidden + c] = r;
-            }
-            ss[s] = fmaf(r, r, ss[s]);
+        for (int j = 0; j < 4; ++j) { r[j] = entry_value(p, t, s, c + j); }
+        if (p.res_out != nullptr) {
+            *reinterpret_cast<float4*>(p.res_out + base + c) = make_float4(r[0], r[1], r[2], r[3]);
         }
-        ss[s] = warp_sum(ss[s]);
-        if (lane == 0) { part[warp][s] = ss[s]; }
+#pragma unroll
+        for (int j = 0; j < 4; ++j) { ss = fmaf(r[j], r[j], ss); }
     }
+    ss = warp_sum(ss);
+    if (lane == 0) { part[warp] = ss; }
     __syncthreads();
-    if (tid < S) {
+    if (tid == 0) {
         float sum = 0.0F;
-        for (int w = 0; w < kNormThreads / 32; ++w) { sum += part[w][tid]; }
-        rstd_s[tid] = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
-        if (p.rstd != nullptr) { p.rstd[t * S + tid] = rstd_s[tid]; }
+        for (int w = 0; w < kNormThreads / 32; ++w) { sum += part[w]; }
+        rstd_s = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
+        if (p.rstd != nullptr) { p.rstd[t * S + s] = rstd_s; }
     }
     __syncthreads();
     const float* res = p.res_out != nullptr ? p.res_out : p.res_in;
-#pragma unroll
-    for (int s = 0; s < S; ++s) {
-        for (int c = tid; c < p.hidden; c += kNormThreads) {
-            const long long at = static_cast<long long>(t) * K + s * p.hidden + c;
-            p.xn[at]           = __float2bfloat16(res[at] * rstd_s[s] * p.gamma[s * p.hidden + c]);
-        }
+    const float rs   = rstd_s;
+    for (int c = 4 * tid; c < p.hidden; c += 4 * kNormThreads) {
+        const float4 r    = *reinterpret_cast<const float4*>(res + base + c);
+        const float4 g    = *reinterpret_cast<const float4*>(p.gamma + s * p.hidden + c);
+        const unsigned w0 = bf16_pair(r.x * rs * g.x, r.y * rs * g.y);
+        const unsigned w1 = bf16_pair(r.z * rs * g.z, r.w * rs * g.w);
+        *reinterpret_cast<uint2*>(p.xn + base + c) = make_uint2(w0, w1);
     }
 }
 
@@ -1109,17 +1136,22 @@ __global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int tokens, __nv
 // mixed[c, t] = 1/4 sum_s R'[sH + c, t] rstd[s, t] gamma[sH + c] sigmoid(gate[sH + c, t]).
 __global__ void gate_mix_kernel(const float* res, const float* rstd, const float* gamma,
                                 const __nv_bfloat16* gate, int hidden, __nv_bfloat16* out) {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x, t = blockIdx.y;
+    const int c = 2 * (blockIdx.x * blockDim.x + threadIdx.x), t = blockIdx.y;
     if (c >= hidden) { return; }
     const long long base = static_cast<long long>(t) * S * hidden;
-    float m              = 0.0F;
+    float2 m             = make_float2(0.0F, 0.0F);
 #pragma unroll
     for (int s = 0; s < S; ++s) {
         const long long at = base + s * hidden + c;
-        const float xn     = res[at] * rstd[t * S + s] * gamma[s * hidden + c];
-        m                  = fmaf(xn, sigmoidf_(__bfloat162float(gate[at])), m);
+        const float2 r     = *reinterpret_cast<const float2*>(res + at);
+        const float2 g     = *reinterpret_cast<const float2*>(gamma + s * hidden + c);
+        const float2 gt = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(gate + at));
+        const float rs  = rstd[t * S + s];
+        m.x             = fmaf(r.x * rs * g.x, sigmoidf_(gt.x), m.x);
+        m.y             = fmaf(r.y * rs * g.y, sigmoidf_(gt.y), m.y);
     }
-    out[static_cast<long long>(t) * hidden + c] = __float2bfloat16(m * (1.0F / S));
+    *reinterpret_cast<__nv_bfloat162*>(out + static_cast<long long>(t) * hidden + c) =
+        __floats2bfloat162_rn(m.x * (1.0F / S), m.y * (1.0F / S));
 }
 
 __global__ void combine_kernel(const float* res, const __nv_bfloat16* block, const float* inject,
@@ -1594,7 +1626,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     e.gamma   = gamma;
     e.xn      = static_cast<__nv_bfloat16*>(xn.data);
     e.rstd    = rstd;
-    entry_norm_kernel<<<tokens, kNormThreads, 0, stream>>>(e);
+    entry_norm_kernel<<<dim3(S, tokens), kNormThreads, 0, stream>>>(e);
     CUDA_CHECK(cudaGetLastError());
     linear(xn, weights.down, y, policy, workspace, stream);
     const long long ny = static_cast<long long>(weights.down.n) * tokens;
@@ -1604,7 +1636,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr);
     CUDA_CHECK(cudaGetLastError());
     linear(lo, weights.up, gate, policy, workspace, stream);
-    gate_mix_kernel<<<dim3((hidden + 255) / 256, tokens), 256, 0, stream>>>(
+    gate_mix_kernel<<<dim3((hidden + 255) / 256, tokens), 128, 0, stream>>>(
         static_cast<const float*>(out.residual.data), rstd, gamma,
         static_cast<const __nv_bfloat16*>(gate.data), hidden,
         static_cast<__nv_bfloat16*>(out.mixed.data));
@@ -1613,16 +1645,25 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 
 } // namespace detail
 
-// The form by width, one table for every architecture class: the fused kernels up to their 16
-// columns, the unfused form beyond. Measured (ninferno_qwen4_hc_bench, 83-mix graph chain, Q8_0,
-// us a mix, fused / unfused with its elementwise kernels): RTX 5090 (sm_120a) T 1 / 2 / 4 / 8 / 16
-// 6.86 / 7.30 / 7.60 / 9.15 / 15.4 against 18.4 / 18.6 / 18.9 / 19.2 / 20.8. RTX 4090 (sm_89, no
-// programmatic launch, no clusters) fused 11.7 / 12.4 / 12.8 / 14.3 / 21.4 against the two
-// linear() calls alone 9.5 / 11.9 / 13.8 / 17.1 / 13.8; the unfused form's three elementwise
-// launches add 10-11 us on the 5090, so it stays behind there too (not measured on sm_89 with
-// them; sm_86 is taken as sm_89).
+// The form by width. Measured (ninferno_qwen4_hc_bench, 83-mix graph chain, Q8_0, us a mix,
+// fused / unfused with its elementwise kernels, T 1 / 2 / 4 / 8 / 16):
+// - early start (sm_90 on), RTX 5090: 6.86 / 7.30 / 7.60 / 9.15 / 15.4 against 18.4 / 18.6 / 18.9 /
+//   19.2 / 20.8: fused up to the kernels' 16 columns.
+// - no early start, RTX 3060 (28 SMs): 24.2 / 27.7 / 29.5 / 38.3 / 61.3 against 25.5 / 30.2 / 30.6
+// /
+//   32.0 / 38.9 (T 3 28.1 / 30.6, T 5 38.5 / 31.1): the 8- and 16-column kernels cost per column
+//   on each SM, and the down grid (144 CTAs at H 2048) puts 5 on each: fused to T 4 only.
+// - no early start, RTX 4090 (128 SMs, about one down CTA an SM): fused 11.7 / 12.4 / 12.8 / 14.3 /
+//   21.4 against the two linear() calls alone 9.5 / 11.9 / 13.8 / 17.1 / 13.8 (the unfused form
+//   adds its three elementwise launches, ~7 us on the 3060): fused up to 16 columns.
+// The line between the two Ampere/Ada rows is the down grid's CTAs an SM, more than 2 taking the
+// 3060's row; an RTX 3090 (82 SMs, 1.8) takes the 4090's (not measured there).
 detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
-    return tokens <= kQwen4HcFusedMaxTokens ? Qwen4HcForm::Fused : Qwen4HcForm::Unfused;
+    constexpr int kDownCtas = (kQwen4HcRank + kQwen4HcStreams + kMRows - 1) / kMRows * kMCluster;
+    const DeviceClass& dc   = device_class();
+    const bool small        = !dc.features.pdl && kDownCtas > 2 * dc.sms;
+    const int fused_max     = small ? 4 : kQwen4HcFusedMaxTokens;
+    return tokens <= fused_max ? Qwen4HcForm::Fused : Qwen4HcForm::Unfused;
 }
 
 void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,
@@ -1680,7 +1721,7 @@ void qwen4_hc_group_rmsnorm(const Tensor& residual, const Tensor& weight, float 
     e.res_in = static_cast<const float*>(residual.data);
     e.gamma  = static_cast<const float*>(weight.data);
     e.xn     = static_cast<__nv_bfloat16*>(out.data);
-    entry_norm_kernel<<<tokens, kNormThreads, 0, stream>>>(e);
+    entry_norm_kernel<<<dim3(S, tokens), kNormThreads, 0, stream>>>(e);
     CUDA_CHECK(cudaGetLastError());
 }
 
