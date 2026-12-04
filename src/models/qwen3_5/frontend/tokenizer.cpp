@@ -37,9 +37,17 @@ constexpr std::string_view kQwenSplitPattern =
 constexpr std::string_view kQwen2SplitPattern =
     R"qwen((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)qwen";
 
-// Returns whether the declared Split is the Qwen2 regex (marks outside letter runs).
-bool validate_pipeline(const Json& root, const Json& model) {
-    bool qwen2_split   = false;
+struct Pipeline {
+    // The declared Split is the Qwen2 regex (marks outside letter runs).
+    bool qwen2_split = false;
+    // normalizer NFC, or omitted. null is identity: Qwen4's reference tokenizer (tiktoken.model
+    // through tokenization_qwen4.py) encodes text as given, and its tokenizer-compat/tokenizer.json
+    // declares null (tests/models/qwen3_5/ref_tokenizer_null_normalizer.py).
+    bool nfc = true;
+};
+
+Pipeline validate_pipeline(const Json& root, const Json& model) {
+    Pipeline pipeline;
     const auto require = [](bool valid, const char* field) {
         if (!valid) {
             throw std::invalid_argument(std::string("tokenizer.json ") + field +
@@ -51,7 +59,10 @@ bool validate_pipeline(const Json& root, const Json& model) {
     };
     // Omitted pipeline descriptions use the architecture's fixed tokenizer semantics.
     // An explicit description must agree with the implemented transformations.
-    if (root.contains("normalizer")) { require(type(root["normalizer"], "NFC"), "normalizer"); }
+    if (root.contains("normalizer")) {
+        pipeline.nfc = !root["normalizer"].is_null();
+        require(!pipeline.nfc || type(root["normalizer"], "NFC"), "normalizer");
+    }
     if (root.contains("pre_tokenizer")) {
         const auto& pre = root["pre_tokenizer"];
         require(type(pre, "Sequence") && pre.contains("pretokenizers") &&
@@ -63,8 +74,8 @@ bool validate_pipeline(const Json& root, const Json& model) {
             type(split, "Split") && split.contains("pattern") && split["pattern"].is_object()
                 ? split["pattern"].value("Regex", std::string{})
                 : std::string{};
-        qwen2_split = regex == kQwen2SplitPattern;
-        require((regex == kQwenSplitPattern || qwen2_split) &&
+        pipeline.qwen2_split = regex == kQwen2SplitPattern;
+        require((regex == kQwenSplitPattern || pipeline.qwen2_split) &&
                     split.value("behavior", std::string{}) == "Isolated" &&
                     split.value("invert", Json(false)) == false,
                 "pre_tokenizer.Split");
@@ -83,7 +94,7 @@ bool validate_pipeline(const Json& root, const Json& model) {
         require(!model.contains(field) || model[field].is_null() || model[field] == "", field);
     }
     require(model.value("ignore_merges", Json(false)).is_boolean(), "model.ignore_merges");
-    return qwen2_split;
+    return pipeline;
 }
 
 struct VocabMetadata {
@@ -737,10 +748,13 @@ struct IndexedByteBoundary {
 
 bool append_ordinary_text(BoundaryEncodedText& encoded, std::string_view text,
                           std::size_t text_offset, std::span<const IndexedByteBoundary> boundaries,
-                          bool qwen2_split, const BpeMergeTable& merge_rules,
+                          bool qwen2_split, bool nfc, const BpeMergeTable& merge_rules,
                           const std::array<int, 256>& byte_token_ids,
                           const std::unordered_map<std::string, int>* whole_words,
                           std::size_t max_tokens, std::size_t overflow_token_bytes) {
+    const auto normalize = [nfc](std::string_view raw) {
+        return nfc ? uni::normalize_nfc(raw) : std::string(raw);
+    };
     const std::size_t token_base = encoded.input_ids.size();
     if (text.empty()) {
         for (const IndexedByteBoundary boundary : boundaries) {
@@ -750,7 +764,7 @@ bool append_ordinary_text(BoundaryEncodedText& encoded, std::string_view text,
         return true;
     }
 
-    const std::string normalized = uni::normalize_nfc(text);
+    const std::string normalized = normalize(text);
     const bool has_internal_boundary =
         std::any_of(boundaries.begin(), boundaries.end(), [&](IndexedByteBoundary boundary) {
             const std::size_t local = boundary.offset - text_offset;
@@ -782,15 +796,12 @@ bool append_ordinary_text(BoundaryEncodedText& encoded, std::string_view text,
     for (std::size_t request = 0; request < boundaries.size(); ++request) {
         const std::size_t raw_end = boundaries[request].offset - text_offset;
         if (raw_end != raw_begin) {
-            independently_normalized +=
-                uni::normalize_nfc(text.substr(raw_begin, raw_end - raw_begin));
+            independently_normalized += normalize(text.substr(raw_begin, raw_end - raw_begin));
             raw_begin = raw_end;
         }
         normalized_boundaries[request] = independently_normalized.size();
     }
-    if (raw_begin != text.size()) {
-        independently_normalized += uni::normalize_nfc(text.substr(raw_begin));
-    }
+    if (raw_begin != text.size()) { independently_normalized += normalize(text.substr(raw_begin)); }
 
     if (independently_normalized != normalized) {
         // A requested marker splits a canonical-composition sequence. The full token stream stays
@@ -846,8 +857,10 @@ Tokenizer::Tokenizer(TokenizerResources resources) {
     const Json root = read_json_asset(resources.tokenizer_json, tokenizer_label);
     const Json tokenizer_config =
         read_json_asset(resources.tokenizer_config_json, tokenizer_config_label);
-    const Json& model = require_object_field(root, "model", tokenizer_label);
-    qwen2_split_      = validate_pipeline(root, model);
+    const Json& model       = require_object_field(root, "model", tokenizer_label);
+    const Pipeline pipeline = validate_pipeline(root, model);
+    qwen2_split_            = pipeline.qwen2_split;
+    nfc_                    = pipeline.nfc;
 
     VocabMetadata vocab_metadata = load_vocab(model, tokenizer_label);
     decoded_token_bytes_         = std::move(vocab_metadata.id_to_token);
@@ -939,7 +952,7 @@ BoundaryEncodedText Tokenizer::encode_with_boundaries(
             append_ordinary_text(encoded, text.substr(begin, end - begin), begin,
                                  std::span<const IndexedByteBoundary>(boundaries)
                                      .subspan(boundary_cursor, request_end - boundary_cursor),
-                                 qwen2_split_, bpe_merge_rules_, byte_token_ids_,
+                                 qwen2_split_, nfc_, bpe_merge_rules_, byte_token_ids_,
                                  ignore_merges_ ? &whole_word_ids_ : nullptr, options.max_tokens,
                                  options.overflow_check_only ? max_token_bytes_ : 0);
         boundary_cursor = request_end;

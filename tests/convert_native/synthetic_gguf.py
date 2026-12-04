@@ -317,6 +317,7 @@ GPT4O_SPLIT = (r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}
 # the GGUF does not say).
 GPT2_PRES = {
     "qwen35": (QWEN35_SPLIT, True, False, False),
+    "qwen4": (QWEN35_SPLIT, False, True, False),  # no normalizer: Qwen4's reference and llama.cpp
     "qwen2": (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*"
               r"|\s*[\r\n]+|\s+(?!\S)|\s+", True, False, False),
     "llama-bpe": (LLAMA3_SPLIT, False, True, True),
