@@ -1180,6 +1180,45 @@ int main() {
         // No target to read: nothing.
         art::Directory empty;
         expect(!sp::artifact_round_facts(empty).has_value(), "no target component: no facts");
+
+        // The linears beside the head (#1350: the route analyzer's price reads them, as the
+        // registry's facts list them): a matrix of K >= 32 by its stored format and shape, counted
+        // per shape; a narrower one (a convolution's taps) is none. A separate drafter's too.
+        art::Directory wide;
+        wide.objects = {
+            tensor("w", {128, 64}, "ggml_q4_k", 4608), tensor("v", {128, 64}, "ggml_q4_k", 4608),
+            tensor("conv", {64, 4}, "bf16", 512), tensor("head", {256, 64}, "ggml_q6_k", 13440)};
+        const char* wide_params[] = {"text/layers/0/w", "text/layers/1/w", "text/layers/0/conv"};
+        for (std::size_t i = 0; i < 3; ++i) {
+            wide.bindings[wide_params[i]]         = whole(i);
+            wide.uses[{wide_params[i], "text/x"}] = {.parameter = wide_params[i],
+                                                     .input     = "text/x"};
+        }
+        wide.bindings["text/output_head"]             = whole(3);
+        wide.uses[{"text/output_head", "text/final"}] = {.parameter = "text/output_head",
+                                                         .input     = "text/final"};
+        wide.components["text"].config                = nlohmann::json::object();
+        art::Directory drafter;
+        drafter.components["text"].config   = {{"model_type", "dflash"}, {"block_size", 16}};
+        drafter.objects                     = {tensor("d", {64, 64}, "q8_g32_fp16", 4352)};
+        drafter.bindings["text/layers/0/q"] = whole(0);
+        drafter.uses[{"text/layers/0/q", "text/x"}] = {.parameter = "text/layers/0/q",
+                                                       .input     = "text/x"};
+        const art::Directory* beside[]              = {&drafter};
+        const auto listed                           = sp::artifact_round_facts(wide, beside);
+        expect(listed.has_value(), "an artifact with linears: its round facts");
+        if (listed) {
+            const sp::LinearGroup body{.format = "gguf:Q4_K", .n = 128, .k = 64, .count = 2};
+            const auto& linears = listed->target.linears;
+            expect(linears.size() == 2 && linears[0].head && linears[0].format == "gguf:Q6_K" &&
+                       linears[1] == body,
+                   "the target's head and its two 128 x 64 Q4_K matrices; no convolution");
+            const auto df = listed->drafters.find("dflash");
+            expect(df != listed->drafters.end() && df->second.pass.linears.size() == 1 &&
+                       df->second.pass.linears[0] ==
+                           sp::LinearGroup{.format = "q8_g32_fp16", .n = 64, .k = 64, .count = 1},
+                   "a separate drafter's linears");
+        }
     }
     // A card nobody measured the pair on: the facts price its rounds, the lab card's measurement
     // raising them where it found rounds dearer than their bytes, and say so.
