@@ -69,11 +69,11 @@ void qwen4_bind_state(const Tensor& plane, std::int32_t conv_rows, std::int32_t 
 // Before a call: each sequence's working token history (at slots[b]) and its trunk QSA tails (at
 // KV row rows[b]) from the aux row of slot slots[b]. After a call that committed: back into that
 // aux row; `axes` is the call's RoPE axes (a one-axis position stands for all three). Device I32
-// [B] slots and rows.
+// [B] slots and rows. `mtp`: the MTP block's tail alone, at its own KV rows.
 void qwen4_state_load(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                      cudaStream_t stream);
+                      cudaStream_t stream, bool mtp = false);
 void qwen4_state_store(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                       std::int32_t axes, cudaStream_t stream);
+                       std::int32_t axes, cudaStream_t stream, bool mtp = false);
 
 // g[h, t] = -exp(a_log[h]) softplus(alpha[h, t] + dt_bias[h]), beta[h, t] = sigmoid(beta_in[h, t])
 // from the control projection ba BF16 [2 heads, T] (beta rows, then alpha rows); FP32 outputs.

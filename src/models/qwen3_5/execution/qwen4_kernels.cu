@@ -31,9 +31,11 @@ struct SyncArgs {
     std::size_t layer_bytes;
     std::size_t key_bytes; // a layer's keys block (aligned), then its [3, rows], then its [1, rows]
     std::size_t pos_bytes;
-    int layers; // synced (the trunk's)
+    int layer_begin; // synced layers [layer_begin, layer_end)
+    int layer_end;
     int bound_layers;
     int axes;
+    bool tokens_too;
 };
 
 template <bool Store>
@@ -45,7 +47,7 @@ __global__ void state_sync_kernel(SyncArgs a) {
     auto* aux =
         reinterpret_cast<std::byte*>(a.plane + std::int64_t(slot) * a.slot_stride + a.aux_offset);
     auto* aux_tokens = reinterpret_cast<std::int32_t*>(aux);
-    if (threadIdx.x < 2) {
+    if (a.tokens_too && threadIdx.x < 2) {
         if constexpr (Store) {
             aux_tokens[threadIdx.x] = a.tokens[2 * slot + threadIdx.x];
         } else {
@@ -53,7 +55,7 @@ __global__ void state_sync_kernel(SyncArgs a) {
         }
     }
     auto* aux_pos = reinterpret_cast<std::int32_t*>(aux + kAuxKeys + kTailKeyB * a.bound_layers);
-    for (int l = 0; l < a.layers; ++l) {
+    for (int l = a.layer_begin; l < a.layer_end; ++l) {
         std::byte* layer = a.tails + std::size_t(l) * a.layer_bytes;
         auto* keys       = reinterpret_cast<std::uint32_t*>(layer + std::size_t(row) * kTailKeyB);
         auto* aux_keys   = reinterpret_cast<std::uint32_t*>(aux + kAuxKeys + kTailKeyB * l);
@@ -346,7 +348,7 @@ namespace {
 
 template <bool Store>
 void state_sync(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                std::int32_t axes, cudaStream_t stream) {
+                std::int32_t axes, bool mtp, cudaStream_t stream) {
     auto& state = qwen4_runtime_state();
     if (state.conv_history.data == nullptr || state.token_history.data == nullptr) {
         throw std::logic_error("Qwen4 state is unbound");
@@ -367,8 +369,10 @@ void state_sync(const std::int32_t* slots, const Tensor& rows, std::int32_t sequ
     a.layer_bytes  = state.tail_layer_bytes;
     a.key_bytes    = (std::size_t(128) * 4 * rows_n * 2 + 255) & ~std::size_t(255);
     a.pos_bytes    = (std::size_t(3) * rows_n * 4 + 255) & ~std::size_t(255);
-    a.layers       = a.tails != nullptr ? state.trunk_layers : 0;
     a.bound_layers = static_cast<int>(state.tail_keys.size());
+    a.layer_begin  = mtp ? state.trunk_layers : 0;
+    a.layer_end    = a.tails == nullptr ? a.layer_begin : mtp ? a.bound_layers : state.trunk_layers;
+    a.tokens_too   = !mtp;
     a.axes         = axes;
     state_sync_kernel<Store><<<sequences, 256, 0, stream>>>(a);
     CUDA_CHECK(cudaGetLastError());
@@ -377,13 +381,13 @@ void state_sync(const std::int32_t* slots, const Tensor& rows, std::int32_t sequ
 } // namespace
 
 void qwen4_state_load(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                      cudaStream_t stream) {
-    state_sync<false>(slots, rows, sequences, 3, stream);
+                      cudaStream_t stream, bool mtp) {
+    state_sync<false>(slots, rows, sequences, 3, mtp, stream);
 }
 
 void qwen4_state_store(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                       std::int32_t axes, cudaStream_t stream) {
-    state_sync<true>(slots, rows, sequences, axes, stream);
+                       std::int32_t axes, cudaStream_t stream, bool mtp) {
+    state_sync<true>(slots, rows, sequences, axes, mtp, stream);
 }
 
 void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bias, Tensor& g,
