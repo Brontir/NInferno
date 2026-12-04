@@ -1421,6 +1421,46 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Open: kept as the correct form; next, the row group's slices as a thread-block
   cluster reducing through distributed shared memory (sm_90+, the ticket below it), and 4x the up
   kernel's warps (a warp a gate row, the stream sum through shared memory).
+- **Round 2 (orchestrator targets, Q8_0 a mix: <= 4.5 us at T 1, <= 6 us at T 8).**
+  - Step 1, tensor-core forms (`down_mma_kernel`, `up_mma_kernel`: weight codes as exact BF16
+    MMA operands, the activation as hi + lo BF16, the row group's 16 slices reduced through
+    distributed shared memory in a 16-CTA cluster on sm_90 on, the ticket below). Process breach:
+    run before its prediction was written. Measured (same bench, 5090): T 1 / 2 / 4 / 8 / 16: 6.49 /
+    7.23 / 7.50 / 9.03 / 14.86 us a mix. ncu (cold, T 1 / 8): down 6.6 / 9.8 us, up 5.4 / 6.2 us;
+    the up kernel issues ~2.6 k instructions a warp at one warp a scheduler (128 CTAs x 4 warps).
+  - Step 2 (prediction frozen before its run): decode every weight fragment into its BF16 MMA
+    words and scales before the programmatic wait, so only the activation loads, the MMAs and the
+    epilogue follow it. Predicted chain: T 1 5.0-5.8 us, T 8 7.0-8.0 us a mix. Accept below 5.8 /
+    8.0; above 6.2 at T 1 refutes "decode after the wait is the post-wait cost".
+  - Step 2 measured: T 1 / 8 6.86 / 9.15 us a mix: refuted (no gain). The law found instead
+    (same bench, one kernel type alone in the chain): up alone 3.41 us at T 1, 1.68 us with every
+    instruction after the programmatic wait removed (1.33 us its DRAM bound): the time after the
+    wait, serial from kernel to kernel, is the cost, not the weight stream (a bare dependent hop
+    is 0.47 us on this card, `hop.cu`). The cluster reduction is worth 1.7-2.0 us (ticket in its
+    place: 8.56 / 10.88); triggering after the wait instead of before costs 1.6-1.9 us.
+  - Step 3 (prediction frozen before its run): shorten the post-wait path. Each lane reads its own
+    B operands from L2 and applies the entry update in registers (no shared staging, no barrier);
+    the cluster pushes each partial to its owner rank's shared memory (one cluster barrier, no
+    trailing one); the up kernel splits K over 4 warps (512 CTAs, 4x the warps). Predicted chain:
+    T 1 5.0-5.8 us, T 8 6.0-7.5 us a mix.
+  - Step 3 measured: T 1 / 8 7.80 / 10.48 us a mix: refuted (worse; up alone 3.56, down alone
+    4.10 against step 2's 3.41 / 3.70). Truncating the up kernel after the wait: the L2 loads
+    alone add 1.05 us at T 1 (the chain then 2.73 us), the MMAs 0.46, the epilogue 0.37: loads
+    after the wait run at the loaded latency of a bus the next kernels' weight streams fill.
+    Triggering the next launch only after the weights arrived changed nothing (7.77).
+  - Step 4 (prediction frozen before its run): step 2's kernels with step 3's push reduction only
+    (one cluster barrier, the owner reads its own memory). Predicted T 1 6.0-6.5, T 8 8.3-8.8.
+  - Step 4 measured: T 1 / 8 7.21-7.33 / 9.99-10.04 against step 2's 6.94 / 9.08-9.11 re-measured
+    beside it: refuted (remote stores before the barrier cost more than remote reads after it).
+  - Kept: step 2's form (tensor cores, decode before the wait, the cluster reduction with remote
+    reads). T 1 / 2 / 4 / 8 / 16: 6.49-6.94 / 7.30 / 7.60 / 9.1 / 15.4 us a mix: the targets (4.5 /
+    6.0) are not met. The binding term is serial latency after each programmatic wait (an L2 load
+    of the previous kernel's output at the loaded bus, the MMAs, the reduction, the hop), about
+    3.5 us a kernel against a 1.35 us weight stream; the weight bytes are not the bound.
+  - Per-width form (fused against linear(down) + linear(up) with the entry/norm, SiLU and gate-mix
+    kernels; same chain; `--form`): RTX 5090 fused 6.86 / 7.30 / 7.60 / 9.15 / 15.4 against
+    unfused 18.4 / 18.6 / 18.9 / 19.2 / 20.8 at T 1 / 2 / 4 / 8 / 16. Fused at every T <= 16 on
+    every class (detail::qwen4_hc_form); sm_89 measured fused and the linears alone only (above).
 
 ### AC. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus

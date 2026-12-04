@@ -8,6 +8,7 @@
 #include "ops/direct_bf16_weight.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
+#include "ops/qwen4_hc/qwen4_hc_forms.h"
 
 #include <cmath>
 #include <cstdint>
@@ -216,12 +217,18 @@ struct Pair {
 
 // One mix call against the oracle. `ticket_page`: a workspace arena with its own ticket page (the
 // program's), else a view over a plain buffer (the op zeroes its tickets in stream order).
+// `form`: the Op's own choice for the width, or one form forced (both run at every width).
+enum class Form { Auto, Fused, Unfused };
+
 int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
-             bool ticket_page = true) {
+             bool ticket_page = true, Form form = Form::Auto) {
     const std::string label =
         std::string("qwen4_hc_mix ") + entry_name(kind) + " down=" + qname(w.down.weight.qtype) +
         " up=" + qname(w.up.weight.qtype) + " rows=" + std::to_string(w.down.n) +
-        " T=" + std::to_string(tokens) + (ticket_page ? "" : " no-page");
+        " T=" + std::to_string(tokens) + (ticket_page ? "" : " no-page") +
+        (form == Form::Fused     ? " fused"
+         : form == Form::Unfused ? " unfused"
+                                 : "");
     const Inputs in    = make_inputs(kind, tokens, rms(w.down.dense), seed);
     const Expected ref = oracle(kind, in, w.down, w.up, tokens);
     const bool inject  = w.down.n > Lr;
@@ -249,11 +256,18 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
     DeviceArena& arena = ticket_page ? owning : view;
     // Twice: the second call proves the tickets were left at zero.
     for (int rep = 0; rep < 2; ++rep) {
-        ops::qwen4_hc_mix(entry, weights, kEps, ops::LinearPolicy::A16Only, out, arena, nullptr);
+        const auto f = form == Form::Fused     ? ops::detail::Qwen4HcForm::Fused
+                       : form == Form::Unfused ? ops::detail::Qwen4HcForm::Unfused
+                                               : ops::detail::qwen4_hc_form(tokens);
+        ops::detail::qwen4_hc_mix_form(f, entry, weights, kEps, ops::LinearPolicy::A16Only, out,
+                                       arena, nullptr);
     }
     cuda_synchronize();
 
-    const bool fused = tokens <= ops::kQwen4HcFusedMaxTokens;
+    const auto taken = form == Form::Fused     ? ops::detail::Qwen4HcForm::Fused
+                       : form == Form::Unfused ? ops::detail::Qwen4HcForm::Unfused
+                                               : ops::detail::qwen4_hc_form(tokens);
+    const bool fused = taken == ops::detail::Qwen4HcForm::Fused;
     int failures     = 0;
     const auto got_res =
         from_device_f32(kind == Qwen4HcEntry::Plain ? d_res : d_out_res, ref.residual.size());
@@ -453,6 +467,11 @@ int main() {
             failures += mix_case(q8, Qwen4HcEntry::Combine, t, 1000 + t);
         }
         failures += mix_case(q8, Qwen4HcEntry::Combine, 4, 77, /*ticket_page*/ false);
+        // Both forms at decode widths, whichever the Op takes there.
+        for (int t : {1, 4, 8, 16}) {
+            failures += mix_case(q8, Qwen4HcEntry::Combine, t, 1100 + t, true, Form::Fused);
+            failures += mix_case(q8, Qwen4HcEntry::Combine, t, 1200 + t, true, Form::Unfused);
+        }
         for (int t : {1, 8, 17}) { failures += mix_case(q8, Qwen4HcEntry::Init, t, 2000 + t); }
         for (int t : {2, 17}) { failures += mix_case(q8, Qwen4HcEntry::Widen, t, 3000 + t); }
         for (int t : {3, 17}) { failures += mix_case(q8, Qwen4HcEntry::Plain, t, 4000 + t); }

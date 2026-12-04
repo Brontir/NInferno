@@ -15,14 +15,21 @@
 // Prefill (T > 16): entry_norm_kernel (R', 1/rms, BF16 xn), linear(down), lo_inject_kernel,
 // linear(up), gate_mix_kernel.
 #include "ninferno/ops/qwen4_hc.h"
+#include "ops/qwen4_hc/qwen4_hc_forms.h"
 
 #include "core/device.h" // CUDA_CHECK
+#include "core/device_class.h"
 #include "core/pdl.cuh"
+#include "ops/common/mma.cuh"
 
 #include <cuda_bf16.h>
+#include <cooperative_groups.h>
 #include <cuda_fp16.h>
 
 #include <algorithm>
+#include <map>
+#include <mutex>
+#include <utility>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -499,6 +506,528 @@ __global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Tensor-core forms (sm_80 on): the same two kernels with the products on mma.sync m16n8k16 BF16
+// (FP32 accumulation). The weight's integer codes (or BF16 words) are exact BF16 operands; each
+// scale multiplies its MMA's FP32 result. The activation is split into hi + lo BF16 halves (two
+// MMAs), so it is represented to 2^-16 relative. A warp's MMA pair covers a 32-value chunk of K:
+// lane (g, q) = (lane / 4, lane % 4) feeds logical K values c + 16 h + 4 q .. + 3 of MMA h to the
+// physical slots 2q, 2q + 1, 2q + 8, 2q + 9 (A and B permuted alike, so the product is the
+// chunk's dot). Every product is one MMA instruction a 16 x 8 x 16 block: the decode of a weight,
+// not the columns, sets the instruction count, so T 1-16 cost alike.
+
+namespace cg = cooperative_groups;
+
+template <Fmt F>
+struct MHead {}; // per row and superblock (ggml formats)
+
+template <>
+struct MHead<Fmt::Q4K> {
+    uint4 head;
+};
+
+template <>
+struct MHead<Fmt::Q5K> {
+    uint4 head;
+};
+
+template <>
+struct MHead<Fmt::Q6K> {
+    unsigned d;
+};
+
+template <Fmt F>
+struct MChunk;
+
+template <>
+struct MChunk<Fmt::Q8> {
+    unsigned q[2];
+    unsigned s;
+};
+
+template <>
+struct MChunk<Fmt::Bf16> {
+    uint2 v[2];
+};
+
+template <>
+struct MChunk<Fmt::Q4K> {
+    unsigned q[2];
+};
+
+template <>
+struct MChunk<Fmt::Q5K> {
+    unsigned q[2], h[2];
+};
+
+template <>
+struct MChunk<Fmt::Q6K> {
+    unsigned ql[2], qh[2], sc;
+};
+
+template <Fmt F>
+__device__ __forceinline__ MHead<F> load_mhead(const WRef& w, int row, int k) {
+    MHead<F> r{};
+    if constexpr (F == Fmt::Q4K || F == Fmt::Q5K) {
+        constexpr int bb = F == Fmt::Q4K ? 144 : 176;
+        r.head =
+            __ldg(reinterpret_cast<const uint4*>(w.codes + row * w.row_stride + (k >> 8) * bb));
+    } else if constexpr (F == Fmt::Q6K) {
+        r.d = __ldg(reinterpret_cast<const unsigned short*>(w.scales) +
+                    static_cast<long long>(row) * w.blocks + (k >> 8));
+    }
+    return r;
+}
+
+// The chunk of 32 K values at kc (a multiple of 32) of one row, lane quad position q.
+template <Fmt F>
+__device__ __forceinline__ MChunk<F> load_mchunk(const WRef& w, int row, int kc, int q) {
+    MChunk<F> r{};
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+        const int k = kc + 16 * h + 4 * q;
+        if constexpr (F == Fmt::Q8) {
+            r.q[h] = __ldg(reinterpret_cast<const unsigned*>(w.codes + row * w.row_stride + k));
+        } else if constexpr (F == Fmt::Bf16) {
+            r.v[h] = __ldg(reinterpret_cast<const uint2*>(w.codes + row * w.row_stride + 2LL * k));
+        } else if constexpr (F == Fmt::Q4K || F == Fmt::Q5K) {
+            constexpr int bb      = F == Fmt::Q4K ? 144 : 176;
+            constexpr int qoff    = F == Fmt::Q4K ? 16 : 48;
+            const std::uint8_t* b = w.codes + row * w.row_stride + (kc >> 8) * bb;
+            const int sb = (kc & 255) >> 5, l = 16 * h + 4 * q;
+            r.q[h] = __ldg(reinterpret_cast<const unsigned*>(b + qoff + (sb >> 1) * 32 + l));
+            if constexpr (F == Fmt::Q5K) {
+                r.h[h] = __ldg(reinterpret_cast<const unsigned*>(b + 16 + l));
+            }
+        } else {
+            const long long blk   = static_cast<long long>(row) * w.blocks + (kc >> 8);
+            const std::uint8_t* c = w.codes + blk * 192;
+            const int p = kc & 255, half = p >> 7, qq = (p & 127) >> 5, l = 16 * h + 4 * q;
+            r.ql[h] = __ldg(reinterpret_cast<const unsigned*>(c + 64 * half + 32 * (qq & 1) + l));
+            r.qh[h] = __ldg(reinterpret_cast<const unsigned*>(c + 128 + 32 * half + l));
+        }
+    }
+    if constexpr (F == Fmt::Q8) {
+        r.s = __ldg(reinterpret_cast<const unsigned short*>(w.scales) +
+                    static_cast<long long>(row) * w.blocks + (kc >> 5));
+    } else if constexpr (F == Fmt::Q6K) {
+        const long long blk = static_cast<long long>(row) * w.blocks + (kc >> 8);
+        const int p         = kc & 255;
+        r.sc = __ldg(reinterpret_cast<const unsigned short*>(w.high + blk * 16 + 8 * (p >> 7) +
+                                                             2 * ((p & 127) >> 5)));
+    }
+    return r;
+}
+
+__device__ __forceinline__ unsigned bf16_pair(float lo, float hi) {
+    const __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);
+    return *reinterpret_cast<const unsigned*>(&v);
+}
+
+// MMA h's A words of a row (values 0, 1 and 2, 3 of the lane's four), its scale and min.
+template <Fmt F>
+__device__ __forceinline__ void moperands(const MHead<F>& hd, const MChunk<F>& ck, int kc, int h,
+                                          unsigned& w01, unsigned& w23, float& scale, float& minv) {
+    minv = 0.0F;
+    if constexpr (F == Fmt::Q8) {
+        const unsigned q = ck.q[h];
+        const auto b     = [&](int j) {
+            return static_cast<float>(static_cast<signed char>((q >> (8 * j)) & 0xffU));
+        };
+        w01   = bf16_pair(b(0), b(1));
+        w23   = bf16_pair(b(2), b(3));
+        scale = half_word(ck.s);
+    } else if constexpr (F == Fmt::Bf16) {
+        w01   = ck.v[h].x;
+        w23   = ck.v[h].y;
+        scale = 1.0F;
+    } else if constexpr (F == Fmt::Q4K || F == Fmt::Q5K) {
+        const int sb = (kc & 255) >> 5, shift = (sb & 1) * 4;
+        float sc, m;
+        kq_scale_min(hd.head, sb, sc, m);
+        const auto code = [&](int j) {
+            unsigned c = ((ck.q[h] >> (8 * j)) >> shift) & 0xfU;
+            if constexpr (F == Fmt::Q5K) { c |= (((ck.h[h] >> (8 * j)) >> sb) & 1U) << 4; }
+            return static_cast<float>(c);
+        };
+        w01   = bf16_pair(code(0), code(1));
+        w23   = bf16_pair(code(2), code(3));
+        scale = half_word(hd.head.x) * sc;
+        minv  = half_word(hd.head.x >> 16) * m;
+    } else {
+        const int qq    = ((kc & 255) & 127) >> 5;
+        const auto code = [&](int j) {
+            const unsigned l  = (ck.ql[h] >> (8 * j)) & 0xffU;
+            const unsigned lo = (qq >= 2 ? l >> 4 : l) & 0xfU;
+            const unsigned hi = ((ck.qh[h] >> (8 * j)) >> (2 * qq)) & 3U;
+            return static_cast<float>(static_cast<int>(lo | (hi << 4)) - 32);
+        };
+        w01   = bf16_pair(code(0), code(1));
+        w23   = bf16_pair(code(2), code(3));
+        scale = half_word(hd.d) *
+                static_cast<float>(static_cast<signed char>((ck.sc >> (8 * h)) & 0xffU));
+    }
+}
+
+__host__ __device__ constexpr bool has_min(Fmt f) { return f == Fmt::Q4K || f == Fmt::Q5K; }
+
+__host__ __device__ constexpr bool split_scale(Fmt f) {
+    return f == Fmt::Q6K;
+} // a scale per 16 values
+
+// One chunk's contribution of rows g and g + 8 to the lane's accumulators acc[nt][4] (C layout),
+// the activation at act (BF16 hi plane, lo plane `plane` elements later), row pitch `pitch`
+// elements, the chunk at column kl; asum: the chunk's activation sums by column (min formats).
+// A chunk's A words of rows g and g + 8 (MMA layout), their scales and mins, decoded once.
+struct MDec {
+    unsigned a[2][4];
+    float sa[2], sb[2], ma, mb;
+};
+
+template <Fmt F>
+__device__ __forceinline__ MDec mdecode(const MHead<F>& ha, const MHead<F>& hb, const MChunk<F>& ca,
+                                        const MChunk<F>& cb, int kc) {
+    MDec d;
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+        moperands<F>(ha, ca, kc, h, d.a[h][0], d.a[h][2], d.sa[h], d.ma);
+        moperands<F>(hb, cb, kc, h, d.a[h][1], d.a[h][3], d.sb[h], d.mb);
+    }
+    return d;
+}
+
+// One decoded chunk's contribution to the lane's accumulators acc[nt][4] (C layout): the
+// activation at act (BF16 hi plane, the lo plane `plane` elements later), row pitch `pitch`
+// elements, the chunk at column kl; asum: the chunk's activation sums by column (min formats).
+template <Fmt F, int NT>
+__device__ __forceinline__ void mma_chunk(const MDec& d, const __nv_bfloat16* act, int pitch,
+                                          int plane, int kl, const float* asum, int asum_pitch,
+                                          int lane, float (&acc)[NT][4]) {
+    const int g = lane >> 2, q = lane & 3;
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+        const __nv_bfloat16* row = act + (nt * 8 + g) * pitch + kl + 4 * q;
+        float c[2][4]            = {};
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const uint2 bh = *reinterpret_cast<const uint2*>(row + 16 * h);
+            const uint2 bl = *reinterpret_cast<const uint2*>(row + plane + 16 * h);
+            float* cc      = c[split_scale(F) ? h : 0];
+            mma_bf16_full_range(cc[0], cc[1], cc[2], cc[3], d.a[h][0], d.a[h][1], d.a[h][2],
+                                d.a[h][3], bh.x, bh.y);
+            mma_bf16_full_range(cc[0], cc[1], cc[2], cc[3], d.a[h][0], d.a[h][1], d.a[h][2],
+                                d.a[h][3], bl.x, bl.y);
+        }
+#pragma unroll
+        for (int h = 0; h < (split_scale(F) ? 2 : 1); ++h) {
+            acc[nt][0] = fmaf(d.sa[h], c[h][0], acc[nt][0]);
+            acc[nt][1] = fmaf(d.sa[h], c[h][1], acc[nt][1]);
+            acc[nt][2] = fmaf(d.sb[h], c[h][2], acc[nt][2]);
+            acc[nt][3] = fmaf(d.sb[h], c[h][3], acc[nt][3]);
+        }
+        if constexpr (has_min(F)) {
+            const float s0 = asum[(nt * 8 + 2 * q) * asum_pitch];
+            const float s1 = asum[(nt * 8 + 2 * q + 1) * asum_pitch];
+            acc[nt][0] -= d.ma * s0;
+            acc[nt][1] -= d.ma * s1;
+            acc[nt][2] -= d.mb * s0;
+            acc[nt][3] -= d.mb * s1;
+        }
+    }
+}
+
+constexpr int kMRows    = 32;  // down rows a CTA (two m16 tiles)
+constexpr int kMSlice   = 512; // down K values a CTA
+constexpr int kMPitch   = kMSlice + 16;
+constexpr int kMChunks  = kMSlice / 32;
+constexpr int kMCluster = 16; // the slices of a row group at H 2048: one cluster
+
+// The down projection on tensor cores. A CTA: 32 rows x one 512-value K slice, 8 warps (warp w:
+// m tile w & 1, chunks 4 (w >> 1) .. + 3). Cluster: the row group's 16 slices reduce through
+// distributed shared memory (rank j sums rows 2j, 2j + 1); else the last-CTA ticket.
+template <Fmt F, int TB, bool kCluster>
+__global__ void __launch_bounds__(kThreads) down_mma_kernel(DownParams p) {
+    constexpr int NT = TB > 8 ? 2 : 1, NB = 8 * NT;
+    __shared__ __align__(16) __nv_bfloat16 act[2][NB][kMPitch];
+    __shared__ float asum[NB][kMChunks];
+    __shared__ float red[4][kMRows][NB];
+    __shared__ float part_s[kMRows][NB];
+    __shared__ float ss_s[NB];
+    __shared__ float warp_ss[kThreads / 32][TB];
+    __shared__ float rstd_s[S][TB];
+    __shared__ int last;
+    const int rg = blockIdx.x, split = blockIdx.y, splits = gridDim.y;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int g = lane >> 2, q = lane & 3;
+    const int k_base = split * kMSlice;
+    const int row0   = rg * kMRows;
+    const int K      = S * p.hidden;
+    const int mt = warp & 1, kq = warp >> 1;
+    const int ra = min(row0 + mt * 16 + g, p.n - 1), rb = min(row0 + mt * 16 + g + 8, p.n - 1);
+
+    const MHead<F> ha = load_mhead<F>(p.w, ra, k_base + kq * 128);
+    const MHead<F> hb = load_mhead<F>(p.w, rb, k_base + kq * 128);
+    MChunk<F> ca[4], cb[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        ca[i] = load_mchunk<F>(p.w, ra, k_base + (kq * 4 + i) * 32, q);
+        cb[i] = load_mchunk<F>(p.w, rb, k_base + (kq * 4 + i) * 32, q);
+    }
+    pdl::trigger_dependents();
+    // The weight fragments decoded under the previous kernel's tail, then the wait.
+    MDec dec[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        dec[i] = mdecode<F>(ha, hb, ca[i], cb[i], k_base + (kq * 4 + i) * 32);
+    }
+    pdl::wait_for_dependencies();
+
+    // The entry update of the slice (two values a thread), squares, gamma * R' split hi / lo.
+    const int stream = k_base / p.hidden;
+    const int k      = k_base + 2 * tid;
+    const float2 gm  = *reinterpret_cast<const float2*>(p.gamma + k);
+    float2 r[TB];
+    switch (p.entry) {
+    case static_cast<int>(Qwen4HcEntry::Combine):
+        stage_entry<static_cast<int>(Qwen4HcEntry::Combine), TB>(p, k, stream, r);
+        break;
+    case static_cast<int>(Qwen4HcEntry::Init):
+        stage_entry<static_cast<int>(Qwen4HcEntry::Init), TB>(p, k, stream, r);
+        break;
+    case static_cast<int>(Qwen4HcEntry::Widen):
+        stage_entry<static_cast<int>(Qwen4HcEntry::Widen), TB>(p, k, stream, r);
+        break;
+    default:
+        stage_entry<static_cast<int>(Qwen4HcEntry::Plain), TB>(p, k, stream, r);
+        break;
+    }
+    float ss[TB];
+#pragma unroll
+    for (int t = 0; t < NB; ++t) {
+        float2 a = make_float2(0.0F, 0.0F);
+        if (t < TB) {
+            const int tc   = t < TB ? t : 0;
+            const bool on  = t < p.tokens;
+            const float2 v = r[tc];
+            if (on && p.res_out != nullptr && rg == 0) {
+                *reinterpret_cast<float2*>(p.res_out + static_cast<long long>(t) * K + k) = v;
+            }
+            ss[tc] = on ? fmaf(v.x, v.x, v.y * v.y) : 0.0F;
+            if (on) { a = make_float2(v.x * gm.x, v.y * gm.y); }
+        }
+        const float hx                                    = __bfloat162float(__float2bfloat16(a.x));
+        const float hy                                    = __bfloat162float(__float2bfloat16(a.y));
+        *reinterpret_cast<unsigned*>(&act[0][t][2 * tid]) = bf16_pair(hx, hy);
+        *reinterpret_cast<unsigned*>(&act[1][t][2 * tid]) = bf16_pair(a.x - hx, a.y - hy);
+        if constexpr (has_min(F)) {
+            float s = a.x + a.y;
+#pragma unroll
+            for (int o = 8; o > 0; o >>= 1) { s += __shfl_xor_sync(0xffffffffU, s, o); }
+            if ((lane & 15) == 0) { asum[t][tid >> 4] = s; }
+        }
+    }
+    {
+        const float v = reduce_scatter<TB>(ss, lane);
+        if (lane < TB) { warp_ss[warp][lane] = v; }
+    }
+    __syncthreads();
+    if (tid < NB) {
+        float sum = 0.0F;
+        if (tid < TB) {
+#pragma unroll
+            for (int w = 0; w < kThreads / 32; ++w) { sum += warp_ss[w][tid]; }
+        }
+        ss_s[tid] = sum;
+    }
+
+    float acc[NT][4] = {};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int kl = (kq * 4 + i) * 32;
+        mma_chunk<F, NT>(dec[i], &act[0][0][0], kMPitch, NB * kMPitch, kl, &asum[0][kq * 4 + i],
+                         kMChunks, lane, acc);
+    }
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+        const int t0                     = nt * 8 + 2 * q;
+        red[kq][mt * 16 + g][t0]         = acc[nt][0];
+        red[kq][mt * 16 + g][t0 + 1]     = acc[nt][1];
+        red[kq][mt * 16 + g + 8][t0]     = acc[nt][2];
+        red[kq][mt * 16 + g + 8][t0 + 1] = acc[nt][3];
+    }
+    __syncthreads();
+    for (int idx = tid; idx < kMRows * NB; idx += kThreads) {
+        const int rr = idx / NB, t = idx % NB;
+        part_s[rr][t] = red[0][rr][t] + red[1][rr][t] + red[2][rr][t] + red[3][rr][t];
+    }
+    const int per_stream = p.hidden / kMSlice;
+
+    if constexpr (kCluster) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+        cg::cluster_group cluster = cg::this_cluster();
+        const int rank            = static_cast<int>(cluster.block_rank());
+        cluster.sync();
+        if (tid < S * TB) {
+            const int s = tid / TB, t = tid % TB;
+            float sum = 0.0F;
+            for (int j = 0; j < per_stream; ++j) {
+                sum += cluster.map_shared_rank(&ss_s[0], s * per_stream + j)[t];
+            }
+            const float rs = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
+            rstd_s[s][t]   = rs;
+            if (rg == 0 && rank == 0 && t < p.tokens) { p.rstd[t * S + s] = rs; }
+        }
+        __syncthreads();
+        constexpr int rows_per_rank = kMRows / kMCluster;
+        if (tid < rows_per_rank * TB) {
+            const int rr = rank * rows_per_rank + tid / TB, t = tid % TB, n = row0 + rr;
+            if (n < p.n && t < p.tokens) {
+                float y = 0.0F;
+                for (int j = 0; j < kMCluster; ++j) {
+                    y = fmaf(rstd_s[j / per_stream][t],
+                             cluster.map_shared_rank(&part_s[0][0], j)[rr * NB + t], y);
+                }
+                y *= 1.0F / S;
+                if (n < L) {
+                    p.lo[t * L + n] = y * sigmoidf_(y);
+                } else {
+                    p.inject[t * S + (n - L)] = y;
+                }
+            }
+        }
+        cluster.sync();
+#endif
+    } else {
+        __syncthreads();
+        for (int idx = tid; idx < kMRows * TB; idx += kThreads) {
+            const int rr = idx / TB, t = idx % TB;
+            p.part[((rg * splits + split) * kMRows + rr) * TB + t] = part_s[rr][t];
+        }
+        if (tid < TB) { p.ss_part[(rg * splits + split) * TB + tid] = ss_s[tid]; }
+        __threadfence();
+        __syncthreads();
+        if (tid == 0) { last = atomicAdd(&p.tickets[rg], 1) == splits - 1; }
+        __syncthreads();
+        if (!last) { return; }
+        __threadfence();
+        if (tid < S * TB) {
+            const int s = tid / TB, t = tid % TB;
+            float sum = 0.0F;
+            for (int j = 0; j < per_stream; ++j) {
+                sum += __ldcg(p.ss_part + (rg * splits + s * per_stream + j) * TB + t);
+            }
+            const float rs = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
+            rstd_s[s][t]   = rs;
+            if (rg == 0 && t < p.tokens) { p.rstd[t * S + s] = rs; }
+        }
+        __syncthreads();
+        for (int idx = tid; idx < kMRows * TB; idx += kThreads) {
+            const int rr = idx / TB, t = idx % TB, n = row0 + rr;
+            if (n >= p.n || t >= p.tokens) { continue; }
+            float y = 0.0F;
+            for (int j = 0; j < splits; ++j) {
+                y = fmaf(rstd_s[j / per_stream][t],
+                         __ldcg(p.part + ((rg * splits + j) * kMRows + rr) * TB + t), y);
+            }
+            y *= 1.0F / S;
+            if (n < L) {
+                p.lo[t * L + n] = y * sigmoidf_(y);
+            } else {
+                p.inject[t * S + (n - L)] = y;
+            }
+        }
+        if (tid == 0) { p.tickets[rg] = 0; }
+    }
+}
+
+constexpr int kUpThreads = 128; // 4 warps
+constexpr int kUpMChans  = 16;  // channels a CTA: a warp's m16 tile is 4 channels
+constexpr int kUpPitch   = L + 16;
+constexpr int kUpChunks  = L / 32;
+
+// The up projection on tensor cores. A warp: one m16 tile, rows s * H + c for 4 channels c and
+// the 4 streams s (tile row i = 4 s + j), all of K = 256. The epilogue: the lane's two streams,
+// the other two from lane ^ 16, the gate times the norm, the streams' mean.
+template <Fmt F, int TB>
+__global__ void __launch_bounds__(kUpThreads) up_mma_kernel(UpParams p) {
+    constexpr int NT = TB > 8 ? 2 : 1, NB = 8 * NT;
+    __shared__ __align__(16) __nv_bfloat16 los[2][NB][kUpPitch];
+    __shared__ float lsum[NB][kUpChunks];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int g = lane >> 2, q = lane & 3;
+    const int c  = blockIdx.x * kUpMChans + warp * 4 + (g & 3);
+    const int sa = g >> 2, sb = sa + 2;
+    const int ra = sa * p.hidden + c, rb = sb * p.hidden + c;
+    const MHead<F> ha = load_mhead<F>(p.w, ra, 0);
+    const MHead<F> hb = load_mhead<F>(p.w, rb, 0);
+    MChunk<F> ca[kUpChunks], cb[kUpChunks];
+#pragma unroll
+    for (int i = 0; i < kUpChunks; ++i) {
+        ca[i] = load_mchunk<F>(p.w, ra, i * 32, q);
+        cb[i] = load_mchunk<F>(p.w, rb, i * 32, q);
+    }
+    pdl::trigger_dependents();
+    MDec dec[kUpChunks];
+#pragma unroll
+    for (int i = 0; i < kUpChunks; ++i) { dec[i] = mdecode<F>(ha, hb, ca[i], cb[i], i * 32); }
+    pdl::wait_for_dependencies();
+
+    // lo (two values a thread a column) and the epilogue's normalized inputs, loads together.
+    float2 lv[TB];
+#pragma unroll
+    for (int t = 0; t < TB; ++t) {
+        lv[t] = __ldcg(reinterpret_cast<const float2*>(
+            p.lo + static_cast<long long>(min(t, p.tokens - 1)) * L + 2 * tid));
+    }
+    const int K = S * p.hidden;
+    float xa[NT][2], xb[NT][2];
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int t = min(nt * 8 + 2 * q + j, p.tokens - 1);
+            xa[nt][j]   = __ldcg(p.res + static_cast<long long>(t) * K + ra) *
+                        __ldcg(p.rstd + t * S + sa) * p.gamma[ra];
+            xb[nt][j] = __ldcg(p.res + static_cast<long long>(t) * K + rb) *
+                        __ldcg(p.rstd + t * S + sb) * p.gamma[rb];
+        }
+    }
+#pragma unroll
+    for (int t = 0; t < NB; ++t) {
+        const float2 a = t < TB && t < p.tokens ? lv[t < TB ? t : 0] : make_float2(0.0F, 0.0F);
+        const float hx = __bfloat162float(__float2bfloat16(a.x));
+        const float hy = __bfloat162float(__float2bfloat16(a.y));
+        *reinterpret_cast<unsigned*>(&los[0][t][2 * tid]) = bf16_pair(hx, hy);
+        *reinterpret_cast<unsigned*>(&los[1][t][2 * tid]) = bf16_pair(a.x - hx, a.y - hy);
+        if constexpr (has_min(F)) {
+            float s = a.x + a.y;
+#pragma unroll
+            for (int o = 8; o > 0; o >>= 1) { s += __shfl_xor_sync(0xffffffffU, s, o); }
+            if ((lane & 15) == 0) { lsum[t][tid >> 4] = s; }
+        }
+    }
+    __syncthreads();
+
+    float acc[NT][4] = {};
+#pragma unroll
+    for (int i = 0; i < kUpChunks; ++i) {
+        mma_chunk<F, NT>(dec[i], &los[0][0][0], kUpPitch, NB * kUpPitch, i * 32, &lsum[0][i],
+                         kUpChunks, lane, acc);
+    }
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            float m = xa[nt][j] * sigmoidf_(acc[nt][j]) + xb[nt][j] * sigmoidf_(acc[nt][2 + j]);
+            m += __shfl_xor_sync(0xffffffffU, m, 16);
+            const int t = nt * 8 + 2 * q + j;
+            if (lane < 16 && t < p.tokens) {
+                p.out[static_cast<long long>(t) * p.hidden + c] = __float2bfloat16(m * (1.0F / S));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Prefill and standalone kernels.
 
 constexpr int kNormThreads = 512;
@@ -714,6 +1243,129 @@ UpFn up_fn(int tb) {
     }
 }
 
+template <Fmt F, bool C>
+DownFn down_mma_fn(int tb) {
+    switch (tb) {
+    case 1:
+        return down_mma_kernel<F, 1, C>;
+    case 2:
+        return down_mma_kernel<F, 2, C>;
+    case 4:
+        return down_mma_kernel<F, 4, C>;
+    case 8:
+        return down_mma_kernel<F, 8, C>;
+    default:
+        return down_mma_kernel<F, 16, C>;
+    }
+}
+
+template <Fmt F>
+UpFn up_mma_fn(int tb) {
+    switch (tb) {
+    case 1:
+        return up_mma_kernel<F, 1>;
+    case 2:
+        return up_mma_kernel<F, 2>;
+    case 4:
+        return up_mma_kernel<F, 4>;
+    case 8:
+        return up_mma_kernel<F, 8>;
+    default:
+        return up_mma_kernel<F, 16>;
+    }
+}
+
+template <bool C>
+DownFn down_mma_for(Fmt f, int tb) {
+    switch (f) {
+    case Fmt::Q8:
+        return down_mma_fn<Fmt::Q8, C>(tb);
+    case Fmt::Bf16:
+        return down_mma_fn<Fmt::Bf16, C>(tb);
+    case Fmt::Q4K:
+        return down_mma_fn<Fmt::Q4K, C>(tb);
+    case Fmt::Q5K:
+        return down_mma_fn<Fmt::Q5K, C>(tb);
+    default:
+        return down_mma_fn<Fmt::Q6K, C>(tb);
+    }
+}
+
+UpFn up_mma_for(Fmt f, int tb) {
+    switch (f) {
+    case Fmt::Q8:
+        return up_mma_fn<Fmt::Q8>(tb);
+    case Fmt::Bf16:
+        return up_mma_fn<Fmt::Bf16>(tb);
+    case Fmt::Q4K:
+        return up_mma_fn<Fmt::Q4K>(tb);
+    case Fmt::Q5K:
+        return up_mma_fn<Fmt::Q5K>(tb);
+    default:
+        return up_mma_fn<Fmt::Q6K>(tb);
+    }
+}
+
+// Whether `rgs` clusters of a row group's 16 slices are resident at once on this device (a device
+// fact: the cluster form is taken only where every row group runs in one wave).
+bool clusters_fit(DownFn fn, int rgs) {
+    static std::mutex mutex;
+    static std::map<std::pair<int, DownFn>, bool> known;
+    int device = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    const std::lock_guard<std::mutex> lock(mutex);
+    const auto key = std::make_pair(device * 64 + rgs, fn);
+    if (const auto it = known.find(key); it != known.end()) { return it->second; }
+    bool fits =
+        cudaFuncSetAttribute(fn, cudaFuncAttributeNonPortableClusterSizeAllowed, 1) == cudaSuccess;
+    if (fits) {
+        cudaLaunchConfig_t config{};
+        config.gridDim  = dim3(rgs, kMCluster);
+        config.blockDim = dim3(kThreads);
+        cudaLaunchAttribute attribute{};
+        attribute.id               = cudaLaunchAttributeClusterDimension;
+        attribute.val.clusterDim.x = 1;
+        attribute.val.clusterDim.y = kMCluster;
+        attribute.val.clusterDim.z = 1;
+        config.attrs               = &attribute;
+        config.numAttrs            = 1;
+        int clusters               = 0;
+        fits = cudaOccupancyMaxActiveClusters(&clusters, fn, &config) == cudaSuccess &&
+               clusters >= rgs;
+    }
+    (void)cudaGetLastError();
+    known.emplace(key, fits);
+    return fits;
+}
+
+// A launch with the programmatic-dependent attribute where the device has it, and a cluster of
+// `cluster_y` CTAs along y when not 0.
+template <class P>
+void launch_decode(void (*fn)(P), dim3 grid, dim3 block, int cluster_y, cudaStream_t stream,
+                   const P& params) {
+    cudaLaunchAttribute attributes[2]{};
+    unsigned count = 0;
+    if (pdl::supported()) {
+        attributes[count].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+        attributes[count].val.programmaticStreamSerializationAllowed = 1;
+        ++count;
+    }
+    if (cluster_y > 0) {
+        attributes[count].id               = cudaLaunchAttributeClusterDimension;
+        attributes[count].val.clusterDim.x = 1;
+        attributes[count].val.clusterDim.y = static_cast<unsigned>(cluster_y);
+        attributes[count].val.clusterDim.z = 1;
+        ++count;
+    }
+    cudaLaunchConfig_t config{};
+    config.gridDim  = grid;
+    config.blockDim = block;
+    config.stream   = stream;
+    config.attrs    = count > 0 ? attributes : nullptr;
+    config.numAttrs = count;
+    CUDA_CHECK(cudaLaunchKernelEx(&config, fn, params));
+}
+
 DownFn down_kernel_for(Fmt f, int tb) {
     switch (f) {
     case Fmt::Q8:
@@ -751,11 +1403,14 @@ struct DecodeSizes {
 };
 
 DecodeSizes decode_sizes(int hidden, int n, int tokens) {
-    const int tb = token_bucket(tokens), rgs = (n + kDownRows - 1) / kDownRows;
-    const int splits = S * hidden / kDownSlice;
-    return {round256(sizeof(float) * rgs * splits * kDownRows * tb),
-            round256(sizeof(float) * rgs * splits * tb), round256(sizeof(float) * L * tokens),
-            round256(sizeof(float) * S * tokens), round256(sizeof(int) * kMaxRowGroups)};
+    const int tb = token_bucket(tokens), splits = S * hidden / kDownSlice;
+    // the partials of either geometry: 20-row groups (FMA form) or 32-row groups (MMA form)
+    const int rows =
+        std::max((n + kDownRows - 1) / kDownRows * kDownRows, (n + kMRows - 1) / kMRows * kMRows);
+    return {round256(sizeof(float) * rows * splits * tb),
+            round256(sizeof(float) * ((n + kDownRows - 1) / kDownRows) * splits * tb),
+            round256(sizeof(float) * L * tokens), round256(sizeof(float) * S * tokens),
+            round256(sizeof(int) * kMaxRowGroups)};
 }
 
 struct PrefillSizes {
@@ -833,21 +1488,22 @@ std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden, const Weight& down
     const DecodeSizes d =
         decode_sizes(hidden, n, std::min<int>(max_tokens, kQwen4HcFusedMaxTokens));
     std::size_t bytes = d.part + d.ss + d.lo + d.rstd + d.tickets + kSlack;
-    if (max_tokens > kQwen4HcFusedMaxTokens) {
-        const PrefillSizes p = prefill_sizes(hidden, n, max_tokens);
-        const std::size_t lin =
-            std::max(linear_workspace_capacity_bytes(down.qtype, down.n, down.k, policy,
-                                                     kQwen4HcFusedMaxTokens + 1, max_tokens),
-                     linear_workspace_capacity_bytes(up.qtype, up.n, up.k, policy,
-                                                     kQwen4HcFusedMaxTokens + 1, max_tokens));
+    {
+        // the unfused form at any width (detail::qwen4_hc_form decides it per width)
+        const PrefillSizes p  = prefill_sizes(hidden, n, max_tokens);
+        const std::size_t lin = std::max(
+            linear_workspace_capacity_bytes(down.qtype, down.n, down.k, policy, 1, max_tokens),
+            linear_workspace_capacity_bytes(up.qtype, up.n, up.k, policy, 1, max_tokens));
         bytes = std::max(bytes, p.xn + p.y + p.lo + p.gate + p.rstd + lin + kSlack);
     }
     return bytes;
 }
 
-void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,
-                  LinearPolicy policy, Qwen4HcMixOutputs& out, WorkspaceArena& workspace,
-                  cudaStream_t stream) {
+namespace detail {
+
+void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
+                       const Qwen4HcMixWeights& weights, float eps, LinearPolicy policy,
+                       Qwen4HcMixOutputs& out, WorkspaceArena& workspace, cudaStream_t stream) {
     int hidden = 0, tokens = 0, inject_rows = 0;
     check_mix(entry, weights, out, hidden, tokens, inject_rows);
     const Fmt fd       = weight_fmt(weights.down, "qwen4_hc_mix", "down");
@@ -861,7 +1517,9 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
     const auto* gamma  = static_cast<const float*>(weights.gamma.data);
     auto scope         = workspace.scope();
 
-    if (tokens <= kQwen4HcFusedMaxTokens) {
+    need(form == Qwen4HcForm::Unfused || tokens <= kQwen4HcFusedMaxTokens, "qwen4_hc_mix",
+         "the fused form takes at most 16 columns");
+    if (form == Qwen4HcForm::Fused) {
         const DecodeSizes z = decode_sizes(hidden, weights.down.n, tokens);
         const int tb        = token_bucket(tokens);
         const int rgs       = (weights.down.n + kDownRows - 1) / kDownRows;
@@ -889,8 +1547,17 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
             d.tickets = static_cast<int*>(workspace.alloc_bytes(z.tickets).data);
             CUDA_CHECK(cudaMemsetAsync(d.tickets, 0, z.tickets, stream));
         }
-        CUDA_CHECK(pdl::launch_dependent({dim3(rgs, splits), dim3(kThreads), 0, stream},
-                                         down_kernel_for(fd, tb), d));
+        const bool mma = device_class().features.mma_bf16_native;
+        if (mma) {
+            const int mrgs = (weights.down.n + kMRows - 1) / kMRows;
+            DownFn fn      = down_mma_for<true>(fd, tb);
+            const bool cl =
+                device_class().features.clusters && splits == kMCluster && clusters_fit(fn, mrgs);
+            if (!cl) { fn = down_mma_for<false>(fd, tb); }
+            launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
+        } else {
+            launch_decode(down_kernel_for(fd, tb), dim3(rgs, splits), dim3(kThreads), 0, stream, d);
+        }
         UpParams u;
         u.w      = weight_ref(weights.up, fu);
         u.hidden = hidden;
@@ -900,8 +1567,13 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
         u.res    = static_cast<const float*>(out.residual.data);
         u.gamma  = gamma;
         u.out    = static_cast<__nv_bfloat16*>(out.mixed.data);
-        CUDA_CHECK(pdl::launch_dependent({dim3(hidden / kUpChannels), dim3(kThreads), 0, stream},
-                                         up_kernel_for(fu, tb), u));
+        if (mma) {
+            launch_decode(up_mma_for(fu, tb), dim3(hidden / kUpMChans), dim3(kUpThreads), 0, stream,
+                          u);
+        } else {
+            launch_decode(up_kernel_for(fu, tb), dim3(hidden / kUpChannels), dim3(kThreads), 0,
+                          stream, u);
+        }
         return;
     }
 
@@ -937,6 +1609,27 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
         static_cast<const __nv_bfloat16*>(gate.data), hidden,
         static_cast<__nv_bfloat16*>(out.mixed.data));
     CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace detail
+
+// The form by width, one table for every architecture class: the fused kernels up to their 16
+// columns, the unfused form beyond. Measured (ninferno_qwen4_hc_bench, 83-mix graph chain, Q8_0,
+// us a mix, fused / unfused with its elementwise kernels): RTX 5090 (sm_120a) T 1 / 2 / 4 / 8 / 16
+// 6.86 / 7.30 / 7.60 / 9.15 / 15.4 against 18.4 / 18.6 / 18.9 / 19.2 / 20.8. RTX 4090 (sm_89, no
+// programmatic launch, no clusters) fused 11.7 / 12.4 / 12.8 / 14.3 / 21.4 against the two
+// linear() calls alone 9.5 / 11.9 / 13.8 / 17.1 / 13.8; the unfused form's three elementwise
+// launches add 10-11 us on the 5090, so it stays behind there too (not measured on sm_89 with
+// them; sm_86 is taken as sm_89).
+detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
+    return tokens <= kQwen4HcFusedMaxTokens ? Qwen4HcForm::Fused : Qwen4HcForm::Unfused;
+}
+
+void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,
+                  LinearPolicy policy, Qwen4HcMixOutputs& out, WorkspaceArena& workspace,
+                  cudaStream_t stream) {
+    detail::qwen4_hc_mix_form(detail::qwen4_hc_form(out.mixed.ne[1]), entry, weights, eps, policy,
+                              out, workspace, stream);
 }
 
 void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Tensor& inject,

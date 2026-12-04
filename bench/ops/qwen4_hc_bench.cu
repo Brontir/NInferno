@@ -10,6 +10,7 @@
 #include "ninferno/ops/qwen4_hc.h"
 #include "ninferno_bench_common.h"
 #include "ops/generic/random_weight.h"
+#include "ops/qwen4_hc/qwen4_hc_forms.h"
 
 #include <cuda_runtime.h>
 
@@ -84,6 +85,7 @@ int main(int argc, char** argv) {
     int mixes = 83, samples = 31;
     QType down_q = QType::Q8_G32_FP16, up_q = QType::Q8_G32_FP16;
     bool with_linear = false;
+    std::string form = "auto";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const auto next     = [&]() -> std::string {
@@ -102,6 +104,8 @@ int main(int argc, char** argv) {
             up_q = parse_format(next());
         else if (a == "--linear")
             with_linear = true;
+        else if (a == "--form")
+            form = next();
         else {
             std::printf("usage: ninferno_qwen4_hc_bench [--tokens 1,2,4,8] [--mixes 83] "
                         "[--down q8|q4k|q5k|q6k|bf16] [--up ...] [--samples N] [--linear]\n");
@@ -153,17 +157,21 @@ int main(int argc, char** argv) {
                                      Tensor(inj[(m + 1) & 1].p, DType::FP32, {S, t})};
             ops::Qwen4HcMixWeights w{Tensor(gamma.p, DType::FP32, {K}), downs[m].weight,
                                      ups[m].weight};
-            ops::qwen4_hc_mix(e, w, 1e-6F, ops::LinearPolicy::AllowA8, o, arena, stream);
+            const auto f = form == "fused"     ? ops::detail::Qwen4HcForm::Fused
+                           : form == "unfused" ? ops::detail::Qwen4HcForm::Unfused
+                                               : ops::detail::qwen4_hc_form(t);
+            ops::detail::qwen4_hc_mix_form(f, e, w, 1e-6F, ops::LinearPolicy::AllowA8, o, arena,
+                                           stream);
         }
         check(cudaStreamEndCapture(stream, &graph), "end capture");
         cudaGraphExec_t exec;
         check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
         const double ms       = time_graph(exec, stream, samples);
         const double bound_us = bytes / (read_gbs * 1e3);
-        std::printf("T=%d chain %.1f us, %.2f us a mix (DRAM bound %.2f us a mix, %.0f%%), "
+        std::printf("%s T=%d chain %.1f us, %.2f us a mix (DRAM bound %.2f us a mix, %.0f%%), "
                     "%.0f GB/s\n",
-                    t, ms * 1e3, ms * 1e3 / mixes, bound_us, 100.0 * bound_us / (ms * 1e3 / mixes),
-                    bytes * mixes / (ms * 1e6));
+                    form.c_str(), t, ms * 1e3, ms * 1e3 / mixes, bound_us,
+                    100.0 * bound_us / (ms * 1e3 / mixes), bytes * mixes / (ms * 1e6));
         cudaGraphExecDestroy(exec);
         cudaGraphDestroy(graph);
 
