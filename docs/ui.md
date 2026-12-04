@@ -48,10 +48,11 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
   (about 11.5 GB) is the engram table, which a start keeps in pinned system RAM, not on the card.
   The size column is the download (both files: UD-IQ2_XXS 23.4 GB, UD-IQ3_XXS 28.7 GB, UD-Q4_K_M
   35.2 GB); the fit and the pick count only what the card holds, and the pick line names the
-  system RAM the table takes. On a 16 GB card the pick at automatic context is a 2-bit
-  quantization (the largest that still fits, with the shortest context: UD-IQ2_M keeps about 44K;
-  UD-IQ2_XXS keeps the longest). Its speed-up is the model's own MTP block: nothing more to
-  download.
+  system RAM the table takes. The page picks the largest quantization that fits at the context
+  and streams you ask for: on a 16 GB card at automatic context and 1 stream that is UD-IQ2_M,
+  with about 44K of context; UD-IQ2_XXS, one row smaller, leaves far more (about 298K on an RTX
+  4070 Ti SUPER). Type a longer context and the pick moves down. Its speed-up is the model's
+  own MTP block: nothing more to download.
 - **Downloads:** progress of every download and conversion.
 - **Start:** a model with the measured speculation and its precision (exact output or the
   faster default), then a chat window on it, or its OpenAI-compatible address for other apps.
