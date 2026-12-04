@@ -733,7 +733,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             if (std::getenv("NINFERNO_EXP_ALTERNATE") != nullptr && i % 2 == 0) {
                 engine_options.speculative = SpeculativeOptions{};
             }
-            engine_ = std::make_unique<ninferno::Engine>(engine_options);
+            engine_                    = std::make_unique<ninferno::Engine>(engine_options);
             engine_options.speculative = asked;
             std::fprintf(stderr,
                          "EXP rebuild %d: free %.0f MiB with, %.0f destroyed, %.0f rebuilt%c",
