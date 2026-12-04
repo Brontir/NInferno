@@ -850,6 +850,96 @@ def calls_emulated_mma(keys):
     return any(FAMILIES[f].emulated for f, _ in keys.values())
 
 
+def elf_text_lines(binary, cuda_bin, arch):
+    """The lines of `cuobjdump -elf -arch ARCH BINARY`: every section of every image as text, one
+    thread (over an hour for a Windows sm_70 engine). Kept to check cubin_relocation_lines
+    against (NINFERNO_FACTS_ELF_TEXT=1)."""
+    command = [cuda_tool("cuobjdump", cuda_bin), "-elf", "-arch", arch, binary]
+    with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True,
+                                errors="replace", bufsize=1 << 20)
+        yield from proc.stdout
+        if proc.wait() != 0:
+            errors.seek(0)
+            fail(f"cuobjdump -elf failed on {binary}: {errors.read().strip()[:400]}")
+
+
+def cubin_relocations(data):
+    """[(section name, [(offset, symbol name)])] of one ELF64 cubin's `.rel.text.<function>`
+    sections, in section order, each entry's symbol read from the symbol table the section links
+    (its sh_link) and that table's string table. Every REL or RELA entry counts, as `cuobjdump -elf`
+    lists them."""
+    if data[:4] != b"\x7fELF" or data[4] != 2:
+        raise ValueError("not an ELF64 cubin")
+    shoff, = struct.unpack_from("<Q", data, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+    if shoff and (shnum == 0 or shstrndx == 0xFFFF):
+        # Extended numbering (an image of 65 280 sections or more: a whole engine's kernels): the
+        # count is section 0's sh_size, the section-name table's index its sh_link.
+        first = struct.unpack_from("<IIQQQQIIQQ", data, shoff)
+        shnum = shnum or first[5]
+        shstrndx = first[6] if shstrndx == 0xFFFF else shstrndx
+    sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+
+    def name_at(table, offset):
+        start = sections[table][4] + offset
+        return data[start:data.index(b"\0", start)].decode("utf-8", "replace")
+
+    out = []
+    for name_off, sh_type, _, _, offset, size, link, _, _, entsize in sections:
+        name = name_at(shstrndx, name_off)
+        if not name.startswith(".rel.text.") or sh_type not in (4, 9):  # SHT_RELA, SHT_REL
+            continue
+        entsize = entsize or (24 if sh_type == 4 else 16)
+        symtab = sections[link]
+        strtab = symtab[6]
+        entries = []
+        for at in range(offset, offset + size, entsize):
+            r_offset, r_info = struct.unpack_from("<QQ", data, at)
+            st_name, = struct.unpack_from("<I", data, symtab[4] + (r_info >> 32) * (symtab[9] or 24))
+            entries.append((r_offset, name_at(strtab, st_name)))
+        out.append((name, entries))
+    return out
+
+
+def cubin_relocation_lines(binary, cuda_bin, arch):
+    """The `.rel.text.<function>` sections of BINARY's ARCH images, as the lines of
+    `cuobjdump -elf` that sass_counts.relocation_calls reads (".section .rel.text.<function>", then
+    "0x<offset> <symbol> R_CUDA_"), from the images `cuobjdump -xelf all` writes out (seconds; the
+    text dump of a whole sm_70 engine is one thread for over an hour on Windows). The images are
+    read in cuobjdump's order (<binary>.<n>.<arch>.cubin)."""
+    tool = cuda_tool("cuobjdump", cuda_bin)
+    with tempfile.TemporaryDirectory() as work:
+        with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
+            code = subprocess.call([tool, "-xelf", "all", os.path.abspath(binary)], cwd=work,
+                                   stdout=subprocess.DEVNULL, stderr=errors)
+            if code != 0:
+                errors.seek(0)
+                fail(f"cuobjdump -xelf failed on {binary}: {errors.read().strip()[:400]}")
+        suffix = f".sm_{str(arch).removeprefix('sm_')}.cubin"
+        images = [n for n in os.listdir(work) if n.endswith(suffix)]
+        if not images:
+            fail(f"cuobjdump -xelf wrote no {suffix} image of {binary}")
+
+        def ordinal(n):
+            m = re.search(r"\.(\d+)" + re.escape(suffix) + "$", n)
+            return int(m.group(1)) if m else 0
+        lines = []
+        for image in sorted(images, key=ordinal):
+            with open(os.path.join(work, image), "rb") as f:
+                lines.extend(relocation_lines(f.read()))
+    return lines
+
+
+def relocation_lines(data):
+    """One cubin's `.rel.text.<function>` sections (cubin_relocations) as `cuobjdump -elf` lines."""
+    lines = []
+    for section, entries in cubin_relocations(data):
+        lines.append(f".section {section}\n")
+        lines.extend(f"    0x{off:08x}  {sym}  R_CUDA_\n" for off, sym in entries)
+    return lines
+
+
 def emulated_calls(binary, cuda_bin, arch, keys, sass_dump=None):
     """relocation_calls of the image where its kernels call the emulated MMA (sm_70,
     NINFERNO_FMA_MMA: the int8 mma_s8_dp4a_call of the w4a8 tiles, #787, and the BF16 / F16
@@ -861,14 +951,10 @@ def emulated_calls(binary, cuda_bin, arch, keys, sass_dump=None):
         return None
     if not calls_emulated_mma(keys):
         return None
-    command = [cuda_tool("cuobjdump", cuda_bin), "-elf", "-arch", arch, binary]
-    with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
-        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True,
-                                errors="replace", bufsize=1 << 20)
-        calls = sass_counts.relocation_calls(proc.stdout)
-        if proc.wait() != 0:
-            errors.seek(0)
-            fail(f"cuobjdump -elf failed on {binary}: {errors.read().strip()[:400]}")
+    if os.environ.get("NINFERNO_FACTS_ELF_TEXT") == "1":  # the text dump, for comparing the two paths
+        calls = sass_counts.relocation_calls(elf_text_lines(binary, cuda_bin, arch))
+    else:
+        calls = sass_counts.relocation_calls(cubin_relocation_lines(binary, cuda_bin, arch))
     # A build whose relocations name no emulated MMA would give every such row k_iter 0 again
     # (#1006's first data): refuse it rather than write it.
     if not any(sass_counts.EMULATED_MMA.search(sym) for per in calls.values() for sym in per.values()):
