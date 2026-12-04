@@ -452,7 +452,6 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                         if (gain) { r.gains[label] = *gain; }
                     }
                 }
-                }
             }
         }
         const auto with_given = [&](const ServedSpeculation& s) {
