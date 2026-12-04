@@ -162,36 +162,27 @@ are downloaded from Hugging Face only when you name one.
 
 ### Qwen4-35B-A3B
 
-New in 0.1.0-beta.2, text only, from
-[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF). Which quant you
-get: without `--quant`, `ninferno-serve` (and the ★ pick on the [local page](docs/ui.md), the same
-rule) takes the largest quant that keeps a 32K context per request on that card
-([the rule](docs/serving.md#start-the-server); the log names it on a `quant |` line). On a card with
-no display that is the first column below. With a desktop on the card it steps down by itself, and
-the page says why: an RTX 4090 driving a Windows desktop gets `UD-IQ3_S` (77,888 tokens), and a
-16 GB card there has 13.60 GiB free, too little for `UD-IQ2_M`. The speeds below were measured with
-the second column, the fastest choices; pass `--quant` to get them.
+New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
+[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), and pass it with
+`--quant`:
 
-| GPU memory | Auto / page pick | Download | Measured, fastest | Download |
-|---|---|---|---|---|
-| 16 GB | `UD-IQ2_M` | 15.09 + 11.52 GB | `UD-IQ2_XXS` | 11.88 + 11.52 GB |
-| 24 GB | `UD-Q4_K_M` | 23.66 + 11.52 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
-| 32 GB | `UD-Q6_K_XL` | 30.45 + 21.76 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
+| GPU memory | `--quant` | Download |
+|---|---|---|
+| 16 GB | `UD-IQ2_XXS` (about 185K context measured at one request on an RTX 4070 Ti SUPER) | 11.88 + 11.52 GB |
+| 24 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
+| 32 GB | `UD-IQ3_XXS` for speed (measured on the RTX 5090); `UD-Q4_K_M` for higher precision, its speed being measured | 17.21 + 11.52 GB; 23.66 + 11.52 GB |
 
-- **Context at one request**, by the plan on a card with no display under Linux: `UD-IQ2_M` 38,912
-  and `UD-IQ2_XXS` 298,496 on an RTX 5070 Ti (16 GB); `UD-Q4_K_M` 38,912 and `UD-IQ3_XXS` 547,456
-  on an RTX 4090 (24 GB); `UD-Q6_K_XL` 149,248 on an RTX 5090 (32 GB). The auto pick buys bits
-  with context; the measured quant keeps far more.
+- **The local page** marks a quant with ★ by its own fit rule; for Qwen4, pick the table's quant.
+  Without `--quant`, `ninferno-serve` also picks by that rule, not by this table.
 - **Two files per quant.** The second is the engram table (a lookup table that layer 1 reads 16
   rows of per token): 11.52 GB, the same file for every quant up to `UD-Q4_K_XL`, 15.36 GB for the
-  `UD-Q5_K` quants and 21.76 GB from `UD-Q6_K` on, so the 32 GB card's auto pick pins 21.76 GB of
-  system RAM (48 GB of RAM or more, below). `--quant` fetches both.
+  `UD-Q5_K` quants and 21.76 GB from `UD-Q6_K` on. `--quant` fetches both.
 - **12 GB or less: it does not fit.** Even `UD-IQ2_XXS`'s main file is 11.88 GB. On those cards run
   Qwen3.8-27B (`UD-IQ2_XXS`) or Qwen3.5-9B (`Q4_K_M`), both measured on 11-12 GB cards
   ([how to launch each model](docs/performance/launch.md)).
-- **Why the measured quant is one below Qwen3.6-35B-A3B's on the same card:** at the same quant Qwen4's main file is
-  larger (`UD-Q4_K_M`: 23.66 GB; by the plan a 24 GB card with no display holds it with a 38,912
-  token context, one driving a Windows desktop not at all), its residual is
+- **Why one quant below Qwen3.6-35B-A3B on the same card:** at the same quant Qwen4's main file is
+  larger (`UD-Q4_K_M`: 23.66 GB, too much for a 24 GB card driving a Windows desktop, by the plan),
+  its residual is
   4 streams wide, which widens the activations and saved states, and its engram table would take
   another 11.5 GB of the card. So the table goes to system RAM, and the next smaller quant keeps a
   long context on the card.
@@ -213,7 +204,7 @@ the second column, the fastest choices; pass `--quant` to get them.
   driver refuses the pin, the start stops with a `cudaMallocHost failed` error; when it grants it
   on a machine that is short of RAM, the system may swap or stall instead
   ([#1373](https://github.com/Brontir/NInferno/issues/1373)).
-  The GGUF quants from `UD-Q6_K` on (the 32 GB auto pick `UD-Q6_K_XL` among them) and NInferno's own
+  The GGUF quants from `UD-Q6_K` on and NInferno's own
   conversions of the FP8 checkpoint keep a 21.8 GB table: 48 GB of RAM or more
   ([weight conversion](docs/weight-conversion.md)).
 - **Speculation:** leave it at the default, `--spec auto`. It runs the model's own MTP block at depth
@@ -241,8 +232,9 @@ the default KV, and `--max-context` is not needed; give one only to cap every re
 runs short, the request admitted last pauses and resumes from its text later; its stream does not
 break. On Windows with the card driving the display, the [desktop reserve](docs/serving.md#memory-context-and-concurrency)
 brings the 8-request pool to 115,072 tokens (about 14K each when all 8 are long). A 16 GB RTX
-5070 Ti driving a Windows desktop keeps 18,624 tokens with `UD-IQ2_XXS` at one request (298,496
-without the reserve); `UD-IQ2_M` does not fit there (14.06 GiB of weights, 13.60 GiB free). Check your own
+5070 Ti driving a Windows desktop keeps 18,624 tokens with `UD-IQ2_XXS` at one request by the plan
+(298,496 without the reserve). These are the plan's estimates; the start decides and logs the
+context it got (`plan | ...`). Check your own
 card without loading anything: add `--plan --no-load` (and `--plan-device "RTX 4090"` for another
 card, [names](docs/serving.md#start-the-server)).
 
