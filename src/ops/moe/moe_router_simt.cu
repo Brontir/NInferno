@@ -37,7 +37,8 @@ constexpr int kSimtSteps = 12;
 // EXPERIMENT: phase stamps (globaltimer), NINFERNO_FRT_TIMING.
 __device__ int g_frt_on                 = 0;
 __device__ unsigned long long g_frt_min = ~0ULL, g_frt_wait = 0, g_frt_xs = 0, g_frt_dot = 0;
-__device__ unsigned long long g_frt_acc[8];
+__device__ unsigned long long g_frt_acc[12];
+__device__ unsigned long long g_frt_sub[4];
 
 __device__ __forceinline__ unsigned long long frt_now() {
     unsigned long long t;
@@ -127,6 +128,7 @@ __device__ __forceinline__ void select_fast(const SelectArgs& a, int warp, int l
             }
             for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffU, m, o));
         }
+        if (g_frt_on != 0 && threadIdx.x == 0) g_frt_sub[0] = frt_now() + (l[0] > 1e30F ? 1 : 0);
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
             const int e  = lane + 32 * i;
@@ -147,6 +149,7 @@ __device__ __forceinline__ void select_fast(const SelectArgs& a, int warp, int l
         }
     }
     __syncthreads();
+    if (g_frt_on != 0 && threadIdx.x == 0) g_frt_sub[1] = frt_now();
     // 2. Each warp's top-k of its token's slice: C candidates a lane as (key, ~id), 0 absent. With
     // one warp a token (T >= 3) these are the token's picks.
     int my_id = 0;
@@ -178,6 +181,7 @@ __device__ __forceinline__ void select_fast(const SelectArgs& a, int warp, int l
             picks[warp * kFastTopK + lane] = mine;
         }
     }
+    if (g_frt_on != 0 && threadIdx.x == 0) g_frt_sub[2] = frt_now();
     // 3. Token `warp`'s top-k of its warps' picks, then select_token_lanes' weights.
     if constexpr (Wpt > 1) {
         __syncthreads();
@@ -337,6 +341,12 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         }
         __syncthreads();
         const unsigned long long t_sel = frt ? frt_now() : 0;
+        if (frt && threadIdx.x == 0) {
+            atomicAdd(&g_frt_acc[8], g_frt_sub[0] - t_ticket);
+            atomicAdd(&g_frt_acc[9], g_frt_sub[1] - g_frt_sub[0]);
+            atomicAdd(&g_frt_acc[10], g_frt_sub[2] - g_frt_sub[1]);
+            atomicAdd(&g_frt_acc[11], t_sel - g_frt_sub[2]);
+        }
         if (warp == 0) plan_warp(p, lane, ids, jobs_at);
         if (frt && threadIdx.x == 0) {
             const unsigned long long t_end = frt_now();
@@ -411,7 +421,7 @@ void launch_l2_prefetch(const void* p, std::size_t bytes, cudaStream_t stream) {
 
 namespace {
 void frt_report() {
-    unsigned long long acc[8] = {};
+    unsigned long long acc[12] = {};
     if (cudaMemcpyFromSymbol(acc, g_frt_acc, sizeof(acc)) != cudaSuccess || acc[6] == 0) return;
     const double n = static_cast<double>(acc[6]);
     std::fprintf(stderr,
@@ -419,6 +429,13 @@ void frt_report() {
                  "%.3f total %.3f us\n",
                  n, acc[0] / n / 1e3, acc[1] / n / 1e3, acc[2] / n / 1e3, acc[3] / n / 1e3,
                  acc[4] / n / 1e3, acc[5] / n / 1e3, acc[7] / n / 1e3);
+    std::fprintf(stderr,
+                 "FRT select: fence+loads+max %.3f scores+sync %.3f slices %.3f merge+weights "
+                 "%.3f us
+                 ",
+                     acc[8] /
+                     n / 1e3,
+                 acc[9] / n / 1e3, acc[10] / n / 1e3, acc[11] / n / 1e3);
 }
 } // namespace
 
