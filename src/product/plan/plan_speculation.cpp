@@ -565,7 +565,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                     if (pool.head_price) {
                         char price[32];
                         std::snprintf(price, sizeof price, "%.3f", *pool.head_price);
-                        why += "; the MTP head's pool decodes the benchmark's mix at x" +
+                        why += "; " + pool.priced + "'s pool decodes the benchmark's mix at x" +
                                std::string(price) + " of plain decode's";
                     }
                     step("pool_plain", plain, *plain_plan, why);

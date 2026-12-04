@@ -794,6 +794,68 @@ int main() {
                                       unbounded.head && unbounded.head->engine.load.empty(),
                                   "the head priced at the table its build runs");
             }
+            // A separate drafter running (#1337: RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in
+            // 4 of plain decode's 8 contexts; no head fits): its own pool is priced as the head's
+            // would be, from the profile that measured DFlash, not only an MTP's.
+            {
+                sp::Profile d;
+                d.overall = d.thinking = d.non_thinking = chosen("dflash:7", "dflash", 2.0);
+                d.measurements                          = measured({{"dflash:7", 0.5}});
+                d.load_basis                            = "facts";
+                d.plain_step_scale                      = p.plain_step_scale;
+                const auto served = pr::served_speculation(subject_of(d), false, false);
+                failures += check(served && served->menu.mode == sp::Mode::DFlash &&
+                                      pr::drafter_priced_profile(subject_of(d), sp::Mode::DFlash)
+                                              .overall.config.label() == "dflash:7",
+                                  "no served DFlash to price");
+                const auto by_drafter = [&](const sp::Profile& profile, double scale) {
+                    sp::Profile priced = profile;
+                    for (std::int32_t c = 2; c <= 8; ++c) {
+                        priced.joint_scale["dflash:7"][c] = scale;
+                    }
+                    auto drafted = *pr::served_speculation(subject_of(priced), false, false);
+                    return pr::pool_rule(
+                        subject_of(priced), false, 4, 8, [&] { return pool(8, 32768); },
+                        [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                            return std::nullopt;
+                        },
+                        drafted.menu.mode, &drafted, pool(4, 32768));
+                };
+                if (served) {
+                    // x2 a request, x1.2 at two streams and more: the chats run eight streams on
+                    // either pool, the long requests 5 on the drafter's against 8: it pays.
+                    const auto pays = by_drafter(d, 0.6);
+                    failures +=
+                        check(pays.keep == pr::PoolKeep::Drafter && pays.head_price &&
+                                  *pays.head_price > 1.0 && pays.priced == "dflash:7",
+                              "a priced DFlash that pays over the mix: kept, " + pays.weighed);
+                    // x0.8 at two streams and more: plain decode.
+                    const auto loses = by_drafter(d, 0.4);
+                    failures +=
+                        check(loses.keep == pr::PoolKeep::Plain && loses.head_price &&
+                                  *loses.head_price < 1.0,
+                              "a priced DFlash slower than plain decode: plain, " + loses.weighed);
+                    // Unpriced (no step prices): plain decode, even where the MTP head's four
+                    // fifths would keep it (4 of 5 contexts at 5 streams): that literal is the
+                    // head's, not a price of DFlash (Opus on #1341).
+                    sp::Profile bare = d;
+                    bare.plain_step_scale.clear();
+                    const auto refused = by_drafter(bare, 0.6);
+                    failures +=
+                        check(refused.keep == pr::PoolKeep::Plain && !refused.head_price,
+                              "an unpriced DFlash in 4 of 8 contexts: plain, " + refused.weighed);
+                    auto unpriced     = *pr::served_speculation(subject_of(bare), false, false);
+                    const auto fifths = pr::pool_rule(
+                        subject_of(bare), false, 4, 5, [&] { return pool(5, 32768); },
+                        [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                            return std::nullopt;
+                        },
+                        unpriced.menu.mode, &unpriced, pool(4, 32768));
+                    failures += check(fifths.keep == pr::PoolKeep::Plain && !fifths.head_price,
+                                      "an unpriced DFlash in 4 of 5: plain, not four fifths, " +
+                                          fifths.weighed);
+                }
+            }
         }
         // (vi) Properties of the pool rule's price over random tables (#777). The mix run as the
         // benchmark sends requests (`wave`: C clients, client k sending requests k, k + C, ... one

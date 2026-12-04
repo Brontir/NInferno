@@ -697,8 +697,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             if (pool.head_price) {
                 char price[32];
                 std::snprintf(price, sizeof price, "%.3f", *pool.head_price);
-                speculation_plain_reason_ += "; the MTP head's pool decodes the benchmark's mix "
-                                             "at x" +
+                speculation_plain_reason_ += "; " + pool.priced +
+                                             "'s pool decodes the benchmark's mix at x" +
                                              std::string(price) + " of plain decode's";
             }
             if (!pool.weighed.empty()) { speculation_plain_reason_ += "; weighed " + pool.weighed; }

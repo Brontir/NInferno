@@ -196,7 +196,7 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void mxfp8_kv_tiled_mma_kernel(
         maximum              = fmaxf(maximum, tile_maximum);
         return previous == -CUDART_INF_F
                    ? 0.0F
-                   : causal_exp_scaled(previous, maximum * scale_l2, scale_l2);
+                   : causal_rescale(previous, __fmul_rn(maximum, scale_l2), scale_l2);
     };
     const auto step = [&]<bool FullTile>(int kb) {
         const int k0 = (first_owned_tile + kb) * Bc;
@@ -301,8 +301,8 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void mxfp8_kv_tiled_mma_kernel(
 
         const float alpha0     = update_softmax(m0, bm0);
         const float alpha1     = update_softmax(m1, bm1);
-        const float nm0_scaled = m0 * scale_l2;
-        const float nm1_scaled = m1 * scale_l2;
+        const float nm0_scaled = __fmul_rn(m0, scale_l2);
+        const float nm1_scaled = __fmul_rn(m1, scale_l2);
 
         // P = exp2(S - m), repacked into the PV A-fragment layout, plus local block row-sum.
         // The row-sum allreduce is deferred to the epilogue; only row max must be reduced per tile.

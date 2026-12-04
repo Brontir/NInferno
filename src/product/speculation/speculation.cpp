@@ -927,6 +927,7 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
                 [&](std::uint32_t streams) { return pool_head_gain(priced, *head, streams); },
                 [&](std::uint32_t streams) { return plain_step_price(priced, streams); });
             out.head_price = price.over_plain;
+            out.priced     = "the MTP head";
             out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
                                             : (price.pays ? " (unpriced, holds four fifths)"
                                                           : " (unpriced, below four fifths)");
@@ -937,26 +938,38 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
             }
         }
     }
-    // The drafter is the model's MTP already (the profile's, or the built-in default where no
-    // profile applies), and no head pays in its place: its own pool is priced against plain
-    // decode's the same way, and stays where it pays (RTX 4090, Qwen3.8 27B at 32K x 8: the
-    // built-in mtp K=5 leaves 4 of 8 contexts, plain 5; the published 366 tok/s at C8 against
-    // plain decode's 255).
-    if (drafted != nullptr && drafted->menu.mode == spec::Mode::Mtp && drafted_pool) {
+    // The drafter itself, whatever its mode (the model's MTP, the profile's or the built-in
+    // default where no profile applies, or a separate DFlash), where no head pays in its place: its
+    // own pool is priced against plain decode's the same way, from the profile that measured its
+    // mode, and stays where it pays (RTX 4090, Qwen3.8 27B at 32K x 8: the built-in mtp K=5 leaves
+    // 4 of 8 contexts, plain 5; the published 366 tok/s at C8 against plain decode's 255. #1337:
+    // RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in 4.7 of 8 contexts, 308.7 at C8 against 278.6).
+    if (drafted != nullptr && drafted->menu.mode != spec::Mode::None && drafted_pool) {
+        const std::string label = drafted->menu.primary.config.label();
         if (!out.weighed.empty()) { out.weighed += "; "; }
-        out.weighed += "the running MTP in " + std::to_string(drafted_pool->contexts) + " contexts";
-        const HeadPrice price = pool_head_price(
+        out.weighed +=
+            "the running " + label + " in " + std::to_string(drafted_pool->contexts) + " contexts";
+        const spec::Profile& by_mode = drafter_priced_profile(subject, drafted->menu.mode);
+        HeadPrice price              = pool_head_price(
             concurrency, *drafted_pool, plain,
-            [&](std::uint32_t streams) { return pool_head_gain(priced, *drafted, streams); },
-            [&](std::uint32_t streams) { return plain_step_price(priced, streams); });
+            [&](std::uint32_t streams) { return pool_head_gain(by_mode, *drafted, streams); },
+            [&](std::uint32_t streams) { return plain_step_price(by_mode, streams); });
+        // The four fifths are the MTP head's literal (basis Unknown, DECISIONS 80): an unpriced
+        // drafter of another mode gives way, as it did before any drafter was priced (Opus on
+        // #1341: a built-in DFlash's table is a literal, never a price).
+        const bool literal = !price.over_plain && drafted->menu.mode != spec::Mode::Mtp;
+        if (literal) { price.pays = false; }
         out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+                       : literal        ? " (unpriced: gives way)"
                                         : (price.pays ? " (unpriced, holds four fifths)"
                                                       : " (unpriced, below four fifths)");
         if (price.pays) {
             out.keep       = PoolKeep::Drafter;
             out.head_price = price.over_plain;
+            out.priced     = label;
         } else if (!out.head_price) {
             out.head_price = price.over_plain;
+            out.priced     = label;
         }
     }
     return out;
@@ -1149,26 +1162,30 @@ std::optional<ServedSpeculation> served_fit_fallback(const SpeculationSubject& s
     return out;
 }
 
-const spec::Profile& head_priced_profile(const SpeculationSubject& subject) {
+const spec::Profile& drafter_priced_profile(const SpeculationSubject& subject, spec::Mode mode) {
     static const spec::Profile none;
     if (!subject.resolved) { return none; }
-    // Measured MTP: in its measurements, or as a choice it made (a registry profile's).
-    const auto measures_mtp = [](const spec::Profile& p) {
+    // Measured `mode`: in its measurements, or as a choice it made (a registry profile's).
+    const auto measures = [mode](const spec::Profile& p) {
         return std::any_of(p.measurements.begin(), p.measurements.end(),
-                           [](const spec::Measurement& m) {
-                               return m.config.enabled() && m.config.mode == spec::Mode::Mtp;
+                           [mode](const spec::Measurement& m) {
+                               return m.config.enabled() && m.config.mode == mode;
                            }) ||
-               std::ranges::any_of(
-                   std::array{&p.overall, &p.non_thinking, &p.thinking}, [](const spec::Choice* c) {
-                       return c->config.enabled() && c->config.mode == spec::Mode::Mtp;
-                   });
+               std::ranges::any_of(std::array{&p.overall, &p.non_thinking, &p.thinking},
+                                   [mode](const spec::Choice* c) {
+                                       return c->config.enabled() && c->config.mode == mode;
+                                   });
     };
     const spec::Profile& own = subject.resolved->profile;
-    if (measures_mtp(own)) { return own; }
+    if (measures(own)) { return own; }
     for (const spec::ResolvedSpeculation& other : subject.resolved->other_kinds) {
-        if (measures_mtp(other.profile)) { return other.profile; }
+        if (measures(other.profile)) { return other.profile; }
     }
     return own;
+}
+
+const spec::Profile& head_priced_profile(const SpeculationSubject& subject) {
+    return drafter_priced_profile(subject, spec::Mode::Mtp);
 }
 
 std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& subject,

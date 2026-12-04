@@ -2333,6 +2333,24 @@ claimed; a head faster at every depth is never refused where the slower one is k
   two can differ in tokens and so in short requests held, where the server's pool is clamped.
 - Not run on the stands.
 
+**Any drafter (#1337, 04.12).** The rule priced the running drafter's own pool only where it was
+the model's MTP; a separate DFlash that left fewer contexts went plain without a price. RTX 3060
+(ga10x has a round-cost row since #794), Qwen3.5-9B Q4_K_M at 32K x 8: dflash K=7 leaves 4.7 of 8
+contexts, which hold every short chat, and the server decoded plainly: 192.6 tok/s at C4 and 278.6
+at C8 against forced dflash:7's 255.4 and 308.7. Its depth does not change the pool (K=3 and K=7
+both leave 4.7 contexts: the drafter's weights take the room). The running drafter of any mode is
+now priced as the head is, over its own pool, from the profile that measured its mode
+(`product::drafter_priced_profile`; `head_priced_profile` is its MTP case), and stays where that
+pays. Unpriced, the four fifths decide for an MTP as before, and a drafter of another mode gives
+way as it did before: the four fifths are the MTP head's literal, and a built-in DFlash's load table
+is a literal too (Opus on #1341). The plain-decode reason names whose pool was
+priced (`PoolDecision::priced`). Measured on the RTX 3060 (short chats, master's rc build against
+the branch, M F F M): C1 61.1 -> 117.6 tok/s, C2 109.0 -> 110.0, C4 192.2 -> 192.0, C8 277.7 ->
+274.7. Beyond one stream the kept DFlash runs its load table, 2:0: `spec::load_gain` leaves the
+drafter's 16-row block unpriced at two or more streams (DECISIONS 54), so the C4 gap to forced
+dflash:3 (262.4) is that price, not this rule (#1337, open). On the RTX 4090 the start's decision
+is unchanged for gpt-oss-20b at 131K x 4 and Qwen3.5-9B, Qwen3.6-35B-A3B and Qwen3.8-27B at 32K x 8.
+
 ## 81. The joint verify past 8 rows is priced at its tiles' rows (#795, 13.11, rule)
 
 `spec::load_gain` refused a joint verify of more than `kPricedVerifyRows` = 8 rows (C streams x

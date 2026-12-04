@@ -1440,6 +1440,21 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                   kept->loop_bytes <= kPlanWarmUpAllowanceBytes;
             if (use_kept) {
                 warm_up.from_cache = true;
+                // One decode request still runs (#1299): it loads the decode kernels' modules
+                // before the served Program's buffers. Left to load lazily at the first served
+                // request, after the buffers, they decoded 3.5 % slower for the whole run (RTX
+                // 5070 Ti, Qwen3.6-35B-A3B UD-IQ3_XXS C1: 277 tok/s against 287 with the loop;
+                // 286 with this request, the start 6.4 s against the loop's 17.9 s; RTX 4090,
+                // Qwen3.5-9B: 161.2 against 163.4). CUDA_MODULE_LOADING=EAGER also gave 287, at
+                // the loop's start time.
+                const models::qwen3_5::Frontend frontend = loaded.make_frontend(probe_context);
+                const std::vector<TokenId> text          = frontend.tokenize_text(kWarmUpText);
+                if (text.empty()) {
+                    throw std::logic_error("the kernel warm-up text has no tokens");
+                }
+                warm_up_request(*program, frontend, std::vector<TokenId>(1, text.front()),
+                                round_tokens, true);
+                note_stack_limit("a decode request of 1 token");
             } else {
                 const models::qwen3_5::Frontend frontend = loaded.make_frontend(probe_context);
                 const std::vector<TokenId> text          = frontend.tokenize_text(kWarmUpText);
@@ -1504,8 +1519,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     " of Device memory free beside its reserves)");
             }
             const std::size_t free_now = current_free_device_bytes();
-            // A loop kept from an earlier start has not loaded its kernels' code yet: the bytes it
-            // took are reserved here, as if it had run.
+            // A loop kept from an earlier start has loaded only its decode kernels' code (its one
+            // decode request): the bytes the rest took are reserved here, as if it had run.
             // The Host tier's measured pins are held (pinning_device_bytes), so their page tables
             // are out of free_now already.
             const std::size_t taken =

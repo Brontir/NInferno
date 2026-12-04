@@ -93,7 +93,8 @@ struct KernelWarmUpResolution {
     bool ran                             = false;
     std::uint32_t prefill_widths         = 0; // the covered range's upper edge (1..N)
     std::vector<std::uint32_t> widths_run;    // the widths actually run, ascending (none when
-                                              // the loop was kept from an earlier start)
+                                              // the loop was kept from an earlier start: then
+                                              // one decode request ran, #1299)
     std::uint32_t graph_passes           = 0;
     double seconds                       = 0.0;
     std::size_t lasting_bytes            = 0;
