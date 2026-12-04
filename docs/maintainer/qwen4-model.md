@@ -76,8 +76,9 @@ converted.
 Recipes (convert/qwen4.cpp). The HF checkpoint converts by default with `qwen4_q4`, NInferno's
 own quantization for a 24-32 GB card (recorded as `--maintainer-quantize`; the FP8 expert decode
 is declared): routed experts q4_g64_fp16, every other projection and the token embedding
-q6_g64_fp16 (Q8 where K is not whole groups of 64), the head Q6, the routers and GDN a/b BF16,
-the engram table q8_g32_fp16 - about 19.2 GB on the Device and 21.8 GB of table. `qwen4_q4_q8`
+q6_g64_fp16 (Q8 where K is not whole groups of 64), the hyper-connection mixers Q8 (the fused
+mixer kernels read Q8_0, BF16 or K-quants), the head Q6, the routers and GDN a/b BF16, the engram
+table q8_g32_fp16 - about 19.3 GB on the Device and 21.8 GB of table. `qwen4_q4_q8`
 keeps the rest Q8 (~19.9 GB), `qwen4_nvfp4` takes round-to-nearest NVFP4 experts (one divisor a
 layer's bank, BF16 activations) and Q8 rest. The plan prices the HF repository as `qwen4_q4`.
 

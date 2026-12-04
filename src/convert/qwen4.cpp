@@ -695,13 +695,13 @@ namespace {
 // NInferno's own quantizations of the Hugging Face checkpoint (a ~60 GB BF16 / FP8 model) for a
 // 24-32 GB card, as qwen3_6_35b_a3b quantizes Qwen3.6-35B-A3B. The routed experts (trunk and MTP)
 // 4-bit: q4_g64_fp16, or round-to-nearest NVFP4 with one divisor a layer's bank and BF16
-// activations. Every other projection (attention, GDN, shared experts, the hyper-connection
-// mixers, the indexer, PLE) and the token embedding at `rest`, the head Q6. The routers, the GDN
+// activations. Every other projection (attention, GDN, shared experts, the indexer, PLE) and the
+// token embedding at `rest`, the hyper-connection mixers Q8, the head Q6. The routers, the GDN
 // a/b projections, the norms, the convolutions and the GDN vectors as published; the engram table
 // q8_g32_fp16 (the plan keeps it in host memory where the card is short). The FP8 experts are
 // decoded on purpose (their decode is declared): the artifact is NInferno's own quantization,
 // recorded so in its provenance (convert.cpp: as --maintainer-quantize).
-//   qwen4_q4 (the checkpoint's default): Q4 experts, the rest Q6 - about 19.2 GB on the Device,
+//   qwen4_q4 (the checkpoint's default): Q4 experts, the rest Q6 - about 19.3 GB on the Device,
 //     32K context on a 24 GB card that drives a display under Windows (its 3 GB reserve);
 //   qwen4_q4_q8: Q4 experts, the rest Q8 (19.9 GB: 32K on a headless 24 GB or a 32 GB card);
 //   qwen4_nvfp4: NVFP4 experts, the rest Q8 (20.8 GB; Blackwell's native FP4 path, 32 GB cards).
@@ -769,6 +769,12 @@ void consumer_recipe(std::string_view name, Model& model, Recipe& recipe, const 
         if (name.ends_with("/moe/router") || name.ends_with("/moe/shared_score")) { continue; }
         if (name == "text/output_head") {
             grouped(i, QType::Q6_G64_FP16);
+            continue;
+        }
+        // The hyper-connection mixers: Q8, which the fused mixer kernels read (ops/qwen4_hc: Q8_0,
+        // BF16 or ggml K-quants, not the 64-value groups).
+        if (name.find("/hc_") != std::string::npos) {
+            recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
             continue;
         }
         if (routed(i)) {

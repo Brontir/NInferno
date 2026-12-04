@@ -506,7 +506,7 @@ def main() -> int:
                                     ("mtp/layers/0/moe/experts/2/up", expert),
                                     ("text/layers/0/gdn/query", rest),
                                     ("text/layers/3/attention/output", rest),
-                                    ("text/layers/3/hc_ffn/down_inject", rest),
+                                    ("text/layers/3/hc_ffn/down_inject", "q8_g32_fp16"),
                                     ("text/layers/1/ple/key", rest),
                                     ("text/layers/0/moe/shared/down", rest),
                                     ("text/token_embedding", rest),
@@ -530,10 +530,17 @@ def main() -> int:
                 a = t + "layers.3.attn_hyper_connection."
                 want = np.concatenate([v[a + "input_mix_weight_down.weight"], v[a + "block_inject_weight.weight"]])
                 got, _ = values_of(ov, oobjects, odata, ooffset, "text/layers/3/hc_attention/down_inject")
+                groups = np.abs(want.reshape(-1, 32)).max(axis=1, keepdims=True)
+                limit = float((groups * (1.0 / 127 + 2.0 ** -8)).max()) + 1e-6
+                if float(np.abs(got - want.reshape(-1)).max()) > limit:
+                    errors.append("default: down_inject Q8 values off")
+                x = t + "layers.0.linear_attn.in_proj_qkv.weight"
+                want = v[x][:NK * DK]
+                got, _ = values_of(ov, oobjects, odata, ooffset, "text/layers/0/gdn/query")
                 groups = np.abs(want.reshape(-1, 64)).max(axis=1, keepdims=True)
                 limit = float((groups * (1.0 / 31 + 2.0 ** -8)).max()) + 1e-6
                 if float(np.abs(got - want.reshape(-1)).max()) > limit:
-                    errors.append("default: down_inject Q6 values off")
+                    errors.append("default: gdn query Q6 values off")
             print(f"{label}: {len(ov['bindings'])} parameters, recipe {ov['provenance']['recipe']}")
     for e in errors:
         print(e)

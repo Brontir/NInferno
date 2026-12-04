@@ -1633,10 +1633,13 @@ PlanSourceFacts plan_facts_of_config(const json& config, std::uint64_t weight_by
         config.value("model_type", std::string()) != "qwen4_moe_text" && out.model.params > 0) {
         const double routed =
             static_cast<double>(g.layers) * g.experts * 3.0 * g.hidden * g.expert_ffn;
-        const double rest = std::max(0.0, out.model.params - routed);
-        out.model.weight_bytes =
-            static_cast<std::uint64_t>(routed * 4.25 / 8.0 + rest * 6.25 / 8.0) +
-            out.model.host_table_bytes;
+        // The hyper-connection mixers stay Q8 (8.5): before every sublayer and the head.
+        const double mixers =
+            (2.0 * g.layers + 1) * g.hc_streams * g.hidden * (2.0 * g.hc_low_rank + g.hc_streams);
+        const double rest      = std::max(0.0, out.model.params - routed - mixers);
+        out.model.weight_bytes = static_cast<std::uint64_t>(
+                                     routed * 4.25 / 8.0 + mixers * 8.5 / 8.0 + rest * 6.25 / 8.0) +
+                                 out.model.host_table_bytes;
     }
     return out;
 }
