@@ -1427,6 +1427,16 @@ struct SharedBranch {
     cudaEvent_t join    = nullptr;
 };
 
+// EXPERIMENT (not for merge): router A/B toggles.
+bool frt_fork_after() {
+    static const bool v = std::getenv("NINFERNO_FRT_FORK_AFTER") != nullptr;
+    return v;
+}
+bool frt_route() {
+    static const bool v = std::getenv("NINFERNO_FRT_NO_ROUTE") == nullptr;
+    return v;
+}
+
 SharedBranch& shared_branch() {
     thread_local std::array<SharedBranch, 16> branches{};
     int device = 0;
@@ -1573,8 +1583,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             if (bytes > 0) { branch_arena.emplace(workspace.alloc_bytes(bytes, 256)); }
         }
         branch = &shared_branch();
-        CUDA_CHECK(cudaEventRecord(branch->fork, stream));
-        CUDA_CHECK(cudaStreamWaitEvent(branch->stream, branch->fork, 0));
+        if (!frt_fork_after()) {
+            CUDA_CHECK(cudaEventRecord(branch->fork, stream));
+            CUDA_CHECK(cudaStreamWaitEvent(branch->stream, branch->fork, 0));
+        }
     }
     // The shared expert's launches go to the branch after the router's and the plan's. The fork
     // is recorded before the router, so the branch depends on nothing the router writes; only the
@@ -1583,6 +1595,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // the layer's length, wait behind them (decode census: 2.5 us alone, 7.7-10 us beside them).
     const auto run_shared_late = [&] {
         if (branch != nullptr) {
+            if (frt_fork_after()) {
+                CUDA_CHECK(cudaEventRecord(branch->fork, stream));
+                CUDA_CHECK(cudaStreamWaitEvent(branch->stream, branch->fork, 0));
+            }
             run_shared(branch->stream, branch_arena ? &*branch_arena : &workspace);
         }
     };
@@ -1655,7 +1671,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // dependents (moe_router_simt.cu): an early trigger let the routed experts' CTAs sit resident
     // through the router and the shared expert's branch stream waited behind them (RTX 5090,
     // Qwen3.6-35B C=4 -6.1 %); triggering at exit it is +1.1 % (#617 K).
-    const bool route_in_router = router_simt && t <= kRouterSimtWarps && a <= 32;
+    const bool route_in_router = router_simt && t <= kRouterSimtWarps && a <= 32 && frt_route();
     // 1. Router logits.
     {
         GemmArgs args;
