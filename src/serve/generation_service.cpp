@@ -704,18 +704,28 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                                engine_->memory_summary().plan.chosen.survival;
         }
         if (fell_to_survival) {
-            speculation_plain_reason_ =
+            const ninferno::MemorySummary fallen = engine_->memory_summary();
+            const std::string reason =
                 "--spec auto (" + drafted_label + ") built again after plain decode's trial " +
-                "fell to a survival rung (" +
-                std::to_string(engine_->memory_summary().kv_capacity) +
-                " tokens, no cached states) beside plain decode's " + std::to_string(pool.plain) +
-                " full contexts (" + std::to_string(plain_tokens) +
+                "fell to a survival rung (" + std::to_string(fallen.kv_capacity) + " tokens, " +
+                std::to_string(fallen.plan.chosen.cached_device_states) +
+                " cached states) beside plain decode's " + std::to_string(pool.plain) +
+                " full contexts in its trial (" + std::to_string(plain_tokens) +
                 "), so the server decodes plainly (an explicit --spec keeps the drafter)";
-            served_speculation_.reset();
             engine_.reset();
             engine_options.speculative = SpeculativeOptions{};
             mark_fit_fallback(engine_options.speculative, "pool_plain");
-            engine_ = std::make_unique<ninferno::Engine>(engine_options);
+            try {
+                engine_ = std::make_unique<ninferno::Engine>(engine_options);
+                served_speculation_.reset();
+                speculation_plain_reason_ = reason;
+            } catch (const ninferno::CapacityError&) {
+                // Plain decode no longer fits after this start's builds (#1352): the drafter on
+                // its survival rung serves rather than nothing.
+                served_speculation_        = drafted;
+                engine_options.speculative = speculative;
+                build();
+            }
         } else if (pool.keep == product::PoolKeep::Plain) {
             speculation_plain_reason_ =
                 "--spec auto (" + drafted_label + ") leaves the KV pool " +
@@ -744,12 +754,19 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // What the rule weighed where it kept a drafter or the head, in the start log (#1337: a
         // kept drafter said nothing of the pool it was kept in).
         if (served_speculation_) {
+            const ninferno::MemorySummary served = engine_->memory_summary();
             served_speculation_->notes.push_back(
-                "the pool rule: " + std::to_string(with_drafter) + " of " +
-                std::to_string(options_.max_concurrency) + " full contexts beside the drafter" +
-                (drafting.plan.chosen.survival ? " (a survival rung)" : "") +
-                (pool.plain != 0 ? ", plain decode " + std::to_string(pool.plain) : "") +
-                (pool.weighed.empty() ? std::string() : "; weighed " + pool.weighed));
+                with_drafter == 0 || with_drafter >= options_.max_concurrency
+                    ? std::string("the pool rule does not apply (") +
+                          (with_drafter == 0 ? "no whole contexts of an automatic pool"
+                                             : "every stream holds a whole context") +
+                          ")"
+                    : "the pool rule: " + std::to_string(with_drafter) + " of " +
+                          std::to_string(options_.max_concurrency) +
+                          " full contexts beside the drafter as weighed" +
+                          (pool.plain != 0 ? ", plain decode " + std::to_string(pool.plain) : "") +
+                          (pool.weighed.empty() ? std::string() : "; weighed " + pool.weighed) +
+                          (served.plan.chosen.survival ? "; served on a survival rung" : ""));
         }
     }
     // The prefill chunk an automatic fit narrowed to fit the served context. Whether the drafter
