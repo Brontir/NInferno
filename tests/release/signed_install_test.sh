@@ -224,6 +224,7 @@ echo 0000 > "$kept2"
 expect "a kept copy of another archive is not switched to" 1 "${I[@]}" \
   NINFERNO_UPDATE_URL="file://$d2/latest.json" NINFERNO_ARCHIVE="$work/missing.tar.gz" \
   "$bin/ninferno-update" --yes
+said "Installing NInferno 0.2.0"
 serves "after the refused reuse" 0.1.0
 cp "$work/kept2.sha256" "$kept2"
 expect "an update after a rollback reuses the kept copy" 0 "${I[@]}" \
