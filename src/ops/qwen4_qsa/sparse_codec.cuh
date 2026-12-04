@@ -43,9 +43,10 @@ struct Bf16Codec {
         int unused;
     };
 
-    __device__ __forceinline__ void load_tile(Shared&, __nv_bfloat16* k_s, __half* v_s,
-                                              const int* block_s, const int* page_s, int kvh,
-                                              int tid, int threads) const {
+    // Issues the tile's copies (cp.async); the caller commits and waits.
+    __device__ __forceinline__ void issue(Shared&, __nv_bfloat16* k_s, __half* v_s,
+                                          const int* block_s, const int* page_s, int kvh, int tid,
+                                          int threads) const {
         for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 8); c += threads) {
             const int key = c >> 5, d = (c & 31) * 8, blk = key >> 2;
             const int off = tile_offset(key, d);
@@ -60,8 +61,6 @@ struct Bf16Codec {
             cp_async<16>(k_s + off, keys + src);
             cp_async<16>(v_s + off, values + src);
         }
-        cp_commit();
-        cp_wait<0>();
     }
 
     __device__ __forceinline__ float score_scale(const Shared&, int) const { return 1.0F; }
@@ -81,9 +80,9 @@ struct Fp8Codec {
         float key_scale[kCodecTileKeys];
     };
 
-    __device__ __forceinline__ void load_tile(Shared& shared, __nv_bfloat16* k_s, __half* v_s,
-                                              const int* block_s, const int* page_s, int kvh,
-                                              int tid, int threads) const {
+    __device__ __forceinline__ void issue(Shared& shared, __nv_bfloat16* k_s, __half* v_s,
+                                          const int* block_s, const int* page_s, int kvh, int tid,
+                                          int threads) const {
         for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 16); c += threads) {
             const int key = c >> 4, d = (c & 15) * 16, blk = key >> 2;
             const int j = block_s[blk];
@@ -141,9 +140,9 @@ struct Int8Codec {
         int unused;
     };
 
-    __device__ __forceinline__ void load_tile(Shared&, __nv_bfloat16* k_s, __half* v_s,
-                                              const int* block_s, const int* page_s, int kvh,
-                                              int tid, int threads) const {
+    __device__ __forceinline__ void issue(Shared&, __nv_bfloat16* k_s, __half* v_s,
+                                          const int* block_s, const int* page_s, int kvh, int tid,
+                                          int threads) const {
         for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 16); c += threads) {
             const int key = c >> 4, d = (c & 15) * 16, blk = key >> 2;
             const int j = block_s[blk];
