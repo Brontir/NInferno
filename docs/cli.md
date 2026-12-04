@@ -264,8 +264,8 @@ GPU residency is fixed when the Engine starts. The defaults give the smallest re
 
 - No `--spec` (and no model profile): MTP/DFlash/DFlash2 weights, their state and the optimized
   proposal head are omitted.
-- `--spec mtp`, `--spec dflash` and `--spec dflash2` (Qwen3.8-27B) load only the selected
-  backend.
+- `--spec mtp`, `--spec dflash` and `--spec dflash2` (Qwen3.8-27B, Qwen4-35B-A3B) load only the
+  selected backend.
 - A backend used with the full proposal head omits the optimized proposal head.
 - Vision is off by default: its weights and Vision-specific workspace extent are omitted.
   `--vision` loads the weights, expands the one Program workspace for Vision encode/handoff, and
@@ -285,10 +285,15 @@ Speculation follows `--spec` (see the options table). One backend per Engine.
 - MTP: up to the model's own depth (five for Qwen3.5, seven for Nemotron-H, 15 for the Gemma 4
   assistant).
 - DFlash (Qwen, and dense and MoE decoders such as gpt-oss with a paired drafter) and DFlash2
-  (Qwen3.8-27B): one to fifteen, or fewer where the drafter's block is narrower
+  (Qwen3.8-27B, Qwen4-35B-A3B): one to fifteen, or fewer where the drafter's block is narrower
   (gpt-oss's holds eight). Seven forms block length eight;
   fifteen gives the maximum block length sixteen.
 - `--lm-head-draft` needs a selected backend.
+- Qwen4-35B-A3B: its MTP block is part of the model, so MTP needs no separate download. The
+  DFlash2 drafter (RadixArk/Qwen4-35B-A3B-Dflash2, `--with-drafters` for a GGUF) runs, but the
+  default `--spec auto` does not choose it in this release: on chat prompts it loses to MTP
+  ([#1367](https://github.com/Brontir/NInferno/issues/1367)). `auto` runs MTP at depth 2 with the
+  ranked draft head.
 - DFlash2 needs an artifact with the companion weights; without them, selecting it reports a
   missing DFlash2 component. `groupwise-int` and `nvfp4` artifacts use the same Engine route,
   including CUDA Graph, concurrent requests, sampling penalties and prefix reuse.
