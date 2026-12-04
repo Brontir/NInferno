@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <unordered_map>
 #include <fstream>
 #include <mutex>
 #include <optional>
@@ -1438,6 +1439,11 @@ bool frt_xq() {
     return v;
 }
 
+bool frt_prefetch() {
+    static const bool v = std::getenv("NINFERNO_FRT_PREFETCH") != nullptr;
+    return v;
+}
+
 bool frt_route() {
     static const bool v = std::getenv("NINFERNO_FRT_NO_ROUTE") == nullptr;
     return v;
@@ -1878,6 +1884,17 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     // The shared expert (forked at the top of the call, or here on the stream).
     if (branch != nullptr) {
+        if (frt_prefetch()) {
+            // EXPERIMENT: the next call's router weights into L2 (call order learned host side).
+            static std::unordered_map<const void*, std::pair<const void*, std::size_t>> next;
+            static const void* prev = nullptr;
+            const void* me          = w.router.qdata;
+            if (prev != nullptr && prev != me) next[prev] = {me, w.router.payload_bytes};
+            prev          = me;
+            const auto it = next.find(me);
+            if (it != next.end())
+                launch_l2_prefetch(it->second.first, it->second.second, branch->stream);
+        }
         CUDA_CHECK(cudaEventRecord(branch->join, branch->stream));
         CUDA_CHECK(cudaStreamWaitEvent(stream, branch->join, 0));
     } else {

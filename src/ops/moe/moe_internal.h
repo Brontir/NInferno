@@ -719,6 +719,8 @@ static_assert(arena_tickets::kMoeCombine + kCombineTickets <= kArenaTicketInts,
 // count themselves in on route_ticket, one int of the arena's ticket page (#889) or of the call's
 // workspace, zero in stream order when the router starts (#882); the last CTA sets it back to
 // zero.
+// EXPERIMENT: L2 prefetch of `bytes` at `p` (evict_last).
+void launch_l2_prefetch(const void* p, std::size_t bytes, cudaStream_t stream);
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
                         const SelectArgs* select = nullptr, const PlanArgs* plan = nullptr,
                         int* route_ticket = nullptr);

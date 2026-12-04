@@ -185,7 +185,19 @@ void launch_t(const GemmArgs& args, const SelectArgs* select, const PlanArgs* pl
     }
 }
 
+__global__ void l2_prefetch_kernel(const char* p, std::size_t bytes) {
+    for (std::size_t at = (static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x) * 128;
+         at < bytes; at += static_cast<std::size_t>(gridDim.x) * blockDim.x * 128) {
+        asm volatile("prefetch.global.L2::evict_last [%0];" ::"l"(p + at));
+    }
+}
+
 } // namespace
+
+void launch_l2_prefetch(const void* p, std::size_t bytes, cudaStream_t stream) {
+    l2_prefetch_kernel<<<32, 256, 0, stream>>>(static_cast<const char*>(p), bytes);
+    CUDA_CHECK(cudaGetLastError());
+}
 
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream, const SelectArgs* select,
                         const PlanArgs* plan, int* route_ticket) {
