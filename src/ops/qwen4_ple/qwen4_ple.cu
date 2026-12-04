@@ -318,8 +318,6 @@ void check_tokens(const Qwen4PleHash& h, const Qwen4PleTokens& tk, int columns, 
 constexpr int kPostThreads   = 256;
 constexpr int kStreamChunks  = kQwen4PleHidden / kPostThreads;   // 8 chunks of 256 a stream
 constexpr int kChannelBlocks = kQwen4PleStreams * kStreamChunks; // 32
-constexpr int kChunkRows     = 16;
-constexpr int kRowCache      = kQwen4PleMaxRoundRows; // >= 25 window rows + 9 tail rows
 
 struct PostArgs {
     const __nv_bfloat16* key;
@@ -340,7 +338,6 @@ struct PostArgs {
     float* normalized;
     float4* part; // [N][4 streams][8 chunks]: sum k^2, sum r^2, sum k wk r wq, share of sum v^2
     int T, B, N;
-    int chunks; // row chunks of a sequence in phase 2
 };
 
 __device__ __forceinline__ float warp_sum(float v) {
@@ -351,10 +348,32 @@ __device__ __forceinline__ float warp_sum(float v) {
 
 __device__ __forceinline__ float sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
 
+// The gate and the norm factor of u (g / sqrt(g^2 mean(v^2) + eps)) of column j, stream s, from
+// phase 1's partial sums (fixed order: the result is the same in every block and call).
+__device__ __forceinline__ void row_gate(const PostArgs& a, int j, int s, float& gate,
+                                         float& nsc) {
+    const float inv_h = 1.0f / float(kQwen4PleHidden);
+    const float4* p   = a.part + std::int64_t(j) * kChannelBlocks;
+    float sk = 0, sr = 0, sd = 0, sv = 0;
+    for (int i = 0; i < kStreamChunks; ++i) {
+        const float4 v = p[s * kStreamChunks + i];
+        sk += v.x;
+        sr += v.y;
+        sd += v.z;
+    }
+    for (int i = 0; i < kChannelBlocks; ++i) { sv += p[i].w; }
+    const float rk = 1.0f / sqrtf(sk * inv_h + a.eps);
+    const float rq = 1.0f / sqrtf(sr * inv_h + a.eps);
+    const float sc = sd * rk * rq / sqrtf(float(kQwen4PleHidden));
+    const float sg = sc > 0.0f ? 1.0f : (sc < 0.0f ? -1.0f : 0.0f);
+    gate           = sigmoid(sg * sqrtf(fmaxf(fabsf(sc), 1e-6f)));
+    nsc            = gate / sqrtf(gate * gate * (sv * inv_h) + a.eps);
+}
+
 __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     __shared__ float4 red[kPostThreads / 32];
-    __shared__ float gate_cache[kRowCache];
-    __shared__ float nsc_cache[kRowCache];
+    __shared__ float gate_cache[4];
+    __shared__ float nsc_cache[kQwen4PleConvHistory];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
 
     // Phase 1: the partial sums of every (column, stream, chunk).
@@ -391,88 +410,85 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
 
     cg::this_grid().sync();
 
-    // Phase 2: (channel block, sequence, row chunk).
-    const bool tree   = a.parents != nullptr;
-    const int items2  = kChannelBlocks * a.B * a.chunks;
-    const float inv_h = 1.0f / float(kQwen4PleHidden);
+    // Phase 2: one row of 256 channels an item. The row and its three conv ancestors get their
+    // gate and norm factor from the partial sums (threads 0..3), then every thread loads its
+    // channel of the four u (or the state's columns) at once: no load waits on a store.
+    const bool tree  = a.parents != nullptr;
+    const int items2 = kChannelBlocks * a.N;
     for (int item = blockIdx.x; item < items2; item += gridDim.x) {
-        const int cb = item % kChannelBlocks, rest = item / kChannelBlocks;
-        const int b = rest % a.B, rc = rest / a.B;
-        const int s  = cb / kStreamChunks;
-        const int t0 = tree ? 0 : rc * kChunkRows;
-        const int t1 = tree ? a.T : min(a.T, t0 + kChunkRows);
-        // the rows whose gate this block reads: [lo, t1) and, for the state writer, [tail_lo, T)
-        const int lo          = tree ? 0 : max(0, t0 - (kQwen4PleConvHistory));
-        const bool writer     = !tree && rc == 0;
-        const int tail_lo     = max(0, a.T - kQwen4PleConvHistory);
-        const bool tail_apart = writer && tail_lo >= t1;
-        const int window      = t1 - lo;
-        const int cached      = window + (tail_apart ? a.T - tail_lo : 0);
-        if (tid < cached) {
-            const int row   = tid < window ? lo + tid : tail_lo + (tid - window);
-            const int j     = b * a.T + row;
-            const float4* p = a.part + std::int64_t(j) * kChannelBlocks;
-            float sk = 0, sr = 0, sd = 0, sv = 0;
-            for (int i = 0; i < kStreamChunks; ++i) {
-                const float4 v = p[s * kStreamChunks + i];
-                sk += v.x;
-                sr += v.y;
-                sd += v.z;
-            }
-            for (int i = 0; i < kChannelBlocks; ++i) { sv += p[i].w; }
-            const float rk  = 1.0f / sqrtf(sk * inv_h + a.eps);
-            const float rq  = 1.0f / sqrtf(sr * inv_h + a.eps);
-            const float sc  = sd * rk * rq / sqrtf(float(kQwen4PleHidden));
-            const float sg  = sc > 0.0f ? 1.0f : (sc < 0.0f ? -1.0f : 0.0f);
-            const float g   = sigmoid(sg * sqrtf(fmaxf(fabsf(sc), 1e-6f)));
+        const int cb = item % kChannelBlocks, j = item / kChannelBlocks;
+        const int b = j / a.T, t = j - b * a.T, s = cb / kStreamChunks;
+        const std::int32_t* par = tree ? a.parents + std::int64_t(b) * a.T : nullptr;
+        // rows[0] = t, rows[i] = the ancestor at 3 i (or -e: e positions before the call)
+        int rows[4];
+        rows[0] = t;
+#pragma unroll
+        for (int i = 1; i < 4; ++i) { rows[i] = ancestor(par, t, 3 * i); }
+        if (tid < 4 && rows[tid] >= 0) {
+            float g, n;
+            row_gate(a, b * a.T + rows[tid], s, g, n);
             gate_cache[tid] = g;
-            nsc_cache[tid]  = g / sqrtf(g * g * (sv * inv_h) + a.eps);
+            nsc_cache[tid]  = n;
         }
         __syncthreads();
-
-        auto slot_of = [&](int row) {
-            return row >= lo && row < t1 ? row - lo : window + (row - tail_lo);
-        };
-        const int cin           = (cb - s * kStreamChunks) * kPostThreads + tid; // within stream
-        const int c             = s * kQwen4PleHidden + cin;
-        const float wn          = a.norm_conv[c];
-        const float4 w          = reinterpret_cast<const float4*>(a.conv)[c];
-        const int slot          = a.slots != nullptr ? a.slots[b] : b;
-        float* st               = a.state + std::int64_t(slot) * a.slot_stride + c;
-        const std::int32_t* par = tree ? a.parents + std::int64_t(b) * a.T : nullptr;
-        auto u_of               = [&](int row) {
-            const float v =
-                __bfloat162float(a.value[std::int64_t(b * a.T + row) * a.value_ld + cin]);
-            return v * nsc_cache[slot_of(row)] * wn;
-        };
-        auto conv_in = [&](int t, int d) {
-            const int an = ancestor(par, t, d);
-            return an >= 0 ? u_of(an)
-                           : st[std::int64_t(kQwen4PleConvHistory + an) * kQwen4PleChannels];
-        };
-        for (int t = t0; t < t1; ++t) {
-            const std::int64_t j  = std::int64_t(b) * a.T + t;
-            const float v         = __bfloat162float(a.value[j * a.value_ld + cin]);
-            const int sl          = slot_of(t);
-            const float u         = v * nsc_cache[sl] * wn;
-            float y               = w.w * u;
-            y                     = fmaf(w.z, conv_in(t, 3), y);
-            y                     = fmaf(w.y, conv_in(t, 6), y);
-            y                     = fmaf(w.x, conv_in(t, 9), y);
-            const float silu      = y * sigmoid(y);
-            const std::int64_t at = j * kQwen4PleChannels + c;
-            a.r_out[at]           = a.r_in[at] + (v * gate_cache[sl] + silu);
-            if (a.normalized != nullptr) { a.normalized[at] = u; }
+        const int cin  = (cb - s * kStreamChunks) * kPostThreads + tid; // within the stream
+        const int c    = s * kQwen4PleHidden + cin;
+        const int slot = a.slots != nullptr ? a.slots[b] : b;
+        const float* st = a.state + std::int64_t(slot) * a.slot_stride + c;
+        const std::int64_t at = std::int64_t(j) * kQwen4PleChannels + c;
+        float x[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            x[i] = rows[i] >= 0 ? __bfloat162float(
+                                      a.value[std::int64_t(b * a.T + rows[i]) * a.value_ld + cin])
+                                : st[std::int64_t(kQwen4PleConvHistory + rows[i]) *
+                                     kQwen4PleChannels];
         }
-        if (writer) {
-            // the last nine u of (state ++ rows): column m takes combined[T + m]
-            for (int m = 0; m < kQwen4PleConvHistory; ++m) {
-                const int src                           = a.T + m;
-                const float u                           = src < kQwen4PleConvHistory
-                                                              ? st[std::int64_t(src) * kQwen4PleChannels]
-                                                              : u_of(src - kQwen4PleConvHistory);
-                st[std::int64_t(m) * kQwen4PleChannels] = u;
-            }
+        const float r_in = a.r_in[at];
+        const float wn   = a.norm_conv[c];
+        const float4 w   = reinterpret_cast<const float4*>(a.conv)[c];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            if (rows[i] >= 0) { x[i] = x[i] * nsc_cache[i] * wn; } // value -> u
+        }
+        const float v0 = __bfloat162float(a.value[std::int64_t(j) * a.value_ld + cin]);
+        float y        = w.w * x[0];
+        y              = fmaf(w.z, x[1], y);
+        y              = fmaf(w.y, x[2], y);
+        y              = fmaf(w.x, x[3], y);
+        a.r_out[at]    = r_in + (v0 * gate_cache[0] + y * sigmoid(y));
+        if (a.normalized != nullptr) { a.normalized[at] = x[0]; }
+        __syncthreads();
+    }
+    if (tree) { return; }
+
+    // Phase 3 (plain calls): each state becomes the last nine u of (state ++ rows), after every
+    // read of it above.
+    cg::this_grid().sync();
+    const int items3 = kChannelBlocks * a.B;
+    for (int item = blockIdx.x; item < items3; item += gridDim.x) {
+        const int cb = item % kChannelBlocks, b = item / kChannelBlocks, s = cb / kStreamChunks;
+        const int first = a.T - kQwen4PleConvHistory; // the row state column 0 takes (if >= 0)
+        if (tid < kQwen4PleConvHistory && first + tid >= 0) {
+            float g, n;
+            row_gate(a, b * a.T + first + tid, s, g, n);
+            nsc_cache[tid] = n;
+        }
+        __syncthreads();
+        const int cin  = (cb - s * kStreamChunks) * kPostThreads + tid;
+        const int c    = s * kQwen4PleHidden + cin;
+        const int slot = a.slots != nullptr ? a.slots[b] : b;
+        float* st      = a.state + std::int64_t(slot) * a.slot_stride + c;
+        const float wn = a.norm_conv[c];
+        // ascending m: column T + m is read before anything writes it
+        for (int m = 0; m < kQwen4PleConvHistory; ++m) {
+            const int row = first + m;
+            const float u =
+                row < 0 ? st[std::int64_t(a.T + m) * kQwen4PleChannels]
+                        : __bfloat162float(
+                              a.value[std::int64_t(b * a.T + row) * a.value_ld + cin]) *
+                              nsc_cache[m] * wn;
+            st[std::int64_t(m) * kQwen4PleChannels] = u;
         }
         __syncthreads();
     }
@@ -649,9 +665,8 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     a.T           = T;
     a.B           = B;
     a.N           = N;
-    a.chunks      = tree ? 1 : (T + kChunkRows - 1) / kChunkRows;
 
-    const int items1 = N * kChannelBlocks, items2 = kChannelBlocks * B * a.chunks;
+    const int items1 = N * kChannelBlocks, items2 = items1;
     // every block of a cooperative grid resides at once: size it from the compiled kernel
     const int resident = kernel_resident_ctas_per_sm(reinterpret_cast<const void*>(ple_post_kernel),
                                                      kPostThreads, 0);
