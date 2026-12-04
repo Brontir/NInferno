@@ -27,7 +27,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <unordered_map>
 #include <fstream>
 #include <mutex>
 #include <optional>
@@ -1428,27 +1427,6 @@ struct SharedBranch {
     cudaEvent_t join    = nullptr;
 };
 
-// EXPERIMENT (not for merge): router A/B toggles.
-bool frt_fork_after() {
-    static const bool v = std::getenv("NINFERNO_FRT_FORK_AFTER") != nullptr;
-    return v;
-}
-
-bool frt_xq() {
-    static const bool v = std::getenv("NINFERNO_FRT_NO_XQ") == nullptr;
-    return v;
-}
-
-bool frt_prefetch() {
-    static const bool v = std::getenv("NINFERNO_FRT_PREFETCH") != nullptr;
-    return v;
-}
-
-bool frt_route() {
-    static const bool v = std::getenv("NINFERNO_FRT_NO_ROUTE") == nullptr;
-    return v;
-}
-
 SharedBranch& shared_branch() {
     thread_local std::array<SharedBranch, 16> branches{};
     int device = 0;
@@ -1595,10 +1573,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             if (bytes > 0) { branch_arena.emplace(workspace.alloc_bytes(bytes, 256)); }
         }
         branch = &shared_branch();
-        if (!frt_fork_after()) {
-            CUDA_CHECK(cudaEventRecord(branch->fork, stream));
-            CUDA_CHECK(cudaStreamWaitEvent(branch->stream, branch->fork, 0));
-        }
+        CUDA_CHECK(cudaEventRecord(branch->fork, stream));
+        CUDA_CHECK(cudaStreamWaitEvent(branch->stream, branch->fork, 0));
     }
     // The shared expert's launches go to the branch after the router's and the plan's. The fork
     // is recorded before the router, so the branch depends on nothing the router writes; only the
@@ -1607,10 +1583,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // the layer's length, wait behind them (decode census: 2.5 us alone, 7.7-10 us beside them).
     const auto run_shared_late = [&] {
         if (branch != nullptr) {
-            if (frt_fork_after()) {
-                CUDA_CHECK(cudaEventRecord(branch->fork, stream));
-                CUDA_CHECK(cudaStreamWaitEvent(branch->stream, branch->fork, 0));
-            }
             run_shared(branch->stream, branch_arena ? &*branch_arena : &workspace);
         }
     };
@@ -1677,15 +1649,15 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // before its first load; a copy or a quantizer between two stages keeps the plain launch.
     const bool pdl = device_class().features.pdl && c.pdl;
     // The SIMT router's last CTA selects and plans (one launch fewer) when the warp plan covers
-    // the call (at most 32 assignments, on the device). Without PDL each launch is a gap (RTX
+    // the call (at most 32 assignments, on the device) and its warps' selection does (at most 256
+    // experts, top-k 8: moe_router_simt.cu select_fast). Without PDL each launch is a gap (RTX
     // 3090: Gemma 4 26B C=1 +1.3 %, C=4 +2.1 %, Qwen3.6-35B and Nemotron C=1 +1.2 / +1.4 %; RTX
     // 4090 +2.0 %, GV100 +3.0 %). Under PDL it wins too now that the routing router triggers no
     // dependents (moe_router_simt.cu): an early trigger let the routed experts' CTAs sit resident
     // through the router and the shared expert's branch stream waited behind them (RTX 5090,
     // Qwen3.6-35B C=4 -6.1 %); triggering at exit it is +1.1 % (#617 K).
     const bool route_in_router = router_simt && t <= kRouterSimtWarps && a <= 32 &&
-                                 g.experts <= kRouterRouteExperts && c.top_k <= kRouterRouteTopK &&
-                                 frt_route();
+                                 g.experts <= kRouterRouteExperts && c.top_k <= kRouterRouteTopK;
     // 1. Router logits.
     {
         GemmArgs args;
@@ -1699,7 +1671,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.bias        = w.router_bias.data;
         args.bias_bf16   = w.router_bias.dtype == DType::BF16;
         args.out_f32     = static_cast<float*>(ws.logits.data);
-        if (router_quantizes_x(g, p, t) && frt_xq()) {
+        if (router_quantizes_x(g, p, t)) {
             args.xq        = x.data;
             args.xq_ldx    = g.hidden;
             args.xq_k      = g.hidden;
@@ -1807,7 +1779,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                             xq.view(), grid, stream);
             }
         } else if (p.gate_up_r8 >= 0) {
-            if (router_quantizes_x(g, p, t) && frt_xq()) {
+            if (router_quantizes_x(g, p, t)) {
                 args.x_codes  = static_cast<const std::int8_t*>(ws.x_codes.data);
                 args.x_scales = static_cast<const float*>(ws.x_scales.data);
                 args.x_sums   = static_cast<const float*>(ws.x_sums.data);
@@ -1886,17 +1858,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     // The shared expert (forked at the top of the call, or here on the stream).
     if (branch != nullptr) {
-        if (frt_prefetch()) {
-            // EXPERIMENT: the next call's router weights into L2 (call order learned host side).
-            static std::unordered_map<const void*, std::pair<const void*, std::size_t>> next;
-            static const void* prev = nullptr;
-            const void* me          = w.router.qdata;
-            if (prev != nullptr && prev != me) next[prev] = {me, w.router.payload_bytes};
-            prev          = me;
-            const auto it = next.find(me);
-            if (it != next.end())
-                launch_l2_prefetch(it->second.first, it->second.second, branch->stream);
-        }
         CUDA_CHECK(cudaEventRecord(branch->join, branch->stream));
         CUDA_CHECK(cudaStreamWaitEvent(stream, branch->join, 0));
     } else {

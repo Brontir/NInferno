@@ -23,8 +23,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <stdexcept>
 
 namespace ninferno::ops::detail::moe {
@@ -34,17 +32,6 @@ namespace {
 // up to 3072 values.
 constexpr int kSimtSteps = 12;
 
-// EXPERIMENT: phase stamps (globaltimer), NINFERNO_FRT_TIMING.
-__device__ int g_frt_on                 = 0;
-__device__ unsigned long long g_frt_min = ~0ULL, g_frt_wait = 0, g_frt_xs = 0, g_frt_dot = 0;
-__device__ unsigned long long g_frt_acc[12];
-__device__ unsigned long long g_frt_sub[4];
-
-__device__ __forceinline__ unsigned long long frt_now() {
-    unsigned long long t;
-    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
-    return t;
-}
 
 // The last CTA's selection (at most four tokens of at most 256 experts, top-k <= 8): select_token's
 // picks, their order, scores and weights bit for bit, with the arg-max rounds spread over the
@@ -128,7 +115,6 @@ __device__ __forceinline__ void select_fast(const SelectArgs& a, int warp, int l
             }
             for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffU, m, o));
         }
-        if (g_frt_on != 0 && threadIdx.x == 0) g_frt_sub[0] = frt_now() + (l[0] > 1e30F ? 1 : 0);
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
             const int e  = lane + 32 * i;
@@ -149,7 +135,6 @@ __device__ __forceinline__ void select_fast(const SelectArgs& a, int warp, int l
         }
     }
     __syncthreads();
-    if (g_frt_on != 0 && threadIdx.x == 0) g_frt_sub[1] = frt_now();
     // 2. Each warp's top-k of its token's slice: C candidates a lane as (key, ~id), 0 absent. With
     // one warp a token (T >= 3) these are the token's picks.
     int my_id = 0;
@@ -181,7 +166,6 @@ __device__ __forceinline__ void select_fast(const SelectArgs& a, int warp, int l
             picks[warp * kFastTopK + lane] = mine;
         }
     }
-    if (g_frt_on != 0 && threadIdx.x == 0) g_frt_sub[2] = frt_now();
     // 3. Token `warp`'s top-k of its warps' picks, then select_token_lanes' weights.
     if constexpr (Wpt > 1) {
         __syncthreads();
@@ -236,10 +220,7 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         wv[st]       = live && kk < k ? __ldcs(reinterpret_cast<const uint4*>(wrow + kk * 2))
                                       : make_uint4(0, 0, 0, 0);
     }
-    const bool frt = Route && g_frt_on != 0;
-    if (frt && threadIdx.x == 0) atomicMin(&g_frt_min, frt_now());
     pdl::wait_for_dependencies();
-    if (frt && threadIdx.x == 0) atomicMax(&g_frt_wait, frt_now());
     // Routing, the next launch is the expert kernel, which waits for the route: no trigger, so it
     // launches as the last CTA exits after the plan. Triggered early, its CTAs sat resident on the
     // SMs through the router and the shared expert's kernels on the branch stream waited behind
@@ -268,7 +249,6 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         }
         __syncthreads();
     }
-    if (frt && threadIdx.x == 0) atomicMax(&g_frt_xs, frt_now());
     const __nv_bfloat16* xr = Staged ? xs : x;
     const std::int64_t xld  = Staged ? k : a.ldx;
     float acc[T];
@@ -325,14 +305,12 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         // (the barrier), so its shared memory holds the ids and the job offsets.
         __threadfence();
         __syncthreads();
-        if (frt && threadIdx.x == 0) atomicMax(&g_frt_dot, frt_now());
         bool last = false;
         if (threadIdx.x == 0) {
             last = atomicAdd(ticket, 1) == static_cast<int>(gridDim.x) - 1;
             if (last) *ticket = 0;
         }
         if (!__syncthreads_or(last)) return;
-        const unsigned long long t_ticket = frt ? frt_now() : 0;
         __threadfence();
         int* ids     = reinterpret_cast<int*>(router_smem);
         int* jobs_at = ids + 32;
@@ -340,34 +318,7 @@ __global__ __launch_bounds__(kRouterSimtWarps *
             select_fast<T>(s, warp, lane, router_smem + 64 * sizeof(int), ids);
         }
         __syncthreads();
-        const unsigned long long t_sel = frt ? frt_now() : 0;
-        if (frt && threadIdx.x == 0) {
-            atomicAdd(&g_frt_acc[8], g_frt_sub[0] - t_ticket);
-            atomicAdd(&g_frt_acc[9], g_frt_sub[1] - g_frt_sub[0]);
-            atomicAdd(&g_frt_acc[10], g_frt_sub[2] - g_frt_sub[1]);
-            atomicAdd(&g_frt_acc[11], t_sel - g_frt_sub[2]);
-        }
         if (warp == 0) plan_warp(p, lane, ids, jobs_at);
-        if (frt && threadIdx.x == 0) {
-            const unsigned long long t_end = frt_now();
-            __threadfence();
-            const unsigned long long mn = atomicAdd(&g_frt_min, 0ULL),
-                                     wt = atomicAdd(&g_frt_wait, 0ULL),
-                                     xs = atomicAdd(&g_frt_xs, 0ULL),
-                                     dt = atomicAdd(&g_frt_dot, 0ULL);
-            atomicAdd(&g_frt_acc[0], wt - mn);
-            atomicAdd(&g_frt_acc[1], xs - wt);
-            atomicAdd(&g_frt_acc[2], dt - xs);
-            atomicAdd(&g_frt_acc[3], t_ticket - dt);
-            atomicAdd(&g_frt_acc[4], t_sel - t_ticket);
-            atomicAdd(&g_frt_acc[5], t_end - t_sel);
-            atomicAdd(&g_frt_acc[6], 1ULL);
-            atomicAdd(&g_frt_acc[7], t_end - mn);
-            atomicExch(&g_frt_min, ~0ULL);
-            atomicExch(&g_frt_wait, 0ULL);
-            atomicExch(&g_frt_xs, 0ULL);
-            atomicExch(&g_frt_dot, 0ULL);
-        }
     }
 }
 
@@ -405,47 +356,10 @@ void launch_t(const GemmArgs& args, const SelectArgs* select, const PlanArgs* pl
     }
 }
 
-__global__ void l2_prefetch_kernel(const char* p, std::size_t bytes) {
-    for (std::size_t at = (static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x) * 128;
-         at < bytes; at += static_cast<std::size_t>(gridDim.x) * blockDim.x * 128) {
-        asm volatile("prefetch.global.L2::evict_last [%0];" ::"l"(p + at));
-    }
-}
-
-} // namespace
-
-void launch_l2_prefetch(const void* p, std::size_t bytes, cudaStream_t stream) {
-    l2_prefetch_kernel<<<32, 256, 0, stream>>>(static_cast<const char*>(p), bytes);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-namespace {
-void frt_report() {
-    unsigned long long acc[12] = {};
-    if (cudaMemcpyFromSymbol(acc, g_frt_acc, sizeof(acc)) != cudaSuccess || acc[6] == 0) return;
-    const double n = static_cast<double>(acc[6]);
-    std::fprintf(stderr,
-                 "FRT router n %.0f: wait %.3f xstage %.3f dot %.3f ticket %.3f select %.3f plan "
-                 "%.3f total %.3f us\n",
-                 n, acc[0] / n / 1e3, acc[1] / n / 1e3, acc[2] / n / 1e3, acc[3] / n / 1e3,
-                 acc[4] / n / 1e3, acc[5] / n / 1e3, acc[7] / n / 1e3);
-    std::fprintf(stderr,
-                 "FRT select: fence+loads+max %.3f scores+sync %.3f slices %.3f merge+weights "
-                 "%.3f us\n",
-                 acc[8] / n / 1e3, acc[9] / n / 1e3, acc[10] / n / 1e3, acc[11] / n / 1e3);
-}
 } // namespace
 
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream, const SelectArgs* select,
                         const PlanArgs* plan, int* route_ticket) {
-    static const bool frt_once = [] {
-        if (std::getenv("NINFERNO_FRT_TIMING") == nullptr) return false;
-        const int one = 1;
-        CUDA_CHECK(cudaMemcpyToSymbol(g_frt_on, &one, sizeof(one)));
-        std::atexit(frt_report);
-        return true;
-    }();
-    (void)frt_once;
     if (select != nullptr &&
         (plan == nullptr || plan->assignments > 32 || select->tokens > kRouterSimtWarps ||
          select->experts > kRouterRouteExperts || select->top_k > kRouterRouteTopK)) {
