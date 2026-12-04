@@ -417,7 +417,13 @@ described_start(const std::shared_ptr<const artifact::Directory>& directory,
 // where no device class is known.
 PlanWorkspaceAnswer qwen3_5_workspace(const PlanModelFacts& m, const EngineOptions& options,
                                       const detail::SequencePlanImpl* plan) {
-    if (m.model_type != "qwen3_5_text" && m.model_type != "qwen3_5_moe_text") { return {}; }
+    // Qwen4 runs in the Qwen 3.5 family's Program: its start's planner sizes its hyper-connection
+    // roots, per-layer embeddings, indexer keys and the QSA selection, which grows with the
+    // context (#1386: the formula below has no such term).
+    if (m.model_type != "qwen3_5_text" && m.model_type != "qwen3_5_moe_text" &&
+        m.model_type != "qwen4_moe_text") {
+        return {};
+    }
     if (!m.artifact_directory) {
         return {std::nullopt,
                 "the start's forms are a converted artifact's bindings, not in these facts"};
