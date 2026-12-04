@@ -293,7 +293,7 @@ RefHparams small_hparams() {
 
 int gather_case(QType qtype, int columns, bool host_mapped, std::uint32_t seed) {
     const RefHparams hp = small_hparams();
-    const Table table   = make_table(qtype, 16000, seed);
+    const Table table   = make_table(qtype, 17000, seed);
     const float scale   = 0.75f;
     std::mt19937 rng(seed + 1);
     std::vector<std::int32_t> context(std::size_t(columns) * 3);
@@ -501,7 +501,7 @@ struct PostDevice {
 PostDevice make_state(int B, const std::vector<History>& hist) {
     PostDevice d;
     d.nslots = B + 1;
-    for (int b = 0; b < B; ++b) { d.slot_of.push_back((b * 2 + 1) % d.nslots); }
+    for (int b = 0; b < B; ++b) { d.slot_of.push_back((b + 1) % d.nslots); }
     std::vector<float> host(std::size_t(d.nslots) * kHistory * kChannels, 0.0f);
     for (int b = 0; b < B; ++b) {
         for (std::size_t i = 0; i < std::size_t(kHistory) * kChannels; ++i) {
@@ -806,7 +806,7 @@ double graph_us(const std::function<void(cudaStream_t)>& body, int chain = 20, i
 
 void time_kernels() {
     const RefHparams hp = small_hparams();
-    const Table table   = make_table(QType::GGML_IQ4_NL, 16000, 5);
+    const Table table   = make_table(QType::GGML_IQ4_NL, 17000, 5);
     DeviceBuffer dtable(table.bytes());
     dtable.copy_from_host(table.host(), table.bytes());
     const Weight tw     = table.device(dtable.p);
