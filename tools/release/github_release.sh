@@ -66,9 +66,13 @@ esac
 
 # GitHub refuses a release asset of 2 GiB or more (HTTP 422; 0.1.0-beta.1's Windows zip is 2.2 GB):
 # such a file stays on the release server only, and the release's notes link it there, beside the
-# Linux archive, which is never uploaded here.
+# Linux archive, which is never uploaded here. Each link is the URL the signed manifest gives, so
+# the notes name only what the release key signed. The manifest and its signature are attached:
+# the server's latest.json names the newest version, this copy stays this version's.
 LIMIT=2147483648
-BASE=https://ninferno.brontir.com/releases/$TAG
+asset_url() {
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["assets"].get(sys.argv[2], {}).get("url", ""))'     "$DIST/latest.json" "$1"
+}
 body=$tmp/notes.md
 cp "$NOTES" "$body"
 server_only=("ninferno-linux-x86_64.tar.gz")
@@ -81,16 +85,21 @@ done
 
 ## Downloads
 
-- Windows: `NInferno-Setup.exe` below installs NInferno with its own WSL distribution.
+- Windows: `NInferno-Setup.exe` below installs the native Windows engine. Where a card has no native engine, or with `NINFERNO_FORCE_WSL=1`, it runs the Linux engine in a WSL 2 distribution of its own (`ninferno-wsl-rootfs.tar.gz`).
 - Linux: `curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh` (see the README).
-- Served from the release server only (larger than GitHub's 2 GiB file limit):
+- Served from the release server only:
 MD
   for f in "${server_only[@]}"; do
-    printf -- '  - [%s](%s/%s) ([.sha256](%s/%s.sha256))\n' "$f" "$BASE" "$f" "$BASE" "$f"
+    url=$(asset_url "$f")
+    [ -n "$url" ] || die "latest.json does not name $f, which the notes would link"
+    size=$(wc -c < "$DIST/$f" 2> /dev/null || echo 0)
+    note=""
+    [ "$size" -ge "$LIMIT" ] && [ "$f" != ninferno-linux-x86_64.tar.gz ] && note=" (over GitHub's 2 GiB file limit)"
+    printf -- '  - [%s](%s) ([.sha256](%s.sha256))%s\n' "$f" "$url" "$url" "$note"
   done
   cat << 'MD'
 
-Every file's SHA-256 is in the signed manifest, [latest.json](https://ninferno.brontir.com/releases/latest.json) with its `.sig`, which the installers check against the release key.
+Every file's SHA-256 is in this version's signed manifest, `latest.json` with `latest.json.sig` (attached below), which the installers check against the release key.
 MD
 } >> "$body"
 
@@ -98,6 +107,7 @@ args=(release create "$TAG" --verify-tag --title "NInferno $VERSION" --notes-fil
 [ "$PUBLISH" = yes ] || args+=(--draft)
 case $VERSION in *-*) args+=(--prerelease) ;; esac
 for f in "${upload[@]}"; do args+=("$DIST/$f" "$DIST/$f.sha256"); done
+args+=("$DIST/latest.json" "$DIST/latest.json.sig")
 gh "${args[@]}"
 if [ "$PUBLISH" = yes ]; then
   echo "published the GitHub release $TAG"
