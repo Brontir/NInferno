@@ -67,6 +67,7 @@ void validate_target_options(const execution::Parameters& parameters, DeviceCont
         options.max_context > parameters.model.config().draft->position_capacity()) {
         throw std::invalid_argument("max_context exceeds the selected draft position capacity");
     }
+    require_qwen4_kernel_geometry(parameters.model.config().text);
     validate_state_storage(
         qwen3_5_state_shape(parameters.model.config(),
                             dimension(parameters.model.resources().public_token_count)),
