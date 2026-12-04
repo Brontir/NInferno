@@ -230,7 +230,10 @@ def draft_config(raw: dict, target: dict, backend: str) -> dict:
     _fixed(raw, "model_type", "qwen3", backend)
     _fixed(raw, "hidden_act", "silu", backend)
     _fixed(raw, "attention_bias", False, backend)
-    _fixed(raw, "is_causal", False, backend)
+    # is_causal: a causal draft block (Qwen4's DFlash2 drafter); recorded only when true.
+    causal = raw.get("is_causal", False)
+    if not isinstance(causal, bool):
+        raise ValueError(f"{backend}.is_causal must be boolean")
     for key, value in (
         ("hidden_size", target["hidden_size"]),
         ("vocab_size", target["vocab_size"]),
@@ -238,6 +241,8 @@ def draft_config(raw: dict, target: dict, backend: str) -> dict:
     ):
         _fixed(raw, key, value, backend)
     result = {"architectures": [architecture], "model_type": "qwen3"}
+    if causal:
+        result["is_causal"] = True
     for key in (
         "intermediate_size",
         "num_attention_heads",

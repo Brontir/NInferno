@@ -33,9 +33,24 @@ struct ContextQueryGeometry {
 using ContextQueryD128 =
     ContextQueryGeometry<kContextQueryHeadDim, kContextQueryQHeads, kContextQueryKVHeads>;
 using ContextQueryD64 = ContextQueryGeometry<64, 64, 8>;
+// Qwen4-35B-A3B's DFlash2 drafter (D128, 16/2: group 8).
+using ContextQueryD128G8 = ContextQueryGeometry<128, 16, 2>;
 
 template <class Geo, int Tokens>
 inline constexpr int kContextQueryWarps = (Tokens * Geo::Group + 15) / 16;
+
+// A policy may restrict the query block to its causal half (query token j visible to row token i
+// only when j <= i: a causal DFlash drafter block) with a member bool causal_block; without one
+// the block is symmetric (every live query token sees every live query token).
+template <typename ContextPolicy>
+__device__ __forceinline__ bool context_query_block_allows(const ContextPolicy& policy,
+                                                           int row_token, int key_token) {
+    if constexpr (requires { policy.causal_block; }) {
+        return !policy.causal_block || key_token <= row_token;
+    } else {
+        return true;
+    }
+}
 
 // Eight signed int8 codes of one G64 group, times its scale, as eight BF16 (K) or FP16 (V) values.
 __device__ __forceinline__ int4 context_query_i8x8_bf16(const std::int8_t* codes, float s) {
@@ -534,18 +549,23 @@ __device__ __forceinline__ void context_query_split_partial_body(
             const int col1       = col0 + 1;
             const bool row0_live = row0 < RowCount && row0 / Geo::Group < valid;
             const bool row1_live = row1 < RowCount && row1 / Geo::Group < valid;
+            const int token0 = row0 / Geo::Group, token1 = row1 / Geo::Group;
             const bool allow00 =
                 row0_live && col0 < current_valid &&
-                (current_is_query || policy.allow_context(q_position0, current_key0 + col0));
+                (current_is_query ? context_query_block_allows(policy, token0, col0)
+                                  : policy.allow_context(q_position0, current_key0 + col0));
             const bool allow01 =
                 row0_live && col1 < current_valid &&
-                (current_is_query || policy.allow_context(q_position0, current_key0 + col1));
+                (current_is_query ? context_query_block_allows(policy, token0, col1)
+                                  : policy.allow_context(q_position0, current_key0 + col1));
             const bool allow10 =
                 row1_live && col0 < current_valid &&
-                (current_is_query || policy.allow_context(q_position1, current_key0 + col0));
+                (current_is_query ? context_query_block_allows(policy, token1, col0)
+                                  : policy.allow_context(q_position1, current_key0 + col0));
             const bool allow11 =
                 row1_live && col1 < current_valid &&
-                (current_is_query || policy.allow_context(q_position1, current_key0 + col1));
+                (current_is_query ? context_query_block_allows(policy, token1, col1)
+                                  : policy.allow_context(q_position1, current_key0 + col1));
             score[nt][0] = allow00 ? score[nt][0] * scale : -CUDART_INF_F;
             score[nt][1] = allow01 ? score[nt][1] * scale : -CUDART_INF_F;
             score[nt][2] = allow10 ? score[nt][2] * scale : -CUDART_INF_F;

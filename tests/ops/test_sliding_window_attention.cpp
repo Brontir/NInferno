@@ -25,12 +25,14 @@ using namespace ninferno::test;
 
 namespace {
 constexpr int Lanes = 8;
-// The profile under test (use_profile): D128 with 32/8 heads, then D64 with 64/8 (#564).
+// The profile under test (use_profile): D128 with 32/8 heads, then D64 with 64/8 (#564), then
+// D128 with 16/2 (Qwen4's DFlash2 drafter), whose block is causal (Causal) or symmetric.
 int D       = 128;
 int Hq      = 32;
 int Hkv     = 8;
 float Scale = 0.08838834764831844055f;
 ops::AttentionHeadGeometry Geometry{D, Hq, Hkv};
+bool Causal = false;
 // BF16 output alone can round by 1/256 relative. Allow that final rounding plus
 // FP16 P/V arithmetic, while bounding aggregate error more tightly than the old BF16 partial route.
 constexpr ReductionCriterion Criterion{2.3e-3, 3e-4, 4.5e-3};
@@ -57,10 +59,10 @@ std::vector<std::uint16_t> fp16_bits(std::vector<float>& v) {
 // the FP16 G64 scales [2] x padded x heads.
 int Int8Row = D + 2 * (D / 64);
 
-void use_profile(int d, int query_heads) {
+void use_profile(int d, int query_heads, int kv_heads = 8) {
     D        = d;
     Hq       = query_heads;
-    Hkv      = 8;
+    Hkv      = kv_heads;
     Scale    = 1.0f / std::sqrt(static_cast<float>(d));
     Geometry = {D, Hq, Hkv};
     Int8Row  = D + 2 * (D / 64);
@@ -238,6 +240,9 @@ std::vector<double> oracle(const Cache& cache, int width, int batch, const std::
                                                             d]);
                     },
                     [&](int, int key) {
+                        // A causal block: query row j visible to token i only when j <= i.
+                        if (Causal && key >= context_count && key - context_count > token)
+                            return false;
                         const int kp = key < context_count
                                            ? start + key
                                            : positions[b * width + key - context_count];
@@ -308,7 +313,7 @@ int run_case(Cache& cache, int width, int batch, int base_context, int envelope_
     DeviceContext device;
     const auto launch = [&] {
         ops::sliding_window_attention(tq, tk, tv, tp, tvalid, tlane, Geometry, cache.window, Scale,
-                                      context, envelope, workspace, to, device.stream);
+                                      context, envelope, workspace, to, device.stream, Causal);
     };
     DecodeGraphDefinition definition;
     DecodeGraphExecutable graph;
@@ -358,12 +363,13 @@ int run_case(Cache& cache, int width, int batch, int base_context, int envelope_
             launch();
         cuda_synchronize(device.stream);
         const auto expected = oracle(cache, width, batch, q, qk, value, positions, valid, lanes);
-        const std::string label = std::string(cache.int8 ? "SWA int8" : "SWA") +
-                                  " window=" + std::to_string(cache.window) +
-                                  " W=" + std::to_string(width) + " B=" + std::to_string(batch) +
-                                  " L=" + std::to_string(base_context) +
-                                  " envelope=" + std::to_string(envelope_max) +
-                                  (replay ? " graph " : " eager ") + std::to_string(phase);
+        const std::string label =
+            std::string(cache.int8 ? "SWA int8" : "SWA") + " D" + std::to_string(D) + " " +
+            std::to_string(Hq) + "/" + std::to_string(Hkv) + (Causal ? " causal" : "") +
+            " window=" + std::to_string(cache.window) + " W=" + std::to_string(width) +
+            " B=" + std::to_string(batch) + " L=" + std::to_string(base_context) +
+            " envelope=" + std::to_string(envelope_max) + (replay ? " graph " : " eager ") +
+            std::to_string(phase);
         failures +=
             verify_reduction(label, from_device_bf16(output.data(), q_count), expected, Criterion);
         const auto out_bits = from_device<std::uint16_t>(output.data(), q_count);
@@ -666,6 +672,38 @@ int qualify() {
         failures += append_bf16_case(4096, 1, 2, 5);
         failures += append_bf16_case(2048, 16, 1, 1);
     }
+    // Qwen4-35B-A3B's DFlash2 drafter: D128, 16/2 heads (group 8: key tile 64 above 8 columns),
+    // BF16 rings, its causal block and the symmetric one, both windows, the direct and split
+    // routes, every width, wrapped rings, a full window, inert tails and graph replay.
+    use_profile(128, 16, 2);
+    for (const bool causal : {true, false}) {
+        Causal = causal;
+        Cache ring(2048);
+        for (int width = 1; width <= 16; ++width)
+            failures += run_case(ring, width, width % 8 + 1, -1, width % 2 ? 96 : 2048,
+                                 Prefix::Mixed, width == 1 || width == 8 || width == 16);
+        for (int width : {8, 9, 16})
+            for (int batch : {1, 4, 8}) {
+                failures += run_case(ring, width, batch, 2048, 2048, Prefix::Mixed, false);
+                failures += run_case(ring, width, batch, 4103, 262144, Prefix::Mixed, true);
+            }
+        failures += run_case(ring, 8, 8, 2048, 262144, Prefix::Zero, true);
+        failures += run_case(ring, 8, 1, 2048, 2048, Prefix::Full, true);
+        failures += ring.verify();
+        Cache wide(4096);
+        failures += run_case(wide, 8, 2, 8194, 8194, Prefix::Mixed, true);
+        failures += run_case(wide, 16, 1, 96, 4096, Prefix::Full, true);
+        failures += wide.verify();
+        // The FP16 range edge with the widths whose uniform rows round within the criterion
+        // (the same rows as the 32/8 profile's; W 8 lands 0.45 BF16 ulp off in a symmetric block).
+        Cache edge(2048, true);
+        for (int width : {3, 16})
+            failures += run_case(edge, width, width == 3 ? 8 : 1, 2048, 2048, Prefix::Full, true);
+        failures += edge.verify();
+    }
+    Causal = false;
+    failures += append_bf16_case(2048, 8, 3, 2040);
+    failures += append_bf16_case(2048, 16, 8, 0);
     use_profile(128, 32);
     failures += append_bf16_case(2048, 16, 3, 2040);
     failures += append_bf16_case(4096, 1, 8, 4095);
