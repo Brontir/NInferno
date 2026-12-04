@@ -668,6 +668,21 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
             ops::qwen4_hc_mix(entry, m.weights, config_.rms_norm_eps, m.policy, out, work_,
                               ctx_.stream);
         }
+        if (proposal_head_ != nullptr) {
+            // The ranked draft head (the artifact's proposal rows), as below.
+            Tensor proposal_logits = work_.alloc(DType::BF16, {proposal_head_n_, T});
+            project(head, *proposal_head_, proposal_logits, work_, ctx_.stream);
+            ops::argmax(proposal_logits, proposal_tokens,
+                        proposal_head_ids_
+                            ? proposal_head_n_
+                            : dimension(parameters_.model.resources().public_token_count),
+                        ctx_.stream);
+            if (proposal_head_ids_ != nullptr) {
+                ops::proposal_remap_token_ids(proposal_tokens, proposal_head_ids_, proposal_head_n_,
+                                              ctx_.stream);
+            }
+            return;
+        }
         Tensor output_logits = matrix_window(logits, T);
         project(head, *lm_head_, output_logits, work_, ctx_.stream);
         ops::argmax(output_logits, proposal_tokens,
