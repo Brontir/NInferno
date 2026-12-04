@@ -2858,12 +2858,30 @@ std::optional<product::GgufTensorTable> App::gguf_table(const std::string& repo,
     fetch.quant = quant;
     if (!options_.hub_cache.empty()) { fetch.cache = options_.hub_cache; }
     const std::string spec = at_commit(repo, commit);
+    // A sibling's header size first (a few percent and 1 MiB over it), then the usual ladder
+    // above it: each quantization is one read instead of a truncated 8 MiB one and a 32 MiB one.
+    std::vector<std::uint64_t> ladder;
+    {
+        std::lock_guard lock(sizes_mutex_);
+        if (const auto it = gguf_head_bytes_.find(hub_key(repo, hub));
+            it != gguf_head_bytes_.end()) {
+            ladder.push_back(it->second + it->second / 16 + (1ULL << 20));
+        }
+    }
     for (const std::uint64_t bytes : {8ULL << 20, 32ULL << 20, 128ULL << 20}) {
+        if (ladder.empty() || bytes > ladder.front()) { ladder.push_back(bytes); }
+    }
+    for (const std::uint64_t bytes : ladder) {
         try {
             const auto head = convert::fetch_gguf_head(spec, fetch, bytes);
             const auto file =
                 convert::parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
                                          head.bytes.size(), head.size, head.path);
+            if (file.data_offset != 0) {
+                std::lock_guard lock(sizes_mutex_);
+                auto& kept = gguf_head_bytes_[hub_key(repo, hub)];
+                kept       = std::max(kept, file.data_offset);
+            }
             // A split part's head: read, no whole table (kept too: its file size stands and the
             // rows above it are still read), at most its banks' prefill route and its tensors'
             // formats.
