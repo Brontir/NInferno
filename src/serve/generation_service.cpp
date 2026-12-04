@@ -628,6 +628,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // The configuration the Engine standing was built with, as the rule's steps build them.
         enum class Built { Drafter, Plain, Head } standing = Built::Drafter;
         std::uint32_t plain_tokens = 0;
+        bool plain_survival = false; // plain decode's plan on a survival rung
         const auto plain_pool                              = [&]() -> product::PoolSize {
             engine_.reset();
             engine_options.speculative = SpeculativeOptions{};
@@ -637,6 +638,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 engine_ = std::make_unique<ninferno::Engine>(engine_options);
                 const ninferno::MemorySummary memory = engine_->memory_summary();
                 plain_tokens                         = memory.kv_capacity;
+                plain_survival                       = memory.plan.chosen.survival;
                 return pool_size(memory);
             } catch (const ninferno::CapacityError&) {
                 engine_.reset();
@@ -683,11 +685,37 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             product::pool_rule(speculation_subject(), options_.per_request_speculation,
                                with_drafter, options_.max_concurrency, plain_pool, head_pool,
                                product::pool_running_mode(drafted), &drafted, pool_size(drafting));
+        // The drafter built again after plain decode's trial may land a rung lower than the one
+        // the rule weighed (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M, DFlash weighed in 1 context
+        // on a rung that was not a survival one, built again on survival rung 66 with about 0.02
+        // GiB less free memory: 0 cached states, chunk 512, C8 550 tok/s against plain decode's
+        // 641). A rebuild that
+        // falls to a survival rung beside plain decode's floor-quality one gives way, as the
+        // rule's own survival check does (pool_rule).
+        bool fell_to_survival = false;
         if (pool.keep == product::PoolKeep::Drafter && standing != Built::Drafter) {
             engine_.reset();
             served_speculation_        = drafted;
             engine_options.speculative = speculative;
             build();
+            standing         = Built::Drafter;
+            fell_to_survival = pool.plain != 0 && !plain_survival &&
+                               !drafting.plan.chosen.survival &&
+                               engine_->memory_summary().plan.chosen.survival;
+        }
+        if (fell_to_survival) {
+            speculation_plain_reason_ =
+                "--spec auto (" + drafted_label + ") built again after plain decode's trial " +
+                "fell to a survival rung (" +
+                std::to_string(engine_->memory_summary().kv_capacity) +
+                " tokens, no cached states) beside plain decode's " + std::to_string(pool.plain) +
+                " full contexts (" + std::to_string(plain_tokens) +
+                "), so the server decodes plainly (an explicit --spec keeps the drafter)";
+            served_speculation_.reset();
+            engine_.reset();
+            engine_options.speculative = SpeculativeOptions{};
+            mark_fit_fallback(engine_options.speculative, "pool_plain");
+            engine_ = std::make_unique<ninferno::Engine>(engine_options);
         } else if (pool.keep == product::PoolKeep::Plain) {
             speculation_plain_reason_ =
                 "--spec auto (" + drafted_label + ") leaves the KV pool " +
