@@ -1,4 +1,5 @@
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/codec_traits.h"
 #include "ops/generic/format_traits.h"
 #include "ops/generic/format_requires.h"
 #include "ops/generic/generic_fp8_block.h"
