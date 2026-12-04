@@ -23,6 +23,9 @@ struct CodecTraits {
     bool half_min = false;
     // kSpan: neighbouring blocks that share their bytes and load at once.
     int span = 1;
+    // kStride: the distance of those blocks (load q holds blocks q + kStride*s). A lane's group is
+    // span x stride blocks (r8_group_blocks), the order R8's pre-quantized activation is laid in.
+    int stride = 1;
     // kGridWords: a codebook codec's grid, staged in shared memory below sm_80 (r8_grid_words).
     int grid_words = 0;
     // kBytes: the whole kept block the codec reads (Q4_K / Q5_K superblocks); 0 where it reads
@@ -52,7 +55,7 @@ inline constexpr std::size_t r8_grid_pad = 4;
     case C::GgmlQ5K:
         return {.min = true, .span = 2, .block_bytes = 176};
     case C::GgmlQ6K:
-        return {.span = 2};
+        return {.span = 2, .stride = 2};
     case C::GgmlQ3K:
         return {.span = 4};
     case C::GgmlQ2K:
@@ -97,6 +100,15 @@ inline constexpr std::size_t r8_grid_pad = 4;
         return {};
     }
     return {};
+}
+
+// The blocks of one lane's group in R8 (generic_r8.cuh: kSpan x kStride, consecutive groups on
+// consecutive lanes). R8's pre-quantized activation is laid group-major by it (#1248): block kb of
+// a row of `blocks` at (kb % group) * (blocks / group) + kb / group, so the warp's lanes read
+// consecutive blocks of each position j of their groups instead of blocks `group` apart.
+[[nodiscard]] constexpr int r8_group_blocks(WeightCodec codec) noexcept {
+    const CodecTraits t = codec_traits(codec);
+    return t.span * t.stride;
 }
 
 // The traits of the format's codec; the default row for a format with no codec.

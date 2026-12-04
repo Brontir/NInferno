@@ -265,9 +265,10 @@ void launch_w4a8(int schedule, WeightCodec codec, Epilogue epilogue, const GemmA
 void launch_i8(int schedule, int bits, Epilogue epilogue, const GemmArgs& args, std::int8_t* codes,
                float* scales, int* sums, cudaStream_t stream);
 // The W4A8 activation quantizer alone (generic_w4a8.cu): args.tokens x args.k values into codes,
-// scales and sums, rows of `ld` values (0: args.k; the blocks past args.k zero).
+// scales and sums, rows of `ld` values (0: args.k; the blocks past args.k zero); `group` > 1 lays
+// a row's blocks group-major, as R8's pre-quantized form reads them (r8_group_blocks, #1248).
 void launch_w4a8_quantize(const GemmArgs& args, std::int8_t* codes, float* scales, float* sums,
-                          cudaStream_t stream, int ld = 0);
+                          cudaStream_t stream, int ld = 0, int group = 1);
 // The register MMA's group-sums pre-pass (generic_group_sums.cu, #619): for each of args.tokens
 // tokens, the sum of each group of args.group_sums_values BF16 values of x into `out` (rows of
 // args.group_sums_ld floats; the groups past args.k zero), in one fixed order (a pairwise tree
