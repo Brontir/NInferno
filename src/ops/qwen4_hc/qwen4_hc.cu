@@ -1653,16 +1653,17 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 // /
 //   32.0 / 38.9 (T 3 28.1 / 30.6, T 5 38.5 / 31.1): the 8- and 16-column kernels cost per column
 //   on each SM, and the down grid (144 CTAs at H 2048) puts 5 on each: fused to T 4 only.
-// - no early start, RTX 4090 (128 SMs, about one down CTA an SM): fused 11.7 / 12.4 / 12.8 / 14.3 /
-//   21.4 against the two linear() calls alone 9.5 / 11.9 / 13.8 / 17.1 / 13.8 (the unfused form
-//   adds its three elementwise launches, ~7 us on the 3060): fused up to 16 columns.
+// - no early start, RTX 3090 (82 SMs, 1.8 down CTAs an SM; T 1 / 5 / 8 / 16): fused 13.9 / 21.6 /
+//   21.4 / 31.9 against 18.3 / 29.7 / 32.8 / 22.8: the 16-column kernels (no occupancy bound, up to
+//   161 registers) lose, so fused to T 8. RTX 4090 (128 SMs) fused 11.7 / 12.4 / 12.8 / 14.3 / 21.4
+//   against the two linear() calls alone 9.5 / 11.9 / 13.8 / 17.1 / 13.8: the same line.
 // The line between the two Ampere/Ada rows is the down grid's CTAs an SM, more than 2 taking the
-// 3060's row; an RTX 3090 (82 SMs, 1.8) takes the 4090's (not measured there).
+// 3060's row.
 detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
     constexpr int kDownCtas = (kQwen4HcRank + kQwen4HcStreams + kMRows - 1) / kMRows * kMCluster;
     const DeviceClass& dc   = device_class();
-    const bool small        = !dc.features.pdl && kDownCtas > 2 * dc.sms;
-    const int fused_max     = small ? 4 : kQwen4HcFusedMaxTokens;
+    int fused_max           = kQwen4HcFusedMaxTokens;
+    if (!dc.features.pdl) { fused_max = kDownCtas > 2 * dc.sms ? 4 : 8; }
     return tokens <= fused_max ? Qwen4HcForm::Fused : Qwen4HcForm::Unfused;
 }
 

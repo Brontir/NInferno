@@ -1479,6 +1479,11 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - Verification measured: auto 24.26 / 27.70 / 28.23 / 31.98 / 38.95 (T 5 31.13): in the bands
     except T 4 (28.23, under its band: run-to-run spread). RTX 3060 before -> after, us a mix:
     T 1 28.7 -> 24.3, T 2 28.8 -> 27.7, T 4 29.5 -> 28.2, T 8 37.5 -> 32.0, T 16 60.9 -> 39.0.
+  - RTX 3090 (E, same bench at a4b073d39, us a mix, T 1 / 5 / 8 / 16): fused 13.89 / 21.63 /
+    21.37 / 31.90, unfused 18.29 / 29.67 / 32.77 / 22.83 (DRAM bound 5.16). The decode in the model
+    (nsys, C 1): 13.8 us a mix against 14.7 before. The 16-column fused kernels lose there, so
+    without early start the fused form stops at T 8 (T 4 on the 3060 class); the 4090's T 16 (fused
+    21.4 against 13.8 for the linears alone) agrees.
 
 ### AB. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
