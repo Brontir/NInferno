@@ -17,6 +17,7 @@
 #include "ninferno/ops/qwen4_hc.h"
 
 #include "core/device.h" // CUDA_CHECK
+#include "core/pdl.cuh"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -274,6 +275,11 @@ __global__ void __launch_bounds__(kThreads) down_kernel(DownParams p) {
             raw[i] = Raw<F>{};
         }
     }
+    // Programmatic dependent launch (sm_90+): the weight stream above starts under the previous
+    // kernel's tail; nothing it writes is read before this wait. The next kernel (the up
+    // projection) may start its own weight loads now.
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
 
     // The entry update of the slice, its squares, gamma * R' to shared memory.
     const int stream = k_base / p.hidden;
@@ -391,6 +397,8 @@ __global__ void __launch_bounds__(kThreads) up_kernel(UpParams p) {
     Raw<F> raw[S];
 #pragma unroll
     for (int s = 0; s < S; ++s) { raw[s] = load_raw<F>(p.w, s * p.hidden + c, lane * 8); }
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     for (int idx = tid; idx < TB * L; idx += kThreads) {
         los[idx / L][idx % L] = idx / L < p.tokens ? p.lo[idx] : 0.0F;
     }
@@ -823,8 +831,8 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
             d.tickets = static_cast<int*>(workspace.alloc_bytes(z.tickets).data);
             CUDA_CHECK(cudaMemsetAsync(d.tickets, 0, z.tickets, stream));
         }
-        down_kernel_for(fd, tb)<<<dim3(rgs, splits), kThreads, 0, stream>>>(d);
-        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(pdl::launch_dependent({dim3(rgs, splits), dim3(kThreads), 0, stream},
+                                         down_kernel_for(fd, tb), d));
         UpParams u;
         u.w      = weight_ref(weights.up, fu);
         u.hidden = hidden;
@@ -834,8 +842,8 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
         u.res    = static_cast<const float*>(out.residual.data);
         u.gamma  = gamma;
         u.out    = static_cast<__nv_bfloat16*>(out.mixed.data);
-        up_kernel_for(fu, tb)<<<hidden / kUpChannels, kThreads, 0, stream>>>(u);
-        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(pdl::launch_dependent({dim3(hidden / kUpChannels), dim3(kThreads), 0, stream},
+                                         up_kernel_for(fu, tb), u));
         return;
     }
 
