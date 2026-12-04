@@ -33,9 +33,19 @@ struct Qwen4RuntimeState {
     std::vector<Tensor> tail_keys;
     std::vector<Tensor> tail_positions;
     DeviceBuffer tail_storage;
+    // A verify round's state its commit reads after the acceptance: the QSA layers' raw indexer
+    // keys BF16 [128, columns, layers], the PLE convolution inputs FP32 [S*H, columns], and the
+    // rows a sequence commits I32 [8].
+    Tensor round_index_keys;
+    Tensor round_ple_inputs;
+    Tensor round_committed;
+    DeviceBuffer round_storage;
 };
 
 [[nodiscard]] Qwen4RuntimeState& qwen4_runtime_state();
+
+// The verify round's raw-key store as [128, columns, layers] (Qwen4RuntimeState::round_index_keys).
+[[nodiscard]] Tensor qwen4_round_index_keys(std::int32_t columns, std::int32_t layers);
 
 // Whether this build has the QSA Ops (until then Qwen4 attends densely).
 [[nodiscard]] bool qwen4_qsa_available() noexcept;
@@ -51,6 +61,21 @@ void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bi
 
 // out[k, t] = BF16_RNE(residual[k, t]): the FP32 residual as the BF16 hidden the program carries.
 void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream);
+
+// The MTP block's eh_proj input (llama.cpp graph_mtp): for every column t and stream s,
+//   out[0:H, s, t]  = rmsnorm(embedding[:, t]) * enorm
+//   out[H:2H, s, t] = rmsnorm(hidden[sH:(s+1)H, t]) * hnorm[sH:(s+1)H]
+// embedding BF16 [H, T], hidden BF16 [S*H, T], enorm FP32 [H], hnorm FP32 [S*H] (multipliers as
+// stored); out BF16 [2H, S, T].
+void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& enorm,
+                    const Tensor& hnorm, float eps, Tensor& out, cudaStream_t stream);
+
+// parents[t, b] = t - 1: the linear draft chain of every sequence (device I32 [W, B]).
+void qwen4_fill_chain_parents(Tensor& parents, cudaStream_t stream);
+
+// committed[b] = accepted[b] + 1: the rows of a verify round that commit (the anchor and its
+// accepted drafts).
+void qwen4_round_committed(const Tensor& accepted, Tensor& committed, cudaStream_t stream);
 
 // Before a call that writes sequence b's PLE state at destination[b] from source[b]: copies the
 // convolution and token history of each sequence whose slots differ. Device I32 [B] slots.

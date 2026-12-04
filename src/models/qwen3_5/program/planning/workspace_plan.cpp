@@ -57,7 +57,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         inputs.public_tokens <= 0) {
         throw std::invalid_argument("workspace inputs: the text geometry is incomplete");
     }
-    if (plan.features.mtp() && inputs.mtp == nullptr) {
+    const bool qwen4_mtp = inputs.qwen4 != nullptr && config.qwen4 && plan.features.mtp();
+    if (plan.features.mtp() && inputs.mtp == nullptr && !qwen4_mtp) {
         throw std::invalid_argument("workspace inputs: an MTP plan without the MTP layer");
     }
     if (plan.features.masked_draft() &&
@@ -379,7 +380,88 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         }
     }
 
-    if (plan.features.mtp()) {
+    if (qwen4_mtp) {
+        // Qwen4's MTP block (TextContext::qwen4_mtp_forward, proposal_argmax): its eh_proj input
+        // and output, its residual pair, one attention block with the MoE, the head mixer.
+        const auto h       = dimension(config.hidden_size);
+        const auto hc      = dimension(config.qwen4->hc.residual_width(config.hidden_size));
+        const auto streams = dimension(config.qwen4->hc.count);
+        const execution::BlockParameters* attention_block = nullptr;
+        for (const auto& block : inputs.text.layers) {
+            if (std::holds_alternative<execution::AttentionParameters>(block.mixer)) {
+                attention_block = &block;
+            }
+        }
+        const auto mtp_call = [&](WorkspaceLayoutBuilder& layout, std::int32_t tokens,
+                                  std::int32_t batch, std::int32_t width) {
+            auto call = layout.scope();
+            matrix(layout, DType::BF16, hc, tokens); // the block's hidden out
+            matrix(layout, DType::BF16, h, tokens);
+            matrix(layout, DType::BF16, h, streams * tokens);
+            {
+                auto pack = layout.scope();
+                matrix(layout, DType::BF16, 2 * h, streams * tokens);
+                (void)layout.alloc_bytes(std::size_t(8) << 20);
+            }
+            matrix(layout, DType::FP32, hc, tokens);
+            matrix(layout, DType::FP32, hc, tokens);
+            matrix(layout, DType::FP32, streams, tokens);
+            matrix(layout, DType::FP32, streams, tokens);
+            matrix(layout, DType::BF16, h, tokens);
+            matrix(layout, DType::BF16, h, tokens);
+            auto stage = layout.scope();
+            (void)workspace::text_attention_projection(layout, config, tokens);
+            (void)workspace::text_attention_results(layout, config, tokens);
+            scratch(layout,
+                    ops::causal_softmax_attention_workspace_capacity_bytes(
+                        {dimension(config.attention->head_dim),
+                         dimension(config.attention->num_attention_heads),
+                         dimension(config.attention->num_key_value_heads)},
+                        plan.kv_storage, text_envelope, batch, width, width, device_execution));
+            if (attention_block != nullptr) {
+                const auto& attention =
+                    std::get<execution::AttentionParameters>(attention_block->mixer);
+                scratch(layout,
+                        execution::attention_projection_workspace_bytes(attention, tokens, tokens));
+                scratch(layout,
+                        execution::ffn_workspace_bytes(attention_block->ffn, tokens, tokens));
+            }
+            matrix(layout, DType::FP32, hc, tokens); // proposal: the head's residual
+            matrix(layout, DType::BF16, h, tokens);
+            linear_scratch(layout, inputs.text.output_head, tokens, tokens);
+            (void)layout.alloc_bytes(std::size_t(16) << 20); // mix and linear scratch margin
+        };
+        WorkspaceLayoutBuilder mtp_prefill;
+        text_common_root(mtp_prefill, chunk);
+        target_body(mtp_prefill, 1, chunk, qwen3_5::TextPhase::Prefill, GdnWorkspacePath::Prefill,
+                    1, 1, chunk, text_envelope);
+        matrix(mtp_prefill, DType::I32, 1, chunk);
+        mtp_call(mtp_prefill, chunk, 1, chunk);
+        out.mtp_prefill = finish(mtp_prefill);
+        out.mtp_round   = 0;
+        for (std::int32_t batch = 1;
+             batch <= static_cast<std::int32_t>(speculative_round_batches(plan)); ++batch) {
+            const auto round_drafts = static_cast<std::int32_t>(
+                speculative_round_window(plan, static_cast<std::uint32_t>(batch)));
+            if (round_drafts == 0) { continue; }
+            const std::int32_t round_verify = round_drafts + 1;
+            const std::int32_t aggregate    = batch * round_verify;
+            WorkspaceLayoutBuilder target;
+            matrix(target, DType::BF16, dimension(config.hidden_size), aggregate);
+            target_body(target, aggregate, aggregate, qwen3_5::TextPhase::Verify,
+                        GdnWorkspacePath::ReplayRecord, batch, round_verify, round_verify,
+                        text_envelope);
+            WorkspaceLayoutBuilder alignment;
+            mtp_call(alignment, aggregate, batch, round_verify);
+            const std::size_t accept =
+                ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
+                    inputs.public_tokens, round_drafts, round_drafts, batch, batch);
+            out.mtp_round = std::max({out.mtp_round, finish(target), finish(alignment), accept});
+        }
+        WorkspaceLayoutBuilder single;
+        mtp_call(single, 1, 1, 1);
+        out.ordinary_round = std::max(out.ordinary_round, finish(single));
+    } else if (plan.features.mtp()) {
         WorkspaceLayoutBuilder mtp_prefill;
         text_common_root(mtp_prefill, chunk);
         target_body(mtp_prefill, 1, chunk, qwen3_5::TextPhase::Prefill, GdnWorkspacePath::Prefill,

@@ -168,6 +168,12 @@ public:
                            int logits_column, Tensor* logits, Tensor* draft_token,
                            const Tensor* explicit_rope_positions = nullptr,
                            const Tensor* input_embeddings        = nullptr);
+    // Qwen4: after a verify round's acceptance, its PLE and QSA state along each sequence's
+    // accepted rows (`accepted` device I32 [B]: the drafts each accepted).
+    void qwen4_commit_round(const Tensor& ids, const Tensor& cache_positions,
+                            const Tensor& rope_positions, const Tensor& valid_columns,
+                            const Tensor& kv_table_rows, const Tensor& source_slots,
+                            const Tensor& destination_slots, const Tensor& accepted);
     void mtp_forward_ar_step(const Tensor& token, const Tensor& previous_hidden,
                              const Tensor& position, ops::CausalAttentionExecutionEnvelope envelope,
                              Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token);
@@ -197,6 +203,8 @@ private:
     void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
                        Tensor& hidden, Tensor* carried, const Tensor* qsa_committed);
     void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
+    void qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
+                           Tensor& mtp_hidden);
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns) const;
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
                                                           std::int32_t axes) const;
@@ -208,7 +216,7 @@ private:
     // The decode / verify PLE call of `ids` [W, B] (chain form over the token history).
     [[nodiscard]] Qwen4PleCall qwen4_chain_call(const Tensor& ids, std::int32_t width,
                                                 std::int32_t batch, const Tensor& slots,
-                                                bool round);
+                                                const std::int32_t* parents);
     template <class Tap>
     void target_verify_batch_impl(const Tensor& ids, const Tensor& cache_positions,
                                   const Tensor& rope_positions, const Tensor& valid_columns,
@@ -295,6 +303,7 @@ private:
     // The trunk QSA layers' raw indexer keys of the call, BF16 [128, T, layers] (for the commit),
     // and the MTP block's.
     Tensor q4_index_keys_;
+    bool q4_mtp_ = false; // the mixers run Qwen4's MTP block (its cache, dense)
     Tensor q4_mtp_index_keys_;
 };
 
