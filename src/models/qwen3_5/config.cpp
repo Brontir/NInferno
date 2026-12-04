@@ -46,7 +46,16 @@ AttentionConfig attention(const Json& value) {
 
 RopeConfig rope(const Json& value, std::uint32_t head_dim) {
     require_members(value, {"rope_theta", "partial_rotary_factor", "mrope_section"},
-                    {"yarn_factor", "yarn_original"}, "text RoPE");
+                    {"yarn_factor", "yarn_original", "rope_type", "mrope_interleaved"},
+                    "text RoPE");
+    // The interleaved MRoPE of the default type is the one the family implements (Qwen4's
+    // converters state both).
+    if (value.contains("rope_type") && value.at("rope_type") != "default") {
+        throw ArtifactError("text RoPE: rope_type must be default");
+    }
+    if (value.contains("mrope_interleaved") && value.at("mrope_interleaved") != true) {
+        throw ArtifactError("text RoPE: MRoPE must be interleaved");
+    }
     RopeConfig out;
     if (value.contains("yarn_factor")) {
         out.artifact_yarn_factor   = json_positive_float(value, "yarn_factor");
