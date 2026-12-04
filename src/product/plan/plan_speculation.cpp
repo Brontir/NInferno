@@ -432,7 +432,15 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                     r.notes.push_back(note);
                 }
                 if (subject->resolved->found()) {
-                    r.round_cost = spec::profile_round_costs(subject->resolved->profile);
+                    const spec::Profile& profile = subject->resolved->profile;
+                    r.round_cost                 = spec::profile_round_costs(profile);
+                    r.joint_scale                = profile.joint_scale;
+                    for (const auto& [label, by_streams] : profile.joint_scale) {
+                        if (const auto gain = spec::measured_gain(
+                                profile, spec::SpecConfig::parse(label), std::nullopt)) {
+                            r.gains[label] = *gain;
+                        }
+                    }
                 }
             }
         }
@@ -646,6 +654,13 @@ Json to_json(const SpeculationReport& r) {
                              {"served", s.served},
                              {"note", s.note}});
     }
+    // By configuration label, R_1 / R_C keyed by the stream count (a JSON object's keys are text).
+    Json joint_scale = Json::object();
+    for (const auto& [label, by_streams] : r.joint_scale) {
+        Json streams = Json::object();
+        for (const auto& [count, scale] : by_streams) { streams[std::to_string(count)] = scale; }
+        joint_scale[label] = std::move(streams);
+    }
     const bool drafts = r.engine.backend != SpeculativeBackend::None;
     return {{"ask", r.ask},
             {"served", r.label},
@@ -664,11 +679,15 @@ Json to_json(const SpeculationReport& r) {
             {"fallbacks", std::move(fallbacks)},
             {"notes", r.notes},
             {"round_cost", r.round_cost},
+            {"joint_scale", joint_scale},
+            {"gains", r.gains},
             {"by_thinking", r.with_thinking && r.without_thinking
-                                ? Json{{"thinking", {{"config", r.with_thinking->label},
-                                                     {"speedup", r.with_thinking->speedup}}},
-                                       {"non_thinking", {{"config", r.without_thinking->label},
-                                                         {"speedup", r.without_thinking->speedup}}},
+                                ? Json{{"thinking",
+                                        {{"config", r.with_thinking->label},
+                                         {"speedup", r.with_thinking->speedup}}},
+                                       {"non_thinking",
+                                        {{"config", r.without_thinking->label},
+                                         {"speedup", r.without_thinking->speedup}}},
                                        {"per_request", r.per_request}}
                                 : Json(nullptr)}};
 }
