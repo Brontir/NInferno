@@ -810,7 +810,13 @@ void App::prefetch_listings() {
         for (const auto& stat : gpus_->snapshot()) {
             if (stopping_) { return; }
             try {
+                const auto start = std::chrono::steady_clock::now();
                 (void)catalog_json(stat.index, product::LaunchAsk{});
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - start)
+                                    .count();
+                std::cerr << "ninferno-ui: catalog planned for GPU " << stat.index << " in "
+                          << ms / 1000.0 << " s" << std::endl;
             } catch (const std::exception& error) {
                 std::cerr << "ninferno-ui: catalog for GPU " << stat.index << ": " << error.what()
                           << std::endl;
