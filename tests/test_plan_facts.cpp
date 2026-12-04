@@ -1887,11 +1887,9 @@ int qwen4() {
             same(f.shape.added_weight_kernels, 2.0 * 81 + 2 * 10 + 1, what + " weight kernels");
         failures += same(f.shape.added_small_kernels, 10.0 + 1 + 4, what + " small kernels");
         // A decode step gathers 16 rows of the engram: its bytes are not the step's reads.
-        const auto q = pr::quant_option_of(f);
-        failures +=
-            same(q.weight_bytes,
-                            static_cast<double>(f.model.weight_bytes - f.model.mtp_bytes - table_bytes),
-                            what + " step reads without the table");
+        const auto q       = pr::quant_option_of(f);
+        const double reads = static_cast<double>(f.model.weight_bytes - f.model.mtp_bytes);
+        failures += same(q.weight_bytes, reads - table_bytes, what + " step reads, no table");
     };
     // 16 heads x 10M rows x 128 values at q8_g32_fp16 (34 bytes a 32).
     check(pr::plan_facts_of_config(hf, 1, rt::WeightBasis::FileSize), "qwen4 hf",
