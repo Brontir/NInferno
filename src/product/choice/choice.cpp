@@ -599,30 +599,33 @@ void canonical(std::vector<T>& values, const T (&order)[N]) {
     values.erase(std::unique(values.begin(), values.end()), values.end());
 }
 
-// Whether `a`'s drafter dominates `b`'s below the asked streams: a gain no smaller at every
-// lighter load (1 .. streams - 1) and larger by more than the tie at one (#1344).
-bool gains_dominate(const Scored& a, const Scored& b) noexcept {
+// The two drafters' gains below the asked streams compared from the heaviest lighter load down
+// (streams - 1 .. 1, #1344): 1 where `a`'s is larger by more than the tie at the first load they
+// differ, -1 where `b`'s is, 0 where none differs. A total order (a dominance alone is partial,
+// and the index would close cycles among three drafters); where one drafter dominates the other,
+// it agrees.
+int lighter_load_order(const Scored& a, const Scored& b) noexcept {
     const std::size_t n = std::max(a.lighter_gains.size(), b.lighter_gains.size());
-    bool larger         = false;
-    for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t i = n; i-- > 0;) {
         const double ga = i < a.lighter_gains.size() ? a.lighter_gains[i] : 1.0;
         const double gb = i < b.lighter_gains.size() ? b.lighter_gains[i] : 1.0;
-        if (std::log(ga / gb) < -kWorthTie) { return false; }
-        larger = larger || std::log(ga / gb) > kWorthTie;
+        if (!(ga > 0) || !(gb > 0)) { continue; }
+        const double gap = std::log(ga / gb);
+        if (gap > kWorthTie) { return 1; }
+        if (gap < -kWorthTie) { return -1; }
     }
-    return larger;
+    return 0;
 }
 
 // The order among candidates: the larger worth, then the longer own context, then the drafter
-// that dominates at the lighter loads (gains_dominate: the server runs every load up to the asked
+// faster at the lighter loads (lighter_load_order: the server runs every load up to the asked
 // streams, and a drafter its load table turns plain at the asked streams weighs there as plain
 // decode does; #1344, the 9B's DFlash at 8 streams lost to plain decode on the label order alone,
 // at half its speed for one request), then the enumeration order.
 bool better(const Scored& a, std::size_t ia, const Scored& b, std::size_t ib) {
     if (std::abs(a.worth - b.worth) > kWorthTie) { return a.worth > b.worth; }
     if (a.own_context != b.own_context) { return a.own_context > b.own_context; }
-    if (gains_dominate(a, b)) { return true; }
-    if (gains_dominate(b, a)) { return false; }
+    if (const int order = lighter_load_order(a, b); order != 0) { return order > 0; }
     return ia < ib;
 }
 
@@ -2754,10 +2757,12 @@ namespace {
 // Between two candidates of equal KLD (#918: the drafters of one set of storages, whose accuracy
 // terms are the same), the fewer seconds by more than the tie, then the lower index: the index
 // alone handed the pick to the earliest listed, often plain decode, whatever the drafters' worth.
+// As fast: the drafter faster at the lighter loads (lighter_load_order, #1344), then the index.
 bool faster_or_first(const Scored& s, std::size_t i, const Scored& p, std::size_t at) noexcept {
     const double gap = std::log(s.decision_seconds / p.decision_seconds);
     if (gap < -kWorthTie) { return true; }
     if (gap > kWorthTie) { return false; }
+    if (const int order = lighter_load_order(s, p); order != 0) { return order > 0; }
     return i < at;
 }
 
@@ -2963,10 +2968,11 @@ std::vector<Alternative> explain(const Choice& choice) {
                        s.own_context != chosen.own_context) {
                 alt.why_code = "tie_context";
                 alt.why_not  = "the same worth: the chosen keeps more context per stream";
-            } else if (std::abs(s.worth - chosen.worth) <= kWorthTie && gains_dominate(chosen, s)) {
+            } else if (std::abs(s.worth - chosen.worth) <= kWorthTie &&
+                       lighter_load_order(chosen, s) > 0) {
                 alt.why_code = "tie_lighter_load";
                 alt.why_not  = "the same worth at the asked streams: the chosen's drafter decodes "
-                               "faster at fewer streams and no slower at any";
+                               "faster at the most streams below them where the two differ";
             } else if (std::abs(s.worth - chosen.worth) <= kWorthTie) {
                 alt.why_code = "tie_order";
                 alt.why_not  = axis == Axis::Activations

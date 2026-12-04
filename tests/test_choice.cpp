@@ -2729,6 +2729,19 @@ void lighter_load_breaks_the_drafter_tie(const json& fixture) {
         }
     }
     check(explained, "plain decode explained beside DFlash");
+    // A pick the resolution rule moves (a more accurate candidate inside the band): plain decode
+    // and the drafter tie there on KLD and seconds, and the drafter's lighter loads take it.
+    {
+        ch::Scored anchor, plain, drafted;
+        anchor.decision_seconds = plain.decision_seconds = drafted.decision_seconds = 1.0;
+        anchor.accuracy.kld                                                         = 0.02;
+        plain.accuracy.kld = drafted.accuracy.kld = 0.01;
+        drafted.lighter_gains                     = {2.2, 1, 1, 1, 1, 1, 1};
+        const std::vector<ch::Scored> scored      = {anchor, plain, drafted};
+        check(ch::resolve_within_resolution(scored, {0, 1, 2}, 0, 0.05) == 2,
+              "the moved pick: the drafter faster at the lighter loads, not the earlier plain "
+              "decode");
+    }
     // At one stream the gain decides by worth, as before.
     task.concurrency = 1;
     const ch::Choice one =
@@ -2885,17 +2898,12 @@ void joint_price_replays(const json& fixture) {
         try {
             (void)ch::replay_choice(bad);
             return true;
-        } catch (const std::invalid_argument&) {
-            return false;
-        } catch (const ch::ReplayIncomplete&) {
-            // Read, then replayed past the record: other scales may move the choice (#1344: a
-            // drafter tied at the asked streams wins on its lighter loads) to a candidate whose own
-            // context the record never asked.
-            return true;
-        }
+        } catch (const std::invalid_argument&) { return false; }
     };
+    // Scales that keep plain decode ahead at three streams (2 x 0.45 < 1), so the record holds
+    // every own context the replay asks (#1344: a tie there goes to the drafter's lighter loads).
     check(reads(nlohmann::ordered_json::array(
-              {{{"streams", 2}, {"scale", 0.5}}, {{"streams", 3}, {"scale", 0.6}}})),
+              {{{"streams", 2}, {"scale", 0.5}}, {{"streams", 3}, {"scale", 0.45}}})),
           "ascending joint scales are read");
     check(!reads(nlohmann::ordered_json::array(
               {{{"streams", 3}, {"scale", 0.5}}, {{"streams", 2}, {"scale", 0.6}}})),

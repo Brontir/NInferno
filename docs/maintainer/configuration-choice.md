@@ -63,7 +63,8 @@ their options as given.
 Among the candidates that fit, the largest worth `-ln(T) - lambda * KLD` wins (`T` the seconds of the
 request mix, the geometric mean of the short and the long request weighted 20 : 6, DECISIONS 73;
 `lambda` 25: 0.001 KLD is worth 2.5 % of a request's time). Where two candidates cost about the same, the more accurate
-one wins; where one is much faster, it wins. Ties: the longer own context, then the listing's order.
+one wins; where one is much faster, it wins. Ties: the longer own context, then the drafter faster at the lighter loads (the gains below the
+asked streams compared from the most streams down, #1344), then the listing's order.
 
 `choose` decides at one quantization: a listing row's weights. Which row a listing serves is the
 quant rule's (`runtime/engine/quant_rule.h`), weighed by worth where the quantization curve decides
@@ -278,7 +279,7 @@ own context, decode and prefill speed, KLD, worth, and why it lost:
 | `outside_resolution` | under a pick moved by the resolution rule: its worth is above the chosen, but it is slower than the best worth by more than the resolution, the width of its own comparison with the best worth (#618: a band that does not decide at its Own floor), so the rule does not weigh it (it may even be more accurate) |
 | `within_resolution` | it fits and loses by no more than the estimate's uncertainty about the two: the smaller of the worth's resolution (`Choice::resolution`, typed by `Choice::resolution_basis`, #618, the band of the best worth's estimate: the board generation's own decode error, `kDecodePredictionError`, basis `own`, where it is Own; else the measured error of carrying Ada's rows onto it, `kTransferredDecodeError`, basis `transferred`; else the largest of those carries, `kUnmeasuredCarryDecodeError`, assumed; see `resolution_of`. A comparison with a Transferred or lent estimate on either side does not decide and is resolved at its Own floor; `explain` labels an alternative by its own comparison's band. `choose()` applies it only where a reference card exists, so today `own` on Ada, `unmeasured` on a compute capability with no generation row, and 0 with basis `none` on every other board; see the gates table) and their speed difference (configurations running nearly the same kernels err alike). Indistinguishable within the estimate, the point estimate decides (#301); a gap of accuracy beyond their speeds' difference stays `lower_worth`. The one exception is the best worth itself: when a strictly more accurate candidate lies inside the resolution of it, that one is chosen (DECISIONS 75), and the best worth and any other candidate inside its band are `within_resolution` with a positive `worth_delta`. The best worth is always listed: where it differs from the chosen on several axes, once, under the first, its `value` naming each differing value joined by ` + ` |
 | `tie_context` | the same worth; the chosen keeps more context per stream |
-| `tie_lighter_load` | the same worth at the asked streams; the chosen's drafter decodes faster at fewer streams and no slower at any (#1344) |
+| `tie_lighter_load` | the same worth at the asked streams; the chosen's drafter decodes faster at the most streams below them where the two differ (#1344) |
 | `tie_order` | the same in every respect; the listing's order |
 | `default` | a gate is closed: the family's default (or the default chunk, the profile's drafter) stands |
 | `unmeasured` | a drafter's gain is not measured on this card: the speculation profile's choice stands |
