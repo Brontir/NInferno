@@ -825,7 +825,7 @@ void time_kernels() {
         kv.fill(0);
         res.fill(0);
         state.fill(0);
-        std::vector<std::int32_t> parents(static_cast<std::size_t>(T)), tips { T - 1 };
+        std::vector<std::int32_t> parents(static_cast<std::size_t>(T)), tips{T - 1};
         for (int t = 0; t < T; ++t) { parents[std::size_t(t)] = t - 1; }
         auto dpar = to_device_i32(parents), dtips = to_device_i32(tips);
         ops::Qwen4PleTokens tk;
