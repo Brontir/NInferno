@@ -1192,6 +1192,16 @@ void test_speculation_order() {
             check(!r.load.empty(), "the profile's load table is in force");
             check(r.load_basis == basis, std::string("the profile's load basis ") + basis +
                                              " reaches the plan: " + r.load_basis);
+            // Which table it is, of the step served last (#1350): an MTP default keeps the
+            // profile's own (DECISIONS 109, this release), and the JSON says so beside a facts
+            // table only.
+            const auto json = pr::to_json(r);
+            check(r.load_rule == "per_choice" &&
+                      json.at("load_rule") == (std::string(basis) == "facts"
+                                                   ? nlohmann::json("per_choice")
+                                                   : nlohmann::json(nullptr)) &&
+                      json.at("section_gains").empty(),
+                  std::string("load_rule per_choice for the ") + basis + " table: " + r.load_rule);
         }
         // A load table measured with the default's drafter is not known for another kind: one
         // request speculates, two or more decode plainly, unpriced (basis none).

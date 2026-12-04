@@ -521,12 +521,125 @@ void test_mixed_published_profile_offers_each_drafter() {
 
 } // namespace
 
+// The forced-depth grids' direction (r1297, 04.12; DECISIONS 109): without a per-request choice
+// the Engine runs the thinking default's configuration for every request, and the table judges it
+// on the thinking section and the answers. On the RTX 5090 (Qwen3.6-35B-A3B UD-Q4_K_M) depth 3 is
+// best from two streams (970.6 / 1355.1 / 1689.8 tok/s at C2 / C4 / C8 against 902.5 / 1209.7 /
+// 1384.4 at depth 7), and the table drafts it there; per request (each choice its own depth) the
+// profile's table drafts the thinking choice's 7 to six streams. On the RTX 3060 (Qwen3.5-9B
+// Q4_K_M) the Engine's choices are all dflash:7, so the profile's table bounds it already:
+// depth 7 at C2, where the grid measured depth 3 12 % faster. That is the law's price of a 16-row
+// verify (R_1 / R_2 0.87 against 0.82 measured), not the table's rule: the analyzer's price of
+// the dense linears (#1350, PR 1356) is what moves it.
+void test_one_configuration_tables() {
+    const auto table = [](const pr::ServedSpeculation& s) {
+        std::string out;
+        for (const auto& bound : s.engine.load) {
+            out += (out.empty() ? "" : ",") + std::to_string(bound.lanes) + ":" +
+                   std::to_string(bound.draft_tokens);
+        }
+        return out;
+    };
+
+    struct Case {
+        const char* board;
+        const char* repo;
+        const char* commit;
+        const char* quant;
+        pr::PlanSourceFacts facts;
+        std::string one, each;
+        bool one_config; // the one table applies (else every choice is one configuration already)
+    };
+
+    pr::PlanSourceFacts moe;
+    moe.model.model_type        = "qwen3_5_moe_text";
+    moe.model.architecture      = "qwen35moe";
+    moe.model.hidden            = 2048;
+    moe.shape.hidden_size       = 2048;
+    moe.shape.num_hidden_layers = 40;
+    moe.shape.vocab_size        = 248320;
+    moe.shape.experts           = 256;
+    moe.shape.experts_per_token = 8;
+    moe.shape.builtin_mtp       = true;
+    moe.shape.base_models       = {"Qwen/Qwen3.6-35B-A3B"};
+    pr::PlanSourceFacts dense;
+    dense.model.model_type        = "qwen3_5_text";
+    dense.model.architecture      = "qwen35";
+    dense.model.hidden            = 4096;
+    dense.shape.hidden_size       = 4096;
+    dense.shape.num_hidden_layers = 32;
+    dense.shape.vocab_size        = 248320;
+    dense.shape.builtin_mtp       = true;
+    dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
+    const std::vector<Case> cases = {
+        {"5090", "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
+         "UD-Q4_K_M", moe, "2:3,9:0", "2:7,6:3,9:0", true},
+        {"3060", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Q4_K_M",
+         dense, "2:7,4:3,9:0", "2:7,4:3,9:0", false},
+    };
+    for (const Case& c : cases) {
+        std::string error;
+        const auto device =
+            pr::plan_device_of_board(std::string(c.board) + ",linux,headless", &error);
+        check(device.has_value(), std::string(c.board) + ": " + error);
+        const pr::SpeculationSubject subject =
+            pr::planned_subject(pr::PlannedTarget{.repo          = c.repo,
+                                                  .facts         = c.facts,
+                                                  .gguf          = true,
+                                                  .with_drafters = true,
+                                                  .quant         = c.quant,
+                                                  .commit        = c.commit},
+                                device ? pr::gpu_key_of(*device) : spec::GpuKey{});
+        pr::SpeculationAsk ask;
+        ask.per_request_from_profile = true;
+        const bool per_request       = pr::per_request_of(ask, &subject);
+        const auto one               = pr::served_speculation(subject, ask.thinking, false);
+        const auto each              = pr::served_speculation(subject, ask.thinking, true);
+        check(!per_request && one && one->load_one_configuration == c.one_config &&
+                  table(*one) == c.one,
+              std::string(c.board) + " " + c.repo + ": one configuration's table " +
+                  (one ? table(*one) : std::string("none")));
+        check(each && !each->load_one_configuration && table(*each) == c.each,
+              std::string(c.board) + " " + c.repo + ": per request, the profile's table " +
+                  (each ? table(*each) : std::string("none")));
+        // The configuration choice weighs the table the server runs (served_load): each drafter
+        // option's load and plain-from count are its served step's, that mode's server deciding
+        // per request by its own profile (per_request_of on the mode's subject, not the root's).
+        const pr::DrafterAxis axis = pr::drafter_axis(subject, ask);
+        check(!axis.options.empty(), std::string(c.board) + ": the axis offers a drafter");
+        for (std::size_t i = 0; i < axis.options.size() && i < axis.served.size(); ++i) {
+            const auto& option = axis.options[i];
+            const auto& served = axis.served[i];
+            std::string weighed;
+            for (const auto& gain : option.load) {
+                weighed += (weighed.empty() ? "" : ",") + std::to_string(gain.streams) + ":" +
+                           std::to_string(gain.depth);
+            }
+            if (option.plain_from_streams != 0) {
+                weighed +=
+                    (weighed.empty() ? "" : ",") + std::to_string(option.plain_from_streams) + ":0";
+            }
+            check(weighed == table(served), std::string(c.board) + " " + option.label +
+                                                ": the axis weighs " + weighed +
+                                                ", the server runs " + table(served));
+            const pr::SpeculationSubject mode = pr::subject_of_mode(subject, served.menu.mode);
+            const auto own =
+                pr::served_speculation(mode, ask.thinking, pr::per_request_of(ask, &mode));
+            check(own && table(*own) == table(served) &&
+                      own->load_one_configuration == served.load_one_configuration,
+                  std::string(c.board) + " " + option.label +
+                      ": the axis's step is its mode's server's, per request as that one decides");
+        }
+    }
+}
+
 int main() {
     test_mixed_published_profile_offers_each_drafter();
     test_every_kind_carried();
     test_gain_note_names_where_the_price_is_held_from();
     test_head_resolution();
     test_pool_rule_lab_runs();
+    test_one_configuration_tables();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

@@ -74,6 +74,9 @@ struct ServedSpeculation {
     // table replaces engine.load and leaves this as it was: the basis is the served table's own
     // (DECISIONS 80, #804).
     std::string load_basis;
+    // Whether engine.load is served_load's one-configuration table (spec::facts_load_one: the
+    // primary judged on each group of sections), not the profile's own (spec::facts_load).
+    bool load_one_configuration = false;
     // Whether it drafts: false for a profile whose choice is plain decode (kept for its source,
     // basis and notes; every start and plan decodes it plainly, with no fallback to try).
     [[nodiscard]] bool drafts() const noexcept { return menu.mode != spec::Mode::None; }
@@ -120,6 +123,23 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
 
 [[nodiscard]] std::optional<ServedSpeculation> served_speculation(const SpeculationSubject& subject,
                                                                   bool thinking, bool per_request);
+
+// The load table a server runs `profile` under with `primary` as the Engine's default (#1350): with
+// a per-request choice (`per_request`) each choice runs its own depth under the profile's table
+// (spec::facts_load). Without one the Engine runs `primary` for every request, so a table priced
+// from the facts (load_basis "facts") is spec::facts_load_one's over the groups of sections the
+// server's requests decode (`thinking`, its flag: the thinking section too where it thinks); where
+// the profile measured `primary` on none of them, or `thinking` is nullopt (a profile that runs
+// one configuration as every choice already: a shallower draft, a fit fallback, the model's MTP
+// head, whose table load_for priced for it), the profile's table. served_of and the configuration
+// choice's drafter axis (plan_choice) read this one table.
+struct ServedLoad {
+    std::vector<spec::LoadBound> load;
+    bool one_configuration = false; // facts_load_one's
+};
+
+[[nodiscard]] ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& primary,
+                                     bool per_request, std::optional<bool> thinking);
 
 // The depth an explicit --spec of `backend` takes from the model's profile when --draft-tokens is
 // not given: the profile's served choice for `thinking` (engine_choices, what the Engine runs)
