@@ -49,9 +49,9 @@ constexpr double kPRounding = 1.0 / 2048.0, kApprox = 1.0 / 1048576.0, kHalfUlp 
 int verify_bound(const std::string& label, const std::vector<double>& got,
                  const std::vector<double>& ref, const std::vector<double>& magnitude,
                  double score_error) {
-    int bad          = 0;
-    double worst     = 0.0;
-    std::size_t at   = 0;
+    int bad        = 0;
+    double worst   = 0.0;
+    std::size_t at = 0;
     for (std::size_t i = 0; i < got.size(); ++i) {
         if (!std::isfinite(got[i])) {
             std::cerr << label << ": non-finite value at index " << i << '\n';
