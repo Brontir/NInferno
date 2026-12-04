@@ -1530,7 +1530,8 @@ void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
         ffn(mixed, m.base.ffn, block, {}, work_, ctx_.execution_view());
     }
     ops::qwen4_hc_combine(res[1], block, inject[1], res[0], s);
-    qwen4_residual_to_bf16(res[0], mtp_hidden.view({hc, T}), s);
+    Tensor carried = mtp_hidden.view({hc, T});
+    qwen4_residual_to_bf16(res[0], carried, s);
 }
 
 // After a verify round's acceptance: the PLE convolution and token history along each
