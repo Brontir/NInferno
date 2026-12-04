@@ -591,6 +591,13 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
     switch (shape.family) {
     case StateFamily::Qwen35:
     case StateFamily::Qwen4:
+        // Qwen4's QSA attention (ninferno/ops/qwen4_qsa.h) reads BF16, INT8 groups and FP8 rows.
+        if (shape.family == StateFamily::Qwen4 && options.kv_cache != KvCacheStorage::BFloat16 &&
+            options.kv_cache != KvCacheStorage::Int8Group64 &&
+            options.kv_cache != KvCacheStorage::Fp8E4M3Row256) {
+            throw std::invalid_argument(
+                "Qwen4 keeps keys and values in BF16, INT8 or FP8 (--kv-dtype bf16|int8|fp8)");
+        }
         if (options.sliding_kv_cache != KvCacheStorage::BFloat16) {
             throw std::invalid_argument(
                 "Qwen 3.5 has no sliding-window layers (--sliding-kv-dtype is for their rings)");
