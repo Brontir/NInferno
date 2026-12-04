@@ -144,13 +144,17 @@ nlohmann::json ProcessInfo::to_json() const {
 
 ProcessPool::ProcessPool(std::size_t log_lines) : log_lines_(log_lines) {}
 
-ProcessPool::~ProcessPool() {
+void ProcessPool::stop_all(std::chrono::milliseconds grace) {
     std::vector<std::uint64_t> ids;
     {
         std::lock_guard lock(mutex_);
         for (const auto& [id, child] : children_) { ids.push_back(id); }
     }
-    for (const auto id : ids) { stop(id, std::chrono::seconds(5)); }
+    for (const auto id : ids) { stop(id, grace); }
+}
+
+ProcessPool::~ProcessPool() {
+    stop_all(std::chrono::seconds(5));
     std::lock_guard lock(mutex_);
     for (auto& [id, child] : children_) {
         if (child->reader.joinable()) { child->reader.join(); }

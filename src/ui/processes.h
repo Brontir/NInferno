@@ -70,6 +70,8 @@ public:
     std::uint64_t start(LaunchSpec spec);
     // false when no such process or it already ended.
     bool stop(std::uint64_t id, std::chrono::milliseconds grace = std::chrono::seconds(20));
+    // Stops every child, each given `grace` to end before it is killed.
+    void stop_all(std::chrono::milliseconds grace);
     // Marks a serve process ready (its /health answered).
     void mark_ready(std::uint64_t id);
 

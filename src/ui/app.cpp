@@ -44,6 +44,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <thread>
 #include <iterator>
 #include <future>
 #include <map>
@@ -694,6 +695,9 @@ App::~App() {
     }
     if (prefetch_thread_.joinable()) { prefetch_thread_.join(); }
     if (catalog_thread_.joinable()) { catalog_thread_.join(); }
+    // Last: up to here a signal's deadline may still cut a join short.
+    finished_ = true;
+    if (watchdog_thread_.joinable()) { watchdog_thread_.join(); }
 }
 
 std::shared_ptr<const Catalog> App::catalog() const {
@@ -730,6 +734,11 @@ bool App::refresh_catalog() {
 void App::stop() {
     stopping_ = true;
     if (server_) { server_->stop(); }
+}
+
+void App::stop_from_signal() {
+    signalled_ = true;
+    stop();
 }
 
 nlohmann::json App::update_json() {
@@ -3707,6 +3716,27 @@ void App::install_chat(httplib::Server& server) {
 }
 
 bool App::run() {
+    // A signal's deadline (stop_from_signal): the listener waits for its handlers, ~App for its
+    // threads, and a handler may sit in a hub read without a deadline; past kSignalGrace the
+    // started servers are stopped and the process exits rather than hang until a SIGKILL that
+    // would leave them running (#1377).
+    if (!watchdog_thread_.joinable()) {
+        watchdog_thread_ = std::thread([this] {
+            constexpr auto kSignalGrace = std::chrono::seconds(5);
+            constexpr auto kTick        = std::chrono::milliseconds(100);
+            while (!signalled_ && !finished_) { std::this_thread::sleep_for(kTick); }
+            const auto deadline = std::chrono::steady_clock::now() + kSignalGrace;
+            while (!finished_ && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(kTick);
+            }
+            if (finished_) { return; }
+            std::cerr << "ninferno-ui: still busy " << kSignalGrace.count()
+                      << " s after the signal (a hub read or a plan): stopping the started "
+                         "servers and exiting\n";
+            processes_.stop_all(std::chrono::seconds(3));
+            std::_Exit(0);
+        });
+    }
     server_ = std::make_unique<httplib::Server>();
     install(*server_);
     if (!server_->bind_to_port(options_.access.listen, options_.access.port)) { return false; }

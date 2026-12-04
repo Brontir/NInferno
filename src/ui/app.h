@@ -224,6 +224,10 @@ public:
     // Binds and serves until stop(); false when the address cannot be bound.
     bool run();
     void stop();
+    // stop() for SIGINT / SIGTERM: what has not ended kSignalGrace later (a handler in a hub read
+    // without a deadline, a plan under way, #1377) is cut short: the started servers are stopped
+    // and the process exits. A restart's stop() waits as long as it takes.
+    void stop_from_signal();
     // The routes, for tests that drive the server on an ephemeral port.
     void install(httplib::Server& server);
 
@@ -461,6 +465,10 @@ private:
     std::optional<update::Release> release_; // the manifest's answer, once read
     std::uint64_t update_job_ = 0;            // the updater's process (0: none started)
     std::thread health_thread_, prefetch_thread_, catalog_thread_, update_thread_;
+    // stop_from_signal's deadline (run() starts it; ~App ends it, last).
+    std::atomic<bool> signalled_{false};
+    std::atomic<bool> finished_{false};
+    std::thread watchdog_thread_;
     // The stops of old servers an update restarts (advance_updates, on the health thread).
     std::vector<std::thread> update_stoppers_;
 };
