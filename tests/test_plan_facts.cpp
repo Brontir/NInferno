@@ -1823,12 +1823,130 @@ int artifact_bank_formats() {
     return failures;
 }
 
+// Qwen4-35B-A3B from its Hugging Face config (Qwen/Qwen4-35B-A3B-FP8's text_config, trimmed) and
+// from the converter's text config: the family, the QSA pooled-key width (head_dim / ratio), the
+// PLE history, the hyper-connection streams and the engram table's bytes.
+int qwen4() {
+    json types = json::array();
+    for (int i = 0; i < 40; ++i) {
+        types.push_back(i % 4 == 3 ? "full_attention" : "linear_attention");
+    }
+    const json text       = {{"hidden_size", 2048},
+                             {"num_hidden_layers", 40},
+                             {"layer_types", types},
+                             {"num_attention_heads", 16},
+                             {"num_key_value_heads", 2},
+                             {"head_dim", 256},
+                             {"max_position_embeddings", 1048576},
+                             {"vocab_size", 248320},
+                             {"linear_num_value_heads", 32},
+                             {"linear_value_head_dim", 128},
+                             {"linear_key_head_dim", 128},
+                             {"linear_num_key_heads", 16},
+                             {"linear_conv_kernel_dim", 4},
+                             {"num_experts", 256},
+                             {"num_experts_per_tok", 8},
+                             {"moe_intermediate_size", 512},
+                             {"shared_expert_intermediate_size", 512},
+                             {"mtp_num_hidden_layers", 1}};
+    json hf               = {{"architectures", json::array({"Qwen4MoeForConditionalGeneration"})},
+                             {"model_type", "qwen4_moe"},
+                             {"text_config", text}};
+    auto& t               = hf["text_config"];
+    t["model_type"]       = "qwen4_moe_text";
+    t["hc_count"]         = 4;
+    t["hc_lowrank"]       = 256;
+    t["indexer_n_heads"]  = 4;
+    t["indexer_head_dim"] = 128;
+    t["indexer_budget"]   = 2048;
+    t["indexer_compress_ratio"] = 4;
+    t["ngram_size"]             = 3;
+    t["heads_per_ngram"]        = 8;
+    t["ple_conv_kernel_size"]   = 4;
+    t["ple_embed_dim"]          = 2048;
+    t["ple_layer_ids"]          = json::array({2});
+    t["ngram_vocab_size_base"]  = 10000000;
+    int failures                = 0;
+    const auto check            = [&](const pr::PlanSourceFacts& f, const std::string& what,
+                           std::uint64_t table_bytes) {
+        failures += same(f.model.model_type, std::string("qwen4_moe_text"), what + " type");
+        failures += same(f.model.offline_reason, std::string(), what + " state known");
+        failures += same(f.model.state.family == ninferno::models::StateFamily::Qwen4, true,
+                                    what + " family");
+        failures += same(f.model.state.indexer_width, 32, what + " indexer width");
+        failures += same(f.model.state.hc_streams, 4, what + " streams");
+        failures += same(f.model.state.ple_conv_rows, 9, what + " PLE history rows");
+        failures += same(f.model.state.ple_conv_channels, 8192, what + " PLE channels");
+        failures += same(f.model.host_table_bytes, table_bytes, what + " table bytes");
+    };
+    // 16 heads x 10M rows x 128 values at q8_g32_fp16 (34 bytes a 32).
+    check(pr::plan_facts_of_config(hf, 1, rt::WeightBasis::FileSize), "qwen4 hf",
+          160000000ULL * 128 * 34 / 32);
+    // The converter's text config (convert/qwen4.cpp text_config).
+    json own              = text;
+    own["architectures"]  = json::array({"Qwen4MoeForCausalLM"});
+    own["model_type"]     = "qwen4_moe_text";
+    own["hc_count"]       = 4;
+    own["hc_low_rank"]    = 256;
+    own["index_n_heads"]  = 4;
+    own["index_head_dim"] = 128;
+    own["index_topk"]     = 2048;
+    json ratios           = json::array();
+    for (const auto& kind : types) { ratios.push_back(kind == "full_attention" ? 4 : 0); }
+    ratios.push_back(4);
+    own["compress_ratios"]     = ratios;
+    own["ple_layers"]          = json::array({1});
+    own["ple_ngram_size"]      = 3;
+    own["ple_heads_per_ngram"] = 8;
+    own["ple_conv_kernel"]     = 4;
+    own["ple_dim"]             = 128;
+    own["ple_table_rows"]      = 160003584ULL;
+    check(pr::plan_facts_of_config(own, 1, rt::WeightBasis::Artifact), "qwen4 artifact config",
+          static_cast<std::uint64_t>(160003584.0 * 128 * 34 / 32));
+    // unsloth/Qwen4-35B-A3B-GGUF's header metadata (Q8_0; tokenizer keys left out, the vocabulary
+    // given): the same state from the GGUF keys.
+    const json gguf = json::parse(
+        R"({"general.architecture":"qwen4exp","qwen4exp.block_count":41,"qwen4exp.context_length":104)"
+        R"(8576,"qwen4exp.embedding_length":2048,"qwen4exp.attention.head_count":16,"qwen4exp.attenti)"
+        R"(on.head_count_kv":2,"qwen4exp.rope.dimension_sections":[11,11,10,0],"qwen4exp.rope.freq_ba)"
+        R"(se":10000000.0,"qwen4exp.attention.layer_norm_rms_epsilon":9.999999974752427e-07,"qwen4exp)"
+        R"(.expert_count":256,"qwen4exp.expert_used_count":8,"qwen4exp.attention.key_length":256,"qwe)"
+        R"(n4exp.attention.value_length":256,"qwen4exp.expert_feed_forward_length":512,"qwen4exp.expe)"
+        R"(rt_shared_feed_forward_length":512,"qwen4exp.nextn_predict_layers":1,"qwen4exp.ssm.conv_ke)"
+        R"(rnel":4,"qwen4exp.ssm.state_size":128,"qwen4exp.ssm.group_count":16,"qwen4exp.ssm.time_ste)"
+        R"(p_rank":32,"qwen4exp.ssm.inner_size":4096,"qwen4exp.attention.recurrent_layers":[true,true)"
+        R"(,true,false,true,true,true,false,true,true,true,false,true,true,true,false,true,true,true,)"
+        R"(false,true,true,true,false,true,true,true,false,true,true,true,false,true,true,true,false,)"
+        R"(true,true,true,false,false],"qwen4exp.full_attention_interval":4,"qwen4exp.rope.dimension_)"
+        R"(count":64,"qwen4exp.hyper_connection.count":4,"qwen4exp.hyper_connection.low_rank":256,"qw)"
+        R"(en4exp.attention.indexer.head_count":4,"qwen4exp.attention.indexer.key_length":128,"qwen4e)"
+        R"(xp.attention.indexer.top_k":2048,"qwen4exp.attention.compress_ratios":[0,0,0,4,0,0,0,4,0,0)"
+        R"(,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,4],"qwen4exp.ple.layers":[1],)"
+        R"("qwen4exp.ple.ngram_size":3,"qwen4exp.ple.heads_per_ngram":8,"qwen4exp.ple.conv_kernel":4,)"
+        R"("qwen4exp.ple.eos_token_id":248044,"qwen4exp.ple.image_token_id":248056,"qwen4exp.embeddin)"
+        R"(g_length_per_layer_input":128,"qwen4exp.ple.layer_multipliers":[23703573157769,20109073645)"
+        R"(365,8052911324071],"qwen4exp.ple.head_offsets":[0,10000019,20000098,30000201,40000322,5000)"
+        R"(0461,60000602,70000771,80000960,90001183,100001412,110001659,120001912,130002173,140002444)"
+        R"(,150002747],"qwen4exp.ple.head_vocab_sizes":[10000019,10000079,10000103,10000121,10000139,)"
+        R"(10000141,10000169,10000189,10000223,10000229,10000247,10000253,10000261,10000271,10000303,)"
+        R"(10000339],"qwen4exp.vocab_size":248320})");
+    const auto g = pr::plan_facts_of_gguf_metadata(gguf, 1);
+    failures += same(g.model.model_type, std::string("qwen4_moe_text"), "qwen4 gguf type");
+    failures += same(g.model.offline_reason, std::string(), "qwen4 gguf state known");
+    failures += same(g.model.state.family == ninferno::models::StateFamily::Qwen4, true,
+                     "qwen4 gguf family");
+    failures += same(g.model.state.indexer_width, 32, "qwen4 gguf indexer width");
+    failures += same(g.model.state.hc_streams, 4, "qwen4 gguf streams");
+    failures += same(g.model.state.ple_conv_rows, 9, "qwen4 gguf PLE history rows");
+    return failures;
+}
+
 int main() {
     const int failures = gguf_qwen35() + config_qwen35() + qwen35_moe() + gemma4() + gpt_oss() +
                          nemotron_h() + inkling2() + llama() + model_types() + boards() +
                          artifact_errors() + artifact_expert_layers() + artifact_prefill_policy() +
                          gguf_linear_formats() + artifact_tensor_table() + table_counting() +
-                         plan_device_error() + artifact_bank_formats();
+                         plan_device_error() + artifact_bank_formats() + qwen4();
     if (failures == 0) { std::cout << "plan facts OK\n"; }
     return failures == 0 ? 0 : 1;
 }

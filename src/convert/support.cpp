@@ -405,7 +405,8 @@ SupportFacts local_support_facts(const fs::path& path) {
         out.config      = Json::parse(in, nullptr, false);
         out.full_config = out.config.is_object();
     }
-    bool template_found = fs::exists(path / "chat_template.jinja", ec);
+    bool template_found = fs::exists(path / "chat_template.jinja", ec) ||
+                          fs::exists(path / "tokenizer-compat" / "chat_template.jinja", ec);
     if (std::ifstream in(path / "tokenizer_config.json"); in) {
         template_found = template_found || has_chat_template(Json::parse(in, nullptr, false));
     }
@@ -435,8 +436,12 @@ std::optional<SupportFacts> hub_support_facts(const std::string& spec,
         has_tokenizer    = has_tokenizer ||
                         (name == "tokenizer_config.json" && include_selects(options, name));
         // A template beside the model is one when the fetch takes it (--include may not).
-        has_template     = has_template ||
-                       (name == "chat_template.jinja" && include_selects(options, name));
+        // tokenizer-compat/: a checkpoint's tokenizers-library files beside its own tokenizer
+        // (Qwen/Qwen4-35B-A3B-FP8; the fetch takes them, convert/qwen4.cpp reads them).
+        has_template =
+            has_template ||
+            ((name == "chat_template.jinja" || name == "tokenizer-compat/chat_template.jinja") &&
+             include_selects(options, name));
         has_safetensors  = has_safetensors ||
                           (lower.ends_with(".safetensors") && name.find('/') == std::string::npos);
         has_gguf = has_gguf || (lower.ends_with(".gguf") &&
@@ -519,10 +524,11 @@ std::optional<SupportFacts> hub_support_facts(const std::string& spec,
         // The template: the card's summary showed none, so the file decides; a checkpoint
         // without one has none.
         if (!out.chat_template.value_or(false) && !out.needs_token) {
-            out.chat_template = false;
+            out.chat_template = has_template;
             if (has_tokenizer) {
                 try {
                     out.chat_template =
+                        has_template ||
                         has_chat_template(fetch_repo_json(spec, options, "tokenizer_config.json"));
                 } catch (const std::exception&) { out.chat_template.reset(); }
             }
