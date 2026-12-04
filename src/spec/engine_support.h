@@ -79,8 +79,9 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
 }
 
 // The registry engine family a model type serves in (engine_family_support's inverse; "" for a
-// type no Engine family speculates in). The plan (product/plan/plan_speculation.cpp) and the start
-// (spec::engine_for_architecture, by the artifact's architecture) name one family for one model.
+// type no Engine family speculates in). The plan (product/plan/plan_speculation.cpp) names a
+// model's family by this, the start by the artifact's architecture (spec::engine_for_architecture):
+// the two agree for every type here; a family added there needs its model type here too.
 [[nodiscard]] constexpr std::string_view engine_family_of(std::string_view model_type) noexcept {
     if (model_type == "qwen3_5_text" || model_type == "qwen3_5_moe_text") { return "qwen3_5"; }
     if (model_type == "qwen4_moe_text") { return "qwen4"; }
