@@ -1454,6 +1454,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 }
                 warm_up_request(*program, frontend, std::vector<TokenId>(1, text.front()),
                                 round_tokens, true);
+                note_stack_limit("a decode request of 1 token");
             } else {
                 const models::qwen3_5::Frontend frontend = loaded.make_frontend(probe_context);
                 const std::vector<TokenId> text          = frontend.tokenize_text(kWarmUpText);
@@ -1518,8 +1519,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     " of Device memory free beside its reserves)");
             }
             const std::size_t free_now = current_free_device_bytes();
-            // A loop kept from an earlier start has not loaded its kernels' code yet: the bytes it
-            // took are reserved here, as if it had run.
+            // A loop kept from an earlier start has loaded only its decode kernels' code (its one
+            // decode request): the bytes the rest took are reserved here, as if it had run.
             // The Host tier's measured pins are held (pinning_device_bytes), so their page tables
             // are out of free_now already.
             const std::size_t taken =
