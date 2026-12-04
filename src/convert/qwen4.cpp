@@ -2,9 +2,12 @@
 
 #include "convert/checks.h"
 #include "convert/formats.h"
+#include "convert/qwen3_5.h"
 #include "convert/sources.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
@@ -26,11 +29,165 @@ std::uint64_t count(const OJson& config, const char* key) {
     return value->get<std::uint64_t>();
 }
 
-// The mapped config (gguf_model.cpp map_qwen4exp), checked for the fields the parameters below
-// read; models/qwen3_5/config.cpp checks the rest of the family's domain at load.
-OJson text_config(const OJson& source) {
-    if (source.value("model_type", std::string()) != "qwen4_moe_text") {
-        throw std::runtime_error("qwen4: model_type must be qwen4_moe_text");
+// The model's own names: the GGUF mapping's (gguf_model.cpp map_qwen4exp, `model.` and merged
+// tensors kept as stored, norms already 1 + w) or the Hugging Face checkpoint's
+// (`model.language_model.`, separate down / inject and fc halves, zero-centred norms).
+struct Names {
+    bool hf = false;
+    std::string text; // the text model's prefix
+};
+
+Names names_of(const OJson& source) {
+    return source.value("model_type", std::string()) == "qwen4_moe_text"
+               ? Names{false, "model."}
+               : Names{true, "model.language_model."};
+}
+
+std::vector<std::int64_t> int64_tensor(const Checkpoint& base, const std::string& name,
+                                       std::size_t size) {
+    const auto& tensor = base.describe(name);
+    if (tensor.dtype_name != "I64" || tensor.elements() != size) {
+        throw std::runtime_error("qwen4: " + name + " must hold " + std::to_string(size) +
+                                 " int64 values");
+    }
+    std::vector<std::int64_t> out(size);
+    base.read(tensor, out.data());
+    return out;
+}
+
+// The checkpoint's PLE layer prefix and its table shards in order.
+struct HfPle {
+    std::string prefix;
+    std::vector<std::string> shards;
+    std::uint64_t rows = 0, dim = 0;
+};
+
+HfPle hf_ple(const Checkpoint& base, const OJson& raw) {
+    HfPle out;
+    const auto* ids = member(raw, "ple_layer_ids");
+    if (!ids || !ids->is_array() || ids->empty()) { return out; }
+    if (ids->size() != 1) { throw std::runtime_error("qwen4: one PLE layer is supported"); }
+    const auto layer = (*ids)[0].get<std::uint64_t>() - 1; // 1-based in the config
+    out.prefix       = "model.language_model.layers." + std::to_string(layer) + ".ple.";
+    const auto parts = count(raw, "split_ngram_parts");
+    for (std::uint64_t i = 0; i < parts; ++i) {
+        const auto name =
+            out.prefix + "ple_embedding.ngram_embedding.shard_" + std::to_string(i) + ".weight";
+        const auto& t = base.describe(name);
+        if (t.shape.size() != 2 || (out.dim != 0 && t.shape[1] != out.dim)) {
+            throw std::runtime_error("qwen4: " + name + " is not [rows, dim] like its peers");
+        }
+        out.dim = t.shape[1];
+        out.rows += t.shape[0];
+        out.shards.push_back(name);
+    }
+    return out;
+}
+
+// The text config the parameters read: the GGUF mapping's as it is, or the Hugging Face
+// checkpoint's text_config in the same keys (llama.cpp conversion/qwen4exp.py's reading:
+// ple_layer_ids 1-based, the EOS the hash cuts at the primary one, the int64 hash constants from
+// the tensors). models/qwen3_5/config.cpp checks the family's domain at load.
+OJson text_config(const Checkpoint& base) {
+    const OJson& source = base.config();
+    OJson out;
+    if (!names_of(source).hf) {
+        out = source;
+    } else {
+        const auto* text     = member(source, "text_config");
+        const OJson& raw     = text ? *text : source;
+        out                  = OJson::object();
+        out["architectures"] = OJson::array({"Qwen4MoeForCausalLM"});
+        out["model_type"]    = "qwen4_moe_text";
+        for (const char* key : {"hidden_size",
+                                "vocab_size",
+                                "num_hidden_layers",
+                                "max_position_embeddings",
+                                "rms_norm_eps",
+                                "layer_types",
+                                "num_attention_heads",
+                                "num_key_value_heads",
+                                "head_dim",
+                                "rope_parameters",
+                                "linear_num_key_heads",
+                                "linear_key_head_dim",
+                                "linear_num_value_heads",
+                                "linear_value_head_dim",
+                                "linear_conv_kernel_dim",
+                                "num_experts",
+                                "num_experts_per_tok",
+                                "moe_intermediate_size",
+                                "shared_expert_intermediate_size",
+                                "hc_count"}) {
+            const auto* value = member(raw, key);
+            if (!value) {
+                throw std::runtime_error(std::string("qwen4: text_config lacks ") + key);
+            }
+            out[key] = *value;
+        }
+        auto rope = out["rope_parameters"];
+        for (const char* key : {"rope_type", "mrope_interleaved", "mrope_section"}) {
+            if (!rope.contains(key)) {
+                throw std::runtime_error("qwen4: rope_parameters lack mrope");
+            }
+        }
+        if (!rope.contains("partial_rotary_factor")) {
+            rope["partial_rotary_factor"] = raw.value("partial_rotary_factor", 0.25);
+        }
+        out["rope_parameters"] = OJson{{"rope_type", rope["rope_type"]},
+                                       {"rope_theta", rope["rope_theta"]},
+                                       {"partial_rotary_factor", rope["partial_rotary_factor"]},
+                                       {"mrope_section", rope["mrope_section"]},
+                                       {"mrope_interleaved", rope["mrope_interleaved"]}};
+        out["tie_word_embeddings"] =
+            raw.value("tie_word_embeddings", source.value("tie_word_embeddings", false));
+        out["linear_output_gate"] = raw.value("output_gate_type", std::string("sigmoid"));
+        out["hidden_act"]         = "silu";
+        out["attention_bias"]     = false;
+        out["attn_output_gate"]   = true;
+        out["mamba_ssm_dtype"]    = "float32";
+        const auto mtp            = raw.value("mtp_num_hidden_layers", 0);
+        if (mtp) { out["mtp_num_hidden_layers"] = mtp; }
+        out["hc_low_rank"]    = count(raw, "hc_lowrank");
+        out["index_n_heads"]  = count(raw, "indexer_n_heads");
+        out["index_head_dim"] = count(raw, "indexer_head_dim");
+        out["index_topk"]     = count(raw, "indexer_budget");
+        const auto ratio      = count(raw, "indexer_compress_ratio");
+        OJson ratios          = OJson::array();
+        for (const auto& kind : raw["layer_types"]) {
+            ratios.push_back(kind == "linear_attention" ? 0 : ratio);
+        }
+        for (int j = 0; j < mtp; ++j) { ratios.push_back(ratio); }
+        out["compress_ratios"] = ratios;
+        const HfPle ple        = hf_ple(base, raw);
+        if (!ple.shards.empty()) {
+            const auto ngram = count(raw, "ngram_size");
+            const auto per   = count(raw, "heads_per_ngram");
+            const auto heads = (ngram - 1) * per;
+            const auto* eos  = member(raw, "eos_token_id");
+            if (!eos) { throw std::runtime_error("qwen4: the PLE hash needs eos_token_id"); }
+            out["ple_layers"] =
+                OJson::array({(*member(raw, "ple_layer_ids"))[0].get<std::uint64_t>() - 1});
+            out["ple_ngram_size"]      = ngram;
+            out["ple_heads_per_ngram"] = per;
+            out["ple_conv_kernel"]     = count(raw, "ple_conv_kernel_size");
+            out["ple_eos_token_id"]    = eos->is_array() ? eos->back() : *eos;
+            out["ple_image_token_id"]  = source.value("image_token_id", 0);
+            out["ple_dim"]             = ple.dim;
+            out["ple_table_rows"]      = ple.rows;
+            const auto constants       = [&](const char* leaf, std::size_t size) {
+                OJson array = OJson::array();
+                for (const auto v :
+                     int64_tensor(base, ple.prefix + "ple_embedding." + leaf, size)) {
+                    if (v < 0) { throw std::runtime_error("qwen4: a negative PLE constant"); }
+                    array.push_back(static_cast<std::uint64_t>(v));
+                }
+                return array;
+            };
+            out["ple_layer_multipliers"] = constants("layer_multipliers", ngram);
+            out["ple_head_offsets"]      = constants("ngram_heads_offsets", heads);
+            out["ple_head_vocab_sizes"]  = constants("ngram_heads_vocab_sizes", heads);
+        }
     }
     for (const char* key : {"hidden_size",
                             "vocab_size",
@@ -52,13 +209,13 @@ OJson text_config(const OJson& source) {
                             "index_n_heads",
                             "index_head_dim",
                             "index_topk"}) {
-        (void)count(source, key);
+        (void)count(out, key);
     }
-    const auto* types = member(source, "layer_types");
-    if (!types || !types->is_array() || types->size() != count(source, "num_hidden_layers")) {
+    const auto* types = member(out, "layer_types");
+    if (!types || !types->is_array() || types->size() != count(out, "num_hidden_layers")) {
         throw std::runtime_error("qwen4: layer_types must cover every layer");
     }
-    return source;
+    return out;
 }
 
 using Spans = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
@@ -69,32 +226,64 @@ struct Site {
     std::optional<Shape> source_shape;
     std::optional<Spans> rows;
     std::optional<std::vector<std::size_t>> transpose;
+    // A zero-centred norm's 1 + w (the Hugging Face checkpoint's; the GGUF stores it folded).
+    float add = 0.0F;
+    // A second matrix after the first: its rows (`below` rows of it), or its columns.
+    std::optional<std::string> below;
+    std::uint64_t below_rows = 0;
+    std::optional<std::string> beside;
 };
 
 class Builder {
 public:
-    Builder(Model& model, const Checkpoint& base) : model_(model), base_(base) {}
+    Builder(Model& model, const Checkpoint& base, Names names)
+        : model_(model), base_(base), names_(std::move(names)) {}
 
-    // `name` read from the mapped tensor `source` (a GGUF tensor kept as stored, or a row
-    // selection of one); a projection is probed there for the encoding the file stores.
+    [[nodiscard]] const Names& names() const noexcept { return names_; }
+
+    // `name` read from the model's tensor `source` (a stored tensor, a row selection of one, or
+    // two stacked by rows or by columns); a projection read whole or by rows is probed there for
+    // the encoding the checkpoint stores.
     void add(const std::string& name, const std::string& source, Shape shape, Site site = {}) {
         const auto original = site.source_shape ? *site.source_shape : shape;
         auto factory        = [=](const Checkpoint& selected, MatrixFormat format) -> SourcePtr {
-            if (site.transpose) {
+            const auto values_only = [&] {
                 if (format != MatrixFormat::Auto) {
-                    throw std::runtime_error(name + ": transpose source requires value access");
+                    throw std::runtime_error(name + ": a derived source requires value access");
                 }
-                return transpose_source(tensor_source(selected, source, original), *site.transpose,
-                                               shape);
+            };
+            if (site.below) {
+                values_only();
+                const Shape top{shape[0] - site.below_rows, shape[1]};
+                return concat_source(
+                    {matrix_source(selected, source, top, MatrixFormat::Auto),
+                     matrix_source(selected, *site.below, {site.below_rows, shape[1]},
+                                          MatrixFormat::Auto)},
+                    shape, name);
             }
-            if (original.size() == 2) {
+            if (site.beside) {
+                values_only();
+                const Shape half{shape[0], shape[1] / 2};
+                const Shape flipped{shape[1] / 2, shape[0]};
+                const auto t = [&](const std::string& tensor) {
+                    return transpose_source(tensor_source(selected, tensor, half), {1, 0}, flipped);
+                };
+                return transpose_source(
+                    concat_source({t(source), t(*site.beside)}, {shape[1], shape[0]}, name), {1, 0},
+                    shape);
+            }
+            if (site.transpose) {
+                values_only();
+                return offset_source(transpose_source(tensor_source(selected, source, original),
+                                                             *site.transpose, shape),
+                                            site.add);
+            }
+            if (original.size() == 2 && site.add == 0.0F) {
                 auto ref = matrix_source(selected, source, original, format);
                 return site.rows ? select_rows(std::move(ref), *site.rows) : ref;
             }
-            if (format != MatrixFormat::Auto) {
-                throw std::runtime_error(name + ": provide an explicit encoded source mapping");
-            }
-            return tensor_source(selected, source, shape);
+            values_only();
+            return offset_source(tensor_source(selected, source, shape), site.add);
         };
         Parameter parameter;
         parameter.name                    = name;
@@ -105,15 +294,40 @@ public:
         parameter.direct                  = site.direct;
         parameter.residency               = name.substr(0, name.find('/'));
         constexpr std::string_view weight = ".weight";
-        if (original.size() == 2 && !site.transpose && source.ends_with(weight)) {
+        if (original.size() == 2 && !site.transpose && !site.below && !site.beside &&
+            site.add == 0.0F && source.ends_with(weight)) {
             parameter.probe_leaf = source.substr(0, source.size() - weight.size());
             if (original != shape) { parameter.probe_shape = original; }
         }
         model_.add(std::move(parameter));
     }
 
+    // A norm's gammas (FP32): 1 + w from a Hugging Face checkpoint's zero-centred w.
+    void norm(const std::string& name, const std::string& source, Shape shape) {
+        add(name, source, std::move(shape),
+            {.direct = QType::FP32, .add = names_.hf ? 1.0F : 0.0F});
+    }
+
     void vector(const std::string& name, const std::string& source, Shape shape) {
         add(name, source, std::move(shape), {.direct = QType::FP32});
+    }
+
+    // A parameter from a source the caller builds (the Hugging Face engram table's shards).
+    void custom(const std::string& name, Shape shape,
+                std::function<SourcePtr(const Checkpoint&)> make) {
+        auto factory = [name, make](const Checkpoint& selected, MatrixFormat format) -> SourcePtr {
+            if (format != MatrixFormat::Auto) {
+                throw std::runtime_error(name + ": a derived source requires value access");
+            }
+            return make(selected);
+        };
+        Parameter parameter;
+        parameter.name           = name;
+        parameter.shape          = std::move(shape);
+        parameter.source         = factory(base_, MatrixFormat::Auto);
+        parameter.encoded_source = factory;
+        parameter.residency      = name.substr(0, name.find('/'));
+        model_.add(std::move(parameter));
     }
 
     std::size_t group(const std::vector<std::string>& names) {
@@ -123,22 +337,33 @@ public:
 private:
     Model& model_;
     const Checkpoint& base_;
+    Names names_;
 };
 
-// A hyper-connection mixer (`site`: hc_attention, hc_ffn, or the head's hc_head): its grouped
-// RMSNorm gammas, the merged down/inject projection and the up projection.
+// A hyper-connection mixer (`p`: hc_attention, hc_ffn, or a head's hc_head; `s` the model's
+// prefix of it): its grouped RMSNorm gammas, the down projection with one inject row a stream
+// below it (none for a head), the up projection.
 void mixer(Builder& b, const std::string& p, const std::string& s, const OJson& c) {
-    const auto hc   = count(c, "hc_count") * count(c, "hidden_size");
-    const auto rank = count(c, "hc_low_rank");
-    const bool head = p.ends_with("hc_head/");
-    b.vector(p + "norm", s + "norm.weight", {hc});
+    const auto streams = count(c, "hc_count");
+    const auto hc      = streams * count(c, "hidden_size");
+    const auto rank    = count(c, "hc_low_rank");
+    const bool head    = p.ends_with("hc_head/");
+    const bool hf      = b.names().hf;
+    b.norm(p + "norm", s + (hf ? "hc_norm.weight" : "norm.weight"), {hc});
     if (head) {
-        b.add(p + "down", s + "down.weight", {rank, hc}, {.inputs = {p + "input"}});
+        b.add(p + "down", s + (hf ? "input_mix_weight_down.weight" : "down.weight"), {rank, hc},
+              {.inputs = {p + "input"}});
+    } else if (hf) {
+        b.add(p + "down_inject", s + "input_mix_weight_down.weight", {rank + streams, hc},
+              {.inputs     = {p + "input"},
+               .below      = s + "block_inject_weight.weight",
+               .below_rows = streams});
     } else {
-        b.add(p + "down_inject", s + "down_inject.weight", {rank + count(c, "hc_count"), hc},
+        b.add(p + "down_inject", s + "down_inject.weight", {rank + streams, hc},
               {.inputs = {p + "input"}});
     }
-    b.add(p + "up", s + "up.weight", {hc, rank}, {.inputs = {p + "low_rank"}});
+    b.add(p + "up", s + (hf ? "input_mix_weight_up.weight" : "up.weight"), {hc, rank},
+          {.inputs = {p + "low_rank"}});
 }
 
 void attention(Builder& b, const std::string& p, const std::string& s, const OJson& c) {
@@ -147,6 +372,7 @@ void attention(Builder& b, const std::string& p, const std::string& s, const OJs
     const auto heads = count(c, "num_attention_heads");
     const auto q     = heads * d;
     const auto k     = count(c, "num_key_value_heads") * d;
+    const bool hf    = b.names().hf;
     // q_proj holds [query | gate] interleaved per head (Qwen 3.5's gated attention).
     for (const auto& [role, gate] : {std::pair{"query", 0ULL}, std::pair{"gate", 1ULL}}) {
         Spans spans;
@@ -160,8 +386,8 @@ void attention(Builder& b, const std::string& p, const std::string& s, const OJs
           {.inputs = {p + "mixer_input"}});
     b.add(p + "attention/value", s + "self_attn.v_proj.weight", {k, h},
           {.inputs = {p + "mixer_input"}});
-    b.vector(p + "attention/query_norm", s + "self_attn.q_norm.weight", {d});
-    b.vector(p + "attention/key_norm", s + "self_attn.k_norm.weight", {d});
+    b.norm(p + "attention/query_norm", s + "self_attn.q_norm.weight", {d});
+    b.norm(p + "attention/key_norm", s + "self_attn.k_norm.weight", {d});
     b.add(p + "attention/output", s + "self_attn.o_proj.weight", {h, q},
           {.inputs = {p + "attention/gated_output"}});
     std::vector<std::string> roles;
@@ -171,15 +397,26 @@ void attention(Builder& b, const std::string& p, const std::string& s, const OJs
     b.group(roles);
     b.group({roles[0], roles[1]});
     b.group({roles[2], roles[3]});
-    // The QSA indexer: its query heads and its one key head, and their norms.
+    // The QSA indexer: its query heads and its one key head (one index_qk_proj in the Hugging
+    // Face checkpoint, queries first), and their norms.
     const auto ik = count(c, "index_head_dim");
     const auto iq = count(c, "index_n_heads") * ik;
-    b.add(p + "indexer/query", s + "self_attn.indexer.q_proj.weight", {iq, h},
-          {.inputs = {p + "mixer_input"}});
-    b.add(p + "indexer/key", s + "self_attn.indexer.k_proj.weight", {ik, h},
-          {.inputs = {p + "mixer_input"}});
-    b.vector(p + "indexer/query_norm", s + "self_attn.indexer.q_norm.weight", {ik});
-    b.vector(p + "indexer/key_norm", s + "self_attn.indexer.k_norm.weight", {ik});
+    const auto x  = s + "self_attn.indexer.";
+    if (hf) {
+        b.add(p + "indexer/query", x + "index_qk_proj.weight", {iq, h},
+              {.inputs       = {p + "mixer_input"},
+               .source_shape = Shape{iq + ik, h},
+               .rows         = Spans{{0, iq}}});
+        b.add(p + "indexer/key", x + "index_qk_proj.weight", {ik, h},
+              {.inputs       = {p + "mixer_input"},
+               .source_shape = Shape{iq + ik, h},
+               .rows         = Spans{{iq, iq + ik}}});
+    } else {
+        b.add(p + "indexer/query", x + "q_proj.weight", {iq, h}, {.inputs = {p + "mixer_input"}});
+        b.add(p + "indexer/key", x + "k_proj.weight", {ik, h}, {.inputs = {p + "mixer_input"}});
+    }
+    b.norm(p + "indexer/query_norm", x + (hf ? "q_layernorm.weight" : "q_norm.weight"), {ik});
+    b.norm(p + "indexer/key_norm", x + (hf ? "k_layernorm.weight" : "k_norm.weight"), {ik});
     b.group({p + "indexer/query", p + "indexer/key"});
 }
 
@@ -192,18 +429,29 @@ void gdn(Builder& b, const std::string& p, const std::string& s, const OJson& c)
     const auto taps = count(c, "linear_conv_kernel_dim");
     const auto ch   = 2 * kg + vg;
     const auto l    = s + "linear_attn.";
-    // in_proj_qkvz: [query | key | value | z] rows, value and z regrouped by value heads.
+    const bool hf   = b.names().hf;
+    // [query | key | value | z] rows: the GGUF's merged in_proj_qkvz (value and z regrouped by
+    // value heads), or the checkpoint's in_proj_qkv and in_proj_z.
     for (const auto& [role, start, rows] :
          {std::tuple{"query", std::uint64_t{0}, kg}, std::tuple{"key", kg, kg},
           std::tuple{"value", 2 * kg, vg}, std::tuple{"z", 2 * kg + vg, vg}}) {
-        b.add(p + "gdn/" + role, l + "in_proj_qkvz.weight", {rows, h},
+        if (hf && std::string_view(role) == "z") {
+            b.add(p + "gdn/z", l + "in_proj_z.weight", {vg, h}, {.inputs = {p + "mixer_input"}});
+            continue;
+        }
+        b.add(p + "gdn/" + role, l + (hf ? "in_proj_qkv.weight" : "in_proj_qkvz.weight"), {rows, h},
               {.inputs       = {p + "mixer_input"},
-               .source_shape = Shape{ch + vg, h},
+               .source_shape = Shape{hf ? ch : ch + vg, h},
                .rows         = Spans{{start, start + rows}}});
     }
-    // in_proj_ba: [beta | alpha] rows.
-    for (const auto& [role, start] :
-         {std::pair{"b_projection", std::uint64_t{0}}, std::pair{"a_projection", nv}}) {
+    // [beta | alpha]: the GGUF's in_proj_ba rows, or in_proj_b and in_proj_a.
+    for (const auto& [role, start, leaf] :
+         {std::tuple{"b_projection", std::uint64_t{0}, "in_proj_b.weight"},
+          std::tuple{"a_projection", nv, "in_proj_a.weight"}}) {
+        if (hf) {
+            b.add(p + "gdn/" + role, l + leaf, {nv, h}, {.inputs = {p + "mixer_input"}});
+            continue;
+        }
         b.add(p + "gdn/" + role, l + "in_proj_ba.weight", {nv, h},
               {.inputs       = {p + "mixer_input"},
                .source_shape = Shape{2 * nv, h},
@@ -215,7 +463,7 @@ void gdn(Builder& b, const std::string& p, const std::string& s, const OJson& c)
            .transpose    = std::vector<std::size_t>{2, 0, 1}});
     b.vector(p + "gdn/a_log", l + "A_log", {nv});
     b.vector(p + "gdn/dt_bias", l + "dt_bias", {nv});
-    b.vector(p + "gdn/norm", l + "norm.weight", {dv});
+    b.vector(p + "gdn/norm", l + "norm.weight", {dv}); // a plain gamma in both
     b.add(p + "gdn/output", l + "out_proj.weight", {h, vg}, {.inputs = {p + "gdn/gated_output"}});
     std::vector<std::string> roles;
     for (const char* role : {"query", "key", "value", "z"}) { roles.push_back(p + "gdn/" + role); }
@@ -229,11 +477,14 @@ void ple(Builder& b, const std::string& p, const std::string& s, const OJson& c)
     const auto h  = count(c, "hidden_size");
     const auto hc = count(c, "hc_count") * h;
     const auto e  = s + "ple.";
-    b.add(p + "ple/key", e + "key.weight", {hc, h}, {.inputs = {p + "ple/gathered"}});
-    b.add(p + "ple/value", e + "value.weight", {h, h}, {.inputs = {p + "ple/gathered"}});
+    const bool hf = b.names().hf;
+    b.add(p + "ple/key", e + (hf ? "key_proj.weight" : "key.weight"), {hc, h},
+          {.inputs = {p + "ple/gathered"}});
+    b.add(p + "ple/value", e + (hf ? "value_proj.weight" : "value.weight"), {h, h},
+          {.inputs = {p + "ple/gathered"}});
     b.group({p + "ple/key", p + "ple/value"});
     for (const char* role : {"norm_key", "norm_query", "norm_conv"}) {
-        b.vector(p + "ple/" + role, e + role + ".weight", {hc});
+        b.norm(p + "ple/" + role, e + role + ".weight", {hc});
     }
     const auto taps = count(c, "ple_conv_kernel");
     b.add(p + "ple/convolution", e + "conv1d.weight", {taps, hc},
@@ -279,8 +530,9 @@ void moe(Builder& b, Model& model, const std::string& p, const std::string& s, c
 // PLE on its one layer, its MoE.
 void block(Builder& b, Model& model, const std::string& p, const std::string& s, const OJson& c,
            bool attends, bool ple_layer) {
-    mixer(b, p + "hc_attention/", s + "hc_attn.", c);
-    mixer(b, p + "hc_ffn/", s + "hc_ffn.", c);
+    const bool hf = b.names().hf;
+    mixer(b, p + "hc_attention/", s + (hf ? "attn_hyper_connection." : "hc_attn."), c);
+    mixer(b, p + "hc_ffn/", s + (hf ? "mlp_hyper_connection." : "hc_ffn."), c);
     if (attends) {
         attention(b, p, s, c);
     } else {
@@ -308,34 +560,32 @@ std::map<std::size_t, KeptEncoding> encoded_sites(const Model& model, const Chec
 } // namespace
 
 bool is_qwen4_architecture(std::string_view architecture) noexcept {
-    return architecture == "Qwen4MoeForCausalLM";
-}
-
-void refuse_qwen4_safetensors(std::string_view architecture) {
-    if (architecture == "Qwen4MoeForConditionalGeneration" ||
-        architecture == "Qwen4ForConditionalGeneration" || architecture == "Qwen4ForCausalLM" ||
-        architecture == "Qwen4ExpForConditionalGeneration" ||
-        architecture == "Qwen4ExpForCausalLM") {
-        throw std::runtime_error(
-            std::string(architecture) +
-            ": a Hugging Face Qwen4 checkpoint is not converted yet; convert the GGUF "
-            "(unsloth/Qwen4-35B-A3B-GGUF, llama.cpp's qwen4exp)");
-    }
+    return architecture == "Qwen4MoeForCausalLM" ||
+           architecture == "Qwen4MoeForConditionalGeneration" ||
+           architecture == "Qwen4ForConditionalGeneration" || architecture == "Qwen4ForCausalLM" ||
+           architecture == "Qwen4ExpForConditionalGeneration" ||
+           architecture == "Qwen4ExpForCausalLM";
 }
 
 Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& components,
+                        const std::map<std::string, const Checkpoint*>& companions,
                         const ResourceOverrides& overrides) {
     const std::set<std::string> selected(components.begin(), components.end());
     if (!selected.contains("text") ||
-        std::any_of(selected.begin(), selected.end(),
-                    [](const std::string& c) { return c != "text" && c != "mtp"; })) {
-        throw std::runtime_error("--components: a Qwen4 model has the text and mtp components");
+        std::any_of(selected.begin(), selected.end(), [](const std::string& c) {
+            return c != "text" && c != "mtp" && c != "dflash2";
+        })) {
+        throw std::runtime_error("--components: a Qwen4 model has text, mtp and dflash2");
     }
+    if (selected.contains("dflash2") && !companions.contains("dflash2")) {
+        throw std::runtime_error("selected dflash2 requires its source");
+    }
+    const Names names = names_of(base.config());
     Model model;
-    model.components["text"]["config"] = text_config(base.config());
+    model.components["text"]["config"] = text_config(base);
     const bool mtp                     = selected.contains("mtp");
-    if (mtp && base.config().value("mtp_num_hidden_layers", 0) != 1) {
-        throw std::runtime_error("qwen4: --components mtp needs the GGUF's one NextN block");
+    if (mtp && model.components["text"]["config"].value("mtp_num_hidden_layers", 0) != 1) {
+        throw std::runtime_error("qwen4: --components mtp needs the checkpoint's one MTP block");
     }
     if (!mtp) { model.components["text"]["config"].erase("mtp_num_hidden_layers"); }
     if (mtp) {
@@ -343,7 +593,22 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
             OJson{{"config", OJson{{"architectures", OJson::array({"Qwen4MoeMTP"})}}},
                   {"target", "text"}};
     }
-    load_resources(model, base.root(), model.config()["vocab_size"].get<std::uint64_t>(), overrides,
+    // The Hugging Face checkpoint keeps its tiktoken tokenizer at the top and the
+    // tokenizers-library files under tokenizer-compat/: those are the ones read.
+    ResourceOverrides resources = overrides;
+    const auto compat           = base.root() / "tokenizer-compat";
+    if (names.hf && !std::filesystem::exists(base.root() / "tokenizer.json") &&
+        std::filesystem::exists(compat / "tokenizer.json")) {
+        for (const char* role :
+             {"tokenizer.json", "tokenizer_config.json", "chat_template.jinja"}) {
+            const bool overridden = std::any_of(overrides.begin(), overrides.end(),
+                                                [&](const auto& o) { return o.first == role; });
+            if (!overridden && std::filesystem::exists(compat / role)) {
+                resources.emplace_back(role, compat / role);
+            }
+        }
+    }
+    load_resources(model, base.root(), model.config()["vocab_size"].get<std::uint64_t>(), resources,
                    nullptr, resource_fallbacks(base));
     const auto& c = model.config();
     if (!mtp && c.contains("compress_ratios")) {
@@ -351,23 +616,40 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
         auto& ratios = model.components["text"]["config"]["compress_ratios"];
         ratios.erase(ratios.size() - 1);
     }
-    Builder b(model, base);
+    Builder b(model, base, names);
+    const auto t = names.text;
     const auto h = count(c, "hidden_size");
     const auto r = count(c, "vocab_size");
-    b.add("text/token_embedding", "model.embed_tokens.weight", {r, h});
+    b.add("text/token_embedding", t + "embed_tokens.weight", {r, h});
     std::vector<std::string> head_inputs = {"text/final_hidden"};
     if (mtp) { head_inputs.push_back("mtp/final_hidden"); }
+    if (selected.contains("dflash2")) { head_inputs.push_back("dflash2/final_hidden"); }
     b.add("text/output_head",
-          c.value("tie_word_embeddings", false) ? "model.embed_tokens.weight" : "lm_head.weight",
+          c.value("tie_word_embeddings", false) ? t + "embed_tokens.weight" : "lm_head.weight",
           {r, h}, {.inputs = head_inputs});
-    mixer(b, "text/hc_head/", "model.hc_head.", c);
+    mixer(b, "text/hc_head/", t + (names.hf ? "hyper_connection_mixer." : "hc_head."), c);
     if (const auto* rows = member(c, "ple_table_rows")) {
-        // The engram table: 160M rows the PLE layer gathers 16 of a token, kept as stored (a
-        // table like the token embedding: keep_published keeps its blocks).
-        b.add("text/ple_table", "model.ple.embed_tokens.weight",
-              {rows->get<std::uint64_t>(), count(c, "ple_dim")});
-        if (base.has("model.ple.embed_scale")) {
-            b.vector("text/ple_table_scale", "model.ple.embed_scale", {1});
+        // The engram table: 160M rows the PLE layer gathers 16 of a token. The GGUF's is kept as
+        // stored (a table like the token embedding: keep_published keeps its blocks); the
+        // checkpoint's FP8 shards are read as one table times their scale (the recipe stores it
+        // q8_g32_fp16).
+        const Shape shape{rows->get<std::uint64_t>(), count(c, "ple_dim")};
+        if (names.hf) {
+            const auto* text      = member(base.config(), "text_config");
+            const HfPle ple       = hf_ple(base, text ? *text : base.config());
+            const auto scale_name = ple.prefix + "ple_embedding.ngram_embedding.weight_scale";
+            b.custom("text/ple_table", shape, [ple, scale_name, shape](const Checkpoint& selected) {
+                float scale = 1.0F;
+                if (selected.has(scale_name)) {
+                    tensor_source(selected, scale_name, {1})->values_f32(0, 1, &scale, nullptr);
+                }
+                return fp8_stacked_source(selected, ple.shards, scale, shape);
+            });
+        } else {
+            b.add("text/ple_table", "model.ple.embed_tokens.weight", shape);
+            if (base.has("model.ple.embed_scale")) {
+                b.vector("text/ple_table_scale", "model.ple.embed_scale", {1});
+            }
         }
     }
     const auto& types     = c["layer_types"];
@@ -376,15 +658,26 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
         const bool ple_layer =
             std::find(ple_layers.begin(), ple_layers.end(), OJson(i)) != ple_layers.end();
         block(b, model, "text/layers/" + std::to_string(i) + "/",
-              "model.layers." + std::to_string(i) + ".", c, types[i] == "full_attention",
-              ple_layer);
+              t + "layers." + std::to_string(i) + ".", c, types[i] == "full_attention", ple_layer);
     }
     if (mtp) {
-        b.add("mtp/input_projection", "mtp.fc.weight", {h, 2 * h}, {.inputs = {"mtp/stem_input"}});
-        b.vector("mtp/embedding_norm", "mtp.pre_fc_norm_embedding.weight", {h});
-        b.vector("mtp/hidden_norm", "mtp.pre_fc_norm_hidden.weight", {count(c, "hc_count") * h});
-        mixer(b, "mtp/hc_head/", "mtp.hc_head.", c);
+        if (names.hf) {
+            // eh_proj = [fc_embedding | fc_hidden] by columns (llama.cpp's conversion).
+            b.add("mtp/input_projection", "mtp.fc_embedding.weight", {h, 2 * h},
+                  {.inputs = {"mtp/stem_input"}, .beside = "mtp.fc_hidden.weight"});
+        } else {
+            b.add("mtp/input_projection", "mtp.fc.weight", {h, 2 * h},
+                  {.inputs = {"mtp/stem_input"}});
+        }
+        b.norm("mtp/embedding_norm", "mtp.pre_fc_norm_embedding.weight", {h});
+        b.norm("mtp/hidden_norm", "mtp.pre_fc_norm_hidden.weight", {count(c, "hc_count") * h});
+        mixer(b, "mtp/hc_head/", names.hf ? "mtp.hyper_connection_mixer." : "mtp.hc_head.", c);
         block(b, model, "mtp/layers/0/", "mtp.layers.0.", c, true, false);
+    }
+    // A DFlash2 drafter (RadixArk/Qwen4-35B-A3B-Dflash2): Qwen 3.5's drafter component; its target
+    // features are the mean of the hyper-connection streams at each tapped layer's input.
+    if (selected.contains("dflash2")) {
+        add_qwen_drafter(model, *companions.at("dflash2"), "dflash2");
     }
     return model;
 }
@@ -406,16 +699,22 @@ void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
                       parameter.encoded_source(base, encoded_matrix_format(site.format)));
         recipe.set_policy(index, kept_policy(site));
     }
+    qwen_drafter_recipe(model, recipe);
     for (std::size_t i = 0; i < model.parameters.size(); ++i) {
         const auto& n = model.parameters[i].name;
         if (n.ends_with("/gdn/a_projection") || n.ends_with("/gdn/b_projection")) {
             recipe.separate_parameter(i);
         }
+        // The Hugging Face checkpoint's FP8 engram table (a derived source, no stored words to
+        // keep): 8 bits a value in groups of 32, its own scale folded in.
+        if (n == "text/ple_table" && names_of(base.config()).hf) {
+            recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
+        }
     }
 }
 
 std::string default_qwen4_recipe(const OJson& config) {
-    (void)text_config(config);
+    (void)config;
     return "qwen4_published";
 }
 

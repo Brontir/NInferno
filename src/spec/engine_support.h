@@ -51,8 +51,11 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
         return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true, .proposal_head = true};
     }
     if (model_type == "gemma4_text") { return {.mtp_depth = 15}; }
-    // Qwen4: no execution yet, so no speculation (its MTP head and DFlash2 drafter once built).
-    if (model_type == "qwen4_moe_text") { return {}; }
+    // Qwen4 runs in the Qwen 3.5 family's Program (its MTP block, a DFlash2 drafter reading the
+    // mean of the hyper-connection streams); no proposal head is built for it.
+    if (model_type == "qwen4_moe_text") {
+        return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true};
+    }
     if (model_type == "nemotron_h") { return {.mtp_depth = 7}; }
     // A dense or MoE decoder (gpt-oss) runs a DFlash drafter paired at load: at most a block's
     // drafts (the drafter's own block may be narrower, gpt-oss's holds 8; the Engine refuses a
@@ -67,6 +70,7 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
 // model types' support (the dense family's MoE decoder runs as its dense one).
 [[nodiscard]] constexpr EngineSupport engine_family_support(std::string_view engine) noexcept {
     if (engine == "qwen3_5") { return engine_support("qwen3_5_text"); }
+    if (engine == "qwen4") { return engine_support("qwen4_moe_text"); }
     if (engine == "gemma4") { return engine_support("gemma4_text"); }
     if (engine == "nemotron_h") { return engine_support("nemotron_h"); }
     if (engine == "dense") { return engine_support("dense_decoder"); }
@@ -82,7 +86,7 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
 [[nodiscard]] constexpr bool engine_runs_kind(std::string_view engine,
                                               std::string_view kind) noexcept {
     const EngineSupport s = engine_family_support(engine);
-    if (kind == "mtp") { return engine == "qwen3_5" && s.mtp_depth > 0; }
+    if (kind == "mtp") { return (engine == "qwen3_5" || engine == "qwen4") && s.mtp_depth > 0; }
     if (kind == "gemma4_assistant") { return engine == "gemma4" && s.mtp_depth > 0; }
     if (kind == "nemotron_h_mtp") { return engine == "nemotron_h" && s.mtp_depth > 0; }
     if (kind == "dflash") { return s.dflash_depth > 0; }

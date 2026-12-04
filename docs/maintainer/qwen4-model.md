@@ -60,8 +60,27 @@ missing), as llama.cpp `--ple`. The MTP block is block 40 of the main file; `MTP
 the same block alone and is refused (convert the main file). `ninferno-serve
 unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS` fetches both parts.
 
+Qwen/Qwen4-35B-A3B-FP8 (Hugging Face, `Qwen4MoeForConditionalGeneration`, model_type
+`qwen4_moe`): BF16 except the routed experts (FP8 E4M3, 128 x 128 block scales
+`weight_scale_inv`) and the engram table (128 FP8 shards
+`layers.1.ple.ple_embedding.ngram_embedding.shard_K.weight` [1250028, 128] under one BF16
+`weight_scale`). The converter reads it as llama.cpp's conversion/qwen4exp.py does: every
+norm's gamma + 1 except `linear_attn.norm` (hc_norm, q/k_norm, the indexer's q/k_layernorm, the PLE
+norms, the MTP pre-fc norms); `input_mix_weight_down` with `block_inject_weight` below it is
+`down_inject`; `index_qk_proj` splits into the query (first 512 rows) and key rows; the MTP's
+`fc_embedding | fc_hidden` (by columns) is `input_projection`; the int64 hash constants
+(`layer_multipliers`, `ngram_heads_offsets`, `ngram_heads_vocab_sizes`) become config keys; the
+tokenizer is `tokenizer-compat/` (the top-level one is tiktoken's). The Vision tower is not
+converted.
+
 Recipe `qwen4_published`: every tensor in its stored encoding (k-/i-quants and Q8_0 as published,
-BF16, the vectors FP32).
+the FP8 experts with their block scales, BF16, the vectors FP32); the checkpoint's FP8 engram
+table as q8_g32_fp16 (its scale folded in, no `text/ple_table_scale`).
+
+**DFlash2 drafter** RadixArk/Qwen4-35B-A3B-Dflash2 (5 layers, taps 19/23/27/31/35, block 8): the
+registry's `qwen4-35b-a3b` entry (engine `qwen4`), converted as Qwen 3.5's `dflash2` component
+(convert/qwen3_5.cpp add_qwen_drafter). Its target features at a tapped layer are the mean of the
+4 hyper-connection streams of that layer's input residual (llama.cpp `hc_stream_mean`).
 
 ## Parameters
 
@@ -77,7 +96,7 @@ resolves them). `hc` = 8192, `lr` = 256, `h` = 2048. Norm weights are stored as 
 | `text/hc_head/down` | [lr, hc] | as published |
 | `text/hc_head/up` | [hc, lr] | as published |
 | `text/ple_table` | [160003584, 128] | as published: ggml_iq4_nl / ggml_q5_1 / q8_g32_fp16 / BF16 |
-| `text/ple_table_scale` | [1] | FP32, only beside an FP8 table |
+| `text/ple_table_scale` | [1] | FP32, only beside a GGUF FP8 table (none from the HF checkpoint) |
 | `L/hc_attention/{norm,down_inject,up}` | [hc], [lr + 4, hc], [hc, lr] | FP32, published, published |
 | `L/hc_ffn/{norm,down_inject,up}` | as hc_attention | |
 | `L/attention/{query,gate}` | [16 x 256, h] each | rows of q_proj (query/gate interleaved per head) |
@@ -112,12 +131,21 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 ## State and memory
 
 - Qwen 3.6's paged KV of the attention layers and of the MTP layer, GDN states and replay records.
-- **Indexer cache**: one BF16 plane a layer in the same pages, `2 x 128` values a cell (raw key,
-  pooled key), the MTP layer's too (DecoderStateSpec::indexer_width, PagedKVCache::indexer_pages).
+- **Indexer cache**: one BF16 plane a layer in the same pages holding the **pooled** keys only:
+  128 values a pool of `compress_ratio` = 4 cells, i.e. 32 values a cell
+  (DecoderStateSpec::indexer_width = 32; PagedKVCache::indexer_pages(layer) is the pooled plane,
+  [128, pools a page] contiguous per page), the MTP layer's too. 8x smaller than keeping a raw and
+  a pooled key a cell. A pool slot holds a key only for a committed, complete pool.
+- **Open-pool tail**: the raw indexer keys of the unfinished pool (at most 4 x 128) and its RoPE
+  position, one tail a KV table row and layer (11 layers with MTP), in runtime state the execution
+  allocates (not in the pages).
 - **PLE convolution history**: FP32 `[8192, 9]` a StateImage slot (HistoryPlaneSpec), carried by
   every slot copy, snapshot and Host image like the GDN convolution state.
 - **HC residual**: FP32 `[hc x hidden, widest call, 2]` (a ping-pong pair; widest call = the
-  prefill chunk or every lane's round).
+  prefill chunk or every lane's round), in the workspace arena (workspace_plan.cpp), not a
+  persistent buffer.
+- **N-gram predecessors**: two tokens a slot in the execution's own device buffer, rewritten from
+  the host tokens at every prefill chunk end (no StateImage plane).
 - **Engram table**: on the Device when the plan still serves a useful context beside it
   (kHostTableUsefulContext = 32K, or the model's own ceiling when shorter), else in pinned host
   memory mapped into the Device (TablePlacement::MappedHost; materializer.cpp's pinned host
@@ -127,12 +155,12 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 
 A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted rows commit.
 
-1. **Pooled keys**: a pooled block gets a persistent slot (its cell's pooled-key plane) only once
-   all `compress_ratio` cells of the block are committed. Inside a round, a block that a row's
-   own drafts complete is pooled into that row's scratch, read only by that row (its ancestors'
-   cells plus its own), and discarded after the round; at commit the accepted cells' block is
-   re-pooled from the committed raw keys. Raw keys are written per cell (a rejected row's cell is
-   overwritten by the next round, like its K/V).
+1. **Pooled keys**: a pool gets its slot in the pooled plane only once all `compress_ratio` cells
+   of it are committed; until then its raw keys live in the row's open-pool tail. Inside a round,
+   a pool that a row's own drafts complete is pooled into that row's scratch, read only by that
+   row (from the tail's committed raw keys plus its ancestors' and its own), and discarded after
+   the round; at commit the accepted cells extend the tail, and a pool they complete is pooled
+   from the tail into its slot and the tail restarts.
 2. **Selection**: a row selects among committed pooled blocks plus its own scratch pools; the tail
    (< compress_ratio cells) is the row's ancestors' unfinished block. Ties at the top-k threshold
    break deterministically (lower block index first); the gate is KLD against llama.cpp, not set
@@ -145,16 +173,16 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
    the committed tokens and the row's ancestors); an EOS in the window cuts it; position 0 reads
    `missing_token`. No device ring except for the MTP chain's own drafts.
 5. **Snapshots**: a StateImage holds the GDN states, the continuation hidden and the PLE history;
-   the indexer's committed raw and pooled keys live in the KV pages and follow them. A prefix
-   snapshot is taken only at a committed position; a pooled block that the snapshot's position
-   leaves unfinished keeps no pooled key (it is re-pooled from the raw keys when the block
-   completes).
-6. **Truncation** (prefix reuse at position p): KV, raw keys and pooled keys of blocks wholly
-   before p stay; the pooled key of the block holding p is invalidated; the PLE history and GDN
-   state come from the snapshot at p.
+   the committed pooled keys live in the KV pages and follow them. A prefix snapshot at a position
+   inside a pool needs that row's open-pool tail too (its raw keys and position), or is taken at
+   a pool boundary only (truncation to a multiple of `compress_ratio`).
+6. **Truncation** (prefix reuse at position p): KV and the pooled keys of pools wholly before p
+   stay; the pool holding p is rebuilt in the tail from the snapshot's tail (or p is rounded down
+   to a pool boundary); the PLE history and GDN state come from the snapshot at p.
 
 ## Not done
 
 - Execution (HC, QSA, PLE kernels and their composition): agents B-D and the integrator.
-- The HF checkpoint (Qwen/Qwen4-35B-A3B-FP8): mapping in progress.
-- The DFlash2 drafter (RadixArk/Qwen4-35B-A3B-Dflash2): it reads the mean of the 4 streams.
+- The DFlash2 drafter's stream-mean taps and the MTP / DFlash2 rounds in the execution; no
+  speculation profile is measured.
+- The engram placement the plan chooses is not passed to the load yet (it maps the table always).

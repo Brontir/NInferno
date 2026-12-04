@@ -1276,6 +1276,24 @@ bool is_qwen3_5_architecture(std::string_view architecture) noexcept {
     return text_architectures().contains(architecture);
 }
 
+void add_qwen_drafter(Model& model, const Checkpoint& store, const std::string& backend) {
+    const auto config = model.config();
+    model.components[backend] =
+        OJson{{"config", draft_config(store.config(), config, backend)}, {"target", "text"}};
+    const auto draft = model.components[backend]["config"];
+    if (backend == "dflash2" &&
+        draft["dflash_config"]["selector_top_k"].get<std::uint64_t>() > model.token_count) {
+        throw std::runtime_error("DFlash2 selector_top_k exceeds public token domain");
+    }
+    Builder builder(model);
+    builder.draft(store, draft, config, backend);
+}
+
+void qwen_drafter_recipe(const Model& model, Recipe& recipe) {
+    companion_drafter_q8(model, recipe);
+    share_draft_context(model, recipe);
+}
+
 Model build_qwen3_5_model(const Checkpoint& base, const std::vector<std::string>& components,
                           const std::map<std::string, const Checkpoint*>& companions,
                           const ResourceOverrides& overrides) {
