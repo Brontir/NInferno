@@ -1,4 +1,5 @@
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/codec_traits.h"
 #include "ops/generic/format_traits.h"
 #include "ops/generic/format_requires.h"
 #include "ops/generic/generic_fp8_block.h"
@@ -1173,7 +1174,7 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
             auto* codes  = static_cast<std::int8_t*>(c.data);
             auto* scales = static_cast<float*>(sc.data);
             auto* sums   = static_cast<float*>(su.data);
-            launch_w4a8_quantize(args, codes, scales, sums, stream);
+            launch_w4a8_quantize(args, codes, scales, sums, stream, 0, r8_group_blocks(codec));
             launch_r8(route.schedule, codec, call.epilogue, args, stream,
                       W4a8Activation{codes, scales, sums});
             return;

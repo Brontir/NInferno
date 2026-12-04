@@ -414,6 +414,8 @@ def main() -> int:
               "mtp fc halves by columns")
         check("text/layers/0/gdn/convolution",
               np.transpose(v[t + "layers.0.linear_attn.conv1d.weight"], (2, 0, 1)), "gdn conv taps-major")
+        check("text/layers/1/ple/convolution",
+              v[t + "layers.1.ple.conv1d.weight"][:, 0], "ple conv channel-major (conv[k + 4 c])")
         table = np.concatenate([v[t + f"layers.1.ple.ple_embedding.ngram_embedding.shard_{i}.weight"]
                                 for i in range(len(SHARD_ROWS))]) * 0.0625
         groups = np.abs(table.reshape(-1, 32)).max(axis=1, keepdims=True)

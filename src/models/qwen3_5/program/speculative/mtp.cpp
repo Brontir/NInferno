@@ -140,10 +140,10 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                                         static_cast<std::int32_t>(state.text_cache.max_context()),
                                         static_cast<std::int32_t>(depth),
                                         state.execution.device.stream);
-            card.mtp_forward_decode_batch(
-                fb.alignment_ids, fb.target_hidden, fb.target_positions, fb.target_rope_positions,
-                fb.licensed_counts, fb.mtp_kv_table_rows, envelopes.batch, fb.alignment_hidden,
-                /*commit=*/true);
+            card.mtp_forward_decode_batch(fb.alignment_ids, fb.target_hidden, fb.target_positions,
+                                          fb.target_rope_positions, fb.licensed_counts,
+                                          fb.mtp_kv_table_rows, envelopes.batch,
+                                          fb.alignment_hidden, &fb.state_destination_slots);
             ops::speculative_select_accepted_hidden(fb.alignment_hidden, fb.accepted_drafts,
                                                     fb.ar_hidden, state.execution.device.stream);
 

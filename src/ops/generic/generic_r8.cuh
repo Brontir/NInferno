@@ -212,12 +212,15 @@ __global__ __launch_bounds__(S::kThreads) void r8_kernel(GemmArgs a, W4a8Activat
         for (int n = 0; n < NT; ++n) {
             if constexpr (kPre) {
                 if (n < a.tokens) {
+                    // Laid group-major (r8_group_blocks, #1248): the warp's lanes read
+                    // consecutive blocks, not blocks kGroup apart (32 lines a load for Q6_K).
+                    const int at  = (kb % kGroup) * groups + kb / kGroup;
                     const auto* c = reinterpret_cast<const uint4*>(
-                        act.codes + static_cast<std::int64_t>(n) * a.k + kb * 32);
+                        act.codes + static_cast<std::int64_t>(n) * a.k + at * 32);
                     xl[n] = c[0];
                     xh[n] = c[1];
-                    xs[n] = act.scales[n * blocks + kb];
-                    xm[n] = C::kMin ? act.sums[n * blocks + kb] : 0.0F;
+                    xs[n] = act.scales[n * blocks + at];
+                    xm[n] = C::kMin ? act.sums[n * blocks + at] : 0.0F;
                 } else {
                     xl[n] = xh[n] = make_uint4(0, 0, 0, 0);
                     xs[n] = xm[n] = 0.0F;

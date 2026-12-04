@@ -161,7 +161,7 @@ public:
                                   const Tensor& cache_positions, const Tensor& rope_positions,
                                   const Tensor& valid_columns, const Tensor& kv_table_rows,
                                   ops::CausalAttentionExecutionEnvelope envelope,
-                                  Tensor& mtp_hidden, bool commit = false);
+                                  Tensor& mtp_hidden, const Tensor* commit_slots = nullptr);
     void mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens);
     void mtp_forward_batch(const Tensor& ids, const Tensor& hidden, const Tensor& positions,
                            ops::CausalAttentionExecutionEnvelope envelope, Tensor& mtp_hidden,
@@ -306,8 +306,12 @@ private:
     Tensor q4_index_keys_;
     bool q4_mtp_ = false; // the mixers run Qwen4's MTP block (its cache, dense)
     Tensor q4_mtp_index_keys_;
-    // Rows a sequence the MTP call commits (its QSA tail advances), device I32 [B]; null: a draft.
+    // Rows a sequence the MTP call commits to its QSA tail, device I32 [B] (null: none). With
+    // q4_mtp_slots_ (device I32 [B], the sequences' state slots) the call first loads the tail
+    // from the slots' state plane and stores it back after the commit (the committed state);
+    // without, the commit is a draft step's, kept in the working tail until the next load.
     const Tensor* q4_mtp_committed_ = nullptr;
+    const Tensor* q4_mtp_slots_     = nullptr;
 };
 
 } // namespace ninferno::models::qwen3_5::execution

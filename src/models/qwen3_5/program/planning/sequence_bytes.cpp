@@ -598,6 +598,13 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
             throw std::invalid_argument(
                 "Qwen4 keeps keys and values in BF16, INT8 or FP8 (--kv-dtype bf16|int8|fp8)");
         }
+        // The BF16 QSA prefill past the dense context has no invariant form
+        // (qwen4_qsa_masked_attention): --activations exact takes the 8-bit codecs.
+        if (shape.family == StateFamily::Qwen4 && options.kv_cache == KvCacheStorage::BFloat16 &&
+            options.activations == ActivationMode::Exact) {
+            throw std::invalid_argument("Qwen4 under --activations exact keeps keys and values in "
+                                        "INT8 or FP8 (--kv-dtype int8|fp8)");
+        }
         if (options.sliding_kv_cache != KvCacheStorage::BFloat16) {
             throw std::invalid_argument(
                 "Qwen 3.5 has no sliding-window layers (--sliding-kv-dtype is for their rings)");

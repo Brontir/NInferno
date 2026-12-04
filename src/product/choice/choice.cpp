@@ -2548,6 +2548,11 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
                 *pins.state != RecurrentStateStorage::FP32) {
                 continue;
             }
+            // Qwen4's BF16 QSA prefill has no invariant form (validate_state_storage).
+            if (mode == ActivationMode::Exact && kv == KvCacheStorage::BFloat16 &&
+                model.family == "qwen4_moe_text") {
+                continue;
+            }
             const Coupled coupled = coupled_storages(model, kv, mode, pins);
             for (const std::size_t drafter : drafters) {
                 for (const std::uint32_t chunk : chunks) {
