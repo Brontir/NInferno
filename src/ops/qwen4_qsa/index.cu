@@ -154,15 +154,18 @@ constexpr int score_shared_bytes() {
     return R * kHeads * kDim * 4 + P * kKeyStride;
 }
 
-template <int R, int P>
-__global__ void __launch_bounds__(P)
+// RS threads share a pool, each scoring R / RS of the rows (more warps for the same keys).
+template <int R, int P, int RS>
+__global__ void __launch_bounds__(P* RS)
     qsa_score_kernel(const float* __restrict__ query, RowsView rows, CacheView cache,
                      SelectionView sel) {
     extern __shared__ __align__(16) unsigned char score_smem[];
     auto* qs          = reinterpret_cast<float*>(score_smem); // [R][4][128]
     unsigned char* ks = score_smem + R * kHeads * kDim * 4;   // [P][kKeyStride]
     const int tid = threadIdx.x, b = blockIdx.z, i0 = blockIdx.y * R;
-    const int j0 = blockIdx.x * P, j = j0 + tid;
+    constexpr int RR = R / RS, Threads = P * RS;
+    const int pool = tid % P, rs = tid / P;
+    const int j0 = blockIdx.x * P, j = j0 + pool;
     if (blockIdx.y == 0) {
         if (j < sel.blocks) sel.block_rows[static_cast<std::int64_t>(b) * sel.blocks + j] = 0U;
         if (blockIdx.x == 0 && tid == 0) sel.tickets[b] = 0;
@@ -175,7 +178,7 @@ __global__ void __launch_bounds__(P)
     if (nv_last <= kTopPools) return;                       // every pool is selected
     if (j0 >= nv_last) return;
     const std::int32_t* table = table_of(cache, rows.table_rows[b]);
-    for (int e = tid; e < P * (kDim / 8); e += P) {
+    for (int e = tid; e < P * (kDim / 8); e += Threads) {
         const int p = e / (kDim / 8), c = e % (kDim / 8);
         if (j0 + p < nv_last)
             cp_async<16>(ks + p * kKeyStride + c * 16,
@@ -183,15 +186,15 @@ __global__ void __launch_bounds__(P)
     }
     cp_commit();
     const float* q = query + (static_cast<std::int64_t>(b) * width + i0) * kHeads * kDim;
-    for (int e = tid; e < R * kHeads * kDim; e += P)
+    for (int e = tid; e < R * kHeads * kDim; e += Threads)
         qs[e] = e < rows_here * kHeads * kDim ? q[e] : 0.0F;
     cp_wait<0>();
     __syncthreads();
     if (j >= nv_last) return;
-    const auto* key = reinterpret_cast<const uint4*>(ks + tid * kKeyStride);
-    float acc[R][kHeads];
+    const auto* key = reinterpret_cast<const uint4*>(ks + pool * kKeyStride);
+    float acc[RR][kHeads];
 #pragma unroll
-    for (int r = 0; r < R; ++r)
+    for (int r = 0; r < RR; ++r)
 #pragma unroll
         for (int h = 0; h < kHeads; ++h) acc[r][h] = 0.0F;
 #pragma unroll 2
@@ -207,10 +210,10 @@ __global__ void __launch_bounds__(P)
         unpack(packed.z, k[4], k[5]);
         unpack(packed.w, k[6], k[7]);
 #pragma unroll
-        for (int r = 0; r < R; ++r)
+        for (int r = 0; r < RR; ++r)
 #pragma unroll
             for (int h = 0; h < kHeads; ++h) {
-                const float* qv = qs + (r * kHeads + h) * kDim + c * 8;
+                const float* qv = qs + ((rs * RR + r) * kHeads + h) * kDim + c * 8;
                 const float4 a  = *reinterpret_cast<const float4*>(qv);
                 const float4 d  = *reinterpret_cast<const float4*>(qv + 4);
                 float s         = acc[r][h];
@@ -226,14 +229,14 @@ __global__ void __launch_bounds__(P)
             }
     }
 #pragma unroll
-    for (int r = 0; r < R; ++r) {
-        if (r >= rows_here) break;
-        const int rank = first + i0 + r;
+    for (int r = 0; r < RR; ++r) {
+        if (rs * RR + r >= rows_here) break;
+        const int rank = first + i0 + rs * RR + r;
         float s        = 0.0F;
 #pragma unroll
         for (int h = 0; h < kHeads; ++h) s += acc[r][h] > 0.0F ? acc[r][h] * kInvSqrtDim : 0.0F;
         if (j >= (rank + 1) / kPool) s = -INFINITY;
-        sel.scores[(static_cast<std::int64_t>(b) * width + i0 + r) * sel.pools + j] = s;
+        sel.scores[(static_cast<std::int64_t>(b) * width + rank - first) * sel.pools + j] = s;
     }
 }
 
@@ -517,17 +520,17 @@ CacheView cache_view(const Qwen4QsaIndexCache& cache, int axes, const char* op) 
             static_cast<std::int32_t*>(cache.tail_positions.data), cache.block_tables.ne[0]};
 }
 
-template <int R, int P = 64>
+template <int R, int P = 64, int RS = 1>
 void launch_score(const float* query, RowsView rows, CacheView cache, SelectionView sel,
                   cudaStream_t stream) {
     constexpr int bytes = score_shared_bytes<R, P>();
     static_assert(bytes <= 64 * 1024); // Turing's shared memory a block
     if constexpr (bytes > 48 * 1024) {
         static ::ninferno::PerDevice<bool> status;
-        ::ninferno::allow_dynamic_smem(status, qsa_score_kernel<R, P>, bytes);
+        ::ninferno::allow_dynamic_smem(status, qsa_score_kernel<R, P, RS>, bytes);
     }
     const dim3 grid((sel.blocks + P - 1) / P, (rows.width + R - 1) / R, rows.batch);
-    qsa_score_kernel<R, P><<<grid, P, bytes, stream>>>(query, rows, cache, sel);
+    qsa_score_kernel<R, P, RS><<<grid, P * RS, bytes, stream>>>(query, rows, cache, sel);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -610,11 +613,11 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     else if (width <= 2)
         launch_score<2>(q, r, c, s, stream);
     else if (width <= 4)
-        launch_score<4>(q, r, c, s, stream);
+        launch_score<4, 64, 2>(q, r, c, s, stream);
     else if (width <= 8)
-        launch_score<8>(q, r, c, s, stream);
+        launch_score<8, 64, 4>(q, r, c, s, stream);
     else
-        launch_score<16, 64>(q, r, c, s, stream);
+        launch_score<16, 64, 4>(q, r, c, s, stream);
     const std::size_t shared = (kRadixBins + std::size_t(s.words)) * 4;
     static_assert(kRadixBins * 4 <= 48 * 1024);
     if (shared > 48 * 1024) {
