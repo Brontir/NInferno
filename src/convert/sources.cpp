@@ -1501,7 +1501,7 @@ public:
         if (shape.size() != 2 || shards.empty()) {
             throw std::runtime_error("an FP8 stacked table needs its shards and a 2-D shape");
         }
-        k_ = shape[1];
+        k_                 = shape[1];
         std::uint64_t rows = 0;
         for (const auto& name : shards) {
             const auto& tensor = checkpoint.describe(name);
@@ -1533,12 +1533,15 @@ public:
 
     void values_f32(std::uint64_t begin, std::uint64_t end, float* out,
                     ReadLog* log) const override {
-        for_rows(begin, end, [&](const TensorInfo& t, std::uint64_t row, std::uint64_t lo,
-                                 std::uint64_t hi, std::uint64_t at) {
-            const auto* codes = reinterpret_cast<const std::uint8_t*>(t.data) + row * k_;
-            if (log) { log->add(t, t.data + row * k_ + lo, hi - lo); }
-            for (auto c = lo; c < hi; ++c) { out[at + c - lo] = kE4m3Values[codes[c]] * scale_; }
-        });
+        for_rows(begin, end,
+                 [&](const TensorInfo& t, std::uint64_t row, std::uint64_t lo, std::uint64_t hi,
+                     std::uint64_t at) {
+                     const auto* codes = reinterpret_cast<const std::uint8_t*>(t.data) + row * k_;
+                     if (log) { log->add(t, t.data + row * k_ + lo, hi - lo); }
+                     for (auto c = lo; c < hi; ++c) {
+                         out[at + c - lo] = kE4m3Values[codes[c]] * scale_;
+                     }
+                 });
     }
 
     void values_raw(std::uint64_t begin, std::uint64_t end, void* out,
@@ -1551,10 +1554,9 @@ public:
     }
 
     void ranges(std::uint64_t begin, std::uint64_t end, ReadLog& out) const override {
-        for_rows(begin, end, [&](const TensorInfo& t, std::uint64_t row, std::uint64_t lo,
-                                 std::uint64_t hi, std::uint64_t) {
-            out.add(t, t.data + row * k_ + lo, hi - lo);
-        });
+        for_rows(begin, end,
+                 [&](const TensorInfo& t, std::uint64_t row, std::uint64_t lo, std::uint64_t hi,
+                     std::uint64_t) { out.add(t, t.data + row * k_ + lo, hi - lo); });
     }
 
 private:

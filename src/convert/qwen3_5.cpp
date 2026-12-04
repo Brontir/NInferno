@@ -1277,10 +1277,10 @@ bool is_qwen3_5_architecture(std::string_view architecture) noexcept {
 }
 
 void add_qwen_drafter(Model& model, const Checkpoint& store, const std::string& backend) {
-    const auto config         = model.config();
-    model.components[backend] = OJson{{"config", draft_config(store.config(), config, backend)},
-                                      {"target", "text"}};
-    const auto draft          = model.components[backend]["config"];
+    const auto config = model.config();
+    model.components[backend] =
+        OJson{{"config", draft_config(store.config(), config, backend)}, {"target", "text"}};
+    const auto draft = model.components[backend]["config"];
     if (backend == "dflash2" &&
         draft["dflash_config"]["selector_top_k"].get<std::uint64_t>() > model.token_count) {
         throw std::runtime_error("DFlash2 selector_top_k exceeds public token domain");

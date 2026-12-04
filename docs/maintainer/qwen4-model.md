@@ -131,8 +131,14 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 ## State and memory
 
 - Qwen 3.6's paged KV of the attention layers and of the MTP layer, GDN states and replay records.
-- **Indexer cache**: one BF16 plane a layer in the same pages, `2 x 128` values a cell (raw key,
-  pooled key), the MTP layer's too (DecoderStateSpec::indexer_width, PagedKVCache::indexer_pages).
+- **Indexer cache**: one BF16 plane a layer in the same pages holding the **pooled** keys only:
+  128 values a pool of `compress_ratio` = 4 cells, i.e. 32 values a cell
+  (DecoderStateSpec::indexer_width = 32; PagedKVCache::indexer_pages(layer) is the pooled plane,
+  [128, pools a page] contiguous per page), the MTP layer's too. 8x smaller than keeping a raw and
+  a pooled key a cell. A pool slot holds a key only for a committed, complete pool.
+- **Open-pool tail**: the raw indexer keys of the unfinished pool (at most 4 x 128) and its RoPE
+  position, one tail a KV table row and layer (11 layers with MTP), in runtime state the execution
+  allocates (not in the pages).
 - **PLE convolution history**: FP32 `[8192, 9]` a StateImage slot (HistoryPlaneSpec), carried by
   every slot copy, snapshot and Host image like the GDN convolution state.
 - **HC residual**: FP32 `[hc x hidden, widest call, 2]` (a ping-pong pair; widest call = the
@@ -149,12 +155,12 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 
 A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted rows commit.
 
-1. **Pooled keys**: a pooled block gets a persistent slot (its cell's pooled-key plane) only once
-   all `compress_ratio` cells of the block are committed. Inside a round, a block that a row's
-   own drafts complete is pooled into that row's scratch, read only by that row (its ancestors'
-   cells plus its own), and discarded after the round; at commit the accepted cells' block is
-   re-pooled from the committed raw keys. Raw keys are written per cell (a rejected row's cell is
-   overwritten by the next round, like its K/V).
+1. **Pooled keys**: a pool gets its slot in the pooled plane only once all `compress_ratio` cells
+   of it are committed; until then its raw keys live in the row's open-pool tail. Inside a round,
+   a pool that a row's own drafts complete is pooled into that row's scratch, read only by that
+   row (from the tail's committed raw keys plus its ancestors' and its own), and discarded after
+   the round; at commit the accepted cells extend the tail, and a pool they complete is pooled
+   from the tail into its slot and the tail restarts.
 2. **Selection**: a row selects among committed pooled blocks plus its own scratch pools; the tail
    (< compress_ratio cells) is the row's ancestors' unfinished block. Ties at the top-k threshold
    break deterministically (lower block index first); the gate is KLD against llama.cpp, not set
@@ -167,13 +173,12 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
    the committed tokens and the row's ancestors); an EOS in the window cuts it; position 0 reads
    `missing_token`. No device ring except for the MTP chain's own drafts.
 5. **Snapshots**: a StateImage holds the GDN states, the continuation hidden and the PLE history;
-   the indexer's committed raw and pooled keys live in the KV pages and follow them. A prefix
-   snapshot is taken only at a committed position; a pooled block that the snapshot's position
-   leaves unfinished keeps no pooled key (it is re-pooled from the raw keys when the block
-   completes).
-6. **Truncation** (prefix reuse at position p): KV, raw keys and pooled keys of blocks wholly
-   before p stay; the pooled key of the block holding p is invalidated; the PLE history and GDN
-   state come from the snapshot at p.
+   the committed pooled keys live in the KV pages and follow them. A prefix snapshot at a position
+   inside a pool needs that row's open-pool tail too (its raw keys and position), or is taken at
+   a pool boundary only (truncation to a multiple of `compress_ratio`).
+6. **Truncation** (prefix reuse at position p): KV and the pooled keys of pools wholly before p
+   stay; the pool holding p is rebuilt in the tail from the snapshot's tail (or p is rounded down
+   to a pool boundary); the PLE history and GDN state come from the snapshot at p.
 
 ## Not done
 

@@ -24,9 +24,11 @@ struct DecoderStateSpec {
     // kv_storage that the Qwen 3.5 Ops read. plane_order is the pool's device plane order.
     std::optional<PagedKVStorageLayout> layer_storage;
     PagedKVPlaneOrder plane_order = PagedKVPlaneOrder::PageMajor;
-    // Values a cell of each layer's QSA indexer cache holds beside its keys and values (Qwen4:
-    // the raw and the pooled indexer key, 2 x 128), one BF16 plane a layer after its K/V planes;
-    // 0: none. The MTP layer's cache keeps one too.
+    // Values a cell of each layer's QSA indexer cache holds beside its keys and values, one BF16
+    // plane a layer after its K/V planes; 0: none. Qwen4: the pooled indexer keys, 128 values a
+    // pool of compress_ratio = 4 cells, so 32 a cell (a page's plane is [128, cells / 4] pooled
+    // keys, contiguous); a pool's slot holds a key only once its 4 cells are committed. The MTP
+    // layer's cache keeps one too.
     std::int32_t indexer_width = 0;
 };
 
@@ -88,8 +90,8 @@ public:
 
     [[nodiscard]] PagedKVBatchLayerView batch_layer_view(std::uint32_t layer) const;
 
-    // A layer's QSA indexer plane (BF16, indexer_width values a cell, the page pool's geometry);
-    // throws when the cache keeps none.
+    // A layer's QSA indexer plane (BF16, indexer_width values a cell, the page pool's geometry:
+    // Qwen4's pooled keys, [128, pools a page] per page); throws when the cache keeps none.
     [[nodiscard]] Tensor indexer_pages(std::uint32_t layer) const;
 
     [[nodiscard]] std::int32_t indexer_width() const noexcept { return indexer_width_; }

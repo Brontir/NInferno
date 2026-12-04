@@ -68,11 +68,11 @@ HfPle hf_ple(const Checkpoint& base, const OJson& raw) {
     if (!ids || !ids->is_array() || ids->empty()) { return out; }
     if (ids->size() != 1) { throw std::runtime_error("qwen4: one PLE layer is supported"); }
     const auto layer = (*ids)[0].get<std::uint64_t>() - 1; // 1-based in the config
-    out.prefix = "model.language_model.layers." + std::to_string(layer) + ".ple.";
+    out.prefix       = "model.language_model.layers." + std::to_string(layer) + ".ple.";
     const auto parts = count(raw, "split_ngram_parts");
     for (std::uint64_t i = 0; i < parts; ++i) {
-        const auto name = out.prefix + "ple_embedding.ngram_embedding.shard_" + std::to_string(i) +
-                          ".weight";
+        const auto name =
+            out.prefix + "ple_embedding.ngram_embedding.shard_" + std::to_string(i) + ".weight";
         const auto& t = base.describe(name);
         if (t.shape.size() != 2 || (out.dim != 0 && t.shape[1] != out.dim)) {
             throw std::runtime_error("qwen4: " + name + " is not [rows, dim] like its peers");
@@ -85,43 +85,60 @@ HfPle hf_ple(const Checkpoint& base, const OJson& raw) {
 }
 
 // The text config the parameters read: the GGUF mapping's as it is, or the Hugging Face
-// checkpoint's text_config in the same keys (llama.cpp conversion/qwen4exp.py's reading: ple_layer_ids
-// 1-based, the EOS the hash cuts at the primary one, the int64 hash constants from the tensors).
-// models/qwen3_5/config.cpp checks the family's domain at load.
+// checkpoint's text_config in the same keys (llama.cpp conversion/qwen4exp.py's reading:
+// ple_layer_ids 1-based, the EOS the hash cuts at the primary one, the int64 hash constants from
+// the tensors). models/qwen3_5/config.cpp checks the family's domain at load.
 OJson text_config(const Checkpoint& base) {
     const OJson& source = base.config();
     OJson out;
     if (!names_of(source).hf) {
         out = source;
     } else {
-        const auto* text = member(source, "text_config");
-        const OJson& raw = text ? *text : source;
+        const auto* text     = member(source, "text_config");
+        const OJson& raw     = text ? *text : source;
         out                  = OJson::object();
         out["architectures"] = OJson::array({"Qwen4MoeForCausalLM"});
         out["model_type"]    = "qwen4_moe_text";
-        for (const char* key :
-             {"hidden_size", "vocab_size", "num_hidden_layers", "max_position_embeddings",
-              "rms_norm_eps", "layer_types", "num_attention_heads", "num_key_value_heads",
-              "head_dim", "rope_parameters", "linear_num_key_heads", "linear_key_head_dim",
-              "linear_num_value_heads", "linear_value_head_dim", "linear_conv_kernel_dim",
-              "num_experts", "num_experts_per_tok", "moe_intermediate_size",
-              "shared_expert_intermediate_size", "hc_count"}) {
+        for (const char* key : {"hidden_size",
+                                "vocab_size",
+                                "num_hidden_layers",
+                                "max_position_embeddings",
+                                "rms_norm_eps",
+                                "layer_types",
+                                "num_attention_heads",
+                                "num_key_value_heads",
+                                "head_dim",
+                                "rope_parameters",
+                                "linear_num_key_heads",
+                                "linear_key_head_dim",
+                                "linear_num_value_heads",
+                                "linear_value_head_dim",
+                                "linear_conv_kernel_dim",
+                                "num_experts",
+                                "num_experts_per_tok",
+                                "moe_intermediate_size",
+                                "shared_expert_intermediate_size",
+                                "hc_count"}) {
             const auto* value = member(raw, key);
-            if (!value) { throw std::runtime_error(std::string("qwen4: text_config lacks ") + key); }
+            if (!value) {
+                throw std::runtime_error(std::string("qwen4: text_config lacks ") + key);
+            }
             out[key] = *value;
         }
         auto rope = out["rope_parameters"];
         for (const char* key : {"rope_type", "mrope_interleaved", "mrope_section"}) {
-            if (!rope.contains(key)) { throw std::runtime_error("qwen4: rope_parameters lack mrope"); }
+            if (!rope.contains(key)) {
+                throw std::runtime_error("qwen4: rope_parameters lack mrope");
+            }
         }
         if (!rope.contains("partial_rotary_factor")) {
             rope["partial_rotary_factor"] = raw.value("partial_rotary_factor", 0.25);
         }
-        out["rope_parameters"]  = OJson{{"rope_type", rope["rope_type"]},
-                                        {"rope_theta", rope["rope_theta"]},
-                                        {"partial_rotary_factor", rope["partial_rotary_factor"]},
-                                        {"mrope_section", rope["mrope_section"]},
-                                        {"mrope_interleaved", rope["mrope_interleaved"]}};
+        out["rope_parameters"] = OJson{{"rope_type", rope["rope_type"]},
+                                       {"rope_theta", rope["rope_theta"]},
+                                       {"partial_rotary_factor", rope["partial_rotary_factor"]},
+                                       {"mrope_section", rope["mrope_section"]},
+                                       {"mrope_interleaved", rope["mrope_interleaved"]}};
         out["tie_word_embeddings"] =
             raw.value("tie_word_embeddings", source.value("tie_word_embeddings", false));
         out["linear_output_gate"] = raw.value("output_gate_type", std::string("sigmoid"));
@@ -149,8 +166,8 @@ OJson text_config(const Checkpoint& base) {
             const auto heads = (ngram - 1) * per;
             const auto* eos  = member(raw, "eos_token_id");
             if (!eos) { throw std::runtime_error("qwen4: the PLE hash needs eos_token_id"); }
-            out["ple_layers"] = OJson::array(
-                {(*member(raw, "ple_layer_ids"))[0].get<std::uint64_t>() - 1});
+            out["ple_layers"] =
+                OJson::array({(*member(raw, "ple_layer_ids"))[0].get<std::uint64_t>() - 1});
             out["ple_ngram_size"]      = ngram;
             out["ple_heads_per_ngram"] = per;
             out["ple_conv_kernel"]     = count(raw, "ple_conv_kernel_size");
@@ -158,9 +175,10 @@ OJson text_config(const Checkpoint& base) {
             out["ple_image_token_id"]  = source.value("image_token_id", 0);
             out["ple_dim"]             = ple.dim;
             out["ple_table_rows"]      = ple.rows;
-            const auto constants = [&](const char* leaf, std::size_t size) {
+            const auto constants       = [&](const char* leaf, std::size_t size) {
                 OJson array = OJson::array();
-                for (const auto v : int64_tensor(base, ple.prefix + "ple_embedding." + leaf, size)) {
+                for (const auto v :
+                     int64_tensor(base, ple.prefix + "ple_embedding." + leaf, size)) {
                     if (v < 0) { throw std::runtime_error("qwen4: a negative PLE constant"); }
                     array.push_back(static_cast<std::uint64_t>(v));
                 }
@@ -240,7 +258,7 @@ public:
                 return concat_source(
                     {matrix_source(selected, source, top, MatrixFormat::Auto),
                      matrix_source(selected, *site.below, {site.below_rows, shape[1]},
-                                   MatrixFormat::Auto)},
+                                          MatrixFormat::Auto)},
                     shape, name);
             }
             if (site.beside) {
@@ -256,10 +274,9 @@ public:
             }
             if (site.transpose) {
                 values_only();
-                return offset_source(
-                    transpose_source(tensor_source(selected, source, original), *site.transpose,
-                                     shape),
-                    site.add);
+                return offset_source(transpose_source(tensor_source(selected, source, original),
+                                                             *site.transpose, shape),
+                                            site.add);
             }
             if (original.size() == 2 && site.add == 0.0F) {
                 auto ref = matrix_source(selected, source, original, format);
@@ -287,7 +304,8 @@ public:
 
     // A norm's gammas (FP32): 1 + w from a Hugging Face checkpoint's zero-centred w.
     void norm(const std::string& name, const std::string& source, Shape shape) {
-        add(name, source, std::move(shape), {.direct = QType::FP32, .add = names_.hf ? 1.0F : 0.0F});
+        add(name, source, std::move(shape),
+            {.direct = QType::FP32, .add = names_.hf ? 1.0F : 0.0F});
     }
 
     void vector(const std::string& name, const std::string& source, Shape shape) {
@@ -295,7 +313,8 @@ public:
     }
 
     // A parameter from a source the caller builds (the Hugging Face engram table's shards).
-    void custom(const std::string& name, Shape shape, std::function<SourcePtr(const Checkpoint&)> make) {
+    void custom(const std::string& name, Shape shape,
+                std::function<SourcePtr(const Checkpoint&)> make) {
         auto factory = [name, make](const Checkpoint& selected, MatrixFormat format) -> SourcePtr {
             if (format != MatrixFormat::Auto) {
                 throw std::runtime_error(name + ": a derived source requires value access");
@@ -420,8 +439,7 @@ void gdn(Builder& b, const std::string& p, const std::string& s, const OJson& c)
             b.add(p + "gdn/z", l + "in_proj_z.weight", {vg, h}, {.inputs = {p + "mixer_input"}});
             continue;
         }
-        b.add(p + "gdn/" + role, l + (hf ? "in_proj_qkv.weight" : "in_proj_qkvz.weight"),
-              {rows, h},
+        b.add(p + "gdn/" + role, l + (hf ? "in_proj_qkv.weight" : "in_proj_qkvz.weight"), {rows, h},
               {.inputs       = {p + "mixer_input"},
                .source_shape = Shape{hf ? ch : ch + vg, h},
                .rows         = Spans{{start, start + rows}}});
@@ -542,7 +560,8 @@ std::map<std::size_t, KeptEncoding> encoded_sites(const Model& model, const Chec
 } // namespace
 
 bool is_qwen4_architecture(std::string_view architecture) noexcept {
-    return architecture == "Qwen4MoeForCausalLM" || architecture == "Qwen4MoeForConditionalGeneration" ||
+    return architecture == "Qwen4MoeForCausalLM" ||
+           architecture == "Qwen4MoeForConditionalGeneration" ||
            architecture == "Qwen4ForConditionalGeneration" || architecture == "Qwen4ForCausalLM" ||
            architecture == "Qwen4ExpForConditionalGeneration" ||
            architecture == "Qwen4ExpForCausalLM";
@@ -574,13 +593,14 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
             OJson{{"config", OJson{{"architectures", OJson::array({"Qwen4MoeMTP"})}}},
                   {"target", "text"}};
     }
-    // The Hugging Face checkpoint keeps its tiktoken tokenizer at the top and the tokenizers-library
-    // files under tokenizer-compat/: those are the ones read.
+    // The Hugging Face checkpoint keeps its tiktoken tokenizer at the top and the
+    // tokenizers-library files under tokenizer-compat/: those are the ones read.
     ResourceOverrides resources = overrides;
     const auto compat           = base.root() / "tokenizer-compat";
     if (names.hf && !std::filesystem::exists(base.root() / "tokenizer.json") &&
         std::filesystem::exists(compat / "tokenizer.json")) {
-        for (const char* role : {"tokenizer.json", "tokenizer_config.json", "chat_template.jinja"}) {
+        for (const char* role :
+             {"tokenizer.json", "tokenizer_config.json", "chat_template.jinja"}) {
             const bool overridden = std::any_of(overrides.begin(), overrides.end(),
                                                 [&](const auto& o) { return o.first == role; });
             if (!overridden && std::filesystem::exists(compat / role)) {
@@ -588,8 +608,8 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
             }
         }
     }
-    load_resources(model, base.root(), model.config()["vocab_size"].get<std::uint64_t>(),
-                   resources, nullptr, resource_fallbacks(base));
+    load_resources(model, base.root(), model.config()["vocab_size"].get<std::uint64_t>(), resources,
+                   nullptr, resource_fallbacks(base));
     const auto& c = model.config();
     if (!mtp && c.contains("compress_ratios")) {
         // The MTP block's ratio goes with the block.
@@ -615,8 +635,8 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
         // q8_g32_fp16).
         const Shape shape{rows->get<std::uint64_t>(), count(c, "ple_dim")};
         if (names.hf) {
-            const auto* text = member(base.config(), "text_config");
-            const HfPle ple  = hf_ple(base, text ? *text : base.config());
+            const auto* text      = member(base.config(), "text_config");
+            const HfPle ple       = hf_ple(base, text ? *text : base.config());
             const auto scale_name = ple.prefix + "ple_embedding.ngram_embedding.weight_scale";
             b.custom("text/ple_table", shape, [ple, scale_name, shape](const Checkpoint& selected) {
                 float scale = 1.0F;
@@ -656,7 +676,9 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
     }
     // A DFlash2 drafter (RadixArk/Qwen4-35B-A3B-Dflash2): Qwen 3.5's drafter component; its target
     // features are the mean of the hyper-connection streams at each tapped layer's input.
-    if (selected.contains("dflash2")) { add_qwen_drafter(model, *companions.at("dflash2"), "dflash2"); }
+    if (selected.contains("dflash2")) {
+        add_qwen_drafter(model, *companions.at("dflash2"), "dflash2");
+    }
     return model;
 }
 

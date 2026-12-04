@@ -141,6 +141,7 @@ struct Geometry {
     // Qwen4 (qwen4_extras): the hyper-connection streams and their mixers' rank, the QSA indexer's
     // query heads and key width, and the PLE convolution's history rows (0: no PLE layer).
     std::uint32_t hc_streams = 0, hc_low_rank = 0, indexer_heads = 0, indexer_key = 0;
+    std::uint32_t indexer_ratio = 0; // cells a pooled key covers (compress ratio)
     std::uint32_t ple_conv_rows = 0;
     // A text config's engram table elements (rows x row width; a Hugging Face config's rows
     // estimated as heads x ngram_vocab_size_base, the per-head ranges' sum within 0.01 %).
@@ -158,7 +159,7 @@ void qwen4_extras(Geometry& g, const json& j, const std::string& p, bool gguf) {
     g.hc_streams    = u32(get("hyper_connection.count", "hc_count", "hc_count"));
     g.hc_low_rank   = u32(get("hyper_connection.low_rank", "hc_low_rank", "hc_lowrank"));
     g.indexer_heads = u32(get("attention.indexer.head_count", "index_n_heads", "indexer_n_heads"));
-    g.indexer_key   = u32(get("attention.indexer.key_length", "index_head_dim", "indexer_head_dim"));
+    g.indexer_key = u32(get("attention.indexer.key_length", "index_head_dim", "indexer_head_dim"));
     const auto layers = j.find(gguf ? p + "ple.layers" : std::string("ple_layers"));
     const auto hf     = j.find("ple_layer_ids");
     const bool ple    = (layers != j.end() && layers->is_array() && !layers->empty()) ||
@@ -167,13 +168,12 @@ void qwen4_extras(Geometry& g, const json& j, const std::string& p, bool gguf) {
     const double ngram = get("ple.ngram_size", "ple_ngram_size", "ngram_size");
     g.ple_conv_rows    = ple && taps > 1 && ngram > 0 ? u32((taps - 1) * ngram) : 0;
     if (ple && !gguf) {
-        const double heads = (ngram - 1) * number(j, "heads_per_ngram");
-        g.ple_table_elements =
-            number(j, "ple_table_rows") > 0
-                ? number(j, "ple_table_rows") * number(j, "ple_dim")
-                : (heads > 0 ? heads * number(j, "ngram_vocab_size_base") *
-                                   (number(j, "ple_embed_dim") / heads)
-                             : 0);
+        const double heads   = (ngram - 1) * number(j, "heads_per_ngram");
+        g.ple_table_elements = number(j, "ple_table_rows") > 0
+                                   ? number(j, "ple_table_rows") * number(j, "ple_dim")
+                                   : (heads > 0 ? heads * number(j, "ngram_vocab_size_base") *
+                                                      (number(j, "ple_embed_dim") / heads)
+                                                : 0);
     }
 }
 
@@ -282,12 +282,15 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
     const bool gdn =
         s.family == models::StateFamily::Qwen35 || s.family == models::StateFamily::Qwen4;
     if (s.family == models::StateFamily::Qwen4) {
-        // The indexer's raw and pooled key a cell, the PLE convolution's history (hc x hidden
-        // channels), the hyper-connection streams.
-        if (g.hc_streams < 2 || g.indexer_key == 0) {
+        // The indexer's pooled keys in the pages (one key of indexer_key values a compress_ratio
+        // cells: indexer_key / ratio values a cell; the open pool's raw keys sit in the runtime's
+        // per-row tail), the PLE convolution's history (hc x hidden channels), the
+        // hyper-connection streams.
+        if (g.hc_streams < 2 || g.indexer_key == 0 || g.indexer_ratio == 0 ||
+            g.indexer_key % g.indexer_ratio != 0) {
             return "the hyper-connection or QSA indexer geometry is unknown";
         }
-        s.indexer_width = static_cast<std::int32_t>(2 * g.indexer_key);
+        s.indexer_width = static_cast<std::int32_t>(g.indexer_key / g.indexer_ratio);
         s.hc_streams    = static_cast<std::int32_t>(g.hc_streams);
         if (g.ple_conv_rows != 0) {
             s.ple_conv_channels = static_cast<std::int32_t>(g.hc_streams * g.hidden);
@@ -1906,8 +1909,8 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
             if (piece.object.index < marks.size()) { marks[piece.object.index][part] = true; }
         }
     }
-    std::uint64_t bytes = 0, vision_bytes = 0, mtp_bytes = 0, drafter_bytes = 0,
-                  proposal_bytes = 0, routed_bytes = 0, host_table_bytes = 0;
+    std::uint64_t bytes = 0, vision_bytes = 0, mtp_bytes = 0, drafter_bytes = 0, proposal_bytes = 0,
+                  routed_bytes = 0, host_table_bytes = 0;
     // The weights' elements the bytes cover, the own drafter and the proposal head left out: as a
     // GGUF's tensor table counts the model it converts from (bits_per_weight's denominator on both
     // paths).
@@ -1956,7 +1959,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     const auto artifact_geometry = geometry_of_config(text->second.config);
     auto out                     = finish(artifact_geometry, bytes, runtime::WeightBasis::Artifact);
     out.model.vision_bytes      = vision_bytes;
-    out.model.host_table_bytes  = host_table_bytes;
+    out.model.host_table_bytes    = host_table_bytes;
     out.model.mtp_bytes         = mtp_bytes;
     out.model.own_drafter_bytes = drafter_bytes;
     out.model.routed_expert_bytes = routed_bytes;
