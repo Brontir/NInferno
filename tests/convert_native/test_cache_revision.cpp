@@ -134,11 +134,8 @@ int main() {
         const auto report = [&](const std::string& name, const std::string& architecture) {
             const auto path = dir / (name + ".ninferno");
             std::ofstream(path) << "x";
-            std::ofstream(path.string() + ".revision")
-                << 9
-                << "
-                   ";
-                std::ofstream(path.string() + ".conversion.json")
+            std::ofstream(path.string() + ".revision") << 9 << "\n";
+            std::ofstream(path.string() + ".conversion.json")
                 << R"({"components": {"text": {"config": {"model_type": "qwen4_moe_text"}}}, )"
                 << R"("methods": [], "gguf": {"architecture": ")" << architecture << R"("}})";
             return path;
