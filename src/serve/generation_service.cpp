@@ -5,6 +5,8 @@
 #include "serve/request_validation.h"
 #include "serve/translate.h"
 
+#include <cuda_runtime.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -711,6 +713,25 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 mark_fit_fallback(engine_options.speculative, "pool_plain");
                 engine_ = std::make_unique<ninferno::Engine>(engine_options);
             }
+        }
+    }
+    // EXPERIMENT (#1352, not for merge): NINFERNO_EXP_REBUILDS=N destroys and builds the Engine N
+    // times with the same options, printing the device's free memory around each.
+    if (const char* rebuilds = std::getenv("NINFERNO_EXP_REBUILDS")) {
+        const auto free_mib = [] {
+            std::size_t free_bytes = 0, total_bytes = 0;
+            (void)cudaMemGetInfo(&free_bytes, &total_bytes);
+            return static_cast<double>(free_bytes) / (1024.0 * 1024.0);
+        };
+        for (int i = 0; i < std::atoi(rebuilds); ++i) {
+            const double with = free_mib();
+            engine_.reset();
+            (void)cudaDeviceSynchronize();
+            const double without = free_mib();
+            engine_ = std::make_unique<ninferno::Engine>(engine_options);
+            std::fprintf(stderr, "EXP rebuild %d: free %.0f MiB with the engine, %.0f MiB destroyed, %.0f MiB rebuilt
+",
+                         i + 1, with, without, free_mib());
         }
     }
     // The prefill chunk an automatic fit narrowed to fit the served context. Whether the drafter
