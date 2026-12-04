@@ -29,6 +29,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -161,7 +162,9 @@ struct RoundCostEstimate {
 // `profile`'s measurements hold them), and facts_load over it. load_basis "facts". `rows`: the
 // artifact's proposal head rows on this card (an empty set: it has none, the full head; nullptr:
 // no artifact, the tune's own rows for a "+head" configuration). Without `card`'s rates nothing is
-// priced and the table is plain decode from two streams (facts_load of no price).
+// priced and the table is plain decode from two streams (facts_load of no price). `card`'s linear
+// price (CardRates::linear_ns: the route analyzer's, product::priced_card_rates) shapes every
+// pass's dense linears in the rows (#1350); without one, the law alone.
 void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
                 const ProposalRows* rows);
 
@@ -176,7 +179,12 @@ struct LoadExamRow {
     std::vector<LoadBound> measured, priced;
 };
 class Registry;
-[[nodiscard]] std::vector<LoadExamRow> load_exam(const Registry& registry);
+// `linear_ns_of_board` (a lab board's PCI product id to its linear price: product::
+// analyzer_linear_cost_of_board) shapes each lab board's joint verify by the route analyzer
+// (CardRates::linear_ns, #1350); empty, the law alone.
+[[nodiscard]] std::vector<LoadExamRow>
+load_exam(const Registry& registry,
+          const std::function<LinearCostFn(std::uint32_t)>& linear_ns_of_board = {});
 
 // The profile of a target from its pairs measured on the lab's cards (the same target and drafters),
 // the same whatever the order of `measured` (records ordered by GPU class id, then content):

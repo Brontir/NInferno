@@ -293,10 +293,13 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
     }
     const double step_launch =
         steps > 0 && lab.launch_bytes() > 0 ? lab.launch_bytes() * step_kernels / steps : 0.0;
-    const double one_step = plain_step_cost(facts, lab.kappa(), 1) + step_launch;
+    // Where `lab` carries the card's linear price (CardRates::linear_ns: a start's or a plan's
+    // card), the dense linears of every pass below are shaped by it in the rows (#1350), the plain
+    // steps' and both rounds' alike.
+    const double one_step = plain_step_cost(facts, lab.kappa(), 1, lab.linear_ns) + step_launch;
     for (std::int32_t streams = 2; one_step > 0 && streams <= kPricedStreams; ++streams) {
         p.plain_step_scale[streams] =
-            (plain_step_cost(facts, lab.kappa(), streams) + step_launch) / one_step;
+            (plain_step_cost(facts, lab.kappa(), streams, lab.linear_ns) + step_launch) / one_step;
     }
     std::vector<SpecConfig> configs;
     std::set<std::string> seen;
@@ -346,14 +349,17 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
                     // load_gain holds the bounds of a priced joint round (the verify's rows, the
                     // drafter's pass); where it prices one, both rounds below are priced.
                     if (!load_gain(facts, config, lab.kappa(), 1.0, streams, rows,
-                                   lab.launch_bytes(), section, lab.mma_tiles)) {
+                                   lab.launch_bytes(), section, lab.mma_tiles, lab.linear_ns)) {
                         priced = false;
                         break;
                     }
-                    one += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
-                                             section, 1, lab.mma_tiles);
-                    joint += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
-                                               section, streams, lab.mma_tiles);
+                    // Both rounds by one pricing (joint_rounds: the linear price's where it
+                    // refuses no pass of either, else the law's).
+                    const auto rounds =
+                        joint_rounds(facts, config, lab.kappa(), rows, lab.launch_bytes(), section,
+                                     streams, lab.mma_tiles, lab.linear_ns);
+                    one += rounds->one;
+                    joint += rounds->joint;
                 }
                 if (priced) { by_streams[streams] = one / joint; }
             }
@@ -1513,7 +1519,9 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     return best;
 }
 
-std::vector<LoadExamRow> load_exam(const Registry& registry) {
+std::vector<LoadExamRow>
+load_exam(const Registry& registry,
+          const std::function<LinearCostFn(std::uint32_t)>& linear_ns_of_board) {
     // A GPU class's lab board, from the pairs' lab cards ("ad102:128sm" and "ad102").
     std::map<std::string, std::uint32_t> boards;
     for (const auto& pair : registry.pairs()) {
@@ -1547,8 +1555,11 @@ std::vector<LoadExamRow> load_exam(const Registry& registry) {
             if (repos.empty()) { repos = model.repos; }
             row.target_repo  = model.id + " " + (repos.empty() ? std::string() : repos.front());
             const auto board = boards.find(row.gpu);
-            const CardRates card =
+            CardRates card =
                 board != boards.end() ? card_rates_of_board(board->second) : CardRates{};
+            if (card.known() && linear_ns_of_board) {
+                card.linear_ns = linear_ns_of_board(board->second);
+            }
             if (!card.known()) {
                 row.skipped = "no lab board of this class";
                 out.push_back(row);

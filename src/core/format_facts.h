@@ -612,6 +612,50 @@ constexpr double ggml_bits_per_value(QType q) noexcept {
     return values == 0 ? 0.0 : 8.0 * ggml_block_bytes(q) / values;
 }
 
+// Bits a stored value of `q` takes, codes, high bits and scales together (the converter's sizes,
+// convert/checks.cpp, and the round cost's linears, spec/round_cost.cpp). 16 for a format the list
+// does not name.
+constexpr double stored_bits(QType q) noexcept {
+    if (q == QType::GGML_Q4_K) return 4.5;
+    if (q == QType::GGML_Q5_K) return 5.5;
+    if (const auto p = ggml_plane_bytes(q); p.values != 0) {
+        return 8.0 * (p.code + p.high + p.scale) / p.values;
+    }
+    switch (q) {
+    case QType::Q4_G64_FP16:
+        return 4.25;
+    case QType::Q5_G64_FP16:
+        return 5.25;
+    case QType::Q6_G64_FP16:
+        return 6.25;
+    case QType::Q8_G32_FP16:
+        return 8.5;
+    case QType::FP32:
+    case QType::INT32:
+        return 32;
+    case QType::NVFP4:
+        return 4.5;
+    case QType::MXFP4:
+        return 4.25;
+    case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
+    case QType::FP8_E4M3FN_B128_F32:
+        return 8;
+    case QType::U4_G128_ZP_FP16:
+        return 4.25;
+    case QType::U4_G64_ZP_FP16:
+        return 4.5;
+    case QType::U4_G32_ZP_FP16:
+        return 5;
+    case QType::Q3_G128_FP16:
+        return 3.125;
+    case QType::Q3_G64_FP16:
+        return 3.25;
+    default:
+        return 16;
+    }
+}
+
 constexpr SchedulingClass scheduling_class(QType q) noexcept {
     return format_facts(q).scheduling_class;
 }
