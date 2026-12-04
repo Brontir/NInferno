@@ -210,23 +210,22 @@ Qwen4TextConfig qwen4_text(const Json& value, const TextConfig& text) {
 }
 
 TextConfig text(const Json& value, bool mtp) {
-    require_members(value,
-                    {"architectures", "model_type", "hidden_size", "vocab_size",
-                     "num_hidden_layers", "max_position_embeddings", "tie_word_embeddings",
-                     "rms_norm_eps", "layer_types"},
-                    {"num_attention_heads", "num_key_value_heads", "head_dim", "rope_parameters",
-                     "linear_num_key_heads", "linear_key_head_dim", "linear_num_value_heads",
-                     "linear_value_head_dim", "linear_conv_kernel_dim", "linear_output_head_order",
-                     "intermediate_size", "num_experts", "num_experts_per_tok",
-                     "moe_intermediate_size", "shared_expert_intermediate_size",
-                     // Qwen4 (qwen4_text below).
-                     "linear_output_gate", "mtp_num_hidden_layers", "hc_count", "hc_low_rank",
-                     "index_n_heads", "index_head_dim", "index_topk", "compress_ratios",
-                     "ple_layers", "ple_ngram_size", "ple_heads_per_ngram", "ple_conv_kernel",
-                     "ple_eos_token_id", "ple_image_token_id", "ple_dim", "ple_layer_multipliers",
-                     "ple_head_offsets", "ple_head_vocab_sizes", "ple_table_rows", "hidden_act",
-                     "attention_bias", "attn_output_gate", "mamba_ssm_dtype"},
-                    "text config");
+    require_members(
+        value,
+        {"architectures", "model_type", "hidden_size", "vocab_size", "num_hidden_layers",
+         "max_position_embeddings", "tie_word_embeddings", "rms_norm_eps", "layer_types"},
+        {"num_attention_heads", "num_key_value_heads", "head_dim", "rope_parameters",
+         "linear_num_key_heads", "linear_key_head_dim", "linear_num_value_heads",
+         "linear_value_head_dim", "linear_conv_kernel_dim", "linear_output_head_order",
+         "intermediate_size", "num_experts", "num_experts_per_tok", "moe_intermediate_size",
+         "shared_expert_intermediate_size",
+         // Qwen4 (qwen4_text below).
+         "linear_output_gate", "mtp_num_hidden_layers", "hc_count", "hc_low_rank", "index_n_heads",
+         "index_head_dim", "index_topk", "compress_ratios", "ple_layers", "ple_ngram_size",
+         "ple_heads_per_ngram", "ple_conv_kernel", "ple_eos_token_id", "ple_image_token_id",
+         "ple_dim", "ple_layer_multipliers", "ple_head_offsets", "ple_head_vocab_sizes",
+         "ple_table_rows", "hidden_act", "attention_bias", "attn_output_gate", "mamba_ssm_dtype"},
+        "text config");
     TextConfig out;
     out.architecture = resolve_architecture(
         architecture(value), artifact::require_id(value.at("model_type"), "model_type"));
