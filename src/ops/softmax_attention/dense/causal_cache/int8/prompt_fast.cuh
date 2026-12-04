@@ -26,6 +26,7 @@
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#include "ops/softmax_attention/common/causal_softmax.cuh"
 #include <math_constants.h>
 
 #include <cstdint>
@@ -343,14 +344,12 @@ __global__ __launch_bounds__(Int8PromptFastShape<Warps>::kThreads, 1) void int8_
 
         const float nm0        = fmaxf(running_m0, bm0);
         const float nm1        = fmaxf(running_m1, bm1);
-        const float nm0_scaled = nm0 == -CUDART_INF_F ? 0.0f : nm0 * scale_l2;
-        const float nm1_scaled = nm1 == -CUDART_INF_F ? 0.0f : nm1 * scale_l2;
-        tile_alpha0            = running_m0 == -CUDART_INF_F
-                                     ? 0.0f
-                                     : exp2_approx(__fmaf_rn(running_m0, scale_l2, -nm0_scaled));
-        tile_alpha1            = running_m1 == -CUDART_INF_F
-                                     ? 0.0f
-                                     : exp2_approx(__fmaf_rn(running_m1, scale_l2, -nm1_scaled));
+        const float nm0_scaled = nm0 == -CUDART_INF_F ? 0.0f : __fmul_rn(nm0, scale_l2);
+        const float nm1_scaled = nm1 == -CUDART_INF_F ? 0.0f : __fmul_rn(nm1, scale_l2);
+        tile_alpha0 =
+            running_m0 == -CUDART_INF_F ? 0.0f : causal_rescale(running_m0, nm0_scaled, scale_l2);
+        tile_alpha1 =
+            running_m1 == -CUDART_INF_F ? 0.0f : causal_rescale(running_m1, nm1_scaled, scale_l2);
         running_m0             = nm0;
         running_m1             = nm1;
 
