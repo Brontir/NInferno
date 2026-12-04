@@ -1313,10 +1313,7 @@ int test_registry_and_corpus() {
                                   model.id + ": " + d.repo + " is pinned to a commit");
             }
         }
-        // Qwen4-35B-A3B came with its release day: its drafters are declared before spec-tune
-        // measures them (drop the exception with its first profile).
-        failures += check(!model.profiles.empty() || model.id == "qwen4-35b-a3b",
-                          model.id + " publishes a profile");
+        failures += check(!model.profiles.empty(), model.id + " publishes a profile");
         for (const auto& published : model.profiles) {
             // A chip (with an optional SM variant), an architecture, or "*": never a memory size.
             const auto cls = published.value("gpu_class", std::string());
