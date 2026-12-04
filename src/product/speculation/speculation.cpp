@@ -950,11 +950,17 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         out.weighed +=
             "the running " + label + " in " + std::to_string(drafted_pool->contexts) + " contexts";
         const spec::Profile& by_mode = drafter_priced_profile(subject, drafted->menu.mode);
-        const HeadPrice price        = pool_head_price(
+        HeadPrice price              = pool_head_price(
             concurrency, *drafted_pool, plain,
             [&](std::uint32_t streams) { return pool_head_gain(by_mode, *drafted, streams); },
             [&](std::uint32_t streams) { return plain_step_price(by_mode, streams); });
+        // The four fifths are the MTP head's literal (basis Unknown, DECISIONS 80): an unpriced
+        // drafter of another mode gives way, as it did before any drafter was priced (Opus on
+        // #1341: a built-in DFlash's table is a literal, never a price).
+        const bool literal = !price.over_plain && drafted->menu.mode != spec::Mode::Mtp;
+        if (literal) { price.pays = false; }
         out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+                       : literal        ? " (unpriced: gives way)"
                                         : (price.pays ? " (unpriced, holds four fifths)"
                                                       : " (unpriced, below four fifths)");
         if (price.pays) {
