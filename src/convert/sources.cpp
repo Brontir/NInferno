@@ -1447,6 +1447,151 @@ SourcePtr nvfp4_rounded_source(SourcePtr source, std::vector<SourcePtr> divisor_
     return std::make_shared<Nvfp4RoundedSource>(std::move(source), std::move(divisor_group));
 }
 
+namespace {
+
+class OffsetSource final : public Source {
+public:
+    OffsetSource(SourcePtr source, float add)
+        : Source(source->shape(), "offset(" + source->label() + "," + py_format_g(add, 9) + ")"),
+          source_(std::move(source)), add_(add) {}
+
+    void resolve() const override { source_->resolve(); }
+
+    [[nodiscard]] ValueType value_type() const override { return ValueType::F32; }
+
+    [[nodiscard]] std::string encoding() const override { return source_->encoding(); }
+
+    [[nodiscard]] bool dequantizes() const override { return source_->dequantizes(); }
+
+    [[nodiscard]] std::string decode_reason() const override {
+        return "to add the constant " + py_format_g(add_, 9) + " to its values";
+    }
+
+    void values_f32(std::uint64_t begin, std::uint64_t end, float* out,
+                    ReadLog* log) const override {
+        source_->values_f32(begin, end, out, log);
+        for (std::uint64_t i = 0; i < end - begin; ++i) { out[i] = out[i] + add_; }
+    }
+
+    void values_raw(std::uint64_t begin, std::uint64_t end, void* out,
+                    ReadLog* log) const override {
+        values_f32(begin, end, static_cast<float*>(out), log);
+    }
+
+    void tensors(const Checkpoint& checkpoint, std::vector<const TensorInfo*>& out) const override {
+        source_->tensors(checkpoint, out);
+    }
+
+    void ranges(std::uint64_t begin, std::uint64_t end, ReadLog& out) const override {
+        source_->ranges(begin, end, out);
+    }
+
+private:
+    SourcePtr source_;
+    float add_;
+};
+
+class Fp8StackedSource final : public Source {
+public:
+    Fp8StackedSource(const Checkpoint& checkpoint, std::vector<std::string> shards, float scale,
+                     Shape shape)
+        : Source(shape, checkpoint.path_string() + ":" + (shards.empty() ? "" : shards.front()) +
+                            " .. (" + std::to_string(shards.size()) + " FP8 shards)"),
+          scale_(scale) {
+        if (shape.size() != 2 || shards.empty()) {
+            throw std::runtime_error("an FP8 stacked table needs its shards and a 2-D shape");
+        }
+        k_ = shape[1];
+        std::uint64_t rows = 0;
+        for (const auto& name : shards) {
+            const auto& tensor = checkpoint.describe(name);
+            if (tensor.dtype_name != "F8_E4M3" || tensor.shape.size() != 2 ||
+                tensor.shape[1] != k_) {
+                throw std::runtime_error(name + ": expected F8_E4M3 rows of " + std::to_string(k_));
+            }
+            tensors_.push_back(&tensor);
+            first_row_.push_back(rows);
+            rows += tensor.shape[0];
+        }
+        if (rows != shape[0]) {
+            throw std::runtime_error(shards.front() + ": the FP8 shards hold " +
+                                     std::to_string(rows) + " rows, expected " +
+                                     std::to_string(shape[0]));
+        }
+        first_row_.push_back(rows);
+    }
+
+    [[nodiscard]] ValueType value_type() const override { return ValueType::F32; }
+
+    [[nodiscard]] std::string encoding() const override { return "fp8 e4m3 per-tensor scale"; }
+
+    [[nodiscard]] bool dequantizes() const override { return true; }
+
+    [[nodiscard]] std::string decode_reason() const override {
+        return "to stack its FP8 shards under their one scale";
+    }
+
+    void values_f32(std::uint64_t begin, std::uint64_t end, float* out,
+                    ReadLog* log) const override {
+        for_rows(begin, end, [&](const TensorInfo& t, std::uint64_t row, std::uint64_t lo,
+                                 std::uint64_t hi, std::uint64_t at) {
+            const auto* codes = reinterpret_cast<const std::uint8_t*>(t.data) + row * k_;
+            if (log) { log->add(t, t.data + row * k_ + lo, hi - lo); }
+            for (auto c = lo; c < hi; ++c) { out[at + c - lo] = kE4m3Values[codes[c]] * scale_; }
+        });
+    }
+
+    void values_raw(std::uint64_t begin, std::uint64_t end, void* out,
+                    ReadLog* log) const override {
+        values_f32(begin, end, static_cast<float*>(out), log);
+    }
+
+    void tensors(const Checkpoint&, std::vector<const TensorInfo*>& out) const override {
+        for (const auto* t : tensors_) { out.push_back(t); }
+    }
+
+    void ranges(std::uint64_t begin, std::uint64_t end, ReadLog& out) const override {
+        for_rows(begin, end, [&](const TensorInfo& t, std::uint64_t row, std::uint64_t lo,
+                                 std::uint64_t hi, std::uint64_t) {
+            out.add(t, t.data + row * k_ + lo, hi - lo);
+        });
+    }
+
+private:
+    // Each stored row piece of flat values [begin, end): its tensor, row, columns [lo, hi) and
+    // where it lands in the output.
+    template <class Fn>
+    void for_rows(std::uint64_t begin, std::uint64_t end, Fn&& fn) const {
+        std::size_t shard = 0;
+        for (std::uint64_t at = begin; at < end;) {
+            const std::uint64_t r = at / k_;
+            while (first_row_[shard + 1] <= r) { ++shard; }
+            const std::uint64_t lo = at % k_;
+            const std::uint64_t hi = std::min<std::uint64_t>(k_, lo + (end - at));
+            fn(*tensors_[shard], r - first_row_[shard], lo, hi, at - begin);
+            at += hi - lo;
+        }
+    }
+
+    float scale_;
+    std::uint64_t k_ = 0;
+    std::vector<const TensorInfo*> tensors_;
+    std::vector<std::uint64_t> first_row_;
+};
+
+} // namespace
+
+SourcePtr offset_source(SourcePtr source, float add) {
+    if (add == 0.0F) { return source; }
+    return std::make_shared<OffsetSource>(std::move(source), add);
+}
+
+SourcePtr fp8_stacked_source(const Checkpoint& checkpoint, std::vector<std::string> shards,
+                             float scale, Shape shape) {
+    return std::make_shared<Fp8StackedSource>(checkpoint, std::move(shards), scale,
+                                              std::move(shape));
+}
+
 SourcePtr scaled_source(SourcePtr source, float factor) {
     if (factor == 1.0F) { return source; }
     return std::make_shared<ScaledSource>(std::move(source), factor);

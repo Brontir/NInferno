@@ -4326,6 +4326,43 @@
       "evidence": "2026-09-23: the profiles below are measured on the built-in corpus"
     },
     {
+      "id": "qwen4-35b-a3b",
+      "engine": "qwen4",
+      "match": {
+        "repos": [
+          "Qwen/Qwen4-35B-A3B",
+          "Qwen/Qwen4-35B-A3B-FP8",
+          "unsloth/Qwen4-35B-A3B-GGUF",
+          "RadixArk/Qwen4-35B-A3B-NVFP4"
+        ],
+        "lineage": [
+          "Qwen/Qwen4-35B-A3B"
+        ],
+        "geometry": {
+          "hidden_size": 2048,
+          "num_hidden_layers": 40,
+          "vocab_size": 248320
+        }
+      },
+      "drafters": [
+        {
+          "name": "mtp",
+          "kind": "mtp",
+          "component": "mtp"
+        },
+        {
+          "name": "dflash2",
+          "kind": "dflash2",
+          "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+          "revision": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7",
+          "component": "dflash2",
+          "quant": "q8"
+        }
+      ],
+      "profiles": [],
+      "evidence": "2026-12-04: drafters declared by their publishers (the DFlash2 drafter reads the mean of the target's 4 hyper-connection streams at its tapped layers); no profile measured yet"
+    },
+    {
       "id": "qwen3.6-35b-a3b",
       "engine": "qwen3_5",
       "match": {

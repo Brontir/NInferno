@@ -26,6 +26,13 @@ namespace ninferno::convert {
                                         const std::map<std::string, const Checkpoint*>& companions,
                                         const ResourceOverrides& overrides);
 
+// A DFlash / DFlash2 drafter of `store` as `model`'s `backend` component (its config checked
+// against the text config, its parameters under "<backend>/"), for a target another adapter builds
+// (convert/qwen4.cpp); after load_resources (the selector's public token domain). Its recipe part:
+// qwen_drafter_recipe (Q8 projections, the context K/V shared).
+void add_qwen_drafter(Model& model, const Checkpoint& store, const std::string& backend);
+void qwen_drafter_recipe(const Model& model, Recipe& recipe);
+
 [[nodiscard]] bool is_qwen3_5_recipe(std::string_view name) noexcept;
 
 // The recipe an unquantized Qwen3.5 checkpoint converts with by default (choose_recipe): the MoE's

@@ -142,26 +142,39 @@ struct Geometry {
     // query heads and key width, and the PLE convolution's history rows (0: no PLE layer).
     std::uint32_t hc_streams = 0, hc_low_rank = 0, indexer_heads = 0, indexer_key = 0;
     std::uint32_t ple_conv_rows = 0;
+    // A text config's engram table elements (rows x row width; a Hugging Face config's rows
+    // estimated as heads x ngram_vocab_size_base, the per-head ranges' sum within 0.01 %).
+    double ple_table_elements = 0;
 };
 
 // Qwen4's mechanisms beside its Qwen 3.6 MoE geometry (models/qwen3_5/qwen4_config.h), from a GGUF
 // header's qwen4exp.* keys (`gguf`) or a text config's (gguf_model.cpp map_qwen4exp writes them;
 // Hugging Face's own spell hc_count and ple_layer_ids the same way).
 void qwen4_extras(Geometry& g, const json& j, const std::string& p, bool gguf) {
-    const auto key = [&](const char* gguf_key, const char* config_key) {
-        return gguf ? p + gguf_key : std::string(config_key);
+    // A key: the GGUF's, else the artifact config's, else the Hugging Face config's spelling.
+    const auto get = [&](const char* gguf_key, const char* config_key, const char* hf_key) {
+        return gguf ? number(j, p + gguf_key) : number(j, config_key, number(j, hf_key));
     };
-    g.hc_streams      = u32(number(j, key("hyper_connection.count", "hc_count")));
-    g.hc_low_rank     = u32(number(j, key("hyper_connection.low_rank", "hc_low_rank")));
-    g.indexer_heads   = u32(number(j, key("attention.indexer.head_count", "index_n_heads")));
-    g.indexer_key     = u32(number(j, key("attention.indexer.key_length", "index_head_dim")));
-    const auto layers = j.find(key("ple.layers", "ple_layers"));
+    g.hc_streams    = u32(get("hyper_connection.count", "hc_count", "hc_count"));
+    g.hc_low_rank   = u32(get("hyper_connection.low_rank", "hc_low_rank", "hc_lowrank"));
+    g.indexer_heads = u32(get("attention.indexer.head_count", "index_n_heads", "indexer_n_heads"));
+    g.indexer_key   = u32(get("attention.indexer.key_length", "index_head_dim", "indexer_head_dim"));
+    const auto layers = j.find(gguf ? p + "ple.layers" : std::string("ple_layers"));
     const auto hf     = j.find("ple_layer_ids");
     const bool ple    = (layers != j.end() && layers->is_array() && !layers->empty()) ||
                      (!gguf && hf != j.end() && hf->is_array() && !hf->empty());
-    const double taps  = number(j, key("ple.conv_kernel", "ple_conv_kernel"));
-    const double ngram = number(j, key("ple.ngram_size", "ple_ngram_size"));
+    const double taps  = get("ple.conv_kernel", "ple_conv_kernel", "ple_conv_kernel_size");
+    const double ngram = get("ple.ngram_size", "ple_ngram_size", "ngram_size");
     g.ple_conv_rows    = ple && taps > 1 && ngram > 0 ? u32((taps - 1) * ngram) : 0;
+    if (ple && !gguf) {
+        const double heads = (ngram - 1) * number(j, "heads_per_ngram");
+        g.ple_table_elements =
+            number(j, "ple_table_rows") > 0
+                ? number(j, "ple_table_rows") * number(j, "ple_dim")
+                : (heads > 0 ? heads * number(j, "ngram_vocab_size_base") *
+                                   (number(j, "ple_embed_dim") / heads)
+                             : 0);
+    }
 }
 
 // One attention layer: its projections (queries and output at heads x key and heads x value; keys
@@ -1585,7 +1598,13 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
 
 PlanSourceFacts plan_facts_of_config(const json& config, std::uint64_t weight_bytes,
                                      runtime::WeightBasis basis) {
-    return finish(geometry_of_config(config), weight_bytes, basis);
+    const Geometry g = geometry_of_config(config);
+    auto out         = finish(g, weight_bytes, basis);
+    // A checkpoint's Qwen4 engram table as the converter stores it (q8_g32_fp16: 34 bytes a 32).
+    if (g.ple_table_elements > 0) {
+        out.model.host_table_bytes = static_cast<std::uint64_t>(g.ple_table_elements * 34.0 / 32.0);
+    }
+    return out;
 }
 
 namespace {
@@ -1849,7 +1868,11 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     // step gathers one row of it).
     std::vector<std::uint8_t> table(dir.objects.size(), 0); // bit 0: input table, bit 1: head
     for (const auto& [name, binding] : dir.bindings) {
-        const std::uint8_t bit = name == "text/token_embedding" ? 1 : name == "text/output_head" ? 2 : 0;
+        // bit 2: Qwen4's engram table (PlanModelFacts::host_table_bytes).
+        const std::uint8_t bit = name == "text/token_embedding" ? 1
+                                 : name == "text/output_head"   ? 2
+                                 : name == "text/ple_table"     ? 4
+                                                                : 0;
         for (const auto& piece : binding.parts) {
             if (bit != 0 && piece.object.index < table.size()) { table[piece.object.index] |= bit; }
         }
@@ -1884,7 +1907,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
         }
     }
     std::uint64_t bytes = 0, vision_bytes = 0, mtp_bytes = 0, drafter_bytes = 0,
-                  proposal_bytes = 0, routed_bytes = 0;
+                  proposal_bytes = 0, routed_bytes = 0, host_table_bytes = 0;
     // The weights' elements the bytes cover, the own drafter and the proposal head left out: as a
     // GGUF's tensor table counts the model it converts from (bits_per_weight's denominator on both
     // paths).
@@ -1903,6 +1926,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
         }
         bytes += tensor->bytes;
         formats.insert(tensor->format);
+        if (table[i] == 4) { host_table_bytes += tensor->bytes; }
         if (table[i] == 0 && !(alone && (m[Mtp] || m[Drafter] || m[Proposal]))) {
             layer_formats.insert(tensor->format); // the trunk's layers
             if (!routed[i]) { rest_formats.insert(tensor->format); }
@@ -1932,6 +1956,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     const auto artifact_geometry = geometry_of_config(text->second.config);
     auto out                     = finish(artifact_geometry, bytes, runtime::WeightBasis::Artifact);
     out.model.vision_bytes      = vision_bytes;
+    out.model.host_table_bytes  = host_table_bytes;
     out.model.mtp_bytes         = mtp_bytes;
     out.model.own_drafter_bytes = drafter_bytes;
     out.model.routed_expert_bytes = routed_bytes;

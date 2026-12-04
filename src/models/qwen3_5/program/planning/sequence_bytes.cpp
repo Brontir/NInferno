@@ -285,20 +285,7 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
                                         drafter_int8 ? KvCacheStorage::Int8Group64
                                                                   : KvCacheStorage::BFloat16);
     }
-    if (qwen4) {
-        // The widest call: a prefill chunk, or every lane's round.
-        const std::uint64_t round = static_cast<std::uint64_t>(plan.max_concurrency) *
-                                    (static_cast<std::uint64_t>(plan.draft_window) + 1U);
-        const std::uint64_t widest =
-            std::max<std::uint64_t>(std::min(plan.prefill_chunk, plan.capacity), round);
-        out.hc_residual =
-            add_tensor(builder, DType::FP32,
-                       {dimension(checked_mul(static_cast<std::uint64_t>(shape.hc_streams),
-                                              static_cast<std::uint64_t>(shape.hidden),
-                                              "hyper-connection residual width")),
-                        checked_i32(widest, "hyper-connection residual columns exceed int32"), 2},
-                       "hyper-connection residual");
-    }
+    // Qwen4's hyper-connection residual pair lives in the workspace arena (workspace_plan.cpp).
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
     out.kv_payload_bytes =
         out.decoder.kv_payload_bytes() + (out.dflash ? out.dflash->kv_payload_bytes() : 0);

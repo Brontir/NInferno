@@ -1608,7 +1608,6 @@ ConvertResult convert(const ConvertOptions& options) {
         gguf_summary["mapping"]      = base.mapping_notes();
         if (!base.gguf_mapper().empty()) { gguf_summary["mapper"] = base.gguf_mapper(); }
     }
-    refuse_qwen4_safetensors(declared_architecture(base.config()));
     if (options.components_auto && (is_qwen3_5_architecture(declared_architecture(base.config())) ||
                                     is_qwen4_architecture(declared_architecture(base.config())))) {
         const auto keep = [&](const std::string& component, const std::string& why) {
@@ -1618,7 +1617,7 @@ ConvertResult convert(const ConvertOptions& options) {
             components.push_back(component);
             log("component " + component + " kept: " + why);
         };
-        if (base.has("mtp.fc.weight")) {
+        if (base.has("mtp.fc.weight") || base.has("mtp.fc_embedding.weight")) {
             keep("mtp", "the model carries MTP layers");
         }
         for (const auto& [name, path] : options.sources) {
@@ -1646,7 +1645,7 @@ ConvertResult convert(const ConvertOptions& options) {
         model       = build_qwen3_5_model(base, components, companions, options.resources);
         bf16_recipe = model.config().contains("num_experts") ? "" : "qwen3_5_bf16";
     } else if (is_qwen4_architecture(declared_architecture(base.config()))) {
-        model = build_qwen4_model(base, components, options.resources);
+        model = build_qwen4_model(base, components, companions, options.resources);
     } else if (is_inkling2_architecture(declared_architecture(base.config()))) {
         if (components != std::vector<std::string>{"text"}) {
             throw std::runtime_error("--components " + options.components +
@@ -2506,7 +2505,6 @@ RecipeChoice choose_recipe(const std::filesystem::path& checkpoint, GgufRequest 
         out.recipe = default_inkling2_recipe(config);
         return out;
     }
-    refuse_qwen4_safetensors(architecture);
     if (is_qwen4_architecture(architecture)) {
         out.recipe = default_qwen4_recipe(config);
         return out;

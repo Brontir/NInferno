@@ -60,8 +60,27 @@ missing), as llama.cpp `--ple`. The MTP block is block 40 of the main file; `MTP
 the same block alone and is refused (convert the main file). `ninferno-serve
 unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS` fetches both parts.
 
+Qwen/Qwen4-35B-A3B-FP8 (Hugging Face, `Qwen4MoeForConditionalGeneration`, model_type
+`qwen4_moe`): BF16 except the routed experts (FP8 E4M3, 128 x 128 block scales
+`weight_scale_inv`) and the engram table (128 FP8 shards
+`layers.1.ple.ple_embedding.ngram_embedding.shard_K.weight` [1250028, 128] under one BF16
+`weight_scale`). The converter reads it as llama.cpp's conversion/qwen4exp.py does: every
+norm's gamma + 1 except `linear_attn.norm` (hc_norm, q/k_norm, the indexer's q/k_layernorm, the PLE
+norms, the MTP pre-fc norms); `input_mix_weight_down` with `block_inject_weight` below it is
+`down_inject`; `index_qk_proj` splits into the query (first 512 rows) and key rows; the MTP's
+`fc_embedding | fc_hidden` (by columns) is `input_projection`; the int64 hash constants
+(`layer_multipliers`, `ngram_heads_offsets`, `ngram_heads_vocab_sizes`) become config keys; the
+tokenizer is `tokenizer-compat/` (the top-level one is tiktoken's). The Vision tower is not
+converted.
+
 Recipe `qwen4_published`: every tensor in its stored encoding (k-/i-quants and Q8_0 as published,
-BF16, the vectors FP32).
+the FP8 experts with their block scales, BF16, the vectors FP32); the checkpoint's FP8 engram
+table as q8_g32_fp16 (its scale folded in, no `text/ple_table_scale`).
+
+**DFlash2 drafter** RadixArk/Qwen4-35B-A3B-Dflash2 (5 layers, taps 19/23/27/31/35, block 8): the
+registry's `qwen4-35b-a3b` entry (engine `qwen4`), converted as Qwen 3.5's `dflash2` component
+(convert/qwen3_5.cpp add_qwen_drafter). Its target features at a tapped layer are the mean of the
+4 hyper-connection streams of that layer's input residual (llama.cpp `hc_stream_mean`).
 
 ## Parameters
 
@@ -77,7 +96,7 @@ resolves them). `hc` = 8192, `lr` = 256, `h` = 2048. Norm weights are stored as 
 | `text/hc_head/down` | [lr, hc] | as published |
 | `text/hc_head/up` | [hc, lr] | as published |
 | `text/ple_table` | [160003584, 128] | as published: ggml_iq4_nl / ggml_q5_1 / q8_g32_fp16 / BF16 |
-| `text/ple_table_scale` | [1] | FP32, only beside an FP8 table |
+| `text/ple_table_scale` | [1] | FP32, only beside a GGUF FP8 table (none from the HF checkpoint) |
 | `L/hc_attention/{norm,down_inject,up}` | [hc], [lr + 4, hc], [hc, lr] | FP32, published, published |
 | `L/hc_ffn/{norm,down_inject,up}` | as hc_attention | |
 | `L/attention/{query,gate}` | [16 x 256, h] each | rows of q_proj (query/gate interleaved per head) |
@@ -117,7 +136,10 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 - **PLE convolution history**: FP32 `[8192, 9]` a StateImage slot (HistoryPlaneSpec), carried by
   every slot copy, snapshot and Host image like the GDN convolution state.
 - **HC residual**: FP32 `[hc x hidden, widest call, 2]` (a ping-pong pair; widest call = the
-  prefill chunk or every lane's round).
+  prefill chunk or every lane's round), in the workspace arena (workspace_plan.cpp), not a
+  persistent buffer.
+- **N-gram predecessors**: two tokens a slot in the execution's own device buffer, rewritten from
+  the host tokens at every prefill chunk end (no StateImage plane).
 - **Engram table**: on the Device when the plan still serves a useful context beside it
   (kHostTableUsefulContext = 32K, or the model's own ceiling when shorter), else in pinned host
   memory mapped into the Device (TablePlacement::MappedHost; materializer.cpp's pinned host
@@ -156,5 +178,6 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
 ## Not done
 
 - Execution (HC, QSA, PLE kernels and their composition): agents B-D and the integrator.
-- The HF checkpoint (Qwen/Qwen4-35B-A3B-FP8): mapping in progress.
-- The DFlash2 drafter (RadixArk/Qwen4-35B-A3B-Dflash2): it reads the mean of the 4 streams.
+- The DFlash2 drafter's stream-mean taps and the MTP / DFlash2 rounds in the execution; no
+  speculation profile is measured.
+- The engram placement the plan chooses is not passed to the load yet (it maps the table always).
