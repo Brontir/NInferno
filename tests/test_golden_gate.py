@@ -225,6 +225,9 @@ NOT_DECIDING = {
     # the drafter pair registry (spec): it reads the board registry to count cards (#692); the golden
     # test does not link spec, so nothing here can move a selector golden
     "src/spec/pairs.cpp",
+    # the speculation a start serves (product code): it asks the route analyzer for a linear's price
+    # to shape the joint verify's cost (#1350) and acts on the answer; the golden test does not link it
+    "src/product/speculation/speculation.cpp",
 }
 # Includes that resolve to no tracked file: generated at build time (name -> the generator input,
 # which must be listed) or third-party code.

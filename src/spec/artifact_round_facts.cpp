@@ -58,7 +58,14 @@ using Slice = std::tuple<std::size_t, std::uint64_t, std::uint64_t>;
 struct Sums {
     double bytes = 0, params = 0, expert_bytes = 0, expert_params = 0;
     std::vector<LinearGroup> head;
+    // The other linears (the dense and the routed experts' matrices), counted by their published
+    // format and shape: (format, n, k, expert) -> matrices.
+    std::map<std::tuple<std::string, std::int64_t, std::int64_t, bool>, std::int32_t> linears;
 };
+
+// The smallest K a matrix is listed as a linear with (tools/spec/round_facts.py linear_shape: a
+// convolution's taps or a norm's groups are no linear).
+constexpr std::int64_t kLinearMinK = 32;
 
 // Adds the slices `binding` holds that `seen` has not counted.
 void add(const Directory& dir, const Binding& binding, bool expert, bool head,
@@ -88,6 +95,14 @@ void add(const Directory& dir, const Binding& binding, bool expert, bool head,
                                             .count  = 1,
                                             .head   = true,
                                             .expert = false});
+        } else if (t.shape.size() >= 2) {
+            // A matrix the pass multiplies (#1350: the round cost's linear price reads these, as
+            // the registry's facts list them): n rows of its K, whole rows only.
+            const auto k = std::int64_t(t.shape.back());
+            if (k >= kLinearMinK && std::uint64_t(k) <= std::uint64_t(values) &&
+                (end - begin) % std::uint64_t(k) == 0) {
+                ++sums.linears[{format_name(t.format), std::int64_t(values) / k, k, expert}];
+            }
         }
     }
 }
@@ -116,6 +131,11 @@ PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = null
     p.bytes   = s.bytes;
     p.params  = s.params;
     p.linears = s.head;
+    for (const auto& [key, count] : s.linears) {
+        const auto& [format, n, k, expert] = key;
+        p.linears.push_back(LinearGroup{
+            .format = format, .n = n, .k = k, .count = count, .head = false, .expert = expert});
+    }
     if (s.expert_bytes > 0) {
         p.expert_bytes  = s.expert_bytes;
         p.expert_params = s.expert_params;
@@ -244,6 +264,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
             all.params += s.params;
             all.expert_bytes += s.expert_bytes;
             all.expert_params += s.expert_params;
+            for (const auto& [key, count] : s.linears) { all.linears[key] += count; }
         }
         if (all.bytes <= 0) { continue; }
         DraftFacts d;

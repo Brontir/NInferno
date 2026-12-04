@@ -494,6 +494,100 @@ int main() {
             }
         }
     }
+    // A linear price (#1350: CardRates::linear_ns, the route analyzer's in the product) shapes a
+    // pass's dense linears in the rows; without one, or where it prices nothing, the law stands to
+    // the bit. Qwen3.5-9B Q4_K_M with its DFlash drafter on the RTX 3090's rates (its lab board),
+    // where the law ranked depth 7 above depth 3 at two streams: R_1 / R_2 measured ~1.04 at depth
+    // 3 (8 verify rows) and 0.818 at depth 7 (16), priced 0.968 and 0.869. Synthetic prices stand
+    // in for the analyzer (spec links no ops): flat in the rows (a GEMV that reads its weight once
+    // whatever the rows), and a step past 8 rows (a call there three one-row calls' time: dearer
+    // than the law's 16 rows, as the measured depth 7 is).
+    {
+        const auto& p      = pair_of("unsloth/Qwen3.5-9B-GGUF@3885219b", "ga102:82sm");
+        const auto& facts  = *p.round_facts;
+        const auto rtx3090 = sp::card_rates_of_board(p.lab_board);
+        const double kappa = rtx3090.kappa();
+        expect(rtx3090.known() && rtx3090.mma_tiles, "the RTX 3090's rates");
+        const auto weight_ns = [](const sp::LinearGroup& g) {
+            return double(g.n) * double(g.k) * ninferno::stored_bits(*sp::linear_format(g.format)) /
+                   8.0 / 936.0; // ns at the RTX 3090's 936 GB/s
+        };
+        const sp::LinearCostFn flat = [&](const sp::LinearGroup& g,
+                                          std::int32_t) -> std::optional<double> {
+            return weight_ns(g);
+        };
+        const sp::LinearCostFn step = [&](const sp::LinearGroup& g,
+                                          std::int32_t tokens) -> std::optional<double> {
+            return weight_ns(g) * (tokens <= 8 ? 1.0 : 3.0);
+        };
+        const sp::LinearCostFn none = [](const sp::LinearGroup&,
+                                         std::int32_t) -> std::optional<double> {
+            return std::nullopt;
+        };
+        const sp::LinearCostFn one_row = [&](const sp::LinearGroup& g,
+                                             std::int32_t tokens) -> std::optional<double> {
+            return tokens == 1 ? std::optional<double>(weight_ns(g)) : std::nullopt;
+        };
+        const auto scale = [&](const char* label, std::int32_t streams,
+                               const sp::LinearCostFn& cost) {
+            return sp::load_gain(facts, sp::SpecConfig::parse(label), kappa, 1.0, streams, {}, 0,
+                                 {}, true, cost);
+        };
+        // The formats the linears are published in name the engine's; the rest stay in the law.
+        expect(sp::linear_format("gguf:Q4_K") == ninferno::QType::GGML_Q4_K &&
+                   sp::linear_format("gguf:Q8_0") == ninferno::QType::Q8_G32_FP16 &&
+                   sp::linear_format("gguf:F16") == ninferno::QType::BF16 &&
+                   sp::linear_format("conv:q8") == ninferno::QType::Q8_G32_FP16 &&
+                   sp::linear_format("nvfp4") == ninferno::QType::NVFP4 &&
+                   sp::linear_format("q8_g32_fp16") == ninferno::QType::Q8_G32_FP16 &&
+                   !sp::linear_format("gguf:F32") && !sp::linear_format("int4") &&
+                   !sp::linear_format("fp8") && !sp::linear_format("f32"),
+               "a linear's published format names the engine's (F32, int4, fp8: none)");
+        // No price, or one that prices nothing: the law, bit for bit.
+        for (const char* label : {"dflash:3", "dflash:7"}) {
+            for (std::int32_t streams = 2; streams <= 4; ++streams) {
+                const auto law = scale(label, streams, {});
+                expect(law && scale(label, streams, none) == law &&
+                           law == sp::load_gain(facts, sp::SpecConfig::parse(label), kappa, 1.0,
+                                                streams, {}, 0, {}, true),
+                       std::string("no linear price: the law's R_1 / R_C, ") + label);
+            }
+        }
+        // A price of one row alone: at one row the law's own price (its anchor), wider passes the
+        // law's (nothing extrapolated past the widths it answers).
+        expect(near(sp::plain_step_cost(facts, kappa, 1, one_row),
+                    sp::plain_step_cost(facts, kappa, 1), 1e-12) &&
+                   sp::plain_step_cost(facts, kappa, 2, one_row) ==
+                       sp::plain_step_cost(facts, kappa, 2),
+               "a price at one row: the law's one-row step, the law past it");
+        // A price to 8 rows (GA106's widths): a verify past them takes its round and the other
+        // round of the joint price to the law, to the bit (never a ratio of two shapes); within
+        // them the price shapes both, the DFlash block's 16 rows at one stream the law's alone.
+        const sp::LinearCostFn upto8 = [&](const sp::LinearGroup& g,
+                                           std::int32_t tokens) -> std::optional<double> {
+            return tokens <= 8 ? std::optional<double>(weight_ns(g)) : std::nullopt;
+        };
+        expect(scale("dflash:3", 3, upto8) == scale("dflash:3", 3, {}),
+               "a 12-row verify past the price's widths: both rounds the law's");
+        const auto within = scale("dflash:3", 2, upto8);
+        expect(within && within != scale("dflash:3", 2, {}) && within != scale("dflash:3", 2, flat),
+               "an 8-row verify within them: priced, the block's 16 rows the law's alone");
+        // Read-bound linears: 8 verify rows cost what 4 do, so two streams at depth 3 cost at most
+        // the law's (R_1 / R_2 at or above it); the step makes 16 rows dearer than the law does.
+        const auto law3 = scale("dflash:3", 2, {}), law7 = scale("dflash:7", 2, {});
+        const auto flat3 = scale("dflash:3", 2, flat), flat7 = scale("dflash:7", 2, flat);
+        const auto step3 = scale("dflash:3", 2, step), step7 = scale("dflash:7", 2, step);
+        expect(law3 && law7 && flat3 && flat7 && step3 && step7, "every scale priced at C2");
+        if (law3 && law7 && flat3 && flat7 && step3 && step7) {
+            std::printf("Qwen3.5-9B dflash RTX 3090 R_1 / R_2: law %.4f / %.4f, flat %.4f / %.4f, "
+                        "step %.4f / %.4f (depth 3 / 7; measured ~1.04 / 0.818)\n",
+                        *law3, *law7, *flat3, *flat7, *step3, *step7);
+            expect(*flat3 >= *law3,
+                   "flat linears: depth 3 at two streams no dearer than the law's");
+            expect(*step7 < *law7 && *step3 / *step7 > *law3 / *law7,
+                   "a step past 8 rows: depth 7 ranked lower against depth 3 than by the law");
+        }
+    }
     // The joint verify's price in a profile at home (#303): two Ada lab cards that choose alike
     // give the profile R_1 / R_C of its choice at every depth up to it and every priced stream
     // count, the round cost's own (load_gain at a gain of 1) on the lab board's rates. A priced
@@ -1086,6 +1180,45 @@ int main() {
         // No target to read: nothing.
         art::Directory empty;
         expect(!sp::artifact_round_facts(empty).has_value(), "no target component: no facts");
+
+        // The linears beside the head (#1350: the route analyzer's price reads them, as the
+        // registry's facts list them): a matrix of K >= 32 by its stored format and shape, counted
+        // per shape; a narrower one (a convolution's taps) is none. A separate drafter's too.
+        art::Directory wide;
+        wide.objects = {
+            tensor("w", {128, 64}, "ggml_q4_k", 4608), tensor("v", {128, 64}, "ggml_q4_k", 4608),
+            tensor("conv", {64, 4}, "bf16", 512), tensor("head", {256, 64}, "ggml_q6_k", 13440)};
+        const char* wide_params[] = {"text/layers/0/w", "text/layers/1/w", "text/layers/0/conv"};
+        for (std::size_t i = 0; i < 3; ++i) {
+            wide.bindings[wide_params[i]]         = whole(i);
+            wide.uses[{wide_params[i], "text/x"}] = {.parameter = wide_params[i],
+                                                     .input     = "text/x"};
+        }
+        wide.bindings["text/output_head"]             = whole(3);
+        wide.uses[{"text/output_head", "text/final"}] = {.parameter = "text/output_head",
+                                                         .input     = "text/final"};
+        wide.components["text"].config                = nlohmann::json::object();
+        art::Directory drafter;
+        drafter.components["text"].config   = {{"model_type", "dflash"}, {"block_size", 16}};
+        drafter.objects                     = {tensor("d", {64, 64}, "q8_g32_fp16", 4352)};
+        drafter.bindings["text/layers/0/q"] = whole(0);
+        drafter.uses[{"text/layers/0/q", "text/x"}] = {.parameter = "text/layers/0/q",
+                                                       .input     = "text/x"};
+        const art::Directory* beside[]              = {&drafter};
+        const auto listed                           = sp::artifact_round_facts(wide, beside);
+        expect(listed.has_value(), "an artifact with linears: its round facts");
+        if (listed) {
+            const sp::LinearGroup body{.format = "gguf:Q4_K", .n = 128, .k = 64, .count = 2};
+            const auto& linears = listed->target.linears;
+            expect(linears.size() == 2 && linears[0].head && linears[0].format == "gguf:Q6_K" &&
+                       linears[1] == body,
+                   "the target's head and its two 128 x 64 Q4_K matrices; no convolution");
+            const auto df = listed->drafters.find("dflash");
+            expect(df != listed->drafters.end() && df->second.pass.linears.size() == 1 &&
+                       df->second.pass.linears[0] ==
+                           sp::LinearGroup{.format = "q8_g32_fp16", .n = 64, .k = 64, .count = 1},
+                   "a separate drafter's linears");
+        }
     }
     // A card nobody measured the pair on: the facts price its rounds, the lab card's measurement
     // raising them where it found rounds dearer than their bytes, and say so.
@@ -1352,6 +1485,44 @@ int main() {
         expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
                "each count within the bound before: plain from three (" +
                    sp::load_label(sp::facts_load(p)) + ")");
+    }
+    // One configuration for every request (facts_load_one: no per-request choice): a thinking
+    // mtp:3 (x2.5 on the thinking section, x1.25 on the answers) beside a non-thinking mtp:1
+    // (x1.538 on the answers, x1.667 thinking). facts_load lets each run its own depth: under 3
+    // the non-thinking one still runs 1, so 3 (thinking 2.5 x 0.8 = 2). Run for every request,
+    // mtp:3 drafts the answers too: under 3 they gain 1.25 x 0.8 = 1 (no gain), under 1
+    // 1.538 x 0.9, so the bound is 1 (#1350: the 5090 35B ran dflash:7 where depth 3 gained).
+    {
+        sp::Profile p;
+        p.thinking.config          = sp::SpecConfig::parse("mtp:3");
+        p.thinking.tok_s           = 2.5;
+        p.thinking.plain_tok_s     = 1.0;
+        p.non_thinking.config      = sp::SpecConfig::parse("mtp:1");
+        p.non_thinking.tok_s       = 1.0 / 0.65;
+        p.non_thinking.plain_tok_s = 1.0;
+        for (const char* family : {"math", "code", "prose", "thinking"}) {
+            const bool thinking = std::string(family) == "thinking";
+            p.measurements.push_back({.family = family, .tokens = 100, .seconds = 1.0});
+            p.measurements.push_back({.config  = p.thinking.config,
+                                      .family  = family,
+                                      .tokens  = 100,
+                                      .seconds = thinking ? 0.4 : 0.8});
+            p.measurements.push_back({.config  = p.non_thinking.config,
+                                      .family  = family,
+                                      .tokens  = 100,
+                                      .seconds = thinking ? 0.6 : 0.65});
+        }
+        p.joint_scale["mtp:1"] = {{2, 0.9}};
+        p.joint_scale["mtp:3"] = {{2, 0.8}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:3,3:0",
+               "each choice at its own depth: 3 (" + sp::load_label(sp::facts_load(p)) + ")");
+        const auto one = sp::facts_load_one(p, p.thinking);
+        expect(one && sp::load_label(*one) == "2:1,3:0",
+               "one configuration for every request, judged on the answers too: 1 (" +
+                   (one ? sp::load_label(*one) : std::string("none")) + ")");
+        sp::Choice unmeasured;
+        unmeasured.config = sp::SpecConfig::parse("mtp:2");
+        expect(!sp::facts_load_one(p, unmeasured), "a configuration measured on no section: none");
     }
     // The table bounds the choices the Engine runs: the served ones where the profile has them,
     // not the fit fallback (#713: it runs under a table of its own). The profile chose mtp:3 (x2,

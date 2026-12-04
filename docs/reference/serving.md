@@ -382,7 +382,8 @@ The profile therefore bounds speculation under load, in its `load` table.
   class bounds it, and the note says so. A GPU
   without rates in the facts table, or an artifact whose facts cannot be read, runs its class's
   measured table where there is one, else speculates for one request only, and a note says why. `ninferno-serve spec-load-exam` prints the lab's measured
-  tables beside the priced ones.
+  tables beside the priced ones (`--law`: priced without the route analyzer's shape of the
+  linears in the rows).
 - **Measuring.** `ninferno spec-tune <artifact> --load 2,4,8` measures a table, loading the model
   once per candidate bound. A concurrency it cannot decide leaves the table marked
   `load_partial`.

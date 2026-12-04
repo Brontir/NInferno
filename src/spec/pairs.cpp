@@ -293,10 +293,13 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
     }
     const double step_launch =
         steps > 0 && lab.launch_bytes() > 0 ? lab.launch_bytes() * step_kernels / steps : 0.0;
-    const double one_step = plain_step_cost(facts, lab.kappa(), 1) + step_launch;
+    // Where `lab` carries the card's linear price (CardRates::linear_ns: a start's or a plan's
+    // card), the dense linears of every pass below are shaped by it in the rows (#1350), the plain
+    // steps' and both rounds' alike.
+    const double one_step = plain_step_cost(facts, lab.kappa(), 1, lab.linear_ns) + step_launch;
     for (std::int32_t streams = 2; one_step > 0 && streams <= kPricedStreams; ++streams) {
         p.plain_step_scale[streams] =
-            (plain_step_cost(facts, lab.kappa(), streams) + step_launch) / one_step;
+            (plain_step_cost(facts, lab.kappa(), streams, lab.linear_ns) + step_launch) / one_step;
     }
     std::vector<SpecConfig> configs;
     std::set<std::string> seen;
@@ -346,14 +349,17 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
                     // load_gain holds the bounds of a priced joint round (the verify's rows, the
                     // drafter's pass); where it prices one, both rounds below are priced.
                     if (!load_gain(facts, config, lab.kappa(), 1.0, streams, rows,
-                                   lab.launch_bytes(), section, lab.mma_tiles)) {
+                                   lab.launch_bytes(), section, lab.mma_tiles, lab.linear_ns)) {
                         priced = false;
                         break;
                     }
-                    one += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
-                                             section, 1, lab.mma_tiles);
-                    joint += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
-                                               section, streams, lab.mma_tiles);
+                    // Both rounds by one pricing (joint_rounds: the linear price's where it
+                    // refuses no pass of either, else the law's).
+                    const auto rounds =
+                        joint_rounds(facts, config, lab.kappa(), rows, lab.launch_bytes(), section,
+                                     streams, lab.mma_tiles, lab.linear_ns);
+                    one += rounds->one;
+                    joint += rounds->joint;
                 }
                 if (priced) { by_streams[streams] = one / joint; }
             }
@@ -954,46 +960,46 @@ bool prices_two_streams(const Profile& p) {
 // sections for the thinking and non-thinking ones. That gain is over the mix of those sections,
 // without select's rule that a default loses to plain decode on none of them: the bound governs
 // throughput over the mix, so a depth may pass here while one section loses.
-std::vector<LoadBound> facts_load(const Profile& p) {
-    // The choices the table bounds are those the Engine runs: the served ones where the profile
-    // has them (engine_choices: the Engine cannot run its own). The fit fallback is not among
-    // them: it runs only where the default does not fit, as every choice of a profile of its own
-    // (product::served_fit_fallback), which derives its own table; so a fallback that loses at a
-    // depth does not keep the default from it.
-    const ServedChoices runs = engine_runs(p);
-    std::vector<std::pair<const Choice*, std::optional<bool>>> choices;
-    for (const auto& [c, thinking] :
-         {std::pair<const Choice*, std::optional<bool>>{&runs.overall, std::nullopt},
-          std::pair<const Choice*, std::optional<bool>>{&runs.thinking, true},
-          std::pair<const Choice*, std::optional<bool>>{&runs.non_thinking, false}}) {
-        if (c->config.enabled()) { choices.emplace_back(c, thinking); }
-    }
-    // A choice's gain at C streams under a bound of `bound`: it runs min(bound, its own depth), at
-    // that depth's one-request gain times R_1 / R_C there; nullopt where either is unknown.
-    const auto gain_under = [&](const Choice& c, std::optional<bool> thinking, std::int32_t bound,
+namespace {
+
+// One choice facts_load serves, judged on a group of sections (nullopt: every section).
+// `own_gain`: at its own depth the choice's own one-request gain (Choice::speedup), else the
+// profile's measurements of those sections at every depth (measured_gain).
+struct LoadEntry {
+    const Choice* choice;
+    std::optional<bool> sections;
+    bool own_gain;
+};
+
+std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>& entries) {
+    // An entry's gain at C streams under a bound of `bound`: its choice runs min(bound, its own
+    // depth), at that depth's one-request gain times R_1 / R_C there; nullopt where either is
+    // unknown.
+    const auto gain_under = [&](const LoadEntry& e, std::int32_t bound,
                                 std::int32_t streams) -> std::optional<double> {
+        const Choice& c   = *e.choice;
         SpecConfig at     = c.config;
         at.k              = std::min(bound, c.config.k);
         const auto priced = p.joint_scale.find(at.label());
         if (priced == p.joint_scale.end()) { return std::nullopt; }
         const auto scale = priced->second.find(streams);
         if (scale == priced->second.end()) { return std::nullopt; }
-        const auto gain = at.k == c.config.k ? std::optional<double>(c.speedup())
-                                             : measured_gain(p, at, thinking);
+        const auto gain = e.own_gain && at.k == c.config.k ? std::optional<double>(c.speedup())
+                                                           : measured_gain(p, at, e.sections);
         if (!gain) { return std::nullopt; }
         return *gain * scale->second;
     };
     std::int32_t deepest = 0;
-    for (const auto& [c, thinking] : choices) { deepest = std::max(deepest, c->config.k); }
+    for (const LoadEntry& e : entries) { deepest = std::max(deepest, e.choice->config.k); }
     std::vector<std::int32_t> depths; // from 2 streams on, up to the first plain
     std::int32_t previous = deepest;
     for (std::int32_t streams = 2; streams <= kPricedStreams + 1 && previous > 0; ++streams) {
         std::int32_t depth = 0;
-        std::vector<double> served; // the choices' gains at `depth`, ascending (empty: plain)
+        std::vector<double> served; // the entries' gains at `depth`, ascending (empty: plain)
         for (std::int32_t d = 1; d <= previous; ++d) {
             std::vector<double> gains;
-            for (const auto& [c, thinking] : choices) {
-                const auto gain = gain_under(*c, thinking, d, streams);
+            for (const LoadEntry& e : entries) {
+                const auto gain = gain_under(e, d, streams);
                 if (!gain || *gain <= 1.0) {
                     gains.clear();
                     break;
@@ -1012,6 +1018,37 @@ std::vector<LoadBound> facts_load(const Profile& p) {
         previous = depth;
     }
     return clipped_load(depths);
+}
+
+} // namespace
+
+std::vector<LoadBound> facts_load(const Profile& p) {
+    // The choices the table bounds are those the Engine runs: the served ones where the profile
+    // has them (engine_choices: the Engine cannot run its own). The fit fallback is not among
+    // them: it runs only where the default does not fit, as every choice of a profile of its own
+    // (product::served_fit_fallback), which derives its own table; so a fallback that loses at a
+    // depth does not keep the default from it.
+    const ServedChoices runs = engine_runs(p);
+    std::vector<LoadEntry> entries;
+    for (const auto& [c, thinking] :
+         {std::pair<const Choice*, std::optional<bool>>{&runs.overall, std::nullopt},
+          std::pair<const Choice*, std::optional<bool>>{&runs.thinking, true},
+          std::pair<const Choice*, std::optional<bool>>{&runs.non_thinking, false}}) {
+        if (c->config.enabled()) { entries.push_back({c, thinking, true}); }
+    }
+    return load_over(p, entries);
+}
+
+std::optional<std::vector<LoadBound>> facts_load_one(const Profile& p, const Choice& runs) {
+    if (!runs.config.enabled()) { return std::nullopt; }
+    std::vector<LoadEntry> entries;
+    for (const bool thinking : {true, false}) {
+        if (measured_gain(p, runs.config, thinking)) {
+            entries.push_back({&runs, thinking, false});
+        }
+    }
+    if (entries.empty()) { return std::nullopt; }
+    return load_over(p, entries);
 }
 
 Profile runnable_of(const Profile& profile, const RoundFacts& facts) {
@@ -1513,7 +1550,9 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     return best;
 }
 
-std::vector<LoadExamRow> load_exam(const Registry& registry) {
+std::vector<LoadExamRow>
+load_exam(const Registry& registry,
+          const std::function<LinearCostFn(std::uint32_t)>& linear_ns_of_board) {
     // A GPU class's lab board, from the pairs' lab cards ("ad102:128sm" and "ad102").
     std::map<std::string, std::uint32_t> boards;
     for (const auto& pair : registry.pairs()) {
@@ -1547,8 +1586,11 @@ std::vector<LoadExamRow> load_exam(const Registry& registry) {
             if (repos.empty()) { repos = model.repos; }
             row.target_repo  = model.id + " " + (repos.empty() ? std::string() : repos.front());
             const auto board = boards.find(row.gpu);
-            const CardRates card =
+            CardRates card =
                 board != boards.end() ? card_rates_of_board(board->second) : CardRates{};
+            if (card.known() && linear_ns_of_board) {
+                card.linear_ns = linear_ns_of_board(board->second);
+            }
             if (!card.known()) {
                 row.skipped = "no lab board of this class";
                 out.push_back(row);

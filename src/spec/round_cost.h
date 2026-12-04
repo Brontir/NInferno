@@ -31,6 +31,7 @@
 // away from the lab card at all.
 
 #include "core/cost_constants.h"
+#include "core/format_facts.h"
 #include "spec/moe_routed_share.h"
 #include "spec/config.h"
 #include "spec/proposal_rows.h"
@@ -38,6 +39,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -52,8 +54,8 @@ struct GpuKey; // spec/profile.h
 // published format (tools/spec/round_facts.py: "gguf:Q4_K", "bf16", "nvfp4", "mxfp4", "int4",
 // "fp8", "conv:q8" where the converter re-encodes a drafter's projections), the output head's
 // apart, a routed expert bank's with its experts counted. Facts of the weights' headers: the shapes
-// a verify's routes are asked for (ops/generic/route_query.h); not yet priced (the round's cost is
-// its bytes).
+// a verify's routes are asked for (ops/generic/route_query.h), which price a pass's dense linears
+// where a LinearCostFn is given (#1350, pass_cost in round_cost.cpp).
 struct LinearGroup {
     std::string format;
     std::int64_t n     = 0;
@@ -101,6 +103,40 @@ struct RoundFacts {
 
     friend bool operator==(const RoundFacts&, const RoundFacts&) = default;
 };
+
+// The ns of one call of `linear` (one of its `count` matrices) over `tokens` rows on one card, as
+// the engine's route analyzer prices it (ops/generic/route_analyzer.h: its cheapest route, the one
+// the engine takes; product::analyzer_linear_cost builds it, spec does not link ops); nullopt where
+// it prices none (a format without facts on the card, or past the widths it answers).
+//
+// Where one is given (CardRates::linear_ns), a pass's dense linears are priced by it, #1350: the
+// bytes-and-operations sum C(r) = B(r) + kappa F(r) has the wrong shape in the rows. A decode GEMV
+// is weight-read-bound, so a verify of 8 rows costs what 4 do, while kappa F grows with every row
+// (RTX 3090 / 3060, Qwen3.5-9B Q4_K_M with its DFlash drafter, two streams: R_1 / R_2 at depth 3, 2
+// x 4 = 8 rows, measured ~1.04, priced 0.968; at depth 7, 16 rows, measured 0.818, priced 0.869:
+// the table ran depth 7 where depth 3 is faster, DECISIONS 108). Each such linear is priced at the
+// law's own one-row price (its stored bytes + kappa x 2 n k) times the analyzer's ns at the pass's
+// rows over its ns at one row: the analyzer gives the shape in rows, the law's units stay (so R
+// stays a ratio of like terms, whichever passes the analyzer prices), and at one row the price is
+// the law's. What it does not price stays in the law: the output head's linears, the routed
+// experts' (their kernels and the rows they route are not the dense verify's), a linear whose
+// format no QType names (linear_format: F32, AWQ int4, checkpoint fp8, whose layout the spelling
+// does not give), and one it prices at no width (no facts on the card), all with the pass's other
+// bytes (norms, convolutions). A pass whose linears would hold more bytes or parameters than the
+// pass does is the law's. A linear it prices at one row but not at the pass's rows (past its
+// widths) leaves that pass to the law; where the pass is the target's plain step or verify, the
+// whole round, and a joint price's both rounds (joint_rounds): nothing is extrapolated, and the
+// target's two terms of a round's ratio are never priced by two shapes.
+using LinearCostFn =
+    std::function<std::optional<double>(const LinearGroup& linear, std::int32_t tokens)>;
+
+// The engine's format of a linear by its published spelling (LinearGroup::format): "gguf:<TYPE>"
+// as the converter keeps it (Q8_0 as Q8_G32_FP16, F16 and BF16 widened to BF16), "conv:q8" (the
+// converter's Q8_G32_FP16), "conv:q4_g64" (a proposal head's Q4_G64_FP16), "f16" (BF16), and an
+// artifact's own spelling (core/format_facts.h: "q8_g32_fp16", "nvfp4", "bf16", ...). nullopt for
+// the rest ("fp8", "int4", "int8", "f32": a checkpoint spelling whose scales or groups it does not
+// name) and for FP32 / INT32, which no linear route multiplies.
+[[nodiscard]] std::optional<QType> linear_format(std::string_view format);
 
 [[nodiscard]] nlohmann::json round_facts_json(const RoundFacts& facts);
 // Throws std::runtime_error naming what is malformed. A drafter of a mode this build does not know
@@ -209,6 +245,11 @@ struct CardRates {
     // route's 128-token blocks (volta_tiled_route), Pascal has no MMA: there a joint verify past
     // kPricedVerifyRows is not priced.
     bool mma_tiles = false;
+    // This card's price of one linear call (LinearCostFn: the route analyzer's), which shapes the
+    // joint verify's dense linears in the rows (price_joint: Profile::joint_scale,
+    // plain_step_scale); empty: the law alone. Set by the product for the card a start or a plan
+    // prices on (product::analyzer_linear_cost); card_rates() leaves it empty.
+    LinearCostFn linear_ns;
 
     // A kernel launch's time as the bytes it would read in it (round cost's unit); 0 when unknown.
     [[nodiscard]] double launch_bytes() const noexcept {
@@ -243,15 +284,19 @@ struct CardRates {
 // `streams` requests decode together (#303): their round verifies streams x (k + 1) rows in one
 // pass and drafts streams x the drafter's rows at once, against a plain step of streams rows; the
 // launches are one round's either way.
+// With `linear_ns`, each pass's dense linears are shaped in the rows by it (LinearCostFn); empty,
+// the law alone, to the bit as before it.
 [[nodiscard]] std::optional<double> round_cost(const RoundFacts& facts, const SpecConfig& config,
                                                double kappa, const ProposalRows& head_rows = {},
                                                double launch_bytes           = 0,
                                                const RoundLaunches& launches = {},
-                                               std::int32_t streams          = 1);
+                                               std::int32_t streams          = 1,
+                                               const LinearCostFn& linear_ns = {});
 
 // The plain decode step of `streams` requests decoded together, in bytes-equivalent (the
 // denominator of round_cost at `streams`); its ratio to one request's is the step's price at load.
-[[nodiscard]] double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams);
+[[nodiscard]] double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams,
+                                     const LinearCostFn& linear_ns = {});
 
 // The verify rows within which the round cost was measured against the cards (DECISIONS 53, and
 // kSmallTEta's fit): one MMA token tile (kVerifyTokenTile). Within them a pass's operations are
@@ -305,11 +350,27 @@ inline constexpr std::int32_t kVerifyColumnRows = 64;
 // nullopt past them on a card without mma.sync tiles (`mma_tiles` false: CardRates::mma_tiles), or
 // past kVerifyColumnRows. load_gain and the joint verify's price (Profile::joint_scale) take both
 // R_1 and R_C from it, so their ratio is over one pricing.
+// A pass `linear_ns` prices (LinearCostFn) has its dense linears priced at the rows it runs, the
+// analyzer counting their tiles, not at verify_tile_rows; where it refuses the target's plain step
+// or verify (past the widths it answers), the whole round is the law's.
 [[nodiscard]] std::optional<double>
 joint_round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa,
                  const ProposalRows& head_rows = {}, double launch_bytes = 0,
                  const RoundLaunches& launches = {}, std::int32_t streams = 1,
-                 bool mma_tiles = false);
+                 bool mma_tiles = false, const LinearCostFn& linear_ns = {});
+
+// R_1 and R_C (joint_round_cost at one stream and at `streams`) by one pricing: by `linear_ns`
+// where it refuses neither round's target passes, else both by the law, so that their ratio is
+// never of two shapes (#1350). nullopt where joint_round_cost prices either not.
+struct JointRounds {
+    double one   = 0;
+    double joint = 0;
+};
+
+[[nodiscard]] std::optional<JointRounds>
+joint_rounds(const RoundFacts& facts, const SpecConfig& config, double kappa,
+             const ProposalRows& head_rows, double launch_bytes, const RoundLaunches& launches,
+             std::int32_t streams, bool mma_tiles, const LinearCostFn& linear_ns = {});
 
 // A drafter's gain over plain decode at `streams` streams, from its one-request gain (#303): the
 // tokens a round yields are the pair's at any load, so the gain scales by the one-stream round's
@@ -326,9 +387,12 @@ joint_round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa
 // and attention bytes and each stream's recurrent state, which grow with C in both, are left out
 // as in R_1 (the GDN state is ~3 % of an MoE step; at long context the gain is priced low); so are
 // the requests' turnover between steps, which a load cell's tok/s holds.
+// `linear_ns` shapes both rounds' dense linears alike (joint_rounds); its refusals are the law's,
+// whatever it prices.
 [[nodiscard]] std::optional<double>
 load_gain(const RoundFacts& facts, const SpecConfig& config, double kappa, double speedup,
           std::int32_t streams, const ProposalRows& head_rows = {}, double launch_bytes = 0,
-          const RoundLaunches& launches = {}, bool mma_tiles = false);
+          const RoundLaunches& launches = {}, bool mma_tiles = false,
+          const LinearCostFn& linear_ns = {});
 
 } // namespace ninferno::spec

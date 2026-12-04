@@ -18,6 +18,7 @@
 #include "spec/menu.h"
 #include "spec/profile.h"
 #include "spec/registry.h"
+#include "spec/round_cost.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -107,6 +108,21 @@ speculation_subject(const std::filesystem::path& artifact, const spec::GpuKey& g
 // A subject whose profile was not found takes its built-in drafter's default (MTP 3, else
 // DFlash2 or DFlash 7), as speculation_subject does for an artifact.
 void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu);
+
+// The route analyzer's price of one linear call on `gpu` (spec::LinearCostFn, #1350): the cheapest
+// route ops::route_analyzer::rank prices for the linear's format (spec::linear_format), its rows
+// and columns and the tokens, under the Store epilogue, as the engine's analyzer entry ranks it
+// (device_routes, its default settings). nullopt past the widths it answers on the card's chip
+// (answers_width: T 1-8, 9-16 on kVerifyChips) and for a format or card without facts. Empty (the
+// round cost's law alone) on a card the analyzer does not decide for (not sm_75 / 86 / 89 / 120,
+// or mma.sync without tensor cores, as device_routes). The held chips and formats (kHeldChips,
+// kHeldFormats: the engine keeps its route tables there at T 1-8, which the exam found within 1-2 %
+// end to end of the analyzer's picks) are priced like the rest. Memoized per call shape.
+[[nodiscard]] spec::LinearCostFn analyzer_linear_cost(const spec::GpuKey& gpu);
+// The same for a board of the facts table by its PCI product id (a lab board: the load exam's).
+[[nodiscard]] spec::LinearCostFn analyzer_linear_cost_of_board(std::uint32_t pci_device_id);
+// spec::card_rates(gpu) with the analyzer's linear price (CardRates::linear_ns).
+[[nodiscard]] spec::CardRates priced_card_rates(const spec::GpuKey& gpu);
 
 // The subject with its profile chosen again for one speculation mode (the configuration choice's
 // drafter axis, product/choice/choice.h): a mode the profile does not draft with takes its own

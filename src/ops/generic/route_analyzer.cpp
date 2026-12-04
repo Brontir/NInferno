@@ -1385,6 +1385,12 @@ std::optional<Card> card_of(const DeviceClass& device) {
                               device.compute_capability() % 10, device.sms));
 }
 
+std::optional<Card> card_of(int cc, int sms, double clock_mhz, double dram_gbps,
+                            const std::string& chip) {
+    if (cc <= 0 || sms <= 0 || clock_mhz <= 0 || dram_gbps <= 0) return std::nullopt;
+    return card_from(cc, sms, clock_mhz, dram_gbps, chip);
+}
+
 std::optional<double> price_ns(const Card& card, const Call& call, std::string_view route,
                                const Settings& s) {
     // The pair (round 11): q8 n4.w1x8 = the price of n2.w1x4 x the ratio of the two with the

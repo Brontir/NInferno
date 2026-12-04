@@ -143,6 +143,11 @@ struct Card {
 // The device's board: its machine facts' row where the PCI id is known, else the driver values on
 // the facts grid (machine_facts).
 [[nodiscard]] std::optional<Card> card_of(const DeviceClass& device);
+// A board by its numbers, where no PCI id or device is at hand (a plan's card, spec::GpuKey): its
+// compute capability, SMs, reference SM clock (MHz), nominal DRAM rate (GB/s) and chip ("ga102";
+// "" where unknown: the loaded latency of its architecture's measured die nearest in SMs).
+[[nodiscard]] std::optional<Card> card_of(int cc, int sms, double clock_mhz, double dram_gbps,
+                                          const std::string& chip);
 
 // One call: the weight's format, the epilogue, the output rows (SwiGLU: the gate rows), K and
 // the tokens.

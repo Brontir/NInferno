@@ -29,6 +29,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -141,6 +142,18 @@ struct RoundCostEstimate {
 // decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);
 
+// facts_load where the Engine runs `runs` for every request (no per-request choice: product
+// served_of without --spec-select thinking): a thinking request drafts its thinking and its answer
+// at that one configuration, a request without thinking its answer, so the bound is judged on its
+// gain over each group of sections the profile measured it on (the thinking section; math, code
+// and prose), not over the sections select picked it for. Measured (5090 35B UD-Q4_K_M 32K forced
+// depth, 04.12): dflash:7+head picked for the thinking section (2.38 against 1.96 at depth 3)
+// gains no more than depth 3 over the bench's sections at one request (655 against 663 tok/s), so
+// a table judged on the thinking section alone ran depth 7 where depth 3 gained 7-12 % (C2-C4).
+// nullopt where the profile measured `runs` on no group (the caller keeps facts_load's table).
+[[nodiscard]] std::optional<std::vector<LoadBound>> facts_load_one(const Profile& profile,
+                                                                   const Choice& runs);
+
 // The choices facts_load bounds: those the Engine runs (the served ones where the profile has
 // them, else its own).
 [[nodiscard]] ServedChoices engine_runs(const Profile& profile);
@@ -161,7 +174,9 @@ struct RoundCostEstimate {
 // `profile`'s measurements hold them), and facts_load over it. load_basis "facts". `rows`: the
 // artifact's proposal head rows on this card (an empty set: it has none, the full head; nullptr:
 // no artifact, the tune's own rows for a "+head" configuration). Without `card`'s rates nothing is
-// priced and the table is plain decode from two streams (facts_load of no price).
+// priced and the table is plain decode from two streams (facts_load of no price). `card`'s linear
+// price (CardRates::linear_ns: the route analyzer's, product::priced_card_rates) shapes every
+// pass's dense linears in the rows (#1350); without one, the law alone.
 void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
                 const ProposalRows* rows);
 
@@ -176,7 +191,12 @@ struct LoadExamRow {
     std::vector<LoadBound> measured, priced;
 };
 class Registry;
-[[nodiscard]] std::vector<LoadExamRow> load_exam(const Registry& registry);
+// `linear_ns_of_board` (a lab board's PCI product id to its linear price: product::
+// analyzer_linear_cost_of_board) shapes each lab board's joint verify by the route analyzer
+// (CardRates::linear_ns, #1350); empty, the law alone.
+[[nodiscard]] std::vector<LoadExamRow>
+load_exam(const Registry& registry,
+          const std::function<LinearCostFn(std::uint32_t)>& linear_ns_of_board = {});
 
 // The profile of a target from its pairs measured on the lab's cards (the same target and drafters),
 // the same whatever the order of `measured` (records ordered by GPU class id, then content):
