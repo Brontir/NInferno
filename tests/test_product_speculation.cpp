@@ -793,6 +793,33 @@ int main() {
                 failures += check(unbounded.keep == pr::PoolKeep::Head && !unbounded.head_price &&
                                       unbounded.head && unbounded.head->engine.load.empty(),
                                   "the head priced at the table its build runs");
+                // The same head on a survival rung beside plain decode's floor-quality one gives
+                // way (#1337); beside plain decode on a survival rung too, it is priced as before.
+                const auto rung = [&](bool head_survival, bool plain_survival) {
+                    return pr::pool_rule(
+                        subject_of(p), false, 3, 8,
+                        [&] {
+                            pr::PoolSize plain = pool(5, chat);
+                            plain.survival     = plain_survival;
+                            return plain;
+                        },
+                        [&](pr::ServedSpeculation& head) -> std::optional<pr::PoolSize> {
+                            head.engine.load.clear();
+                            pr::PoolSize held = pool(4, chat);
+                            held.survival     = head_survival;
+                            return held;
+                        });
+                };
+                const auto gives_way = rung(true, false);
+                const auto both      = rung(true, true);
+                failures += check(gives_way.keep == pr::PoolKeep::Plain && !gives_way.head &&
+                                      gives_way.weighed.find("survival rung: gives way") !=
+                                          std::string::npos &&
+                                      both.keep == pr::PoolKeep::Head &&
+                                      both.weighed.find("survival") == std::string::npos,
+                                  "a head on a survival rung: plain beside a floor-quality "
+                                  "plain decode, " +
+                                      gives_way.weighed + " / " + both.weighed);
             }
             // A separate drafter running (#1337: RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in
             // 4 of plain decode's 8 contexts; no head fits): its own pool is priced as the head's

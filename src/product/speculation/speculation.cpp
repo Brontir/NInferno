@@ -924,7 +924,9 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         // one gives way: the rule prices contexts, not the cached states and chunk that rung
         // drops (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M with DFlash, rung 66 of 68, 0 cached
         // states, chunk 512: C8 550 tok/s against plain decode's 643).
-        if (pool && pool->survival && !plain.survival) { out.weighed += " (a survival rung)"; }
+        if (pool && pool->survival && !plain.survival) {
+            out.weighed += " (a survival rung: gives way)";
+        }
         if (pool && !(pool->survival && !plain.survival)) {
             // The profile that measured the model's MTP prices the head (served_head_fallback's).
             const HeadPrice price = pool_head_price(
