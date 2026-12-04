@@ -142,6 +142,18 @@ struct RoundCostEstimate {
 // decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);
 
+// facts_load where the Engine runs `runs` for every request (no per-request choice: product
+// served_of without --spec-select thinking): a thinking request drafts its thinking and its answer
+// at that one configuration, a request without thinking its answer, so the bound is judged on its
+// gain over each group of sections the profile measured it on (the thinking section; math, code
+// and prose), not over the sections select picked it for. Measured (5090 35B UD-Q4_K_M 32K forced
+// depth, 04.12): dflash:7+head picked for the thinking section (2.38 against 1.96 at depth 3)
+// gains no more than depth 3 over the bench's sections at one request (655 against 663 tok/s), so
+// a table judged on the thinking section alone ran depth 7 where depth 3 gained 7-12 % (C2-C4).
+// nullopt where the profile measured `runs` on no group (the caller keeps facts_load's table).
+[[nodiscard]] std::optional<std::vector<LoadBound>> facts_load_one(const Profile& profile,
+                                                                   const Choice& runs);
+
 // The choices facts_load bounds: those the Engine runs (the served ones where the profile has
 // them, else its own).
 [[nodiscard]] ServedChoices engine_runs(const Profile& profile);

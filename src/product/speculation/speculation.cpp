@@ -511,7 +511,15 @@ ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& pr
             out.engine.request_draft_tokens.push_back(step.draft_tokens);
         }
     }
-    out.engine.load = engine_load(profile.load, speculative_window(out.engine));
+    // Without a per-request choice the Engine runs the primary for every request: a table priced
+    // from the facts is judged on its gain over each group of sections (spec::facts_load_one).
+    std::vector<spec::LoadBound> load = profile.load;
+    if (!per_request && profile.load_basis == "facts") {
+        spec::Choice runs;
+        runs.config = out.menu.primary.config;
+        if (auto one = spec::facts_load_one(profile, runs)) { load = std::move(*one); }
+    }
+    out.engine.load             = engine_load(load, speculative_window(out.engine));
     out.load_basis              = profile.load_basis;
     out.engine.context_limit = profile.context_limit;
     out.engine.decision_sources = decision_sources_of(resolved);

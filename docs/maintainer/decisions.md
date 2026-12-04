@@ -3718,3 +3718,50 @@ least the law's; one that steps past 8 rows ranks depth 7 lower against depth 3 
 
 **Not measured yet.** No end-to-end A/B of this rule has run. Auto at C1 / C2 / C4 / C8 on the RTX
 3090 (Qwen3.5-9B Q4_K_M DFlash) against master decides whether it stands.
+
+## 109. Without a per-request choice the load table judges the one configuration the Engine runs (#1350, 04.12, measured)
+
+**Question.** `facts_load` bounds every choice the Engine runs and lets each run min(bound, its own
+depth) at its own sections' gain: the thinking choice on the thinking section, the non-thinking
+choice on math, code and prose. That holds where the Engine picks per request (`--spec-select
+thinking`, `per_request`). Without that, it runs one configuration, the primary (`spec::pick` at the
+server's thinking flag), for every request and every section of it. On the RTX 5090 (Qwen3.6-35B-A3B
+UD-Q4_K_M, 32K, DFlash) the primary is dflash:7+head, picked for the thinking section (x2.38 against
+x1.96 at depth 3). Over every section its depths gain alike (x1.650 / 1.638 / 1.639 at 3 / 5 / 7), and
+so does the forced-depth grid at one request (663 / 663 / 655 tok/s). The table judged depth 7 on the
+thinking section, ran it from two streams (2:7,6:3,9:0), and lost 7-12 % to depth 3 at C2-C4
+(970.6 / 1355.1 tok/s at depth 3, 902.5 / 1209.7 at depth 7).
+
+The price is not the error there: R_1 / R_C measured from the grid at depths 3 / 7 is 0.85 / 0.80 at
+C2 and priced 0.95 / 0.87. The price ranks depth 7 below depth 3 more steeply than measured (0.91
+against 0.94), and still the table ran 7.
+
+**Rule.** Where the Engine runs one configuration for every request (`product::served_of` without
+`per_request`) and the table is priced from the facts, the table is `spec::facts_load_one`: the same
+leximin over the depths, over that configuration's gain on each group of sections the profile
+measured it on (the thinking section; math, code and prose), each at `measured_gain` times
+R_1 / R_C. Where the profile measured it on no group, `facts_load`'s table stays. The per-request
+case and every other table are unchanged.
+
+**Exam (computed tables, measured grids).** The plan's table (`--plan --no-load --json
+--plan-device '<card>,headless,linux'`, concurrency 8), the depth it runs at C1 / C2 / C4 / C8, and
+that depth's regret against the best forced depth of the grid at that load (r1297 grids, 04.12):
+
+| card, model | master a621 table | regret C1/C2/C4/C8 | this table | regret C1/C2/C4/C8 |
+|---|---|---|---|---|
+| RTX 5090, 35B UD-Q4_K_M 32K | 2:7,6:3,9:0 | 1.3 / 7.0 / 10.7 / 0.0 % | 2:3,9:0 | 1.3 / 0.0 / 0.0 / 0.0 % |
+| RTX 5070 Ti, 35B UD-IQ3_XXS 16K | plain (served none) | 36.5 / 22.6 / 16.2 / 12.4 % | 2:3,9:0 | 7.7 / 0.0 / 0.0 / 0.0 % |
+| RTX 4090, 35B UD-Q4_K_M 16K | 2:3,9:0 | 1.0 / 0.0 / 0.0 / 0.6 % | 2:3,9:0 | 1.0 / 0.0 / 0.0 / 0.6 % |
+| RTX 3060, 9B Q4_K_M 32K | 2:7,4:3,9:0 | 1.1 / 12.2 / 0.0 / 0.0 % | 2:3,9:0 | 1.1 / 0.0 / 0.0 / 0.0 % |
+| RTX 4070 Ti SUPER, 9B Q4_K_M 32K | 2:7,4:3,9:0 | 0.3 / 2.5 / 3.4 / 2.8 % | 2:3,9:0 | 0.3 / 0.0 / 3.4 / 2.8 % |
+| RTX 4090, 9B Q4_K_M 32K | 2:7,4:3,9:0 | 0.0 / 0.0 / 1.9 / 5.6 % | 2:7,3:3,9:0 | 0.0 / 0.0 / 1.9 / 5.6 % |
+
+C1 is the one-request choice, not the table: the 5070 Ti runs dflash:7 there (picked on the thinking
+section), 7.7 % below depth 3. The 4090 9B's C8 (depth 3, 5.6 % below depth 6) and the 4070 Ti
+SUPER's C4 (3.4 % below depth 6) are the table's greedy order (it never rises once depth 3 is best)
+and the law past the analyzer's widths (C8 x 8 rows): R_1 / R_8 at depth 7 priced 0.55 / 0.52,
+measured 0.72 / 0.73. The GV100 (rates not in the facts: 2:0), the RTX 2080 Ti and the RTX 4070 Ti
+(35B served plain) do not change.
+
+**Not measured yet.** No end-to-end A/B of the new tables has run: auto at C1 / C2 / C4 / C8 on the
+RTX 5090 and the RTX 5070 Ti 35B against the forced-depth grids decides whether it stands.

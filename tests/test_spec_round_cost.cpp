@@ -1486,6 +1486,44 @@ int main() {
                "each count within the bound before: plain from three (" +
                    sp::load_label(sp::facts_load(p)) + ")");
     }
+    // One configuration for every request (facts_load_one: no per-request choice): a thinking
+    // mtp:3 (x2.5 on the thinking section, x1.25 on the answers) beside a non-thinking mtp:1
+    // (x1.538 on the answers, x1.667 thinking). facts_load lets each run its own depth: under 3
+    // the non-thinking one still runs 1, so 3 (thinking 2.5 x 0.8 = 2). Run for every request,
+    // mtp:3 drafts the answers too: under 3 they gain 1.25 x 0.8 = 1 (no gain), under 1
+    // 1.538 x 0.9, so the bound is 1 (#1350: the 5090 35B ran dflash:7 where depth 3 gained).
+    {
+        sp::Profile p;
+        p.thinking.config          = sp::SpecConfig::parse("mtp:3");
+        p.thinking.tok_s           = 2.5;
+        p.thinking.plain_tok_s     = 1.0;
+        p.non_thinking.config      = sp::SpecConfig::parse("mtp:1");
+        p.non_thinking.tok_s       = 1.0 / 0.65;
+        p.non_thinking.plain_tok_s = 1.0;
+        for (const char* family : {"math", "code", "prose", "thinking"}) {
+            const bool thinking = std::string(family) == "thinking";
+            p.measurements.push_back({.family = family, .tokens = 100, .seconds = 1.0});
+            p.measurements.push_back({.config  = p.thinking.config,
+                                      .family  = family,
+                                      .tokens  = 100,
+                                      .seconds = thinking ? 0.4 : 0.8});
+            p.measurements.push_back({.config  = p.non_thinking.config,
+                                      .family  = family,
+                                      .tokens  = 100,
+                                      .seconds = thinking ? 0.6 : 0.65});
+        }
+        p.joint_scale["mtp:1"] = {{2, 0.9}};
+        p.joint_scale["mtp:3"] = {{2, 0.8}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:3,3:0",
+               "each choice at its own depth: 3 (" + sp::load_label(sp::facts_load(p)) + ")");
+        const auto one = sp::facts_load_one(p, p.thinking);
+        expect(one && sp::load_label(*one) == "2:1,3:0",
+               "one configuration for every request, judged on the answers too: 1 (" +
+                   (one ? sp::load_label(*one) : std::string("none")) + ")");
+        sp::Choice unmeasured;
+        unmeasured.config = sp::SpecConfig::parse("mtp:2");
+        expect(!sp::facts_load_one(p, unmeasured), "a configuration measured on no section: none");
+    }
     // The table bounds the choices the Engine runs: the served ones where the profile has them,
     // not the fit fallback (#713: it runs under a table of its own). The profile chose mtp:3 (x2,
     // 2 x 0.6 = 1.2 at two streams) but the Engine runs mtp:2 (x1.5, 1.5 x 0.6 = 0.9: a loss);

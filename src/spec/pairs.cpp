@@ -960,46 +960,46 @@ bool prices_two_streams(const Profile& p) {
 // sections for the thinking and non-thinking ones. That gain is over the mix of those sections,
 // without select's rule that a default loses to plain decode on none of them: the bound governs
 // throughput over the mix, so a depth may pass here while one section loses.
-std::vector<LoadBound> facts_load(const Profile& p) {
-    // The choices the table bounds are those the Engine runs: the served ones where the profile
-    // has them (engine_choices: the Engine cannot run its own). The fit fallback is not among
-    // them: it runs only where the default does not fit, as every choice of a profile of its own
-    // (product::served_fit_fallback), which derives its own table; so a fallback that loses at a
-    // depth does not keep the default from it.
-    const ServedChoices runs = engine_runs(p);
-    std::vector<std::pair<const Choice*, std::optional<bool>>> choices;
-    for (const auto& [c, thinking] :
-         {std::pair<const Choice*, std::optional<bool>>{&runs.overall, std::nullopt},
-          std::pair<const Choice*, std::optional<bool>>{&runs.thinking, true},
-          std::pair<const Choice*, std::optional<bool>>{&runs.non_thinking, false}}) {
-        if (c->config.enabled()) { choices.emplace_back(c, thinking); }
-    }
-    // A choice's gain at C streams under a bound of `bound`: it runs min(bound, its own depth), at
-    // that depth's one-request gain times R_1 / R_C there; nullopt where either is unknown.
-    const auto gain_under = [&](const Choice& c, std::optional<bool> thinking, std::int32_t bound,
+namespace {
+
+// One choice facts_load serves, judged on a group of sections (nullopt: every section).
+// `own_gain`: at its own depth the choice's own one-request gain (Choice::speedup), else the
+// profile's measurements of those sections at every depth (measured_gain).
+struct LoadEntry {
+    const Choice* choice;
+    std::optional<bool> sections;
+    bool own_gain;
+};
+
+std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>& entries) {
+    // An entry's gain at C streams under a bound of `bound`: its choice runs min(bound, its own
+    // depth), at that depth's one-request gain times R_1 / R_C there; nullopt where either is
+    // unknown.
+    const auto gain_under = [&](const LoadEntry& e, std::int32_t bound,
                                 std::int32_t streams) -> std::optional<double> {
+        const Choice& c   = *e.choice;
         SpecConfig at     = c.config;
         at.k              = std::min(bound, c.config.k);
         const auto priced = p.joint_scale.find(at.label());
         if (priced == p.joint_scale.end()) { return std::nullopt; }
         const auto scale = priced->second.find(streams);
         if (scale == priced->second.end()) { return std::nullopt; }
-        const auto gain = at.k == c.config.k ? std::optional<double>(c.speedup())
-                                             : measured_gain(p, at, thinking);
+        const auto gain = e.own_gain && at.k == c.config.k ? std::optional<double>(c.speedup())
+                                                           : measured_gain(p, at, e.sections);
         if (!gain) { return std::nullopt; }
         return *gain * scale->second;
     };
     std::int32_t deepest = 0;
-    for (const auto& [c, thinking] : choices) { deepest = std::max(deepest, c->config.k); }
+    for (const LoadEntry& e : entries) { deepest = std::max(deepest, e.choice->config.k); }
     std::vector<std::int32_t> depths; // from 2 streams on, up to the first plain
     std::int32_t previous = deepest;
     for (std::int32_t streams = 2; streams <= kPricedStreams + 1 && previous > 0; ++streams) {
         std::int32_t depth = 0;
-        std::vector<double> served; // the choices' gains at `depth`, ascending (empty: plain)
+        std::vector<double> served; // the entries' gains at `depth`, ascending (empty: plain)
         for (std::int32_t d = 1; d <= previous; ++d) {
             std::vector<double> gains;
-            for (const auto& [c, thinking] : choices) {
-                const auto gain = gain_under(*c, thinking, d, streams);
+            for (const LoadEntry& e : entries) {
+                const auto gain = gain_under(e, d, streams);
                 if (!gain || *gain <= 1.0) {
                     gains.clear();
                     break;
@@ -1018,6 +1018,37 @@ std::vector<LoadBound> facts_load(const Profile& p) {
         previous = depth;
     }
     return clipped_load(depths);
+}
+
+} // namespace
+
+std::vector<LoadBound> facts_load(const Profile& p) {
+    // The choices the table bounds are those the Engine runs: the served ones where the profile
+    // has them (engine_choices: the Engine cannot run its own). The fit fallback is not among
+    // them: it runs only where the default does not fit, as every choice of a profile of its own
+    // (product::served_fit_fallback), which derives its own table; so a fallback that loses at a
+    // depth does not keep the default from it.
+    const ServedChoices runs = engine_runs(p);
+    std::vector<LoadEntry> entries;
+    for (const auto& [c, thinking] :
+         {std::pair<const Choice*, std::optional<bool>>{&runs.overall, std::nullopt},
+          std::pair<const Choice*, std::optional<bool>>{&runs.thinking, true},
+          std::pair<const Choice*, std::optional<bool>>{&runs.non_thinking, false}}) {
+        if (c->config.enabled()) { entries.push_back({c, thinking, true}); }
+    }
+    return load_over(p, entries);
+}
+
+std::optional<std::vector<LoadBound>> facts_load_one(const Profile& p, const Choice& runs) {
+    if (!runs.config.enabled()) { return std::nullopt; }
+    std::vector<LoadEntry> entries;
+    for (const bool thinking : {true, false}) {
+        if (measured_gain(p, runs.config, thinking)) {
+            entries.push_back({&runs, thinking, false});
+        }
+    }
+    if (entries.empty()) { return std::nullopt; }
+    return load_over(p, entries);
 }
 
 Profile runnable_of(const Profile& profile, const RoundFacts& facts) {
