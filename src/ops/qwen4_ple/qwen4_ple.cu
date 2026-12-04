@@ -113,8 +113,8 @@ __global__ void ple_rows_kernel(Qwen4PleHash h, Qwen4PleTokens tk, int columns,
     long long ctx[kQwen4PleMaxNgram];
     column_context(h, tk, j, in);
     cut_window(h, in, ctx);
-    for (int head = 0; head < h.heads(); ++head) {
-        rows[head + std::int64_t(h.heads()) * j] = head_row(h, ctx, head);
+    for (int head = 0, heads = (h.ngram - 1) * h.heads_per_ngram; head < heads; ++head) {
+        rows[head + std::int64_t(heads) * j] = head_row(h, ctx, head);
     }
 }
 
