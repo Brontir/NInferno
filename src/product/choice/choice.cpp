@@ -15,6 +15,8 @@
 #include <cmath>
 #include <functional>
 #include <iomanip>
+#include <map>
+#include <mutex>
 #include <span>
 #include <sstream>
 #include <string_view>
@@ -1875,7 +1877,9 @@ WeightClass weight_class_of(std::span<const QType> formats) noexcept {
                 : WeightClass::Other;
 }
 
-std::optional<std::set<QType>> label_formats(std::string_view label) {
+namespace {
+
+std::optional<std::set<QType>> parse_label_formats(std::string_view label) {
     const std::vector<std::string> t = label_tokens(label);
     std::set<QType> out;
     // Whether `spelling` (words joined by '_') is the label's words from i on, not followed by
@@ -1907,6 +1911,25 @@ std::optional<std::set<QType>> label_formats(std::string_view label) {
     }
     if (out.empty()) { return std::nullopt; }
     return out;
+}
+
+} // namespace
+
+std::optional<std::set<QType>> label_formats(std::string_view label) {
+    // A pure function of the label that a plan asks per quantization for every candidate it
+    // prices (#1400: a quarter of a --plan's time re-parsed the same labels): parsed once each.
+    // A process sees a few hundred labels at most; the bound only keeps a long-running UI's
+    // memory flat.
+    static std::mutex mutex;
+    static std::map<std::string, std::optional<std::set<QType>>, std::less<>> parsed;
+    {
+        std::lock_guard lock(mutex);
+        if (const auto it = parsed.find(label); it != parsed.end()) { return it->second; }
+    }
+    auto out = parse_label_formats(label);
+    std::lock_guard lock(mutex);
+    if (parsed.size() >= 4096) { parsed.clear(); }
+    return parsed.emplace(std::string(label), std::move(out)).first->second;
 }
 
 WeightClass label_class(std::string_view label) {
