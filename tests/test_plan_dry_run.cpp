@@ -22,6 +22,7 @@
 #include "runtime/engine/plan_ladder.h"
 #include "serve/generation_service.h"
 #include "serve/serve_options.h"
+#include "spec/engine_support.h"
 #include "spec/registry.h"
 
 #include <algorithm>
@@ -1117,6 +1118,38 @@ void test_rule() {
 }
 
 // ---- 4. Speculation: the start's order, one step served.
+
+// Qwen4 (#1386): the plan names the start's engine family (spec::engine_family_of), so a hub
+// GGUF's subject finds the registry's qwen4 entry and its MTP block, as the start's
+// engine_for_architecture does; before, the plan knew no family and took the built-in mtp:3.
+void test_qwen4_speculation_subject() {
+    check(ninferno::spec::engine_family_of("qwen4_moe_text") == "qwen4" &&
+              ninferno::spec::engine_family_of("qwen3_5_moe_text") == "qwen3_5" &&
+              ninferno::spec::engine_family_of("llama").empty(),
+          "the model types' engine families");
+    pr::PlanSourceFacts facts;
+    facts.model                          = moe35b(15 * kGiB);
+    facts.model.model_type               = "qwen4_moe_text";
+    facts.shape.hidden_size              = 2048;
+    facts.shape.num_hidden_layers        = 40;
+    facts.shape.vocab_size               = 248320;
+    facts.shape.builtin_mtp              = true;
+    facts.shape.active_params            = 3e9;
+    const ninferno::spec::GpuKey gpu     = pr::gpu_key_of(card(24, 89));
+    const pr::SpeculationSubject subject = pr::planned_subject(
+        pr::PlannedTarget{.repo = "unsloth/Qwen4-35B-A3B-GGUF", .facts = facts, .gguf = true}, gpu);
+    check(subject.components.contains("mtp"), "Qwen4's MTP block is a component");
+    check(subject.resolved && subject.resolved->source.find("qwen4") != std::string::npos,
+          "a Qwen4 GGUF's subject finds the registry's qwen4 entry: " +
+              (subject.resolved ? subject.resolved->source : std::string("none")));
+    // Its ranked proposal head is planned (priced per quantization), as for Qwen 3.5; not for a
+    // family whose Engine drafts without one.
+    check(
+        pr::attached_drafter_memory(subject, {}, "qwen4_moe_text", 2048, nullptr).proposal_planned,
+        "Qwen4 plans the proposal head");
+    check(!pr::attached_drafter_memory(subject, {}, "gemma4_text", 2048, nullptr).proposal_planned,
+          "Gemma 4 plans none");
+}
 
 void test_speculation_order() {
     pr::PlanSourceFacts facts;
@@ -2514,6 +2547,7 @@ int main() {
     test_device_facts();
     test_rule();
     test_speculation_order();
+    test_qwen4_speculation_subject();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();

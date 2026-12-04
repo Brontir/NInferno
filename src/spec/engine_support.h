@@ -78,6 +78,36 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     return {};
 }
 
+// The registry engine family a model type serves in (engine_family_support's inverse; "" for a
+// type no Engine family speculates in). The plan (product/plan/plan_speculation.cpp) names a
+// model's family by this, the start by the artifact's architecture (spec::engine_for_architecture):
+// the two agree for every type here; a family added there needs its model type here too.
+[[nodiscard]] constexpr std::string_view engine_family_of(std::string_view model_type) noexcept {
+    if (model_type == "qwen3_5_text" || model_type == "qwen3_5_moe_text") { return "qwen3_5"; }
+    if (model_type == "qwen4_moe_text") { return "qwen4"; }
+    if (model_type == "gemma4_text") { return "gemma4"; }
+    if (model_type == "nemotron_h") { return "nemotron_h"; }
+    if (model_type == "dense_decoder" || model_type == "moe_decoder") { return "dense"; }
+    return {};
+}
+
+static_assert(
+    [] {
+        for (const std::string_view type :
+             {"qwen3_5_text", "qwen3_5_moe_text", "qwen4_moe_text", "gemma4_text", "nemotron_h",
+              "dense_decoder", "moe_decoder"}) {
+            const EngineSupport own    = engine_support(type);
+            const EngineSupport family = engine_family_support(engine_family_of(type));
+            if (own.mtp_depth != family.mtp_depth || own.dflash_depth != family.dflash_depth ||
+                own.dflash2 != family.dflash2 || own.proposal_head != family.proposal_head ||
+                own.dflash_block_width != family.dflash_block_width) {
+                return false;
+            }
+        }
+        return true;
+    }(),
+    "engine_family_of is engine_family_support's inverse for every model type an Engine runs");
+
 // Whether an engine family serves a drafter of `kind` (the registry's kinds): a family's own
 // format (Qwen's MTP layers, Gemma 4's assistant, NemotronH's MTP block) on that family, a DFlash
 // drafter (it reads any target's tapped layers) on any, and either only where the family's Engine
