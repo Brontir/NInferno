@@ -634,6 +634,10 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     need_f32(weights.norm_query, kQwen4PleChannels, op, "norm_query");
     need_f32(weights.norm_conv, kQwen4PleChannels, op, "norm_conv");
     need_f32(weights.conv, std::int64_t(kQwen4PleConvKernel) * kQwen4PleChannels, op, "conv");
+    // The shape pins the layout the artifact stores: a taps-major [8192, 4] is refused, not
+    // misread.
+    need(weights.conv.ne[0] == kQwen4PleConvKernel && weights.conv.ne[1] == kQwen4PleChannels, op,
+         "conv must be [4, 8192] (conv[k + 4 c], channel-major)");
     need(aligned_to(weights.conv.data, 16), op, "conv must be 16-byte aligned");
     need(state.data != nullptr &&
              ((B == 1 && state.slots == nullptr) ||

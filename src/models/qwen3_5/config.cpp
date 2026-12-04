@@ -9,7 +9,9 @@
 #include <cmath>
 #include <limits>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace ninferno::models::qwen3_5 {
 namespace {
@@ -388,7 +390,7 @@ DraftConfig draft(const Json& value, const TextConfig& target, bool dflash2) {
                      "num_key_value_heads", "head_dim", "num_hidden_layers",
                      "max_position_embeddings", "rms_norm_eps", "rope_parameters", "layer_types",
                      "dflash_config"},
-                    {"sliding_window"}, "draft config");
+                    {"sliding_window", "is_causal"}, "draft config");
     if (architecture(value) != (dflash2 ? "DFlash2DraftModel" : "DFlashDraftModel") ||
         value.at("model_type") != "qwen3") {
         throw ArtifactError("draft architecture/model_type mismatch");
@@ -424,6 +426,16 @@ DraftConfig draft(const Json& value, const TextConfig& target, bool dflash2) {
     }
     if (sliding || value.contains("sliding_window")) {
         out.sliding_window = json_dimension(value, "sliding_window");
+    }
+    if (value.contains("is_causal")) {
+        if (!value.at("is_causal").is_boolean()) {
+            throw ArtifactError("draft is_causal must be boolean");
+        }
+        out.causal_block = value.at("is_causal").get<bool>();
+        // sliding_window_attention takes the causal block; the full-layer ops see it whole.
+        if (out.causal_block && out.full_layer_count() != 0) {
+            throw ArtifactError("a causal draft block needs every draft layer sliding");
+        }
     }
     const auto& config = value.at("dflash_config");
     if (dflash2) {
@@ -555,6 +567,38 @@ Config parse_config(const artifact::Directory& directory, const LoadOptions& opt
         return out;
     } catch (const std::exception& error) {
         throw ArtifactError(std::string("Qwen3.5 config: ") + error.what());
+    }
+}
+
+void require_qwen4_kernel_geometry(const TextConfig& text) {
+    if (!text.qwen4) { return; }
+    const auto& q   = *text.qwen4;
+    const auto need = [](std::string_view field, std::uint64_t value, std::uint64_t supported) {
+        if (value != supported) {
+            throw std::invalid_argument("Qwen4: " + std::string(field) + " is " +
+                                        std::to_string(value) + "; the kernels support " +
+                                        std::to_string(supported) + " only");
+        }
+    };
+    need("hidden_size", text.hidden_size, 2048);
+    if (!text.attention) { throw std::invalid_argument("Qwen4: no full-attention geometry"); }
+    need("head_dim", text.attention->head_dim, 256);
+    need("num_attention_heads", text.attention->num_attention_heads, 16);
+    need("num_key_value_heads", text.attention->num_key_value_heads, 2);
+    need("hc_count", q.hc.count, 4);
+    need("hc_low_rank", q.hc.low_rank, 256);
+    need("index_n_heads", q.indexer.heads, 4);
+    need("index_head_dim", q.indexer.head_dim, 128);
+    need("index_topk", q.indexer.top_k, 2048);
+    need("compress_ratio", q.indexer.compress_ratio, 4);
+    for (const auto ratio : q.indexer.layer_ratios) {
+        if (ratio != 0) { need("compress_ratios[]", ratio, 4); }
+    }
+    if (q.ple) {
+        need("ple_ngram_size", q.ple->ngram_size, 3);
+        need("ple_heads_per_ngram", q.ple->heads_per_ngram, 8);
+        need("ple_dim", q.ple->dim, 128);
+        need("ple_conv_kernel", q.ple->conv_kernel, 4);
     }
 }
 

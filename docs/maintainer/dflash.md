@@ -101,7 +101,10 @@ allowed(p_query, p_key) = abs(p_key - p_query) < S
 
 Endpoints at distance S−1 are included; distance S is excluded. Populated sequence bounds clip
 the symmetric interval. With a full left context and `p_query=F+i`, the row sees at most `S-1-i`
-context positions, plus all W query rows for the supported widths. A full layer attends all
+context positions, plus all W query rows for the supported widths. A drafter whose config sets
+`is_causal: true` (Qwen4-35B-A3B's DFlash2, D128 with 16/2 heads; every layer sliding) sees only
+the query rows j <= i of its block (`DraftConfig::causal_block`, the `causal_block` argument of
+`sliding_window_attention`); the context mask is the same. A full layer attends all
 populated context and query rows; under YaRN (`--rope-yarn-factor`, or an artifact's own factor)
 it takes the local mask with the drafter's S instead (below). These masks are specified by
 [`sliding_window_attention.h`](../../include/ninferno/ops/sliding_window_attention.h) and

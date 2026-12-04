@@ -20,8 +20,8 @@ namespace ninferno::models::qwen3_5::execution {
 // history and every trunk QSA layer's tail (qwen4_state_load / qwen4_state_store; layout in
 // qwen4_kernels.cu). A call works on the working copies below: the token history (I32 [2, slots]:
 // entry e - 1 the token e positions before the next one, -1 none) and the tails by KV table row,
-// which the QSA Ops index. Bound by the program (qwen4_bind_state) before any capture;
-// process-wide, as one program serves a process (a new plane or geometry binds again).
+// which the QSA Ops index. Each program owns one (ProgramImpl::qwen4_state, bound by
+// qwen4_bind_state before any capture) and hands it to its TextContexts: programs share nothing.
 struct Qwen4RuntimeState {
     Tensor conv_history; // the whole plane
     std::int32_t conv_rows    = 0;
@@ -52,10 +52,9 @@ struct Qwen4RuntimeState {
     DeviceBuffer round_storage;
 };
 
-[[nodiscard]] Qwen4RuntimeState& qwen4_runtime_state();
-
 // The verify round's raw-key store as [128, columns, layers] (Qwen4RuntimeState::round_index_keys).
-[[nodiscard]] Tensor qwen4_round_index_keys(std::int32_t columns, std::int32_t layers);
+[[nodiscard]] Tensor qwen4_round_index_keys(const Qwen4RuntimeState& state, std::int32_t columns,
+                                            std::int32_t layers);
 
 // Whether this build has the QSA Ops (until then Qwen4 attends densely).
 [[nodiscard]] bool qwen4_qsa_available() noexcept;
@@ -63,17 +62,18 @@ struct Qwen4RuntimeState {
 // Binds the history plane (conv_rows PLE rows, then the aux row) and allocates the working token
 // history for its slots and the QSA tails of trunk_layers + mtp_layers layers over table_rows KV
 // table rows (again whenever the plane or the geometry differs from the bound one).
-void qwen4_bind_state(const Tensor& plane, std::int32_t conv_rows, std::int32_t trunk_layers,
-                      std::int32_t mtp_layers, std::int32_t table_rows);
+void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_t conv_rows,
+                      std::int32_t trunk_layers, std::int32_t mtp_layers, std::int32_t table_rows);
 
 // Before a call: each sequence's working token history (at slots[b]) and its trunk QSA tails (at
 // KV row rows[b]) from the aux row of slot slots[b]. After a call that committed: back into that
 // aux row; `axes` is the call's RoPE axes (a one-axis position stands for all three). Device I32
-// [B] slots and rows.
-void qwen4_state_load(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                      cudaStream_t stream);
-void qwen4_state_store(const std::int32_t* slots, const Tensor& rows, std::int32_t sequences,
-                       std::int32_t axes, cudaStream_t stream);
+// [B] slots and rows. `mtp`: the MTP block's tail alone, at its own KV rows.
+void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+                      std::int32_t sequences, cudaStream_t stream, bool mtp = false);
+void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+                       std::int32_t sequences, std::int32_t axes, cudaStream_t stream,
+                       bool mtp = false);
 
 // g[h, t] = -exp(a_log[h]) softplus(alpha[h, t] + dt_bias[h]), beta[h, t] = sigmoid(beta_in[h, t])
 // from the control projection ba BF16 [2 heads, T] (beta rows, then alpha rows); FP32 outputs.
@@ -100,13 +100,15 @@ void qwen4_round_committed(const Tensor& accepted, Tensor& committed, cudaStream
 
 // Before a call that writes sequence b's PLE state at destination[b] from source[b]: copies the
 // convolution and token history of each sequence whose slots differ. Device I32 [B] slots.
-void qwen4_ple_move_slots(const std::int32_t* source, const std::int32_t* destination,
-                          std::int32_t sequences, cudaStream_t stream);
+void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
+                          const std::int32_t* destination, std::int32_t sequences,
+                          cudaStream_t stream);
 
 // After a plain call of `rows` rows a sequence: the token history of slot slots[b] (device I32
 // [B]) becomes its last two tokens, tokens[t + rows * b] (device I32), older entries shifting in
 // where rows < 2.
-void qwen4_ple_advance_tokens(const std::int32_t* tokens, std::int32_t rows, std::int32_t sequences,
-                              const std::int32_t* slots, cudaStream_t stream);
+void qwen4_ple_advance_tokens(Qwen4RuntimeState& state, const std::int32_t* tokens,
+                              std::int32_t rows, std::int32_t sequences, const std::int32_t* slots,
+                              cudaStream_t stream);
 
 } // namespace ninferno::models::qwen3_5::execution

@@ -6,8 +6,9 @@ interleaved MRoPE on every fourth, 256 experts x 8 plus a shared expert, one MTP
 additions: hyper-connections in place of every layer norm, QSA sparse attention, and a PLE n-gram
 embedding ("engram") on layer 1. The reference mathematics is llama.cpp master
 `src/models/qwen4exp.cpp`, `llama-memory-hybrid-idx.{h,cpp}`, `lightning-indexer.cu`,
-`top-k-mask.cu` (merged 2026-12-03). The family is `qwen4_moe_text` (StateFamily::Qwen4): the
-artifact converts and plans; its execution is not built yet and a start refuses it.
+`top-k-mask.cu` (merged 2026-12-03). The family is `qwen4_moe_text` (StateFamily::Qwen4): it
+converts, plans and serves, with MTP or DFlash2 speculation, since 0.1.0-beta.2. Text only: the
+Vision tower is not converted.
 
 ## Architecture
 
@@ -192,12 +193,26 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
    stay; the pool holding p is rebuilt in the tail from the snapshot's tail (or p is rounded down
    to a pool boundary); the PLE history and GDN state come from the snapshot at p.
 
+## Verified
+
+- Against llama.cpp on the same UD-IQ3_XXS GGUF (RTX 3090): per-layer outputs from layer 0 on
+  (relative error 0.004-0.05 through layer 7, growing with the quantization noise), KLD 0.012
+  short and 0.012 at 4914 tokens (QSA past 2051 keys), top-1 95 %, PPL ratio 1.00 (BF16 or INT8
+  KV, exact or fast activations alike).
+- MTP acceptance equals llama.cpp's `draft-mtp` on the same prompts (about 50 % a token at K=3,
+  75 % at K=1).
+- Layout contracts: every new multi-dimensional direct tensor (the PLE conv, channel-major
+  `conv[k + 4 c]`) is pinned by the op's shape check and the synthetic convert test.
+
 ## Not done
 
-- Execution (HC, QSA, PLE kernels and their composition): agents B-D and the integrator.
-- The DFlash2 drafter's stream-mean taps and the MTP / DFlash2 rounds in the execution; no
-  speculation profile is measured.
-- The engram placement: `EngineOptions::host_table` / `LoadOptions::host_table` (`--host-table`);
-  ninferno-serve resolves `auto` with the dry run before the load (product::plan_host_table). The
-  loader binds Device -> Residency::Device, Host / Auto -> mapped pinned host memory, and where
-  pinning fails the host gather (kernel-proposals.md AA): the integrator's binding.
+- No DFlash2 profile ships: on chat prompts its acceptance (13-24 % on the RTX 3090, as
+  llama.cpp's with the same drafter) loses to mtp:1 at every concurrency; the built-in corpus
+  favours it (math, code, thinking: 0.63-0.71 at dflash2:3) (#1367). `--spec auto` serves MTP
+  through the ranked draft head (#1364), mtp:2+head, from the profiles measured on GA102, AD102
+  and GB202 and the `*` fallback (AD102's shallowest choices) on every other GPU class.
+- The engram placement is built: `EngineOptions::host_table` / `LoadOptions::host_table`
+  (`--host-table`); ninferno-serve resolves `auto` with the dry run before the load
+  (product::plan_host_table), and the loader binds Device -> Residency::Device, Host / Auto ->
+  mapped pinned host memory. The host gather where pinning fails (kernel-proposals.md AD) is not:
+  a host that cannot pin the table refuses the start.

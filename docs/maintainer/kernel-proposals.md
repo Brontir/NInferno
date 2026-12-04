@@ -1401,7 +1401,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
   The acceptance was not frozen beforehand, and is named here as missing.
 
-### AA. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
+### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous
   sublayer, grouped RMSNorm of the 4 x 2048 FP32 residual, down 8192 -> 260 (Q8_0 in every UD
@@ -1526,7 +1526,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     without early start the fused form stops at T 8 (T 4 on the 3060 class); the 4090's T 16 (fused
     21.4 against 13.8 for the linears alone) agrees.
 
-### AB. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
+### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
 - Law: the dense causal kernel is DRAM-bound on the KV it reads: N x 2 heads x 1 KB (BF16) per
@@ -1549,7 +1549,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
-### AC. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
+### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
   of 16 rows of a 160M-row engram table (`qwen4_ple_embed` / `_rows` / `_gather`), the gate,

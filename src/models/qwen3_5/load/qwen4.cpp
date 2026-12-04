@@ -25,7 +25,8 @@ bool ends(const std::string& name, std::string_view suffix) { return name.ends_w
 
 // The parameters of a Qwen4 artifact (docs/maintainer/qwen4-model.md, "Parameters"): each name
 // bind_qwen4_weights asks for, bound with the shape and the inputs convert/qwen4.cpp gives it.
-Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTablePlacement table) {
+Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTablePlacement table,
+                        std::string_view draft) {
     if (!config.qwen4 || !config.attention || !config.gdn) {
         throw std::invalid_argument("bind_qwen4: not a Qwen4 text config");
     }
@@ -52,6 +53,8 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
         if (name == "text/output_head") {
             std::vector<std::string> inputs{"text/final_hidden"};
             if (mtp) { inputs.emplace_back("mtp/final_hidden"); }
+            // A DFlash2 round's drafted rows go through the target's head (load/dflash2.cpp).
+            if (!draft.empty()) { inputs.push_back(std::string(draft) + "/final_hidden"); }
             return b.parameter(name, {vocab, h}, std::move(inputs));
         }
         if (name == "text/ple_table") {
@@ -133,7 +136,7 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
                 return b.direct(name, {hc}, QType::FP32);
             }
             if (leaf == "convolution") {
-                return b.direct(name, {std::uint64_t(q.ple->conv_kernel), hc}, QType::FP32);
+                return b.direct(name, {hc, std::uint64_t(q.ple->conv_kernel)}, QType::FP32);
             }
         }
         if (name.starts_with(l + "moe/")) {

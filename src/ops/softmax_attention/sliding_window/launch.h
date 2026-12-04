@@ -11,10 +11,11 @@ enum class SlidingWindowAttentionRoute {
     SplitKv,
 };
 
-// The key tile: 32 rows, or 64 for D64 above 8 query columns, whose CTA holds Tokens x 8 query rows
-// (up to 128) and stages them over the two operand tiles (context_query.cuh: Br <= 2 x KeyBlock).
-[[nodiscard]] constexpr int sliding_window_key_block(int head_dim, int tokens) {
-    return head_dim == 64 && tokens > 8 ? 64 : 32;
+// The key tile: 32 rows, or 64 when a CTA's Tokens x group query rows exceed 64 (group 8 above 8
+// query columns: D64 64/8 and D128 16/2), staged over the two operand tiles (context_query.cuh:
+// Br <= 2 x KeyBlock).
+[[nodiscard]] constexpr int sliding_window_key_block(int group, int tokens) {
+    return tokens * group > 64 ? 64 : 32;
 }
 
 // The route (direct or split) depends on the window, the query width, the batch and the envelope,
@@ -42,6 +43,6 @@ void sliding_window_attention_launch(const Tensor& q, const Tensor& query_k, con
                                      float scale, const CyclicKVCacheLayerView& context,
                                      const SlidingWindowAttentionPlan& plan, Tensor& partial_acc,
                                      Tensor& partial_m, Tensor& partial_l, Tensor& out,
-                                     cudaStream_t stream);
+                                     cudaStream_t stream, bool causal_block = false);
 
 } // namespace ninferno::ops::detail

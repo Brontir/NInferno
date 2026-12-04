@@ -18,12 +18,15 @@
 #include "models/qwen3_5/frontend/prepared_prompt.h"
 #include "models/qwen3_5/program/round_buffers.h"
 
+#include <stdexcept>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <span>
 #include <vector>
+
+#include "models/qwen3_5/execution/qwen4.h"
 
 namespace ninferno::models::qwen3_5::execution {
 
@@ -96,7 +99,10 @@ public:
                 std::int32_t rope_delta                    = 0);
     ~TextContext();
 
-    TextContext(const TextContext&)            = delete;
+    TextContext(const TextContext&) = delete;
+
+    // The program's Qwen4 state, before any Qwen4 call (configure_text_card's callers).
+    void bind_qwen4_state(Qwen4RuntimeState* state) noexcept { q4_state_ = state; }
     TextContext& operator=(const TextContext&) = delete;
 
     void set_proposal_head(const LinearParameters* weight, const std::int32_t* ids,
@@ -161,7 +167,7 @@ public:
                                   const Tensor& cache_positions, const Tensor& rope_positions,
                                   const Tensor& valid_columns, const Tensor& kv_table_rows,
                                   ops::CausalAttentionExecutionEnvelope envelope,
-                                  Tensor& mtp_hidden, bool commit = false);
+                                  Tensor& mtp_hidden, const Tensor* commit_slots = nullptr);
     void mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens);
     void mtp_forward_batch(const Tensor& ids, const Tensor& hidden, const Tensor& positions,
                            ops::CausalAttentionExecutionEnvelope envelope, Tensor& mtp_hidden,
@@ -305,9 +311,23 @@ private:
     // and the MTP block's.
     Tensor q4_index_keys_;
     bool q4_mtp_ = false; // the mixers run Qwen4's MTP block (its cache, dense)
+    // The program's Qwen4 state (ProgramImpl::qwen4_state; bind_qwen4_state), null elsewhere.
+    Qwen4RuntimeState* q4_state_ = nullptr;
+
+    [[nodiscard]] Qwen4RuntimeState& q4_state() const {
+        if (q4_state_ == nullptr) {
+            throw std::logic_error("Qwen4 state is not bound to this card");
+        }
+        return *q4_state_;
+    }
+
     Tensor q4_mtp_index_keys_;
-    // Rows a sequence the MTP call commits (its QSA tail advances), device I32 [B]; null: a draft.
+    // Rows a sequence the MTP call commits to its QSA tail, device I32 [B] (null: none). With
+    // q4_mtp_slots_ (device I32 [B], the sequences' state slots) the call first loads the tail
+    // from the slots' state plane and stores it back after the commit (the committed state);
+    // without, the commit is a draft step's, kept in the working tail until the next load.
     const Tensor* q4_mtp_committed_ = nullptr;
+    const Tensor* q4_mtp_slots_     = nullptr;
 };
 
 } // namespace ninferno::models::qwen3_5::execution

@@ -2,10 +2,12 @@
 
 **Fast LLM inference on the NVIDIA GPU you already own.**
 
-> **Public beta (0.1.0-beta.1).** NInferno runs every day on the cards in our lab, but this is its
-> first public release: expect rough edges on other cards and setups. If something breaks or runs
-> slower than the tables below say, please [open an issue](https://github.com/Brontir/NInferno/issues)
-> with `ninferno-serve --version` and the startup log.
+> **Public beta (0.1.0-beta.2, the newest release).** New in it: [Qwen4-35B-A3B](#qwen4-35b-a3b).
+> NInferno runs every day on the cards in our lab, but it is still a beta (the second, after
+> 0.1.0-beta.1; 0.1.0 itself is not released yet): expect rough edges on other cards and setups. If
+> something breaks or runs slower than the tables below say, please
+> [open an issue](https://github.com/Brontir/NInferno/issues) with `ninferno-serve --version` and
+> the startup log. [Release notes](https://github.com/Brontir/NInferno/releases/tag/v0.1.0-beta.2).
 
 NInferno is an inference server for a single NVIDIA GPU, from a GeForce RTX 20 or a V100 up to an
 RTX 5090. It ships with settings measured on real cards of each generation: which quantization fits,
@@ -35,7 +37,7 @@ Exact mode (`--activations exact`), the same tokens whatever the load: the defau
 - **GPUs:** NVIDIA only: GeForce RTX 20 to 50, RTX PRO and workstation cards, V100, T4, A10, A100,
   L4, L40S. H100, H200, B200 and B300 have their own engines in the release, but nobody has run
   them on those cards yet.
-- **Models:** Qwen3.5, 3.6 and 3.8, Gemma 4, gpt-oss, Nemotron 3.5, Muse Glimmer and Inkling 2, and fine-tunes of those
+- **Models:** Qwen4, Qwen3.5, 3.6 and 3.8, Gemma 4, gpt-oss, Nemotron 3.5, Muse Glimmer and Inkling 2, and fine-tunes of those
   architectures with their weights merged, as published on Hugging Face: GGUF, NVFP4, MXFP4, FP8, AWQ,
   GPTQ. Llama, Mistral, Qwen2/3, Phi-3, Gemma 3 and similar decoders run on a generic path that is
   less tuned; other architectures are refused at start.
@@ -60,7 +62,8 @@ So you do not find out after the download:
 - **One GPU per process.** No tensor or pipeline parallelism yet; pipeline parallelism across a few
   consumer cards is on the [roadmap](#roadmap).
 - **The model must fit in GPU memory.** No offload of layers or experts to system RAM yet (also on the
-  roadmap).
+  roadmap). The one exception is Qwen4's engram table, a lookup table read from pinned system RAM
+  when the card has no room for it.
 - **One to eight concurrent requests**, fixed at startup. It is built for a person or a small team,
   not for serving hundreds of users.
 - **NVIDIA only**, on Linux and Windows (a native engine, or WSL 2). No AMD, Apple, Intel or CPU-only
@@ -100,7 +103,9 @@ on your own card. If something does not hold up, please open an issue.
 There is no telemetry. A release build checks in the background, at start, whether a newer
 release exists (the answer is kept for a day, so the network is asked at most once a day): two small requests to `ninferno.brontir.com` (the manifest and its signature), carrying only the
 product name and version in the user agent. On Windows the tray launcher and the server check separately, so a start there can make
-two such pairs. It logs a notice and installs nothing. `NINFERNO_UPDATE_CHECK=0` turns the check off. Models
+two such pairs. The check itself installs nothing: the server only logs a notice. An update is
+installed only when you ask for it: `ninferno-update` on Linux, the notification or the page's
+**Update** button on Windows. `NINFERNO_UPDATE_CHECK=0` turns the check off. Models
 are downloaded from Hugging Face only when you name one.
 
 ## Contents
@@ -119,6 +124,7 @@ are downloaded from Hugging Face only when you name one.
 
 | Family | Models | Speculative decoding | Input |
 |---|---|---|---|
+| Qwen4 | [Qwen4-35B-A3B](#qwen4-35b-a3b) (MoE) | MTP (DFlash2 loads, not chosen by `auto`) | text |
 | Qwen3.5 | Qwen3.5-0.8B, Qwen3.5-2B, Qwen3.5-4B, Qwen3.5-9B | MTP | text, image, video |
 | Qwen3.6 | Qwen3.6-27B, Qwen3.6-35B-A3B (MoE) | MTP, DFlash | text, image, video |
 | Qwen3.8 | Qwen3.8-27B | MTP, DFlash2 | text, image, video |
@@ -154,6 +160,72 @@ are downloaded from Hugging Face only when you name one.
 ¹ Runs on generic kernels, not yet measured; the model's GGUF is the measured choice.
 ² FP16 range: values under 2⁻²⁴ round to zero.
 
+### Qwen4-35B-A3B
+
+New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
+[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF):
+
+| GPU memory | `--quant` | Download |
+|---|---|---|
+| 16 GB | `UD-IQ2_XXS` | 11.88 + 11.52 GB |
+| 24 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
+| 32 GB | `UD-Q4_K_M` | 23.66 + 11.52 GB |
+
+- **Two files per quant.** The second, 11.52 GB, is the engram table (a lookup table that layer 1
+  reads 16 rows of per token), the same file for every quant. `--quant` fetches both.
+- **12 GB or less: it does not fit.** Even `UD-IQ2_XXS`'s main file is 11.88 GB. On those cards run
+  Qwen3.8-27B (`UD-IQ2_XXS`) or Qwen3.5-9B (`Q4_K_M`), both measured on 11-12 GB cards
+  ([how to launch each model](docs/performance/launch.md)).
+- **Why one quant below Qwen3.6-35B-A3B on the same card:** at the same quant Qwen4's main file is
+  larger (`UD-Q4_K_M`: 23.66 GB, more than a 24 GB card holds next to a context), its residual is
+  4 streams wide, which widens the activations and saved states, and its engram table would take
+  another 11.5 GB of the card. So the table goes to system RAM, and the next smaller quant keeps a
+  useful context on the card.
+- **First start** converts the download once (about 82 s for `UD-IQ3_XXS` on an RTX 3090 machine)
+  into a ~28.7 GB `.ninferno` file, table included, and reuses it afterwards. `ninferno-serve` keeps
+  the download in the Hugging Face cache, so the disk holds both (about 58 GB for `UD-IQ3_XXS`); the
+  [local page](docs/ui.md) deletes the download once the converted model has started, unless it runs
+  with `--keep-originals`.
+- **System RAM: 32 GB recommended.** Where the table does not fit on the card beside a 32K context
+  (every card of 32 GB or less), it lives in pinned system memory, which the GPU reads over PCIe
+  (`--host-table auto`, the default; `host` or `device` forces it). That is 11.5 GB that cannot be
+  swapped out. The prompt cache's host tier (`--host-kv-mib`, 8 GiB by default) then takes at most
+  half of what is left to pin, after a reserve of max(4 GiB, an eighth of the RAM) for the system,
+  so it shrinks by itself on a smaller machine. By that arithmetic 24 GB can still start, with a
+  small prompt cache; 16 GB is too little (the table alone would pin two thirds of it). When the
+  table cannot be pinned the start stops with an error.
+  NInferno's own conversions of the FP8 checkpoint keep a 21.8 GB table: 48 GB of RAM or more
+  ([weight conversion](docs/weight-conversion.md)).
+- **Speculation:** leave it at the default, `--spec auto`. It runs the model's own MTP block at depth
+  2 with the ranked draft head, from profiles measured on the RTX 3090, 4090 and 5090; other GPUs
+  take a fallback profile measured on the RTX 4090. With several requests at once the depth drops to
+  1 (from 2 requests on the 3090 and 5090, from 3 on the 4090). MTP is inside the model, so
+  `--with-drafters` is not needed: it only adds the DFlash2 drafter, which `auto` does not choose for
+  Qwen4 in this release (it loses on chat prompts,
+  [#1367](https://github.com/Brontir/NInferno/issues/1367)).
+- **Precision:** against llama.cpp on the same `UD-IQ3_XXS` file the KL divergence is 0.012 with the
+  default int8 KV cache and 0.0123 with `--kv-dtype bf16`, fast or exact activations alike. So
+  `--kv-dtype bf16` and `--activations exact` buy no measurable accuracy here; `exact` is for
+  output that does not change with the load. The quant you pick matters more.
+
+```bash
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS                      # one user, 24 GB card
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --max-concurrency 8  # a server for several
+```
+
+Measured with `UD-IQ3_XXS` on short chats, tok/s over all requests, `--spec auto` (plain decoding in
+brackets):
+
+| GPU | 1 request | 4 requests | 8 requests |
+|---|---:|---:|---:|
+| RTX 5090 | 474 (334) | 1,017 (863) | 1,313 (1,099) |
+| RTX 4090 | 358 (219)¹ | | |
+| RTX 3090 | 251 (170) | 489 (423) | 625 (512) |
+
+¹ On the speculation tuner's prompt set; the short-chat rows follow. For comparison, llama.cpp on the RTX 3090 with the same
+file: 129 tok/s plain, 92-172 with MTP. `UD-Q4_K_M` on a 32 GB card and `UD-IQ2_XXS` on a 16 GB card
+are not measured yet.
+
 ## Performance
 
 <!-- perf:begin -->
@@ -186,7 +258,8 @@ newer (570 for a V100).
 
 **Windows:** download `NInferno-Setup.exe` from the newest
 [release](https://github.com/Brontir/NInferno/releases) and run it. It needs no administrator rights, installs the native engine, and adds NInferno to the Start
-menu; it updates itself. [Windows](docs/windows.md) has the details.
+menu. A newer release shows a notification and an **Update** button on the page; one click
+installs it. [Windows](docs/windows.md) has the details.
 
 **Linux** (or WSL 2): x86-64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and
 later); the installer refuses an older one. It needs `openssl`, and `curl` for its downloads
@@ -207,12 +280,24 @@ manifest (still checked),
 `NINFERNO_MANIFEST=FILE` reads a manifest already downloaded (with `FILE.sig` beside it), and
 `NINFERNO_ARCHIVE=FILE` installs an archive you already have instead of downloading it. The archive
 is checked against the signed manifest all the same: it has to be the one the manifest names, so a
-build of your own is not installed this way. Besides `ninferno-ui` and
-`ninferno-serve` it installs `ninferno-start`, which lists the models measured on your GPU and starts
-one at its measured settings (`--list` only lists them, `--multi` takes the setting for several
-users, `NINFERNO_DEVICE` picks the GPU), and `ninferno-update`, which installs a newer release
-(`--check` only says whether there is one, `--yes` skips the question, `--rollback` returns to the
-newest kept version older than the installed one).
+build of your own is not installed this way. The commands it links:
+
+- `ninferno-ui`, the [local page](docs/ui.md), and `ninferno-serve`, the [server](docs/serving.md);
+- `ninferno-convert`, the [converter](docs/weight-conversion.md) (rarely needed: `ninferno-serve`
+  converts a model on its first start);
+- `ninferno-start`: lists the models measured on your GPU and starts one at its measured settings.
+  `ninferno-start` alone lists them and asks which to start, `--list` only lists them,
+  `ninferno-start N` starts choice N, `--multi` takes the setting for several users, other
+  arguments go to `ninferno-serve` (`ninferno-start 2 --host 0.0.0.0`), and `NINFERNO_DEVICE`
+  picks the GPU;
+- `ninferno-update`: installs a newer release (`--yes` skips the question, `--rollback` returns to
+  the newest kept version older than the installed one). `--check` only says whether there is one:
+  it exits 0 when a newer release is out and 1 otherwise, also when the manifest cannot be read or
+  is refused, so read its message (`NInferno X is the newest release.` or an error naming the
+  manifest);
+- `ninferno-kit`, the [measurement kit](docs/maintainer/user-measurement-kit.md).
+
+`ninferno-serve --version` prints the installed version.
 
 To remove it, run the installer with `--uninstall` (`curl -fsSL .../install.sh | sh -s -- --uninstall`;
 it asks first unless `--yes` is added). It removes the releases and the command links it made;
@@ -240,8 +325,13 @@ forward port 8090.
 Name a model on Hugging Face. The first start downloads it and converts it once for your GPU:
 
 ```bash
-ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters
+ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
 ```
+
+`UD-Q4_K_M` is the quant measured for this model on 24 and 32 GB cards. `--with-drafters` always
+fetches its separate DFlash drafter, which its measured settings use; without the flag the drafter
+is fetched only when the automatic choice drafts with it on your GPU. [How to launch each model](docs/performance/launch.md)
+gives the measured command for each model and GPU; for Qwen4, see [above](#qwen4-35b-a3b).
 
 The server answers the OpenAI API (`/v1/chat/completions`, `/v1/responses`) and the Anthropic API
 (`/v1/messages`) on `http://127.0.0.1:8080`; an Anthropic client takes that address as its base URL.
@@ -264,8 +354,13 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 `ninferno-serve` chooses every setting for the model and the GPU (`ninferno-start` starts the
 settings measured for yours), and the startup log prints each choice. To fix one, pass its flag;
-the others stay automatic, except speculation: an explicit `--spec` runs without the measured load
-table, so give `--spec-load` too.
+the others stay automatic, except speculation. Leave speculation at `--spec auto` unless you have
+measured something better: an explicit `--spec` runs without the measured load table (how deep to
+draft as more requests run at once), so give `--spec-load` too. Each `L:D` pair reads "from `L`
+requests decoding at once, draft at most `D` tokens deep", and `D` = 0 turns drafting off. For
+example, `--spec mtp --draft-tokens 2 --spec-load 3:1,6:0` drafts 2 tokens with one or two requests,
+1 with three to five, none from six. The startup log prints the table `auto` chose
+(`speculation | ...`); copy it rather than guess.
 
 | Flag | Automatic | Set it to |
 |---|---|---|
@@ -289,7 +384,7 @@ table, so give `--spec-load` too.
 > choose one with `CUDA_VISIBLE_DEVICES=MIG-<uuid>`, and the process runs on it by default.
 
 ```bash
-ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters \
+ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters \
   --max-context 32768 --max-concurrency 4 \
   --spec dflash --draft-tokens 5 --spec-load 3:3 \
   --host 0.0.0.0 --api-key-file ~/.ninferno-key
@@ -399,7 +494,7 @@ NInferno is open source (Apache 2.0). There is a lot to do:
 
 - [Documentation index](docs/README.md)
 - [Performance by GPU and model](docs/performance/README.md)
-- [The local page (GUI)](docs/ui.md) · [HTTP serving](docs/serving.md) · [CLI](docs/cli.md) · [Weight conversion](docs/weight-conversion.md)
+- [The local page (GUI)](docs/ui.md) · [Windows](docs/windows.md) · [HTTP serving](docs/serving.md) · [CLI](docs/cli.md) · [Weight conversion](docs/weight-conversion.md)
 - [Building from source](docs/building.md)
 - [Perplexity evaluation](docs/perplexity.md)
 - [Maintainer documentation](docs/maintainer/) · [Contributing](CONTRIBUTING.md)

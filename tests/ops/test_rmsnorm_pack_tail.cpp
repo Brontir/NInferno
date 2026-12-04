@@ -16,7 +16,8 @@ using namespace ninferno;
 using namespace ninferno::test;
 using namespace ninferno::test::norm;
 
-constexpr std::int32_t kRows = 5120;
+// The target width under test: 5120 (Qwen3.8 27B), then 2048 (Qwen4-35B-A3B, Qwen3.6-35B-A3B).
+std::int32_t kRows = 5120;
 constexpr ReductionCriterion kCriterion{/*relative_l2*/ 1.85e-3,
                                         /*gross_absolute*/ 1.0e-5,
                                         /*gross_relative_to_max_reference*/ 3.4e-3};
@@ -93,8 +94,9 @@ int run_case(std::int32_t width, std::int32_t batch, std::uint32_t seed, bool gr
         cuda_synchronize();
     }
 
-    const std::string label = "rmsnorm_pack_tail W=" + std::to_string(width) +
-                              " B=" + std::to_string(batch) + (graph ? " graph" : " eager");
+    const std::string label = "rmsnorm_pack_tail H=" + std::to_string(kRows) +
+                              " W=" + std::to_string(width) + " B=" + std::to_string(batch) +
+                              (graph ? " graph" : " eager");
     int failures = verify_reduction(label, from_device_bf16(output.data(), output_count), expected,
                                     kCriterion);
     failures += output.verify_guards(label + " output guards");
@@ -117,6 +119,11 @@ int main() {
                 failures += run_case(width, batch, 1700U + width * 8 + batch);
         failures += run_case(3, 3, 1701U, true);
         failures += run_case(16, 8, 1708U, true);
+        kRows = 2048;
+        for (int width : {2, 4, 8, 9, 16})
+            for (int batch : {1, 3, 8})
+                failures += run_case(width, batch, 2900U + width * 8 + batch);
+        failures += run_case(8, 4, 2901U, true);
         std::cout << (failures == 0 ? "OK" : "FAIL") << " rmsnorm_pack_tail\n";
         return failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {

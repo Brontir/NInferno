@@ -28,6 +28,7 @@ void mtp_bridge_and_propose(PrefillContext& state, const Tensor& next_token,
                      state.execution.io, state.execution.prefill_hidden,
                      state.execution.prefill_chunk, state.text_kv_base, state.mtp_kv,
                      &state.text_cache, state.mtp_cache);
+    card.bind_qwen4_state(state.execution.qwen4_state);
     configure_text_card(card, state.execution, state.sampling, state.state_source_slot,
                         state.state_destination_slot, state.mtp_proposal_extent);
 
@@ -90,6 +91,7 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                          state.execution.work, {}, state.execution.state_images.linear(),
                          state.execution.io, state.execution.prefill_hidden,
                          state.execution.prefill_chunk, 0, {}, &state.text_cache, state.mtp_cache);
+        card.bind_qwen4_state(state.execution.qwen4_state);
         // The frame's first batch_size rows.
         qwen3_5::MtpDecodeState fb = frame.rows(batch_size);
 
@@ -140,10 +142,10 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                                         static_cast<std::int32_t>(state.text_cache.max_context()),
                                         static_cast<std::int32_t>(depth),
                                         state.execution.device.stream);
-            card.mtp_forward_decode_batch(
-                fb.alignment_ids, fb.target_hidden, fb.target_positions, fb.target_rope_positions,
-                fb.licensed_counts, fb.mtp_kv_table_rows, envelopes.batch, fb.alignment_hidden,
-                /*commit=*/true);
+            card.mtp_forward_decode_batch(fb.alignment_ids, fb.target_hidden, fb.target_positions,
+                                          fb.target_rope_positions, fb.licensed_counts,
+                                          fb.mtp_kv_table_rows, envelopes.batch,
+                                          fb.alignment_hidden, &fb.state_destination_slots);
             ops::speculative_select_accepted_hidden(fb.alignment_hidden, fb.accepted_drafts,
                                                     fb.ar_hidden, state.execution.device.stream);
 

@@ -556,7 +556,10 @@ DefaultProposal default_proposal_of(const Model& model, const Recipe& recipe,
                                     const std::filesystem::path& ranking) {
     DefaultProposal out;
     const auto type = model.config().value("model_type", std::string());
-    if (type != "qwen3_5_text" && type != "qwen3_5_moe_text") { return out; }
+    // Qwen4 shares Qwen 3.5's vocabulary (the ranking) and drafts with its MTP layer.
+    if (type != "qwen3_5_text" && type != "qwen3_5_moe_text" && type != "qwen4_moe_text") {
+        return out;
+    }
     const bool mtp    = model.components.contains("mtp");
     const bool dflash = model.components.contains("dflash");
     if ((!mtp && !dflash) || !model.index.contains("text/output_head")) { return out; }
@@ -572,7 +575,11 @@ DefaultProposal default_proposal_of(const Model& model, const Recipe& recipe,
         const double bytes = stored_bytes(model, recipe, i);
         if (p.residency == "dflash") {
             dflash_bytes += bytes;
-        } else if (p.residency == "mtp" || (p.residency == "text" && p.name != "text/token_embedding")) {
+        } else if (p.residency == "mtp" ||
+                   (p.residency == "text" && p.name != "text/token_embedding" &&
+                    !p.name.starts_with("text/ple_table"))) {
+            // Gathered tables apart: the embedding and Qwen4's PLE (engram) table, of which a
+            // token reads a few rows.
             // Routed experts apart (an MoE target's and its MTP layer's bank): a pass reads
             // the share its rows route to.
             auto& pass = p.residency == "mtp" ? mtp_pass : target;

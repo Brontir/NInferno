@@ -207,9 +207,8 @@ sparse against 12.7 dense masked).
   `masked_attention.cu`), never of the data: with N the envelope's max visible keys, the dense
   kernels unless W < 64, sm < 80 or the invariant route profile, or
   2.2 x N (1 - (1 - min(N, 2052) / N)^8) < N - W / 2 (the sparse kernel's cost for rows choosing
-  independently against the dense kernels' cost; from N of about 30K on with W = 2048). The
-  environment variable `NINFERNO_QSA_PREFILL=dense|sparse` forces one path, for measurement
-  only. Rows with r + 1 <= 2051 may use the plain
+  independently against the dense kernels' cost; from N of about 30K on with W = 2048); nothing
+  else forces a path. Rows with r + 1 <= 2051 may use the plain
   `causal_softmax_attention` with any storage.
 - The selection's `max_keys` bounds r + 1 of every live row (the envelope's max visible keys).
 - With every row at r + 1 <= 2051 the selection is all keys and the dense attention gives the same

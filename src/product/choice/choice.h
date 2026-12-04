@@ -230,6 +230,11 @@ struct ModelFacts {
     // the average bits stands in.
     double input_table_bytes = 0;
     std::uint32_t layers = 0;         // the trunk's layers (a decode step launches kernels per layer)
+    // A family without a launch census of its own that runs on another family's decode graph
+    // (PlanTargetShape::decode_graph: Qwen4 on the Qwen 3.5 executor): that graph's census
+    // (kDecodeLaunches) and the kernels its own ops add a step, counted from its geometry.
+    std::string decode_graph;
+    double added_weight_kernels = 0, added_small_kernels = 0;
     double hidden = 0;                // the hidden width (the K of a dense model's linears; 0: unknown)
     // The whole-model calls a prefill runs after the prompt's chunks (the generation prompt's
     // execution boundaries: PlanTargetShape::prompt_tail_calls), each a decode step's reads.

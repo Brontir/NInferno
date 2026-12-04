@@ -154,7 +154,8 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     if (state_images->history().data != nullptr) {
         const Tensor& plane = state_images->history();
         execution::qwen4_bind_state(
-            plane, plane.ne[1] - 1, static_cast<std::int32_t>(decoder->text_kv.layers()),
+            *qwen4_state, plane, plane.ne[1] - 1,
+            static_cast<std::int32_t>(decoder->text_kv.layers()),
             decoder->mtp_kv ? static_cast<std::int32_t>(decoder->mtp_kv->layers()) : 0,
             decoder->text_kv.batch_layer_view(0).block_tables.ne[1]);
     }
@@ -662,7 +663,7 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
                     : std::min(request.step_tokens, predictor_count - cursor);
             execution::PrefillContext schedule_state{
                 {device, model, work, *state_images, nullptr, io, prefill_hidden, prefill_chunk,
-                 capacity, proposal_head, draft_width, &speculation_load},
+                 capacity, proposal_head, draft_width, &speculation_load, qwen4_state.get()},
                 decoder->text_kv.execution_view(text_kv_addresses->execution_row(*address)),
                 {},
                 decoder->text_kv,

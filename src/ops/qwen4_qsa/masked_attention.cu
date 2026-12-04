@@ -77,8 +77,6 @@ constexpr int kDenseMaskedMinWidth       = 64;
 
 bool dense_masked_takes(KvCacheStorage storage, int width, std::uint32_t max_visible) {
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-    if (const char* force = std::getenv("NINFERNO_QSA_PREFILL")) // measurement override
-        return std::string(force) == "dense";
     if ((storage != KvCacheStorage::Int8Group64 && storage != KvCacheStorage::Fp8E4M3Row256) ||
         width < kDenseMaskedMinWidth || invariant_routes_active())
         return false;

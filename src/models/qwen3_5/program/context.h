@@ -52,6 +52,8 @@ struct ExecutionCore {
     // (dflash_draft_width below).
     DFlashDraftWidth draft_width;
     const std::vector<SpeculationLoad>* speculation_load;
+    // The program's Qwen4 state (null for other models): each TextContext it makes binds it.
+    Qwen4RuntimeState* qwen4_state = nullptr;
 };
 
 // The width a DFlash round of `rows` rows drafts at (detail::dflash_draft_width).

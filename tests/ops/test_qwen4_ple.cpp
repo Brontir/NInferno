@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <random>
@@ -621,6 +622,22 @@ int post_chain_case(const std::vector<int>& calls, int B, bool fused, bool in_pl
     return failures;
 }
 
+// The conv's shape carries its layout: a taps-major [8192, 4] tensor (the GDN conv's layout, which
+// the converter once wrote for PLE) is refused, not read as conv[k + 4 c].
+int post_layout_case(std::uint32_t seed) {
+    PostWeights w       = make_post_weights(seed);
+    w.op.conv           = Tensor(w.dconv.p, DType::FP32, {kChannels, 4});
+    auto hist           = random_history(1, seed + 7, true);
+    PostDevice d        = make_state(1, hist);
+    const CallInputs in = make_inputs(2, seed + 100);
+    std::vector<double> out;
+    try {
+        run_post(w, d, in, 2, 1, nullptr, false, false, out, nullptr);
+    } catch (const std::exception&) { return 0; }
+    std::cout << "FAIL qwen4_ple_post accepted a taps-major [8192, 4] conv" << std::endl;
+    return 1;
+}
+
 // Prefill in chunks equals one call: outputs and state bit for bit.
 int post_chunked_case(const std::vector<int>& chunks, std::uint32_t seed) {
     const PostWeights w = make_post_weights(seed);
@@ -935,6 +952,7 @@ int main(int argc, char** argv) {
     failures += post_chain_case({3, 1, 8}, 3, true, true, 67u);
     failures += post_chain_case({64}, 1, true, false, 71u);
     failures += post_chain_case({64, 1}, 3, false, true, 73u);
+    failures += post_layout_case(77u);
     failures += post_chunked_case({5, 16, 1, 42}, 79u);
     failures += post_chunked_case({7, 9, 2, 30, 1}, 83u);
     failures += post_round_case(8, 1, false, 89u);

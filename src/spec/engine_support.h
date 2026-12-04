@@ -52,9 +52,10 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     }
     if (model_type == "gemma4_text") { return {.mtp_depth = 15}; }
     // Qwen4 runs in the Qwen 3.5 family's Program (its MTP block, a DFlash2 drafter reading the
-    // mean of the hyper-connection streams); no proposal head is built for it.
+    // mean of the hyper-connection streams); its MTP layer drafts through the ranked proposal head
+    // a conversion builds (#1364, TextContext::proposal_argmax's Qwen4 branch).
     if (model_type == "qwen4_moe_text") {
-        return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true};
+        return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true, .proposal_head = true};
     }
     if (model_type == "nemotron_h") { return {.mtp_depth = 7}; }
     // A dense or MoE decoder (gpt-oss) runs a DFlash drafter paired at load: at most a block's

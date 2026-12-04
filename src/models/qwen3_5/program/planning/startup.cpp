@@ -67,6 +67,7 @@ void validate_target_options(const execution::Parameters& parameters, DeviceCont
         options.max_context > parameters.model.config().draft->position_capacity()) {
         throw std::invalid_argument("max_context exceeds the selected draft position capacity");
     }
+    require_qwen4_kernel_geometry(parameters.model.config().text);
     validate_state_storage(
         qwen3_5_state_shape(parameters.model.config(),
                             dimension(parameters.model.resources().public_token_count)),
@@ -83,15 +84,19 @@ void validate_target_options(const execution::Parameters& parameters, DeviceCont
             throw std::invalid_argument(
                 "selected masked draft backend is not supported by this target");
         }
-        // The DFlash2 kernels (the dynamic grouped convolution, the packed tail norm) are built for
-        // a 5120-wide target in groups of 16: another would plan here and fail at warm-up.
+        // The DFlash2 kernels (the dynamic grouped convolution, the packed tail norm) are
+        // registered for a 5120-wide (Qwen3.8 27B) or 2048-wide (Qwen4-35B-A3B, Qwen3.6-35B-A3B)
+        // target, groups of 16 channels and two taps: another would plan here and fail at warm-up.
         const auto& extra = parameters.model.config().draft->dflash2;
         const std::uint64_t hidden = parameters.model.config().text.hidden_size;
-        if (extra && (hidden != 5120 || extra->conv_group_size != 16)) {
+        if (extra && ((hidden != 5120 && hidden != 2048) || extra->conv_group_size != 16 ||
+                      extra->conv_kernel_size != 2)) {
             throw std::invalid_argument(
-                "this DFlash2 drafter runs on a 5120-wide target in groups of 16 (Qwen3.8 27B); "
-                "this target is " + std::to_string(hidden) + " wide: serve it with --spec mtp or "
-                "--spec none");
+                "this DFlash2 drafter needs a 5120- or 2048-wide target, groups of 16 and two "
+                "taps; this target is " +
+                std::to_string(hidden) +
+                " wide: serve it with --spec "
+                "mtp or --spec none");
         }
     }
     // The runtime's routes issue BF16, FP8 (.kind::f8f6f4) and NVFP4 (.kind::mxf4nvf4) mma.sync,
