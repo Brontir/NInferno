@@ -241,7 +241,7 @@ the default KV, and `--max-context` is not needed; give one only to cap every re
 runs short, the request admitted last pauses and resumes from its text later; its stream does not
 break. On Windows with the card driving the display, the [desktop reserve](docs/serving.md#memory-context-and-concurrency)
 brings the 8-request pool to 115,072 tokens (about 14K each when all 8 are long). A 16 GB RTX
-5070 Ti driving a Windows desktop keeps 19,456 tokens with `UD-IQ2_XXS` at one request (298,496
+5070 Ti driving a Windows desktop keeps 18,624 tokens with `UD-IQ2_XXS` at one request (298,496
 without the reserve); `UD-IQ2_M` does not fit there (14.06 GiB of weights, 13.60 GiB free). Check your own
 card without loading anything: add `--plan --no-load` (and `--plan-device "RTX 4090"` for another
 card, [names](docs/serving.md#start-the-server)).
