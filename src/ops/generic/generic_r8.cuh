@@ -126,6 +126,12 @@ __global__ __launch_bounds__(S::kThreads) void r8_kernel(GemmArgs a, W4a8Activat
     const int blocks = a.k / 32;
     const int groups = blocks / kGroup;
     const int local0 = static_cast<int>(blockIdx.x) * S::kRowsPerCta + warp * kRows;
+    // The staged activation's slot of block kb: block j of group g at j*groups + g, so a warp's
+    // lanes (consecutive groups) read consecutive 16-byte words for each j. Stored kb-major, a
+    // codec of kGroup blocks a lane (Q6_K: 4) spread the lanes kGroup words apart, and every
+    // 128-bit shared load took kGroup times the wavefronts: the L1 datapath bound at T 2-4
+    // (#1248, RTX 3090 q6k w4r1 T 4: L1/TEX 88 %, 1.97x its T 1 time).
+    const auto slot = [groups](int kb) { return (kb % kGroup) * groups + kb / kGroup; };
     auto* x_lo       = reinterpret_cast<uint4*>(r8_shared);
     auto* x_hi       = x_lo + NT * blocks;
     auto* x_scale    = reinterpret_cast<float*>(x_hi + NT * blocks);
@@ -188,10 +194,11 @@ __global__ __launch_bounds__(S::kThreads) void r8_kernel(GemmArgs a, W4a8Activat
             w4a8_load_block(x + static_cast<std::int64_t>(token) * a.ldx + b * 32, v);
             w4a8_quantize_block(v, words, scale, qsum);
         }
-        x_lo[task]    = make_uint4(words[0], words[1], words[2], words[3]);
-        x_hi[task]    = make_uint4(words[4], words[5], words[6], words[7]);
-        x_scale[task] = scale;
-        if constexpr (C::kMin) x_sum[task] = scale * static_cast<float>(qsum);
+        const int at  = token * blocks + slot(b);
+        x_lo[at]      = make_uint4(words[0], words[1], words[2], words[3]);
+        x_hi[at]      = make_uint4(words[4], words[5], words[6], words[7]);
+        x_scale[at]   = scale;
+        if constexpr (C::kMin) x_sum[at] = scale * static_cast<float>(qsum);
     }
     if constexpr (!kPre) __syncthreads();
 
@@ -223,10 +230,11 @@ __global__ __launch_bounds__(S::kThreads) void r8_kernel(GemmArgs a, W4a8Activat
                     xs[n] = xm[n] = 0.0F;
                 }
             } else {
-                xl[n] = x_lo[n * blocks + kb];
-                xh[n] = x_hi[n * blocks + kb];
-                xs[n] = x_scale[n * blocks + kb];
-                xm[n] = C::kMin ? x_sum[n * blocks + kb] : 0.0F;
+                const int at = n * blocks + slot(kb);
+                xl[n]        = x_lo[at];
+                xh[n]        = x_hi[at];
+                xs[n]        = x_scale[at];
+                xm[n]        = C::kMin ? x_sum[at] : 0.0F;
             }
         }
         // kHalfMin: each token's code sums of values 0..15 and 16..31 (dp4a against ones).
