@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace ninferno::ops::detail::moe {
@@ -164,7 +165,13 @@ void launch_route(const GemmArgs& args, const SelectArgs& select, const PlanArgs
     const auto kernel = router_simt_kernel<T, Route, Staged>;
     // Urgent: a decode layer's shared expert runs beside it on the branch stream (moe.cpp
     // shared_branch), and its pending CTAs otherwise go first.
-    CUDA_CHECK(pdl::launch({grid, dim3(kRouterSimtWarps * 32), smem, stream}, args.pdl != 0, true,
+    // EXPERIMENT (#1299, not for merge): NINFERNO_EXP_ROUTER_URGENT=0 launches the router at normal
+    // priority, so the shared expert's branch is not held behind it.
+    static const bool urgent = [] {
+        const char* v = std::getenv("NINFERNO_EXP_ROUTER_URGENT");
+        return v == nullptr || *v != '0';
+    }();
+    CUDA_CHECK(pdl::launch({grid, dim3(kRouterSimtWarps * 32), smem, stream}, args.pdl != 0, urgent,
                            kernel, args, select, plan, ticket));
 }
 
