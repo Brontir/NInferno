@@ -617,14 +617,21 @@ int lighter_load_order(const Scored& a, const Scored& b) noexcept {
     return 0;
 }
 
-// The order among candidates: the larger worth, then the longer own context, then the drafter
-// faster at the lighter loads (lighter_load_order: the server runs every load up to the asked
-// streams, and a drafter its load table turns plain at the asked streams weighs there as plain
-// decode does; #1344, the 9B's DFlash at 8 streams lost to plain decode on the label order alone,
-// at half its speed for one request), then the enumeration order.
+// The order among candidates: the larger worth, then the longer context held (held_context), then
+// the drafter faster at the lighter loads (lighter_load_order: the server runs every load up to the
+// asked streams, and a drafter its load table turns plain at the asked streams weighs there as
+// plain decode does; #1344, the 9B's DFlash at 8 streams lost to plain decode on the label order
+// alone, at half its speed for one request), then the enumeration order. The context per stream a
+// candidate holds: its own, or the context of the pool the rule keeps for a drafter of none (#1349:
+// the pool rule priced that pool's fewer contexts against plain decode's over the mix, so a tie at
+// the asked streams does not price them again).
+std::uint32_t held_context(const Scored& s) noexcept {
+    return s.pool_contexts > 0 ? std::max(s.own_context, s.pool_context) : s.own_context;
+}
+
 bool better(const Scored& a, std::size_t ia, const Scored& b, std::size_t ib) {
     if (std::abs(a.worth - b.worth) > kWorthTie) { return a.worth > b.worth; }
-    if (a.own_context != b.own_context) { return a.own_context > b.own_context; }
+    if (held_context(a) != held_context(b)) { return held_context(a) > held_context(b); }
     if (const int order = lighter_load_order(a, b); order != 0) { return order > 0; }
     return ia < ib;
 }
@@ -635,13 +642,24 @@ std::string fixed(double value, int digits) {
     return out.str();
 }
 
+// What a scored candidate holds, as its OwnContextFn answered.
+OwnContext held_of(const Scored& s) noexcept {
+    OwnContext out(s.own_context);
+    out.pool_contexts = s.pool_contexts;
+    out.pool_context  = s.pool_context;
+    return out;
+}
+
 Scored score(const ModelFacts& model, const ModelFacts& reference_model, const CardFacts& card,
              const std::optional<Reference>& ref, const QuantOption& quant, const Candidate& c,
              const Task& task, const OwnContextFn& own_context) {
     Scored s;
     s.candidate   = c;
     if (c.drafter > 0 && c.drafter <= model.drafters.size()) { s.drafter = model.drafters[c.drafter - 1].label; }
-    s.own_context = own_context ? own_context(c) : 0;
+    const OwnContext held = own_context ? own_context(c) : OwnContext{};
+    s.own_context         = held.tokens;
+    s.pool_contexts       = held.pool_contexts;
+    s.pool_context        = held.pool_context;
     if (c.drafter > 0 && c.drafter <= model.drafters.size()) {
         const DrafterOption& d = model.drafters[c.drafter - 1];
         for (std::uint32_t streams = 1; streams < task.concurrency; ++streams) {
@@ -2614,7 +2632,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         std::vector<std::size_t> holding;
         for (std::size_t i = 0; i < out.scored.size(); ++i) {
             const Scored& s = out.scored[i];
-            if (!eligible(s) || s.own_context < context) { continue; }
+            if (!eligible(s) || !held_of(s).holds(context)) { continue; }
             holding.push_back(i);
             if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
         }
@@ -2659,7 +2677,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     out.resolved_within_resolution = resolved;
     out.anchor                     = anchor;
     out.anchor_worth               = out.scored[anchor].worth;
-    for (Scored& s : out.scored) { s.fits = s.own_context >= settled; }
+    for (Scored& s : out.scored) { s.fits = held_of(s).holds(settled); }
     const Scored& c = out.scored[*chosen];
     // The chunk a carried curve predicts (an estimate to verify, never a pick): the widest-chunk
     // candidates of the chosen configuration that hold the settled context, on the board's own
@@ -2670,7 +2688,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         for (const std::uint32_t chunk : kMoeChunks) {
             Candidate v = c.candidate;
             v.chunk     = chunk;
-            if (chunk == c.candidate.chunk || (own_context && own_context(v) < settled)) {
+            if (chunk == c.candidate.chunk || (own_context && !own_context(v).holds(settled))) {
                 continue;
             }
             const double seconds = request_seconds(model, card, quant, v, priced);
@@ -2739,7 +2757,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     for (const Candidate& v : variants) {
         Scored s  = score(model, reference_model, card, ref, quant, v, priced, own_context);
         s.variant = true;
-        s.fits    = s.own_context >= settled;
+        s.fits    = held_of(s).holds(settled);
         out.scored.push_back(std::move(s));
     }
     return out;
@@ -2965,7 +2983,7 @@ std::vector<Alternative> explain(const Choice& choice) {
                                             width_text(ab) +
                                             "): the rule picks the most accurate inside that band");
             } else if (std::abs(s.worth - chosen.worth) <= kWorthTie &&
-                       s.own_context != chosen.own_context) {
+                       held_context(s) != held_context(chosen)) {
                 alt.why_code = "tie_context";
                 alt.why_not  = "the same worth: the chosen keeps more context per stream";
             } else if (std::abs(s.worth - chosen.worth) <= kWorthTie &&

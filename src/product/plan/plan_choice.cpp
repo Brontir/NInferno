@@ -84,6 +84,7 @@ Json estimates_json(const choice::Scored& s, const EstimateContext& ctx) {
                          {"evidence", std::string(choice::evidence_name(t.evidence))}});
     }
     Json out = {{"own_context", s.own_context},
+                {"pool_contexts", s.pool_contexts},
                 {"fits", s.fits},
                 {"decode_tok_s", round_to(s.speed.decode_per_stream, 1)},
                 {"prefill_tok_s", round_to(s.speed.prefill, 0)},
@@ -567,7 +568,47 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     out.task.concurrency = std::max<std::uint32_t>(o.max_concurrency, 1);
     const runtime::QuantAsk ask = quant_ask_of(inputs, facts.model.native_context);
     const std::vector<std::uint32_t> steps = runtime::quant_own_targets(ask);
-    const auto own = [&](const choice::Candidate& c) -> std::uint32_t {
+    // Own contexts cached by what changes the memory (the KV codec, ring, state, chunk, drafter).
+    std::vector<std::pair<choice::Candidate, choice::OwnContext>> seen;
+    std::function<choice::OwnContext(const choice::Candidate&)> cached_own;
+    // A drafter that holds no context of its own where its candidate without it holds the asked
+    // (explicit) one: planned again as the start plans it, --spec auto at its mode, the pool rule
+    // pricing its pool of fewer whole contexts against plain decode's over the mix (DECISIONS 73).
+    // Where that plan serves the drafter on a fitting rung that is not a survival one, the pool
+    // rule kept it: the choice admits it at the asked context (#1349: RTX 4070, Qwen3.5-9B at
+    // 32K x 8, dflash:7 in 4 of 8 contexts, 180 tok/s a request against plain decode's 86).
+    const auto pool_kept = [&](const choice::Candidate& c) -> choice::OwnContext {
+        if (c.drafter == 0 || c.drafter > axis.served.size() || inputs.subject == nullptr ||
+            !inputs.ask.automatic || inputs.options.max_context_automatic ||
+            inputs.options.max_context == 0) {
+            return {};
+        }
+        choice::Candidate bare      = c;
+        bare.drafter                = 0;
+        const std::uint32_t context = inputs.options.max_context;
+        if (cached_own(bare).tokens < context) { return {}; }
+        const SpeculativeBackend backend = axis.served[c.drafter - 1].engine.backend;
+        const spec::Mode mode            = backend == SpeculativeBackend::Mtp ? spec::Mode::Mtp
+                                           : backend == SpeculativeBackend::DFlash ? spec::Mode::DFlash
+                                           : backend == SpeculativeBackend::DFlash2 ? spec::Mode::DFlash2
+                                                                                    : spec::Mode::None;
+        if (mode == spec::Mode::None) { return {}; }
+        DryRunInputs again               = inputs_with(idle, c);
+        const SpeculationSubject at_mode = subject_of_mode(*inputs.subject, mode);
+        again.subject                    = &at_mode;
+        const PlannedSpeculation planned = plan_model(facts, again);
+        const runtime::DryRunRung* rung  = planned.plan.chosen();
+        const std::uint32_t contexts     = pool_whole_contexts(planned.plan, again.options);
+        if (planned.speculation.engine.backend != backend || !planned.plan.fits ||
+            rung == nullptr || rung->rung.survival || contexts == 0) {
+            return {};
+        }
+        choice::OwnContext held;
+        held.pool_contexts = contexts;
+        held.pool_context  = context;
+        return held;
+    };
+    const auto own = [&](const choice::Candidate& c) -> choice::OwnContext {
         if (memory == OwnContext::Unbounded) { return std::numeric_limits<std::uint32_t>::max(); }
         DryRunInputs pinned = inputs_with(idle, c);
         // The candidate's drafter planned as given: its weights and state in the memory. An
@@ -583,24 +624,24 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             for (const std::uint32_t step : steps) {
                 if (holds_own_context(facts, pinned, step)) { return step; }
             }
-            return 0;
+            return pool_kept(c); // the quant axis weighs the drafter the Exact choice admits
         }
         const PlannedSpeculation planned = plan_model(facts, pinned);
-        return own_context_of(facts, pinned, planned);
+        const std::uint32_t tokens       = own_context_of(facts, pinned, planned);
+        return tokens != 0 ? choice::OwnContext(tokens) : pool_kept(c);
     };
-    // Own contexts cached by what changes the memory (the KV codec, ring, state, chunk, drafter).
-    std::vector<std::pair<choice::Candidate, std::uint32_t>> seen;
-    const choice::OwnContextFn cached = [&](const choice::Candidate& c) {
+    cached_own = [&](const choice::Candidate& c) -> choice::OwnContext {
         for (const auto& [k, v] : seen) {
             if (k.kv == c.kv && k.ring == c.ring && k.state == c.state && k.chunk == c.chunk &&
                 k.drafter == c.drafter) {
                 return v;
             }
         }
-        const std::uint32_t v = own(c);
+        const choice::OwnContext v = own(c);
         seen.emplace_back(c, v);
         return v;
     };
+    const choice::OwnContextFn cached = cached_own;
     // The family's automatic KV codec on this card (the default where the generation's constants
     // do not decide).
     const auto storage =

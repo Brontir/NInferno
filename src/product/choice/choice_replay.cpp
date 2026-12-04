@@ -563,11 +563,16 @@ Gates gates_of(const json& j) {
 ChoiceRecord record_choice(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
                            const Allowed& allowed, const Pins& pins, const Task& task,
                            const OwnContextFn& own_context, const Gates& gates) {
-    json own = json::object();
+    json own                     = json::object();
+    json pool                    = json::object();
     const OwnContextFn recording = [&](const Candidate& c) {
-        const std::uint32_t tokens = own_context ? own_context(c) : 0;
-        own[candidate_key(c)]      = tokens;
-        return tokens;
+        const OwnContext held = own_context ? own_context(c) : OwnContext{};
+        own[candidate_key(c)] = held.tokens;
+        if (held.pool_contexts > 0) {
+            pool[candidate_key(c)] =
+                json{{"contexts", held.pool_contexts}, {"context", held.pool_context}};
+        }
+        return held;
     };
     ChoiceRecord out;
     ModelFacts recorded = model;
@@ -595,7 +600,7 @@ ChoiceRecord record_choice(const ModelFacts& model, const CardFacts& card, const
                       {"card", card_json(card)},          {"quant", quant_json(quant)},
                       {"allowed", allowed_json(allowed)}, {"pins", pins_json(pins)},
                       {"task", task_json(task)},          {"gates", gates_json(gates)},
-                      {"own_context", std::move(own)}};
+                      {"own_context", std::move(own)},    {"pool", std::move(pool)}};
     return out;
 }
 
@@ -619,13 +624,25 @@ Choice replay_choice(const json& inputs) {
         for (const auto& [k, v] : object_at(inputs, "own_context").items()) {
             (*own)[k] = unsigned_of<std::uint32_t>(v);
         }
-        const OwnContextFn own_context = [own](const Candidate& c) -> std::uint32_t {
+        // The pools the rule kept (#1349).
+        auto pool =
+            std::make_shared<std::map<std::string, std::pair<std::uint32_t, std::uint32_t>>>();
+        for (const auto& [k, v] : object_at(inputs, "pool").items()) {
+            (*pool)[k] = {unsigned_of<std::uint32_t>(v.at("contexts")),
+                          unsigned_of<std::uint32_t>(v.at("context"))};
+        }
+        const OwnContextFn own_context = [own, pool](const Candidate& c) -> OwnContext {
             const auto it = own->find(candidate_key(c));
             if (it == own->end()) {
                 throw ReplayIncomplete("the record lacks the own context of candidate " +
                                        candidate_key(c));
             }
-            return it->second;
+            OwnContext held(it->second);
+            if (const auto kept = pool->find(candidate_key(c)); kept != pool->end()) {
+                held.pool_contexts = kept->second.first;
+                held.pool_context  = kept->second.second;
+            }
+            return held;
         };
         return choose(model, card_of(inputs.at("card")), quant_of(inputs.at("quant")),
                       allowed_of(inputs.at("allowed")), pins_of(inputs.at("pins")),
@@ -642,6 +659,7 @@ json choice_summary(const Choice& c) {
     for (const Scored& s : c.scored) {
         scored.push_back({{"candidate", candidate_json(s.candidate)},
                           {"own_context", s.own_context},
+                          {"pool_contexts", s.pool_contexts},
                           {"fits", s.fits},
                           {"worth", s.worth},
                           {"seconds", s.seconds},

@@ -6,7 +6,8 @@
 //
 // What choose() reads through functions is recorded as the values it asked for: the model's KV,
 // ring and state bytes per storage (every storage), the prefill and MoE route answers (including
-// Unknown/empty answers), and the own context of each candidate the choice enumerated.
+// Unknown/empty answers), and the own context of each candidate the choice enumerated (with the
+// pool the rule keeps, where it keeps one).
 // record_choice calls choose() once with recording oracles; a route query which changes its answer
 // for the same arguments is rejected. A replay that asks
 // a value the record lacks is incomplete, never a guess: replay_choice throws ReplayIncomplete.
@@ -27,7 +28,9 @@ namespace ninferno::product::choice {
 // empty list is a callback that was not asked. Queries include every callback argument, and their
 // answers are used without the live selector or its caches. Records of an older
 // schema are refused (replay_choice), not read with defaults.
-inline constexpr std::string_view kChoiceReplaySchema = "ninferno-choice-replay/4";
+// /5 (#1349): pool, the pool the rule keeps for a drafter of no own context, by candidate key
+// ({"contexts", "context"}; an empty object where it keeps none).
+inline constexpr std::string_view kChoiceReplaySchema = "ninferno-choice-replay/5";
 
 struct ReplayIncomplete : std::runtime_error {
     using std::runtime_error::runtime_error;
