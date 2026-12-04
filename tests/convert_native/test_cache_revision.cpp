@@ -4,7 +4,8 @@
 // DFlash2 companion and no proposal head (revision 6), and one with MTP layers and no head or
 // revision 6's DFlash-only head (revision 7), and one whose head serves MTP and DFlash without
 // MTP's own leading rows (revision 8), and one converted from a GGUF (revision 9: its tokenizer
-// pair from one source); not a text-only one. A current older artifact is stamped current, so its
+// pair from one source), and one converted from a Qwen4 GGUF (revision 10: no normalizer); not a
+// text-only one. A current older artifact is stamped current, so its
 // report is read once. The stamp of what a conversion read tells a checkpoint replaced at the same
 // path.
 
@@ -106,8 +107,8 @@ int main() {
           "a Q8 drafter without a proposal head at revision 4 is converted again");
     check(!cache_current(artifact(dir, "rev5", 5, "dflash/layers/0/attention/query", "q8_g32_fp16")),
           "a companion without a proposal head at revision 5 is converted again");
-    check(cache_current(artifact(dir, "new", 9, "dflash/layers/0/attention/query", "bf16")),
-          "revision 9 is current");
+    check(cache_current(artifact(dir, "new", 10, "dflash/layers/0/attention/query", "bf16")),
+          "revision 10 is current");
     // Revision 9: a GGUF's tokenizer pair from one source (#1218): an artifact converted from a
     // GGUF (its report's "gguf" summary) is converted again, a checkpoint's is current.
     {
@@ -126,6 +127,28 @@ int main() {
         std::ofstream(plain.string() + ".conversion.json")
             << R"({"components": {"text": {"config": {"model_type": "llama"}}}, "methods": []})";
         check(cache_current(plain), "a checkpoint's artifact at revision 8 is current");
+    }
+    // Revision 10: a Qwen4 GGUF's rebuilt tokenizer declares no normalizer: an artifact converted
+    // from a qwen4exp GGUF at revision 9 is converted again, another GGUF's is current.
+    {
+        const auto report = [&](const std::string& name, const std::string& architecture) {
+            const auto path = dir / (name + ".ninferno");
+            std::ofstream(path) << "x";
+            std::ofstream(path.string() + ".revision")
+                << 9
+                << "
+                   ";
+                std::ofstream(path.string() + ".conversion.json")
+                << R"({"components": {"text": {"config": {"model_type": "qwen4_moe_text"}}}, )"
+                << R"("methods": [], "gguf": {"architecture": ")" << architecture << R"("}})";
+            return path;
+        };
+        const auto qwen4 = report("qwen4-9", "qwen4exp");
+        check(!cache_current(qwen4),
+              "an artifact converted from a Qwen4 GGUF at revision 9 is converted again");
+        check(cached_revision(qwen4) == 9, "and keeps its stamp");
+        check(cache_current(report("qwen35-9", "qwen35")),
+              "an artifact converted from another GGUF at revision 9 is current");
     }
     // Revision 8: a head serving MTP and DFlash leads with MTP's own rows (drafter_rows).
     const std::vector<std::string> both{"mtp/layers/0/attention/query",

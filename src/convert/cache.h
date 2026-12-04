@@ -43,7 +43,10 @@ namespace ninferno::convert {
 // 9: a GGUF's tokenizer.json and tokenizer_config.json come from one source (the base model's
 //    snapshot with both, else both rebuilt from the GGUF, #1218): every artifact converted from a
 //    GGUF is converted again, since its report does not record where each file came from.
-inline constexpr int kCacheRevision = 9;
+// 10: a Qwen4 GGUF's rebuilt tokenizer.json declares no normalizer (it declared NFC; the
+//    reference and llama.cpp encode the text as given): only artifacts converted from a qwen4exp
+//    GGUF are converted again.
+inline constexpr int kCacheRevision = 10;
 
 // Whether an artifact carries the defect revisions 4 and 5 fixed: its report binds a DFlash /
 // DFlash2 companion drafter's attention query unquantized (bf16, fp16, fp32).

@@ -168,11 +168,27 @@ bool gguf_tokenizer_outdated(const std::filesystem::path& artifact, int revision
     } catch (const std::exception&) { return false; }
 }
 
+// Revision 10's: an artifact converted from a Qwen4 GGUF (its report's "gguf" summary names the
+// qwen4exp architecture) before it, whose rebuilt tokenizer.json declares NFC. An unreadable
+// report: not.
+bool qwen4_gguf_normalizer_outdated(const std::filesystem::path& artifact, int revision) {
+    if (revision >= 10) { return false; }
+    std::ifstream stream(artifact.string() + ".conversion.json");
+    if (!stream) { return false; }
+    try {
+        const OJson report = OJson::parse(stream);
+        const auto gguf    = report.find("gguf");
+        return gguf != report.end() && gguf->is_object() &&
+               gguf->value("architecture", std::string()) == "qwen4exp";
+    } catch (const std::exception&) { return false; }
+}
+
 bool serves_at(const std::filesystem::path& artifact, int revision) {
     return revision >= kCacheRevision ||
            (revision >= 3 && !unquantized_drafter_attention(artifact) &&
             !default_head_outdated(artifact, revision) &&
-            !gguf_tokenizer_outdated(artifact, revision));
+            !gguf_tokenizer_outdated(artifact, revision) &&
+            !qwen4_gguf_normalizer_outdated(artifact, revision));
 }
 
 } // namespace
