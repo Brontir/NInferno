@@ -19,8 +19,10 @@ namespace ninferno::ops {
 namespace {
 
 constexpr std::int32_t kHeadDim       = 128;
-constexpr std::int32_t kQueryHeads    = 32;
-constexpr std::int32_t kKeyHeads      = 8;
+constexpr std::int32_t kKeyHeads      = 8; // the single-K form
+// The pair form's (query, KV) head geometries: the 27B DFlash drafter's 32/8 and the Qwen4-35B
+// DFlash2 drafter's 16/2.
+constexpr std::array<std::array<std::int32_t, 2>, 2> kPairGeometries{{{32, 8}, {16, 2}}};
 constexpr std::int32_t kMaximumBatch  = 8;
 constexpr std::int32_t kMaximumSingle = 2048;
 constexpr std::int32_t kTextHeadDim   = 256;
@@ -83,8 +85,13 @@ void rmsnorm_rope(const Tensor& positions, const Tensor& q_norm_weight, const Te
     if (batch < 1 || batch > kMaximumBatch) {
         throw std::invalid_argument("rmsnorm_rope: pair B must be 1..8");
     }
-    require_tensor(q, DType::BF16, {kHeadDim, kQueryHeads, width, batch}, "q");
-    require_tensor(k, DType::BF16, {kHeadDim, kKeyHeads, width, batch}, "k");
+    bool geometry = false;
+    for (const auto& [query_heads, key_heads] : kPairGeometries) {
+        geometry = geometry || (q.ne[1] == query_heads && k.ne[1] == key_heads);
+    }
+    if (!geometry) throw std::invalid_argument("rmsnorm_rope: pair heads must be 32/8 or 16/2");
+    require_tensor(q, DType::BF16, {kHeadDim, q.ne[1], width, batch}, "q");
+    require_tensor(k, DType::BF16, {kHeadDim, k.ne[1], width, batch}, "k");
     require_tensor(q_norm_weight, DType::BF16, {kHeadDim, 1, 1, 1}, "q norm weight");
     require_tensor(k_norm_weight, DType::BF16, {kHeadDim, 1, 1, 1}, "k norm weight");
     require_tensor(positions, DType::I32, {width, batch, 1, 1}, "positions");
