@@ -160,6 +160,21 @@ void qwen4_extras(Geometry& g, const json& j, const std::string& p, bool gguf) {
     g.hc_low_rank   = u32(get("hyper_connection.low_rank", "hc_low_rank", "hc_lowrank"));
     g.indexer_heads = u32(get("attention.indexer.head_count", "index_n_heads", "indexer_n_heads"));
     g.indexer_key = u32(get("attention.indexer.key_length", "index_head_dim", "indexer_head_dim"));
+    // The compress ratio: one per block (the GGUF's array or scalar, the artifact's
+    // compress_ratios, 0 on GDN blocks), or the checkpoint's indexer_compress_ratio.
+    const auto ratios =
+        j.find(gguf ? p + "attention.compress_ratios" : std::string("compress_ratios"));
+    if (ratios != j.end() && ratios->is_array()) {
+        for (const auto& r : *ratios) {
+            if (r.is_number()) {
+                g.indexer_ratio = std::max(g.indexer_ratio, u32(r.get<double>()));
+            }
+        }
+    } else if (ratios != j.end() && ratios->is_number()) {
+        g.indexer_ratio = u32(ratios->get<double>());
+    } else if (!gguf) {
+        g.indexer_ratio = u32(number(j, "indexer_compress_ratio"));
+    }
     const auto layers = j.find(gguf ? p + "ple.layers" : std::string("ple_layers"));
     const auto hf     = j.find("ple_layer_ids");
     const bool ple    = (layers != j.end() && layers->is_array() && !layers->empty()) ||
@@ -292,6 +307,10 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
         }
         s.indexer_width = static_cast<std::int32_t>(g.indexer_key / g.indexer_ratio);
         s.hc_streams    = static_cast<std::int32_t>(g.hc_streams);
+        // The program's hidden is the whole residual (streams x hidden: the prefill and round
+        // hidden buffers and the continuation hidden, which the MTP head reads), as the start's
+        // state shape (program/planning/startup.cpp).
+        s.hidden = static_cast<std::int32_t>(g.hc_streams * g.hidden);
         if (g.ple_conv_rows != 0) {
             s.ple_conv_channels = static_cast<std::int32_t>(g.hc_streams * g.hidden);
             s.ple_conv_rows     = static_cast<std::int32_t>(g.ple_conv_rows);

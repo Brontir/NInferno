@@ -1875,6 +1875,7 @@ int qwen4() {
                                     what + " family");
         failures += same(f.model.state.indexer_width, 32, what + " indexer width");
         failures += same(f.model.state.hc_streams, 4, what + " streams");
+        failures += same(f.model.state.hidden, 8192, what + " program hidden (the residual)");
         failures += same(f.model.state.ple_conv_rows, 9, what + " PLE history rows");
         failures += same(f.model.state.ple_conv_channels, 8192, what + " PLE channels");
         failures += same(f.model.host_table_bytes, table_bytes, what + " table bytes");
