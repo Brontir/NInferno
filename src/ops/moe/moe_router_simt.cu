@@ -246,10 +246,8 @@ void frt_report() {
     const double n = static_cast<double>(acc[6]);
     std::fprintf(stderr,
                  "FRT router n %.0f: wait %.3f xstage %.3f dot %.3f ticket %.3f select %.3f plan "
-                 "%.3f total %.3f us
-                 ",
-                 n,
-                 acc[0] / n / 1e3, acc[1] / n / 1e3, acc[2] / n / 1e3, acc[3] / n / 1e3,
+                 "%.3f total %.3f us\n",
+                 n, acc[0] / n / 1e3, acc[1] / n / 1e3, acc[2] / n / 1e3, acc[3] / n / 1e3,
                  acc[4] / n / 1e3, acc[5] / n / 1e3, acc[7] / n / 1e3);
 }
 } // namespace
