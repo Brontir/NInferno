@@ -84,7 +84,11 @@ Refusals come before any weight is downloaded. Each says what to do instead:
 - **Host tier.** Without `--host-state-slots` and `--host-kv-mib`, the Host tier defaults are scaled
   down to half of what the host can pin, divided by the host's NVIDIA GPUs (NVML's count, a MIG
   board's instances counted; `CUDA_VISIBLE_DEVICES` does not change it), so one server per GPU
-  started together leaves room for each. Servers on one host pin their tiers one at a time (a lock
+  started together leaves room for each. A host table placed in RAM (`--host-table`: Qwen4's
+  engram, 11.5 GB from the GGUF, 21.8 GB from NInferno's FP8 conversions) is pinned whole while the
+  weights load, before the tier is sized, so the tier shares only what is left; a table the host
+  cannot pin fails the start. On a 32 GB host with Qwen4's GGUF the tier stays automatic and comes
+  out smaller than its 8 GiB default. Servers on one host pin their tiers one at a time (a lock
   in `/run/lock`, `/dev/shm` or the temporary directory) and each sees what the earlier ones pinned.
   The startup line names the share. A pin (`cudaMallocHost`) is served from free pages plus what
   the kernel reclaims of the page cache that `MemAvailable` counts; how much it reclaims depends on
