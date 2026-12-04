@@ -51,8 +51,10 @@ struct UnionView {
     int stride;
 };
 
-// The split law, shared by the kernel and the merge: at least max(1, V / 4) tiles a split, so the
-// partial stores (8 KB per row and split) stay at most the KV bytes (32 KB a tile) a split reads.
+// The split law, shared by the kernel and the merge. A split's partials are V x 16 KB (16 heads,
+// FP32) against 32 KB of KV a tile, so from V = 3 a split takes at least max(4, V / 2) tiles: the
+// partials stay at most the KV bytes. Measured on the RTX 4070 Ti (8K / 32K, BF16): T 4 and T 8
+// both fastest at 4 tiles (T 8: 1 tile 54 us, 4 tiles 42 us, 8 tiles 43 us).
 struct SplitRange {
     int live_splits, begin, end;
 };
@@ -61,7 +63,7 @@ __device__ __forceinline__ SplitRange split_range(int union_count, int live, int
                                                   int split) {
     const int tiles = (union_count + kTileBlocks - 1) / kTileBlocks;
     if (tiles == 0) return {0, 0, 0};
-    const int min_tiles = max(1, live / 4);
+    const int min_tiles = live <= 2 ? 1 : max(4, live / 2);
     const int splits    = min(split_cap, (tiles + min_tiles - 1) / min_tiles);
     const int per       = (tiles + splits - 1) / splits;
     const int begin     = split * per;
