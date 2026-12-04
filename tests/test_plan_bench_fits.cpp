@@ -13,6 +13,10 @@
 // product::plan_facts_of_gguf (plan_facts_of_config for a safetensors repository) read from each
 // recipe's GGUF header and listing on 22.10 (the generator was read_hub's code; the fields are
 // PlanModelFacts and PlanTargetShape). A bench row of a recipe without facts fails: add its facts.
+// A split Qwen4 GGUF's facts also carry host_table_bytes, its engram in the last part
+// (product::with_host_table, as read_hub reads it): the dry run places that table on the Device or
+// in pinned host memory (runtime::dry_run_plan); without it the plan counts the table as Device
+// weights. Absent: 0, every other model.
 //
 // A row that does not fit is a failure unless it is a known exception below (each names why);
 // an exception that fits now fails too, so the list only shrinks. CPU, no network, no GPU.
@@ -120,6 +124,7 @@ pr::PlanSourceFacts facts_of(const Json& j) {
     m.params                   = j.at("params").get<double>();
     m.weight_bytes             = j.at("weight_bytes").get<std::uint64_t>();
     m.weight_basis             = basis_of(j.at("weight_basis").get<std::string>());
+    m.host_table_bytes         = j.value("host_table_bytes", std::uint64_t{0});
     const Json& s              = j.at("shape");
     pr::PlanTargetShape& t     = f.shape;
     t.hidden_size              = s.at("hidden_size").get<std::uint64_t>();
