@@ -451,18 +451,6 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                                 : spec::measured_gain(profile, config, std::nullopt);
                         if (gain) { r.gains[label] = *gain; }
                     }
-                    const bool one = served && served->load_one_configuration;
-                    r.load_rule    = one ? "one_configuration" : "per_choice";
-                    for (const bool group : {true, false}) {
-                        if (!one || (group && !ask.thinking)) { continue; }
-                        for (const auto& [label, by_streams] : profile.joint_scale) {
-                            const auto gain =
-                                spec::measured_gain(profile, spec::SpecConfig::parse(label), group);
-                            if (gain) {
-                                r.section_gains[group ? "thinking" : "answer"][label] = *gain;
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -653,6 +641,24 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
         // its spec::Profile::load_basis).
         if (!r.load.empty() && served && !served->load_basis.empty()) {
             r.load_basis = served->load_basis;
+        }
+        // Which table that is (#1350), of the step served last (the profile's choice, a fit
+        // fallback, a shallower draft, the MTP head): a one-configuration table comes only from
+        // the profile's choice (served_load), so its gains are the resolved profile's.
+        if (ask.automatic && served) {
+            const bool one = served->load_one_configuration;
+            r.load_rule    = one ? "one_configuration" : "per_choice";
+            if (one && subject != nullptr && subject->resolved) {
+                const spec::Profile& profile = subject->resolved->profile;
+                for (const bool group : {true, false}) {
+                    if (group && !ask.thinking) { continue; }
+                    for (const auto& [label, by_streams] : profile.joint_scale) {
+                        const auto gain =
+                            spec::measured_gain(profile, spec::SpecConfig::parse(label), group);
+                        if (gain) { r.section_gains[group ? "thinking" : "answer"][label] = *gain; }
+                    }
+                }
+            }
         }
         r.depth_at_concurrency = depth_at(r.engine, concurrency);
     }

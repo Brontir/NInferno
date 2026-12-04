@@ -242,10 +242,10 @@ int main() {
         }
     }
     // One table for the Engine's default without a per-request choice (#1350, served_load): a
-    // thinking mtp:3 (x2.5 on the thinking section, x1.25 on the answers) beside a non-thinking
-    // mtp:1 (x1.538 on the answers). Per request each runs its own depth: facts_load's 2:3. With
-    // thinking on and no per-request choice the Engine runs mtp:3 for every request, its answers
-    // too: under 3 they gain 1.25 x 0.8 = 1, so the bound is 1. With thinking off it runs mtp:1,
+    // thinking dflash:3 (x2.5 on the thinking section, x1.25 on the answers) beside a non-thinking
+    // dflash:1 (x1.538 on the answers). Per request each runs its own depth: facts_load's 2:3. With
+    // thinking on and no per-request choice the Engine runs dflash:3 for every request, its answers
+    // too: under 3 they gain 1.25 x 0.8 = 1, so the bound is 1. With thinking off it runs dflash:1,
     // judged on the answers alone.
     {
         namespace nsp = ninferno::spec;
@@ -254,14 +254,14 @@ int main() {
         nsp::ResolvedSpeculation resolved;
         resolved.source            = "test";
         nsp::Profile& p            = resolved.profile;
-        p.thinking.config          = nsp::SpecConfig::parse("mtp:3");
-        p.thinking.drafter         = "mtp";
+        p.thinking.config          = nsp::SpecConfig::parse("dflash:3");
+        p.thinking.drafter         = "dflash";
         p.thinking.tok_s           = 2.5;
         p.thinking.plain_tok_s     = 1.0;
         p.overall                  = p.thinking;
         p.overall.tok_s            = 2.0;
-        p.non_thinking.config      = nsp::SpecConfig::parse("mtp:1");
-        p.non_thinking.drafter     = "mtp";
+        p.non_thinking.config      = nsp::SpecConfig::parse("dflash:1");
+        p.non_thinking.drafter     = "dflash";
         p.non_thinking.tok_s       = 1.0 / 0.65;
         p.non_thinking.plain_tok_s = 1.0;
         for (const char* family : {"math", "code", "prose", "thinking"}) {
@@ -276,14 +276,14 @@ int main() {
                                       .tokens  = 100,
                                       .seconds = thinking ? 0.6 : 0.65});
         }
-        p.joint_scale["mtp:1"]   = {{2, 0.9}};
-        p.joint_scale["mtp:3"]   = {{2, 0.8}};
-        p.load                   = nsp::facts_load(p);
-        p.load_basis             = "facts";
-        resolved.drafters["mtp"] = "component:mtp";
-        subject.components       = {"text", "mtp"};
-        subject.resolved         = resolved;
-        const auto label         = [](const ninferno::product::ServedSpeculation& s) {
+        p.joint_scale["dflash:1"]   = {{2, 0.9}};
+        p.joint_scale["dflash:3"]   = {{2, 0.8}};
+        p.load                      = nsp::facts_load(p);
+        p.load_basis                = "facts";
+        resolved.drafters["dflash"] = "component:dflash";
+        subject.components          = {"text", "dflash"};
+        subject.resolved            = resolved;
+        const auto label            = [](const ninferno::product::ServedSpeculation& s) {
             std::string out;
             for (const auto& b : s.engine.load) {
                 out += (out.empty() ? "" : ",") + std::to_string(b.lanes) + ":" +
@@ -298,13 +298,13 @@ int main() {
         const auto plain = ninferno::product::served_speculation(subject, false, false);
         failures += check(each && label(*each) == "2:3,3:0" && !each->load_one_configuration,
                           "per request: the profile's table, " + (each ? label(*each) : ""));
-        failures += check(one && one->menu.primary.config.label() == "mtp:3" &&
+        failures += check(one && one->menu.primary.config.label() == "dflash:3" &&
                               label(*one) == "2:1,3:0" && one->load_one_configuration,
-                          "one configuration, thinking on: mtp:3 judged on its answers too, " +
+                          "one configuration, thinking on: dflash:3 judged on its answers too, " +
                               (one ? label(*one) : ""));
-        failures += check(plain && plain->menu.primary.config.label() == "mtp:1" &&
+        failures += check(plain && plain->menu.primary.config.label() == "dflash:1" &&
                               label(*plain) == "2:1,3:0" && plain->load_one_configuration,
-                          "one configuration, thinking off: mtp:1 on the answers, " +
+                          "one configuration, thinking off: dflash:1 on the answers, " +
                               (plain ? label(*plain) : ""));
         // A table not priced from the facts stays as it is.
         auto measured                         = subject;
@@ -314,9 +314,39 @@ int main() {
                           "a measured table stays, " + (kept ? label(*kept) : ""));
         // The configuration choice's drafter axis reads the same helper.
         const auto shared =
-            ninferno::product::served_load(p, nsp::SpecConfig::parse("mtp:3"), false, true);
+            ninferno::product::served_load(p, nsp::SpecConfig::parse("dflash:3"), false, true);
         failures += check(shared.one_configuration && nsp::load_label(shared.load) == "2:1,3:0",
                           "served_load: " + nsp::load_label(shared.load));
+        // This release: an MTP default keeps the profile's table (Nemotron's pairs move with no
+        // grid to judge them, DECISIONS 109).
+        const auto mtp =
+            ninferno::product::served_load(p, nsp::SpecConfig::parse("mtp:3"), false, true);
+        failures += check(!mtp.one_configuration && mtp.load == p.load,
+                          "an MTP default keeps the profile's table");
+        // Never deeper than the profile's table at any count: under a profile table plain from
+        // two streams the one table (2:1) is plain from two too.
+        nsp::Profile flat = p;
+        flat.load         = {nsp::LoadBound{.lanes = 2, .depth = 0}};
+        const auto capped =
+            ninferno::product::served_load(flat, nsp::SpecConfig::parse("dflash:3"), false, true);
+        failures += check(capped.one_configuration && nsp::load_label(capped.load) == "2:0",
+                          "never deeper than the profile's table: " + nsp::load_label(capped.load));
+        // A profile whose every choice is one configuration already (subject_of_mode's fit
+        // fallback of another drafter, served_fit_fallback's profile) keeps its table on both
+        // paths.
+        nsp::Profile single = p;
+        single.thinking = single.non_thinking = single.overall;
+        single.load                           = nsp::facts_load(single);
+        const auto kept_single =
+            ninferno::product::served_load(single, single.overall.config, false, true);
+        failures += check(!kept_single.one_configuration && kept_single.load == single.load,
+                          "one configuration as every choice: its own table");
+        auto fallback                           = subject;
+        nsp::Choice fit                         = p.non_thinking;
+        fallback.resolved->profile.fit_fallback = fit;
+        const auto via_fit = ninferno::product::served_fit_fallback(fallback, false);
+        failures += check(via_fit && !via_fit->load_one_configuration,
+                          "the fit fallback's step keeps its table");
     }
     // Every step that serves a profile carries its table's basis (the plan reports it): the
     // profile's choice, its fit fallback and a shallower draft alike.

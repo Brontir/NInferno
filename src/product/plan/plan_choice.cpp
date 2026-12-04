@@ -135,8 +135,7 @@ Json candidate_json(const choice::Candidate& c) {
 DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask) {
     DrafterAxis out;
     if (!subject.resolved || subject.resolved->profile.disabled) { return out; }
-    const bool per_request       = per_request_of(ask, &subject);
-    const auto base              = served_speculation(subject, ask.thinking, per_request);
+    const auto base = served_speculation(subject, ask.thinking, per_request_of(ask, &subject));
     const spec::Profile& profile = subject.resolved->profile;
     std::set<spec::Mode> modes;
     for (const spec::Measurement& m : profile.measurements) {
@@ -161,7 +160,10 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
     for (const spec::Mode mode : modes) {
         const SpeculationSubject one = subject_of_mode(subject, mode);
         const spec::Profile& p       = one.resolved->profile;
-        const auto served            = served_speculation(one, ask.thinking, per_request);
+        // Per request or not as the server of this mode decides it (its own profile's
+        // per_request_pays), which may differ from the root subject's.
+        const bool per_request = per_request_of(ask, &one);
+        const auto served      = served_speculation(one, ask.thinking, per_request);
         if (!served || served->engine.backend == SpeculativeBackend::None ||
             served->menu.mode != mode) {
             continue;
@@ -187,8 +189,23 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         const bool thinking = split ? !ask.thinking : ask.thinking;
         // The table the server runs (served_load, as served_speculation's engine.load): without a
         // per-request choice, the primary's on every group of sections its requests decode.
-        const std::vector<spec::LoadBound> load =
-            served_load(p, served->menu.primary.config, per_request, ask.thinking).load;
+        const ServedLoad table =
+            served_load(p, served->menu.primary.config, per_request, ask.thinking);
+        const std::vector<spec::LoadBound>& load = table.load;
+        // A bounded depth's gain: the choice's sections' (per choice), or, where the table judges
+        // one configuration on every group of sections its requests decode, the worst group's,
+        // as that table weighs it (spec::facts_load_one).
+        const auto gain_at = [&](const spec::SpecConfig& at) -> std::optional<double> {
+            if (!table.one_configuration) { return spec::measured_gain(p, at, thinking); }
+            std::optional<double> worst;
+            for (const bool group : {true, false}) {
+                if (group && !ask.thinking) { continue; }
+                if (const auto g = spec::measured_gain(p, at, group)) {
+                    worst = worst ? std::min(*worst, *g) : *g;
+                }
+            }
+            return worst;
+        };
         for (const spec::LoadBound& bound : load) {
             if (bound.depth == 0) {
                 option.plain_from_streams = static_cast<std::uint32_t>(bound.lanes);
@@ -199,8 +216,9 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
             const std::int32_t depth = std::min(bound.depth, c.config.k);
             spec::SpecConfig at      = c.config;
             at.k                     = depth;
-            const auto gain          = depth == c.config.k ? std::optional<double>(option.speedup)
-                                                           : spec::measured_gain(p, at, thinking);
+            const auto gain          = depth == c.config.k && !table.one_configuration
+                                           ? std::optional<double>(option.speedup)
+                                           : gain_at(at);
             // A DFlash bound's draft width is not a configuration of its own: the depth's gain at
             // one request's width stands for it (a ceiling, as the load's verify is).
             option.load.push_back({.streams  = static_cast<std::uint32_t>(bound.lanes),

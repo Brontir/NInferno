@@ -859,10 +859,38 @@ ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& pri
                        bool per_request, std::optional<bool> thinking) {
     ServedLoad out{.load = profile.load};
     if (per_request || !thinking || profile.load_basis != "facts") { return out; }
+    // This release: DFlash and DFlash2 only. An MTP default's one table moves Nemotron's lab
+    // pairs (17, 22) where no grid judges it (DECISIONS 109).
+    if (primary.mode != spec::Mode::DFlash && primary.mode != spec::Mode::DFlash2) { return out; }
+    // A profile whose every choice the Engine runs is one configuration already (subject_of_mode's
+    // fit fallback of another drafter, as served_fit_fallback's): its table bounds that
+    // configuration alone, as the fit fallback's own step keeps it.
+    const spec::ServedChoices runs_all = spec::engine_runs(profile);
+    bool one_already                   = true;
+    for (const spec::Choice* c : {&runs_all.overall, &runs_all.thinking, &runs_all.non_thinking}) {
+        if (c->config.enabled() && c->config != primary) { one_already = false; }
+    }
+    if (one_already) { return out; }
     spec::Choice runs;
     runs.config = primary;
     if (auto one = spec::facts_load_one(profile, runs, *thinking)) {
-        out.load              = std::move(*one);
+        // Never deeper than the profile's table at any count (this release): the one table is
+        // measured to shallow the 35B's (r1297 grids); where it would deepen (the 9B-MTP GGUF's
+        // GA106 and GB202 pairs, 2:3 -> 2:7), the closest grid (RTX 3060, 9B) measured depth 3
+        // 12 % faster at C2 than depth 7 (DECISIONS 109).
+        const auto depth_at = [&](const std::vector<spec::LoadBound>& table, std::int32_t streams) {
+            std::int32_t depth = primary.k;
+            for (const spec::LoadBound& bound : table) {
+                if (bound.lanes <= streams) { depth = std::min(depth, bound.depth); }
+            }
+            return depth;
+        };
+        std::vector<std::int32_t> depths;
+        for (std::int32_t streams = 2; streams <= spec::kPricedStreams + 1; ++streams) {
+            depths.push_back(std::min(depth_at(*one, streams), depth_at(profile.load, streams)));
+            if (depths.back() == 0) { break; }
+        }
+        out.load              = spec::clipped_load(depths);
         out.one_configuration = true;
     }
     return out;
