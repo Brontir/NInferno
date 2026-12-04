@@ -276,10 +276,9 @@ int expect_pair_refused(int query_heads, int key_heads) {
     try {
         ops::rmsnorm_rope(positions, q_weight, k_weight, q, k, nullptr);
     } catch (const std::invalid_argument&) { return 0; }
-    std::cerr << "rmsnorm_rope pair " << query_heads << "/" << key_heads
-              << " was not refused
-                 ";
-        return 1;
+    std::cerr << "rmsnorm_rope pair " << query_heads << "/" << key_heads << " was not refused"
+              << std::endl;
+    return 1;
 }
 
 int run_single_case(int tokens, int first_position, std::uint32_t seed, bool graph = false) {
