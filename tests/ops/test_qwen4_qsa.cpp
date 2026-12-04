@@ -391,9 +391,8 @@ struct Fixture {
         DeviceArena arena(
             ops::qwen4_qsa_selection_bytes(max_keys, width, batch) +
             ops::qwen4_qsa_sparse_attention_workspace_bytes(max_keys, width, batch, execution) +
-            ops::causal_softmax_attention_workspace_capacity_bytes(
-                {256, 16, 2}, KvCacheStorage::BFloat16, {1, std::uint32_t(max_keys)}, batch, width,
-                width, execution) +
+            ops::qwen4_qsa_masked_attention_workspace_bytes(c.storage, {1, std::uint32_t(max_keys)},
+                                                            width, batch, execution) +
             (1 << 20));
         const auto selection = ops::qwen4_qsa_allocate_selection(arena, max_keys, width, batch);
         ops::qwen4_qsa_index_select(query, rows, cache, selection, stream);
@@ -407,7 +406,7 @@ struct Fixture {
         Tensor out_sparse(d_out_sparse.p, DType::BF16, {kD, kHq, width, batch});
         Tensor out_masked(d_out_masked.p, DType::BF16, {kD, kHq, width, batch});
         const bool run_sparse = width <= ops::kQwen4QsaMaxSparseRows;
-        const bool run_masked = c.storage == KvCacheStorage::BFloat16;
+        const bool run_masked = true;
         if (run_sparse)
             ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, selection, kv_view(), arena,
                                             out_sparse, execution, c.gate ? &gt : nullptr);
@@ -422,18 +421,14 @@ struct Fixture {
             const int pools = max_keys / 4, blocks = pools + 1;
             return std::array<int, 3>{pools, blocks, (blocks + 31) / 32};
         }();
-        const int pools = e[0], blocks = e[1], words = e[2];
+        const int pools = e[0], words = e[2];
         auto h_query = from_device<float>(d_query.p, std::size_t(batch) * width * 512);
         auto h_pooled =
             from_device<std::uint16_t>(d_pooled.p, std::size_t(128) * 16 * physical_pages);
-        auto h_scores = from_device<float>(selection.scores.data,
-                                           std::size_t(std::max(pools, 1)) * width * batch);
-        auto h_bits   = from_device<std::uint32_t>(selection.row_blocks.data,
-                                                   std::size_t(words) * width * batch);
-        auto h_brows =
-            from_device<std::uint32_t>(selection.block_rows.data, std::size_t(blocks) * batch);
-        auto h_union =
-            from_device<std::int32_t>(selection.union_blocks.data, std::size_t(blocks) * batch);
+        auto h_scores                = from_device<float>(selection.scores.data,
+                                                          std::size_t(std::max(pools, 1)) * width * batch);
+        auto h_bits                  = from_device<std::uint32_t>(selection.row_blocks.data,
+                                                                  std::size_t(words) * width * batch);
         auto h_ucount                = from_device<std::int32_t>(selection.union_count.data, batch);
         const std::size_t vectors    = std::size_t(kPage) * kHkv * physical_pages;
         const std::size_t code_bytes = c.storage == KvCacheStorage::BFloat16 ? 2 : 1;
@@ -520,11 +515,6 @@ struct Fixture {
                             check(std::abs(oscores[j] - t) <= 2e-2,
                                   label + ": pool taken far from the threshold");
                 }
-                // Row masks and union.
-                if (width <= ops::kQwen4QsaMaxSparseRows)
-                    for (int j : expect)
-                        check((h_brows[std::size_t(b) * blocks + j] >> i) & 1U,
-                              label + ": block row mask");
                 // FP64 attention over J(r) of the kernel's selection.
                 const auto keys = oq::visible_keys(rank, std::vector<int>(got.begin(), got.end()));
                 const bool rotate = c.storage != KvCacheStorage::BFloat16;
@@ -563,16 +553,16 @@ struct Fixture {
                     }
                 }
             }
-            // The union: every block some live row attends, ascending, once.
-            if (width <= ops::kQwen4QsaMaxSparseRows) {
-                std::vector<int> expect_union;
-                for (int j = 0; j < blocks; ++j)
-                    if (h_brows[std::size_t(b) * blocks + j]) expect_union.push_back(j);
-                check(h_ucount[b] == int(expect_union.size()), label + ": union count");
-                for (std::size_t x = 0; x < expect_union.size() && x < std::size_t(h_ucount[b]);
-                     ++x)
-                    check(h_union[std::size_t(b) * blocks + x] == expect_union[x],
-                          label + ": union list");
+            // The union size the sparse attention reports: the blocks some live row attends.
+            if (run_sparse) {
+                int expect_union = 0;
+                for (int w = 0; w < words; ++w) {
+                    std::uint32_t u = 0;
+                    for (int i = 0; i < valid[b]; ++i)
+                        u |= h_bits[(std::size_t(b) * width + i) * words + w];
+                    expect_union += std::popcount(u);
+                }
+                check(h_ucount[b] == expect_union, label + ": union count");
             }
         }
         // Outputs of live rows (in the order att_ref was built), zeros of inert rows.
@@ -746,7 +736,15 @@ void bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionV
     const float t_sparse = time([&] {
         ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
     });
-    float t_masked       = 0;
+    // The decode chain as one graph, as a round runs it.
+    const float t_chain = time([&] {
+        ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
+                                     Tensor(d_ik.p, DType::BF16, {128, width, 1}), f.norms(), rows,
+                                     cache, query, execution.stream);
+        ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream);
+        ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
+    });
+    float t_masked      = 0;
     if (storage == KvCacheStorage::BFloat16)
         t_masked = time([&] {
             ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, sel, f.kv_view(), env, arena, out,
@@ -763,10 +761,10 @@ void bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionV
                        : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
                                                                   : "int8";
     std::printf("bench %s ctx %6d T %2d: union %5d blocks (%5.2f x one row) | prepare %6.1f us "
-                "select %6.1f us sparse %6.1f us masked %6.1f us | QSA total %6.1f us | dense "
+                "select %6.1f us sparse %6.1f us masked %6.1f us | QSA chain %6.1f us | dense "
                 "%6.1f us\n",
                 name, context, width, u, u / 513.0, t_prepare, t_select, t_sparse, t_masked,
-                t_prepare + t_select + t_sparse, t_dense);
+                t_chain, t_dense);
 }
 
 } // namespace
@@ -847,6 +845,22 @@ int main(int argc, char** argv) {
         c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
+        // Quantized prefill through the masked op (16-row chunks): a partial last chunk, an inert
+        // tail of the second sequence and the gate.
+        for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
+            c.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "int8") +
+                     "_prefill_ctx3000_T45_B2";
+            c.width    = 45;
+            c.contexts = {3000, 2100};
+            c.valid    = {45, 21};
+            c.storage  = storage;
+            c.gate     = true;
+            c.seed     = seed++;
+            cases.push_back(c);
+        }
+        c.valid    = {};
+        c.storage  = KvCacheStorage::BFloat16;
+        c.gate     = false;
         c.name     = "prefill_ctx4500_T300_B1";
         c.width    = 300;
         c.contexts = {4500};

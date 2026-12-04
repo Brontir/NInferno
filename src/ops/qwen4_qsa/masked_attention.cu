@@ -7,10 +7,12 @@
 #include "core/device.h"
 #include "ops/kv_cache/append/launch.h"
 #include "ops/qwen4_qsa/rows.h"
+#include "ops/qwen4_qsa/sparse_attention.h"
 #include "ops/softmax_attention/common/key_block_mask.h"
 #include "ops/softmax_attention/dense/causal_cache/bf16/plan.h"
 #include "ops/softmax_attention/dense/causal_cache/bf16/template_launch.cuh"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -47,8 +49,72 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvReadView cache,
     }
 }
 
+constexpr int kChunk = kQwen4QsaMaxSparseRows;
+
+// FP8 / INT8 KV (the dense kernels take no key mask there): the rows' K/V appended once, then the
+// union-sparse attention over column chunks of 16 rows of each sequence, from the same selection.
+void quantized_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
+                                const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,
+                                const PagedKVBatchLayerView& cache, WorkspaceArena& workspace,
+                                Tensor& out, DeviceExecutionView execution, const Tensor* gate) {
+    constexpr const char* op = "qwen4_qsa_masked_attention";
+    const int width = q.ne[2], batch = q.ne[3];
+    if (q.dtype != DType::BF16 || k.dtype != DType::BF16 || v.dtype != DType::BF16 ||
+        out.dtype != DType::BF16 || cache.head_dim != 256 || cache.num_kv_heads != 2 ||
+        (gate && gate->dtype != DType::BF16))
+        throw std::invalid_argument(std::string(op) + ": invalid operands");
+    require_shape(q, 256, 16, width, batch, op, "q");
+    require_shape(out, 256, 16, width, batch, op, "out");
+    require_shape(k, 256, 2, width, batch, op, "k");
+    require_shape(v, 256, 2, width, batch, op, "v");
+    require_contiguous_nonnull(q, op, "q");
+    require_contiguous_nonnull(out, op, "out");
+    if (gate) {
+        require_shape(*gate, 256, 16, width, batch, op, "gate");
+        require_contiguous_nonnull(*gate, op, "gate");
+    }
+    const auto all = rows_view(rows, width, batch, op);
+    const auto s   = selection_view(selection, width, batch, op);
+    kv_cache_append_batch_launch(k, v, rows.positions, rows.valid_columns, rows.table_rows, cache,
+                                 execution.stream);
+    auto scope     = workspace.scope();
+    auto* count    = static_cast<std::int32_t*>(workspace.alloc(DType::I32, {1}).data);
+    const auto* qp = static_cast<const __nv_bfloat16*>(q.data);
+    auto* op_out   = static_cast<__nv_bfloat16*>(out.data);
+    const auto* gp = gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr;
+    for (int b = 0; b < batch; ++b)
+        for (int c0 = 0; c0 < width; c0 += kChunk) {
+            auto inner            = workspace.scope();
+            RowsView r            = all;
+            r.width               = std::min(kChunk, width - c0);
+            r.batch               = 1;
+            r.column0             = c0;
+            r.positions           = all.positions + b * width + c0;
+            r.valid               = all.valid ? all.valid + b : nullptr;
+            r.table_rows          = all.table_rows + b;
+            const std::int64_t at = (std::int64_t(b) * width + c0) * 16 * 256;
+            sparse_attention_cached(qp + at, r,
+                                    s.row_blocks + (std::int64_t(b) * width + c0) * s.words,
+                                    s.words, count, selection.max_keys, cache, workspace,
+                                    gp ? gp + at : nullptr, op_out + at, execution);
+        }
+}
+
 } // namespace
 } // namespace detail::qsa
+
+std::size_t qwen4_qsa_masked_attention_workspace_bytes(KvCacheStorage storage,
+                                                       CausalAttentionExecutionEnvelope envelope,
+                                                       std::int32_t width, std::int32_t batch,
+                                                       DeviceExecutionView execution) {
+    if (storage != KvCacheStorage::BFloat16)
+        return 256 + detail::qsa::sparse_attention_cached_bytes(
+                         static_cast<std::int32_t>(envelope.max_visible_keys),
+                         std::min(width, kQwen4QsaMaxSparseRows), 1, execution);
+    if (width > 256) return 0; // the tiled kernels take no workspace
+    return causal_softmax_attention_workspace_capacity_bytes({256, 16, 2}, storage, envelope, batch,
+                                                             width, width, execution);
+}
 
 void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                 const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,
@@ -60,8 +126,11 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     using namespace detail::qsa;
     constexpr const char* op = "qwen4_qsa_masked_attention";
     const int width = q.ne[2], batch = q.ne[3];
-    if (cache.storage != KvCacheStorage::BFloat16)
-        throw std::invalid_argument(std::string(op) + ": BFloat16 KV storage only");
+    if (cache.storage != KvCacheStorage::BFloat16) {
+        quantized_masked_attention(q, k, v, rows, selection, cache, workspace, out, execution,
+                                   gate);
+        return;
+    }
     if (invariant_routes_active())
         throw std::invalid_argument(std::string(op) + ": not under the invariant route profile");
     (void)rows_view(rows, width, batch, op);

@@ -25,15 +25,14 @@ struct RowsView {
     int width;
     int batch;
     int axes;
+    // A view of columns [column0, column0 + width) of a wider call (valid counts that call's rows).
+    int column0 = 0;
 };
 
 struct SelectionView {
     float* scores;
     std::uint32_t* row_blocks;
-    std::uint32_t* block_rows;
-    std::int32_t* union_blocks;
     std::int32_t* union_count;
-    std::int32_t* tickets;
     int pools;
     int blocks;
     int words;
@@ -53,7 +52,7 @@ inline SelectionExtent selection_extent(std::int32_t max_keys) {
 
 #ifdef __CUDACC__
 __device__ __forceinline__ int live_rows(const RowsView& rows, int b) {
-    return rows.valid ? rows.valid[b] : rows.width;
+    return rows.valid ? max(0, min(rows.width, rows.valid[b] - rows.column0)) : rows.width;
 }
 
 __device__ __forceinline__ int rope_position(const RowsView& rows, int i, int b, int axis) {
@@ -85,7 +84,8 @@ inline RowsView rows_view(const Qwen4QsaRows& rows, int width, int batch, const 
             static_cast<const std::int32_t*>(rows.table_rows.data),
             width,
             batch,
-            axes};
+            axes,
+            0};
 }
 
 inline SelectionView selection_view(const Qwen4QsaSelection& s, int width, int batch,
@@ -93,16 +93,10 @@ inline SelectionView selection_view(const Qwen4QsaSelection& s, int width, int b
     const auto extent = selection_extent(s.max_keys);
     require_shape(s.scores, extent.pools > 0 ? extent.pools : 1, width, batch, 1, op, "scores");
     require_shape(s.row_blocks, extent.words, width, batch, 1, op, "row blocks");
-    require_shape(s.block_rows, extent.blocks, batch, 1, 1, op, "block rows");
-    require_shape(s.union_blocks, extent.blocks, batch, 1, 1, op, "union blocks");
     require_shape(s.union_count, batch, 1, 1, 1, op, "union count");
-    require_shape(s.tickets, batch, 1, 1, 1, op, "tickets");
     return {static_cast<float*>(s.scores.data),
             static_cast<std::uint32_t*>(s.row_blocks.data),
-            static_cast<std::uint32_t*>(s.block_rows.data),
-            static_cast<std::int32_t*>(s.union_blocks.data),
             static_cast<std::int32_t*>(s.union_count.data),
-            static_cast<std::int32_t*>(s.tickets.data),
             extent.pools,
             extent.blocks,
             extent.words};

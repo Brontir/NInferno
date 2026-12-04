@@ -113,11 +113,10 @@ A call (a decode/verify round of W rows per sequence, or a prefill chunk) runs:
    rows complete, written to their pooled slots. A pool's members come from the tail (committed
    ranks) and from this call's raw keys.
 2. `qwen4_qsa_index_select`: the scores of every visible pool for every row (the pooled keys are
-   read once for all rows of a sequence), the per-row top 512 and the selection in two forms:
-   a per-row bitmap over 4-key blocks and per sequence the union of the rows' blocks with a
-   row mask per block.
-3. attention: `qwen4_qsa_sparse_attention` (decode and verify, W <= 16: the union-sparse kernel)
-   or `qwen4_qsa_masked_attention` (any W, prefill: the dense kernels with the block bitmap).
+   read once for all rows of a sequence), the per-row top 512 and the selection as a per-row
+   bitmap over 4-key blocks.
+3. attention: `qwen4_qsa_sparse_attention` (decode and verify, W <= 16: the union-sparse kernel
+   forms the union of the rows' blocks itself) or `qwen4_qsa_masked_attention` (any W, prefill).
 4. after acceptance, `qwen4_qsa_commit` (one launch for every QSA layer): the tail becomes the
    committed tokens of the new incomplete pool.
 
@@ -145,6 +144,20 @@ See the header for exact shapes. Per QSA layer and sequence at context N (n_pool
 Dense attention reads N x 2 x 1 KB = 64 MB at 32K (BF16 KV); the selected set of one row is
 2051 keys, 4.2 MB.
 
+Measured on RTX 4070 Ti (sm_89), B = 1, cold L2 (128 MB flush before each call), CUDA Graph
+timing, microseconds. "QSA chain" = prepare + select + sparse attention (with append); "dense" =
+`causal_softmax_attention` over all N keys.
+
+| BF16 KV | T = 1 QSA / dense | T = 4 | T = 8 |
+|---|---|---|---|
+| 4K | 42.0 / 34.7 | 42.4 / 39.1 | 49.6 / 45.5 |
+| 8K | 41.5 / 59.3 | 44.1 / 63.4 | 51.2 / 69.1 |
+| 32K | 49.8 / 206.7 | 53.0 / 211.6 | 65.3 / 217.4 |
+
+FP8 KV at 32K: 53 / 119 (T = 1), 71 / 135 (T = 8). At 4K the chain is latency-bound (four
+launches, about 8 us each at least); the integrator may keep the dense attention there (section
+7: the QSA set is dense up to 2051 keys; above it the selection must run).
+
 ## 7. Integration notes
 
 - The pooled plane is one more page-major plane of the Main Text KV pool: BF16, leading extent
@@ -157,11 +170,14 @@ Dense attention reads N x 2 x 1 KB = 64 MB at 32K (BF16 KV); the selected set of
   rmsnorm + IMRoPE path). After acceptance, one `qwen4_qsa_commit` for all 11 layers with the
   rows' raw keys of each layer (kept from k_proj until the commit).
 - Workspace: `qwen4_qsa_selection_bytes` (the selection must live until the attention ran),
-  plus `qwen4_qsa_sparse_attention_workspace_bytes` or, for `qwen4_qsa_masked_attention` in its
-  grouped widths (W <= 256), `causal_softmax_attention_workspace_capacity_bytes` of the same
-  envelope (BFloat16 storage, 16/2).
+  plus `qwen4_qsa_sparse_attention_workspace_bytes` or
+  `qwen4_qsa_masked_attention_workspace_bytes`.
+- KV storage per path: `qwen4_qsa_sparse_attention` (W <= 16) takes BFloat16, Fp8E4M3Row256 and
+  Int8Group64. `qwen4_qsa_masked_attention` (any W) takes the same three: BFloat16 runs the dense
+  kernels with the bitmap as a key mask; FP8 / INT8 run the union-sparse kernel over 16-row column
+  chunks (slower for long prefill chunks, correct). Rows with r + 1 <= 2051 may use the plain
+  `causal_softmax_attention` with any storage.
 - The selection's `max_keys` bounds r + 1 of every live row (the envelope's max visible keys).
 - With every row at r + 1 <= 2051 the selection is all keys and the dense attention gives the same
   result; the QSA path may be skipped there.
-- `qwen4_qsa_masked_attention` refuses the invariant route profile and quantized KV for now:
-  prefill with FP8 / INT8 KV has no masked kernel yet.
+- `qwen4_qsa_masked_attention` with BFloat16 storage refuses the invariant route profile.
