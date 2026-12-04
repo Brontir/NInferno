@@ -15,6 +15,7 @@
 // Prefill (T > 16): entry_norm_kernel (R', 1/rms, BF16 xn), linear(down), lo_inject_kernel,
 // linear(up), gate_mix_kernel.
 #include "ninferno/ops/qwen4_hc.h"
+#include "ops/qwen4_hc/qwen4_hc_forms.h"
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
@@ -1487,21 +1488,22 @@ std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden, const Weight& down
     const DecodeSizes d =
         decode_sizes(hidden, n, std::min<int>(max_tokens, kQwen4HcFusedMaxTokens));
     std::size_t bytes = d.part + d.ss + d.lo + d.rstd + d.tickets + kSlack;
-    if (max_tokens > kQwen4HcFusedMaxTokens) {
-        const PrefillSizes p = prefill_sizes(hidden, n, max_tokens);
-        const std::size_t lin =
-            std::max(linear_workspace_capacity_bytes(down.qtype, down.n, down.k, policy,
-                                                     kQwen4HcFusedMaxTokens + 1, max_tokens),
-                     linear_workspace_capacity_bytes(up.qtype, up.n, up.k, policy,
-                                                     kQwen4HcFusedMaxTokens + 1, max_tokens));
+    {
+        // the unfused form at any width (detail::qwen4_hc_form decides it per width)
+        const PrefillSizes p  = prefill_sizes(hidden, n, max_tokens);
+        const std::size_t lin = std::max(
+            linear_workspace_capacity_bytes(down.qtype, down.n, down.k, policy, 1, max_tokens),
+            linear_workspace_capacity_bytes(up.qtype, up.n, up.k, policy, 1, max_tokens));
         bytes = std::max(bytes, p.xn + p.y + p.lo + p.gate + p.rstd + lin + kSlack);
     }
     return bytes;
 }
 
-void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,
-                  LinearPolicy policy, Qwen4HcMixOutputs& out, WorkspaceArena& workspace,
-                  cudaStream_t stream) {
+namespace detail {
+
+void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
+                       const Qwen4HcMixWeights& weights, float eps, LinearPolicy policy,
+                       Qwen4HcMixOutputs& out, WorkspaceArena& workspace, cudaStream_t stream) {
     int hidden = 0, tokens = 0, inject_rows = 0;
     check_mix(entry, weights, out, hidden, tokens, inject_rows);
     const Fmt fd       = weight_fmt(weights.down, "qwen4_hc_mix", "down");
@@ -1515,7 +1517,9 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
     const auto* gamma  = static_cast<const float*>(weights.gamma.data);
     auto scope         = workspace.scope();
 
-    if (tokens <= kQwen4HcFusedMaxTokens) {
+    need(form == Qwen4HcForm::Unfused || tokens <= kQwen4HcFusedMaxTokens, "qwen4_hc_mix",
+         "the fused form takes at most 16 columns");
+    if (form == Qwen4HcForm::Fused) {
         const DecodeSizes z = decode_sizes(hidden, weights.down.n, tokens);
         const int tb        = token_bucket(tokens);
         const int rgs       = (weights.down.n + kDownRows - 1) / kDownRows;
@@ -1605,6 +1609,27 @@ void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weig
         static_cast<const __nv_bfloat16*>(gate.data), hidden,
         static_cast<__nv_bfloat16*>(out.mixed.data));
     CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace detail
+
+// The form by width, one table for every architecture class: the fused kernels up to their 16
+// columns, the unfused form beyond. Measured (ninferno_qwen4_hc_bench, 83-mix graph chain, Q8_0,
+// us a mix, fused / unfused with its elementwise kernels): RTX 5090 (sm_120a) T 1 / 2 / 4 / 8 / 16
+// 6.86 / 7.30 / 7.60 / 9.15 / 15.4 against 18.4 / 18.6 / 18.9 / 19.2 / 20.8. RTX 4090 (sm_89, no
+// programmatic launch, no clusters) fused 11.7 / 12.4 / 12.8 / 14.3 / 21.4 against the two
+// linear() calls alone 9.5 / 11.9 / 13.8 / 17.1 / 13.8; the unfused form's three elementwise
+// launches add 10-11 us on the 5090, so it stays behind there too (not measured on sm_89 with
+// them; sm_86 is taken as sm_89).
+detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
+    return tokens <= kQwen4HcFusedMaxTokens ? Qwen4HcForm::Fused : Qwen4HcForm::Unfused;
+}
+
+void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,
+                  LinearPolicy policy, Qwen4HcMixOutputs& out, WorkspaceArena& workspace,
+                  cudaStream_t stream) {
+    detail::qwen4_hc_mix_form(detail::qwen4_hc_form(out.mixed.ne[1]), entry, weights, eps, policy,
+                              out, workspace, stream);
 }
 
 void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Tensor& inject,

@@ -1437,3 +1437,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     6.0) are not met. The binding term is serial latency after each programmatic wait (an L2 load
     of the previous kernel's output at the loaded bus, the MMAs, the reduction, the hop), about
     3.5 us a kernel against a 1.35 us weight stream; the weight bytes are not the bound.
+  - Per-width form (fused against linear(down) + linear(up) with the entry/norm, SiLU and gate-mix
+    kernels; same chain; `--form`): RTX 5090 fused 6.86 / 7.30 / 7.60 / 9.15 / 15.4 against
+    unfused 18.4 / 18.6 / 18.9 / 19.2 / 20.8 at T 1 / 2 / 4 / 8 / 16. Fused at every T <= 16 on
+    every class (detail::qwen4_hc_form); sm_89 measured fused and the linears alone only (above).
