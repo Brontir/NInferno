@@ -8,6 +8,7 @@
 #include "ninferno/ops/sigmoid_mul.h"
 
 #include "core/device.h"
+#include "core/per_device.h"
 #include "ops/common/math.cuh"
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
@@ -50,8 +51,8 @@ struct UnionView {
     int stride;
 };
 
-// The split law, shared by the kernel and the merge: at least max(2, V) tiles a split, so the
-// partial stores (8 KB per row and split) stay at most a quarter of the KV bytes a split reads.
+// The split law, shared by the kernel and the merge: at least max(1, V / 4) tiles a split, so the
+// partial stores (8 KB per row and split) stay at most the KV bytes (32 KB a tile) a split reads.
 struct SplitRange {
     int live_splits, begin, end;
 };
@@ -60,7 +61,7 @@ __device__ __forceinline__ SplitRange split_range(int union_count, int live, int
                                                   int split) {
     const int tiles = (union_count + kTileBlocks - 1) / kTileBlocks;
     if (tiles == 0) return {0, 0, 0};
-    const int min_tiles = max(2, live);
+    const int min_tiles = max(1, live / 4);
     const int splits    = min(split_cap, (tiles + min_tiles - 1) / min_tiles);
     const int per       = (tiles + splits - 1) / splits;
     const int begin     = split * per;
@@ -87,6 +88,23 @@ __global__ void __launch_bounds__(kHeadDim)
     out[row * kHeadDim + d] = __float2bfloat16_rn(x[d] * 0.0625F);
 }
 
+// K/V tile stages: two on cp.async builds (the next tile lands while this one computes), one on
+// sm_70/75 (synchronous copies; Turing's 64 KB of shared memory a block).
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 80
+inline constexpr int kStages = 1;
+#else
+inline constexpr int kStages = 2;
+#endif
+// The tile metadata (block, row mask, page) of this many tiles is staged at once, in a ring of
+// two chunks (the next chunk lands while the last tile of this one still reads its own).
+inline constexpr int kMetaTiles = 32;
+
+template <class Codec>
+constexpr int sparse_shared_bytes() {
+    return kStages * kTileKeys * kHeadDim * 4 + 3 * 2 * kMetaTiles * kTileBlocks * 4 +
+           kStages * static_cast<int>(sizeof(typename Codec::Shared));
+}
+
 template <int RowGroups, int WarpsD, class Codec>
 __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     qsa_sparse_kernel(const __nv_bfloat16* __restrict__ q, Codec codec, RowsView rows,
@@ -95,12 +113,14 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     constexpr int DCols = kHeadDim / WarpsD, PVNt = DCols / 8;
     constexpr int QKNt = kTileKeys / 8, QKKs = kHeadDim / 16, PVKs = kTileKeys / 16;
     constexpr bool kQInRegisters = WarpsD >= 2;
-    __shared__ __align__(128) __nv_bfloat16 k_s[kTileKeys * kHeadDim];
-    __shared__ __align__(128) __half v_s[kTileKeys * kHeadDim];
-    __shared__ typename Codec::Shared codec_s;
-    __shared__ std::uint32_t mask_s[kTileBlocks];
-    __shared__ int block_s[kTileBlocks];
-    __shared__ int page_s[kTileBlocks];
+    using Shared                 = typename Codec::Shared;
+    extern __shared__ __align__(128) unsigned char sparse_smem[];
+    auto* k_stage = reinterpret_cast<__nv_bfloat16*>(sparse_smem); // [kStages][32 * 256]
+    auto* v_stage = reinterpret_cast<__half*>(k_stage + kStages * kTileKeys * kHeadDim);
+    auto* block_m = reinterpret_cast<int*>(v_stage + kStages * kTileKeys * kHeadDim);
+    auto* page_m  = block_m + 2 * kMetaTiles * kTileBlocks;
+    auto* mask_m  = reinterpret_cast<std::uint32_t*>(page_m + 2 * kMetaTiles * kTileBlocks);
+    auto* codec_s = reinterpret_cast<Shared*>(mask_m + 2 * kMetaTiles * kTileBlocks);
 
     const int kvh = blockIdx.x, split = blockIdx.y, b = blockIdx.z;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -110,7 +130,37 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     const int count  = uni.count[b];
     const auto range = split_range(count, live, split_cap, split);
     if (range.begin >= range.end) return;
+    const std::int32_t* table =
+        codec.tables + static_cast<std::int64_t>(rows.table_rows[b]) * codec.table_stride;
+    const std::int32_t* blocks = uni.blocks + static_cast<std::int64_t>(b) * uni.stride;
+    const std::uint32_t* masks = uni.rows + static_cast<std::int64_t>(b) * uni.stride;
 
+    // Metadata of tiles [from, from + kMetaTiles) of the range.
+    const auto meta_at = [&](int tile) {
+        return (tile - range.begin) % (2 * kMetaTiles) * kTileBlocks;
+    };
+    const auto stage_metadata = [&](int from) {
+        for (int e = tid; e < kMetaTiles * kTileBlocks; e += Threads) {
+            const int at   = from * kTileBlocks + e;
+            const int j    = at < min(count, range.end * kTileBlocks) ? __ldg(blocks + at) : -1;
+            const int slot = meta_at(from) + e;
+            block_m[slot]  = j;
+            page_m[slot]   = j >= 0 ? __ldg(table + j / kPagePools) : 0;
+            mask_m[slot]   = j >= 0 ? __ldg(masks + j) : 0U;
+        }
+        __syncthreads();
+    };
+    const auto issue = [&](int tile) {
+        const int stage = (tile - range.begin) % kStages;
+        codec.issue(codec_s[stage], k_stage + stage * kTileKeys * kHeadDim,
+                    v_stage + stage * kTileKeys * kHeadDim, block_m + meta_at(tile),
+                    page_m + meta_at(tile), kvh, tid, Threads);
+        cp_commit();
+    };
+    stage_metadata(range.begin);
+    issue(range.begin);
+
+    // Q while the first tile is in flight.
     const int rg = warp / WarpsD, wd = warp % WarpsD, d0 = wd * DCols;
     const int tok[2]       = {2 * rg, 2 * rg + 1};
     const bool tok_live[2] = {tok[0] < live, tok[1] < live};
@@ -140,22 +190,25 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     for (int n = 0; n < PVNt; ++n) acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0F;
     float row_max[2] = {-INFINITY, -INFINITY}, row_sum[2] = {0.0F, 0.0F};
     const int last_rank[2] = {first + tok[0], first + tok[1]};
-    const std::int32_t* table =
-        codec.tables + static_cast<std::int64_t>(rows.table_rows[b]) * codec.table_stride;
-    const std::int32_t* blocks = uni.blocks + static_cast<std::int64_t>(b) * uni.stride;
-    const std::uint32_t* masks = uni.rows + static_cast<std::int64_t>(b) * uni.stride;
 
     for (int tile = range.begin; tile < range.end; ++tile) {
-        if (tid < kTileBlocks) {
-            const int e  = tile * kTileBlocks + tid;
-            const int j  = e < count ? blocks[e] : -1;
-            block_s[tid] = j;
-            mask_s[tid]  = j >= 0 ? masks[j] : 0U;
-            page_s[tid]  = j >= 0 ? table[j / kPagePools] : 0;
+        const int stage = (tile - range.begin) % kStages;
+        const bool next = tile + 1 < range.end;
+        if (next && (tile + 1 - range.begin) % kMetaTiles == 0) stage_metadata(tile + 1);
+        if constexpr (kStages > 1) {
+            if (next) issue(tile + 1);
+            if (next)
+                cp_wait<1>();
+            else
+                cp_wait<0>();
+        } else {
+            cp_wait<0>();
         }
         __syncthreads();
-        codec.load_tile(codec_s, k_s, v_s, block_s, page_s, kvh, tid, Threads);
-        __syncthreads();
+        const __nv_bfloat16* k_s    = k_stage + stage * kTileKeys * kHeadDim;
+        const __half* v_s           = v_stage + stage * kTileKeys * kHeadDim;
+        const int* block_s          = block_m + meta_at(tile);
+        const std::uint32_t* mask_s = mask_m + meta_at(tile);
 
         float s[QKNt][4];
 #pragma unroll
@@ -189,8 +242,8 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
                 const int key = n * 8 + 2 * lid + (e & 1), blk = key / kPool, half = e >> 1;
                 const int rank  = block_s[blk] * kPool + (key & (kPool - 1));
                 const bool keep = ((mask_s[blk] >> tok[half]) & 1U) && rank <= last_rank[half];
-                s[n][e]         = keep ? s[n][e] * codec.score_scale(codec_s, key) : -INFINITY;
-                tile_max[half]  = fmaxf(tile_max[half], s[n][e]);
+                s[n][e] = keep ? s[n][e] * codec.score_scale(codec_s[stage], key) : -INFINITY;
+                tile_max[half] = fmaxf(tile_max[half], s[n][e]);
             }
         float alpha[2];
 #pragma unroll
@@ -234,6 +287,9 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
                         pf[k][3], vf[0], vf[1]);
             }
         __syncthreads();
+        if constexpr (kStages == 1) {
+            if (next) issue(tile + 1);
+        }
     }
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
@@ -266,28 +322,46 @@ __global__ void __launch_bounds__(kHeadDim)
         out[o] = __float2bfloat16_rn(0.0F);
         return;
     }
+    // The splits' weights once in shared memory (at most kHeadDim splits), then the columns.
+    __shared__ float weight[kHeadDim];
+    __shared__ float maximum;
     const int splits = split_range(uni.count[b], live, split_cap, 0).live_splits;
-    float m          = -INFINITY;
-    for (int s = 0; s < splits; ++s) {
-        if (split_range(uni.count[b], live, split_cap, s).begin >=
-            split_range(uni.count[b], live, split_cap, s).end)
-            continue;
-        const std::int64_t pr =
-            ((static_cast<std::int64_t>(b) * split_cap + s) * width + i) * kQueryHeads + h;
-        if (partials.sum[pr] > 0.0F) m = fmaxf(m, partials.maximum[pr]);
+    const std::int64_t row0 =
+        (static_cast<std::int64_t>(b) * split_cap * width + i) * kQueryHeads + h;
+    const std::int64_t split_stride = static_cast<std::int64_t>(width) * kQueryHeads;
+    float m = -INFINITY, l = 0.0F;
+    if (d < splits) {
+        const auto r = split_range(uni.count[b], live, split_cap, d);
+        if (r.begin < r.end) {
+            l = partials.sum[row0 + d * split_stride];
+            if (l > 0.0F) m = partials.maximum[row0 + d * split_stride];
+        }
     }
-    float num = 0.0F, den = 0.0F;
-    for (int s = 0; s < splits; ++s) {
-        const auto r = split_range(uni.count[b], live, split_cap, s);
-        if (r.begin >= r.end) continue;
-        const std::int64_t pr =
-            ((static_cast<std::int64_t>(b) * split_cap + s) * width + i) * kQueryHeads + h;
-        const float l = partials.sum[pr];
-        if (!(l > 0.0F)) continue;
-        const float w = exp2f(partials.maximum[pr] - m);
-        den += w * l;
-        num += w * partials.acc[pr * kHeadDim + d];
+    float block_max = warp_max(m);
+    if ((d & 31) == 0) weight[d >> 5] = block_max;
+    __syncthreads();
+    if (d == 0) {
+        float x = -INFINITY;
+        for (int w = 0; w < kHeadDim / 32; ++w) x = fmaxf(x, weight[w]);
+        maximum = x;
     }
+    __syncthreads();
+    weight[d]            = l > 0.0F ? exp2f(m - maximum) : 0.0F;
+    const float den_part = weight[d] * l;
+    __syncthreads();
+    float den = 0.0F, num = 0.0F;
+    // Every thread forms the denominator from the weights' products in split order.
+#pragma unroll 8
+    for (int sp = 0; sp < splits; ++sp) {
+        // Loaded whatever the weight, so the loads overlap; an unwritten (empty) split weighs 0.
+        const float a = partials.acc[(row0 + sp * split_stride) * kHeadDim + d];
+        const float w = weight[sp];
+        num += w != 0.0F ? w * a : 0.0F;
+    }
+    __shared__ float den_parts[kHeadDim];
+    den_parts[d] = den_part;
+    __syncthreads();
+    for (int sp = 0; sp < splits; ++sp) den += den_parts[sp];
     float y = den > 0.0F ? num / den : 0.0F;
     if (gate) y *= 1.0F / (1.0F + expf(-__bfloat162float(gate[o])));
     out[o] = __float2bfloat16_rn(y);
@@ -297,8 +371,9 @@ int split_capacity(int max_keys, int batch, DeviceExecutionView execution) {
     const auto extent   = selection_extent(max_keys);
     const int max_tiles = (extent.blocks + kTileBlocks - 1) / kTileBlocks;
     const int sms       = std::max(1, execution.multiprocessor_count);
-    const int target    = (2 * sms + batch * kKvHeads - 1) / (batch * kKvHeads);
-    return std::clamp(target, 1, std::max(1, max_tiles));
+    // Four CTAs an SM: a split streams few tiles and waits on each; CTAs hide the latency.
+    const int target = (4 * sms + batch * kKvHeads - 1) / (batch * kKvHeads);
+    return std::clamp(target, 1, std::min(kHeadDim, std::max(1, max_tiles))); // merge: <= 256
 }
 
 template <class Codec>
@@ -307,8 +382,15 @@ void launch_sparse(const Tensor& q, Codec codec, RowsView rows, UnionView uni, i
     const dim3 grid(kKvHeads, split_cap, rows.batch);
     const auto* qp    = static_cast<const __nv_bfloat16*>(q.data);
     const auto launch = [&]<int RowGroups, int WarpsD>() {
-        qsa_sparse_kernel<RowGroups, WarpsD, Codec><<<grid, RowGroups * WarpsD * 32, 0, stream>>>(
-            qp, codec, rows, uni, split_cap, partials, scale_log2);
+        constexpr int bytes = sparse_shared_bytes<Codec>();
+        static_assert(bytes <= 99 * 1024);
+        static constexpr auto kernel = qsa_sparse_kernel<RowGroups, WarpsD, Codec>;
+        if constexpr (bytes > 48 * 1024) {
+            static ::ninferno::PerDevice<bool> status;
+            ::ninferno::allow_dynamic_smem(status, kernel, bytes);
+        }
+        kernel<<<grid, RowGroups * WarpsD * 32, bytes, stream>>>(qp, codec, rows, uni, split_cap,
+                                                                 partials, scale_log2);
     };
     if (rows.width <= 2)
         launch.template operator()<1, 4>();

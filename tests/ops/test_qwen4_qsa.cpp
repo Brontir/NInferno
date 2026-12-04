@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <numeric>
@@ -700,22 +701,40 @@ void bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionV
         ops::causal_softmax_attention_workspace_capacity_bytes({256, 16, 2}, storage, env, 1, width,
                                                                width, execution) +
         (1 << 20));
-    const auto sel  = ops::qwen4_qsa_allocate_selection(arena, context, width, 1);
+    const auto sel = ops::qwen4_qsa_allocate_selection(arena, context, width, 1);
+    // Each call starts with a cold L2 (a decode step streams the other layers' weights between two
+    // attention layers): 128 MB written before every timed call.
+    DeviceBuffer flush(std::size_t(128) << 20);
     const auto time = [&](auto&& fn) {
-        for (int i = 0; i < 5; ++i) fn();
+        for (int i = 0; i < 3; ++i) fn();
+        // Timed as a CUDA Graph, as the engine runs a round.
+        cudaGraph_t graph;
+        cudaGraphExec_t exec;
+        cuda_check(cudaStreamBeginCapture(execution.stream, cudaStreamCaptureModeRelaxed),
+                   "capture");
+        fn();
+        cuda_check(cudaStreamEndCapture(execution.stream, &graph), "end capture");
+        cuda_check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
         cudaEvent_t a, b;
         cudaEventCreate(&a);
         cudaEventCreate(&b);
-        constexpr int kIters = 100;
-        cudaEventRecord(a, execution.stream);
-        for (int i = 0; i < kIters; ++i) fn();
-        cudaEventRecord(b, execution.stream);
-        cudaEventSynchronize(b);
-        float ms = 0;
-        cudaEventElapsedTime(&ms, a, b);
+        constexpr int kIters = 40;
+        float total          = 0;
+        for (int i = 0; i < kIters; ++i) {
+            cudaMemsetAsync(flush.p, i & 0xff, flush.bytes, execution.stream);
+            cudaEventRecord(a, execution.stream);
+            cudaGraphLaunch(exec, execution.stream);
+            cudaEventRecord(b, execution.stream);
+            cudaEventSynchronize(b);
+            float ms = 0;
+            cudaEventElapsedTime(&ms, a, b);
+            total += ms;
+        }
         cudaEventDestroy(a);
         cudaEventDestroy(b);
-        return ms * 1000.0F / kIters;
+        cudaGraphExecDestroy(exec);
+        cudaGraphDestroy(graph);
+        return total * 1000.0F / kIters;
     };
     const float t_prepare = time([&] {
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
@@ -760,6 +779,16 @@ int main(int argc, char** argv) {
     cuda_check(cudaStreamCreate(&stream), "stream");
     const DeviceExecutionView execution{stream, sms};
     const std::string only = argc > 1 ? argv[1] : "";
+    if (only == "--bench" && argc >= 5) {
+        const std::string st = argv[4];
+        bench_case(std::atoi(argv[2]), std::atoi(argv[3]),
+                   st == "fp8"    ? KvCacheStorage::Fp8E4M3Row256
+                   : st == "int8" ? KvCacheStorage::Int8Group64
+                                  : KvCacheStorage::BFloat16,
+                   execution);
+        cuda_check(cudaStreamDestroy(stream), "stream destroy");
+        return 0;
+    }
     if (only == "--bench") {
         for (const auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Fp8E4M3Row256})
             for (const int context : {4096, 8192, 32768})
@@ -808,6 +837,14 @@ int main(int argc, char** argv) {
         c.ties     = false;
         c.axes     = 3;
         c.gate     = true;
+        c.seed     = seed++;
+        cases.push_back(c);
+        // Eight sequences of 16 random rows: splits of more than 32 tiles (the metadata ring).
+        c.name     = "ring_ctx20000_T16_B8";
+        c.width    = 16;
+        c.contexts = {20000, 20001, 20002, 20003, 19000, 18001, 17002, 16003};
+        c.axes     = 1;
+        c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
         c.name     = "prefill_ctx4500_T300_B1";
