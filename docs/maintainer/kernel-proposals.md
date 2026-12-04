@@ -1387,7 +1387,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **A/B.** Not run yet.
 - **Decision.** Open.
 
-### AA. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
+### AB. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
 - Law: the dense causal kernel is DRAM-bound on the KV it reads: N x 2 heads x 1 KB (BF16) per
@@ -1422,7 +1422,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   cluster reducing through distributed shared memory (sm_90+, the ticket below it), and 4x the up
   kernel's warps (a warp a gate row, the stream sum through shared memory).
 
-### AA. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
+### AC. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
   of 16 rows of a 160M-row engram table (`qwen4_ple_embed` / `_rows` / `_gather`), the gate,
