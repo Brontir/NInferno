@@ -56,6 +56,8 @@ __global__ void advance_tokens_kernel(const std::int32_t* tokens, int rows, int 
 
 } // namespace
 
+bool qwen4_qsa_available() noexcept { return true; }
+
 Qwen4RuntimeState& qwen4_runtime_state() {
     static Qwen4RuntimeState state;
     return state;
