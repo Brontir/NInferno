@@ -46,9 +46,12 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
   (KLD) and why it was not chosen.
   Qwen4 35B-A3B (`unsloth/Qwen4-35B-A3B-GGUF`): every quantization is two files, and the second
   (about 11.5 GB) is the engram table, which a start keeps in pinned system RAM, not on the card.
-  The size column is the download (both files); the fit and the pick count only what the card
-  holds (UD-IQ2_XXS on a 16 GB card, UD-IQ3_XXS on 24 GB, UD-Q4_K_M on 32 GB), and the pick line
-  names the system RAM the table takes. Its speed-up is the model's own MTP block.
+  The size column is the download (both files: UD-IQ2_XXS 23.4 GB, UD-IQ3_XXS 28.7 GB, UD-Q4_K_M
+  35.2 GB); the fit and the pick count only what the card holds, and the pick line names the
+  system RAM the table takes. On a 16 GB card the pick at automatic context is a 2-bit
+  quantization (the largest that still fits, with the shortest context: UD-IQ2_M keeps about 44K;
+  UD-IQ2_XXS keeps the longest). Its speed-up is the model's own MTP block: nothing more to
+  download.
 - **Downloads:** progress of every download and conversion.
 - **Start:** a model with the measured speculation and its precision (exact output or the
   faster default), then a chat window on it, or its OpenAI-compatible address for other apps.
