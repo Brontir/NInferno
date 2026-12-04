@@ -791,7 +791,12 @@ struct Accuracy {
 struct Scored {
     Candidate candidate;
     std::uint32_t own_context = 0; // the longest context each stream holds of its own (0: none)
-    bool fits = false;             // own_context >= the context the choice settled on
+    // A drafter whose pool holds fewer whole contexts than streams, kept by the pool rule at
+    // `pool_context` (OwnContext): its whole contexts (0: not such a drafter).
+    std::uint32_t pool_contexts = 0;
+    std::uint32_t pool_context  = 0;
+    bool fits =
+        false; // own_context, or a pool the rule keeps, holds the context the choice settled on
     Speed speed;                   // on the board (an estimate to show)
     Accuracy accuracy;
     double seconds = 0;            // request_seconds on the board (an estimate to show)
@@ -812,8 +817,26 @@ struct Scored {
     PrefillBand prefill_band;
 };
 
-// The own context per stream a candidate holds (the plan without the weights), 0 when none.
-using OwnContextFn = std::function<std::uint32_t(const Candidate&)>;
+// What a candidate holds (the plan without the weights): the own context per stream, 0 when none,
+// and for a drafter that holds none, where the pool rule keeps it (product::pool_rule, DECISIONS
+// 73: its pool of fewer whole contexts than streams priced against plain decode's over the mix,
+// plain decode at the same storages holding the context of its own), its whole contexts and the
+// context they are of (#1349). The choice admits such a drafter at that context: the pool rule,
+// which decides it after the choice as well, decides its fit, and the worth only ranks it.
+struct OwnContext {
+    OwnContext(std::uint32_t own = 0) noexcept
+        : tokens(own) {} // NOLINT(google-explicit-constructor)
+
+    std::uint32_t tokens        = 0;
+    std::uint32_t pool_contexts = 0; // 0: no pool the rule keeps
+    std::uint32_t pool_context  = 0; // the context of each of those
+
+    [[nodiscard]] bool holds(std::uint32_t context) const noexcept {
+        return tokens >= context || (pool_contexts > 0 && pool_context >= context);
+    }
+};
+
+using OwnContextFn = std::function<OwnContext(const Candidate&)>;
 
 struct Choice {
     std::vector<Scored> scored;        // every candidate in enumeration order, then the variants

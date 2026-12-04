@@ -193,6 +193,11 @@ struct PlannedSpeculation {
     SpeculationReport speculation;
 };
 
+// Whole contexts of the asked (explicit) context `plan`'s automatic KV pool holds, as the pool
+// rule reads them; 0 when the pool or the context is automatic.
+[[nodiscard]] std::uint32_t pool_whole_contexts(const runtime::DryRunPlan& plan,
+                                                const EngineOptions& options);
+
 // The draft head a run of `speculative` drafts with on a target of `model`: the proposal head it
 // holds (an artifact's, or the one its conversion adds: PlanModelFacts::proposal_bytes) under a
 // drafter it serves and no separate drafter, as the start's model_draft_head sets it; else as

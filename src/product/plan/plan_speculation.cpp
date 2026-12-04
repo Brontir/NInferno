@@ -182,6 +182,10 @@ DeclaredDrafters declared_drafters(const PlannedTarget& target) {
 
 } // namespace
 
+std::uint32_t pool_whole_contexts(const runtime::DryRunPlan& plan, const EngineOptions& options) {
+    return pool_contexts_of(plan, options);
+}
+
 bool default_proposal_possible(const PlannedTarget& target, const SpeculationAsk& ask) {
     if (!target.facts.model.model_type.starts_with("qwen3_5")) { return false; }
     const bool mtp = ask.automatic || ask.given.backend == SpeculativeBackend::Mtp;

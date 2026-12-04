@@ -60,6 +60,14 @@ their options as given.
 
 ## The rule
 
+A candidate fits where each stream holds the asked context of its own. A drafter whose KV pool holds
+fewer whole contexts than streams holds none of its own; it fits where the pool rule keeps it
+(`product::pool_rule`, DECISIONS 73: that pool priced against plain decode's over the request mix),
+planned as the start plans it and with plain decode at the same storages holding the context (#1349:
+the RTX 4070's 12 GB hold 4 of 8 32K contexts beside DFlash, which decodes a request at 2.1x). Its
+`own_context` stays 0 and `pool_contexts` says how many it holds; the pool rule, not the worth,
+decides whether it is offered, and the worth only ranks it.
+
 Among the candidates that fit, the largest worth `-ln(T) - lambda * KLD` wins (`T` the seconds of the
 request mix, the geometric mean of the short and the long request weighted 20 : 6, DECISIONS 73;
 `lambda` 25: 0.001 KLD is worth 2.5 % of a request's time). Where two candidates cost about the same, the more accurate

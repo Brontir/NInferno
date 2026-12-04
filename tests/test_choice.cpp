@@ -2917,6 +2917,45 @@ void joint_price_replays(const json& fixture) {
           "a joint scale below two streams is rejected");
 }
 
+// #1349: a drafter that holds no context of its own (its pool holds fewer whole contexts than
+// streams) fits where the pool rule keeps it at the asked context (OwnContext::pool_contexts), and
+// only there: not where the rule drops it, nor at a longer context than the one it was kept at.
+void pool_kept_drafter_fits(const json& fixture) {
+    Bench b = nine_b(fixture, "RTX 4090");
+    const ch::Gates open{true, true};
+    const auto allowed      = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    b.model.drafters        = {ch::DrafterOption{"dflash:7", "dflash", 2.0, 2, "measured"}};
+    b.model.default_drafter = 1;
+    const auto room         = [](bool kept) -> ch::OwnContextFn {
+        return [kept](const ch::Candidate& c) -> ch::OwnContext {
+            if (c.drafter == 0) { return 65536U; }
+            ch::OwnContext held; // none of its own
+            if (kept) {
+                held.pool_contexts = 4;
+                held.pool_context  = 32768;
+            }
+            return held;
+        };
+    };
+    ch::Task task;
+    task.contexts = {32768};
+    const ch::Choice in =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, room(true), open);
+    check(in.chosen && chosen(in).drafter == "dflash:7" && chosen(in).fits &&
+              chosen(in).own_context == 0 && chosen(in).pool_contexts == 4,
+          "a drafter whose pool the rule keeps fits at the asked context");
+    const ch::Choice out =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, room(false), open);
+    check(out.chosen && chosen(out).drafter == "plain",
+          "a drafter of no context of its own, its pool not kept: plain decode");
+    ch::Task longer;
+    longer.contexts = {65536};
+    const ch::Choice past =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, longer, room(true), open);
+    check(past.chosen && chosen(past).drafter == "plain",
+          "a pool kept at 32K does not hold a 64K context");
+}
+
 // The order a manifest lists its drafters in does not decide: two drafters of equal worth tie
 // and the same one wins whichever comes first (#304).
 void drafter_order_does_not_decide(const json& fixture) {
@@ -4961,6 +5000,7 @@ int main() {
     prices_r8_issue();
     weighs_the_drafters(fixture);
     drafter_order_does_not_decide(fixture);
+    pool_kept_drafter_fits(fixture);
     load_bounds_the_gain(fixture);
     lighter_load_breaks_the_drafter_tie(fixture);
     joint_price_scales_the_gain(fixture);
