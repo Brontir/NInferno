@@ -144,3 +144,24 @@ See the header for exact shapes. Per QSA layer and sequence at context N (n_pool
 
 Dense attention reads N x 2 x 1 KB = 64 MB at 32K (BF16 KV); the selected set of one row is
 2051 keys, 4.2 MB.
+
+## 7. Integration notes
+
+- The pooled plane is one more page-major plane of the Main Text KV pool: BF16, leading extent
+  32, one head (16 pools x 128 values = 64 tokens x 32), 64 B per token and QSA layer. It shares
+  the K/V page groups, so prefix pages carry their pools.
+- The tail (BF16 [128, 4] and I32 [A] per table row and QSA layer) is lane state like the conv
+  states: snapshot and restore it with them.
+- Per round and QSA layer: indexer q_proj / k_proj through the linear routes, then
+  `qwen4_qsa_index_prepare`, `qwen4_qsa_index_select`, and the attention (q/k from the usual
+  rmsnorm + IMRoPE path). After acceptance, one `qwen4_qsa_commit` for all 11 layers with the
+  rows' raw keys of each layer (kept from k_proj until the commit).
+- Workspace: `qwen4_qsa_selection_bytes` (the selection must live until the attention ran),
+  plus `qwen4_qsa_sparse_attention_workspace_bytes` or, for `qwen4_qsa_masked_attention` in its
+  grouped widths (W <= 256), `causal_softmax_attention_workspace_capacity_bytes` of the same
+  envelope (BFloat16 storage, 16/2).
+- The selection's `max_keys` bounds r + 1 of every live row (the envelope's max visible keys).
+- With every row at r + 1 <= 2051 the selection is all keys and the dense attention gives the same
+  result; the QSA path may be skipped there.
+- `qwen4_qsa_masked_attention` refuses the invariant route profile and quantized KV for now:
+  prefill with FP8 / INT8 KV has no masked kernel yet.
