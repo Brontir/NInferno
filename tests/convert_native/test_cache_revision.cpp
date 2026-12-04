@@ -7,14 +7,17 @@
 // pair from one source), and one converted from a Qwen4 GGUF (revision 10: no normalizer); not a
 // text-only one. A current older artifact is stamped current, so its
 // report is read once. The stamp of what a conversion read tells a checkpoint replaced at the same
-// path.
+// path. Where a conversion an older release would misread goes (the epoch, #1398), and the order
+// every lookup takes the trees in.
 
 #include "convert/acquire.h"
 #include "convert/cache.h"
 #include "convert/checks.h"
 #include "convert/fetch.h"
 #include "convert/qwen3_5.h"
+#include "core/hub_revision.h"
 #include "core/sys.h"
+#include "gguf_writer.h"
 
 #include <cstdlib>
 #include <cctype>
@@ -66,6 +69,18 @@ std::filesystem::path artifact_of(const std::filesystem::path& dir, const std::s
     }
     report << R"(], "format": ")" << format << R"("}]})";
     return path;
+}
+
+// A GGUF of `architecture` holding its metadata alone (what conversion_epoch reads).
+void gguf_of(const std::filesystem::path& path, const std::string& architecture) {
+    ninferno::convert::testing::GgufWriter writer;
+    writer.kv_str("general.architecture", architecture);
+    writer.kv_u32(architecture + ".block_count", 1);
+    const auto bytes = writer.finish();
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
 }
 
 } // namespace
@@ -314,6 +329,120 @@ int main() {
               "one key through a symlink");
 #endif
         put(saved);
+        fs::remove_all(root);
+    }
+    // The epoch (#1398): a conversion an older release would misread (from a qwen4exp GGUF) is
+    // written to a tree of its own beside the legacy one; every lookup takes that tree first, and
+    // an older release's walk of <repo>/ninferno never sees it.
+    {
+        namespace cv        = ninferno::convert;
+        const fs::path root = fs::temp_directory_path() /
+                              ("ninferno_cache_epoch_" + std::to_string(ninferno::sys::pid()));
+        fs::remove_all(root);
+        const auto epoch_name = [](const std::string& prefix, int epoch) {
+            return prefix + std::to_string(epoch);
+        };
+        check(ninferno::hub_conversion_epoch("ninferno") == 0 &&
+                  ninferno::hub_conversion_epoch(epoch_name("ninferno-r", cv::kCacheEpoch)) ==
+                      cv::kCacheEpoch &&
+                  !ninferno::hub_conversion_epoch("ninferno-r") &&
+                  !ninferno::hub_conversion_epoch("ninferno-rx") &&
+                  !ninferno::hub_conversion_epoch("ninferno-r-1") &&
+                  !ninferno::hub_conversion_epoch("snapshots"),
+              "a hub repository's conversion directories by name");
+        check(cv::local_conversion_epoch(epoch_name("r", cv::kCacheEpoch)) == cv::kCacheEpoch &&
+                  !cv::local_conversion_epoch(epoch_name("r", cv::kCacheEpoch + 1)) &&
+                  !cv::local_conversion_epoch("r") && !cv::local_conversion_epoch("model"),
+              "a local cache's epoch directories by name, none above this build's");
+
+        // Which sources move: a qwen4exp GGUF (a file, or the directory holding it), nothing else.
+        const auto repo = root / "hub" / "models--org--q-GGUF";
+        const std::string commit(40, 'c');
+        const auto snapshot = repo / "snapshots" / commit;
+        gguf_of(snapshot / "q-Q4_K_M.gguf", "qwen4exp");
+        gguf_of(snapshot / "o-Q4_K_M.gguf", "qwen35");
+        gguf_of(root / "lone" / "q.gguf", "qwen4exp");
+        fs::create_directories(root / "checkpoint");
+        std::ofstream(root / "checkpoint" / "config.json") << "{}";
+        std::ofstream(root / "checkpoint" / "model.safetensors") << "x";
+        check(cv::kCacheEpoch >= 10 &&
+                  cv::conversion_epoch(snapshot / "q-Q4_K_M.gguf") == cv::kCacheEpoch &&
+                  cv::conversion_epoch(root / "lone") == cv::kCacheEpoch,
+              "a qwen4exp GGUF converts at the epoch");
+        check(cv::conversion_epoch(snapshot / "o-Q4_K_M.gguf") == 0 &&
+                  cv::conversion_epoch(root / "checkpoint") == 0 &&
+                  cv::conversion_epoch(root / "missing.gguf") == 0,
+              "another GGUF, a checkpoint and nothing readable stay in the legacy tree");
+
+        // Where a start writes its conversion (acquire_model).
+        const auto epoch_root = repo / epoch_name("ninferno-r", cv::kCacheEpoch);
+        cv::FetchResult fetched;
+        fetched.repo     = "org/q-GGUF";
+        fetched.commit   = commit;
+        fetched.snapshot = snapshot;
+        fetched.model    = snapshot / "q-Q4_K_M.gguf";
+        check(cv::conversion_home(fetched) == epoch_root / commit,
+              "a qwen4exp GGUF's conversion goes to <repo>/ninferno-r<epoch>/<commit>");
+        fetched.model = snapshot / "o-Q4_K_M.gguf";
+        check(cv::conversion_home(fetched) == repo / "ninferno" / commit,
+              "another GGUF's stays in <repo>/ninferno/<commit>");
+        fetched.commit.clear();
+        fetched.snapshot = root / "lone";
+        fetched.model    = root / "lone" / "q.gguf";
+        check(cv::conversion_home(fetched) == root / "lone" / epoch_name("r", cv::kCacheEpoch),
+              "a URL's beside its file, in r<epoch>/");
+
+        // The download removed: a conversion of the same file in both trees (the legacy one an
+        // older release's), and one in a newer release's epoch.
+        fs::remove_all(repo / "snapshots");
+        fs::create_directories(repo / "refs");
+        std::ofstream(repo / "refs" / "main") << commit << "\n";
+        const std::string name = "q-Q4_K_M.qwen4_gguf.ninferno";
+        const auto epoch_dir   = epoch_root / commit;
+        const auto legacy_dir  = repo / "ninferno" / commit;
+        const auto newer_dir   = repo / epoch_name("ninferno-r", cv::kCacheEpoch + 1) / commit;
+        for (const auto& [dir, components] :
+             {std::pair{epoch_dir, R"({"text": {}, "dflash": {}})"},
+              std::pair{legacy_dir, R"({"text": {}})"}, std::pair{newer_dir, R"({"text": {}})"}}) {
+            fs::create_directories(dir);
+            std::ofstream(dir / name) << "x";
+            std::ofstream(dir / (name + ".conversion.json"))
+                << R"({"components": )" << components << "}";
+        }
+        check(cv::hub_conversion_roots(repo) ==
+                  std::vector<fs::path>{epoch_root, repo / "ninferno"},
+              "the epoch's tree first, the legacy one last, a newer release's never");
+        const auto kept = cv::kept_artifact(root / "hub", "org/q-GGUF", "", "Q4_K_M", "");
+        check(kept && *kept == epoch_dir / name, "the kept lookup prefers the epoch's conversion");
+        const auto drafted =
+            cv::cached_conversion_with_drafters(root / "hub", "org/q-GGUF", "", "Q4_K_M");
+        check(drafted && *drafted == epoch_dir / name,
+              "what a start serves with drafters is the epoch's conversion, not the legacy one");
+        // v0.1.0-beta.2 walks <repo>/ninferno recursively (its ninferno-ui) or a commit's
+        // directory in it (its converter): it finds its own conversion and nothing else.
+        std::vector<fs::path> legacy_walk;
+        for (const auto& entry : fs::recursive_directory_iterator(repo / "ninferno")) {
+            if (entry.path().extension() == ".ninferno") { legacy_walk.push_back(entry.path()); }
+        }
+        check(legacy_walk == std::vector<fs::path>{legacy_dir / name},
+              "an older release's walk never sees the epoch's conversion");
+        const auto stamp = cv::conversions_stamp(root / "hub", "org/q-GGUF");
+        std::ofstream(epoch_dir / name) << "written again";
+        check(cv::conversions_stamp(root / "hub", "org/q-GGUF") != stamp,
+              "the conversions' stamp covers the epoch's tree");
+        // With the epoch's tree gone, the legacy conversion is the one kept.
+        fs::remove_all(epoch_root);
+        const auto legacy = cv::kept_artifact(root / "hub", "org/q-GGUF", "", "Q4_K_M", "");
+        check(legacy && *legacy == legacy_dir / name &&
+                  cv::hub_conversion_roots(repo) == std::vector<fs::path>{repo / "ninferno"},
+              "without an epoch's tree, the legacy conversion");
+
+        // A local cache directory: its epoch's subdirectory first, then itself.
+        const auto cache = root / "lone" / ".ninferno-cache";
+        fs::create_directories(cv::local_conversion_dir(cache, cv::kCacheEpoch));
+        check(cv::local_conversion_dirs(cache) ==
+                  std::vector<fs::path>{cache / epoch_name("r", cv::kCacheEpoch), cache},
+              "a local cache's epoch directory first");
         fs::remove_all(root);
     }
     if (failures == 0) { std::cout << "cache revision: all checks passed\n"; }

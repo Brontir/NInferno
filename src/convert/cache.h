@@ -4,8 +4,10 @@
 
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -47,6 +49,47 @@ namespace ninferno::convert {
 //    reference and llama.cpp encode the text as given): only artifacts converted from a qwen4exp
 //    GGUF are converted again.
 inline constexpr int kCacheRevision = 10;
+
+// The epoch of the cached conversions: the newest revision whose artifacts an older release would
+// misread. An older release serves an artifact stamped at or above its own revision as it is, so
+// one it would misread is written where it never looks: a hub model's in
+// <repo>/ninferno-r<epoch>/<commit>/[options-<key>/], beside the legacy <repo>/ninferno/<commit>/;
+// a local model's in r<epoch>/ inside its cache directory (.ninferno-cache, or the own cache). The
+// legacy artifact is never converted in place nor removed for it, so ninferno-update --rollback
+// still serves the older release its own. Every lookup walks the trees of the epochs up to this
+// one, newest first, then the legacy one (hub_conversion_roots, local_conversion_dirs).
+// Raise it, with kCacheRevision, only for a change older releases would misread rather than
+// convert again or refuse (a tokenizer or a layout they read otherwise), give conversion_epoch the
+// sources that change covers, and keep the earlier epochs' (a source goes to the newest epoch that
+// takes it). Every other revision converts in place, as before.
+// 10: artifacts converted from a qwen4exp GGUF (revision 10's tokenizer.json without a normalizer,
+//     which v0.1.0-beta.2 refuses).
+inline constexpr int kCacheEpoch = 10;
+
+// The epoch a conversion of `source` (a GGUF file, a directory holding one GGUF model, a
+// checkpoint directory) is written at: kCacheEpoch where an older release would misread it (a
+// qwen4exp GGUF, the predicate revision 10's cache_current uses), else 0, the legacy tree. Reads
+// the first GGUF file's leading metadata only; anything unreadable is 0.
+[[nodiscard]] int conversion_epoch(const std::filesystem::path& source);
+
+// A hub repository's (<cache>/models--org--name) directory of the conversions of `epoch`:
+// <repo>/ninferno for 0, <repo>/ninferno-r<epoch> otherwise.
+[[nodiscard]] std::filesystem::path hub_conversion_root(const std::filesystem::path& repo_dir,
+                                                        int epoch);
+// A hub repository's directories of conversions in the order every lookup takes them: each
+// epoch's up to kCacheEpoch that exists, newest first, then the legacy <repo>/ninferno (there or
+// not). A newer release's epoch above kCacheEpoch is never looked in.
+[[nodiscard]] std::vector<std::filesystem::path>
+hub_conversion_roots(const std::filesystem::path& repo_dir);
+// The same of a local cache directory (ArtifactCacheDirs::beside or ::own): <cache>/r<epoch> for
+// an epoch, <cache> itself for 0; and the directories a lookup takes, newest first.
+[[nodiscard]] std::filesystem::path local_conversion_dir(const std::filesystem::path& cache,
+                                                         int epoch);
+[[nodiscard]] std::vector<std::filesystem::path>
+local_conversion_dirs(const std::filesystem::path& cache);
+// The epoch a local cache's subdirectory is named for (r<N>), one this build reads (up to
+// kCacheEpoch); nullopt for another name.
+[[nodiscard]] std::optional<int> local_conversion_epoch(std::string_view name);
 
 // Whether an artifact carries the defect revisions 4 and 5 fixed: its report binds a DFlash /
 // DFlash2 companion drafter's attention query unquantized (bf16, fp16, fp32).
@@ -124,8 +167,8 @@ struct CachedArtifact {
 // An artifact path is returned unchanged. A checkpoint directory maps to
 // <dir>/.ninferno-cache/<recipe>.ninferno (a GGUF file to <its
 // dir>/.ninferno-cache/<stem>.<recipe>.ninferno; NInferno's own cache in place of
-// <dir>/.ninferno-cache where that cannot be written, artifact_cache_dirs) under the official
-// recipe for its architecture
+// <dir>/.ninferno-cache where that cannot be written, artifact_cache_dirs; its r<epoch>/ for a
+// model conversion_epoch moves) under the official recipe for its architecture
 // (choose_recipe), converted in-process first when missing; one converter at a time holds the cache
 // directory's lock and the next one finds the artifact. `resources` supplies frontend files the
 // checkpoint lacks (a drafter's tokenizer comes from its target); a file present in the checkpoint

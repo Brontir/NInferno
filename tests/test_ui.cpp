@@ -770,6 +770,19 @@ void test_catalog() {
                   !deletable_artifact(root / "models/x/a.gguf", root / "hub", dirs) &&
                   !deletable_artifact(root / "models/x/missing.ninferno", root / "hub", dirs),
               "anything else is not");
+        // An epoch's tree (ninferno-r<N>/, #1398) is the hub cache's too; a newer release's is not
+        // this build's to delete.
+        const auto epoch = [&](int n) {
+            const auto dir =
+                root / "hub/models--org--m" / ("ninferno-r" + std::to_string(n)) / "abc";
+            fs::create_directories(dir);
+            std::ofstream(dir / "m.ninferno") << "x";
+            return dir / "m.ninferno";
+        };
+        check(
+            deletable_artifact(epoch(ninferno::convert::kCacheEpoch), root / "hub", dirs) &&
+                !deletable_artifact(epoch(ninferno::convert::kCacheEpoch + 1), root / "hub", dirs),
+            "an epoch's conversion is deletable, a newer release's is not");
         fs::remove_all(root);
     }
     // A converted model whose download was removed is found at its ref's commit, by quantization.
@@ -2115,6 +2128,40 @@ void test_delete_options() {
         fs::remove(commit / "options-aaaaaaaaaaaa" / ".m.dense_bf16.ninferno.AbC123.tmp");
         check(!ninferno::convert::conversion_in_progress(commit),
               "an unlocked lock file alone is not");
+    }
+
+    // The same conversion in an epoch's tree (#1398) and in the legacy one (an older release's
+    // copy): deleting one leaves the other and the repository; deleting the last takes the
+    // repository with it.
+    {
+        fs::remove_all(root);
+        const auto repo = root / "hub/models--org--m";
+        const auto epoch =
+            ninferno::convert::hub_conversion_root(repo, ninferno::convert::kCacheEpoch) /
+            std::string(40, 'c');
+        const auto legacy = repo / "ninferno" / std::string(40, 'c');
+        for (const auto& dir : {epoch, legacy}) {
+            fs::create_directories(dir);
+            std::ofstream(dir / "m.dense_bf16.ninferno") << "x";
+            std::ofstream(dir / "m.dense_bf16.ninferno.conversion.json") << "{}";
+        }
+        res = remove(epoch / "m.dense_bf16.ninferno");
+        check(res && res->status == 200, "the epoch's conversion is deleted");
+        check(!fs::exists(epoch) && fs::exists(legacy / "m.dense_bf16.ninferno"),
+              "its commit directory goes, the legacy copy stays");
+        res = remove(legacy / "m.dense_bf16.ninferno");
+        check(res && res->status == 200 && !fs::exists(repo),
+              "the last conversion of either tree takes the repository");
+        // The other order: the legacy copy first leaves the epoch's tree and the repository.
+        for (const auto& dir : {epoch, legacy}) {
+            fs::create_directories(dir);
+            std::ofstream(dir / "m.dense_bf16.ninferno") << "x";
+            std::ofstream(dir / "m.dense_bf16.ninferno.conversion.json") << "{}";
+        }
+        res = remove(legacy / "m.dense_bf16.ninferno");
+        check(res && res->status == 200 && !fs::exists(legacy) &&
+                  fs::exists(epoch / "m.dense_bf16.ninferno"),
+              "the legacy copy deleted first leaves the epoch's conversion");
     }
 
     server.stop();

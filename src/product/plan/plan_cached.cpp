@@ -1,6 +1,7 @@
 #include "product/plan/plan_cached.h"
 
 #include "convert/acquire.h"
+#include "convert/cache.h"
 #include "convert/fetch.h"
 #include "convert/gguf.h"
 #include "core/hub_revision.h"
@@ -126,7 +127,8 @@ std::uint64_t local_gguf_last_part_bytes(const fs::path& path) {
 // The GGUF quantizations of a hub repository already in the local hub cache, each with its file:
 // a downloaded GGUF (the first part of a split one) in the revision's snapshot; where the snapshot
 // was removed, the artifact a start serves in its place (convert::kept_artifact: the conversion in
-// <repo>/ninferno/<commit>/, convert::converted_artifact's pick per quantization).
+// <repo>/ninferno/<commit>/ or an epoch's ninferno-r<N>/<commit>/, convert::commit_conversion's
+// pick per quantization).
 std::map<std::string, fs::path> cached_quants(const fs::path& hub_root, const std::string& hub,
                                               const std::string& repo,
                                               const std::string& revision) {
@@ -142,16 +144,19 @@ std::map<std::string, fs::path> cached_quants(const fs::path& hub_root, const st
     const fs::path root = repo_dir / "snapshots" / *commit;
     if (!fs::is_directory(root, error)) {
         // The download removed, its conversion kept: what a start of each quantization loads.
-        const fs::path converted = repo_dir / "ninferno" / *commit;
         std::set<std::string> labels;
-        for (const auto& entry : fs::directory_iterator(converted, error)) {
-            if (const auto name = convert::converted_name(entry.path()); name && !name->label.empty()) {
-                labels.insert(name->label);
+        for (const auto& converted : convert::hub_conversion_roots(repo_dir)) {
+            std::error_code ec;
+            for (const auto& entry : fs::directory_iterator(converted / *commit, ec)) {
+                if (const auto name = convert::converted_name(entry.path());
+                    name && !name->label.empty()) {
+                    labels.insert(name->label);
+                }
             }
         }
         for (const auto& label : labels) {
             try {
-                if (auto path = convert::converted_artifact(converted, label, "")) {
+                if (auto path = convert::commit_conversion(repo_dir, *commit, "", label, "")) {
                     out[label] = *path;
                 }
             } catch (const std::exception&) {}
@@ -170,7 +175,9 @@ std::map<std::string, fs::path> cached_quants(const fs::path& hub_root, const st
             if (std::regex_match(name, later)) { continue; } // a later part of a split file
             gguf = name;
         } else if (lower.ends_with(".ninferno") &&
-                   it->path().parent_path().filename() == ".ninferno-cache") {
+                   (it->path().parent_path().filename() == ".ninferno-cache" ||
+                    (it->path().parent_path().parent_path().filename() == ".ninferno-cache" &&
+                     convert::local_conversion_epoch(utf8(it->path().parent_path().filename()))))) {
             // <stem>.<recipe>.ninferno: the stem is the GGUF's.
             const std::string stem = utf8(it->path().stem()); // <stem>.<recipe>
             const auto dot         = stem.rfind('.');

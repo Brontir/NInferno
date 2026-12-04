@@ -78,6 +78,12 @@ python3 -m tools.convert \
   `--maintainer-quantize` and `--max-file-bytes` (its own `options-<hash>/`), and one converted with
   other copied resources (a different template) is converted again. A `--drafter-quant` equal to the
   registry's declared value is still an option of its own. An explicit `--out` is never reused.
+- A conversion an older release would misread goes to a tree of its own, so that release never
+  serves it (after `ninferno-update --rollback` it serves or converts its own): a Qwen4
+  (`qwen4exp`) GGUF's into `<cache>/models--org--name/ninferno-r10/<commit>/` (with its
+  `options-<hash>/`), and into `r10/` inside a local model's `.ninferno-cache/`. The artifact an
+  older release wrote in `ninferno/<commit>/` stays; lookups, ninferno-ui's list and delete read
+  `ninferno-r10/` first, then `ninferno/`.
   `--model` needs `--out`.
 - A conversion writes into hidden `.<file>.XXXXXX.tmp` files beside the target and renames them in
   when it is done. Ctrl+C, SIGTERM (on Windows also Ctrl+Break and closing the console) and a
