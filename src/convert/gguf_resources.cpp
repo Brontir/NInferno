@@ -49,9 +49,11 @@ constexpr const char* kQwen35Split =
 constexpr Gpt2Pre kGpt2Pres[] = {
     // Qwen/Qwen3.5-*
     {"qwen35", kQwen35Split, true, false, false, false},
-    // Qwen/Qwen4-* (llama.cpp's qwen4: Qwen 3.5's split and NFC, tiktoken-encoded: a whole
-    // pre-token in the vocabulary is one token)
-    {"qwen4", kQwen35Split, true, true, false, false},
+    // Qwen/Qwen4-* (llama.cpp's qwen4: Qwen 3.5's split, no normalizer, tiktoken-encoded: a whole
+    // pre-token in the vocabulary is one token). Qwen4's reference tokenizer (tiktoken through
+    // tokenization_qwen4.py, its tokenizer-compat/tokenizer.json: normalizer null) and llama.cpp
+    // (NFC only for raon) encode the text as given.
+    {"qwen4", kQwen35Split, false, true, false, false},
     // Qwen/Qwen2*, Qwen/Qwen3-*
     {"qwen2",
      R"re((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)re",
