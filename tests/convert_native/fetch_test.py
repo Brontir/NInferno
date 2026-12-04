@@ -524,6 +524,20 @@ def main() -> int:
             if result.returncode:
                 errors.append(result.stderr[-2000:])
 
+            # 12a. A conversion stopped before its report (a closed window, a kill) leaves the
+            # artifact and its parts without it: a rerun converts again instead of refusing.
+            if out.exists():
+                Path(str(out) + ".conversion.json").unlink()
+                Path(str(out) + ".part-0001").write_bytes(b"\0" * 4096)
+                rerun = subprocess.run([str(native), "--fetch", "org/qwen-gguf", "--cache", str(work / "cache-e2e")],
+                                       cwd=repository, capture_output=True, text=True, env=environment)
+                case("an artifact left without its report is converted again",
+                     rerun.returncode == 0 and "an earlier conversion did not finish" in rerun.stdout + rerun.stderr
+                     and Path(str(out) + ".conversion.json").exists()
+                     and not Path(str(out) + ".part-0001").exists())
+                if rerun.returncode:
+                    errors.append(rerun.stderr[-2000:])
+
             # 12b. Its download removed (as ninferno-ui does) and its branch moved on the hub: a
             # rerun keeps the converted weights with a notice; --accept-converted records them
             # (no notice after); a hub that cannot be reached leaves them; --refetch converts the
