@@ -2402,7 +2402,7 @@ R_1 and R_C both come from `spec::joint_round_cost`, so their ratio is over one 
 4) read it. The counts stay C = 2..`kPricedStreams` (8, a plain step of up to 8 rows, the same
 value as `kPricedVerifyRows`), so a facts table still ends at plain decode by 9 streams.
 
-**DFlash's block stays unpriced at 2 streams and more.** Its tiles are those the verify is now
+**DFlash's block stays unpriced at 2 streams and more** (superseded by DECISIONS 107: priced since #1337). Its tiles are those the verify is now
 priced at (32 rows at C = 2: a 32-token column). But its one-stream cost is an excess over
 kappa F that does not depend on k (54: a compute-bound q8 block on its own MMA route). Its
 operations at 32 rows would scale a term the round cost does not model.
@@ -3558,3 +3558,83 @@ it from the artifact. A built-in MTP of an MoE reads the target's expert split (
 The last row is #1321 (the price drafts deeper than the class measured); the 3060's Gemma 4 12B the other way
 (class table 2:3,5:1 249 tok/s at C8, the price 301). Pairs that decode plainly in both (memory,
 no drafter, no rates: Turing) or ran the same table matched within noise.
+
+## 107. DFlash's block is priced at two streams and more (#1337, 04.12, measured)
+
+`spec::load_gain` refused a joint round whose drafter pass was wider than both `kPricedVerifyRows`
+and its own one-stream pass: a DFlash block of 16 rows a stream from C = 2 (DECISIONS 81). Two
+outcomes followed, and both cost real speed:
+- Where no class table stood, the load table was `2:0`. The server ran the drafter for one request
+  only, and above that decoded plainly.
+- Where a class table stood, it decided in place of the analyzer.
+
+**Rule.** The drafter is priced at C streams at the width the engine drafts there
+(`program::dflash_draft_width`): its whole block for one stream, and from two streams the anchor and
+the k drafts the round verifies, k + 1 columns a stream (at most the block). Its bytes count once,
+its operations by those rows (`round_price`). The first form of this rule priced the 16-row block at
+every count. That overpriced the drafter at C >= 2 by 16 / (k + 1) and drew the bounds below
+(RTX 5090 2:7,8:0; RTX 5070 Ti 2:7,7:0; RTX 3060 2:7,4:3,7:0), plain or shallow at 7-8 streams
+where dflash:3 measured +20-39 %. `load_gain` now refuses only what any joint verify is refused: past
+`kVerifyColumnRows`, or past `kPricedVerifyRows` without mma.sync tiles. Without the tiles the
+drafter's wider pass stays refused too (an unmeasured route; no such card carries a price today). No constant is added.
+`kPricedStreams` still ends the table by 9 streams.
+
+**Why the excess of DECISIONS 54 does not stop it.** The block's one-stream cost carries an excess
+over kappa F that does not depend on k. Pricing C x 16 rows by operations scales that term, which
+the round cost does not model. That was a reason to doubt the price, not a measurement against
+it. The exam measured it.
+
+**Exam (predicted, then measured).** The price's R_1 / R_C at depth 7 was printed by the start log,
+built with the refusal skipped (exp/dflash-joint-price). The measured ratio is forced dflash:7 over
+`--spec none`, short chats, Qwen3.5-9B Q4_K_M 32K x 8, normalised to C = 1:
+
+| card | C2 price / measured | C4 price / measured | C8 price / measured |
+|---|---|---|---|
+| RTX 4090 (AD102) | 0.86 / 0.90 | 0.69 / 0.73 | 0.51 / 0.73 |
+| RTX 3090 (GA102) | 0.83 / 0.80 | 0.64 / 0.70 | 0.47 / 0.59 |
+
+The price is within 6 % at C = 2..4. At C = 8 it errs low, and on GA102 at C = 2 slightly high
+(0.83 against 0.80).
+
+End to end, auto with the price (bounds 2:7,4:5,6:3,9:0 on both) against master's `2:0`:
+
+| card | C1 | C2 | C4 | C8 |
+|---|---:|---:|---:|---:|
+| RTX 4090 | x2.00 | x1.82 | x1.47 | x1.35 |
+| RTX 3090 | x0.99 | x1.46 | x1.27 | x1.15 |
+
+The RTX 4090's C1 gain over master is master serving plain there (#1344). Against the best forced
+depth per load, the price is behind in two places, both depth-ranking errors inside a large gain
+over plain:
+- RTX 3090, C2: 382.3 against dflash:3's 436.7 (the price ranks depth 7 above 3 there);
+- RTX 4090, C8: 1029.0 against dflash:7's 1120.4 (the low C8 price).
+
+**Where it is not shown yet.**
+- **12 GB cards.** On the RTX 3060 the price bounds 2:7,4:3,7:0 and ran C8 at 232-246, against plain
+  279 and the forced dflash:7's 308.7 (#1341's measurement). The low price drops the drafter at 7
+  streams on a card where it still gains. The pool rule decides there under `--spec auto`, and its
+  inputs now include this price. An auto run of this rule on the RTX 3060 decides whether it stands
+  there.
+- **A profile with an MTP default beside a DFlash2 thinking choice** (#1321's RTX 5070 Ti Qwen3.8
+  27B). `facts_load` gives every choice one bound, and a choice priced at or below plain vetoes the
+  count. A low DFlash2 price can therefore cut the MTP's depth.
+- **An MoE target** (Qwen3.6-35B-A3B): its measured class table 2:5,5:3 gives way to the price.
+
+**The class tables' fallback no longer runs where the price runs.** `price_or_measured` fell back
+to a class's measured table only where a choice was unpriced at two streams, and a DFlash block was
+the only such choice on the cards that carry a price (ada, ga10x, gb20x: all with mma.sync tiles).
+The analyzer is the one decision source (DECISIONS 106), and the tables are its exam.
+
+**The first form's high-load error, measured** (forced depths, short chats, Qwen3.5-9B Q4_K_M 32K x
+8, master 605e1f5c5). Best K, with its gain over plain at that load:
+
+| card | C1 | C2 | C4 | C8 |
+|---|---|---|---|---|
+| RTX 3090 | K6 x1.89 | K3 x1.68 | K3 x1.34 | K3 x1.19 |
+| RTX 5070 Ti | K7 x1.96 | K7 x1.81 | K3 x1.53 | K3 x1.39 |
+
+The first form's auto (#1345 + this rule) on the RTX 5090: 496 / 805 / 1160 / 1149 against master
+266 / 492 / 877 / 1249. C8 was -8 %: bounds 2:7,8:0, so the rows past the bound turned plain beside
+rows still drafting 7. On the RTX 3060 (bounds 2:7,4:3,7:0): 117.7 / 171.6 / 263 / 247 against
+master's 2:0, 117.8 / 110.2 / 195.7 / 280, so C8 was -12 %. The k + 1 width is the derivation's
+correction. Its bounds and end-to-end numbers follow below once measured.

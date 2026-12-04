@@ -220,8 +220,14 @@ std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& con
         head = draft_facts.per_draft ? passes * pass_cost(read, draft_facts.rows, kappa, streams)
                                      : pass_cost(read, config.k, kappa, streams);
     }
-    const double draft =
-        passes * pass_cost(draft_facts.pass, draft_facts.rows, kappa, streams) + head;
+    // A drafter that drafts a block at once (DFlash) runs its whole block for one row, and from two
+    // rows on only the anchor and the k drafts the round verifies (the engine's default width:
+    // program::dflash_draft_width, k + 1 columns a row, at most the block; #1337). A width a load
+    // bound or --dflash-draft-width forces is not priced: the default's is.
+    const std::int32_t draft_rows = !draft_facts.per_draft && streams >= 2
+                                        ? std::min(draft_facts.rows, config.k + 1)
+                                        : draft_facts.rows;
+    const double draft = passes * pass_cost(draft_facts.pass, draft_rows, kappa, streams) + head;
     if (launch_bytes > 0 && launches.known()) {
         return (verify + draft + launch_bytes * launches.round) / (plain + launch_bytes * launches.step);
     }
@@ -264,10 +270,14 @@ std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& confi
                                 bool mma_tiles) {
     if (streams < 1 || speedup <= 0) { return std::nullopt; }
     if (streams == 1) { return speedup; }
+    // A drafter's joint pass past kPricedVerifyRows on a card without mma.sync tiles runs a route
+    // nobody priced (DECISIONS 107: the block is priced at its rows only where the tiles are).
+    // (the rows it runs a stream: round_price's draft_rows, k + 1 for DFlash from two streams).
     const auto d = facts.drafters.find(mode_name(config.mode));
-    if (d != facts.drafters.end() &&
-        streams * d->second.rows > std::max(kPricedVerifyRows, d->second.rows)) {
-        return std::nullopt;
+    if (!mma_tiles && d != facts.drafters.end()) {
+        const std::int32_t rows =
+            d->second.per_draft ? d->second.rows : std::min(d->second.rows, config.k + 1);
+        if (streams * rows > std::max(kPricedVerifyRows, d->second.rows)) { return std::nullopt; }
     }
     const auto one =
         joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches, 1, mma_tiles);

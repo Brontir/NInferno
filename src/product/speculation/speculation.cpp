@@ -203,8 +203,8 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 }
 
 // price_load over `facts`; where it does not price the joint verify of every choice the Engine
-// runs at two streams (spec::prices_two_streams: a DFlash drafter's block at C >= 2, DECISIONS 54,
-// alone or beside an MTP choice, #1321), this GPU
+// runs at two streams (spec::prices_two_streams: a choice whose round the facts cannot price, alone
+// or beside an MTP choice, #1321; a DFlash drafter's block is priced since DECISIONS 107), this GPU
 // class's measured table (ResolvedSpeculation::class_load: spec-tune --load, published for this
 // class, never another's) bounds it instead. The price decides wherever it prices (the analyzer the
 // one decision source, the published tables its exam): the #1315 A/B found a class table ahead of
@@ -920,7 +920,14 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         out.weighed     = "the head " + head->menu.primary.config.label() +
                       (pool ? " in " + std::to_string(pool->contexts) + " contexts"
                             : std::string(" does not fit"));
-        if (pool) {
+        // A head the plan holds only on a survival rung where plain decode holds a floor-quality
+        // one gives way: the rule prices contexts, not the cached states and chunk that rung
+        // drops (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M with DFlash, rung 66 of 68, 0 cached
+        // states, chunk 512: C8 550 tok/s against plain decode's 643).
+        if (pool && pool->survival && !plain.survival) {
+            out.weighed += " (a survival rung: gives way)";
+        }
+        if (pool && !(pool->survival && !plain.survival)) {
             // The profile that measured the model's MTP prices the head (served_head_fallback's).
             const HeadPrice price = pool_head_price(
                 concurrency, *pool, plain,
@@ -958,11 +965,15 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         // drafter of another mode gives way, as it did before any drafter was priced (Opus on
         // #1341: a built-in DFlash's table is a literal, never a price).
         const bool literal = !price.over_plain && drafted->menu.mode != spec::Mode::Mtp;
-        if (literal) { price.pays = false; }
-        out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
-                       : literal        ? " (unpriced: gives way)"
-                                        : (price.pays ? " (unpriced, holds four fifths)"
-                                                      : " (unpriced, below four fifths)");
+        // The drafter's plan on a survival rung beside plain decode's floor-quality one gives way,
+        // priced or not (as the head above).
+        const bool survival = drafted_pool->survival && !plain.survival;
+        if (literal || survival) { price.pays = false; }
+        out.weighed += survival           ? " (a survival rung: gives way)"
+                       : price.over_plain ? (price.pays ? " pays" : " does not pay")
+                       : literal          ? " (unpriced: gives way)"
+                                          : (price.pays ? " (unpriced, holds four fifths)"
+                                                        : " (unpriced, below four fifths)");
         if (price.pays) {
             out.keep       = PoolKeep::Drafter;
             out.head_price = price.over_plain;
@@ -1216,7 +1227,7 @@ std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& 
     }
     // Its load table from the facts where the profile prices the head's configuration (its
     // one-request gain measured, its joint verify priced: Profile::joint_scale) and its own table
-    // is priced or measured (the class's measured table where a DFlash choice is unpriced,
+    // is priced or measured (the class's measured table where a choice is unpriced at two streams,
     // price_or_measured: the head runs alone, and the facts price it); else it stays unpriced
     // (spec::set_unpriced_load, as default_for_builtin_drafter leaves it). The profile that
     // prices it is the one that measured the model's MTP (head_priced_profile: the subject's

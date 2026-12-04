@@ -374,7 +374,8 @@ product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
     if (contexts == 0) { return {}; }
     return {.contexts = contexts,
             .tokens   = memory.kv_capacity,
-            .context  = static_cast<std::uint32_t>(memory.max_context)};
+            .context  = static_cast<std::uint32_t>(memory.max_context),
+            .survival = memory.plan.chosen.survival};
 }
 
 ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
@@ -627,6 +628,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // The configuration the Engine standing was built with, as the rule's steps build them.
         enum class Built { Drafter, Plain, Head } standing = Built::Drafter;
         std::uint32_t plain_tokens = 0;
+        bool plain_survival = false; // plain decode's plan on a survival rung
         const auto plain_pool                              = [&]() -> product::PoolSize {
             engine_.reset();
             engine_options.speculative = SpeculativeOptions{};
@@ -636,6 +638,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 engine_ = std::make_unique<ninferno::Engine>(engine_options);
                 const ninferno::MemorySummary memory = engine_->memory_summary();
                 plain_tokens                         = memory.kv_capacity;
+                plain_survival                       = memory.plan.chosen.survival;
                 return pool_size(memory);
             } catch (const ninferno::CapacityError&) {
                 engine_.reset();
@@ -682,11 +685,47 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             product::pool_rule(speculation_subject(), options_.per_request_speculation,
                                with_drafter, options_.max_concurrency, plain_pool, head_pool,
                                product::pool_running_mode(drafted), &drafted, pool_size(drafting));
+        // The drafter built again after plain decode's trial may land a rung lower than the one
+        // the rule weighed (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M, DFlash weighed in 1 context
+        // on a rung that was not a survival one, built again on survival rung 66 with about 0.02
+        // GiB less free memory: 0 cached states, chunk 512, C8 550 tok/s against plain decode's
+        // 641). A rebuild that
+        // falls to a survival rung beside plain decode's floor-quality one gives way, as the
+        // rule's own survival check does (pool_rule).
+        bool fell_to_survival = false;
         if (pool.keep == product::PoolKeep::Drafter && standing != Built::Drafter) {
             engine_.reset();
             served_speculation_        = drafted;
             engine_options.speculative = speculative;
             build();
+            standing         = Built::Drafter;
+            fell_to_survival = pool.plain != 0 && !plain_survival &&
+                               !drafting.plan.chosen.survival &&
+                               engine_->memory_summary().plan.chosen.survival;
+        }
+        if (fell_to_survival) {
+            const ninferno::MemorySummary fallen = engine_->memory_summary();
+            const std::string reason =
+                "--spec auto (" + drafted_label + ") built again after plain decode's trial " +
+                "fell to a survival rung (" + std::to_string(fallen.kv_capacity) + " tokens, " +
+                std::to_string(fallen.plan.chosen.cached_device_states) +
+                " cached states) beside plain decode's " + std::to_string(pool.plain) +
+                " full contexts in its trial (" + std::to_string(plain_tokens) +
+                "), so the server decodes plainly (an explicit --spec keeps the drafter)";
+            engine_.reset();
+            engine_options.speculative = SpeculativeOptions{};
+            mark_fit_fallback(engine_options.speculative, "pool_plain");
+            try {
+                engine_ = std::make_unique<ninferno::Engine>(engine_options);
+                served_speculation_.reset();
+                speculation_plain_reason_ = reason;
+            } catch (const ninferno::CapacityError&) {
+                // Plain decode no longer fits after this start's builds (#1352): the drafter on
+                // its survival rung serves rather than nothing.
+                served_speculation_        = drafted;
+                engine_options.speculative = speculative;
+                build();
+            }
         } else if (pool.keep == product::PoolKeep::Plain) {
             speculation_plain_reason_ =
                 "--spec auto (" + drafted_label + ") leaves the KV pool " +
@@ -711,6 +750,23 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 mark_fit_fallback(engine_options.speculative, "pool_plain");
                 engine_ = std::make_unique<ninferno::Engine>(engine_options);
             }
+        }
+        // What the rule weighed where it kept a drafter or the head, in the start log (#1337: a
+        // kept drafter said nothing of the pool it was kept in).
+        if (served_speculation_) {
+            const ninferno::MemorySummary served = engine_->memory_summary();
+            served_speculation_->notes.push_back(
+                with_drafter == 0 || with_drafter >= options_.max_concurrency
+                    ? std::string("the pool rule does not apply (") +
+                          (with_drafter == 0 ? "no whole contexts of an automatic pool"
+                                             : "every stream holds a whole context") +
+                          ")"
+                    : "the pool rule: " + std::to_string(with_drafter) + " of " +
+                          std::to_string(options_.max_concurrency) +
+                          " full contexts beside the drafter as weighed" +
+                          (pool.plain != 0 ? ", plain decode " + std::to_string(pool.plain) : "") +
+                          (pool.weighed.empty() ? std::string() : "; weighed " + pool.weighed) +
+                          (served.plan.chosen.survival ? "; served on a survival rung" : ""));
         }
     }
     // The prefill chunk an automatic fit narrowed to fit the served context. Whether the drafter

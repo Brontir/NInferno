@@ -793,6 +793,33 @@ int main() {
                 failures += check(unbounded.keep == pr::PoolKeep::Head && !unbounded.head_price &&
                                       unbounded.head && unbounded.head->engine.load.empty(),
                                   "the head priced at the table its build runs");
+                // The same head on a survival rung beside plain decode's floor-quality one gives
+                // way (#1337); beside plain decode on a survival rung too, it is priced as before.
+                const auto rung = [&](bool head_survival, bool plain_survival) {
+                    return pr::pool_rule(
+                        subject_of(p), false, 3, 8,
+                        [&] {
+                            pr::PoolSize plain = pool(5, chat);
+                            plain.survival     = plain_survival;
+                            return plain;
+                        },
+                        [&](pr::ServedSpeculation& head) -> std::optional<pr::PoolSize> {
+                            head.engine.load.clear();
+                            pr::PoolSize held = pool(4, chat);
+                            held.survival     = head_survival;
+                            return held;
+                        });
+                };
+                const auto gives_way = rung(true, false);
+                const auto both      = rung(true, true);
+                failures += check(gives_way.keep == pr::PoolKeep::Plain && !gives_way.head &&
+                                      gives_way.weighed.find("survival rung: gives way") !=
+                                          std::string::npos &&
+                                      both.keep == pr::PoolKeep::Head &&
+                                      both.weighed.find("survival") == std::string::npos,
+                                  "a head on a survival rung: plain beside a floor-quality "
+                                  "plain decode, " +
+                                      gives_way.weighed + " / " + both.weighed);
             }
             // A separate drafter running (#1337: RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in
             // 4 of plain decode's 8 contexts; no head fits): its own pool is priced as the head's
@@ -829,6 +856,28 @@ int main() {
                         check(pays.keep == pr::PoolKeep::Drafter && pays.head_price &&
                                   *pays.head_price > 1.0 && pays.priced == "dflash:7",
                               "a priced DFlash that pays over the mix: kept, " + pays.weighed);
+                    // The same drafter on a survival rung beside plain decode's floor-quality
+                    // one: it gives way, priced or not (#1337: the rule prices contexts, not the
+                    // cached states and chunk that rung drops).
+                    {
+                        sp::Profile priced = d;
+                        for (std::int32_t c = 2; c <= 8; ++c) {
+                            priced.joint_scale["dflash:7"][c] = 0.6;
+                        }
+                        auto drafted = *pr::served_speculation(subject_of(priced), false, false);
+                        pr::PoolSize rung   = pool(4, 32768);
+                        rung.survival       = true;
+                        const auto survival = pr::pool_rule(
+                            subject_of(priced), false, 4, 8, [&] { return pool(8, 32768); },
+                            [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                                return std::nullopt;
+                            },
+                            drafted.menu.mode, &drafted, rung);
+                        failures +=
+                            check(survival.keep == pr::PoolKeep::Plain &&
+                                      survival.weighed.find("survival") != std::string::npos,
+                                  "a priced DFlash on a survival rung: plain, " + survival.weighed);
+                    }
                     // x0.8 at two streams and more: plain decode.
                     const auto loses = by_drafter(d, 0.4);
                     failures +=
