@@ -367,6 +367,18 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             matrix(causal_score, DType::FP32, ops::kTokenTopkMax,
                    static_cast<std::int32_t>(kCausalScoreTile));
         }
+        if (inputs.qwen4 != nullptr && config.qwen4) {
+            // Qwen35Execution::output_logits: the head mixer's residual and output, its scratch.
+            const auto tile = static_cast<std::int32_t>(kCausalScoreTile);
+            matrix(causal_score, DType::FP32,
+                   dimension(config.qwen4->hc.residual_width(config.hidden_size)), tile);
+            matrix(causal_score, DType::BF16, dimension(config.hidden_size), tile);
+            const auto& head = inputs.qwen4->head;
+            (void)causal_score.alloc_bytes(
+                ops::qwen4_hc_mix_workspace_bytes(dimension(config.hidden_size), head.weights.down,
+                                                  head.weights.up, head.policy, tile) +
+                (std::size_t(4) << 20));
+        }
         linear_scratch(causal_score, inputs.text.output_head, 1, kCausalScoreTile);
         out.causal_score = finish(causal_score);
     }

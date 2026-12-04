@@ -1,6 +1,7 @@
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 
 #include "models/qwen3_5/execution/linear.h"
+#include "ninferno/ops/qwen4_hc.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
 #include "spec/engine_support.h"
@@ -210,6 +211,26 @@ execution::PrefillChunkResult Qwen35Execution::prefill_multimodal_chunk(
 void Qwen35Execution::output_logits(const Tensor& hidden, Tensor& logits, WorkspaceArena& work,
                                     cudaStream_t stream) const {
     const ops::ScopedInvariantRoutes routes(invariant_);
+    const auto& config = parameters_.model.config().text;
+    if (parameters_.qwen4 && config.qwen4) {
+        // Qwen4: the carried hidden is the final residual (BF16 [S*H, T]); the head mixer
+        // (widened from it) gives the head's input, as the prefill's and decode's own heads.
+        const auto h    = execution::dimension(config.hidden_size);
+        const auto T    = hidden.ne[1];
+        auto scope      = work.scope();
+        Tensor residual = work.alloc(DType::FP32, {traits_.hidden, T});
+        Tensor head     = work.alloc(DType::BF16, {h, T});
+        const auto& mix = parameters_.qwen4->head;
+        ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Widen, Tensor{}, hidden, Tensor{}};
+        ops::Qwen4HcMixOutputs out{residual, head, Tensor{}};
+        {
+            auto mix_scope = work.scope();
+            ops::qwen4_hc_mix(entry, mix.weights, config.rms_norm_eps, mix.policy, out, work,
+                              stream);
+        }
+        execution::project(head, parameters_.text.output_head, logits, work, stream);
+        return;
+    }
     execution::project(hidden, parameters_.text.output_head, logits, work, stream);
 }
 
