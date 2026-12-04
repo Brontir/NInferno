@@ -1564,12 +1564,23 @@ OJson source_inputs(const SourceInputs& sources) {
 
 } // namespace
 
-ConvertResult convert(const ConvertOptions& options) {
+ConvertResult convert(const ConvertOptions& requested) {
     const auto begin = Clock::now();
+    // A recipe that is NInferno's own quantization by name (qwen4_q4, qwen4_nvfp4: a consumer
+    // card's form of a checkpoint too large for it) runs as --maintainer-quantize would, and is
+    // recorded so.
+    ConvertOptions options = requested;
+    const bool own_recipe =
+        is_qwen4_own_quantization(options.recipe) && !options.maintainer_quantize;
+    if (own_recipe) { options.maintainer_quantize = true; }
     set_round_tiny_scales(options.round_tiny_scales);
     const auto log   = [&](const std::string& line) {
         if (options.log) { options.log(line); }
     };
+    if (own_recipe) {
+        log("recipe " + options.recipe +
+            ": NInferno's own quantization (as --maintainer-quantize)");
+    }
     std::vector<std::string> components;
     for (std::size_t at = 0;;) {
         const auto comma = options.components.find(',', at);

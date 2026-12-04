@@ -123,6 +123,11 @@ select kernels. Recipes are Python functions in
 | Qwen3.8-27B | `qwen3_8_27b` | Q4/Q5 projections, Q8 vocabulary | MTP, DFlash2 |
 | Qwen3.6-35B-A3B | `qwen3_6_35b_a3b` | Q4 experts, Q5/Q6 expert down, Q8 shared/projection | MTP, DFlash |
 | Qwen3.6-35B-A3B NVFP4 | `qwen3_6_35b_a3b_nvfp4` | Imported NVFP4 routed and shared experts, Q8 projections, Q8/Q6 vocabulary; needs `--source quantized=PATH` | MTP, DFlash |
+| Qwen4-35B-A3B (GGUF) | `qwen4_published` | Every tensor as published (k-/i-quants, the engram table's IQ4_NL / Q5_1 / Q8_0) | MTP, DFlash2 |
+| Qwen4-35B-A3B (HF FP8) | `qwen4_q4` (default) | NInferno's own: Q4 routed experts, Q6 rest and head, Q8 mixers and engram table; ~19.3 GB on the Device, 32K on a 24 GB card | MTP, DFlash2 |
+| Qwen4-35B-A3B (HF FP8) | `qwen4_q4_q8` | Q4 routed experts, Q8 rest, Q6 head (~19.9 GB: headless 24 GB or 32 GB cards) | MTP, DFlash2 |
+| Qwen4-35B-A3B (HF FP8) | `qwen4_nvfp4` | Round-to-nearest NVFP4 routed experts (BF16 activations), Q8 rest, Q6 head (~20.8 GB; Blackwell) | MTP, DFlash2 |
+| Qwen4-35B-A3B (HF FP8) | `qwen4_published` | FP8 experts with their block scales, BF16 rest (~40 GB on the Device) | MTP, DFlash2 |
 | Qwen3.6-27B NVFP4 | `qwen3_6_27b_nvfp4` | Imported NVFP4, selected BF16 projections, Q8 vocabulary; needs `--source quantized=PATH` | MTP, DFlash |
 | Qwen3.8-27B NVFP4 | `qwen3_8_27b_nvfp4` | Imported NVFP4/FP8 as the checkpoint publishes each projection, FP8 embedding generated from BF16 (and the head, where the checkpoint has it in NVFP4); needs `--source quantized=PATH` (`unsloth/Qwen3.8-27B-NVFP4` or `nvidia/Qwen3.8-27B-NVFP4`) | MTP, DFlash2 |
 | Qwen3.5 Dense, any size | `qwen3_5_bf16`, `qwen3_5_q8` | BF16 / Q8 (a DFlash drafter Q8 in both) | MTP, DFlash |

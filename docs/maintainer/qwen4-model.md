@@ -73,7 +73,16 @@ norms, the MTP pre-fc norms); `input_mix_weight_down` with `block_inject_weight`
 tokenizer is `tokenizer-compat/` (the top-level one is tiktoken's). The Vision tower is not
 converted.
 
-Recipe `qwen4_published`: every tensor in its stored encoding (k-/i-quants and Q8_0 as published,
+Recipes (convert/qwen4.cpp). The HF checkpoint converts by default with `qwen4_q4`, NInferno's
+own quantization for a 24-32 GB card (recorded as `--maintainer-quantize`; the FP8 expert decode
+is declared): routed experts q4_g64_fp16, every other projection and the token embedding
+q6_g64_fp16 (Q8 where K is not whole groups of 64), the hyper-connection mixers Q8 (the fused
+mixer kernels read Q8_0, BF16 or K-quants), the head Q6, the routers and GDN a/b BF16, the engram
+table q8_g32_fp16 - about 19.3 GB on the Device and 21.8 GB of table. `qwen4_q4_q8`
+keeps the rest Q8 (~19.9 GB), `qwen4_nvfp4` takes round-to-nearest NVFP4 experts (one divisor a
+layer's bank, BF16 activations) and Q8 rest. The plan prices the HF repository as `qwen4_q4`.
+
+Recipe `qwen4_published` (the GGUF's default): every tensor in its stored encoding (k-/i-quants and Q8_0 as published,
 the FP8 experts with their block scales, BF16, the vectors FP32); the checkpoint's FP8 engram
 table as q8_g32_fp16 (its scale folded in, no `text/ple_table_scale`).
 
@@ -188,4 +197,7 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
 - Execution (HC, QSA, PLE kernels and their composition): agents B-D and the integrator.
 - The DFlash2 drafter's stream-mean taps and the MTP / DFlash2 rounds in the execution; no
   speculation profile is measured.
-- The engram placement the plan chooses is not passed to the load yet (it maps the table always).
+- The engram placement: `EngineOptions::host_table` / `LoadOptions::host_table` (`--host-table`);
+  ninferno-serve resolves `auto` with the dry run before the load (product::plan_host_table). The
+  loader binds Device -> Residency::Device, Host / Auto -> mapped pinned host memory, and where
+  pinning fails the host gather (kernel-proposals.md AA): the integrator's binding.

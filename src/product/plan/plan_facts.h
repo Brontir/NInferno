@@ -126,6 +126,13 @@ struct PlanSourceFacts {
 // From a .ninferno artifact: its text config and its tensors (Artifact). Throws
 // std::runtime_error when the file is no artifact.
 [[nodiscard]] PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact);
+
+// Where a start places the artifact's host table (Qwen4's engram;
+// PlanModelFacts::host_table_bytes): options.host_table when given; under Auto, the dry run's
+// choice (runtime::dry_run_plan, DryRunPlan::host_table_placement) for options.artifact_path on
+// options.device at its free memory now. Auto stays where the artifact has no host table or the
+// card cannot be read (the loader then maps the table into pinned host memory).
+[[nodiscard]] HostTablePlacement plan_host_table(const EngineOptions& options);
 // The same from an artifact's directory as read (no file, no prompt tail calls: those are the
 // frontend's, plan_facts_of_artifact asks them); `where` names it in an error. Throws
 // std::runtime_error when it has no text component.

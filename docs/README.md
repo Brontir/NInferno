@@ -52,6 +52,7 @@ reference; the others own narrower contracts:
 | [Storage layouts](maintainer/storage-layouts.md) | packing, plane offsets, padding, encoded sizes and view addressing |
 | [Qwen3.5 model](maintainer/qwen3_5-model.md) | dense/MoE mathematics, instance config, logical parameters, MTP, Vision and state |
 | [Gemma 4 model](maintainer/gemma4-model.md) | Gemma 4 units, mathematics, KV pools, fused ops, drafters and the verify rule |
+| [Qwen4 model](maintainer/qwen4-model.md) | hyper-connections, QSA indexer, PLE engram, conversion (GGUF and HF FP8), state and the speculation state contract |
 | [DFlash and DFlash2](maintainer/dflash.md) | conditioning, masked draft computation, proposal distributions and backend state |
 | [Resource scheduling and context cache](maintainer/resource-scheduling-and-context-cache.md) | candidate selection, retention, materialization and device/host checkpoint policy |
 | [Paged KV context store](maintainer/paged-kv-cache.md) | typed pools, pages, replicas, address spaces, reservations and consumer views |
