@@ -264,8 +264,10 @@ std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& confi
                                 bool mma_tiles) {
     if (streams < 1 || speedup <= 0) { return std::nullopt; }
     if (streams == 1) { return speedup; }
+    // A drafter's joint pass past kPricedVerifyRows on a card without mma.sync tiles runs a route
+    // nobody priced (DECISIONS 107: the block is priced at its rows only where the tiles are).
     const auto d = facts.drafters.find(mode_name(config.mode));
-    if (d != facts.drafters.end() &&
+    if (!mma_tiles && d != facts.drafters.end() &&
         streams * d->second.rows > std::max(kPricedVerifyRows, d->second.rows)) {
         return std::nullopt;
     }

@@ -226,7 +226,7 @@ C = 2..`spec::kPricedVerifyRows` (8) streams where `streams x (depth + 1) <= spe
 (64), so any depth up to 7 at 8 streams. Within 8 verify rows (the measured range) a pass's
 operations are counted by its rows; past them at the rows its tiles compute
 (`spec::verify_tile_rows`: whole 8-token MMA tiles; DECISIONS 81, 106). A DFlash
-drafter's block (16 rows a stream) stays unpriced from 2 streams. None of the registry's measured pairs carries a
+drafter's block (16 rows a stream) is priced from 2 streams as at one (DECISIONS 107). None of the registry's measured pairs carries a
 load table, so a registry target's profile speculates for one request only and no `/api/plan` number
 changes for it today (`tests/test_spec_round_cost.cpp` pins this: the day a pair gets a load table
 the scan fails and the plans it prices are looked at). The price is taken at the asking card's own

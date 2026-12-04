@@ -255,12 +255,12 @@ int main() {
         expect(!sp::round_cost(*pair_of(kQ9, "ad104:60sm").round_facts, sp::SpecConfig{}, k4070),
                "plain decode has no round");
         // A joint verify of C streams (#303): one stream is the round above; beyond
-        // kVerifyColumnRows rows, or a drafter's joint pass past kPricedVerifyRows rows and its own
-        // (a DFlash block at C >= 2), a round is not priced. A dense target's gain falls with C:
-        // its weights are read once a pass whatever the rows, so the verify's C x (k + 1) rows add
-        // only operations, and the plain step of C rows gains as much from sharing that read.
-        // An MoE's may rise: its plain step of C rows already reads more experts, and the
-        // verify's read saturates (moe_read_fraction). Two requests read their experts apart.
+        // kVerifyColumnRows rows a round is not priced. A DFlash block at C >= 2 is (DECISIONS
+        // 107). A dense target's gain falls with C: its weights are read once a pass whatever the
+        // rows, so the verify's C x (k + 1) rows add only operations, and the plain step of C rows
+        // gains as much from sharing that read. An MoE's may rise: its plain step of C rows already
+        // reads more experts, and the verify's read saturates (moe_read_fraction). Two requests
+        // read their experts apart.
         for (const auto& g : golden) {
             const auto& p     = full_head_pair(g.repo, g.gpu);
             const auto config = sp::SpecConfig::parse(g.config);
@@ -271,11 +271,7 @@ int main() {
             for (std::int32_t streams = 2; streams <= 8; ++streams) {
                 const auto gain =
                     sp::load_gain(*p.round_facts, config, k4070, 2.0, streams, {}, 0, {}, true);
-                const std::int32_t draft_rows =
-                    p.round_facts->drafters.at(std::string(sp::mode_name(config.mode))).rows;
-                const bool priced =
-                    streams * (config.k + 1) <= sp::kVerifyColumnRows &&
-                    streams * draft_rows <= std::max(sp::kPricedVerifyRows, draft_rows);
+                const bool priced = streams * (config.k + 1) <= sp::kVerifyColumnRows;
                 expect(gain.has_value() == priced && (!gain || (*gain > 0 && (!dense || *gain < 2.0))),
                        std::string("the load gain at ") + std::to_string(streams) +
                            " streams is priced within the measured rows (a dense target's falls), " +
@@ -299,11 +295,16 @@ int main() {
             expect(gain("mtp:3", 2, true) && gain("mtp:3", 3, true) && gain("mtp:7", 8, true) &&
                        !gain("mtp:8", 8, true),
                    "mtp:3 priced at two and three streams; a verify of 64 rows priced, of 72 not");
-            expect(!gain("dflash:3", 2, true),
-                   "dflash:3 not priced at two streams (its block of 16 rows each)");
+            // DFlash's block of 16 rows a stream priced from two streams (DECISIONS 107, #1337):
+            // its gain falls with the streams, below the one-request 2.
+            const auto d2 = gain("dflash:3", 2, true), d8 = gain("dflash:3", 8, true);
+            expect(d2 && d8 && *d2 < 2.0 && *d8 < *d2,
+                   "dflash:3 priced at two and eight streams, falling with them");
             // Without mma.sync tiles (Volta's tiled route, Pascal's none) nothing past 8 rows.
             expect(gain("mtp:3", 2, false) && !gain("mtp:3", 3, false) && !gain("mtp:7", 8, false),
                    "without mma.sync tiles a joint verify past 8 rows is not priced");
+            expect(!gain("dflash:1", 2, false),
+                   "without mma.sync tiles a DFlash block of 32 rows is not priced");
         }
         // Which cards' verify GEMMs run mma.sync's tiles (#795): sm_75 on. The Quadro GV100
         // (Volta: its verify of 17 tokens or more takes the tiled route's 128-token blocks) does
@@ -772,17 +773,17 @@ int main() {
             sp::ServedChoices served;
             served.overall.config = sp::SpecConfig::parse("dflash:7");
             p.served              = served;
-            expect(
-                !sp::prices_two_streams(p),
-                "the Engine serves DFlash, unpriced at two streams: the own MTP's price is not it");
+            expect(!sp::prices_two_streams(p), "the Engine serves a choice unpriced at two "
+                                               "streams: the own MTP's price is not it");
             p.joint_scale["dflash:7"] = {{2, 0.95}};
             expect(sp::prices_two_streams(p), "the served choice priced");
             // One choice unpriced at two streams (a DFlash2 thinking choice beside an MTP
             // default, #1321) vetoes every depth of facts_load's one bound: not priced.
             p.served.reset();
             p.thinking.config = sp::SpecConfig::parse("dflash2:7");
-            expect(!sp::prices_two_streams(p),
-                   "an MTP default beside an unpriced DFlash2 thinking choice counts as priced");
+            expect(
+                !sp::prices_two_streams(p),
+                "an MTP default beside a thinking choice unpriced at two streams counts as priced");
             // A choice whose drafter the facts lack is not served: it does not count
             // (runnable_of, as price_load prices; Opus on #1327).
             sp::RoundFacts mtp_only;
