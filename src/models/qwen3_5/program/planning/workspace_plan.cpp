@@ -210,6 +210,10 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                             scratch(layout, ops::qwen4_qsa_sparse_attention_workspace_bytes(
                                                 keys, width, rows, device_execution));
                         }
+                        // The masked form (prefill, and any width past the sparse rows).
+                        scratch(layout,
+                                ops::qwen4_qsa_masked_attention_workspace_bytes(
+                                    plan.kv_storage, envelope, width, rows, device_execution));
                     }
                     at("attention.output");
                     add_scratch(layout, attention->output, first, last);
@@ -434,6 +438,9 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                     scratch(layout, ops::qwen4_qsa_sparse_attention_workspace_bytes(
                                         keys, width, batch, device_execution));
                 }
+                scratch(layout,
+                        ops::qwen4_qsa_masked_attention_workspace_bytes(
+                            plan.kv_storage, text_envelope, width, batch, device_execution));
             }
             if (attention_block != nullptr) {
                 const auto& attention =
