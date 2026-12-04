@@ -746,7 +746,15 @@ void bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionV
     const float t_sparse = time([&] {
         ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
     });
-    float t_masked       = 0;
+    // The decode chain as one graph, as a round runs it.
+    const float t_chain = time([&] {
+        ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
+                                     Tensor(d_ik.p, DType::BF16, {128, width, 1}), f.norms(), rows,
+                                     cache, query, execution.stream);
+        ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream);
+        ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
+    });
+    float t_masked      = 0;
     if (storage == KvCacheStorage::BFloat16)
         t_masked = time([&] {
             ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, sel, f.kv_view(), env, arena, out,
@@ -763,10 +771,10 @@ void bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionV
                        : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
                                                                   : "int8";
     std::printf("bench %s ctx %6d T %2d: union %5d blocks (%5.2f x one row) | prepare %6.1f us "
-                "select %6.1f us sparse %6.1f us masked %6.1f us | QSA total %6.1f us | dense "
+                "select %6.1f us sparse %6.1f us masked %6.1f us | QSA chain %6.1f us | dense "
                 "%6.1f us\n",
                 name, context, width, u, u / 513.0, t_prepare, t_select, t_sparse, t_masked,
-                t_prepare + t_select + t_sparse, t_dense);
+                t_chain, t_dense);
 }
 
 } // namespace

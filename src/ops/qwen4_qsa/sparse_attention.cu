@@ -115,9 +115,15 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     constexpr bool kQInRegisters = WarpsD >= 2;
     using Shared                 = typename Codec::Shared;
     extern __shared__ __align__(128) unsigned char sparse_smem[];
-    auto* k_stage = reinterpret_cast<__nv_bfloat16*>(sparse_smem); // [kStages][32 * 256]
-    auto* v_stage = reinterpret_cast<__half*>(k_stage + kStages * kTileKeys * kHeadDim);
-    auto* block_m = reinterpret_cast<int*>(v_stage + kStages * kTileKeys * kHeadDim);
+    // Stage st: K [32][256] BF16 then V [32][256] FP16, 32 KB contiguous.
+    constexpr int kStageBytes = kTileKeys * kHeadDim * 4;
+    const auto k_at           = [&](int st) {
+        return reinterpret_cast<__nv_bfloat16*>(sparse_smem + st * kStageBytes);
+    };
+    const auto v_at = [&](int st) {
+        return reinterpret_cast<__half*>(sparse_smem + st * kStageBytes + kStageBytes / 2);
+    };
+    auto* block_m = reinterpret_cast<int*>(sparse_smem + kStages * kStageBytes);
     auto* page_m  = block_m + 2 * kMetaTiles * kTileBlocks;
     auto* mask_m  = reinterpret_cast<std::uint32_t*>(page_m + 2 * kMetaTiles * kTileBlocks);
     auto* codec_s = reinterpret_cast<Shared*>(mask_m + 2 * kMetaTiles * kTileBlocks);
@@ -152,11 +158,31 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     };
     const auto issue = [&](int tile) {
         const int stage = (tile - range.begin) % kStages;
-        codec.issue(codec_s[stage], k_stage + stage * kTileKeys * kHeadDim,
-                    v_stage + stage * kTileKeys * kHeadDim, block_m + meta_at(tile),
+        codec.issue(codec_s[stage], k_at(stage), v_at(stage), block_m + meta_at(tile),
                     page_m + meta_at(tile), kvh, tid, Threads);
         cp_commit();
     };
+    // Q staged through the second tile stage when it fits there (W <= 8 on cp.async builds): one
+    // coalesced copy and ldmatrix instead of 64 scattered 4-byte loads a lane.
+    constexpr bool kStageQ =
+        kQInRegisters && kStages == 2 && RowGroups * 16 * kHeadDim * 2 <= kStageBytes;
+    if constexpr (kStageQ) {
+        auto* q_s = k_at(1);
+        for (int c = tid; c < RowGroups * 16 * (kHeadDim / 8); c += Threads) {
+            const int row = c / (kHeadDim / 8), d = c % (kHeadDim / 8) * 8;
+            const int token = row / kGroup;
+            if (token < live)
+                cp_async<16>(q_s + tile_offset(row, d),
+                             q +
+                                 ((static_cast<std::int64_t>(b) * width + token) * kQueryHeads +
+                                  kvh * kGroup + row % kGroup) *
+                                     kHeadDim +
+                                 d);
+            else
+                store_vec(q_s + tile_offset(row, d), make_int4(0, 0, 0, 0));
+        }
+        cp_commit();
+    }
     stage_metadata(range.begin);
     issue(range.begin);
 
@@ -180,7 +206,21 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
         for (int i = 0; i < 4; ++i) a[i] = mma_a_bf16(a[i]);
     };
     [[maybe_unused]] unsigned qf[kQInRegisters ? QKKs : 1][4];
-    if constexpr (kQInRegisters) {
+    if constexpr (kStageQ) {
+        cp_wait<1>(); // Q, not the first tile
+        __syncthreads();
+        const auto* q_s = k_at(1);
+        const int a_row = rg * 16 + (lane & 7) + ((lane >> 3) & 1) * 8;
+#pragma unroll
+        for (int k = 0; k < QKKs; ++k) {
+            const int d = k * 16 + (lane >> 4) * 8;
+            ldmatrix_x4(qf[k][0], qf[k][1], qf[k][2], qf[k][3],
+                        smem_addr(q_s + tile_offset(a_row, d)));
+#pragma unroll
+            for (int i = 0; i < 4; ++i) qf[k][i] = mma_a_bf16(qf[k][i]);
+        }
+        __syncthreads(); // stage 1 is the next tile's
+    } else if constexpr (kQInRegisters) {
 #pragma unroll
         for (int k = 0; k < QKKs; ++k) load_qa(k, qf[k]);
     }
@@ -205,8 +245,8 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
             cp_wait<0>();
         }
         __syncthreads();
-        const __nv_bfloat16* k_s    = k_stage + stage * kTileKeys * kHeadDim;
-        const __half* v_s           = v_stage + stage * kTileKeys * kHeadDim;
+        const __nv_bfloat16* k_s    = k_at(stage);
+        const __half* v_s           = v_at(stage);
         const int* block_s          = block_m + meta_at(tile);
         const std::uint32_t* mask_s = mask_m + meta_at(tile);
 
@@ -397,7 +437,7 @@ void launch_sparse(const Tensor& q, Codec codec, RowsView rows, UnionView uni, i
     else if (rows.width <= 4)
         launch.template operator()<2, 2>();
     else if (rows.width <= 8)
-        launch.template operator()<4, 1>();
+        launch.template operator()<4, 2>();
     else
         launch.template operator()<8, 1>();
     CUDA_CHECK(cudaGetLastError());
