@@ -646,7 +646,12 @@ int run_case(const Case& c, DeviceExecutionView execution) {
 // Per-layer times of the QSA stages and of the dense attention at one context (B = 1, W rows).
 // The rows' indexer queries share a base plus 10 % noise, so their selections overlap as
 // consecutive tokens' do.
-void bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionView execution) {
+struct BenchTimes {
+    float prepare = 0, select = 0, sparse = 0, chain = 0, masked = 0, dense = 0;
+};
+
+BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionView execution,
+                      float spread = 0.1F) {
     Case c;
     c.name     = "bench";
     c.width    = width;
@@ -660,7 +665,7 @@ void bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionV
     std::mt19937 g(3);
     auto base = bf16_random(512, g, -1.0F, 1.0F);
     std::vector<float> iq(std::size_t(width) * 512), ik(std::size_t(width) * 128);
-    std::normal_distribution<float> noise(0.0F, 0.1F);
+    std::normal_distribution<float> noise(0.0F, spread);
     for (int i = 0; i < width; ++i)
         for (int e = 0; e < 512; ++e) iq[std::size_t(i) * 512 + e] = base[e] + noise(g);
     std::copy_n(f.seqs[0].raw_k.begin() + std::size_t(L) * 128, std::size_t(width) * 128,
@@ -733,30 +738,29 @@ void bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionV
     });
     const float t_select =
         time([&] { ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream); });
-    const float t_sparse = time([&] {
+    const bool sparse    = width <= ops::kQwen4QsaMaxSparseRows;
+    const float t_sparse = !sparse ? 0.0F : time([&] {
         ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
     });
     // The decode chain as one graph, as a round runs it.
-    const float t_chain = time([&] {
+    const float t_chain  = !sparse ? 0.0F : time([&] {
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
-                                     Tensor(d_ik.p, DType::BF16, {128, width, 1}), f.norms(), rows,
-                                     cache, query, execution.stream);
+                                      Tensor(d_ik.p, DType::BF16, {128, width, 1}), f.norms(), rows,
+                                      cache, query, execution.stream);
         ops::qwen4_qsa_index_select(query, rows, cache, sel, execution.stream);
         ops::qwen4_qsa_sparse_attention(qt, kt, vt, rows, sel, f.kv_view(), arena, out, execution);
     });
-    float t_masked      = 0;
-    if (storage == KvCacheStorage::BFloat16)
-        t_masked = time([&] {
-            ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, sel, f.kv_view(), env, arena, out,
-                                            execution);
-        });
-    const float t_dense = time([&] {
+    const float t_masked = time([&] {
+        ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, sel, f.kv_view(), env, arena, out,
+                                        execution);
+    });
+    const float t_dense  = time([&] {
         ops::causal_softmax_attention(qt, kt, vt, rows.positions, Tensor{}, rows.table_rows,
-                                      {256, 16, 2}, 0.0625F, f.kv_view(), env, arena, out,
-                                      execution);
+                                       {256, 16, 2}, 0.0625F, f.kv_view(), env, arena, out,
+                                       execution);
     });
     cuda_synchronize(execution.stream);
-    const int u      = from_device<std::int32_t>(sel.union_count.data, 1)[0];
+    const int u      = sparse ? from_device<std::int32_t>(sel.union_count.data, 1)[0] : 0;
     const char* name = storage == KvCacheStorage::BFloat16        ? "bf16"
                        : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
                                                                   : "int8";
@@ -765,6 +769,8 @@ void bench_case(int context, int width, KvCacheStorage storage, DeviceExecutionV
                 "%6.1f us\n",
                 name, context, width, u, u / 513.0, t_prepare, t_select, t_sparse, t_masked,
                 t_chain, t_dense);
+    std::fflush(stdout);
+    return {t_prepare, t_select, t_sparse, t_chain, t_masked, t_dense};
 }
 
 } // namespace
@@ -777,13 +783,37 @@ int main(int argc, char** argv) {
     cuda_check(cudaStreamCreate(&stream), "stream");
     const DeviceExecutionView execution{stream, sms};
     const std::string only = argc > 1 ? argv[1] : "";
+    if (only == "--bench-prefill" && argc >= 5) {
+        // A prompt of `total` tokens in chunks of `chunk` rows: per-layer attention time summed.
+        const int total = std::atoi(argv[2]), chunk = std::atoi(argv[3]);
+        const std::string st = argv[4];
+        const float spread   = argc >= 6 ? std::strtof(argv[5], nullptr) : 1.0F;
+        const auto storage   = st == "fp8"    ? KvCacheStorage::Fp8E4M3Row256
+                               : st == "int8" ? KvCacheStorage::Int8Group64
+                                              : KvCacheStorage::BFloat16;
+        BenchTimes sum;
+        for (int end = chunk; end <= total; end += chunk) {
+            const auto t = bench_case(end, chunk, storage, execution, spread);
+            sum.prepare += t.prepare;
+            sum.select += t.select;
+            sum.masked += t.masked;
+            sum.dense += t.dense;
+        }
+        std::printf("prefill %s %d tokens in %d-row chunks, spread %.2f: prepare %.2f ms select "
+                    "%.2f ms masked %.2f ms | QSA %.2f ms | dense %.2f ms (per layer)\n",
+                    st.c_str(), total, chunk, spread, sum.prepare / 1e3, sum.select / 1e3,
+                    sum.masked / 1e3, (sum.prepare + sum.select + sum.masked) / 1e3,
+                    sum.dense / 1e3);
+        cuda_check(cudaStreamDestroy(stream), "stream destroy");
+        return 0;
+    }
     if (only == "--bench" && argc >= 5) {
         const std::string st = argv[4];
         bench_case(std::atoi(argv[2]), std::atoi(argv[3]),
                    st == "fp8"    ? KvCacheStorage::Fp8E4M3Row256
                    : st == "int8" ? KvCacheStorage::Int8Group64
                                   : KvCacheStorage::BFloat16,
-                   execution);
+                   execution, argc >= 6 ? std::strtof(argv[5], nullptr) : 0.1F);
         cuda_check(cudaStreamDestroy(stream), "stream destroy");
         return 0;
     }
@@ -858,7 +888,16 @@ int main(int argc, char** argv) {
             c.seed     = seed++;
             cases.push_back(c);
         }
+        // 120 groups of 16 rows: one split a group on 60 SMs (the output written by the main
+        // kernel, no merge).
+        c.name     = "int8_prefill_ctx2600_T1920_B1";
+        c.width    = 1920;
+        c.contexts = {2600};
         c.valid    = {};
+        c.storage  = KvCacheStorage::Int8Group64;
+        c.gate     = true;
+        c.seed     = seed++;
+        cases.push_back(c);
         c.storage  = KvCacheStorage::BFloat16;
         c.gate     = false;
         c.name     = "prefill_ctx4500_T300_B1";
