@@ -826,13 +826,18 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
     // The host table on the Device where the plan then still serves a useful context
     // (kHostTableUsefulContext, or the model's own ceiling when shorter) on a rung that is not a
     // survival one; else in pinned host memory, the Device's bytes going to the KV.
-    DryRunPlan on_device           = dry_run_plan_placed(model, device, options);
-    on_device.host_table_placement = "device";
-    if (const DryRunRung* chosen = on_device.chosen();
-        chosen != nullptr && !chosen->rung.survival &&
-        chosen->rung.max_context >=
-            std::min(kHostTableUsefulContext, on_device.axes.context_ceiling)) {
-        return on_device;
+    // A forced placement (--host-table device|host) is the one planned: the engine loads it so.
+    const HostTablePlacement forced = options.host_table;
+    if (forced != HostTablePlacement::Host) {
+        DryRunPlan on_device           = dry_run_plan_placed(model, device, options);
+        on_device.host_table_placement = "device";
+        const DryRunRung* chosen       = on_device.chosen();
+        if (forced == HostTablePlacement::Device ||
+            (chosen != nullptr && !chosen->rung.survival &&
+             chosen->rung.max_context >=
+                 std::min(kHostTableUsefulContext, on_device.axes.context_ceiling))) {
+            return on_device;
+        }
     }
     PlanModelFacts on_host = model;
     on_host.weight_bytes -= model.host_table_bytes;
