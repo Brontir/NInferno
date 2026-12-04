@@ -906,13 +906,15 @@ def cubin_relocation_lines(binary, cuda_bin, arch):
     """The `.rel.text.<function>` sections of BINARY's ARCH images, as the lines of
     `cuobjdump -elf` that sass_counts.relocation_calls reads (".section .rel.text.<function>", then
     "0x<offset> <symbol> R_CUDA_"), from the images `cuobjdump -xelf all` writes out (seconds; the
-    text dump of a whole sm_70 engine is one thread for over an hour on Windows). The images are
-    read in cuobjdump's order (<binary>.<n>.<arch>.cubin)."""
+    text dump of a whole sm_70 engine is one thread for over an hour on Windows), the ARCH images
+    only (-arch: a multi-arch binary's other images are not written). The images are read in
+    cuobjdump's order (<binary>.<n>.<arch>.cubin)."""
     tool = cuda_tool("cuobjdump", cuda_bin)
-    with tempfile.TemporaryDirectory() as work:
+    # A scanner holding a just-written cubin must not fail a check that passed (Windows).
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
         with tempfile.TemporaryFile(mode="w+", errors="replace") as errors:
-            code = subprocess.call([tool, "-xelf", "all", os.path.abspath(binary)], cwd=work,
-                                   stdout=subprocess.DEVNULL, stderr=errors)
+            code = subprocess.call([tool, "-arch", arch, "-xelf", "all", os.path.abspath(binary)],
+                                   cwd=work, stdout=subprocess.DEVNULL, stderr=errors)
             if code != 0:
                 errors.seek(0)
                 fail(f"cuobjdump -xelf failed on {binary}: {errors.read().strip()[:400]}")
@@ -1883,7 +1885,7 @@ def list_differences(args, differ, missing, extra, expected, got, line):
 # stack, local and shared bytes, which never moved) and reports its loop counts beside, never
 # failing on them: the R8 law prices T = 1 only and reads no nt = 8 row (#966). extract still
 # writes the build's counts, except on a row REGISTER_ALLOCATIONS also counts (sm_80
-# W4a8U4ZpG<64> 4 2 8 1 1), whose section row it keeps (keep_allocations). `key` is the row's key fields (FAMILIES["r8"].key_columns:
+# W4a8U4ZpG<64> and <128> 4 2 8 1 1), whose section row it keeps (keep_allocations). `key` is the row's key fields (FAMILIES["r8"].key_columns:
 # codec, warps, rows, nt, epilogue, pre).
 def sass_unstable(family, key):
     return family == "r8" and int(key[3]) == 8 and int(key[5]) == 1
