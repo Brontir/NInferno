@@ -219,10 +219,10 @@ brackets):
 | GPU | 1 request | 4 requests | 8 requests |
 |---|---:|---:|---:|
 | RTX 5090 | 474 (334) | 1,017 (863) | 1,313 (1,099) |
-| RTX 4090 | 358 (219)¹ | | 896 (729) |
-| RTX 3090 | 271 (173) | | 603 (487) |
+| RTX 4090 | 358 (219)¹ | | |
+| RTX 3090 | 251 (170) | 489 (423) | 625 (512) |
 
-¹ On the speculation tuner's prompt set. For comparison, llama.cpp on the RTX 3090 with the same
+¹ On the speculation tuner's prompt set; the short-chat rows follow. For comparison, llama.cpp on the RTX 3090 with the same
 file: 129 tok/s plain, 92-172 with MTP. `UD-Q4_K_M` on a 32 GB card and `UD-IQ2_XXS` on a 16 GB card
 are not measured yet.
 
