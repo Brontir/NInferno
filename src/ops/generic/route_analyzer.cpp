@@ -1305,13 +1305,11 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
                                              scale;
                         const double codes =
                             std::max(std::min((b_add - 128.0 * n_add) / 384.0, n_add), 0.0);
-                        const std::string base = codec.substr(0, codec.find('<'));
-                        const double grp =
-                            base == "W4a8Q45K"                                              ? 2.0
-                            : (base == "W4a8Q6K" || base == "W4a8Q3K" || base == "W4a8Q2K") ? 4.0
-                                                                                            : 1.0;
-                        const double lines = std::min(32.0, 8.0 * grp);
-                        act                = codes * lines + (n_add - codes) * std::min(grp, 32.0);
+                        // The activation is laid group-major (r8_group_blocks, #1248): a warp's
+                        // 16-byte code loads read 32 consecutive blocks of 32 bytes, 8 lines
+                        // whatever the codec's group (laid by row they were the group's blocks
+                        // apart: 32 lines for Q6_K), and its scale and sum loads one line.
+                        act = codes * 8.0 + (n_add - codes);
                     }
                     break;
                 }

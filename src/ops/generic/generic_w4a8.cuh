@@ -249,6 +249,7 @@ constexpr CodecTraits codec_traits() {
     return {.min         = C::kMin,
             .half_min    = w4a8_half_min<C>(),
             .span        = w4a8_span<C>(),
+            .stride      = w4a8_stride<C>(),
             .grid_words  = w4a8_grid_words<C>(),
             .block_bytes = w4a8_block_bytes<C>()};
 }

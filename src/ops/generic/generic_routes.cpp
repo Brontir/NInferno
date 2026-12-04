@@ -422,7 +422,12 @@ std::optional<PreparedRule> prepared_rule(const ResolvedRoute& route, const Weig
         return PreparedRule{R::W4a8Blocks, w4a8_ld(weight.k)};
     case Family::R8Mma:
         if (!route.r8_prequantized) { return std::nullopt; } // quantized inside the kernel
-        return PreparedRule{R::W4a8Blocks, weight.k};
+        // Laid group-major for a codec of groups of several blocks (r8_group_blocks, #1248): the
+        // variant is that group, so only a group of one is W4A8's layout.
+        {
+            const int group = r8_group_blocks(codec_of(weight));
+            return PreparedRule{R::W4a8Blocks, weight.k, group > 1 ? group : 0};
+        }
     case Family::I8Mma:
         return PreparedRule{R::I8Blocks64};
     case Family::Fp8BlockMma: // quantized at its launch

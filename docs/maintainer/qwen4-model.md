@@ -200,4 +200,4 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
 - The engram placement: `EngineOptions::host_table` / `LoadOptions::host_table` (`--host-table`);
   ninferno-serve resolves `auto` with the dry run before the load (product::plan_host_table). The
   loader binds Device -> Residency::Device, Host / Auto -> mapped pinned host memory, and where
-  pinning fails the host gather (kernel-proposals.md AA): the integrator's binding.
+  pinning fails the host gather (kernel-proposals.md AD): the integrator's binding.

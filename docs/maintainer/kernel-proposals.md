@@ -1360,7 +1360,48 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (top-1 99.135 %, PPL ratio 1.0001). Within the bound: Z's f16 operands add no measurable error.
 - **Decision.** Kept (PR #1277).
 
-### AA. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
+### AA. R8's pre-quantized activation laid group-major (#1248, PR #1348): built before its entry
+- **Regime.** R8 (the W4A8 / k-quant dp4a decode kernel) at verify widths T 2-8, where it reads
+  the quantizer's pre-quantized codes and scales from global memory. Profile of q6k add 4096 x
+  12288 at T 4 (ncu, `--clock-control none`; shares, not absolute times):
+  - GA102: w4r1 L1/TEX 88 % busy, DRAM 40 %; T 4 runs 1.65-1.97x its T 1 time on the same weight
+    bytes;
+  - AD102: L1 67 %, DRAM 58 %.
+- **Law.** A warp's lane `group` read block `group * kGroup + j`, so its 16-byte loads were kGroup
+  blocks apart: Q6_K's 128-byte rows made 32 lines a load where 8 would do. The L1 bytes moved are
+  the same on both dies: L1 busy time (share x duration) is 105 us against 48.5, a ratio of 2.17
+  against the L1 capacity ratio (SMs x clock) of 2.3. So on GA102 the L1 datapath binds.
+- **Variant.** The quantizer lays a row's blocks group-major for the R8 call's codec: block b at
+  `(b % group) * (blocks / group) + b / group`, with `codec_traits.h` `r8_group_blocks` = span x
+  stride. The kernel reads in that order, 8 lines a load whatever the codec. The prepared rule
+  carries the group as its variant, so only a group of one matches W4A8's layout. The analyzer's
+  activation L1 term counts 8 lines a code load and 1 a scale load.
+- **Prediction (in #1248 before the change; not frozen with acceptance criteria).** The bound: if
+  T 4 streamed at T 1's DRAM share, GA102's R8 on that call would take about 64 us instead of
+  106-120 (ncu durations). No acceptance criterion was written before the A/B. This entry records
+  that.
+- **Measured** (RTX 3090, route_tune, graph timing, best R8 route of each cell; before → after):
+
+  | cell | before (us) | after (us) | change |
+  |---|---:|---:|---:|
+  | q6k add 4096 x 12288, T 4 | 96.0 | 68.4 | -29 % (the bound's 64 us, read at ncu's clocks: within 7 %) |
+  | q6k add 4096 x 12288, T 2 | 71.4 | 65.0 | |
+  | q6k store 4096 x 4096, T 4 | 32.6 | 24.2 | |
+  | q4k add, T 4 | 59.8 | 46.9 | |
+
+  T 1 is unchanged: there the quantization runs inside the CTA.
+- **End to end.** Selector picks move on three boards only (L4, RTX 4060 Ti, unknown-sm120-48sm),
+  mostly between R8 schedules. On GA102, R8 stays slower than rmma and ggml_vec at T 2-8 (q6k add
+  T 4: rmma.w1x8 60.4 us against R8's 72.4), so Qwen3.5-9B decodes the same there (C1-C8 within
+  0.5 %). The gain reaches the models only where R8 is the pick at verify widths (q8 / NVFP4 T 2-4,
+  #1207).
+- **Byte rule.** Exact: the same codes and scales in another order. `check_r8_invariance`
+  (`test_generic_linear.cpp`) holds the pre-quantized T 2-8 output byte for byte equal to the
+  in-kernel path, for every format with the pre-quantized form.
+- **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
+  The acceptance was not frozen beforehand, and is named here as missing.
+
+### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous
   sublayer, grouped RMSNorm of the 4 x 2048 FP32 residual, down 8192 -> 260 (Q8_0 in every UD
@@ -1485,7 +1526,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     without early start the fused form stops at T 8 (T 4 on the 3060 class); the 4090's T 16 (fused
     21.4 against 13.8 for the linears alone) agrees.
 
-### AB. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
+### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
 - Law: the dense causal kernel is DRAM-bound on the KV it reads: N x 2 heads x 1 KB (BF16) per
@@ -1508,7 +1549,7 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
-### AC. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
+### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
   of 16 rows of a 160M-row engram table (`qwen4_ple_embed` / `_rows` / `_gather`), the gate,

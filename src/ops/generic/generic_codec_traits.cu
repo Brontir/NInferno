@@ -1,8 +1,8 @@
 // The proof of codec_traits.h's rows (#615 F3): the host rules (r8_fits, w4a8_fits,
 // mmq_plane_bytes) read the literal rows of codec_traits(WeightCodec), and this unit, compiled
 // with the kernels, holds every row equal to the constants its codec struct is compiled with
-// (generic_w4a8.cuh codec_traits<C>). A change to a codec's kMin, kHalfMin, kSpan, kGridWords or
-// kBytes fails the build here until the row follows; no code is emitted.
+// (generic_w4a8.cuh codec_traits<C>). A change to a codec's kMin, kHalfMin, kSpan, kStride,
+// kGridWords or kBytes fails the build here until the row follows; no code is emitted.
 //
 // It also holds the launch lists (compiled_codecs.h) to one another: every R8 and producer-warp
 // entry names the codec struct of its codec's W4A8 entry, and w4a8_ws_compiled<C> (the template
