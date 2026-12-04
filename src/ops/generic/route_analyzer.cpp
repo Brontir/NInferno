@@ -21,7 +21,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <set>
@@ -494,18 +493,19 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         // cover another's latency here, a lower bound on the exposure (per-wait clamp: #1310).
         const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap) +
                            nc * bcta / bus / static_cast<double>(B) / trips;
-        // A sub-partition's INT32 lanes take a warp's integer instruction in int_cyc clocks (16
-        // lanes: 2 clk, ISA facts int32_cycles_per_warp_instruction): the trip's integer work of
-        // the warps a partition holds bounds the trip. The codebook decoders (IQ3_XXS: 753 of
-        // the w1x4 loop's 1026 instructions) live there: GA102 IQ3_XXS 10240 x 5120 at T 4,
-        // w1x4, measured 49.6 us against a 34.4-us price without it.
-        const double int_pipe = cps * warps * iint * c.int_cyc / kPartitions / clk;
+        // The warps a sub-partition holds share its issue: a warp's trip is its own path (tau)
+        // composed with the partition's issue of every resident warp's loop, hypot(tau, issue),
+        // the composition the vector kernels and the mmq units use. A max let a long-issue loop
+        // hide under its latency path: the codebook decoders (IQ3_XXS w1x4: 1026 instructions an
+        // iteration, 753 integer) on AD103 at T 4 waited 0.9 clk an instruction not selected and
+        // 0.85 on the math pipes besides their stall clocks (ncu), and GA102 IQ3_XXS
+        // 10240 x 5120 at T 4 ran 49.6 us against a 34.4-us price.
+        const double part_issue = cps * warps * tot / kPartitions / clk;
         const double issued =
-            std::max({red * cps * warps * iint / kPartitions / clk, int_pipe,
-                      issue ? cps * warps * tot / kPartitions / clk : 0.0,
+            std::max({red * cps * warps * iint / kPartitions / clk, issue ? part_issue : 0.0,
                       emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0});
         const double sm_rate = cps * warps * b / c.p_sm;
-        return std::max({tau, issued, sm_rate});
+        return std::max({std::hypot(tau, part_issue), issued, sm_rate});
     };
     // The die serves a weight row's visit as whole line transactions (lineprobe, #1291): the
     // round's CTA visits a row B x 4 x (a lane's load bytes) at a time (its B warps on K take
