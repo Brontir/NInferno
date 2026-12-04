@@ -1660,6 +1660,7 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
             auto call_scope = work_.scope();
             ops::linear(emb, pp.key_value->weight, kv, pp.key_value->policy, work_, s);
         }
+        dump(kv, T, "ple_kv", s);
         key   = kv.slice(0, 0, hc);
         value = kv.slice(0, hc, h);
     } else {
@@ -1672,6 +1673,7 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
     const auto ws_bytes = ops::qwen4_ple_post_workspace_bytes(T);
     Tensor ws           = work_.alloc(DType::FP32, {static_cast<std::int32_t>((ws_bytes + 3) / 4)});
     Tensor res          = residual.view({h, dimension(config_.qwen4->hc.count), T});
+    dump(residual, T, "ple_in", s);
     ops::qwen4_ple_post(key, value, res, res, pp.post, call.state, call.round,
                         call.rows_per_sequence, call.sequences, ws, s);
     dump(residual, T, "ple_res", s);
