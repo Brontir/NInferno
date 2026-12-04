@@ -624,7 +624,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
             for (const std::uint32_t step : steps) {
                 if (holds_own_context(facts, pinned, step)) { return step; }
             }
-            return 0;
+            return pool_kept(c); // the quant axis weighs the drafter the Exact choice admits
         }
         const PlannedSpeculation planned = plan_model(facts, pinned);
         const std::uint32_t tokens       = own_context_of(facts, pinned, planned);

@@ -624,14 +624,12 @@ Choice replay_choice(const json& inputs) {
         for (const auto& [k, v] : object_at(inputs, "own_context").items()) {
             (*own)[k] = unsigned_of<std::uint32_t>(v);
         }
-        // The pools the rule kept (#1349); a record without them kept none.
+        // The pools the rule kept (#1349).
         auto pool =
             std::make_shared<std::map<std::string, std::pair<std::uint32_t, std::uint32_t>>>();
-        if (const auto kept = inputs.find("pool"); kept != inputs.end()) {
-            for (const auto& [k, v] : kept->items()) {
-                (*pool)[k] = {unsigned_of<std::uint32_t>(v.at("contexts")),
-                              unsigned_of<std::uint32_t>(v.at("context"))};
-            }
+        for (const auto& [k, v] : object_at(inputs, "pool").items()) {
+            (*pool)[k] = {unsigned_of<std::uint32_t>(v.at("contexts")),
+                          unsigned_of<std::uint32_t>(v.at("context"))};
         }
         const OwnContextFn own_context = [own, pool](const Candidate& c) -> OwnContext {
             const auto it = own->find(candidate_key(c));

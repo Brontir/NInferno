@@ -2948,6 +2948,21 @@ void pool_kept_drafter_fits(const json& fixture) {
         ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, room(false), open);
     check(out.chosen && chosen(out).drafter == "plain",
           "a drafter of no context of its own, its pool not kept: plain decode");
+    // At 8 streams, where the drafter decodes plainly from 2 (its worth ties plain decode's), plain
+    // decode holding exactly the asked context: the pool kept, the tie goes to the lighter loads.
+    const ch::OwnContextFn exact = [](const ch::Candidate& c) -> ch::OwnContext {
+        if (c.drafter == 0) { return 32768U; }
+        ch::OwnContext held;
+        held.pool_contexts = 4;
+        held.pool_context  = 32768;
+        return held;
+    };
+    ch::Task eight    = task;
+    eight.concurrency = 8;
+    const ch::Choice at8 =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, eight, exact, open);
+    check(at8.chosen && chosen(at8).drafter == "dflash:7",
+          "at 8 streams the pool-kept drafter wins the tie on its lighter loads");
     ch::Task longer;
     longer.contexts = {65536};
     const ch::Choice past =
@@ -3612,6 +3627,10 @@ void route_answers_replay(const json& fixture) {
             auto old      = back;
             old["schema"] = "ninferno-choice-replay/3";
             malformed(old, "schema 3 without route provenance");
+            auto four      = back;
+            four["schema"] = "ninferno-choice-replay/4";
+            four.erase("pool");
+            malformed(four, "schema 4 without the kept pools");
             auto missing_field = back;
             missing_field["model"].erase(field);
             malformed(missing_field, "an absent route-table field");

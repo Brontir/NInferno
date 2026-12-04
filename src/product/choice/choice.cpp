@@ -617,14 +617,21 @@ int lighter_load_order(const Scored& a, const Scored& b) noexcept {
     return 0;
 }
 
-// The order among candidates: the larger worth, then the longer own context, then the drafter
-// faster at the lighter loads (lighter_load_order: the server runs every load up to the asked
-// streams, and a drafter its load table turns plain at the asked streams weighs there as plain
-// decode does; #1344, the 9B's DFlash at 8 streams lost to plain decode on the label order alone,
-// at half its speed for one request), then the enumeration order.
+// The order among candidates: the larger worth, then the longer context held (held_context), then
+// the drafter faster at the lighter loads (lighter_load_order: the server runs every load up to the
+// asked streams, and a drafter its load table turns plain at the asked streams weighs there as
+// plain decode does; #1344, the 9B's DFlash at 8 streams lost to plain decode on the label order
+// alone, at half its speed for one request), then the enumeration order. The context per stream a
+// candidate holds: its own, or the context of the pool the rule keeps for a drafter of none (#1349:
+// the pool rule priced that pool's fewer contexts against plain decode's over the mix, so a tie at
+// the asked streams does not price them again).
+std::uint32_t held_context(const Scored& s) noexcept {
+    return s.pool_contexts > 0 ? std::max(s.own_context, s.pool_context) : s.own_context;
+}
+
 bool better(const Scored& a, std::size_t ia, const Scored& b, std::size_t ib) {
     if (std::abs(a.worth - b.worth) > kWorthTie) { return a.worth > b.worth; }
-    if (a.own_context != b.own_context) { return a.own_context > b.own_context; }
+    if (held_context(a) != held_context(b)) { return held_context(a) > held_context(b); }
     if (const int order = lighter_load_order(a, b); order != 0) { return order > 0; }
     return ia < ib;
 }
@@ -2976,7 +2983,7 @@ std::vector<Alternative> explain(const Choice& choice) {
                                             width_text(ab) +
                                             "): the rule picks the most accurate inside that band");
             } else if (std::abs(s.worth - chosen.worth) <= kWorthTie &&
-                       s.own_context != chosen.own_context) {
+                       held_context(s) != held_context(chosen)) {
                 alt.why_code = "tie_context";
                 alt.why_not  = "the same worth: the chosen keeps more context per stream";
             } else if (std::abs(s.worth - chosen.worth) <= kWorthTie &&

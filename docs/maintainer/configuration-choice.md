@@ -66,7 +66,8 @@ fewer whole contexts than streams holds none of its own; it fits where the pool 
 planned as the start plans it and with plain decode at the same storages holding the context (#1349:
 the RTX 4070's 12 GB hold 4 of 8 32K contexts beside DFlash, which decodes a request at 2.1x). Its
 `own_context` stays 0 and `pool_contexts` says how many it holds; the pool rule, not the worth,
-decides whether it is offered, and the worth only ranks it.
+decides whether it is offered, and the worth only ranks it. In the ties below it holds the asked
+context: the pool rule has already priced its fewer contexts.
 
 Among the candidates that fit, the largest worth `-ln(T) - lambda * KLD` wins (`T` the seconds of the
 request mix, the geometric mean of the short and the long request weighted 20 : 6, DECISIONS 73;
@@ -297,7 +298,8 @@ A caller re-runs `choose` with another task (context, streams, request shape) to
 changes.
 
 `record_choice` records the inputs to one choice for `replay_choice` to evaluate without a device,
-model file or registered selector. Schema `ninferno-choice-replay/4` includes the prefill and MoE
+model file or registered selector. Schema `ninferno-choice-replay/5` includes the pool the pool rule
+keeps for a drafter of no own context (`pool`, #1349), and since /4 the prefill and MoE
 route answers for every query made, as well as the storage and capacity answers. An absent callback
 is `null`; an installed callback that was not asked has an empty list. `Unknown` kernels and empty
 MoE answers are recorded answers. The prefill key includes every linear field, token count and
