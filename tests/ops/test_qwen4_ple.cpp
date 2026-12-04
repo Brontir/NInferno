@@ -23,6 +23,7 @@
 
 using namespace ninferno;
 using namespace ninferno::test;
+using namespace ninferno::test::quantized_weight;
 
 namespace {
 
@@ -168,7 +169,8 @@ int hash_chain_case(const RefHparams& hp, int T, int B, bool tree, std::uint32_t
     std::mt19937 rng(seed);
     const std::int32_t eos = std::int32_t(hp.eos);
     std::vector<std::int32_t> tokens(std::size_t(T) * B), parents(std::size_t(T) * B),
-        history(std::size_t(2) * (B + 1), kNull), slots(std::size_t(B));
+        history(std::size_t(2) * (B + 1), kNull);
+    std::vector<std::int32_t> slots(static_cast<std::size_t>(B));
     for (int b = 0; b < B; ++b) { slots[std::size_t(b)] = (b + 1) % (B + 1); }
     for (auto& t : tokens) { t = rng() % 5 == 0 ? eos : std::int32_t(rng() % 248320); }
     for (int b = 0; b < B; ++b) {
