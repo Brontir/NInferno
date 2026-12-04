@@ -58,7 +58,7 @@ tests/ops/softmax_attention/causal_cache.cpp|1|BatchDeviceCache::copy_from settl
 tests/ops/test_gdn_replay_fold.cpp|19|legacy-stream reference path, fenced by cuda_synchronize before the graph and every read
 tests/ops/test_kv_cache_append.cpp|2|legacy-stream only, after cuda_synchronize
 tests/ops/test_linear_topk.cu|2|legacy stream; the graph streams are cudaStreamCreate (blocking) streams
-tests/ops/test_moe.cpp|8|legacy-stream fills, copies and launches (stream nullptr): run() synchronizes the device before its read; check_warp_plan launches on the legacy stream between its synchronous copies
+tests/ops/test_moe.cpp|17|legacy-stream fills, copies and launches (stream nullptr): run() synchronizes the device before its read; check_warp_plan and check_router_route launch on the legacy stream between their synchronous copies
 tests/ops/test_moe_frag.cpp|2|poison fill and launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before the read
 tests/ops/test_rmsnorm.cpp|2|uploads fenced by the output fill's settle and cuda_synchronize before launch
 tests/ops/test_sparse_moe.cpp|2|legacy-stream eager path, cuda_synchronize before the graph
