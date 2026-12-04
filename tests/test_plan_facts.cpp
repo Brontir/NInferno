@@ -1890,6 +1890,10 @@ int qwen4() {
         const auto q       = pr::quant_option_of(f);
         const double reads = static_cast<double>(f.model.weight_bytes - f.model.mtp_bytes);
         failures += same(q.weight_bytes, reads - table_bytes, what + " step reads, no table");
+        // A Gated DeltaNet hybrid: the choice prices and chooses its state's storage.
+        const auto model = pr::choice_model_of(f);
+        failures += same(model.recurrent, true, what + " GDN state axis");
+        failures += same(static_cast<bool>(model.state_bytes), true, what + " state bytes");
     };
     // 16 heads x 10M rows x 128 values at q8_g32_fp16 (34 bytes a 32).
     check(pr::plan_facts_of_config(hf, 1, rt::WeightBasis::FileSize), "qwen4 hf",

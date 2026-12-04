@@ -313,12 +313,15 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
             return runtime::plan_state_bytes(m, storage);
         };
     }
-    // The Qwen 3.5 families' Gated DeltaNet state takes --state-dtype; Nemotron-H keeps FP32.
     for (const runtime::PlanLinear& l : m.linears) {
         out.linears.push_back({l.n, l.k, l.per_token, l.expert, l.gated, l.format});
     }
     out.recurrent_state_elements = static_cast<double>(m.recurrent_state_elements);
-    out.recurrent = m.recurrent_layers != 0 && m.model_type.rfind("qwen3_5", 0) == 0;
+    // The Qwen 3.5 families' Gated DeltaNet state takes --state-dtype, and so does Qwen4's (a GDN
+    // hybrid on the same executor: its state is Qwen 3.5's, models::StateFamily::Qwen4, and its
+    // default FP16, plan_dry_run.cpp kFamilyStorage); Nemotron-H keeps FP32.
+    out.recurrent = m.recurrent_layers != 0 && (m.model_type.rfind("qwen3_5", 0) == 0 ||
+                                                m.state.family == models::StateFamily::Qwen4);
     // FP8 sliding rings: Gemma 4 and the dense decoders (types.h sliding_kv_cache).
     out.fp8_ring = m.model_type == "gemma4_text" || m.model_type == "dense_decoder";
     return out;
