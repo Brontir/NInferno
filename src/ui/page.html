@@ -1528,6 +1528,7 @@ async function search(q) {
       const known = archKnown[hubName + ":" + h.id];
       if (known) Object.assign(h, known);
     }
+    if (hubName === "huggingface") j.hub = picksFirst(j.hub, j.picks);
     found = j;
     renderResults(j.error);
     verifyDoubtful();
@@ -1602,7 +1603,7 @@ function renderResults(error) {
     const tested = catalogFor(h.id);
     return `<button class="item ${sel === "h:" + h.id ? "sel" : ""} ${supOf(h) === "none" ? "unsup" : ""}" data-hub="${esc(h.id)}">
       <div class="title">${supportBadge(h)}<span class="nm">${esc(h.id.split("/")[1])}</span>${h.gguf ? '<span class="chip">GGUF</span>' : ""}${h.library === "ninferno" ? '<span class="chip">NInferno</span>' : ""}${tested ? `<span class="pill ok" data-tip="${esc(t("testedTip"))}">${t("tested")}</span>` : ""}</div>
-      <div class="sub">${esc(h.id.split("/")[0])} · ↓ ${human(h.downloads)} · ♥ ${human(h.likes)}${h.updated ? " · " + esc(ago(h.updated)) : ""}${h.context ? " · " + ctxLabel(h.context) : ""}</div></button>`;
+      <div class="sub">${esc(h.id.split("/")[0])}${h.downloads == null ? "" : ` · ↓ ${human(h.downloads)} · ♥ ${human(h.likes)}`}${h.updated ? " · " + esc(ago(h.updated)) : ""}${h.context ? " · " + ctxLabel(h.context) : ""}</div></button>`;
   }).join("");
   if (!html) html = `<div class="empty">${error ? `<span class="err">${esc(error)}</span>` : t("nothing")}</div>`;
   $("results").innerHTML = html;
@@ -2249,6 +2250,22 @@ function nowHoldOf(g) {
   if (mode !== 1 && mode !== 3) return String(mode);
   const ps = (g && g.processes) || [];
   return mode + "/" + (ps.length ? "held" : "free") + (ps.some(p => p.mps_server) ? "/mps" : "");
+}
+// A catalog pick the query matches leads the search list even where the hub ranks its repository
+// low or not at all (a new one whose downloads are not counted yet: Qwen4-35B-A3B under "Qwen4",
+// #1393): each pick's repository the hub did not return, first, once; the hub's own after.
+function picksFirst(hub, picks) {
+  const have = new Set(hub.map(h => h.id)), picked = [];
+  for (const p of picks || []) {
+    for (const repo of new Set(p.repos || [])) {
+      if (have.has(repo)) continue;
+      have.add(repo);
+      picked.push({id: repo, downloads: null, likes: null, updated: "", pipeline: "",
+                   gguf: /gguf/i.test(repo), architecture: "", context: 0, library: "",
+                   support: "full", note: p.name || ""});
+    }
+  }
+  return picked.concat(hub);
 }
 // ---- end plan helpers ----
 
