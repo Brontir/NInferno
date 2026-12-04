@@ -979,6 +979,27 @@ int main() {
         const auto plain_labels = sp::round_cost_estimate(pair, rtx4060ti);
         expect(plain_labels.known && plain_labels.cost.at("mtp:3") == lab.cost.at("mtp:3"),
                "a configuration without +head was measured with the full head");
+        // A start whose artifact serves MTP through its head drafts every MTP round through it:
+        // where the lab measured the "+head" twin, the full-head label (its acceptance the full
+        // head's) is left out. Qwen4's sibling quantizations took mtp:3 over the measured
+        // mtp:2+head when both were priced at the start's head rows.
+        {
+            const auto& q4 = pair_of("unsloth/Qwen4-35B-A3B-GGUF", "ad102:128sm");
+            const sp::ProposalRows head{{{"mtp", 57344}}};
+            const auto with    = sp::round_cost_estimate(q4, rtx4060ti, &head);
+            const auto without = sp::round_cost_estimate(q4, rtx4060ti);
+            expect(with.known && without.known && !with.cost.contains("mtp:2") &&
+                       !with.cost.contains("mtp:3") && with.cost.contains("mtp:2+head") &&
+                       without.cost.contains("mtp:2") && without.cost.contains("mtp:2+head"),
+                   "a start with the head prices only the +head twins it runs");
+            sp::SelectOptions headed;
+            headed.proposal_rows = head;
+            const sp::Profile p  = sp::profile_for_target({&q4}, "sm89", headed, &rtx4060ti);
+            expect(p.overall.config.proposal_head && p.thinking.config.proposal_head &&
+                       p.non_thinking.config.proposal_head,
+                   "a Qwen4 sibling start with the head takes a measured +head choice, got " +
+                       p.overall.config.label());
+        }
         // An artifact's rows: its proposal head where a Use binds it to the drafter, MTP its
         // own prefix (drafter_rows), DFlash all of them; DFlash2 none (the whole domain).
         namespace art = ninferno::artifact;
