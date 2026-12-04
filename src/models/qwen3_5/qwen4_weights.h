@@ -38,8 +38,7 @@ struct PleWeights {
 
 struct Qwen4BlockWeights {
     HcMixerWeights hc_attention, hc_ffn;
-    // AttentionWeights' gate / query split of q_proj as Qwen 3.5's; GdnWeights' a_log holds
-    // Qwen4's gdn/a: A = -exp(A_log) as stored (no log taken at load).
+    // AttentionWeights' gate / query split of q_proj and GdnWeights (a_log, not A) as Qwen 3.5's.
     std::variant<AttentionWeights, GdnWeights> mixer;
     std::optional<IndexerWeights> indexer; // attention blocks
     std::optional<PleWeights> ple;         // the PLE layer
