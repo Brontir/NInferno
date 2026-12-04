@@ -124,11 +124,15 @@ switch_to() {
   recorded_bin=$(sed -n 1p "$home/.bin-dir" 2> /dev/null || true)
   bin=${NINFERNO_BIN:-${recorded_bin:-$HOME/.local/bin}}
   mkdir -p "$bin" || die "cannot make the commands directory $bin: nothing changed"
+  # As an absolute path, recorded as install.sh records it: later updates, rollbacks and the
+  # uninstall find the directory the commands are in now.
+  bin=$(CDPATH= cd -- "$bin" && pwd)
   ln -sfn "$1" "$home/current"
   for exe in "$home/current/bin/"*; do
     case $(basename "$exe") in *-sm[0-9]*) continue ;; esac  # the engines: ninferno-serve starts them
     ln -sf "$exe" "$bin/$(basename "$exe")"
   done
+  printf '%s\n' "$bin" > "$home/.bin-dir"
 }
 
 if [ "$mode" = rollback ]; then

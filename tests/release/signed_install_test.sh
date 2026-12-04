@@ -227,10 +227,14 @@ expect "a kept copy of another archive is not switched to" 1 "${I[@]}" \
 said "Installing NInferno 0.2.0"
 serves "after the refused reuse" 0.1.0
 cp "$work/kept2.sha256" "$kept2"
-expect "an update after a rollback reuses the kept copy" 0 "${I[@]}" \
+# Into a commands directory given now: the reuse links there and records it, as an install does.
+expect "an update after a rollback reuses the kept copy" 0 "${I[@]}" NINFERNO_BIN="$work/bin-reuse" \
   NINFERNO_UPDATE_URL="file://$d2/latest.json" NINFERNO_ARCHIVE="$work/missing.tar.gz" \
   "$bin/ninferno-update" --yes
 said "Switching to the kept ninferno-0.2.0-linux-x86_64"
+[ "$(cat "$home/.bin-dir")" = "$work/bin-reuse" ] ||
+  fail "the reuse recorded the commands directory '$(cat "$home/.bin-dir")', not $work/bin-reuse"
+[ -L "$work/bin-reuse/ninferno-serve" ] || fail "the reuse did not link its commands into $work/bin-reuse"
 serves "after reusing the kept 0.2.0" 0.2.0
 [ -d "$home/ninferno-0.1.0-linux-x86_64" ] || fail "the reuse removed the version it ran from"
 expect "rollback after the reuse" 0 "${I[@]}" "$bin/ninferno-update" --rollback
