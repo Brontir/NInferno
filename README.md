@@ -173,7 +173,7 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
 
 ³ The largest that fits an idle 16 GB card, with about 44K of context at one request; the
 [local page](docs/ui.md) picks it there. `UD-IQ2_XXS` (11.88 + 11.52 GB) keeps about 185K and is
-the 16 GB row measured below.
+the 16 GB rows measured below.
 
 - **Two files per quant.** The second, 11.52 GB, is the engram table (a lookup table that layer 1
   reads 16 rows of per token), the same file for every quant. `--quant` fetches both.
@@ -218,17 +218,24 @@ ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --max-concurrency 8
 ```
 
 Measured on short chats, tok/s over all requests, `--spec auto` (plain decoding in brackets);
-`UD-IQ3_XXS` on the 24-32 GB cards, `UD-IQ2_XXS` on the 16 GB card:
+`UD-IQ3_XXS` on the 24-32 GB cards, `UD-IQ2_XXS` on the 16 GB cards, and `UD-Q4_K_M` (the 32 GB pick) on
+the RTX 5090 and 3090:
 
 | GPU | Quant | 1 request | 4 requests | 8 requests |
 |---|---|---:|---:|---:|
-| RTX 5090 | `UD-IQ3_XXS` | 474 (334) | 1,017 (863) | 1,313 (1,099) |
-| RTX 4090 | `UD-IQ3_XXS` | 335 (216) | 727 (574) | 939 (760) |
+| RTX 5090 | `UD-Q4_K_M` | 455 (314) | 997 (800) | 1,229 (1,048) |
+| RTX 5090 | `UD-IQ3_XXS` | 474 (334) | 1,017 (862) | 1,313 (1,099) |
+| RTX 4090 | `UD-IQ3_XXS` | 335 (216) | 726 (576) | 928 (760) |
 | RTX 3090 | `UD-IQ3_XXS` | 251 (170) | 489 (423) | 625 (512) |
-| RTX 5070 Ti (16 GB) | `UD-IQ2_XXS` | 320 (241) | 656 (580) | 770 (697) |
+| RTX 3090 | `UD-Q4_K_M` | 243 (161) | 404⁴ (407) | 502⁴ (507) |
+| RTX 5070 Ti (16 GB) | `UD-IQ2_XXS` | 320 (241) | 657 (588) | 766 (697) |
+| RTX 4070 Ti SUPER (16 GB) | `UD-IQ2_XXS` | 279 (188) | 559 (466) | 694 (590) |
+
+⁴ At 4 and 8 requests `auto` decodes plain on the RTX 3090 with `UD-Q4_K_M` (the pool rule,
+[#1389](https://github.com/Brontir/NInferno/issues/1389)), so both numbers are plain decoding.
 
 For comparison, llama.cpp on the RTX 3090 with the same `UD-IQ3_XXS` file: 129 tok/s plain, 92-172
-with MTP. `UD-Q4_K_M` on a 32 GB card is not measured yet.
+with MTP.
 
 ## Performance
 
