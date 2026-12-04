@@ -16,6 +16,9 @@
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/linear_topk.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/qwen4_hc.h"
+#include "ninferno/ops/qwen4_ple.h"
+#include "ninferno/ops/qwen4_qsa.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/sliding_window_attention.h"
@@ -54,7 +57,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         inputs.public_tokens <= 0) {
         throw std::invalid_argument("workspace inputs: the text geometry is incomplete");
     }
-    if (plan.features.mtp() && inputs.mtp == nullptr) {
+    const bool qwen4_mtp = inputs.qwen4 != nullptr && config.qwen4 && plan.features.mtp();
+    if (plan.features.mtp() && inputs.mtp == nullptr && !qwen4_mtp) {
         throw std::invalid_argument("workspace inputs: an MTP plan without the MTP layer");
     }
     if (plan.features.masked_draft() &&
@@ -108,6 +112,58 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         // and everything else under the speed profile; the capacity queries answer for the active
         // one.
         const ops::ScopedPrefillRoutes route_profile(phase == qwen3_5::TextPhase::Prefill);
+        if (inputs.qwen4 != nullptr && config.qwen4) {
+            // Qwen4 (TextContext::qwen4_forward): the residual pair, the injects, the mixer's
+            // output and the block output (and a DFlash capture's mean) for the whole call, then
+            // the widest of a mix's scratch, the PLE layer's and the GDN control's.
+            const auto h       = dimension(config.hidden_size);
+            const auto hc      = dimension(config.qwen4->hc.residual_width(config.hidden_size));
+            const auto streams = dimension(config.qwen4->hc.count);
+            layout.op("qwen4.roots");
+            matrix(layout, DType::FP32, hc, last);
+            matrix(layout, DType::FP32, hc, last);
+            matrix(layout, DType::FP32, streams, last);
+            matrix(layout, DType::FP32, streams, last);
+            matrix(layout, DType::BF16, h, last);
+            matrix(layout, DType::BF16, h, last);
+            matrix(layout, DType::BF16, h, last);
+            matrix(layout, DType::BF16, h, last); // the head mixer's output
+            matrix(layout, DType::BF16, ops::kQwen4QsaIndexDim,
+                   last * dimension(config.full_attention_layers)); // the indexer's raw keys
+            matrix(layout, DType::I32, 3, last);                    // PLE contexts
+            std::size_t mix_bytes  = 0;
+            const auto mix_scratch = [&](const execution::Qwen4HcMixParameters& m) {
+                mix_bytes =
+                    std::max(mix_bytes, ops::qwen4_hc_mix_workspace_bytes(
+                                            h, m.weights.down, m.weights.up, m.policy, last));
+            };
+            mix_scratch(inputs.qwen4->head);
+            for (const auto& b : inputs.qwen4->layers) {
+                mix_scratch(b.hc_attention);
+                mix_scratch(b.hc_ffn);
+            }
+            {
+                auto stage = layout.scope();
+                layout.op("qwen4.mix");
+                (void)layout.alloc_bytes(mix_bytes);
+            }
+            if (config.qwen4->ple) {
+                auto stage = layout.scope();
+                layout.op("qwen4.ple");
+                const auto gathered = dimension(config.qwen4->ple->gathered_width());
+                matrix(layout, DType::BF16, gathered, last);
+                matrix(layout, DType::BF16, hc + h, last);
+                (void)layout.alloc_bytes(ops::qwen4_ple_post_workspace_bytes(last) + 4096);
+                // the projections' scratch (BF16 weights: small)
+                (void)layout.alloc_bytes(std::size_t(1) << 20);
+            }
+            // The GDN control's beta|alpha rows, beside each GDN mixer (taken here once).
+            if (config.gdn) {
+                matrix(layout, DType::BF16, 2 * dimension(config.gdn->linear_num_value_heads),
+                       last);
+                (void)layout.alloc_bytes(std::size_t(1) << 20);
+            }
+        }
         int index = 0;
         for (const auto& block : inputs.text.layers) {
             // The op names a recorded region carries (WorkspaceLayoutBuilder::record, #615 W5).
@@ -133,6 +189,32 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                                          dimension(config.attention->num_key_value_heads)},
                                         plan.kv_storage, envelope, batch_size, min_width, max_width,
                                         device_execution));
+                    if (inputs.qwen4 != nullptr && config.qwen4) {
+                        // QSA (TextContext::qwen4_qsa_attention): the indexer's queries and
+                        // their FP32 prepared form, then the selection and the sparse attention.
+                        at("attention.qsa");
+                        auto qsa         = layout.scope();
+                        const auto dim   = ops::kQwen4QsaIndexDim;
+                        const auto heads = ops::kQwen4QsaIndexHeads;
+                        matrix(layout, DType::BF16, dim * heads, last);
+                        matrix(layout, DType::BF16, dim, last);
+                        matrix(layout, DType::FP32, dim * heads, last);
+                        const std::int32_t width =
+                            phase == qwen3_5::TextPhase::Prefill ? last : std::max(max_width, 1);
+                        const std::int32_t rows =
+                            phase == qwen3_5::TextPhase::Prefill ? 1 : std::max(batch_size, 1);
+                        const auto keys = static_cast<std::int32_t>(envelope.max_visible_keys);
+                        (void)layout.alloc_bytes(ops::qwen4_qsa_selection_bytes(keys, width, rows) +
+                                                 4096);
+                        if (width <= ops::kQwen4QsaMaxSparseRows) {
+                            scratch(layout, ops::qwen4_qsa_sparse_attention_workspace_bytes(
+                                                keys, width, rows, device_execution));
+                        }
+                        // The masked form (prefill, and any width past the sparse rows).
+                        scratch(layout,
+                                ops::qwen4_qsa_masked_attention_workspace_bytes(
+                                    plan.kv_storage, envelope, width, rows, device_execution));
+                    }
                     at("attention.output");
                     add_scratch(layout, attention->output, first, last);
                 } else {
@@ -285,6 +367,18 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             matrix(causal_score, DType::FP32, ops::kTokenTopkMax,
                    static_cast<std::int32_t>(kCausalScoreTile));
         }
+        if (inputs.qwen4 != nullptr && config.qwen4) {
+            // Qwen35Execution::output_logits: the head mixer's residual and output, its scratch.
+            const auto tile = static_cast<std::int32_t>(kCausalScoreTile);
+            matrix(causal_score, DType::FP32,
+                   dimension(config.qwen4->hc.residual_width(config.hidden_size)), tile);
+            matrix(causal_score, DType::BF16, dimension(config.hidden_size), tile);
+            const auto& head = inputs.qwen4->head;
+            (void)causal_score.alloc_bytes(
+                ops::qwen4_hc_mix_workspace_bytes(dimension(config.hidden_size), head.weights.down,
+                                                  head.weights.up, head.policy, tile) +
+                (std::size_t(4) << 20));
+        }
         linear_scratch(causal_score, inputs.text.output_head, 1, kCausalScoreTile);
         out.causal_score = finish(causal_score);
     }
@@ -302,7 +396,108 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         }
     }
 
-    if (plan.features.mtp()) {
+    if (qwen4_mtp) {
+        // Qwen4's MTP block (TextContext::qwen4_mtp_forward, proposal_argmax): its eh_proj input
+        // and output, its residual pair, one attention block with the MoE, the head mixer.
+        const auto h       = dimension(config.hidden_size);
+        const auto hc      = dimension(config.qwen4->hc.residual_width(config.hidden_size));
+        const auto streams = dimension(config.qwen4->hc.count);
+        const execution::BlockParameters* attention_block = nullptr;
+        for (const auto& block : inputs.text.layers) {
+            if (std::holds_alternative<execution::AttentionParameters>(block.mixer)) {
+                attention_block = &block;
+            }
+        }
+        const auto mtp_call = [&](WorkspaceLayoutBuilder& layout, std::int32_t tokens,
+                                  std::int32_t batch, std::int32_t width) {
+            auto call = layout.scope();
+            matrix(layout, DType::BF16, hc, tokens); // the block's hidden out
+            matrix(layout, DType::BF16, h, tokens);
+            matrix(layout, DType::BF16, h, streams * tokens);
+            {
+                auto pack = layout.scope();
+                matrix(layout, DType::BF16, 2 * h, streams * tokens);
+                (void)layout.alloc_bytes(std::size_t(8) << 20);
+            }
+            matrix(layout, DType::FP32, hc, tokens);
+            matrix(layout, DType::FP32, hc, tokens);
+            matrix(layout, DType::FP32, streams, tokens);
+            matrix(layout, DType::FP32, streams, tokens);
+            matrix(layout, DType::BF16, h, tokens);
+            matrix(layout, DType::BF16, h, tokens);
+            matrix(layout, DType::BF16, ops::kQwen4QsaIndexDim, tokens); // kept raw index keys
+            matrix(layout, DType::I32, 1, 1);                            // committed rows
+            auto stage = layout.scope();
+            (void)workspace::text_attention_projection(layout, config, tokens);
+            (void)workspace::text_attention_results(layout, config, tokens);
+            scratch(layout,
+                    ops::causal_softmax_attention_workspace_capacity_bytes(
+                        {dimension(config.attention->head_dim),
+                         dimension(config.attention->num_attention_heads),
+                         dimension(config.attention->num_key_value_heads)},
+                        plan.kv_storage, text_envelope, batch, width, width, device_execution));
+            {
+                // QSA (TextContext::qwen4_qsa_attention with mtp): as the trunk's attention.
+                auto qsa         = layout.scope();
+                const auto dim   = ops::kQwen4QsaIndexDim;
+                const auto heads = ops::kQwen4QsaIndexHeads;
+                matrix(layout, DType::BF16, dim * heads, tokens);
+                matrix(layout, DType::BF16, dim, tokens);
+                matrix(layout, DType::FP32, dim * heads, tokens);
+                const auto keys = static_cast<std::int32_t>(text_envelope.max_visible_keys);
+                (void)layout.alloc_bytes(ops::qwen4_qsa_selection_bytes(keys, width, batch) + 4096);
+                if (width <= ops::kQwen4QsaMaxSparseRows) {
+                    scratch(layout, ops::qwen4_qsa_sparse_attention_workspace_bytes(
+                                        keys, width, batch, device_execution));
+                }
+                scratch(layout,
+                        ops::qwen4_qsa_masked_attention_workspace_bytes(
+                            plan.kv_storage, text_envelope, width, batch, device_execution));
+            }
+            if (attention_block != nullptr) {
+                const auto& attention =
+                    std::get<execution::AttentionParameters>(attention_block->mixer);
+                scratch(layout,
+                        execution::attention_projection_workspace_bytes(attention, tokens, tokens));
+                scratch(layout,
+                        execution::ffn_workspace_bytes(attention_block->ffn, tokens, tokens));
+            }
+            matrix(layout, DType::FP32, hc, tokens); // proposal: the head's residual
+            matrix(layout, DType::BF16, h, tokens);
+            linear_scratch(layout, inputs.text.output_head, tokens, tokens);
+            (void)layout.alloc_bytes(std::size_t(16) << 20); // mix and linear scratch margin
+        };
+        WorkspaceLayoutBuilder mtp_prefill;
+        text_common_root(mtp_prefill, chunk);
+        target_body(mtp_prefill, 1, chunk, qwen3_5::TextPhase::Prefill, GdnWorkspacePath::Prefill,
+                    1, 1, chunk, text_envelope);
+        matrix(mtp_prefill, DType::I32, 1, chunk);
+        mtp_call(mtp_prefill, chunk, 1, chunk);
+        out.mtp_prefill = finish(mtp_prefill);
+        out.mtp_round   = 0;
+        for (std::int32_t batch = 1;
+             batch <= static_cast<std::int32_t>(speculative_round_batches(plan)); ++batch) {
+            const auto round_drafts = static_cast<std::int32_t>(
+                speculative_round_window(plan, static_cast<std::uint32_t>(batch)));
+            if (round_drafts == 0) { continue; }
+            const std::int32_t round_verify = round_drafts + 1;
+            const std::int32_t aggregate    = batch * round_verify;
+            WorkspaceLayoutBuilder target;
+            matrix(target, DType::BF16, dimension(config.hidden_size), aggregate);
+            target_body(target, aggregate, aggregate, qwen3_5::TextPhase::Verify,
+                        GdnWorkspacePath::ReplayRecord, batch, round_verify, round_verify,
+                        text_envelope);
+            WorkspaceLayoutBuilder alignment;
+            mtp_call(alignment, aggregate, batch, round_verify);
+            const std::size_t accept =
+                ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
+                    inputs.public_tokens, round_drafts, round_drafts, batch, batch);
+            out.mtp_round = std::max({out.mtp_round, finish(target), finish(alignment), accept});
+        }
+        WorkspaceLayoutBuilder single;
+        mtp_call(single, 1, 1, 1);
+        out.ordinary_round = std::max(out.ordinary_round, finish(single));
+    } else if (plan.features.mtp()) {
         WorkspaceLayoutBuilder mtp_prefill;
         text_common_root(mtp_prefill, chunk);
         target_body(mtp_prefill, 1, chunk, qwen3_5::TextPhase::Prefill, GdnWorkspacePath::Prefill,

@@ -11,6 +11,8 @@
 #include "core/weight.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/softmax_attention.h"
+#include "ninferno/ops/qwen4_ple.h"
+#include "ninferno/ops/qwen4_qsa.h"
 #include "ninferno/ops/sparse_moe.h"
 #include "models/qwen3_5/state/decoder_state.h"
 #include "models/qwen3_5/frontend/prepared_prompt.h"
@@ -65,6 +67,22 @@ struct DFlashFeatureSink {
 };
 
 class VisionPrefillSession;
+
+// Where a Qwen4 call's PLE layer finds its n-gram tokens and convolution state
+// (ninferno/ops/qwen4_ple.h): the token form, the state, the rows a sequence.
+struct Qwen4QsaRowsView {
+    ops::Qwen4QsaRows rows;
+    std::int32_t width = 0;
+    std::int32_t batch = 0;
+};
+
+struct Qwen4PleCall {
+    ops::Qwen4PleTokens tokens;
+    ops::Qwen4PleConvState state;
+    ops::Qwen4PleRound round;
+    std::int32_t rows_per_sequence = 0;
+    std::int32_t sequences         = 0;
+};
 
 class TextContext {
 public:
@@ -143,17 +161,29 @@ public:
                                   const Tensor& cache_positions, const Tensor& rope_positions,
                                   const Tensor& valid_columns, const Tensor& kv_table_rows,
                                   ops::CausalAttentionExecutionEnvelope envelope,
-                                  Tensor& mtp_hidden);
+                                  Tensor& mtp_hidden, bool commit = false);
     void mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens);
     void mtp_forward_batch(const Tensor& ids, const Tensor& hidden, const Tensor& positions,
                            ops::CausalAttentionExecutionEnvelope envelope, Tensor& mtp_hidden,
                            int logits_column, Tensor* logits, Tensor* draft_token,
                            const Tensor* explicit_rope_positions = nullptr,
                            const Tensor* input_embeddings        = nullptr);
+    // Qwen4: after a verify round's acceptance, its PLE and QSA state along each sequence's
+    // accepted rows (`accepted` device I32 [B]: the drafts each accepted).
+    void qwen4_commit_round(const Tensor& ids, const Tensor& cache_positions,
+                            const Tensor& rope_positions, const Tensor& valid_columns,
+                            const Tensor& kv_table_rows, const Tensor& source_slots,
+                            const Tensor& destination_slots, const Tensor& accepted);
     void mtp_forward_ar_step(const Tensor& token, const Tensor& previous_hidden,
                              const Tensor& position, ops::CausalAttentionExecutionEnvelope envelope,
                              Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token);
 private:
+    // The hidden a call hands on (prefill, decode and verify outputs, the MTP's input): the final
+    // norm's H values, or Qwen4's whole residual (S*H, BF16).
+    [[nodiscard]] std::int32_t carried_hidden() const {
+        return config_.qwen4 ? dimension(config_.qwen4->hc.residual_width(config_.hidden_size))
+                             : dimension(config_.hidden_size);
+    }
     [[nodiscard]] bool mtp_enabled() const noexcept {
         return mtp_kv_.valid() || batch_mtp_kv_ != nullptr;
     }
@@ -166,6 +196,28 @@ private:
     void run_layers(Tensor& x, Phase phase);
     template <class Tap>
     void run_layers(Tensor& x, Phase phase, Tap& tap);
+    // Qwen4: the layers over the hyper-connection residual, from the embedding to the head
+    // mixer's output (`hidden`, BF16 [H, T]); `carried`, when given, receives the final residual
+    // as BF16 [S*H, T] (the hidden a Qwen4 program carries: the MTP head's h).
+    template <class Tap>
+    void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
+                       Tensor& hidden, Tensor* carried, const Tensor* qsa_committed);
+    void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
+    void qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
+                           Tensor& mtp_hidden);
+    // The call's QSA rows: the trunk's KV rows, or the MTP block's (`mtp`).
+    [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns, bool mtp = false) const;
+    [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
+                                                          std::int32_t axes) const;
+    bool qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor& hidden, const Tensor& qn,
+                             const Tensor& kn, const Tensor& v, const Tensor& gate, Tensor& a,
+                             Phase phase);
+    // Every trunk QSA layer's tail after the call: `committed` device I32 [B] rows a sequence.
+    void qwen4_qsa_commit(std::int32_t columns, const Tensor& committed);
+    // The decode / verify PLE call of `ids` [W, B] (chain form over the token history).
+    [[nodiscard]] Qwen4PleCall qwen4_chain_call(const Tensor& ids, std::int32_t width,
+                                                std::int32_t batch, const Tensor& slots,
+                                                const std::int32_t* parents);
     template <class Tap>
     void target_verify_batch_impl(const Tensor& ids, const Tensor& cache_positions,
                                   const Tensor& rope_positions, const Tensor& valid_columns,
@@ -246,6 +298,16 @@ private:
     int proposal_head_n_                        = 0;
     const ops::SamplingConfig* sampling_config_ = nullptr;
     const MtpParameters* mtp_                   = nullptr;
+    // Qwen4: the sublayer input (the HC mixer's output) and the output a mixer stores to.
+    const Tensor* q4_input_ = nullptr;
+    Tensor* q4_output_      = nullptr;
+    // The trunk QSA layers' raw indexer keys of the call, BF16 [128, T, layers] (for the commit),
+    // and the MTP block's.
+    Tensor q4_index_keys_;
+    bool q4_mtp_ = false; // the mixers run Qwen4's MTP block (its cache, dense)
+    Tensor q4_mtp_index_keys_;
+    // Rows a sequence the MTP call commits (its QSA tail advances), device I32 [B]; null: a draft.
+    const Tensor* q4_mtp_committed_ = nullptr;
 };
 
 } // namespace ninferno::models::qwen3_5::execution

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "models/load_options.h"
+#include "models/qwen3_5/qwen4_config.h"
 #include "models/registry.h"
 
 #include <array>
@@ -103,6 +104,8 @@ struct TextConfig {
     std::optional<RopeConfig> rope_parameters;
     std::optional<GdnConfig> gdn;
     std::variant<DenseConfig, MoeConfig> ffn;
+    // Qwen4 (Architecture::Qwen4Moe): hyper-connections, the QSA indexer, PLE; none otherwise.
+    std::optional<Qwen4TextConfig> qwen4;
 };
 
 struct VisionConfig {

@@ -142,7 +142,8 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                                         state.execution.device.stream);
             card.mtp_forward_decode_batch(
                 fb.alignment_ids, fb.target_hidden, fb.target_positions, fb.target_rope_positions,
-                fb.licensed_counts, fb.mtp_kv_table_rows, envelopes.batch, fb.alignment_hidden);
+                fb.licensed_counts, fb.mtp_kv_table_rows, envelopes.batch, fb.alignment_hidden,
+                /*commit=*/true);
             ops::speculative_select_accepted_hidden(fb.alignment_hidden, fb.accepted_drafts,
                                                     fb.ar_hidden, state.execution.device.stream);
 
@@ -165,16 +166,9 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                 Tensor valid = fb.ar_valid_columns.slice(1, static_cast<std::int32_t>(step), 1)
                                    .view({batch_size});
                 Tensor previous_batch = previous.view({1, batch_size});
-                Tensor hidden_batch =
-                    current.view({dimension(qwen3_5::detail::qwen_parameters(state.execution)
-                                                .model.config()
-                                                .text.hidden_size),
-                                  1, batch_size});
-                Tensor next_hidden_batch =
-                    spare.view({dimension(qwen3_5::detail::qwen_parameters(state.execution)
-                                              .model.config()
-                                              .text.hidden_size),
-                                1, batch_size});
+                // The carried hidden's width (Qwen4: its whole residual).
+                Tensor hidden_batch      = current.view({current.ne[0], 1, batch_size});
+                Tensor next_hidden_batch = spare.view({spare.ne[0], 1, batch_size});
                 card.mtp_forward_decode_batch(previous_batch, hidden_batch, position, rope, valid,
                                               fb.mtp_kv_table_rows, envelopes.ar[step],
                                               next_hidden_batch);

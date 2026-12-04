@@ -6,6 +6,7 @@
 #include "models/qwen3_5/execution/ffn.h"
 #include "models/qwen3_5/execution/mtp.h"
 #include "models/qwen3_5/execution/workspace.h"
+#include "models/qwen3_5/execution/qwen4.h"
 
 #include "core/nvtx.h"
 #include "models/common/layer_dump.h"
@@ -30,11 +31,14 @@
 #include "ninferno/ops/mtp_pack.h"
 #include "ninferno/ops/position.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/qwen4_hc.h"
+#include "ninferno/ops/qwen4_qsa.h"
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/rope.h"
 #include "ninferno/ops/sparse_moe.h"
 #include "ninferno/ops/scatter.h"
+#include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/scalar.h"
 #include "ninferno/ops/sigmoid_mul.h"
 #include "ninferno/ops/silu_mul.h"
@@ -308,7 +312,7 @@ TextContext::TextContext(DeviceContext& ctx, const execution::Parameters& weight
     final_norm_ = &parameters_.text.final_norm;
     lm_head_    = &parameters_.text.output_head;
     mtp_        = parameters_.mtp ? &*parameters_.mtp : nullptr;
-    if (mtp_enabled() && mtp_ == nullptr) {
+    if (mtp_enabled() && mtp_ == nullptr && !parameters_.qwen4_mtp) {
         throw std::invalid_argument("MTP state requires selected MTP parameters");
     }
     if (parameters_.proposal) {
@@ -475,6 +479,14 @@ void TextContext::mtp_forward_core(const Tensor& ids, const Tensor& hidden, cons
     if (batch_mtp_kv_ == nullptr) { throw std::runtime_error("MTP forward is not enabled"); }
     nvtx::ScopedRange forward_range(nvtx::Name::MtpForward, nvtx::Category::Mtp,
                                     static_cast<std::uint64_t>(ids.numel()));
+    if (config_.qwen4) {
+        auto scratch_scope = work_.scope();
+        ScopedPositions cache_binding(active_cache_positions_, positions);
+        ScopedPositions rope_binding(active_rope_positions_, rope_positions);
+        ScopedEnvelope envelope_binding(active_causal_attention_envelope_, envelope);
+        qwen4_mtp_forward(ids, hidden, input_embeddings, mtp_hidden);
+        return;
+    }
     auto scratch_scope = work_.scope();
     Tensor x;
     Tensor ah;
@@ -496,8 +508,7 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
     nvtx::ScopedRange mtp_prefill_range(nvtx::Name::PrefillMtpChunk, nvtx::Category::Mtp,
                                         static_cast<std::uint64_t>(T));
     require_tensor_shape(ids, DType::I32, {T}, "MTP prefill ids");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), T},
-                         "MTP prefill hidden");
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), T}, "MTP prefill hidden");
     require_tensor_shape(positions, DType::I32, {T}, "MTP prefill positions");
     if (rope_positions.dtype != DType::I32 || rope_positions.ne[0] != T ||
         (rope_positions.ne[1] != 1 && rope_positions.ne[1] != 3) || rope_positions.ne[2] != 1 ||
@@ -509,7 +520,7 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
         if (final_hidden == nullptr || logits == nullptr || draft_token == nullptr) {
             throw std::invalid_argument("MTP final prefill outputs are required");
         }
-        require_tensor_shape(*final_hidden, DType::BF16, {dimension(config_.hidden_size), 1},
+        require_tensor_shape(*final_hidden, DType::BF16, {carried_hidden(), 1},
                              "MTP final prefill hidden");
         require_tensor_shape(*logits, DType::BF16, {dimension(config_.vocab_size), 1},
                              "MTP final prefill logits");
@@ -518,6 +529,22 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
 
     cudaStream_t s     = ctx_.stream;
     auto scratch_scope = work_.scope();
+    if (config_.qwen4) {
+        // Every column through the MTP block (its KV appended, its QSA tail committed), the last
+        // one's hidden and draft.
+        Tensor mtp_hidden = work_.alloc(DType::BF16, {carried_hidden(), T});
+        Tensor committed  = work_.alloc(DType::I32, {1});
+        ops::set_i32_scalar(committed, T, s);
+        ScopedValue<const Tensor*> commit_binding(q4_mtp_committed_, &committed);
+        mtp_forward_core(ids, hidden, positions, rope_positions, envelope, mtp_hidden,
+                         input_embeddings);
+        if (final_chunk) {
+            CUDA_CHECK(cudaMemcpyAsync(final_hidden->data, mtp_hidden.slice(1, T - 1, 1).data,
+                                       final_hidden->bytes(), cudaMemcpyDeviceToDevice, s));
+            proposal_argmax(*final_hidden, *logits, *draft_token);
+        }
+        return;
+    }
     Tensor x_last;
     Tensor ah_last;
     if (final_chunk) {
@@ -619,13 +646,30 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
 void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& proposal_tokens) {
     auto proposal_scope = work_.scope();
     const int T         = hidden.ne[1];
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), T},
-                         "proposal hidden");
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), T}, "proposal hidden");
     require_tensor_shape(proposal_tokens, DType::I32, {T}, "proposal tokens");
     require_tensor_window(logits, DType::BF16, dimension(config_.vocab_size), T, "proposal logits");
     nvtx::ScopedRange proposal_range(nvtx::Name::MtpProposal, nvtx::Category::Mtp,
                                      static_cast<std::uint64_t>(T));
-    if (proposal_head_ != nullptr) {
+    if (config_.qwen4) {
+        // Qwen4: the MTP head mixer over the block's residual (widened from the BF16 carried
+        // hidden), then the shared head.
+        const auto h    = dimension(config_.hidden_size);
+        Tensor residual = work_.alloc(DType::FP32, {carried_hidden(), T});
+        Tensor head     = work_.alloc(DType::BF16, {h, T});
+        ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Widen, Tensor{}, hidden, Tensor{}};
+        ops::Qwen4HcMixOutputs out{residual, head, Tensor{}};
+        const auto& m = parameters_.qwen4_mtp->head;
+        {
+            auto mix_scope = work_.scope();
+            ops::qwen4_hc_mix(entry, m.weights, config_.rms_norm_eps, m.policy, out, work_,
+                              ctx_.stream);
+        }
+        Tensor output_logits = matrix_window(logits, T);
+        project(head, *lm_head_, output_logits, work_, ctx_.stream);
+        ops::argmax(output_logits, proposal_tokens,
+                    dimension(parameters_.model.resources().public_token_count), ctx_.stream);
+    } else if (proposal_head_ != nullptr) {
         Tensor proposal_logits = work_.alloc(DType::BF16, {proposal_head_n_, T});
         project(hidden, *proposal_head_, proposal_logits, work_, ctx_.stream);
         ops::argmax(proposal_logits, proposal_tokens,
@@ -658,9 +702,8 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
     }
     require_tensor_shape(ids, DType::I32, {T}, "MTP ids");
     require_tensor_shape(positions, DType::I32, {T}, "MTP positions");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), T}, "MTP hidden");
-    require_tensor_shape(mtp_hidden, DType::BF16, {dimension(config_.hidden_size), T},
-                         "MTP output hidden");
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), T}, "MTP hidden");
+    require_tensor_shape(mtp_hidden, DType::BF16, {carried_hidden(), T}, "MTP output hidden");
     if (logits_column >= T) { throw std::invalid_argument("MTP logits column out of range"); }
     if (logits_column >= 0) {
         if (logits == nullptr || draft_token == nullptr) {
@@ -684,6 +727,14 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
                !rope_positions->is_contiguous() || rope_positions->data == nullptr) {
         throw std::invalid_argument("MTP explicit rope positions must be [T] or [T,3]");
     }
+    // Qwen4: the bridge's columns are the prompt's last tokens, committed.
+    Tensor committed;
+    if (config_.qwen4) {
+        committed = work_.alloc(DType::I32, {1});
+        ops::set_i32_scalar(committed, T, ctx_.stream);
+    }
+    ScopedValue<const Tensor*> commit_binding(q4_mtp_committed_,
+                                              config_.qwen4 ? &committed : nullptr);
     mtp_forward_core(ids, hidden, positions, *rope_positions, envelope, mtp_hidden,
                      input_embeddings);
 
@@ -701,10 +752,9 @@ void TextContext::mtp_forward_ar_step(const Tensor& token, const Tensor& previou
     if (batch_mtp_kv_ == nullptr) { throw std::runtime_error("MTP forward is not enabled"); }
     require_tensor_shape(token, DType::I32, {1}, "MTP AR token");
     require_tensor_shape(position, DType::I32, {1}, "MTP AR position");
-    require_tensor_shape(previous_hidden, DType::BF16, {dimension(config_.hidden_size), 1},
+    require_tensor_shape(previous_hidden, DType::BF16, {carried_hidden(), 1},
                          "MTP AR previous hidden");
-    require_tensor_shape(mtp_hidden, DType::BF16, {dimension(config_.hidden_size), 1},
-                         "MTP AR output hidden");
+    require_tensor_shape(mtp_hidden, DType::BF16, {carried_hidden(), 1}, "MTP AR output hidden");
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), 1}, "MTP AR logits");
     require_tensor_shape(draft_token, DType::I32, {1}, "MTP AR draft token");
 
@@ -735,8 +785,7 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
                          "ordinary decode Linear Attention source slots");
     require_tensor_shape(linear_state_destination_slots, DType::I32, {batch},
                          "ordinary decode Linear Attention destination slots");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), batch},
-                         "ordinary decode hidden");
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), batch}, "ordinary decode hidden");
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), batch},
                          "ordinary decode logits");
 
@@ -758,9 +807,27 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
         Tensor x = work_.alloc(DType::BF16, {dimension(config_.hidden_size), batch});
         ops::embedding(ids, *embed_, x, stream);
         NullTap tap;
-        run_layers(x, Phase::Verify, tap);
-        ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, hidden, stream);
-        project(hidden, *lm_head_, logits, work_, stream);
+        if (config_.qwen4) {
+            const auto* source = static_cast<const std::int32_t*>(linear_state_source_slots.data);
+            const auto* destination =
+                static_cast<const std::int32_t*>(linear_state_destination_slots.data);
+            qwen4_ple_move_slots(source, destination, batch, stream);
+            qwen4_state_load(destination, kv_table_rows, batch, stream);
+            const Qwen4PleCall call =
+                qwen4_chain_call(ids, 1, batch, linear_state_destination_slots, nullptr);
+            const Tensor committed = qwen4_runtime_state().ones.slice(0, 0, batch);
+            Tensor head = work_.alloc(DType::BF16, {dimension(config_.hidden_size), batch});
+            qwen4_forward(x, Phase::Verify, tap, call, head, &hidden, &committed);
+            qwen4_ple_advance_tokens(static_cast<const std::int32_t*>(ids.data), 1, batch,
+                                     destination, stream);
+            qwen4_state_store(destination, kv_table_rows, batch,
+                              static_cast<std::int32_t>(rope_positions.numel() / batch), stream);
+            project(head, *lm_head_, logits, work_, stream);
+        } else {
+            run_layers(x, Phase::Verify, tap);
+            ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, hidden, stream);
+            project(hidden, *lm_head_, logits, work_, stream);
+        }
     }
     work_.reset();
 }
@@ -789,7 +856,7 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
     require_tensor_shape(kv_table_rows, DType::I32, {batch}, "target verify batch KV rows");
     require_tensor_shape(linear_state_source_slots, DType::I32, {batch},
                          "target verify batch Linear Attention slots");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), width, batch},
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), width, batch},
                          "target verify batch hidden");
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), width, batch},
                          "target verify batch logits");
@@ -813,15 +880,30 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         Tensor flat_ids = ids.view({columns});
         ops::embedding(flat_ids, *embed_, x, stream);
         if constexpr (Tap::enabled) { tap.begin(x); }
-        run_layers(x, Phase::Verify, tap);
+        Tensor flat_hidden = hidden.view({carried_hidden(), columns});
+        Tensor flat_logits = logits.view({dimension(config_.vocab_size), columns});
+        Tensor flat_tokens = target_tokens.view({columns});
+        if (config_.qwen4) {
+            // The round reads each sequence's PLE state at its source slot along the draft chain
+            // and keeps its rows' QSA keys and PLE inputs for qwen4_commit_round.
+            qwen4_state_load(static_cast<const std::int32_t*>(linear_state_source_slots.data),
+                             kv_table_rows, batch, stream);
+            Tensor parents = work_.alloc(DType::I32, {width, batch});
+            qwen4_fill_chain_parents(parents, stream);
+            const Qwen4PleCall call =
+                qwen4_chain_call(flat_ids, width, batch, linear_state_source_slots,
+                                 static_cast<const std::int32_t*>(parents.data));
+            Tensor head = work_.alloc(DType::BF16, {dimension(config_.hidden_size), columns});
+            qwen4_forward(x, Phase::Verify, tap, call, head, &flat_hidden, nullptr);
+            project(head, *lm_head_, flat_logits, work_, stream);
+        } else {
+            run_layers(x, Phase::Verify, tap);
+            ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, flat_hidden, stream);
+            project(flat_hidden, *lm_head_, flat_logits, work_, stream);
+        }
         if constexpr (requires { tap.capture_positions(cache_positions, stream); }) {
             tap.capture_positions(cache_positions, stream);
         }
-        Tensor flat_hidden = hidden.view({dimension(config_.hidden_size), columns});
-        Tensor flat_logits = logits.view({dimension(config_.vocab_size), columns});
-        Tensor flat_tokens = target_tokens.view({columns});
-        ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, flat_hidden, stream);
-        project(flat_hidden, *lm_head_, flat_logits, work_, stream);
         ops::argmax(flat_logits, flat_tokens,
                     dimension(parameters_.model.resources().public_token_count), stream);
     }
@@ -857,7 +939,7 @@ void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidd
                                            const Tensor& rope_positions,
                                            const Tensor& valid_columns, const Tensor& kv_table_rows,
                                            ops::CausalAttentionExecutionEnvelope envelope,
-                                           Tensor& mtp_hidden) {
+                                           Tensor& mtp_hidden, bool commit) {
     if (batch_mtp_kv_ == nullptr) { throw std::runtime_error("MTP forward is not enabled"); }
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
@@ -866,7 +948,7 @@ void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidd
         throw std::invalid_argument("MTP decode batch shape is outside the supported domain");
     }
     require_tensor_shape(ids, DType::I32, {width, batch}, "MTP decode batch ids");
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), width, batch},
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), width, batch},
                          "MTP decode batch target hidden");
     require_tensor_shape(cache_positions, DType::I32, {width, batch},
                          "MTP decode batch cache positions");
@@ -874,7 +956,7 @@ void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidd
                          "MTP decode batch RoPE positions");
     require_tensor_shape(valid_columns, DType::I32, {batch}, "MTP decode batch valid columns");
     require_tensor_shape(kv_table_rows, DType::I32, {batch}, "MTP decode batch KV rows");
-    require_tensor_shape(mtp_hidden, DType::BF16, {dimension(config_.hidden_size), width, batch},
+    require_tensor_shape(mtp_hidden, DType::BF16, {carried_hidden(), width, batch},
                          "MTP decode batch hidden");
 
     ScopedValue<const Tensor*> backend_binding(active_backend_kv_table_rows_, &kv_table_rows);
@@ -882,12 +964,15 @@ void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidd
     ScopedValue<std::int32_t> batch_binding(active_sequence_batch_, batch);
     const ops::ScopedRoundLanes lanes_binding(batch);
     ScopedValue<std::int32_t> width_binding(active_sequence_width_, width);
+    // Qwen4: a committing call (the round's alignment) advances the MTP block's QSA tail by the
+    // valid columns; the draft steps leave it.
+    ScopedValue<const Tensor*> commit_binding(q4_mtp_committed_, commit ? &valid_columns : nullptr);
     mtp_forward_core(ids, hidden, cache_positions, rope_positions, envelope, mtp_hidden, nullptr);
 }
 
 void TextContext::mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens) {
     const std::int32_t batch = hidden.ne[1];
-    require_tensor_shape(hidden, DType::BF16, {dimension(config_.hidden_size), batch},
+    require_tensor_shape(hidden, DType::BF16, {carried_hidden(), batch},
                          "MTP proposal batch hidden");
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), batch},
                          "MTP proposal batch logits");
@@ -905,7 +990,11 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
 
     const auto projection = workspace::text_attention_projection(work_, config_, T);
     Tensor h              = projection.hidden;
-    ops::rmsnorm(x, w.input_norm, config_.rms_norm_eps, true, h, s);
+    if (q4_input_ != nullptr) {
+        h = *q4_input_; // Qwen4: the hyper-connection mixer's output, no input norm
+    } else {
+        ops::rmsnorm(x, w.input_norm, config_.rms_norm_eps, true, h, s);
+    }
 
     Tensor q         = projection.query.view({dimension(config_.attention->head_dim),
                                               dimension(config_.attention->num_attention_heads), T});
@@ -942,9 +1031,17 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
 
     Tensor a = results.attention.view({dimension(config_.attention->head_dim),
                                        dimension(config_.attention->num_attention_heads), T});
+    // Qwen4's MTP block reads its own cache (the backend rows) and its own QSA pools and tail.
     const Tensor& kv_table_rows =
-        active_kv_table_rows_ != nullptr ? *active_kv_table_rows_ : io_.text_kv_table_row;
-    if (active_sequence_batch_ != 0) {
+        q4_mtp_ ? (active_backend_kv_table_rows_ != nullptr ? *active_backend_kv_table_rows_
+                                                            : io_.backend_kv_table_row)
+        : active_kv_table_rows_ != nullptr ? *active_kv_table_rows_
+                                           : io_.text_kv_table_row;
+    const bool qsa_done = q4_input_ != nullptr &&
+                          qwen4_qsa_attention(fidx, q4_mtp_, *q4_input_, qn, kn, v, gate, a, ph);
+    if (qsa_done) {
+        // QSA selected the keys and attended (the gate applied).
+    } else if (active_sequence_batch_ != 0) {
         const std::int32_t width = active_sequence_width_;
         if (width <= 0 || width * active_sequence_batch_ != T) {
             throw std::logic_error("Text sequence batch binding does not match aggregate columns");
@@ -970,8 +1067,8 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
              dimension(config_.attention->num_attention_heads),
              dimension(config_.attention->num_key_value_heads)},
             static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.attention->head_dim))),
-            batch_text_kv_->batch_layer_view(fidx), *active_causal_attention_envelope_, work_,
-            a_batch, ctx_.execution_view(), &gate_batch);
+            (q4_mtp_ ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(fidx),
+            *active_causal_attention_envelope_, work_, a_batch, ctx_.execution_view(), &gate_batch);
     } else {
         ops::causal_softmax_attention(
             qn, kn, v, cache_positions, Tensor{}, kv_table_rows,
@@ -979,17 +1076,23 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
              dimension(config_.attention->num_attention_heads),
              dimension(config_.attention->num_key_value_heads)},
             static_cast<float>(1.0 / std::sqrt(static_cast<double>(config_.attention->head_dim))),
-            batch_text_kv_->batch_layer_view(fidx), *active_causal_attention_envelope_, work_, a,
-            ctx_.execution_view(), &gate);
+            (q4_mtp_ ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(fidx),
+            *active_causal_attention_envelope_, work_, a, ctx_.execution_view(), &gate);
     }
     // The Op has applied the sigmoid gate: "attn" is the o_proj input the HF oracle hooks.
     dump(qn, T, "qn", s);
     dump(kn, T, "kn", s);
     dump(a, T, "attn", s);
 
-    ops::linear_add(a.view({dimension(config_.attention->query_width()), T}), p.output.weight, x,
-                    p.output.policy, work_, s);
-    dump(x, T, "xa", s);
+    if (q4_output_ != nullptr) {
+        ops::linear(a.view({dimension(config_.attention->query_width()), T}), p.output.weight,
+                    *q4_output_, p.output.policy, work_, s);
+        dump(*q4_output_, T, "ao", s);
+    } else {
+        ops::linear_add(a.view({dimension(config_.attention->query_width()), T}), p.output.weight,
+                        x, p.output.policy, work_, s);
+        dump(x, T, "xa", s);
+    }
 }
 
 // FUSION-SITE: gdn_gated_norm_regroup
@@ -1002,8 +1105,27 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
     Tensor h           = control.hidden;
     Tensor g           = control.g;
     Tensor beta        = control.beta;
-    gdn_norm_control(x, w.input_norm, config_.rms_norm_eps, p, h, g, beta, work_,
-                     ctx_.execution_view());
+    if (q4_input_ != nullptr) {
+        // Qwen4: the mixer's output, no input norm; the control is beta then alpha rows.
+        h                    = *q4_input_;
+        const auto& block_q4 = parameters_.qwen4->layers[static_cast<std::size_t>(t_dump_layer)];
+        const auto heads     = dimension(config_.gdn->linear_num_value_heads);
+        Tensor ba            = work_.alloc(DType::BF16, {2 * heads, T});
+        {
+            auto call = work_.scope();
+            if (const auto* single = std::get_if<LinearParameters>(&*block_q4.gdn_control)) {
+                ops::linear(h, single->weight, ba, single->policy, work_, s);
+            } else {
+                const auto& seg = std::get<ops::SegmentedProjectionWeights>(*block_q4.gdn_control);
+                const ops::ProjectionOutput outputs[] = {{&ba, 0, 2 * heads}};
+                ops::segmented_projection(h, seg, outputs, work_, s);
+            }
+        }
+        qwen4_gdn_gating(ba, p.a_log, p.dt_bias, g, beta, s);
+    } else {
+        gdn_norm_control(x, w.input_norm, config_.rms_norm_eps, p, h, g, beta, work_,
+                         ctx_.execution_view());
+    }
 
     const auto projection = workspace::gdn_projection(work_, config_, T);
     Tensor z  = projection.output_gate.view({dimension(config_.gdn->linear_value_head_dim),
@@ -1136,11 +1258,14 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
     const auto groups = static_cast<std::int32_t>(config_.gdn->linear_num_key_heads);
     const bool tiled  = config_.gdn->output_heads_tiled;
     const bool fused  = tiled && ops::gated_rmsnorm_regroups(o, p.norm, z, on);
+    const auto gate   = config_.qwen4 && config_.qwen4->gdn_gate == GdnOutputGate::Sigmoid
+                            ? ops::GateActivation::Sigmoid
+                            : ops::GateActivation::Silu;
     if (fused) {
         ops::gated_rmsnorm_regrouped(o, p.norm, z, config_.rms_norm_eps, groups, on,
-                                     ctx_.execution_view());
+                                     ctx_.execution_view(), gate);
     } else {
-        ops::gated_rmsnorm(o, p.norm, z, config_.rms_norm_eps, on, ctx_.execution_view());
+        ops::gated_rmsnorm(o, p.norm, z, config_.rms_norm_eps, on, ctx_.execution_view(), gate);
     }
     dump(o, T, "o", s);
     dump(on, T, fused ? "on_tiled" : "on", s);
@@ -1150,9 +1275,15 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
         ops::regroup_bf16_heads(on, groups, o, s);
         projected = o;
     }
-    ops::linear_add(projected.view({dimension(config_.gdn->value_width()), T}), p.output.weight,
-                    x, p.output.policy, work_, s);
-    dump(x, T, "xg", s);
+    if (q4_output_ != nullptr) {
+        ops::linear(projected.view({dimension(config_.gdn->value_width()), T}), p.output.weight,
+                    *q4_output_, p.output.policy, work_, s);
+        dump(*q4_output_, T, "go", s);
+    } else {
+        ops::linear_add(projected.view({dimension(config_.gdn->value_width()), T}), p.output.weight,
+                        x, p.output.policy, work_, s);
+        dump(x, T, "xg", s);
+    }
 }
 
 ops::SparseMoeHints TextContext::next_projection_hints(int layer) const {
@@ -1220,6 +1351,462 @@ void TextContext::run_layers(Tensor& x, Phase ph) {
     run_layers(x, ph, tap);
 }
 
+Qwen4QsaRowsView TextContext::qwen4_qsa_rows(std::int32_t columns, bool mtp) const {
+    const std::int32_t batch = active_sequence_batch_ != 0 ? active_sequence_batch_ : 1;
+    const std::int32_t width = active_sequence_batch_ != 0 ? active_sequence_width_ : columns;
+    const Tensor& cache_positions =
+        active_cache_positions_ != nullptr ? *active_cache_positions_ : io_.pos;
+    const Tensor& rope_positions =
+        active_rope_positions_ != nullptr ? *active_rope_positions_ : io_.rope_pos;
+    const Tensor& kv_table_rows =
+        mtp ? (active_backend_kv_table_rows_ != nullptr ? *active_backend_kv_table_rows_
+                                                        : io_.backend_kv_table_row)
+        : active_kv_table_rows_ != nullptr ? *active_kv_table_rows_
+                                           : io_.text_kv_table_row;
+    Qwen4QsaRowsView out;
+    out.width               = width;
+    out.batch               = batch;
+    const std::int32_t axes = static_cast<std::int32_t>(rope_positions.numel() / columns);
+    out.rows.positions      = cache_positions.view({width, batch});
+    out.rows.rope_positions = rope_positions.view({width, batch, axes});
+    if (active_valid_columns_ != nullptr) { out.rows.valid_columns = *active_valid_columns_; }
+    out.rows.table_rows = kv_table_rows.view({batch});
+    return out;
+}
+
+ops::Qwen4QsaIndexCache TextContext::qwen4_qsa_cache(std::int32_t fidx, bool mtp,
+                                                     std::int32_t axes) const {
+    const auto& state               = qwen4_runtime_state();
+    const qwen3_5::PagedKVCache* kv = mtp ? batch_mtp_kv_ : batch_text_kv_;
+    const auto layer                = static_cast<std::uint32_t>(fidx);
+    const std::size_t tail =
+        mtp ? static_cast<std::size_t>(batch_text_kv_->layers()) + static_cast<std::size_t>(fidx)
+            : static_cast<std::size_t>(fidx);
+    if (kv == nullptr || tail >= state.tail_keys.size()) {
+        throw std::logic_error("Qwen4 QSA state is not bound to this program");
+    }
+    if (axes != 1 && axes != 3) { throw std::logic_error("Qwen4 QSA takes 1 or 3 RoPE axes"); }
+    const Tensor pages = kv->indexer_pages(layer);
+    ops::Qwen4QsaIndexCache out;
+    out.pooled =
+        pages.view({ops::kQwen4QsaIndexDim, ops::kQwen4QsaPoolsPerPage,
+                    static_cast<std::int32_t>(
+                        pages.numel() / (ops::kQwen4QsaIndexDim * ops::kQwen4QsaPoolsPerPage))});
+    out.block_tables = kv->batch_layer_view(layer).block_tables;
+    out.tail_keys    = state.tail_keys[tail];
+    // A row's first-member position in the call's axes (qwen4_state_load fills both forms).
+    out.tail_positions = axes == 3 ? state.tail_positions[tail] : state.tail_positions1[tail];
+    return out;
+}
+
+// QSA (ninferno/ops/qwen4_qsa.h) for the attention layer `fidx` (the MTP block's when `mtp`):
+// the indexer's raw keys (kept for the commit) and queries, the pools the call completes; past the
+// dense context the selection and the sparse or masked attention into `a` (true), else nothing
+// more (false: the dense attention runs, which equals QSA there).
+bool TextContext::qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor& hidden,
+                                      const Tensor& qn, const Tensor& kn, const Tensor& v,
+                                      const Tensor& gate, Tensor& a, Phase ph) {
+    const auto& layers                    = parameters_.qwen4->layers;
+    const Qwen4IndexerParameters* indexer = nullptr;
+    if (mtp) {
+        if (parameters_.qwen4_mtp && parameters_.qwen4_mtp->block.indexer) {
+            indexer = &*parameters_.qwen4_mtp->block.indexer;
+        }
+    } else if (t_dump_layer >= 0 && static_cast<std::size_t>(t_dump_layer) < layers.size() &&
+               layers[static_cast<std::size_t>(t_dump_layer)].indexer) {
+        indexer = &*layers[static_cast<std::size_t>(t_dump_layer)].indexer;
+    }
+    if (indexer == nullptr || !qwen4_qsa_available()) { return false; }
+    cudaStream_t s   = ctx_.stream;
+    const int T      = hidden.ne[1];
+    const auto view  = qwen4_qsa_rows(T, mtp);
+    const auto axes  = view.rows.rope_positions.ne[2];
+    const auto cache = qwen4_qsa_cache(fidx, mtp, axes);
+    const auto dim   = ops::kQwen4QsaIndexDim;
+    const auto heads = ops::kQwen4QsaIndexHeads;
+    // The raw keys stay until the commit (qwen4_forward's root); the queries are this call's.
+    Tensor keys    = mtp ? (q4_mtp_index_keys_.data != nullptr ? q4_mtp_index_keys_.view({dim, T})
+                                                               : work_.alloc(DType::BF16, {dim, T}))
+                     : q4_index_keys_.data != nullptr ? q4_index_keys_.slice(2, fidx, 1).view({dim, T})
+                                                      : work_.alloc(DType::BF16, {dim, T});
+    Tensor queries = work_.alloc(DType::BF16, {dim * heads, T});
+    {
+        auto call = work_.scope();
+        ops::linear(hidden, indexer->query.weight, queries, indexer->query.policy, work_, s);
+        ops::linear(hidden, indexer->key.weight, keys, indexer->key.policy, work_, s);
+    }
+    Tensor query = work_.alloc(DType::FP32, {dim, heads, view.width, view.batch});
+    const ops::Qwen4QsaIndexNorms norms{indexer->query_norm, indexer->key_norm,
+                                        config_.rms_norm_eps, config_.rope_parameters->rope_theta};
+    ops::qwen4_qsa_index_prepare(queries.view({dim, heads, view.width, view.batch}),
+                                 keys.view({dim, view.width, view.batch}), norms, view.rows, cache,
+                                 query, s);
+    const auto envelope = *active_causal_attention_envelope_;
+    if (envelope.max_visible_keys <= config_.qwen4->indexer.dense_context()) { return false; }
+    const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
+    const ops::Qwen4QsaSelection selection =
+        ops::qwen4_qsa_allocate_selection(work_, max_keys, view.width, view.batch);
+    ops::qwen4_qsa_index_select(query, view.rows, cache, selection, s);
+    const auto& attention = *config_.attention;
+    const auto hd         = dimension(attention.head_dim);
+    const auto qh         = dimension(attention.num_attention_heads);
+    const auto kh         = dimension(attention.num_key_value_heads);
+    const Tensor q4       = qn.view({hd, qh, view.width, view.batch});
+    const Tensor k4       = kn.view({hd, kh, view.width, view.batch});
+    const Tensor v4       = v.view({hd, kh, view.width, view.batch});
+    const Tensor g4       = gate.view({hd, qh, view.width, view.batch});
+    Tensor a4             = a.view({hd, qh, view.width, view.batch});
+    const auto layer_view =
+        (mtp ? batch_mtp_kv_ : batch_text_kv_)->batch_layer_view(static_cast<std::uint32_t>(fidx));
+    if (ph != Phase::Prefill && view.width <= ops::kQwen4QsaMaxSparseRows) {
+        ops::qwen4_qsa_sparse_attention(q4, k4, v4, view.rows, selection, layer_view, work_, a4,
+                                        ctx_.execution_view(), &g4);
+    } else {
+        ops::qwen4_qsa_masked_attention(q4, k4, v4, view.rows, selection, layer_view, envelope,
+                                        work_, a4, ctx_.execution_view(), &g4);
+    }
+    return true;
+}
+
+void TextContext::qwen4_qsa_commit(std::int32_t columns, const Tensor& committed) {
+    const auto view   = qwen4_qsa_rows(columns);
+    const auto axes   = view.rows.rope_positions.ne[2];
+    const auto layers = static_cast<std::int32_t>(q4_index_keys_.ne[2]);
+    std::vector<Tensor> keys;
+    std::vector<ops::Qwen4QsaIndexCache> caches;
+    for (std::int32_t l = 0; l < layers; ++l) {
+        keys.push_back(
+            q4_index_keys_.slice(2, l, 1).view({ops::kQwen4QsaIndexDim, view.width, view.batch}));
+        caches.push_back(qwen4_qsa_cache(l, false, axes));
+    }
+    ops::qwen4_qsa_commit(keys, caches, view.rows, committed, ctx_.stream);
+}
+
+// Qwen4's MTP block (llama.cpp graph_mtp): eh_proj over [enorm(emb) ; hnorm(h_s)] for every
+// stream gives the residual; one attention block (its own mixers, dense attention over the MTP
+// cache, MoE) updates it; `mtp_hidden` receives it as BF16 [S*H, T] (the next step's h; the head
+// mixer runs in proposal_argmax). Positions, envelope and rows come from the caller's bindings.
+void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
+                                    const Tensor* input_embeddings, Tensor& mtp_hidden) {
+    const auto& m      = *parameters_.qwen4_mtp;
+    const auto& cfg    = *config_.qwen4;
+    cudaStream_t s     = ctx_.stream;
+    const int T        = static_cast<int>(ids.numel());
+    const auto h       = dimension(config_.hidden_size);
+    const auto streams = dimension(cfg.hc.count);
+    const auto hc      = carried_hidden();
+    const float eps    = config_.rms_norm_eps;
+    Tensor emb;
+    if (input_embeddings != nullptr) {
+        emb = input_embeddings->view({h, T});
+    } else {
+        emb = work_.alloc(DType::BF16, {h, T});
+        ops::embedding(ids.view({T}), *embed_, emb, s);
+    }
+    Tensor widened = work_.alloc(DType::BF16, {h, streams * T});
+    {
+        auto scope    = work_.scope();
+        Tensor packed = work_.alloc(DType::BF16, {2 * h, streams * T});
+        qwen4_mtp_pack(emb, hidden.view({hc, T}), m.embedding_norm, m.hidden_norm, eps, packed, s);
+        ops::linear(packed, m.input_projection.weight, widened, m.input_projection.policy, work_,
+                    s);
+    }
+    Tensor res[2]    = {work_.alloc(DType::FP32, {hc, T}), work_.alloc(DType::FP32, {hc, T})};
+    Tensor inject[2] = {work_.alloc(DType::FP32, {streams, T}),
+                        work_.alloc(DType::FP32, {streams, T})};
+    Tensor mixed     = work_.alloc(DType::BF16, {h, T});
+    Tensor block     = work_.alloc(DType::BF16, {h, T});
+    // A committing call keeps the indexer's raw keys until its tail commit below.
+    const bool commit = q4_mtp_committed_ != nullptr && qwen4_qsa_available() &&
+                        parameters_.qwen4_mtp->block.indexer.has_value();
+    q4_mtp_index_keys_ = commit ? work_.alloc(DType::BF16, {ops::kQwen4QsaIndexDim, T}) : Tensor{};
+    {
+        auto scope = work_.scope();
+        ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Widen, Tensor{}, widened.view({hc, T}),
+                                      Tensor{}};
+        ops::Qwen4HcMixOutputs out{res[0], mixed, inject[0]};
+        ops::qwen4_hc_mix(entry, m.block.hc_attention.weights, eps, m.block.hc_attention.policy,
+                          out, work_, s);
+    }
+    {
+        auto scope = work_.scope();
+        q4_input_  = &mixed;
+        q4_output_ = &block;
+        q4_mtp_    = true;
+        try {
+            attn_mix(m.base, mixed, 0, Phase::Verify);
+        } catch (...) {
+            q4_input_  = nullptr;
+            q4_output_ = nullptr;
+            q4_mtp_    = false;
+            throw;
+        }
+        q4_input_  = nullptr;
+        q4_output_ = nullptr;
+        q4_mtp_    = false;
+    }
+    if (commit) {
+        const auto view      = qwen4_qsa_rows(T, true);
+        const auto axes      = view.rows.rope_positions.ne[2];
+        const Tensor keys[1] = {
+            q4_mtp_index_keys_.view({ops::kQwen4QsaIndexDim, view.width, view.batch})};
+        const ops::Qwen4QsaIndexCache caches[1] = {qwen4_qsa_cache(0, true, axes)};
+        ops::qwen4_qsa_commit(keys, caches, view.rows, *q4_mtp_committed_, s);
+    }
+    q4_mtp_index_keys_ = Tensor{};
+    {
+        auto scope = work_.scope();
+        ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Combine, res[0], block, inject[0]};
+        ops::Qwen4HcMixOutputs out{res[1], mixed, inject[1]};
+        ops::qwen4_hc_mix(entry, m.block.hc_ffn.weights, eps, m.block.hc_ffn.policy, out, work_, s);
+    }
+    {
+        auto scope = work_.scope();
+        ffn(mixed, m.base.ffn, block, {}, work_, ctx_.execution_view(), false, true);
+    }
+    ops::qwen4_hc_combine(res[1], block, inject[1], res[0], s);
+    Tensor carried = mtp_hidden.view({hc, T});
+    qwen4_residual_to_bf16(res[0], carried, s);
+}
+
+// After a verify round's acceptance: the PLE convolution and token history along each
+// sequence's accepted branch (into its destination slot) and every QSA layer's tail.
+void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_positions,
+                                     const Tensor& rope_positions, const Tensor& valid_columns,
+                                     const Tensor& kv_table_rows, const Tensor& source_slots,
+                                     const Tensor& destination_slots, const Tensor& accepted) {
+    const std::int32_t width = ids.ne[0];
+    const std::int32_t batch = ids.ne[1];
+    cudaStream_t s           = ctx_.stream;
+    auto& state              = qwen4_runtime_state();
+    const auto columns       = width * batch;
+    const auto* source       = static_cast<const std::int32_t*>(source_slots.data);
+    const auto* destination  = static_cast<const std::int32_t*>(destination_slots.data);
+    // The whole slot (convolution and aux row) moves; the working tails and token history are the
+    // round's (loaded from the source by the verify call).
+    qwen4_ple_move_slots(source, destination, batch, s);
+    if (parameters_.qwen4->ple_table) {
+        Tensor parents = work_.alloc(DType::I32, {width, batch});
+        qwen4_fill_chain_parents(parents, s);
+        ops::Qwen4PleConvState conv;
+        conv.data = static_cast<float*>(state.conv_history.data);
+        conv.slot_stride =
+            static_cast<std::int64_t>(state.conv_history.ne[0]) * state.conv_history.ne[1];
+        conv.slots = destination;
+        ops::qwen4_ple_commit(conv, state.round_ple_inputs.slice(1, 0, columns),
+                              static_cast<const std::int32_t*>(parents.data),
+                              static_cast<const std::int32_t*>(accepted.data), width, batch,
+                              static_cast<const std::int32_t*>(ids.data),
+                              static_cast<std::int32_t*>(state.token_history.data),
+                              parameters_.qwen4->ple_hash.ngram - 1, s);
+    }
+    if (qwen4_qsa_available()) {
+        Tensor committed = state.round_committed.slice(0, 0, batch);
+        qwen4_round_committed(accepted.view({batch}), committed, s);
+        ScopedPositions cache_binding(active_cache_positions_, cache_positions);
+        ScopedPositions rope_binding(active_rope_positions_, rope_positions);
+        ScopedValue<const Tensor*> kv_binding(active_kv_table_rows_, &kv_table_rows);
+        ScopedValue<const Tensor*> valid_binding(active_valid_columns_, &valid_columns);
+        ScopedValue<std::int32_t> batch_binding(active_sequence_batch_, batch);
+        ScopedValue<std::int32_t> width_binding(active_sequence_width_, width);
+        q4_index_keys_ = qwen4_round_index_keys(columns, dimension(config_.full_attention_layers));
+        qwen4_qsa_commit(columns, committed);
+        q4_index_keys_ = Tensor{};
+    }
+    qwen4_state_store(destination, kv_table_rows, batch,
+                      static_cast<std::int32_t>(rope_positions.numel() / columns), s);
+}
+
+void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
+    const auto& q       = *parameters_.qwen4;
+    const auto& pp      = *q.layers[static_cast<std::size_t>(q.ple_layer)].ple;
+    cudaStream_t s      = ctx_.stream;
+    const int T         = residual.ne[1];
+    auto scope          = work_.scope();
+    const auto gathered = static_cast<std::int32_t>(config_.qwen4->ple->gathered_width());
+    Tensor emb          = work_.alloc(DType::BF16, {gathered, T});
+    ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s);
+    dump(emb, T, "ple_emb", s);
+    const auto hc = dimension(config_.qwen4->hc.residual_width(config_.hidden_size));
+    const auto h  = dimension(config_.hidden_size);
+    Tensor key;
+    Tensor value;
+    if (pp.key_value) {
+        Tensor kv = work_.alloc(DType::BF16, {hc + h, T});
+        {
+            auto call_scope = work_.scope();
+            ops::linear(emb, pp.key_value->weight, kv, pp.key_value->policy, work_, s);
+        }
+        key   = kv.slice(0, 0, hc);
+        value = kv.slice(0, hc, h);
+    } else {
+        key             = work_.alloc(DType::BF16, {hc, T});
+        value           = work_.alloc(DType::BF16, {h, T});
+        auto call_scope = work_.scope();
+        ops::linear(emb, pp.key.weight, key, pp.key.policy, work_, s);
+        ops::linear(emb, pp.value.weight, value, pp.value.policy, work_, s);
+    }
+    const auto ws_bytes = ops::qwen4_ple_post_workspace_bytes(T);
+    Tensor ws           = work_.alloc(DType::FP32, {static_cast<std::int32_t>((ws_bytes + 3) / 4)});
+    Tensor res          = residual.view({h, dimension(config_.qwen4->hc.count), T});
+    ops::qwen4_ple_post(key, value, res, res, pp.post, call.state, call.round,
+                        call.rows_per_sequence, call.sequences, ws, s);
+    dump(residual, T, "ple_res", s);
+}
+
+Qwen4PleCall TextContext::qwen4_chain_call(const Tensor& ids, std::int32_t width,
+                                           std::int32_t batch, const Tensor& slots,
+                                           const std::int32_t* parents) {
+    const auto& state = qwen4_runtime_state();
+    if (state.conv_history.data == nullptr) {
+        throw std::logic_error("Qwen4 PLE state is not bound to this program");
+    }
+    Qwen4PleCall call;
+    call.tokens.tokens            = static_cast<const std::int32_t*>(ids.data);
+    call.tokens.parents           = parents;
+    call.tokens.history           = static_cast<const std::int32_t*>(state.token_history.data);
+    call.tokens.slots             = static_cast<const std::int32_t*>(slots.data);
+    call.tokens.rows_per_sequence = width;
+    call.tokens.sequences         = batch;
+    call.state.data               = static_cast<float*>(state.conv_history.data);
+    call.state.slot_stride =
+        static_cast<std::int64_t>(state.conv_history.ne[0]) * state.conv_history.ne[1];
+    call.state.slots       = static_cast<const std::int32_t*>(slots.data);
+    call.rows_per_sequence = width;
+    call.sequences         = batch;
+    if (parents != nullptr) {
+        // A verify round: the state is read, its rows' convolution inputs kept for the commit.
+        call.round.parents    = parents;
+        call.round.normalized = static_cast<float*>(state.round_ple_inputs.data);
+    }
+    return call;
+}
+
+// Qwen4's layer loop (llama.cpp qwen4exp.cpp graph): the FP32 [S*H, T] hyper-connection residual
+// from the embedding; per layer the PLE (its one layer), the attention / GDN mixer and the MoE,
+// each between a mix and a combine (the combine fused into the next mix); the head mixer last.
+template <class Tap>
+void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
+                                const Qwen4PleCall& ple, Tensor& hidden, Tensor* carried,
+                                const Tensor* qsa_committed) {
+    const auto& q      = *parameters_.qwen4;
+    const auto& cfg    = *config_.qwen4;
+    cudaStream_t s     = ctx_.stream;
+    const int T        = embedding.ne[1];
+    const auto h       = dimension(config_.hidden_size);
+    const auto streams = dimension(cfg.hc.count);
+    const auto hc      = dimension(cfg.hc.residual_width(config_.hidden_size));
+    const float eps    = config_.rms_norm_eps;
+    const bool prefill = ph == Phase::Prefill;
+    const ops::ScopedPrefillRoutes route_profile(prefill);
+
+    Tensor res[2]    = {work_.alloc(DType::FP32, {hc, T}), work_.alloc(DType::FP32, {hc, T})};
+    Tensor inject[2] = {work_.alloc(DType::FP32, {streams, T}),
+                        work_.alloc(DType::FP32, {streams, T})};
+    Tensor mixed     = work_.alloc(DType::BF16, {h, T});
+    Tensor block     = work_.alloc(DType::BF16, {h, T});
+    Tensor mean;
+    if constexpr (Tap::enabled) { mean = work_.alloc(DType::BF16, {h, T}); }
+    // The raw indexer keys until the commit: this call's, or a verify round's kept past it.
+    q4_index_keys_ = qsa_committed != nullptr
+                         ? work_.alloc(DType::BF16, {ops::kQwen4QsaIndexDim, T,
+                                                     dimension(config_.full_attention_layers)})
+                         : qwen4_round_index_keys(T, dimension(config_.full_attention_layers));
+    int cur        = 0;
+    int inj        = 0;
+    ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Init, Tensor{}, embedding, Tensor{}};
+
+    const auto mix = [&](const Qwen4HcMixParameters& m, bool head, Tensor& out_mixed) {
+        auto scope     = work_.scope();
+        const int next = entry.kind == ops::Qwen4HcEntry::Plain ? cur : 1 - cur;
+        ops::Qwen4HcMixOutputs out{res[next], out_mixed, head ? Tensor{} : inject[1 - inj]};
+        ops::qwen4_hc_mix(entry, m.weights, eps, m.policy, out, work_, s);
+        cur = next;
+        if (!head) { inj = 1 - inj; }
+    };
+
+    const auto restore_q4 = [this] {
+        q4_input_  = nullptr;
+        q4_output_ = nullptr;
+    };
+    for (std::size_t layer = 0; layer < parameters_.text.layers.size(); ++layer) {
+        const auto& block_p = parameters_.text.layers[layer];
+        const auto& block_q = q.layers[layer];
+        const bool full     = config_.layer_types[layer] == MixerKind::FullAttention;
+        const auto compact  = dimension(config_.compact_layer_indices[layer]);
+        t_dump_layer        = static_cast<int>(layer);
+        nvtx::ScopedRange layer_range(
+            full ? (prefill ? nvtx::Name::PrefillLayerFull : nvtx::Name::VerifyLayerFull)
+                 : (prefill ? nvtx::Name::PrefillLayerGdn : nvtx::Name::VerifyLayerGdn),
+            full ? nvtx::Category::Attention : nvtx::Category::Gdn, layer);
+        try {
+            if (static_cast<std::int32_t>(layer) == q.ple_layer) {
+                // The PLE adds into the residual the previous combine left: materialize it.
+                if (entry.kind == ops::Qwen4HcEntry::Combine) {
+                    ops::qwen4_hc_combine(res[cur], entry.block_out, entry.inject, res[cur], s);
+                } else if (entry.kind != ops::Qwen4HcEntry::Plain) {
+                    throw std::logic_error("Qwen4 PLE on the first layer is not supported");
+                }
+                qwen4_ple(ple, res[cur]);
+                entry = {ops::Qwen4HcEntry::Plain, res[cur], Tensor{}, Tensor{}};
+            } else if (entry.kind != ops::Qwen4HcEntry::Init) {
+                entry.residual = res[cur];
+            }
+            {
+                nvtx::ScopedRange mixer_range(
+                    full ? (prefill ? nvtx::Name::PrefillAttention : nvtx::Name::VerifyAttention)
+                         : (prefill ? nvtx::Name::PrefillGdn : nvtx::Name::VerifyGdn),
+                    full ? nvtx::Category::Attention : nvtx::Category::Gdn, layer);
+                mix(block_q.hc_attention, false, mixed);
+                dump(mixed, T, "hc_attn_mixed", s);
+                auto scope = work_.scope();
+                q4_input_  = &mixed;
+                q4_output_ = &block;
+                // The mixers read T from x and leave it alone when q4_output_ is set.
+                if (full) {
+                    attn_mix(block_p, mixed, compact, ph);
+                } else {
+                    gdn_mix(block_p, mixed, compact, ph);
+                }
+                restore_q4();
+            }
+            entry = {ops::Qwen4HcEntry::Combine, res[cur], block, inject[inj]};
+            {
+                nvtx::ScopedRange range(prefill ? nvtx::Name::PrefillPostMixer
+                                                : nvtx::Name::VerifyPostMixer,
+                                        nvtx::Category::PostMixer, layer);
+                mix(block_q.hc_ffn, false, mixed);
+                dump(mixed, T, "hc_ffn_mixed", s);
+                auto scope = work_.scope();
+                ffn(mixed, block_p.ffn, block, next_projection_hints(static_cast<int>(layer)),
+                    work_, ctx_.execution_view(), false, true);
+                dump(block, T, "ffn_out", s);
+            }
+            entry = {ops::Qwen4HcEntry::Combine, res[cur], block, inject[inj]};
+            if constexpr (Tap::enabled) {
+                if (std::find(tap.layers.begin(), tap.layers.end(),
+                              static_cast<std::uint32_t>(layer)) != tap.layers.end()) {
+                    // A DFlash drafter reads the streams' mean of the layer's output.
+                    Tensor combined = res[1 - cur];
+                    ops::qwen4_hc_combine(res[cur], block, inject[inj], combined, s);
+                    ops::qwen4_hc_stream_mean(combined, mean, s);
+                    tap.capture_layer(static_cast<int>(layer), mean, s);
+                }
+            }
+        } catch (const std::exception&) {
+            restore_q4();
+            rethrow_with_context("text/layers/" + std::to_string(layer) +
+                                 (prefill ? " prefill" : " verify") +
+                                 " columns=" + std::to_string(T));
+        }
+    }
+    t_dump_layer = 99;
+    mix(q.head, true, hidden);
+    if (carried != nullptr) { qwen4_residual_to_bf16(res[cur], *carried, s); }
+    if (qsa_committed != nullptr && qwen4_qsa_available()) { qwen4_qsa_commit(T, *qsa_committed); }
+    q4_index_keys_ = Tensor{};
+}
+
 template <class Tap>
 PrefillChunkResult
 TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_prefill,
@@ -1276,6 +1863,10 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
     }
     const auto cuts = prefill_cuts();
     int t0          = 0;
+    // Qwen4: host values the chunk's copies read (kept until the closing synchronize).
+    std::vector<std::int32_t> ple_context_host;
+    std::int32_t ple_token_tail[2]  = {-1, -1};
+    std::int32_t ple_committed_host = 0;
     for (; t0 < T;) {
         int len = std::min(chunk, T - t0);
         // The next boundary inside this call: the split frontier or a debug cut. The call ends on
@@ -1374,21 +1965,89 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             }
             if constexpr (Tap::enabled) { tap.begin(x); }
             t_dump_p0 = static_cast<long long>(base_i) + t0;
-            run_layers(x, Phase::Prefill, tap);
+            Tensor xf = prefill_hidden_.data != nullptr
+                            ? matrix_window(prefill_hidden_, len)
+                            : work_.alloc(DType::BF16, {carried_hidden(), len});
+            // Qwen4: xf carries the final residual (BF16 [S*H, len], the MTP head's h); the head
+            // mixer's output, which the head reads, is xh.
+            Tensor xh = config_.qwen4
+                            ? work_.alloc(DType::BF16, {dimension(config_.hidden_size), len})
+                            : xf;
+            if (config_.qwen4) {
+                // The n-gram contexts of the chunk's columns from the prompt's tokens (the
+                // tokens before the cache base come from the full prompt).
+                const std::span<const int> all = multimodal != nullptr     ? multimodal->token_ids
+                                                 : text_prefill != nullptr ? text_prefill->token_ids
+                                                                           : ids;
+                const long long origin =
+                    multimodal != nullptr || text_prefill != nullptr ? base_i + t0 : t0;
+                const int ngram = parameters_.qwen4->ple_hash.ngram;
+                ple_context_host.assign(static_cast<std::size_t>(ngram) * len, -1);
+                for (int j = 0; j < len; ++j) {
+                    for (int back = 0; back < ngram; ++back) {
+                        const long long at = origin + j - back;
+                        if (at >= 0 && at < static_cast<long long>(all.size())) {
+                            ple_context_host[static_cast<std::size_t>(ngram) * j + back] =
+                                all[static_cast<std::size_t>(at)];
+                        }
+                    }
+                }
+                Tensor context = work_.alloc(DType::I32, {ngram * len});
+                copy_from_host(ple_context_host.data(), context, s);
+                auto& q4state = qwen4_runtime_state();
+                if (q4state.conv_history.data == nullptr) {
+                    throw std::logic_error("Qwen4 PLE state is not bound to this program");
+                }
+                const std::int64_t stride = static_cast<std::int64_t>(q4state.conv_history.ne[0]) *
+                                            q4state.conv_history.ne[1];
+                auto* conv = static_cast<float*>(q4state.conv_history.data);
+                auto* hist = static_cast<std::int32_t*>(q4state.token_history.data);
+                if (linear_state_source_slot_ != linear_state_destination_slot_) {
+                    CUDA_CHECK(cudaMemcpyAsync(conv + stride * linear_state_destination_slot_,
+                                               conv + stride * linear_state_source_slot_,
+                                               static_cast<std::size_t>(stride) * sizeof(float),
+                                               cudaMemcpyDeviceToDevice, s));
+                }
+                // The sequence's token history and QSA tails from its slot (a restored or
+                // continued state brings its own), back after the chunk's commit.
+                Tensor state_slot = work_.alloc(DType::I32, {1});
+                ops::set_i32_scalar(state_slot, linear_state_destination_slot_, s);
+                const auto state_rows = qwen4_qsa_rows(len);
+                const auto* slot_ptr  = static_cast<const std::int32_t*>(state_slot.data);
+                qwen4_state_load(slot_ptr, state_rows.rows.table_rows, 1, s);
+                Qwen4PleCall call;
+                call.tokens.context    = static_cast<const std::int32_t*>(context.data);
+                call.state.data        = conv + stride * linear_state_destination_slot_;
+                call.state.slot_stride = stride;
+                call.rows_per_sequence = len;
+                call.sequences         = 1;
+                ple_committed_host     = len;
+                Tensor committed       = work_.alloc(DType::I32, {1});
+                copy_from_host(&ple_committed_host, committed, s);
+                qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed);
+                const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
+                ple_token_tail[0]      = ple_context_host[last];
+                ple_token_tail[1]      = ngram > 1 ? ple_context_host[last + 1] : -1;
+                CUDA_CHECK(cudaMemcpyAsync(hist + 2 * linear_state_destination_slot_,
+                                           ple_token_tail, sizeof(ple_token_tail),
+                                           cudaMemcpyHostToDevice, s));
+                qwen4_state_store(slot_ptr, state_rows.rows.table_rows, 1,
+                                  state_rows.rows.rope_positions.ne[2], s);
+            } else {
+                run_layers(x, Phase::Prefill, tap);
+            }
             if constexpr (requires { tap.capture_positions(positions, s); }) {
                 tap.capture_positions(positions, s);
             }
-
-            Tensor xf = prefill_hidden_.data != nullptr
-                            ? matrix_window(prefill_hidden_, len)
-                            : work_.alloc(DType::BF16, {dimension(config_.hidden_size), len});
-            ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, xf, s);
+            if (!config_.qwen4) {
+                ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, xf, s);
+            }
             t_dump_layer = 99;
             dump(xf, len, "xf", s);
             t_dump_p0 = -1;
 
             if (is_last) {
-                Tensor last_xf = xf.slice(1, len - 1, 1);
+                Tensor last_xf = xh.slice(1, len - 1, 1);
                 Tensor logits  = matrix_window(io_.logits, 1);
                 project(last_xf, *lm_head_, logits, work_, s);
                 // Set io_.pos to the bonus token's absolute position (base + T) before picking so
@@ -1471,8 +2130,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                     for (int i = 1; i < static_cast<int>(mtp_proposal_extent_); ++i) {
                         Tensor prev_token = io_.mtp->draft_tokens.slice(0, i - 1, 1);
                         Tensor next_token = io_.mtp->draft_tokens.slice(0, i, 1);
-                        Tensor next_hidden =
-                            work_.alloc(DType::BF16, {dimension(config_.hidden_size), 1});
+                        Tensor next_hidden    = work_.alloc(DType::BF16, {carried_hidden(), 1});
                         const auto ar_visible = static_cast<std::uint32_t>(base_i + T + i);
                         const ops::CausalAttentionExecutionEnvelope ar_envelope{ar_visible,
                                                                                 ar_visible};
@@ -1493,8 +2151,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             if (split_rel > 0 && t0 + len == split_rel &&
                 rewrite_checkpoint_hidden_output_ != nullptr) {
                 require_tensor_shape(*rewrite_checkpoint_hidden_output_, DType::BF16,
-                                     {dimension(config_.hidden_size), 1},
-                                     "rewrite checkpoint hidden output");
+                                     {carried_hidden(), 1}, "rewrite checkpoint hidden output");
                 const Tensor checkpoint_hidden = xf.slice(1, len - 1, 1);
                 CUDA_CHECK(cudaMemcpyAsync(rewrite_checkpoint_hidden_output_->data,
                                            checkpoint_hidden.data, checkpoint_hidden.bytes(),

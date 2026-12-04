@@ -861,6 +861,34 @@ int test_select_published() {
 
 // The source identity (artifact/source_identity.h): a digest of what an artifact was converted
 // from and how, the same for every conversion of the same sources, moved by each part.
+// Qwen4-35B-A3B: its own engine name (the Qwen 3.6 MoE geometry it shares must not take that
+// model's drafters), its MTP block and the RadixArk DFlash2 drafter, both served.
+int test_qwen4_entry() {
+    int failures = 0;
+    failures += check(engine_for_architecture("Qwen4MoeForConditionalGeneration") == "qwen4" &&
+                          engine_for_architecture("Qwen4MoeForCausalLM") == "qwen4",
+                      "Qwen4 architectures: the qwen4 engine");
+    const auto& registry = Registry::builtin();
+    const auto* model    = registry.by_repo("Qwen/Qwen4-35B-A3B-FP8");
+    failures += check(model != nullptr && registry.by_repo("unsloth/Qwen4-35B-A3B-GGUF") == model,
+                      "registry has Qwen4-35B-A3B (FP8 and GGUF)");
+    if (model == nullptr) { return failures; }
+    bool dflash2 = false, mtp = false;
+    for (const auto& d : model->drafters) {
+        dflash2 = dflash2 || (d.kind == "dflash2" && d.repo == "RadixArk/Qwen4-35B-A3B-Dflash2" &&
+                              d.component == "dflash2");
+        mtp     = mtp || (d.kind == "mtp" && d.component == "mtp");
+    }
+    failures += check(dflash2 && mtp, "Qwen4 drafters: mtp and the RadixArk DFlash2");
+    failures += check(registry.supported("dflash2", "qwen4") && registry.supported("mtp", "qwen4"),
+                      "the qwen4 engine serves both");
+    const Geometry shape{2048, 40, 248320};
+    failures += check(registry.nearest("qwen4", shape, "", true) == model &&
+                          registry.nearest("qwen3_5", shape, "", true) != model,
+                      "the shared geometry matches by engine");
+    return failures;
+}
+
 int test_source_identity() {
     namespace art          = ninferno::artifact;
     int failures           = 0;
@@ -1285,7 +1313,10 @@ int test_registry_and_corpus() {
                                   model.id + ": " + d.repo + " is pinned to a commit");
             }
         }
-        failures += check(!model.profiles.empty(), model.id + " publishes a profile");
+        // Qwen4-35B-A3B came with its release day: its drafters are declared before spec-tune
+        // measures them (drop the exception with its first profile).
+        failures += check(!model.profiles.empty() || model.id == "qwen4-35b-a3b",
+                          model.id + " publishes a profile");
         for (const auto& published : model.profiles) {
             // A chip (with an optional SM variant), an architecture, or "*": never a memory size.
             const auto cls = published.value("gpu_class", std::string());
@@ -1717,6 +1748,7 @@ int main() {
     failures += test_select_published();
     failures += test_registry_and_corpus();
     failures += test_source_identity();
+    failures += test_qwen4_entry();
     failures += test_variants();
     failures += test_kind_rule();
     failures += test_resolve();

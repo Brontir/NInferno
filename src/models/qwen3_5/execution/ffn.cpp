@@ -76,10 +76,21 @@ std::size_t ffn_workspace_bytes(const FfnParameters& parameters, std::int32_t fi
 // FUSION-SITE: ffn_down_residual_epilogue
 void ffn(const Tensor& hidden, const FfnParameters& parameters, Tensor& residual,
          const ops::SparseMoeHints& hints, WorkspaceArena& workspace, DeviceExecutionView execution,
-         bool mtp) {
+         bool mtp, bool store) {
     const auto stream = execution.stream;
     auto scope         = workspace.scope();
     const auto columns = hidden.ne[1];
+    if (store && std::holds_alternative<GenericMoeParameters>(parameters)) {
+        const auto& moe = std::get<GenericMoeParameters>(parameters);
+        const auto storage =
+            workspace.alloc_bytes(ffn_workspace_bytes(parameters, columns, columns));
+        WorkspaceArena scratch(storage);
+        ops::moe(hidden, moe.weights, moe.config, ops::MoeEpilogue::Store, residual, scratch,
+                 stream);
+        return;
+    }
+    // The other forms add into the residual: a stored output starts from zero.
+    if (store) { CUDA_CHECK(cudaMemsetAsync(residual.data, 0, residual.bytes(), stream)); }
     if (const auto* moe = std::get_if<ops::SparseMoeWeights>(&parameters)) {
         const auto storage =
             workspace.alloc_bytes(ffn_workspace_bytes(parameters, columns, columns));

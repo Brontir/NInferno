@@ -126,6 +126,13 @@ struct PlanSourceFacts {
 // From a .ninferno artifact: its text config and its tensors (Artifact). Throws
 // std::runtime_error when the file is no artifact.
 [[nodiscard]] PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact);
+
+// Where a start places the artifact's host table (Qwen4's engram;
+// PlanModelFacts::host_table_bytes): options.host_table when given; under Auto, the dry run's
+// choice (runtime::dry_run_plan, DryRunPlan::host_table_placement) for options.artifact_path on
+// options.device at its free memory now. Auto stays where the artifact has no host table or the
+// card cannot be read (the loader then maps the table into pinned host memory).
+[[nodiscard]] HostTablePlacement plan_host_table(const EngineOptions& options);
 // The same from an artifact's directory as read (no file, no prompt tail calls: those are the
 // frontend's, plan_facts_of_artifact asks them); `where` names it in an error. Throws
 // std::runtime_error when it has no text component.
@@ -163,6 +170,12 @@ plan_drafter_state_of_config(const nlohmann::json& config, std::uint32_t target_
 // weights replaced (basis as given), the bits-per-weight of the rule from the parameter count.
 [[nodiscard]] PlanSourceFacts with_weights(PlanSourceFacts facts, std::uint64_t bytes,
                                            runtime::WeightBasis basis);
+
+// A split GGUF's host table (PlanModelFacts::host_table_bytes) where the facts' model has one and
+// its tensor table did not say (a part 0 header): a Qwen4 quantization keeps its per-layer token
+// table (the engram) alone in its last part, `last_part_bytes` (unsloth's -0000N-of-0000N; its
+// header's few hundred bytes counted with it). Unchanged for any other model.
+[[nodiscard]] PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes);
 
 // Whether this host shares its GPUs through WDDM (native Windows; WSL 2, /dev/dxg).
 [[nodiscard]] bool host_paravirtual();

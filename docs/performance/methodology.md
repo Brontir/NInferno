@@ -8,7 +8,8 @@ The pages are generated from [`data/bench.jsonl`](data/bench.jsonl) by
 ## Setup
 
 - **Model.** Converted by `ninferno-serve` from the Hugging Face repository named in the row
-  (`recipe`: the repository and its `--quant` label), exactly as the
+  (`recipe`: the repository and its `--quant` label, or, for NInferno's own conversion of a
+  checkpoint, its `--recipe` name, e.g. `Qwen/Qwen4-35B-A3B-FP8 --recipe qwen4_q4`), exactly as the
   [quick start](../../README.md#quick-start) does. The model page links the original checkpoint.
 - **Server.** A Release build for the GPU's architecture, started fresh for each workload with the
   flags listed on the pair's page and `--max-concurrency` equal to the workload's concurrency (1 for

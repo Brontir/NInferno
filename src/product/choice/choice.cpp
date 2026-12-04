@@ -575,7 +575,8 @@ QuantKld quant_kld(double bits, std::string_view label, std::string_view files, 
 }
 
 bool qwen_family(const ModelFacts& model) noexcept {
-    return model.family == "qwen3_5_text" || model.family == "qwen3_5_moe_text";
+    return model.family == "qwen3_5_text" || model.family == "qwen3_5_moe_text" ||
+           model.family == "qwen4_moe_text";
 }
 
 std::string activation_name(ActivationMode mode) {
@@ -2435,7 +2436,12 @@ Accuracy accuracy_of(const ModelFacts& model, const QuantOption& quant, const Ca
 Allowed allowed_axes(const ModelFacts& model, KvCacheStorage automatic_kv) {
     Allowed out;
     out.automatic_kv = automatic_kv;
-    if (qwen_family(model)) {
+    if (model.family == "qwen4_moe_text") {
+        // Qwen4's QSA attention reads BF16, INT8 groups and FP8 rows (validate_state_storage).
+        out.kv          = {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64,
+                           KvCacheStorage::Fp8E4M3Row256};
+        out.activations = {ActivationMode::Fast, ActivationMode::Exact, ActivationMode::Int8};
+    } else if (qwen_family(model)) {
         out.kv = {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256,
                   KvCacheStorage::Fp8KeyNvfp4Value, KvCacheStorage::Nvfp4Group16};
         out.activations = {ActivationMode::Fast, ActivationMode::Exact, ActivationMode::Int8};
@@ -2540,6 +2546,11 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             // --activations exact refuses a rounded recurrent state the user pinned.
             if (mode == ActivationMode::Exact && model.recurrent && pins.state &&
                 *pins.state != RecurrentStateStorage::FP32) {
+                continue;
+            }
+            // Qwen4's BF16 QSA prefill has no invariant form (validate_state_storage).
+            if (mode == ActivationMode::Exact && kv == KvCacheStorage::BFloat16 &&
+                model.family == "qwen4_moe_text") {
                 continue;
             }
             const Coupled coupled = coupled_storages(model, kv, mode, pins);

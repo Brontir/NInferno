@@ -24,6 +24,12 @@ struct DecoderStateSpec {
     // kv_storage that the Qwen 3.5 Ops read. plane_order is the pool's device plane order.
     std::optional<PagedKVStorageLayout> layer_storage;
     PagedKVPlaneOrder plane_order = PagedKVPlaneOrder::PageMajor;
+    // Values a cell of each layer's QSA indexer cache holds beside its keys and values, one BF16
+    // plane a layer after its K/V planes; 0: none. Qwen4: the pooled indexer keys, 128 values a
+    // pool of compress_ratio = 4 cells, so 32 a cell (a page's plane is [128, cells / 4] pooled
+    // keys, contiguous); a pool's slot holds a key only once its 4 cells are committed. The MTP
+    // layer's cache keeps one too.
+    std::int32_t indexer_width = 0;
 };
 
 struct PagedKVCacheLayout {
@@ -33,6 +39,7 @@ struct PagedKVCacheLayout {
     std::uint32_t max_context = 0;
     std::int32_t kv_heads     = 0;
     PagedKVStorageLayout layer_storage;
+    std::int32_t indexer_width = 0; // DecoderStateSpec::indexer_width
 
     [[nodiscard]] std::size_t payload_bytes() const noexcept { return pages.payload_bytes(); }
 };
@@ -83,7 +90,17 @@ public:
 
     [[nodiscard]] PagedKVBatchLayerView batch_layer_view(std::uint32_t layer) const;
 
+    // A layer's QSA indexer plane (BF16, indexer_width values a cell, the page pool's geometry:
+    // Qwen4's pooled keys, [128, pools a page] per page); throws when the cache keeps none.
+    [[nodiscard]] Tensor indexer_pages(std::uint32_t layer) const;
+
+    [[nodiscard]] std::int32_t indexer_width() const noexcept { return indexer_width_; }
+
 private:
+    [[nodiscard]] std::size_t planes_per_layer() const noexcept {
+        return layer_storage_.planes_per_layer() + (indexer_width_ != 0 ? 1U : 0U);
+    }
+
     friend class PagedKVCacheView;
     [[nodiscard]] PagedKVLayerView layer_view(std::uint32_t layer, Tensor block_table) const;
 
@@ -93,6 +110,7 @@ private:
     std::uint32_t max_context_ = 0;
     std::int32_t kv_heads_     = 0;
     PagedKVStorageLayout layer_storage_;
+    std::int32_t indexer_width_ = 0;
 };
 
 struct DecoderStateLayout {

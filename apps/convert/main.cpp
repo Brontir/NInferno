@@ -39,7 +39,7 @@ constexpr const char* kUsage =
     "                      [--threads N] [--keep-source-cache] [--quiet]\n"
     "                      [--consume-source [--consume-window BYTES]] [--assume-free-bytes N]\n"
     "                      [--maintainer-quantize] [--round-tiny-scales] [--vocab native|q8]\n"
-    "                      [--drafter-quant q8|q4|nvfp4]\n"
+    "                      [--drafter-quant q8|q4|nvfp4] [--ple TABLE_FILE]\n"
     "                      [--layout auto|published|frag]\n"
     "  fetching:           [--hub huggingface|modelscope] [--revision REV] [--quant LABEL]\n"
     "                      [--include GLOB]... [--cache DIR] [--streams N] [--max-streams N]\n"
@@ -325,6 +325,8 @@ int main(int argc, char** argv) {
                 have_out    = true;
             } else if (flag == "--name") {
                 options.name = next();
+            } else if (flag == "--ple") {
+                options.ple_table = next();
             } else if (flag == "--resource") {
                 add_pair(options.resources, next(), "--resource");
             } else if (flag == "--source") {

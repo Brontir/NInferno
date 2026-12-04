@@ -1,4 +1,20 @@
 {
+ "qwen4-35b-a3b": {
+  "name": "Qwen4-35B-A3B",
+  "hf": "Qwen/Qwen4-35B-A3B",
+  "family": "Qwen4 MoE",
+  "params": "35B total, 3B active",
+  "label": [
+   "Qwen4",
+   "35B-A3B"
+  ],
+  "readme": true,
+  "about": [
+   "Qwen 3.6's MoE trunk (40 layers: GatedDeltaNet on three of four, gated attention on every fourth; 256 experts x 8 and a shared one) with three new parts. **Hyper-connections**: the residual is 4 streams of 2048 values, mixed before every sublayer and the head in place of the layer norms. **QSA sparse attention**: a lightning indexer pools the keys by 4 cells and each query attends to its top 512 pools (2048 cells) plus the open tail; below that the attention is dense. **PLE engram**: layer 1 gathers 16 rows a token, hashed from its 2- and 3-grams, from a 160M-row table (11.5 GB as IQ4_NL in the GGUF, 21.8 GB as NInferno's Q8 from the FP8 checkpoint) that the plan keeps in pinned host memory, read by the GPU over PCIe, wherever the card would otherwise lose context to it (`--host-table`).",
+   "Speculation: the checkpoint's MTP block and the [RadixArk DFlash2 drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (5 layers, it reads the mean of the 4 streams at its tapped layers); `--with-drafters` fetches it.",
+   "Weights measured: unsloth's GGUF (`UD-IQ2_XXS` on 16 GB cards, `UD-IQ3_XXS` on 24 GB, `UD-Q4_K_M` on 32 GB and up) and NInferno's own `qwen4_q4` from [`Qwen/Qwen4-35B-A3B-FP8`](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8) (Q4 routed experts, Q6 rest, Q8 mixers and engram table: `ninferno-serve Qwen/Qwen4-35B-A3B-FP8`)."
+  ]
+ },
  "qwen3.8-27b": {
   "name": "Qwen3.8-27B",
   "hf": "Qwen/Qwen3.8-27B",

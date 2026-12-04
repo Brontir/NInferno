@@ -1400,3 +1400,203 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   in-kernel path, for every format with the pre-quantized form.
 - **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
   The acceptance was not frozen beforehand, and is named here as missing.
+
+### AA. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
+- **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
+  82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous
+  sublayer, grouped RMSNorm of the 4 x 2048 FP32 residual, down 8192 -> 260 (Q8_0 in every UD
+  quantization's trunk), SiLU, up 256 -> 8192, sigmoid gate times the norm, mean of the 4 streams.
+  No kernel exists for it; the unfused form is 2 linears + 4-6 elementwise launches a mix.
+- **Law.** The weight bytes bind: down 260 x 8192 and up 8192 x 256 at 34/32 B a value (Q8_0) are
+  2.262 + 2.228 = 4.49 MB a mix, 373 MB for 83 mixes; at the RTX 5090's 1674.5 GB/s read probe
+  that is 2.68 us a mix, 0.223 ms a token. Everything else is L2-resident and small: R in and out
+  32 KB a column each, the block output 4 KB, gamma 32 KB, the slices' partials 16 KB a column
+  at most. Launches: 2 graph nodes a mix (166 a token).
+- **Variant.** `down_kernel`: 13 row groups x 16 K slices (208 CTAs), weight loads issued first,
+  the entry update and the slice's squares from L2, the per-stream 1/rms applied to the slices'
+  partial dots, a last-CTA ticket per row group sums the 16 slices in a fixed order (deterministic)
+  and applies SiLU. `up_kernel`: 256 CTAs of 8 channels, a warp a channel's 4 gate rows, the
+  gate x norm x stream-mean epilogue. Weights read once for all T columns.
+- **Prediction (frozen 04.12 before the first run).** Per mix in an 83-mix graph chain (distinct
+  weights): T 1: 4.5-7.0 us (DRAM 2.68 us + two node floors and the ticket's dependent L2 round
+  trip); T 8: 5.0-8.0 us. A token's 83 mixes: 0.37-0.58 ms at T 1. Against the unfused form's two
+  linear() calls alone (no elementwise kernels): at least 1.3x faster a mix at T 1.
+- **Acceptance / refutation (frozen).** Accept if T 1 is inside 7.0 us a mix and T 8 inside
+  8.0 us, and the chain beats linear(down) + linear(up) at every T 1-8. Above 9 us at T 1 refutes
+  the two-floor reading (find the term with ncu). Byte rule: FP64 oracle conformance
+  (`ninferno_qwen4_hc_test`), no exactness against llama.cpp (which quantizes xn to Q8_1).
+- **A/B.** Not run yet.
+- **Decision.** Open.
+
+- **A/B** (RTX 5090 l5090, `ninferno_qwen4_hc_bench`, 83-mix graph chain, distinct random
+  weights, median of 31 replays; f4d9e1104). Q8_0 / Q8_0, us a mix (DRAM bound 2.68):
+  T 1 / 2 / 4 / 8 / 16: 7.01 / 7.87 / 9.08 / 11.99 / 25.6. linear(down) + linear(up) alone (no
+  elementwise kernels) on the same chain: 7.77 / 7.16 / 7.23 / 7.25. Other formats (T 1 / 8):
+  Q8_0 / Q4_K 7.21 / 12.1, Q5_K 9.20 / 13.0, Q6_K 7.43 / 12.8, BF16 7.35 / 11.6.
+  - Refuted: T 1 is at the 7.0 bound, T 8 is 50 % over its 8.0, and the chain loses to the two
+    linears at T 2-8. ncu (T 1 / 8, cold): down 7.4 / 11.6 us, up 4.0 / 7.9 us. The missing terms:
+    (a) the ticket reduction is three dependent memory steps after the dots (part store and
+    fence, the atomic, the reducer's L2 reads), about 1.5-2 us at every T; (b) issue latency,
+    not bytes, binds the per-column work: 10-12 warps an SM (1664 down warps, 2048 up warps), 23
+    cycles an issued instruction, so each column adds ~0.7 us.
+  - The first form's column-conditional loads (one L2 round trip a column) and per-column
+    5-shuffle sums made it 3.3 us a column (31.7 us a mix at T 8); batching the loads and a
+    reduce-scatter brought it to the numbers above.
+- **Decision.** Open: kept as the correct form; next, the row group's slices as a thread-block
+  cluster reducing through distributed shared memory (sm_90+, the ticket below it), and 4x the up
+  kernel's warps (a warp a gate row, the stream sum through shared memory).
+- **Round 2 (orchestrator targets, Q8_0 a mix: <= 4.5 us at T 1, <= 6 us at T 8).**
+  - Step 1, tensor-core forms (`down_mma_kernel`, `up_mma_kernel`: weight codes as exact BF16
+    MMA operands, the activation as hi + lo BF16, the row group's 16 slices reduced through
+    distributed shared memory in a 16-CTA cluster on sm_90 on, the ticket below). Process breach:
+    run before its prediction was written. Measured (same bench, 5090): T 1 / 2 / 4 / 8 / 16: 6.49 /
+    7.23 / 7.50 / 9.03 / 14.86 us a mix. ncu (cold, T 1 / 8): down 6.6 / 9.8 us, up 5.4 / 6.2 us;
+    the up kernel issues ~2.6 k instructions a warp at one warp a scheduler (128 CTAs x 4 warps).
+  - Step 2 (prediction frozen before its run): decode every weight fragment into its BF16 MMA
+    words and scales before the programmatic wait, so only the activation loads, the MMAs and the
+    epilogue follow it. Predicted chain: T 1 5.0-5.8 us, T 8 7.0-8.0 us a mix. Accept below 5.8 /
+    8.0; above 6.2 at T 1 refutes "decode after the wait is the post-wait cost".
+  - Step 2 measured: T 1 / 8 6.86 / 9.15 us a mix: refuted (no gain). The law found instead
+    (same bench, one kernel type alone in the chain): up alone 3.41 us at T 1, 1.68 us with every
+    instruction after the programmatic wait removed (1.33 us its DRAM bound): the time after the
+    wait, serial from kernel to kernel, is the cost, not the weight stream (a bare dependent hop
+    is 0.47 us on this card, `hop.cu`). The cluster reduction is worth 1.7-2.0 us (ticket in its
+    place: 8.56 / 10.88); triggering after the wait instead of before costs 1.6-1.9 us.
+  - Step 3 (prediction frozen before its run): shorten the post-wait path. Each lane reads its own
+    B operands from L2 and applies the entry update in registers (no shared staging, no barrier);
+    the cluster pushes each partial to its owner rank's shared memory (one cluster barrier, no
+    trailing one); the up kernel splits K over 4 warps (512 CTAs, 4x the warps). Predicted chain:
+    T 1 5.0-5.8 us, T 8 6.0-7.5 us a mix.
+  - Step 3 measured: T 1 / 8 7.80 / 10.48 us a mix: refuted (worse; up alone 3.56, down alone
+    4.10 against step 2's 3.41 / 3.70). Truncating the up kernel after the wait: the L2 loads
+    alone add 1.05 us at T 1 (the chain then 2.73 us), the MMAs 0.46, the epilogue 0.37: loads
+    after the wait run at the loaded latency of a bus the next kernels' weight streams fill.
+    Triggering the next launch only after the weights arrived changed nothing (7.77).
+  - Step 4 (prediction frozen before its run): step 2's kernels with step 3's push reduction only
+    (one cluster barrier, the owner reads its own memory). Predicted T 1 6.0-6.5, T 8 8.3-8.8.
+  - Step 4 measured: T 1 / 8 7.21-7.33 / 9.99-10.04 against step 2's 6.94 / 9.08-9.11 re-measured
+    beside it: refuted (remote stores before the barrier cost more than remote reads after it).
+  - Kept: step 2's form (tensor cores, decode before the wait, the cluster reduction with remote
+    reads). T 1 / 2 / 4 / 8 / 16: 6.49-6.94 / 7.30 / 7.60 / 9.1 / 15.4 us a mix: the targets (4.5 /
+    6.0) are not met. The binding term is serial latency after each programmatic wait (an L2 load
+    of the previous kernel's output at the loaded bus, the MMAs, the reduction, the hop), about
+    3.5 us a kernel against a 1.35 us weight stream; the weight bytes are not the bound.
+  - Per-width form (fused against linear(down) + linear(up) with the entry/norm, SiLU and gate-mix
+    kernels; same chain; `--form`): RTX 5090 fused 6.86 / 7.30 / 7.60 / 9.15 / 15.4 against
+    unfused 18.4 / 18.6 / 18.9 / 19.2 / 20.8 at T 1 / 2 / 4 / 8 / 16. Fused at every T <= 16 on
+    every class (detail::qwen4_hc_form); sm_89 measured fused and the linears alone only (above).
+- **Round 3 (Ampere, sm_86; no programmatic launch, no clusters).** E's nsys on the RTX 3090
+  (Qwen4 decode, C 1): down_mma 8.8 us + up_mma 5.9 us a mix against ~4.6 us of bytes.
+  RTX 3060 (l3060, 28 SMs, 360 GB/s), same chain bench at e840ea047, Q8_0, us a mix: fused 28.7 /
+  28.8 / 29.5 / 37.5 / 60.9 at T 1 / 2 / 4 / 8 / 16; unfused 31.7 / 34.4 / 35.0 / 35.8 / 40.1; the two
+  linears alone 18.4 (T 1), 22.5 (T 8). ncu T 1: down 20.3 us (DRAM 41 %, 87 registers: 2 CTAs an
+  SM, 144 CTAs in 2.6 waves on 28 SMs), up 14.3 us (55 %, 159 registers, 1.5 waves); stalls on the
+  weight loads. Tried: the FFMA kernels (24.0 at T 1, 92.8 at T 8), decoding in the loop when no
+  early start hides it, the slice sum as a second small kernel (29.0 against the ticket's 27.5 at
+  T 1): no win.
+  - Step (prediction frozen before its run): the unfused form with its elementwise kernels spread
+    over more CTAs (entry/norm a CTA a stream a column, four channels a thread; gate-mix two
+    channels a thread in 128-thread CTAs). Predicted 3060 T 1: 22-24 us a mix (from 31.7).
+  - Measured: unfused 25.6 / 30.3 / 29.2 / 30.6 / 36.8 at T 1 / 2 / 4 / 8 / 16 (fused 27.5 / 28.7 /
+    30.0 / 36.0 / 61.4): T 1 missed its band (refuted at 25.6); the elementwise kernels still
+    cost ~7 us of the form.
+  - Step (prediction frozen before its run): compile the tensor-core kernels for 4 down / 8 up
+    CTAs an SM below sm_90 (64 registers), so the 3060's 144 down CTAs run in 1.3 waves, not 2.6,
+    and up in one. Predicted 3060 fused T 1: 21-24 us, T 8: 28-32 us.
+  - Measured: fused 24.24 / 27.67 / 29.48 / 38.33 / 77.4 at T 1 / 2 / 4 / 8 / 16 (ncu T 1: down
+    16.7 us, DRAM 51.5 %, occupancy 54.7 %; up 12.5 us, 68 %): T 1 just outside its band (24.24
+    against 21-24), T 8 refuted (38.3), T 16 worse (the 16-column kernels spill at 64 registers).
+    Kept for the 8-column instantiations only (T 16 back to 61.3). No spills at TB 8 (cuobjdump:
+    64 registers, no local memory); ncu T 4 -> T 5 (TB 4 -> 8 kernels): down 19.4-21.4 -> 23.4-27.1
+    us, up 13.0 -> 16.3 us: per-column work on 5 CTAs an SM.
+  - Per-width table (same chain, both forms, T 1 / 2 / 3 / 4 / 5 / 6 / 8 / 16): fused 24.2 / 27.7 /
+    28.1 / 29.5 / 38.5 / 36.2 / 38.3 / 61.3, unfused 25.5 / 30.2 / 30.6 / 30.6 / 31.1 / 31.4 / 32.0 /
+    38.9. No early start and more than 2 down CTAs an SM (the 3060): fused to T 4, unfused beyond;
+    the 4090 (one down CTA an SM, fused 14.3 against 17.1 for the linears alone at T 8) keeps fused
+    to 16, and so does a 3090 by that line (not measured there).
+  - Verification (prediction frozen before its run): `--form auto` on the 3060 picks the faster
+    form at every width: predicted 24.0-24.5 / 27.5-28.0 / 29.2-29.8 / 31.5-32.5 / 38.5-39.5 at
+    T 1 / 2 / 4 / 8 / 16.
+  - Verification measured: auto 24.26 / 27.70 / 28.23 / 31.98 / 38.95 (T 5 31.13): in the bands
+    except T 4 (28.23, under its band: run-to-run spread). RTX 3060 before -> after, us a mix:
+    T 1 28.7 -> 24.3, T 2 28.8 -> 27.7, T 4 29.5 -> 28.2, T 8 37.5 -> 32.0, T 16 60.9 -> 39.0.
+  - RTX 3090 (E, same bench at a4b073d39, us a mix, T 1 / 5 / 8 / 16): fused 13.89 / 21.63 /
+    21.37 / 31.90, unfused 18.29 / 29.67 / 32.77 / 22.83 (DRAM bound 5.16). The decode in the model
+    (nsys, C 1): 13.8 us a mix against 14.7 before. The 16-column fused kernels lose there, so
+    without early start the fused form stops at T 8 (T 4 on the 3060 class); the 4090's T 16 (fused
+    21.4 against 13.8 for the linears alone) agrees.
+
+### AB. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
+- Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
+  above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
+- Law: the dense causal kernel is DRAM-bound on the KV it reads: N x 2 heads x 1 KB (BF16) per
+  sequence and layer, 8 / 16 / 64 MB at 4K / 8K / 32K. QSA attends at most 2051 keys a row, so the
+  bytes it must read are the union U of the rows' selected 4-key blocks, U x 8 KB, plus the
+  indexer's pooled keys (N / 4 x 256 B) and launch latency of its stages (prepare, score, select,
+  append, attention, merge: 6 nodes).
+- Variant: `src/ops/qwen4_qsa/sparse_attention.cu`: one CTA per (KV head, split, sequence) over a
+  contiguous run of the union list, 32 keys a tile, per-block row masks, BF16 MMA; split-K merge.
+- Prediction (frozen 2026-12-04, RTX 4070 Ti, 504 GB/s, B = 1): sparse attention alone
+  U x 8 KB / ~450 GB/s + ~5 us (append, merge): T 1 ~ 14 us at every context above 4K; the
+  indexer stages ~10-20 us (score reads 0.26 / 0.5 / 2.1 MB, select is latency-bound). Dense: 20-25 /
+  38-45 / 140-160 us. QSA total against dense: 4K about even (T 1), 8K 1.3-2x, 32K 3-5x; at T 8
+  the union of correlated rows is 1.5-3 rows' worth, so 32K stays above 2x and 4K may lose.
+- Acceptance: QSA total below dense at 8K and 32K for T 1 and T 8; at 4K report as measured.
+- Measured (2026-12-04, RTX 4070 Ti, B = 1, cold L2, graph timing; QSA chain / dense, us): 4K
+  42.0 / 34.7 (T 1), 49.6 / 45.5 (T 8); 8K 41.5 / 59.3, 51.2 / 69.1; 32K 49.8 / 206.7, 65.3 /
+  217.4. FP8 KV 32K: 53 / 119, 71 / 135. Accepted at 8K and 32K (1.4x and 4.1x at T 1); 4K loses
+  by ~7 us: the chain is latency-bound (prepare, score, select and the attention's append, main
+  and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
+  32K (cold L2), QSA ~1.5x slower (select latency).
+
+### AC. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
+- **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
+  prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
+  of 16 rows of a 160M-row engram table (`qwen4_ple_embed` / `_rows` / `_gather`), the gate,
+  norms, dilated causal conv and residual add (`qwen4_ple_post`), and a round's commit
+  (`qwen4_ple_commit`). The two projections (`ple_key` 8192 x 2048, `ple_value` 2048 x 2048,
+  BF16, 42 MB a step) are `ops::linear` calls and are not part of this entry.
+- **Budget, stated before the code** (bytes a call at T = 1 / T = 8, one sequence):
+  - embed: 16 rows x 72 B (IQ4_NL) = 1.2 / 9.2 KB of table reads, 4 / 32 KB written; one node.
+    The table is 11.5 GB, so it lives in mapped pinned host memory (`materializer.cpp` maps it
+    with `cudaHostGetDevicePointer`), and the time is the PCIe round-trip latency, not bytes.
+  - post: weights 3 x 32 KB of norms + 128 KB of conv taps; key 16 KB, value 4 KB, residual 32 KB
+    in and 32 KB out per column; state 288 KB read and 288 KB written (the 9 x 8192 FP32 shift).
+    About 0.9 / 1.5 MB, or 1.0 / 1.6 us of DRAM at 936 GB/s. One cooperative node (one grid
+    barrier between the gate's partial sums and the elementwise conv).
+  - commit (speculative rounds only): at most 9 rows of `u` + 288 KB of state in and out; one node.
+- **Law.** Each kernel reads well under the bytes a microsecond of DRAM moves, so the floor is one
+  graph node plus one dependent latency: the post's grid barrier, and for embed the PCIe read.
+- **Probe** (RTX 3090, PCIe 4.0 x16, 11.52 GB fake IQ4_NL table in `cudaHostAlloc` mapped
+  memory, 16 random rows a token dequantized to FP32, a 20-node graph chain; empty node 0.65 us):
+  zero-copy 3.1 / 5.8 / 28.8 / 906 us at T 1 / 8 / 64 / 2048, against 2.1 / 2.1 / 2.8 / 31 us
+  from a device-resident table and 5.8 / 7.0 / 24.8 / 940 us for a host gather plus one H2D copy.
+  The zero-copy time follows PCIe read requests and their latency, not bytes: 64 B and 128 B rows
+  cost the same as 72 B ones. A 64 MB address window takes ~30 % off, so TLB misses are a minor
+  term; transparent huge pages behind `cudaHostRegister` change nothing. `ulimit -l` (8 MB) does
+  not bind CUDA pinning (21.5 GiB as root, 10.8 GiB as an unprivileged user); an impossible pin
+  returns `cudaErrorMemoryAllocation`.
+- **Placement.** Zero-copy from pinned host memory, with the embed launched on a forked graph
+  branch at the step's start and joined before layer 1's post. This hides its 3-6 us behind the
+  token embedding and layer 0. The fallback, used when pinning fails, gathers on the host into pinned
+  staging, makes one H2D copy and runs `qwen4_ple_gather` over the compact rows. It cannot serve
+  an in-graph draft chain, whose tokens exist only on the device.
+- **Prediction (frozen before the first timing):** embed at the probe's zero-copy times; post
+  2.5-4 us at T 1-8 (node + barrier + ~1.5 MB); commit 1.5-2.5 us.
+- **A/B.** None: the kernels are new.
+- **Measured** (RTX 3090, `ninferno_qwen4_ple_test --time`, a 20-node graph chain; T 1 / 8 / 64,
+  one sequence):
+  - embed from the 11.5 GB host-mapped IQ4_NL table (GgmlPlanes, the published hash): 2.9 / 4.5
+    / 21.4 us (1.65 ms at T 2048, where the planes' two reads a row double the probe's request
+    count); from a device table 2.4 / 2.4 / 2.7 us. As predicted.
+  - post: a plain call 5.7 / 9.8 / 27.6 us, a round 3.8 / 7.3 / 30.8 us; over the prediction
+    (2.5-4 us). The first form walked each thread's rows one after another (10.8 us at T 8); one
+    row an item brought the round to 7.3 us. A plain call pays ~2 us more for its second grid
+    barrier (the state shift must follow every read of the state). The residual at T 8 is the
+    two barriers and the gate's reduction chain, not bytes. Not yet profiled.
+  - commit: 2.6 / 2.9 / 2.9 us (predicted 1.5-2.5).
+  - the projections, one BF16 [10240, 2048] `ops::linear` call (the generic route): 49.4 / 49.8 /
+    64.8 us, i.e. 849 GB/s at T 1. They are 85-90 % of the layer's time at decode.
+- **Decision.** Kept as the first form. Open: a double-buffered conv state (two 9-column halves
+  and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
+  ~10 ms token); not worth the state-contract change before the family runs e2e.

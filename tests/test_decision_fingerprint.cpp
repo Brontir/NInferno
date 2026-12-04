@@ -177,6 +177,8 @@ int options_reach_their_section() {
          [](EngineOptions& o) { o.recurrent_state = ninferno::RecurrentStateStorage::FP16; }},
         {"recurrent_state_automatic", [](EngineOptions& o) { o.recurrent_state_automatic = true; }},
         {"rope_yarn_factor", [](EngineOptions& o) { o.rope_yarn_factor = 4.0F; }},
+        {"host_table",
+         [](EngineOptions& o) { o.host_table = ninferno::HostTablePlacement::Device; }},
         {"use_cuda_graph", [](EngineOptions& o) { o.use_cuda_graph = false; }},
         {"enable_vision", [](EngineOptions& o) { o.enable_vision = true; }},
         {"context_cache.enabled", [](EngineOptions& o) { o.context_cache.enabled = false; }},

@@ -276,6 +276,22 @@ StateShape qwen3_5_state_shape(const qwen3_5::Config& config, std::int32_t publi
         out.key_dim     = dimension(text.gdn->linear_key_head_dim);
         out.conv_kernel = dimension(text.gdn->linear_conv_kernel_dim);
     }
+    if (text.qwen4) {
+        // As the plan without the weights (product/plan/plan_facts.cpp): the indexer plane, the
+        // PLE convolution history, the hyper-connection streams.
+        const auto& q = *text.qwen4;
+        out.family    = StateFamily::Qwen4;
+        // The hidden the program carries (prefill, rounds, continuation): the whole residual.
+        out.hidden = dimension(q.hc.residual_width(text.hidden_size));
+        // C's pooled plane (ninferno/ops/qwen4_qsa.h): a cell holds 1 / compress_ratio of a
+        // pooled key (a 64-cell page: 16 pools x 128); the open pool's raw keys live in the tail.
+        out.indexer_width = dimension(q.indexer.head_dim / q.indexer.compress_ratio);
+        out.hc_streams    = dimension(q.hc.count);
+        // The per-slot state plane: the PLE convolution history (none without PLE), then one aux
+        // row for the n-gram token history and the QSA tails (execution/qwen4.h).
+        out.ple_conv_channels = dimension(q.hc.residual_width(text.hidden_size));
+        out.ple_conv_rows     = dimension((q.ple ? q.ple->conv_history() : 0) + 1);
+    }
     if (config.draft) {
         const DraftConfig& draft = *config.draft;
         const std::int32_t features =
@@ -299,9 +315,10 @@ WorkspacePlan prepared_workspace_plan(const qwen3_5::Config& config, std::int32_
                                       const SequencePlanImpl& plan) {
     // The text, MTP, proposal and drafter arenas over the prepared forms (workspace_plan.h), then
     // the Vision encoder's region above them.
-    WorkspacePlan out = build_workspace_plan(
-        workspace_inputs(config, public_tokens, forms.text, forms.mtp, forms.proposal, forms.draft),
-        plan);
+    WorkspacePlan out =
+        build_workspace_plan(workspace_inputs(config, public_tokens, forms.text, forms.mtp,
+                                              forms.proposal, forms.draft, forms.qwen4),
+                             plan);
     if (plan.features.vision) {
         if (!config.vision || !forms.vision) {
             throw std::invalid_argument("workspace inputs: a Vision plan without the encoder");
