@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 107 tok/s:
+One stream, 109 tok/s:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters
 ```
 
-8 concurrent chats, 266 tok/s over all streams:
+8 concurrent chats, 268 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×3 | auto (bf16) | fast | 2,187 | 108 | 107 | – | – | 2026-12-03 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto (bf16/fp8) | fast | 2,248 | 58.1 | 58.3 | 191 | 266 | 2026-12-03 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×3 | auto (bf16/fp8) | fast | 2,194 | 111 | 109 | 239 | – | 2026-12-04 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto (bf16/fp8) | fast | 2,237 | 57.4 | 57.4 | 193 | 268 | 2026-12-04 |
 
 ## Against other engines
 
@@ -60,7 +60,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5070ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5070 Ti: driver 615.71.09, power limit 300 W.
-- NInferno 0.1.0-beta.1.
+- NInferno 0.1.0-beta.2-rc.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -69,5 +69,6 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
---max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 4 --spec none
+--max-context 32768 --max-concurrency 8 --spec none
 ```
