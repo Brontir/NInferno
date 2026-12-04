@@ -363,7 +363,11 @@ ModelRead read_model(const ServeOptions& options) {
         if (ascii_lower(path.extension().string()) == ".gguf") {
             out.kind  = "gguf";
             out.gguf  = true;
-            out.facts = product::plan_facts_of_gguf(read_local_head(path), local_gguf_bytes(path));
+            // A split Qwen4 quantization's engram in its last part, as a hub row's
+            // (last_part_bytes).
+            out.facts = product::with_host_table(
+                product::plan_facts_of_gguf(read_local_head(path), local_gguf_bytes(path)),
+                product::local_gguf_last_part_bytes(path));
             return out;
         }
         out.kind     = "artifact";

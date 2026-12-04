@@ -182,4 +182,11 @@ struct Config {
 
 [[nodiscard]] Config parse_config(const artifact::Directory& directory, const LoadOptions& options);
 
+// The geometry the Qwen4 kernels are built for (hidden 2048, attention 256 x 16/2, 4 x 256
+// hyper-connections, the 4 x 128 indexer keeping 2048 keys in pools of 4, PLE trigrams of 8 heads
+// x 128 with a 4-tap conv). The config parse admits more (the converter's synthetic models are
+// smaller); an engine refuses anything else at start, naming the field and the value it needs,
+// instead of running it wrong.
+void require_qwen4_kernel_geometry(const TextConfig& text);
+
 } // namespace ninferno::models::qwen3_5
