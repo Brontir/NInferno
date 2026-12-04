@@ -1433,6 +1433,11 @@ bool frt_fork_after() {
     return v;
 }
 
+bool frt_xq() {
+    static const bool v = std::getenv("NINFERNO_FRT_NO_XQ") == nullptr;
+    return v;
+}
+
 bool frt_route() {
     static const bool v = std::getenv("NINFERNO_FRT_NO_ROUTE") == nullptr;
     return v;
@@ -1686,7 +1691,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.bias        = w.router_bias.data;
         args.bias_bf16   = w.router_bias.dtype == DType::BF16;
         args.out_f32     = static_cast<float*>(ws.logits.data);
-        if (router_quantizes_x(g, p, t)) {
+        if (router_quantizes_x(g, p, t) && frt_xq()) {
             args.xq        = x.data;
             args.xq_ldx    = g.hidden;
             args.xq_k      = g.hidden;
@@ -1794,7 +1799,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                             xq.view(), grid, stream);
             }
         } else if (p.gate_up_r8 >= 0) {
-            if (router_quantizes_x(g, p, t)) {
+            if (router_quantizes_x(g, p, t) && frt_xq()) {
                 args.x_codes  = static_cast<const std::int8_t*>(ws.x_codes.data);
                 args.x_scales = static_cast<const float*>(ws.x_scales.data);
                 args.x_sums   = static_cast<const float*>(ws.x_sums.data);
