@@ -2885,7 +2885,14 @@ void joint_price_replays(const json& fixture) {
         try {
             (void)ch::replay_choice(bad);
             return true;
-        } catch (const std::invalid_argument&) { return false; }
+        } catch (const std::invalid_argument&) {
+            return false;
+        } catch (const ch::ReplayIncomplete&) {
+            // Read, then replayed past the record: other scales may move the choice (#1344: a
+            // drafter tied at the asked streams wins on its lighter loads) to a candidate whose own
+            // context the record never asked.
+            return true;
+        }
     };
     check(reads(nlohmann::ordered_json::array(
               {{{"streams", 2}, {"scale", 0.5}}, {{"streams", 3}, {"scale", 0.6}}})),
