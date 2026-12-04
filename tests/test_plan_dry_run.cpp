@@ -1142,6 +1142,13 @@ void test_qwen4_speculation_subject() {
     check(subject.resolved && subject.resolved->source.find("qwen4") != std::string::npos,
           "a Qwen4 GGUF's subject finds the registry's qwen4 entry: " +
               (subject.resolved ? subject.resolved->source : std::string("none")));
+    // Its ranked proposal head is planned (priced per quantization), as for Qwen 3.5; not for a
+    // family whose Engine drafts without one.
+    check(
+        pr::attached_drafter_memory(subject, {}, "qwen4_moe_text", 2048, nullptr).proposal_planned,
+        "Qwen4 plans the proposal head");
+    check(!pr::attached_drafter_memory(subject, {}, "gemma4_text", 2048, nullptr).proposal_planned,
+          "Gemma 4 plans none");
 }
 
 void test_speculation_order() {

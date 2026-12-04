@@ -90,11 +90,22 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     return {};
 }
 
-static_assert(engine_family_support(engine_family_of("qwen4_moe_text")).proposal_head &&
-                  engine_family_support(engine_family_of("qwen3_5_moe_text")).proposal_head &&
-                  engine_family_support(engine_family_of("gemma4_text")).mtp_depth ==
-                      engine_support("gemma4_text").mtp_depth,
-              "engine_family_of is engine_family_support's inverse");
+static_assert(
+    [] {
+        for (const std::string_view type :
+             {"qwen3_5_text", "qwen3_5_moe_text", "qwen4_moe_text", "gemma4_text", "nemotron_h",
+              "dense_decoder", "moe_decoder"}) {
+            const EngineSupport own    = engine_support(type);
+            const EngineSupport family = engine_family_support(engine_family_of(type));
+            if (own.mtp_depth != family.mtp_depth || own.dflash_depth != family.dflash_depth ||
+                own.dflash2 != family.dflash2 || own.proposal_head != family.proposal_head ||
+                own.dflash_block_width != family.dflash_block_width) {
+                return false;
+            }
+        }
+        return true;
+    }(),
+    "engine_family_of is engine_family_support's inverse for every model type an Engine runs");
 
 // Whether an engine family serves a drafter of `kind` (the registry's kinds): a family's own
 // format (Qwen's MTP layers, Gemma 4's assistant, NemotronH's MTP block) on that family, a DFlash
