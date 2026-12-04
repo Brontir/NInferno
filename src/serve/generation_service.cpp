@@ -728,7 +728,13 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             engine_.reset();
             (void)cudaDeviceSynchronize();
             const double without = free_mib();
-            engine_              = std::make_unique<ninferno::Engine>(engine_options);
+            // NINFERNO_EXP_ALTERNATE: every other build decodes plainly (the pool rule's order).
+            const SpeculativeOptions asked = engine_options.speculative;
+            if (std::getenv("NINFERNO_EXP_ALTERNATE") != nullptr && i % 2 == 0) {
+                engine_options.speculative = SpeculativeOptions{};
+            }
+            engine_ = std::make_unique<ninferno::Engine>(engine_options);
+            engine_options.speculative = asked;
             std::fprintf(stderr,
                          "EXP rebuild %d: free %.0f MiB with, %.0f destroyed, %.0f rebuilt%c",
                          i + 1, with, without, free_mib(), 10);
