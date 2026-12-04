@@ -284,7 +284,11 @@ OJson draft_config(const OJson& raw, const OJson& target, const std::string& bac
     if (!causal.is_boolean()) { throw std::runtime_error(backend + ".is_causal must be boolean"); }
     fixed(raw, "hidden_size", target["hidden_size"], backend);
     fixed(raw, "vocab_size", target["vocab_size"], backend);
-    fixed(raw, "num_target_layers", target["num_hidden_layers"], backend);
+    // num_target_layers null (Qwen4's DFlash2 drafter) records nothing: the taps are checked
+    // against the target as for a drafter that omits it.
+    if (const auto* layers = member(raw, "num_target_layers"); layers && !layers->is_null()) {
+        fixed(raw, "num_target_layers", target["num_hidden_layers"], backend);
+    }
     OJson result            = OJson::object();
     result["architectures"] = OJson::array({architecture});
     result["model_type"]    = "qwen3";
