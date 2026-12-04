@@ -2,8 +2,9 @@
 
 // How the union-sparse attention stages a tile of 32 keys (8 blocks of 4) of one KV head from the
 // paged cache into shared memory: K as BF16 rows and V as FP16 rows, both in the swizzled
-// [32][256] tile layout. BF16 storage copies (cp.async); FP8-E4M3 row256 and INT8-G64 storage
-// decode codes and scales (their K rows are in the Hadamard basis; the caller rotates q).
+// [32][256] tile layout. BF16 storage copies (cp.async, issue); FP8-E4M3 row256 and INT8-G64
+// storage copy codes and scales raw a tile ahead (issue_raw, cp.async) and decode them from shared
+// memory into the tile (convert). Their K rows are in the Hadamard basis; the caller rotates q.
 
 #include "ops/common/fp8_e4m3.cuh"
 #include "ops/common/memory.cuh"
@@ -38,6 +39,7 @@ struct Bf16Codec {
     int table_stride;
     const __nv_bfloat16* keys;
     const __half* values;
+    static constexpr bool kRaw = false; // copied straight into the tile
 
     struct Shared {
         int unused;
@@ -76,29 +78,56 @@ struct Fp8Codec {
     const __half* key_scales;
     const __half* value_scales;
 
+    // The codes and scales of a tile, copied raw (cp.async) a tile ahead, decoded into the tile
+    // from shared memory: no global latency in the decode.
+    static constexpr bool kRaw = true;
+
+    struct Raw {
+        uint4 k[kCodecTileKeys * kCodecHeadDim / 16];
+        uint4 v[kCodecTileKeys * kCodecHeadDim / 16];
+        __half key_scale[kCodecTileKeys];
+        __half value_scale[kCodecTileKeys];
+    };
+
     struct Shared {
         float key_scale[kCodecTileKeys];
     };
 
-    __device__ __forceinline__ void issue(Shared& shared, __nv_bfloat16* k_s, __half* v_s,
-                                          const int* block_s, const int* page_s, int kvh, int tid,
-                                          int threads) const {
+    __device__ __forceinline__ void issue_raw(Raw& raw, const int* block_s, const int* page_s,
+                                              int kvh, int tid, int threads) const {
         for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 16); c += threads) {
             const int key = c >> 4, d = (c & 15) * 16, blk = key >> 2;
             const int j = block_s[blk];
-            uint4 kc = make_uint4(0, 0, 0, 0), vc = kc;
-            __half vs = __float2half(0.0F);
-            if (j >= 0) {
-                const int o = (j * 4 + (key & 3)) & (kCodecPage - 1);
-                kc = load_ldg<uint4>(keys + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
-                vc = load_ldg<uint4>(values + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
-                vs = value_scales[page_offset(1, page_s[blk], kvh, o, 0)];
-                if ((c & 15) == 0)
-                    shared.key_scale[key] =
-                        __half2float(key_scales[page_offset(1, page_s[blk], kvh, o, 0)]);
-            } else if ((c & 15) == 0) {
-                shared.key_scale[key] = 0.0F;
+            // A block's keys are consecutive rows of one page: two scales a 4-byte copy.
+            const bool scales = (c & 15) == 0 && (key & 1) == 0;
+            if (j < 0) {
+                raw.k[c] = make_uint4(0, 0, 0, 0);
+                raw.v[c] = make_uint4(0, 0, 0, 0);
+                if (scales) {
+                    *reinterpret_cast<unsigned*>(&raw.key_scale[key])   = 0U;
+                    *reinterpret_cast<unsigned*>(&raw.value_scale[key]) = 0U;
+                }
+                continue;
             }
+            const int o = (j * 4 + (key & 3)) & (kCodecPage - 1);
+            cp_async<16>(&raw.k[c], keys + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
+            cp_async<16>(&raw.v[c], values + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
+            if (scales) {
+                cp_async<4>(&raw.key_scale[key],
+                            key_scales + page_offset(1, page_s[blk], kvh, o, 0));
+                cp_async<4>(&raw.value_scale[key],
+                            value_scales + page_offset(1, page_s[blk], kvh, o, 0));
+            }
+        }
+    }
+
+    __device__ __forceinline__ void convert(const Raw& raw, Shared& shared, __nv_bfloat16* k_s,
+                                            __half* v_s, int tid, int threads) const {
+        for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 16); c += threads) {
+            const int key = c >> 4, d = (c & 15) * 16;
+            const uint4 kc = raw.k[c], vc = raw.v[c];
+            if ((c & 15) == 0) shared.key_scale[key] = __half2float(raw.key_scale[key]);
+            const __half vs      = raw.value_scale[key];
             const unsigned kw[4] = {kc.x, kc.y, kc.z, kc.w}, vw[4] = {vc.x, vc.y, vc.z, vc.w};
             const __half2 vs2 = __half2(vs, vs);
 #pragma unroll
@@ -136,25 +165,51 @@ struct Int8Codec {
     const __half* key_scales;
     const __half* value_scales;
 
+    static constexpr bool kRaw = true; // as Fp8Codec
+
+    struct Raw {
+        uint4 k[kCodecTileKeys * kCodecHeadDim / 16];
+        uint4 v[kCodecTileKeys * kCodecHeadDim / 16];
+        uint2 key_scale[kCodecTileKeys]; // four FP16 group scales a key
+        uint2 value_scale[kCodecTileKeys];
+    };
+
     struct Shared {
         int unused;
     };
 
-    __device__ __forceinline__ void issue(Shared&, __nv_bfloat16* k_s, __half* v_s,
-                                          const int* block_s, const int* page_s, int kvh, int tid,
-                                          int threads) const {
+    __device__ __forceinline__ void issue_raw(Raw& raw, const int* block_s, const int* page_s,
+                                              int kvh, int tid, int threads) const {
         for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 16); c += threads) {
             const int key = c >> 4, d = (c & 15) * 16, blk = key >> 2;
             const int j = block_s[blk];
-            uint4 kc = make_uint4(0, 0, 0, 0), vc = kc;
-            float ks = 0.0F, vs = 0.0F;
-            if (j >= 0) {
-                const int o = (j * 4 + (key & 3)) & (kCodecPage - 1);
-                kc = load_ldg<uint4>(keys + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
-                vc = load_ldg<uint4>(values + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
-                ks = __half2float(key_scales[page_offset(4, page_s[blk], kvh, o, d / 64)]);
-                vs = __half2float(value_scales[page_offset(4, page_s[blk], kvh, o, d / 64)]);
+            if (j < 0) {
+                raw.k[c] = make_uint4(0, 0, 0, 0);
+                raw.v[c] = make_uint4(0, 0, 0, 0);
+                if ((c & 15) == 0) raw.key_scale[key] = raw.value_scale[key] = make_uint2(0, 0);
+                continue;
             }
+            const int o = (j * 4 + (key & 3)) & (kCodecPage - 1);
+            cp_async<16>(&raw.k[c], keys + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
+            cp_async<16>(&raw.v[c], values + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
+            if ((c & 15) == 0) {
+                cp_async<8>(&raw.key_scale[key],
+                            key_scales + page_offset(4, page_s[blk], kvh, o, 0));
+                cp_async<8>(&raw.value_scale[key],
+                            value_scales + page_offset(4, page_s[blk], kvh, o, 0));
+            }
+        }
+    }
+
+    __device__ __forceinline__ void convert(const Raw& raw, Shared&, __nv_bfloat16* k_s,
+                                            __half* v_s, int tid, int threads) const {
+        for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 16); c += threads) {
+            const int key = c >> 4, d = (c & 15) * 16;
+            const uint4 kc = raw.k[c], vc = raw.v[c];
+            const float ks =
+                __half2float(reinterpret_cast<const __half*>(&raw.key_scale[key])[d / 64]);
+            const float vs =
+                __half2float(reinterpret_cast<const __half*>(&raw.value_scale[key])[d / 64]);
             const unsigned kw[4] = {kc.x, kc.y, kc.z, kc.w}, vw[4] = {vc.x, vc.y, vc.z, vc.w};
 #pragma unroll
             for (int h = 0; h < 2; ++h) {

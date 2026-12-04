@@ -167,8 +167,8 @@ void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& 
  * Op: the same attention for any W, prefill included. Same inputs, append and result as
  * causal_softmax_attention restricted to J(r); envelope as there. BFloat16 storage runs the dense
  * causal kernels with selection.row_blocks as a key mask (not under the invariant route profile);
- * Fp8E4M3Row256 and Int8Group64 run the union-sparse kernel over 16-row column chunks of each
- * sequence (ceil(W / 16) x B launches of it).
+ * Fp8E4M3Row256 and Int8Group64 run the union-sparse kernel in one launch over groups of 16 rows
+ * of each sequence, each group reading the union of its rows' blocks once.
  */
 void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                 const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,

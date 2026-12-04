@@ -174,8 +174,9 @@ launches, about 8 us each at least); the integrator may keep the dense attention
   `qwen4_qsa_masked_attention_workspace_bytes`.
 - KV storage per path: `qwen4_qsa_sparse_attention` (W <= 16) takes BFloat16, Fp8E4M3Row256 and
   Int8Group64. `qwen4_qsa_masked_attention` (any W) takes the same three: BFloat16 runs the dense
-  kernels with the bitmap as a key mask; FP8 / INT8 run the union-sparse kernel over 16-row column
-  chunks (slower for long prefill chunks, correct). Rows with r + 1 <= 2051 may use the plain
+  kernels with the bitmap as a key mask; FP8 / INT8 run the union-sparse kernel in one launch over
+  groups of 16 rows (each group reads the union of its rows' blocks once; with one split a group
+  the main kernel writes the output, no merge). Rows with r + 1 <= 2051 may use the plain
   `causal_softmax_attention` with any storage.
 - The selection's `max_keys` bounds r + 1 of every live row (the envelope's max visible keys).
 - With every row at r + 1 <= 2051 the selection is all keys and the dense attention gives the same

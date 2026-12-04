@@ -25,8 +25,7 @@ struct RowsView {
     int width;
     int batch;
     int axes;
-    // A view of columns [column0, column0 + width) of a wider call (valid counts that call's rows).
-    int column0 = 0;
+    int group = 0; // rows a group of the union-sparse attention (0: min(width, 16))
 };
 
 struct SelectionView {
@@ -52,7 +51,33 @@ inline SelectionExtent selection_extent(std::int32_t max_keys) {
 
 #ifdef __CUDACC__
 __device__ __forceinline__ int live_rows(const RowsView& rows, int b) {
-    return rows.valid ? max(0, min(rows.width, rows.valid[b] - rows.column0)) : rows.width;
+    return rows.valid ? max(0, min(rows.width, rows.valid[b])) : rows.width;
+}
+
+// The union-sparse attention takes the rows of a sequence in tiles of at most 16: group z is tile
+// z % tiles of sequence z / tiles; columns [begin, begin + rows) of it, the first `live` live.
+struct RowTile {
+    int b, begin, rows, live;
+    std::int64_t column; // b * width + begin
+};
+
+__host__ __device__ __forceinline__ int row_tile_stride(int width, int group = 0) {
+    const int g = group > 0 ? group : kQwen4QsaMaxSparseRows;
+    return width < g ? width : g;
+}
+
+__host__ __device__ __forceinline__ int row_tiles(int width, int group = 0) {
+    const int stride = row_tile_stride(width, group);
+    return (width + stride - 1) / stride;
+}
+
+__device__ __forceinline__ RowTile row_tile(const RowsView& rows, int z) {
+    const int stride = row_tile_stride(rows.width, rows.group),
+              tiles  = row_tiles(rows.width, rows.group);
+    const int b = z / tiles, begin = z % tiles * stride;
+    const int n = min(stride, rows.width - begin);
+    return {b, begin, n, max(0, min(n, live_rows(rows, b) - begin)),
+            static_cast<std::int64_t>(b) * rows.width + begin};
 }
 
 __device__ __forceinline__ int rope_position(const RowsView& rows, int i, int b, int axis) {
@@ -84,8 +109,7 @@ inline RowsView rows_view(const Qwen4QsaRows& rows, int width, int batch, const 
             static_cast<const std::int32_t*>(rows.table_rows.data),
             width,
             batch,
-            axes,
-            0};
+            axes};
 }
 
 inline SelectionView selection_view(const Qwen4QsaSelection& s, int width, int batch,
