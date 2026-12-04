@@ -1,5 +1,32 @@
 {
  "schema": "ninferno-kit-releases/1",
  "note": "The releases a user measurement may come from (docs/maintainer/validation-protocol.md): per version, the commit it was built at and the SHA-256 of every engine it ships, by platform and engine tag. tools/kit/validate.py refuses a file whose build is not one of these (P1). An entry is added by tools/kit/releases.py after a release is published (docs/maintainer/release.md), and never changed.",
- "releases": []
+ "releases": [
+  {
+   "version": "0.1.0-beta.1",
+   "commit": "341c53d1c8639cbcd3056c8924a382dc00ca22bc",
+   "engines": {
+    "linux-x86_64": {
+     "100": "92d58da968d63fe512f23d69b9aa5406da5c18262bffd0ddcd4b1b29382aa128",
+     "120a": "e396dcec19c6cc9561a52fe2eb69533df300bb77b137f34b14f5e396cb5d2f64",
+     "70": "2385de190cb3e445804211bb466e09d1a8d377ffb81fca7344fc1d199e052576",
+     "75": "f52607ba201f3f5fef890c889cd7d13750c88ff1396ed6381b60005af7501f39",
+     "80": "c575a53aa1a53d020a066d3daa401f48bf4dc27cd909560c9e599fe4a05923c9",
+     "86": "b6190c6eca33f64a06c34b1e194119f9670c3e09f81a82a84acd5eb8ed13632c",
+     "89": "87ed580ae5248dc5782a8985c95689ab5b670ec5bbaa6128741e848055b9ddc5",
+     "90": "7fb92e84a04e50e3ec09149c90a68e4f99cc19cd8a2f3a2e524628aece183a32"
+    },
+    "windows-x86_64": {
+     "100": "86bb47c67076b49dd8097de7e81f9844f1c9463076bbb4fc3b7955d748ef3221",
+     "120a": "c1a9ce0e160b4fdfd9a79dfd71e901e4d8b20cd37021fbbdff59c9ef4a7a87b7",
+     "70": "032e8bbacc536ff659886f5ef4d580050dca78f2714af90bb55a72a3877a2596",
+     "75": "d4f5fc509d4989d62cbe96b328ae0f074f52b63b35326506e2b6ce7006927341",
+     "80": "936d5a8dd151b0e122613ad8388c2ab865290bc466f8f04501a2d9ab24bb0a4d",
+     "86": "e477b000087ca38e5a3b68cdf28b0ae5a9372e2376391c74ed3eacdc68b65c89",
+     "89": "e857c7c6b19ca7a43400b22be2630383b55c9a3d4b63a3b294de92a7da8e6a6b",
+     "90": "a8029ffda50df51a917a8fff19b1a42343d43c2def5c43853e792c6494300836"
+    }
+   }
+  }
+ ]
 }
