@@ -239,7 +239,9 @@ def draft_config(raw: dict, target: dict, backend: str) -> dict:
         ("vocab_size", target["vocab_size"]),
         ("num_target_layers", target["num_hidden_layers"]),
     ):
-        _fixed(raw, key, value, backend)
+        # num_target_layers null (Qwen4's DFlash2 drafter) records nothing, as an omitted one.
+        if raw.get(key) is not None or key != "num_target_layers":
+            _fixed(raw, key, value, backend)
     result = {"architectures": [architecture], "model_type": "qwen3"}
     if causal:
         result["is_causal"] = True
