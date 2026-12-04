@@ -15,6 +15,9 @@ fetches NVIDIA's header-only CUTLASS (or point `-DFETCHCONTENT_SOURCE_DIR_CUTLAS
 checkout of tag v4.4.2). Configuring also downloads the page's chat window (llama-ui) from Hugging
 Face; offline, it warns after the download times out, and `-DNINFERNO_UI_CHAT=OFF` skips it.
 
+On Ubuntu 24.04 or Debian: `sudo apt install cmake ninja-build g++ pkg-config libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libcurl4-openssl-dev libssl-dev git`,
+and the CUDA toolkit from NVIDIA's apt repository (`sudo apt install cuda-toolkit-13-4`).
+
 Build for your GPU (`120a` RTX 50, `89` RTX 40, `86` RTX 30, `80` A100, `75` RTX 20, `70` V100;
 without `-DCMAKE_CUDA_ARCHITECTURES` the tree is `120a`, which runs on RTX 50 cards only):
 
