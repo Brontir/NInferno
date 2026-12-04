@@ -243,7 +243,7 @@ nlohmann::json kv_summary(const product::PlanSourceFacts* facts) {
 }
 
 ModelEstimate estimate(const Catalog& catalog, const CatalogModel& model, const TargetGpu& gpu,
-                       const SizeTable& sizes) {
+                       const SizeTable& sizes, const PlannedFit& planned_fit) {
     ModelEstimate out;
     out.model               = &model;
     const CatalogGpu* known = catalog.gpu_for(gpu.name);
@@ -281,6 +281,9 @@ ModelEstimate estimate(const Catalog& catalog, const CatalogModel& model, const 
                                 : need <= gpu.memory_gib * 0.95 ? "fits"
                                 : need <= gpu.memory_gib        ? "tight"
                                                                 : "no";
+        if (planned_fit) {
+            if (auto planned = planned_fit(source)) { e.fit = std::move(*planned); }
+        }
         const bool same_quant = [&](const CatalogMeasure* m) {
             return m != nullptr && (m->quant.empty() || m->quant == source.quant);
         }(here);

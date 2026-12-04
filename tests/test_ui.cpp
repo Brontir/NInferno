@@ -555,6 +555,28 @@ void test_catalog() {
     const auto borrowed = speculation_plan("qwen3.6-35b-a3b", ga102);
     check(borrowed.profile != "none", "3090: some profile");
     check(speculation_plan("no-such-model", ga102).profile == "none", "unknown model: none");
+    // Qwen4 35B-A3B: listed under its drafter registry id; a split quantization's download counts
+    // its engram table (the last part, kept in host memory), so the plan's fit stands over the
+    // size where it has one.
+    const CatalogModel* qwen4 = nullptr;
+    for (const auto& model : catalog.models()) {
+        if (model.id == "qwen4-35b-a3b") { qwen4 = &model; }
+    }
+    check(qwen4 != nullptr, "Qwen4 35B listed");
+    if (qwen4 != nullptr) {
+        check(speculation_plan(qwen4->id, gb202).profile == "own", "Qwen4: 5090 own profile");
+        const SizeTable q4_sizes{
+            {size_key("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q4_K_M"), 35'200'000'000ULL},
+            {size_key("unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ3_XXS"), 28'700'000'000ULL}};
+        e = estimate(catalog, *qwen4, blackwell, q4_sizes);
+        check(!e.recommended, "Qwen4 by size alone: nothing fits a 32 GB card");
+        const PlannedFit planned = [](const CatalogSource& s) -> std::optional<std::string> {
+            return s.quant == "UD-Q4_K_M" ? std::optional<std::string>("fits") : std::nullopt;
+        };
+        e = estimate(catalog, *qwen4, blackwell, q4_sizes, planned);
+        check(e.recommended && qwen4->sources[e.sources[*e.preferred].source].quant == "UD-Q4_K_M",
+              "Qwen4 by the plan: UD-Q4_K_M fits a 32 GB card");
+    }
     // The profile chain takes the board's mma_slow as the device query does: a GTX 1660 SUPER on
     // TU106 (0x1F09, no tensor cores by the PCI-ID table) borrows only TU116 / TU117, an RTX 2070
     // on the same chip (0x1F07) only the tensor-core chips.

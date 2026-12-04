@@ -829,9 +829,20 @@ Json App::listing_of(const std::string& repo, const std::string& hub) {
     Json list          = Json::array();
     std::lock_guard lock(sizes_mutex_);
     for (const auto& q : listing.quants) {
+        // A split GGUF's last part (where a Qwen4 quantization keeps its engram table, which a
+        // start places in host memory: product::with_host_table), as ninferno-serve's plan reads
+        // it (serve/plan_offline.cpp last_part_bytes).
+        std::uint64_t last_part = 0;
+        if (q.format == "gguf" && q.files.size() >= 2) {
+            last_part =
+                std::max_element(q.files.begin(), q.files.end(), [](const auto& a, const auto& b) {
+                    return a.path < b.path;
+                })->size;
+        }
         list.push_back({{"quant", q.quant},
                         {"format", q.format},
                         {"bytes", q.bytes},
+                        {"last_part_bytes", last_part},
                         {"files", q.paths()},
                         {"bits", q.bits},
                         {"drafter", q.drafter},
@@ -968,12 +979,13 @@ constexpr std::size_t kMaxKeptPlans = 256;
 std::vector<product::QuantListing> quant_listing(const Json& list, const Json& config) {
     std::vector<product::QuantListing> out;
     for (const auto& q : list) {
-        product::QuantListing row{.quant   = q.value("quant", std::string()),
-                                  .format  = q.value("format", std::string()),
-                                  .bytes   = q.value("bytes", std::uint64_t{0}),
-                                  .bits    = q.value("bits", 0),
-                                  .drafter = q.value("drafter", false),
-                                  .weights = q.value("weights", std::string())};
+        product::QuantListing row{.quant           = q.value("quant", std::string()),
+                                  .format          = q.value("format", std::string()),
+                                  .bytes           = q.value("bytes", std::uint64_t{0}),
+                                  .bits            = q.value("bits", 0),
+                                  .drafter         = q.value("drafter", false),
+                                  .weights         = q.value("weights", std::string()),
+                                  .last_part_bytes = q.value("last_part_bytes", std::uint64_t{0})};
         if (row.format == "safetensors" && !row.drafter && config.is_object()) {
             row.converted_bytes = product::checkpoint_converted_bytes(config, row.bytes);
         }
@@ -2075,7 +2087,25 @@ Json App::catalog_json(int gpu, const product::LaunchAsk& launch) {
             return (*doc)["pick"].value("quant", std::string());
         };
         const auto model = with_fitting_quant(listed, target, listings, fits, pick);
-        auto json        = to_json(estimate(*catalog, model, target, table));
+        // A source whose plan keeps a host table (Qwen4's engram, its split GGUF's last part) fits
+        // by the plan: its download size counts the table the card does not hold.
+        const auto planned_fit = [&](const CatalogSource& source) -> std::optional<std::string> {
+            const auto doc = doc_of(source.repo);
+            if (!doc) { return std::nullopt; }
+            for (const auto& row : (*doc)["quants"]) {
+                if (row.value("quant", std::string()) != source.quant || !row["plan"].is_object() ||
+                    !row["plan"].contains("host_table")) {
+                    continue;
+                }
+                const std::string state = row.value("state", std::string());
+                if (state == "unknown") { return std::nullopt; }
+                return state == "own"                            ? "fits"
+                       : state == "shared" || state == "desktop" ? "tight"
+                                                                 : "no";
+            }
+            return std::nullopt;
+        };
+        auto json = to_json(estimate(*catalog, model, target, table, planned_fit));
         attach_speculation(json, speculation_plan(model.id, target));
         models.push_back(std::move(json));
     }
