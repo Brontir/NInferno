@@ -1782,6 +1782,153 @@ int check_warp_plan() {
     return failures;
 }
 
+// The routing router (launch_router_simt with select and plan: its last CTA selects on its warps
+// and plans) against the router's logits selected and planned by the standalone kernels
+// (launch_select, launch_plan), bit for bit: the logits, ids, weights and the whole plan. Every
+// expert count up to the routing bound (256), top-k 1..8, one to four tokens, the three scorings,
+// with and without an expert scale, and ties: router rows repeated, so whole groups of experts
+// share a logit and the lower id must win.
+int check_router_route() {
+    if (filtering()) return 0;
+    namespace mo    = ops::detail::moe;
+    int failures    = 0;
+    int cases       = 0;
+    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtWarps, kMaxA = 32;
+    constexpr int kInts = 6 * kMaxA + 1;
+    std::mt19937 rng(20261204U);
+    std::uint16_t* w = nullptr;
+    std::uint16_t* x = nullptr;
+    float* logits    = nullptr;
+    float* weights   = nullptr;
+    float* bias      = nullptr;
+    float* scale     = nullptr;
+    int* ints        = nullptr;
+    int* ticket      = nullptr;
+    check(cudaMalloc(&w, sizeof(std::uint16_t) * kMaxE * H), "malloc router");
+    check(cudaMalloc(&x, sizeof(std::uint16_t) * kMaxT * H), "malloc x");
+    check(cudaMalloc(&logits, sizeof(float) * 2 * kMaxT * kMaxE), "malloc logits");
+    check(cudaMalloc(&weights, sizeof(float) * 2 * kMaxA), "malloc weights");
+    check(cudaMalloc(&bias, sizeof(float) * kMaxE), "malloc bias");
+    check(cudaMalloc(&scale, sizeof(float) * kMaxE), "malloc scale");
+    check(cudaMalloc(&ints, sizeof(int) * 2 * kInts), "malloc ints");
+    check(cudaMalloc(&ticket, sizeof(int)), "malloc ticket");
+    check(cudaMemset(ticket, 0, sizeof(int)), "zero ticket");
+    {
+        std::normal_distribution<float> normal(0.0F, 0.5F);
+        std::uniform_real_distribution<float> uniform(0.5F, 2.0F);
+        std::vector<float> b(kMaxE), sc(kMaxE);
+        for (auto& v : b) v = normal(rng);
+        for (auto& v : sc) v = uniform(rng);
+        check(cudaMemcpy(bias, b.data(), sizeof(float) * kMaxE, cudaMemcpyHostToDevice), "bias");
+        check(cudaMemcpy(scale, sc.data(), sizeof(float) * kMaxE, cudaMemcpyHostToDevice), "scale");
+        std::vector<std::uint16_t> xs(static_cast<std::size_t>(kMaxT) * H);
+        for (auto& v : xs) v = to_bf16(normal(rng));
+        check(cudaMemcpy(x, xs.data(), sizeof(std::uint16_t) * xs.size(), cudaMemcpyHostToDevice),
+              "x");
+    }
+    for (const int experts : {8, 64, 100, 128, 200, 256}) {
+        for (const bool ties : {false, true}) {
+            // Ties: 8 distinct rows, each repeated over a run of experts.
+            std::normal_distribution<float> normal(0.0F, 0.08F);
+            std::vector<std::uint16_t> rows(static_cast<std::size_t>(experts) * H);
+            for (int e = 0; e < experts; ++e) {
+                for (int i = 0; i < H; ++i) {
+                    rows[static_cast<std::size_t>(e) * H + i] =
+                        ties && e % 8 != 0 ? rows[static_cast<std::size_t>(e - e % 8) * H + i]
+                                           : to_bf16(normal(rng));
+                }
+            }
+            check(cudaMemcpy(w, rows.data(), sizeof(std::uint16_t) * rows.size(),
+                             cudaMemcpyHostToDevice),
+                  "router");
+            for (const int top_k : {1, 2, 4, 6, 8}) {
+                if (top_k > experts) continue;
+                for (int tokens = 1; tokens <= kMaxT && tokens * top_k <= kMaxA; ++tokens) {
+                    for (const int scoring : {0, 1, 2}) {
+                        for (const bool scaled : {false, true}) {
+                            check(cudaMemset(ints, 0xff, sizeof(int) * 2 * kInts), "clear");
+                            std::vector<std::uint32_t> out[2];
+                            for (int arm = 0; arm < 2; ++arm) {
+                                int* base = ints + arm * kInts;
+                                mo::GemmArgs g;
+                                g.w.codes = reinterpret_cast<const std::uint8_t*>(w);
+                                g.w.k     = H;
+                                g.x       = x;
+                                g.ldx     = H;
+                                g.tokens  = tokens;
+                                g.rows    = experts;
+                                g.out_f32 = logits + arm * kMaxT * kMaxE;
+                                mo::SelectArgs sel;
+                                sel.logits         = g.out_f32;
+                                sel.experts        = experts;
+                                sel.top_k          = top_k;
+                                sel.tokens         = tokens;
+                                sel.ids            = base;
+                                sel.weights        = weights + arm * kMaxA;
+                                sel.sigmoid        = scoring != 0;
+                                sel.selection_bias = scoring == 1 ? bias : nullptr;
+                                sel.routed_scale   = scoring == 1 ? 2.5F : 1.0F;
+                                sel.expert_scale   = scaled ? scale : nullptr;
+                                sel.renormalize    = scoring != 2;
+                                mo::PlanArgs pl;
+                                pl.ids          = base;
+                                pl.assignments  = tokens * top_k;
+                                pl.top_k        = top_k;
+                                pl.experts      = experts;
+                                pl.job_columns  = mo::kJobColumns;
+                                pl.slot_of      = base + kMaxA;
+                                pl.packed_token = base + 2 * kMaxA;
+                                pl.job_expert   = base + 3 * kMaxA;
+                                pl.job_begin    = base + 4 * kMaxA;
+                                pl.job_count    = base + 5 * kMaxA;
+                                pl.job_total    = base + 6 * kMaxA;
+                                if (arm == 0) {
+                                    mo::launch_router_simt(g, nullptr);
+                                    mo::launch_select(sel, nullptr);
+                                    mo::launch_plan(pl, nullptr);
+                                } else {
+                                    mo::launch_router_simt(g, nullptr, &sel, &pl, ticket);
+                                }
+                                check(cudaDeviceSynchronize(), "route");
+                                const int a = tokens * top_k;
+                                out[arm].resize(static_cast<std::size_t>(tokens) * experts + kInts +
+                                                a);
+                                check(cudaMemcpy(out[arm].data(), g.out_f32,
+                                                 sizeof(float) * tokens * experts,
+                                                 cudaMemcpyDeviceToHost),
+                                      "copy logits");
+                                check(cudaMemcpy(out[arm].data() + tokens * experts, base,
+                                                 sizeof(int) * kInts, cudaMemcpyDeviceToHost),
+                                      "copy plan");
+                                check(cudaMemcpy(out[arm].data() + tokens * experts + kInts,
+                                                 weights + arm * kMaxA, sizeof(float) * a,
+                                                 cudaMemcpyDeviceToHost),
+                                      "copy weights");
+                            }
+                            ++cases;
+                            if (out[0] != out[1]) {
+                                ++failures;
+                                std::cout << "FAIL router route E" << experts << " k" << top_k
+                                          << " T" << tokens << " scoring " << scoring
+                                          << (scaled ? " scaled" : "") << (ties ? " ties" : "")
+                                          << '\n';
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (void* p :
+         {static_cast<void*>(w), static_cast<void*>(x), static_cast<void*>(logits),
+          static_cast<void*>(weights), static_cast<void*>(bias), static_cast<void*>(scale),
+          static_cast<void*>(ints), static_cast<void*>(ticket)}) {
+        check(cudaFree(p), "free");
+    }
+    std::cout << "router route: " << cases << " cases, " << failures << " failures\n";
+    return failures;
+}
+
 // Each bank's refusal per stage (#311), from facts of the format alone: no weights are read, so
 // the banks are descriptions at an aligned stand-in address.
 int check_bank_refusals() {
@@ -2184,6 +2331,7 @@ int main(int argc, char** argv) {
     std::mt19937 rng(20260925U);
     try {
         if (runs("layers")) failures += check_warp_plan();
+        if (runs("layers")) failures += check_router_route();
         // 1. Random geometries in every expert format.
         const QType formats[] = {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16,
                                  QType::Q4_G64_FP16, QType::Q5_G64_FP16, QType::Q6_G64_FP16,
