@@ -467,6 +467,18 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
                 m.linears.push_back({hc + hidden, hidden, 1, false, false});
                 qwen4 += (hc + hidden) * hidden;
             }
+            // Its decode step: the Qwen 3.5 executor's graph (models/qwen3_5, config_.qwen4) and
+            // its own ops' kernels beside it (models/qwen3_5/execution/text.cpp): the mixer's down
+            // and up GEMMs before every sublayer and the head; on every attention layer the
+            // indexer's query and key projections (two linears) and its prepare, and the QSA
+            // commit once a step; PLE's key and value projection (one linear) beside its table
+            // gather, post, token advance and slot move, once a step.
+            s.decode_graph     = moe ? "qwen3_5_moe_text" : "qwen3_5_text";
+            const bool indexed = g.indexer_key > 0 && g.full_layers > 0;
+            const bool ple     = g.ple_conv_rows != 0;
+            s.added_weight_kernels =
+                2 * sublayers + (indexed ? 2.0 * g.full_layers : 0) + (ple ? 1 : 0);
+            s.added_small_kernels = (indexed ? g.full_layers + 1.0 : 0) + (ple ? 4 : 0);
         }
         m.params += qwen4;
         s.active_params        = a + r * mixer + f * (dense + shared + taken) + table + qwen4;

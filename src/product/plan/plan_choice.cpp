@@ -294,6 +294,9 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     // artifact holds a Q8 input table beside its Q6 head); 0 where one object serves both.
     out.input_table_bytes = static_cast<double>(s.input_table_bytes);
     out.layers            = static_cast<std::uint32_t>(s.num_hidden_layers);
+    out.decode_graph         = s.decode_graph;
+    out.added_weight_kernels = s.added_weight_kernels;
+    out.added_small_kernels  = s.added_small_kernels;
     out.hidden            = static_cast<double>(s.hidden_size);
     out.prompt_tail_calls = s.prompt_tail_calls;
     out.kv_bytes_per_token = [m](KvCacheStorage storage) {
@@ -506,9 +509,11 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
         facts.model.weight_bytes > aside ? facts.model.weight_bytes - aside : facts.model.weight_bytes;
     quant.bits_per_weight = facts.model.bits_per_weight(static_cast<double>(target));
     // What one token's decode step reads: the trunk, not the MTP layers (read by an MTP round
-    // only, which the drafter's gain prices).
-    quant.weight_bytes = static_cast<double>(target > facts.model.mtp_bytes ? target - facts.model.mtp_bytes
-                                                                            : target);
+    // only, which the drafter's gain prices), nor a host table (Qwen4's engram, 11.5 GB and up:
+    // a token gathers 16 rows of it, ~1 KB, wherever the plan places it; PlanModelFacts::
+    // host_table_bytes).
+    const std::uint64_t unread = facts.model.mtp_bytes + facts.model.host_table_bytes;
+    quant.weight_bytes         = static_cast<double>(target > unread ? target - unread : target);
     quant.routed_expert_bytes = static_cast<double>(facts.model.routed_expert_bytes);
     static_assert(static_cast<int>(runtime::ExpertPrefill::Mxfp4) == static_cast<int>(choice::ExpertBanks::Mxfp4));
     quant.expert_banks        = static_cast<choice::ExpertBanks>(facts.model.expert_prefill);
