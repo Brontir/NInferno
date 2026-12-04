@@ -220,17 +220,19 @@ std::vector<std::filesystem::path> hub_conversion_roots(const std::filesystem::p
 }
 
 std::filesystem::path local_conversion_dir(const std::filesystem::path& cache, int epoch) {
-    return epoch > 0 ? cache / ("r" + std::to_string(epoch)) : cache;
+    return epoch > 0 ? cache / "epochs" / ("r" + std::to_string(epoch)) : cache;
 }
 
 std::vector<std::filesystem::path> local_conversion_dirs(const std::filesystem::path& cache) {
     return epoch_directories([&](int epoch) { return local_conversion_dir(cache, epoch); });
 }
 
-std::optional<int> local_conversion_epoch(std::string_view name) {
-    auto epoch = conversion_epoch_of(name, "r");
-    if (epoch && *epoch > kCacheEpoch) { epoch.reset(); }
-    return epoch;
+std::filesystem::path local_cache_of(const std::filesystem::path& dir) {
+    const auto epoch = conversion_epoch_of(dir.filename().string(), "r");
+    if (epoch && *epoch <= kCacheEpoch && dir.parent_path().filename() == "epochs") {
+        return dir.parent_path().parent_path();
+    }
+    return dir;
 }
 
 namespace {

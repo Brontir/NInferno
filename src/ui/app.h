@@ -194,6 +194,13 @@ struct ArtifactName {
 // default conversions; the others are chosen by their path.
 [[nodiscard]] bool is_default_conversion(const std::filesystem::path& artifact);
 
+// Whether a plain launch of a hub repository may serve its default conversion `artifact` (in
+// <repo>/<conversion tree>/<commit>/) by its path: one served at its revision
+// (convert::cache_serves), or one whose download is gone (kept as it is). Otherwise the launch
+// goes through the repository, whose start converts it again (into the epoch's tree where
+// convert::kCacheEpoch says so) instead of serving an artifact older rules would convert again.
+[[nodiscard]] bool launchable_conversion(const std::filesystem::path& artifact);
+
 // Whether `path` may be deleted through the UI: a .ninferno file under the hub cache's
 // models--*/ninferno/ or under one of `model_dirs`.
 [[nodiscard]] bool deletable_artifact(const std::filesystem::path& path,

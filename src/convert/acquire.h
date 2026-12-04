@@ -251,7 +251,8 @@ kept_for_options(const std::filesystem::path& cache, const std::string& repo,
 [[nodiscard]] std::filesystem::path conversion_home(const FetchResult& fetched);
 // converted_artifact of the conversions of `commit` of the hub repository at `repo_dir` with the
 // options `key` (conversion_directory), in each of its conversion directories in turn
-// (hub_conversion_roots: the newest epoch's first, the legacy one last): the first found.
+// (hub_conversion_roots: the newest epoch's first, the legacy one last): the first directory with
+// a match decides (several matches there: none, as converted_artifact).
 [[nodiscard]] std::optional<std::filesystem::path>
 commit_conversion(const std::filesystem::path& repo_dir, const std::string& commit,
                   const std::string& key, const std::string& quant, const std::string& recipe);

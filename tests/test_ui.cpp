@@ -2162,6 +2162,43 @@ void test_delete_options() {
         check(res && res->status == 200 && !fs::exists(legacy) &&
                   fs::exists(epoch / "m.dense_bf16.ninferno"),
               "the legacy copy deleted first leaves the epoch's conversion");
+        // A newer release's tree (an epoch above this build's) keeps the repository too.
+        fs::remove_all(root);
+        const auto newer = repo /
+                           ("ninferno-r" + std::to_string(ninferno::convert::kCacheEpoch + 1)) /
+                           std::string(40, 'c');
+        for (const auto& dir : {newer, legacy}) {
+            fs::create_directories(dir);
+            std::ofstream(dir / "m.dense_bf16.ninferno") << "x";
+            std::ofstream(dir / "m.dense_bf16.ninferno.conversion.json") << "{}";
+        }
+        res = remove(legacy / "m.dense_bf16.ninferno");
+        check(res && res->status == 200 && !fs::exists(legacy) &&
+                  fs::exists(newer / "m.dense_bf16.ninferno"),
+              "a newer release's conversion keeps the repository");
+    }
+
+    // A plain launch takes a conversion by its path only where the start would serve it (#1398):
+    // one older than its revision rules want, its download still there, goes through the
+    // repository (converted again, into the epoch's tree); with the download gone it is kept.
+    {
+        fs::remove_all(root);
+        const auto repo     = root / "hub/models--org--q-GGUF";
+        const auto sha      = std::string(40, 'c');
+        const auto artifact = repo / "ninferno" / sha / "q-Q4_K_M.qwen4_gguf.ninferno";
+        fs::create_directories(artifact.parent_path());
+        fs::create_directories(repo / "snapshots" / sha);
+        std::ofstream(artifact) << "x";
+        std::ofstream(artifact.string() + ".conversion.json")
+            << R"({"methods": [], "gguf": {"architecture": "qwen4exp"}})";
+        std::ofstream(artifact.string() + ".revision") << 9 << '\n';
+        check(!launchable_conversion(artifact),
+              "a revision-9 Qwen4 GGUF conversion with its download: through the repository");
+        fs::remove_all(repo / "snapshots");
+        check(launchable_conversion(artifact), "its download gone: served as it is");
+        fs::create_directories(repo / "snapshots" / sha);
+        std::ofstream(artifact.string() + ".revision") << ninferno::convert::kCacheRevision << '\n';
+        check(launchable_conversion(artifact), "one at the current revision: by its path");
     }
 
     server.stop();

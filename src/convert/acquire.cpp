@@ -503,8 +503,12 @@ std::optional<ConvertedName> converted_name(const fs::path& artifact) {
     return out;
 }
 
-std::optional<fs::path> converted_artifact(const fs::path& commit_dir, const std::string& quant,
-                                           const std::string& recipe) {
+namespace {
+
+// The complete conversions in `commit_dir` converted_artifact chooses from: those matching `quant`
+// and `recipe`, narrowed to the one whose own label `quant` is where it is part of another's.
+std::vector<fs::path> converted_matches(const fs::path& commit_dir, const std::string& quant,
+                                        const std::string& recipe) {
     const int width = quant_width_tag(quant);
     std::vector<std::pair<fs::path, ConvertedName>> found;
     std::error_code ec;
@@ -529,8 +533,18 @@ std::optional<fs::path> converted_artifact(const fs::path& commit_dir, const std
         }
         if (exact.size() == 1) { found = exact; }
     }
+    std::vector<fs::path> out;
+    for (const auto& f : found) { out.push_back(f.first); }
+    return out;
+}
+
+} // namespace
+
+std::optional<fs::path> converted_artifact(const fs::path& commit_dir, const std::string& quant,
+                                           const std::string& recipe) {
+    const auto found = converted_matches(commit_dir, quant, recipe);
     if (found.size() != 1) { return std::nullopt; }
-    return found.front().first;
+    return found.front();
 }
 
 // The commit a kept conversion belongs to: its directory's name, or its parent's for one in
@@ -555,11 +569,14 @@ std::optional<fs::path> kept_artifact(const fs::path& cache, const std::string& 
 std::optional<fs::path> commit_conversion(const fs::path& repo_dir, const std::string& commit,
                                           const std::string& key, const std::string& quant,
                                           const std::string& recipe) {
+    // The newest epoch's directory with a match decides: several there (an ambiguous label) are
+    // refused as in one directory, never resolved by an older tree's copy.
     for (const auto& root : hub_conversion_roots(repo_dir)) {
-        if (auto found =
-                converted_artifact(conversion_directory(root / commit, key), quant, recipe)) {
-            return found;
-        }
+        const auto found =
+            converted_matches(conversion_directory(root / commit, key), quant, recipe);
+        if (found.empty()) { continue; }
+        if (found.size() != 1) { return std::nullopt; }
+        return found.front();
     }
     return std::nullopt;
 }
@@ -1158,12 +1175,20 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                                  " (converted earlier; its download was removed)");
                 // cache_current stamps a current one, so only a defective artifact's report
                 // is read on every start.
+                // One its revision rules would convert again is served as it is, said once a start.
                 if (!cache_current(*kept) && unquantized_drafter_attention(*kept)) {
                     say(options, "warning: this cached artifact predates conversion revision " +
                                      std::to_string(kCacheRevision) +
                                      " (its DFlash drafter is BF16: it runs the generic "
                                      "projections, slower than Q8), and its download is gone: "
                                      "delete " +
+                                     kept->string() + " or fetch the model again");
+                } else if (!cache_serves(*kept)) {
+                    say(options, "warning: this cached artifact is conversion revision " +
+                                     std::to_string(cached_revision(*kept)) +
+                                     ", older than this NInferno's rules serve (revision " +
+                                     std::to_string(kCacheRevision) +
+                                     "), and its download is gone: served as it is; delete " +
                                      kept->string() + " or fetch the model again");
                 }
                 // Its separate drafters planned from another registry, or one failed: planned

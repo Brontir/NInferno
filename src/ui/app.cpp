@@ -2588,20 +2588,30 @@ Json App::local_json() {
             }
         }
     }
-    // Artifacts in the --models-dir directories, two levels deep, and in an epoch's directory of
-    // a .ninferno-cache there (convert::local_conversion_dirs).
+    // Artifacts in the --models-dir directories, two levels deep; and where a .ninferno-cache's
+    // own artifacts are listed, its epochs' too (convert::local_conversion_dirs: below the depth
+    // an older release lists).
     for (const auto& dir : options_.model_dirs) {
         for (auto it = fs::recursive_directory_iterator(
                  dir, fs::directory_options::skip_permission_denied, ec);
              it != fs::recursive_directory_iterator(); it.increment(ec)) {
             if (ec) { break; }
+            if (it.depth() >= 2) { it.disable_recursion_pending(); }
             const auto& path = it->path();
-            if (it.depth() >= 2 && !(path.parent_path().filename() == ".ninferno-cache" &&
-                                     convert::local_conversion_epoch(path.filename().string()))) {
-                it.disable_recursion_pending();
-            }
             if (it->is_regular_file(ec) && path.extension() == ".ninferno") {
                 add("", path.parent_path().filename().string(), path, fs::path());
+            } else if (it.depth() < 2 && path.filename() == ".ninferno-cache" &&
+                       it->is_directory(ec)) {
+                auto epochs = convert::local_conversion_dirs(path);
+                epochs.pop_back(); // the cache itself: this walk lists it
+                for (const auto& epoch : epochs) {
+                    std::error_code e;
+                    for (const auto& entry : fs::directory_iterator(epoch, e)) {
+                        if (entry.is_regular_file(e) && entry.path().extension() == ".ninferno") {
+                            add("", path.filename().string(), entry.path(), fs::path());
+                        }
+                    }
+                }
             }
         }
     }
@@ -2633,6 +2643,14 @@ bool is_default_conversion(const fs::path& artifact) {
     return artifact.parent_path().filename().string().rfind("options-", 0) != 0;
 }
 
+bool launchable_conversion(const fs::path& artifact) {
+    const auto commit_dir = artifact.parent_path();
+    std::error_code ec;
+    return convert::cache_serves(artifact) ||
+           !fs::exists(commit_dir.parent_path().parent_path() / "snapshots" / commit_dir.filename(),
+                       ec);
+}
+
 fs::path App::local_artifact(const std::string& repo, const std::string& quant) {
     std::error_code ec;
     // The newest epoch's conversions first (convert::hub_conversion_roots).
@@ -2645,7 +2663,8 @@ fs::path App::local_artifact(const std::string& repo, const std::string& quant) 
             if (!is_default_conversion(entry.path())) { continue; }
             const auto f = facts(entry.path());
             if (!f.readable || f.drafter) { continue; }
-            if (quant.empty() || artifact_name(entry.path().filename().string()).quant == quant) {
+            if ((quant.empty() || artifact_name(entry.path().filename().string()).quant == quant) &&
+                launchable_conversion(entry.path())) {
                 return entry.path();
             }
         }
@@ -2727,9 +2746,16 @@ std::uint64_t App::delete_artifact(const fs::path& requested) {
             freed += tree_bytes(dir);
             fs::remove_all(dir, ec);
         }
-        // The repository goes when no tree holds a conversion (another epoch's copy keeps it).
+        // The repository goes when no tree holds a conversion: any epoch's, a newer release's too
+        // (ninferno-r<N> above convert::kCacheEpoch), keeps it.
+        std::vector<fs::path> trees;
+        for (const auto& entry : fs::directory_iterator(repo_dir, ec)) {
+            if (hub_conversion_epoch(entry.path().filename().string())) {
+                trees.push_back(entry.path());
+            }
+        }
         bool left = false;
-        for (const auto& converted : roots) {
+        for (const auto& converted : trees) {
             left = left || convert::conversion_in_progress(converted);
             for (const auto& entry : fs::recursive_directory_iterator(converted, ec)) {
                 if (entry.is_regular_file(ec) && entry.path().extension() == ".ninferno" &&

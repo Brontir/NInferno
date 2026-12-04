@@ -81,7 +81,7 @@ python3 -m tools.convert \
 - A conversion an older release would misread goes to a tree of its own, so that release never
   serves it (after `ninferno-update --rollback` it serves or converts its own): a Qwen4
   (`qwen4exp`) GGUF's into `<cache>/models--org--name/ninferno-r10/<commit>/` (with its
-  `options-<hash>/`), and into `r10/` inside a local model's `.ninferno-cache/`. The artifact an
+  `options-<hash>/`), and into `epochs/r10/` inside a local model's `.ninferno-cache/`. The artifact an
   older release wrote in `ninferno/<commit>/` stays; lookups, ninferno-ui's list and delete read
   `ninferno-r10/` first, then `ninferno/`.
   `--model` needs `--out`.
