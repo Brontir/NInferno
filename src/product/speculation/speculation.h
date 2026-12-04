@@ -241,6 +241,9 @@ struct PoolSize {
     std::uint32_t contexts = 0;
     std::uint64_t tokens   = 0;
     std::uint32_t context  = 0;
+    // The plan holds it only on a survival rung (plan_ladder.h: below the floor quality, served
+    // with a warning; fewer cached states and a narrower chunk than the rule prices).
+    bool survival = false;
 };
 
 // The requests of `request` tokens a pool holds at once (#777): its KV tokens over the request's (a
