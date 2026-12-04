@@ -109,3 +109,4 @@ target_compile_options(ninferno_mmq_launch_microbench PRIVATE
 ninferno_cuda_non_rdc_archive(ninferno_mmq_launch_microbench)
 target_link_libraries(ninferno_mmq_launch_microbench PRIVATE
   ninferno_ggml_mmq ninferno_ops_host ninferno_core ninferno::cudart)
+ninferno_add_op_bench(ninferno_qwen4_hc_bench SOURCES "${CMAKE_CURRENT_LIST_DIR}/qwen4_hc_bench.cu")

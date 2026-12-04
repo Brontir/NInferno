@@ -1359,3 +1359,30 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (top-1 100 %: the same logits as master's exact route); Z fast 0.001057
   (top-1 99.135 %, PPL ratio 1.0001). Within the bound: Z's f16 operands add no measurable error.
 - **Decision.** Kept (PR #1277).
+
+### AA. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
+- **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
+  82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous
+  sublayer, grouped RMSNorm of the 4 x 2048 FP32 residual, down 8192 -> 260 (Q8_0 in every UD
+  quantization's trunk), SiLU, up 256 -> 8192, sigmoid gate times the norm, mean of the 4 streams.
+  No kernel exists for it; the unfused form is 2 linears + 4-6 elementwise launches a mix.
+- **Law.** The weight bytes bind: down 260 x 8192 and up 8192 x 256 at 34/32 B a value (Q8_0) are
+  2.262 + 2.228 = 4.49 MB a mix, 373 MB for 83 mixes; at the RTX 5090's 1674.5 GB/s read probe
+  that is 2.68 us a mix, 0.223 ms a token. Everything else is L2-resident and small: R in and out
+  32 KB a column each, the block output 4 KB, gamma 32 KB, the slices' partials 16 KB a column
+  at most. Launches: 2 graph nodes a mix (166 a token).
+- **Variant.** `down_kernel`: 13 row groups x 16 K slices (208 CTAs), weight loads issued first,
+  the entry update and the slice's squares from L2, the per-stream 1/rms applied to the slices'
+  partial dots, a last-CTA ticket per row group sums the 16 slices in a fixed order (deterministic)
+  and applies SiLU. `up_kernel`: 256 CTAs of 8 channels, a warp a channel's 4 gate rows, the
+  gate x norm x stream-mean epilogue. Weights read once for all T columns.
+- **Prediction (frozen 04.12 before the first run).** Per mix in an 83-mix graph chain (distinct
+  weights): T 1: 4.5-7.0 us (DRAM 2.68 us + two node floors and the ticket's dependent L2 round
+  trip); T 8: 5.0-8.0 us. A token's 83 mixes: 0.37-0.58 ms at T 1. Against the unfused form's two
+  linear() calls alone (no elementwise kernels): at least 1.3x faster a mix at T 1.
+- **Acceptance / refutation (frozen).** Accept if T 1 is inside 7.0 us a mix and T 8 inside
+  8.0 us, and the chain beats linear(down) + linear(up) at every T 1-8. Above 9 us at T 1 refutes
+  the two-floor reading (find the term with ncu). Byte rule: FP64 oracle conformance
+  (`ninferno_qwen4_hc_test`), no exactness against llama.cpp (which quantizes xn to Q8_1).
+- **A/B.** Not run yet.
+- **Decision.** Open.
