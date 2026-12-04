@@ -682,13 +682,96 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
     return model;
 }
 
-bool is_qwen4_recipe(std::string_view name) noexcept { return name == "qwen4_published"; }
+bool is_qwen4_recipe(std::string_view name) noexcept {
+    return name == "qwen4_published" || is_qwen4_own_quantization(name);
+}
+
+bool is_qwen4_own_quantization(std::string_view name) noexcept {
+    return name == "qwen4_q4" || name == "qwen4_nvfp4";
+}
+
+namespace {
+
+// qwen4_q4 / qwen4_nvfp4: NInferno's own quantization of the Hugging Face checkpoint for a 24-32
+// GB card, as qwen3_6_35b_a3b quantizes Qwen3.6-35B-A3B: the routed experts (trunk and MTP) 4-bit
+// (q4_g64_fp16, or round-to-nearest NVFP4 with one divisor a layer's bank and BF16 activations),
+// every other projection Q8 (attention, GDN, shared experts, the hyper-connection mixers, the
+// indexer, PLE), the token embedding Q8 and the head Q6; the routers, the GDN a/b projections,
+// the norms, the convolutions and the GDN vectors as published; the engram table q8_g32_fp16
+// (the plan keeps it in host memory where the card is short). The FP8 experts are decoded on
+// purpose (their decode is declared): the artifact is NInferno's own quantization, recorded so in
+// its provenance (convert.cpp: as --maintainer-quantize).
+void consumer_recipe(Model& model, Recipe& recipe, const Checkpoint& base, bool nvfp4) {
+    if (base.gguf() != nullptr) {
+        throw std::runtime_error("it quantizes the Hugging Face checkpoint; a GGUF runs as "
+                                 "published (qwen4_published)");
+    }
+    const std::string reason = std::string("requantized by ") +
+                               (nvfp4 ? "qwen4_nvfp4" : "qwen4_q4") +
+                               " to fit a 24-32 GB card (NInferno's own quantization)";
+    const auto declared = [&](std::size_t i) {
+        const auto& p = model.parameters[i];
+        return select_rows(p.source, {{0, p.shape[0]}}, reason);
+    };
+    const auto routed = [&](std::size_t i) {
+        return model.parameters[i].name.find("/moe/experts/") != std::string::npos;
+    };
+    if (nvfp4) {
+        for (const auto bank : model.expert_banks) {
+            const auto& group = model.packing_groups[bank];
+            std::vector<SourcePtr> sources;
+            for (const auto i : group) { sources.push_back(declared(i)); }
+            for (std::size_t m = 0; m < group.size(); ++m) {
+                recipe.assign(group[m], QType::NVFP4, Method::ImportEncoded,
+                              nvfp4_rounded_source(sources[m], sources));
+                recipe.set_policy(group[m], ActivationPolicy::A16Only);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < model.parameters.size(); ++i) {
+        const auto& parameter = model.parameters[i];
+        const auto& name      = parameter.name;
+        if (name.starts_with("dflash2/")) { continue; } // qwen_drafter_recipe's
+        if (name == "text/token_embedding") {
+            recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
+            continue;
+        }
+        if (name == "text/ple_table") {
+            recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
+            continue;
+        }
+        if (!parameter.projection()) { continue; }
+        if (name.ends_with("/gdn/a_projection") || name.ends_with("/gdn/b_projection")) {
+            recipe.separate_parameter(i);
+            continue;
+        }
+        if (name.ends_with("/moe/router") || name.ends_with("/moe/shared_score")) { continue; }
+        if (name == "text/output_head") {
+            recipe.assign(i, QType::Q6_G64_FP16, Method::GroupedAbsmax);
+            continue;
+        }
+        if (routed(i)) {
+            if (!nvfp4) {
+                recipe.assign(i, QType::Q4_G64_FP16, Method::GroupedAbsmax, declared(i));
+            }
+            continue;
+        }
+        recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
+    }
+    qwen_drafter_recipe(model, recipe);
+}
+
+} // namespace
 
 void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
                         const Checkpoint& base) {
-    if (name != "qwen4_published" ||
+    if (!is_qwen4_recipe(name) ||
         model.config().value("model_type", std::string()) != "qwen4_moe_text") {
-        throw std::runtime_error("qwen4_published requires a Qwen4 text model");
+        throw std::runtime_error(std::string(name) + " requires a Qwen4 text model");
+    }
+    if (is_qwen4_own_quantization(name)) {
+        consumer_recipe(model, recipe, base, name == "qwen4_nvfp4");
+        return;
     }
     // The GGUF's k-quant, i-quant and Q8_0 blocks (the engram table's too) are kept word for word
     // by keep_published; an NVFP4 / FP8 / MXFP4 site keeps its words here, its divisors with it.
@@ -714,8 +797,9 @@ void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
 }
 
 std::string default_qwen4_recipe(const OJson& config) {
-    (void)config;
-    return "qwen4_published";
+    // The Hugging Face checkpoint (BF16 and FP8, ~60 GB) as NInferno's consumer quantization;
+    // a GGUF as published.
+    return names_of(config).hf ? "qwen4_q4" : "qwen4_published";
 }
 
 } // namespace ninferno::convert

@@ -28,6 +28,10 @@ namespace ninferno::convert {
                                       const ResourceOverrides& overrides);
 
 [[nodiscard]] bool is_qwen4_recipe(std::string_view name) noexcept;
+// qwen4_q4 / qwen4_nvfp4: NInferno's own quantization of the Hugging Face checkpoint for a 24-32
+// GB card (routed experts 4-bit, q4_g64_fp16 or round-to-nearest NVFP4; the rest Q8, the head
+// Q6, the engram table q8_g32_fp16); the conversion records it as --maintainer-quantize does.
+[[nodiscard]] bool is_qwen4_own_quantization(std::string_view name) noexcept;
 
 // qwen4_published: every tensor as published (the GGUF's k-quant, i-quant and Q8_0 blocks, the
 // engram table's IQ4_NL / Q5_1 / Q8_0 / BF16 rows, the checkpoint's block-scaled FP8 experts,

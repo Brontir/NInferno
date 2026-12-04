@@ -1626,6 +1626,18 @@ PlanSourceFacts plan_facts_of_config(const json& config, std::uint64_t weight_by
     if (g.ple_table_elements > 0) {
         out.model.host_table_bytes = static_cast<std::uint64_t>(g.ple_table_elements * 34.0 / 32.0);
     }
+    // The Hugging Face Qwen4 checkpoint runs as its default recipe converts it (convert/qwen4.cpp
+    // qwen4_q4): the routed experts q4_g64_fp16 (4.25 bits a weight), every other weight Q8 (8.5;
+    // the Q6 head counted so), the table beside them; not as its ~60 GB of files.
+    if (g.model_type == "qwen4_moe_text" &&
+        config.value("model_type", std::string()) != "qwen4_moe_text" && out.model.params > 0) {
+        const double routed =
+            static_cast<double>(g.layers) * g.experts * 3.0 * g.hidden * g.expert_ffn;
+        const double rest = std::max(0.0, out.model.params - routed);
+        out.model.weight_bytes =
+            static_cast<std::uint64_t>(routed * 4.25 / 8.0 + rest * 8.5 / 8.0) +
+            out.model.host_table_bytes;
+    }
     return out;
 }
 

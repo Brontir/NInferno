@@ -355,7 +355,8 @@ def main() -> int:
         root = Path(tmp) / "hf"
         c = build(root)
         out = Path(tmp) / "qwen4.ninferno"
-        run = subprocess.run([str(native), f"--model={root}", f"--out={out}", "--components=text,mtp"],
+        run = subprocess.run([str(native), f"--model={root}", f"--out={out}", "--components=text,mtp",
+                              "--recipe=qwen4_published"],
                              cwd=repository, capture_output=True, text=True)
         if run.returncode:
             print("conversion failed\n" + run.stderr[-3000:])
@@ -473,6 +474,65 @@ def main() -> int:
                 if gap > limit:
                     errors.append(f"GGUF twin {name}: off by {gap} ({oformats} vs {tformats})")
             print(f"GGUF twin: {compared} of {len(gnames)} parameters compared by value")
+
+        # The consumer recipes: the default for the checkpoint (qwen4_q4) and qwen4_nvfp4.
+        for recipe in (None, "qwen4_nvfp4"):
+            label = recipe or "default"
+            own = Path(tmp) / f"qwen4-{label}.ninferno"
+            args = [str(native), f"--model={root}", f"--out={own}", "--components=text,mtp"]
+            run = subprocess.run(args + ([f"--recipe={recipe}"] if recipe else []), cwd=repository,
+                                 capture_output=True, text=True)
+            if run.returncode:
+                errors.append(f"{label} conversion failed
+" + run.stderr[-3000:])
+                continue
+            ov, oobjects, odata, ooffset = directory(own)
+            if ov.get("provenance", {}).get("recipe") != (recipe or "qwen4_q4"):
+                errors.append(f"{label}: recipe {ov.get('provenance', {}).get('recipe')}")
+            if not ov.get("provenance", {}).get("maintainer_quantize"):
+                errors.append(f"{label}: not recorded as NInferno's own quantization")
+            if set(ov["bindings"]) != names:
+                errors.append(f"{label}: other parameters than qwen4_published's")
+
+            def formats_of(parameter):
+                b = ov["bindings"][parameter]
+                parts = b["parts"] if "parts" in b else [{"object": b["object"]}]
+                return {oobjects[p["object"]]["format"] for p in parts}
+
+            expert = "nvfp4" if recipe else "q4_g64_fp16"
+            for parameter, want in (("text/layers/0/moe/experts/1/gate", expert),
+                                    ("text/layers/3/moe/experts/0/down", expert),
+                                    ("mtp/layers/0/moe/experts/2/up", expert),
+                                    ("text/layers/0/gdn/query", "q8_g32_fp16"),
+                                    ("text/layers/3/attention/output", "q8_g32_fp16"),
+                                    ("text/layers/3/hc_ffn/down_inject", "q8_g32_fp16"),
+                                    ("text/layers/1/ple/key", "q8_g32_fp16"),
+                                    ("text/layers/0/moe/shared/down", "q8_g32_fp16"),
+                                    ("text/token_embedding", "q8_g32_fp16"),
+                                    ("text/output_head", "q6_g64_fp16"),
+                                    ("text/ple_table", "q8_g32_fp16"),
+                                    ("text/layers/0/moe/router", "bf16"),
+                                    ("text/layers/0/gdn/a_projection", "bf16"),
+                                    ("text/hc_head/norm", "fp32")):
+                if formats_of(parameter) != {want}:
+                    errors.append(f"{label}: {parameter} stored as {formats_of(parameter)}, not {want}")
+            if recipe is None:
+                # Values: the experts within a Q4 step of the FP8 decode, a Q8 projection within its.
+                x = t + "layers.0.mlp.experts.1.gate_proj.weight"
+                want = v[x] * np.float32(0.01)
+                got, _ = values_of(ov, oobjects, odata, ooffset, "text/layers/0/moe/experts/1/gate")
+                groups = np.abs(want.reshape(-1, 64)).max(axis=1, keepdims=True)
+                limit = float((groups * (1.0 / 7 + 2.0 ** -8)).max()) + 1e-6
+                if float(np.abs(got - want.reshape(-1)).max()) > limit:
+                    errors.append(f"default: expert values off by {float(np.abs(got - want.reshape(-1)).max())}")
+                a = t + "layers.3.attn_hyper_connection."
+                want = np.concatenate([v[a + "input_mix_weight_down.weight"], v[a + "block_inject_weight.weight"]])
+                got, _ = values_of(ov, oobjects, odata, ooffset, "text/layers/3/hc_attention/down_inject")
+                groups = np.abs(want.reshape(-1, 32)).max(axis=1, keepdims=True)
+                limit = float((groups * (1.0 / 127 + 2.0 ** -8)).max()) + 1e-6
+                if float(np.abs(got - want.reshape(-1)).max()) > limit:
+                    errors.append("default: down_inject Q8 values off")
+            print(f"{label}: {len(ov['bindings'])} parameters, recipe {ov['provenance']['recipe']}")
     for e in errors:
         print(e)
     if not errors:
