@@ -16,6 +16,15 @@ struct CausalKeyBlockMask {
     __device__ __forceinline__ bool allows(std::int64_t row, int key) const {
         return (__ldg(bits + row * words + (key >> 7)) >> ((key >> 2) & 31)) & 1U;
     }
+
+    // Bits of the Blocks blocks from key0 (a multiple of 4 * Blocks, Blocks <= 16): bit i admits
+    // keys key0 + 4i .. key0 + 4i + 3.
+    template <int Blocks>
+    __device__ __forceinline__ unsigned blocks(std::int64_t row, int key0) const {
+        static_assert(Blocks >= 1 && Blocks <= 16 && (32 % Blocks) == 0);
+        return (__ldg(bits + row * words + (key0 >> 7)) >> ((key0 >> 2) & 31)) &
+               ((1U << Blocks) - 1U);
+    }
 #endif
 };
 

@@ -8,10 +8,10 @@
 
 namespace ninferno::ops::detail {
 
-template <class G, class S, class Values, class View>
+template <class G, class S, class Values, class View, bool KeyMask = false>
 void launch_mxfp8_kv_tiled_mma(const CausalAttentionOperands& p, View cache,
                                CausalKvPartition partition, CausalPartialView partial,
-                               cudaStream_t stream) {
+                               cudaStream_t stream, CausalKeyBlockMask key_mask = {}) {
     validate_quantized_causal_operands<G>(p, cache);
     if (p.batch != 1 || partition.aligned || partition.target < 1 ||
         partition.target > kMxfp8TiledMaxSplits ||
@@ -19,13 +19,13 @@ void launch_mxfp8_kv_tiled_mma(const CausalAttentionOperands& p, View cache,
         !partial.maximum || !partial.sum)
         throw std::invalid_argument("MXFP8 tiled attention: invalid batch or partial storage");
     const auto invoke = [&]<class Metadata>(Metadata metadata) {
-        static constexpr auto kernel = mxfp8_kv_tiled_mma_kernel<G, S, Values, Metadata>;
+        static constexpr auto kernel = mxfp8_kv_tiled_mma_kernel<G, S, Values, Metadata, KeyMask>;
         static ::ninferno::PerDevice<bool> status;
         ::ninferno::allow_dynamic_smem(status, kernel, S::kSharedBytes);
         const dim3 grid(div_up(p.width, S::kQueryRows), G::QHeads, partition.capacity);
         kernel<<<grid, S::kThreads, S::kSharedBytes, stream>>>(
             p.q, cache.keys, cache.values, cache.key_scales, cache.value_scales, metadata,
-            p.positions, p.scale, p.width, partition, partial);
+            p.positions, p.scale, p.width, partition, partial, key_mask);
         CUDA_CHECK(cudaGetLastError());
     };
     if (!cache.table_rows)
