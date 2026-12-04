@@ -494,8 +494,14 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         // cover another's latency here, a lower bound on the exposure (per-wait clamp: #1310).
         const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap) +
                            nc * bcta / bus / static_cast<double>(B) / trips;
+        // A sub-partition's INT32 lanes take a warp's integer instruction in int_cyc clocks (16
+        // lanes: 2 clk, ISA facts int32_cycles_per_warp_instruction): the trip's integer work of
+        // the warps a partition holds bounds the trip. The codebook decoders (IQ3_XXS: 753 of
+        // the w1x4 loop's 1026 instructions) live there: GA102 IQ3_XXS 10240 x 5120 at T 4,
+        // w1x4, measured 49.6 us against a 34.4-us price without it.
+        const double int_pipe = cps * warps * iint * c.int_cyc / kPartitions / clk;
         const double issued =
-            std::max({red * cps * warps * iint / kPartitions / clk,
+            std::max({red * cps * warps * iint / kPartitions / clk, int_pipe,
                       issue ? cps * warps * tot / kPartitions / clk : 0.0,
                       emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0});
         const double sm_rate = cps * warps * b / c.p_sm;
