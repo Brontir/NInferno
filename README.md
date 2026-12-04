@@ -167,9 +167,13 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
 
 | GPU memory | `--quant` | Download |
 |---|---|---|
-| 16 GB | `UD-IQ2_XXS` | 11.88 + 11.52 GB |
+| 16 GB | `UD-IQ2_M`³ | 15.09 + 11.52 GB |
 | 24 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
 | 32 GB | `UD-Q4_K_M` | 23.66 + 11.52 GB |
+
+³ The largest that fits an idle 16 GB card, with about 44K of context at one request; the
+[local page](docs/ui.md) picks it there. `UD-IQ2_XXS` (11.88 + 11.52 GB) keeps about 185K and is
+the 16 GB row measured below.
 
 - **Two files per quant.** The second, 11.52 GB, is the engram table (a lookup table that layer 1
   reads 16 rows of per token), the same file for every quant. `--quant` fetches both.
