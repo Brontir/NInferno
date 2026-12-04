@@ -44,6 +44,11 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
   when you leave them automatic, and "What another value would change" lists, for every other
   value, the context each stream keeps, decode, prefill, a typical request's time, the accuracy
   (KLD) and why it was not chosen.
+  Qwen4 35B-A3B (`unsloth/Qwen4-35B-A3B-GGUF`): every quantization is two files, and the second
+  (about 11.5 GB) is the engram table, which a start keeps in pinned system RAM, not on the card.
+  The size column is the download (both files); the fit and the pick count only what the card
+  holds (UD-IQ2_XXS on a 16 GB card, UD-IQ3_XXS on 24 GB, UD-Q4_K_M on 32 GB), and the pick line
+  names the system RAM the table takes. Its speed-up is the model's own MTP block.
 - **Downloads:** progress of every download and conversion.
 - **Start:** a model with the measured speculation and its precision (exact output or the
   faster default), then a chat window on it, or its OpenAI-compatible address for other apps.

@@ -15,7 +15,8 @@
      "use": "general, code, reasoning; +11.5 GB system RAM", "spec": "MTP",
      "sources": [
        {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "quant": "UD-Q4_K_M", "format": "gguf", "bits": 4},
-       {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "quant": "UD-IQ3_XXS", "format": "gguf", "bits": 3}],
+       {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "quant": "UD-IQ3_XXS", "format": "gguf", "bits": 3},
+       {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "quant": "UD-IQ2_XXS", "format": "gguf", "bits": 2}],
      "measured": [
        {"gpu": "RTX 5090", "tps": 521.3, "quant": "UD-IQ3_XXS", "context": ""},
        {"gpu": "RTX 4090", "tps": 358.2, "quant": "UD-IQ3_XXS", "context": ""},
