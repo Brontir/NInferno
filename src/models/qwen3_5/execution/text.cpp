@@ -1557,8 +1557,7 @@ void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
     }
     {
         auto scope = work_.scope();
-        CUDA_CHECK(cudaMemsetAsync(block.data, 0, block.bytes(), s));
-        ffn(mixed, m.base.ffn, block, {}, work_, ctx_.execution_view());
+        ffn(mixed, m.base.ffn, block, {}, work_, ctx_.execution_view(), false, true);
     }
     ops::qwen4_hc_combine(res[1], block, inject[1], res[0], s);
     Tensor carried = mtp_hidden.view({hc, T});
@@ -1770,9 +1769,8 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                 mix(block_q.hc_ffn, false, mixed);
                 dump(mixed, T, "hc_ffn_mixed", s);
                 auto scope = work_.scope();
-                CUDA_CHECK(cudaMemsetAsync(block.data, 0, block.bytes(), s));
                 ffn(mixed, block_p.ffn, block, next_projection_hints(static_cast<int>(layer)),
-                    work_, ctx_.execution_view());
+                    work_, ctx_.execution_view(), false, true);
                 dump(block, T, "ffn_out", s);
             }
             entry = {ops::Qwen4HcEntry::Combine, res[cur], block, inject[inj]};
