@@ -1441,3 +1441,38 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
     kernels; same chain; `--form`): RTX 5090 fused 6.86 / 7.30 / 7.60 / 9.15 / 15.4 against
     unfused 18.4 / 18.6 / 18.9 / 19.2 / 20.8 at T 1 / 2 / 4 / 8 / 16. Fused at every T <= 16 on
     every class (detail::qwen4_hc_form); sm_89 measured fused and the linears alone only (above).
+- **Round 3 (Ampere, sm_86; no programmatic launch, no clusters).** E's nsys on the RTX 3090
+  (Qwen4 decode, C 1): down_mma 8.8 us + up_mma 5.9 us a mix against ~4.6 us of bytes.
+  RTX 3060 (l3060, 28 SMs, 360 GB/s), same chain bench at e840ea047, Q8_0, us a mix: fused 28.7 /
+  28.8 / 29.5 / 37.5 / 60.9 at T 1 / 2 / 4 / 8 / 16; unfused 31.7 / 34.4 / 35.0 / 35.8 / 40.1; the two
+  linears alone 18.4 (T 1), 22.5 (T 8). ncu T 1: down 20.3 us (DRAM 41 %, 87 registers: 2 CTAs an
+  SM, 144 CTAs in 2.6 waves on 28 SMs), up 14.3 us (55 %, 159 registers, 1.5 waves); stalls on the
+  weight loads. Tried: the FFMA kernels (24.0 at T 1, 92.8 at T 8), decoding in the loop when no
+  early start hides it, the slice sum as a second small kernel (29.0 against the ticket's 27.5 at
+  T 1): no win.
+  - Step (prediction frozen before its run): the unfused form with its elementwise kernels spread
+    over more CTAs (entry/norm a CTA a stream a column, four channels a thread; gate-mix two
+    channels a thread in 128-thread CTAs). Predicted 3060 T 1: 22-24 us a mix (from 31.7).
+  - Measured: unfused 25.6 / 30.3 / 29.2 / 30.6 / 36.8 at T 1 / 2 / 4 / 8 / 16 (fused 27.5 / 28.7 /
+    30.0 / 36.0 / 61.4): T 1 missed its band (refuted at 25.6); the elementwise kernels still
+    cost ~7 us of the form.
+  - Step (prediction frozen before its run): compile the tensor-core kernels for 4 down / 8 up
+    CTAs an SM below sm_90 (64 registers), so the 3060's 144 down CTAs run in 1.3 waves, not 2.6,
+    and up in one. Predicted 3060 fused T 1: 21-24 us, T 8: 28-32 us.
+  - Measured: fused 24.24 / 27.67 / 29.48 / 38.33 / 77.4 at T 1 / 2 / 4 / 8 / 16 (ncu T 1: down
+    16.7 us, DRAM 51.5 %, occupancy 54.7 %; up 12.5 us, 68 %): T 1 just outside its band (24.24
+    against 21-24), T 8 refuted (38.3), T 16 worse (the 16-column kernels spill at 64 registers).
+    Kept for the 8-column instantiations only (T 16 back to 61.3). No spills at TB 8 (cuobjdump:
+    64 registers, no local memory); ncu T 4 -> T 5 (TB 4 -> 8 kernels): down 19.4-21.4 -> 23.4-27.1
+    us, up 13.0 -> 16.3 us: per-column work on 5 CTAs an SM.
+  - Per-width table (same chain, both forms, T 1 / 2 / 3 / 4 / 5 / 6 / 8 / 16): fused 24.2 / 27.7 /
+    28.1 / 29.5 / 38.5 / 36.2 / 38.3 / 61.3, unfused 25.5 / 30.2 / 30.6 / 30.6 / 31.1 / 31.4 / 32.0 /
+    38.9. No early start and more than 2 down CTAs an SM (the 3060): fused to T 4, unfused beyond;
+    the 4090 (one down CTA an SM, fused 14.3 against 17.1 for the linears alone at T 8) keeps fused
+    to 16, and so does a 3090 by that line (not measured there).
+  - Verification (prediction frozen before its run): `--form auto` on the 3060 picks the faster
+    form at every width: predicted 24.0-24.5 / 27.5-28.0 / 29.2-29.8 / 31.5-32.5 / 38.5-39.5 at
+    T 1 / 2 / 4 / 8 / 16.
+  - Verification measured: auto 24.26 / 27.70 / 28.23 / 31.98 / 38.95 (T 5 31.13): in the bands
+    except T 4 (28.23, under its band: run-to-run spread). RTX 3060 before -> after, us a mix:
+    T 1 28.7 -> 24.3, T 2 28.8 -> 27.7, T 4 29.5 -> 28.2, T 8 37.5 -> 32.0, T 16 60.9 -> 39.0.
