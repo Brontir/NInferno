@@ -93,7 +93,10 @@ stops the release without it ("the sm_120a kernels differ from their snapshot").
 8. **Publish to the release server.**
    `tools/release/server/publish.sh <VERSION> dist --notes https://github.com/Brontir/NInferno/blob/v<VERSION>/docs/release-notes/v<VERSION>.md`.
    The notes link is the notes file at the tag, so it works from the moment clients see the update
-   (the GitHub release page stays a draft until step 9).
+   (the GitHub release page stays a draft until step 9). It reaches the server over ssh and rsync
+   as `--host` or `NINFERNO_RELEASE_HOST` (an ssh alias works); the default,
+   `releases@ninferno.brontir.com`, needs that account on the server. Run it where rsync is (WSL on
+   a Windows machine: Git Bash has none).
    - On a machine without the release key, it writes `dist/latest.json` and stops. Take that
      file to the machine that holds the key, sign it there (`tools/release/sign.sh latest.json`),
      and put the `latest.json.sig` it writes back beside `dist/latest.json`.

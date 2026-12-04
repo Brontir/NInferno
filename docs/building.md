@@ -42,7 +42,7 @@ docker build --build-arg CUDA_ARCH=89 --tag ninferno:local .
 # V100: --build-arg CUDA_ARCH=70 --build-arg CUDA_VERSION=12.8.1
 docker run --rm --gpus '"device=0"' --publish 8080:8080 \
   --volume "$HOME/.cache/huggingface:/home/ubuntu/.cache/huggingface" \
-  ninferno:local ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL --host 0.0.0.0
+  ninferno:local ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --host 0.0.0.0
 ```
 
 The build arguments: `CUDA_ARCH` (default `120a`), `CUDA_VERSION` (the `nvidia/cuda` image, default

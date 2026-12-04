@@ -16,6 +16,23 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
 | A Linux desktop (`DISPLAY` or `WAYLAND_DISPLAY` set) | `xdg-open` |
 | A server with no display | nothing: the address is printed; over SSH, forward the port |
 
+## Your first model
+
+1. Open **Find** and search for the model (for Qwen4: `Qwen4-35B-A3B`), then pick its repository
+   on the left (unsloth's `-GGUF` repositories hold the quantizations measured here).
+2. The table on the right lists the repository's quantizations with their size and the context,
+   concurrency and speed each leaves on your GPU. **★** marks the one we would pick for this card
+   (✓: already downloaded); one that does not fit says so. Set the context and the number of
+   parallel requests you want first: the pick follows them.
+3. Leave the generation speed-up (speculation) on **Auto**, and the precision on Auto, then
+   **Download**. **Downloads** shows the progress.
+4. The model then appears under **My models**: **Run** it. The first start converts it once
+   (about a minute and a half for Qwen4 on an RTX 3090 machine); after that it starts from the
+   converted file, and the page deletes the download it no longer needs (`--keep-originals` keeps
+   it).
+5. Chat with it in the **Chat** tab, or point another app at the address the page shows for it
+   ([connect a chat client](serving.md#connect-a-chat-client)).
+
 ## What the page does
 
 - **GPUs:** each card's memory, load, temperature and power, and the models running on it.
