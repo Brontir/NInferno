@@ -40,6 +40,13 @@ ninferno_add_test(ninferno_qwen3_5_tokenizer_split_variants_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_tokenizer_split_variants.cpp"
   LIBRARIES ninferno_model_loading ninferno::json)
 
+# normalizer null (Qwen4's tokenizer-compat/tokenizer.json) is identity, as Qwen4's reference
+# tokenizer (tiktoken through tokenization_qwen4.py) encodes; ids embedded by
+# ref_tokenizer_null_normalizer.py in tokenizer_null_normalizer_fixture.h.
+ninferno_add_test(ninferno_qwen3_5_tokenizer_null_normalizer_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_tokenizer_null_normalizer.cpp"
+  LIBRARIES ninferno_model_loading ninferno::json)
+
 # Prompts rendered through the serve request path and the Qwen frontend equal
 # transformers' apply_chat_template on a checkpoint's own files (hf_chat_template_parity.py
 # writes them and the reference; NINFERNO_CHAT_TEMPLATE_PARITY_DIR names them). Skipped without them.
