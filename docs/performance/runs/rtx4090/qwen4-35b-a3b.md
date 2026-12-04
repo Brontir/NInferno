@@ -10,7 +10,7 @@ One stream, 335 tok/s:
 ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters
 ```
 
-8 concurrent chats, 939 tok/s over all streams:
+8 concurrent chats, 928 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (int8) | fast | 12,110 | 256 | 285 | – | – | 2026-12-04 |
-| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | mtp ×2 | auto (int8) | fast | 11,728 | 354 | 335 | 727 | 939 | 2026-12-04 |
-| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8) | fast | 11,731 | 347 | 317 | 651 | – | 2026-12-04 |
-| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | off | auto (int8) | fast | 12,237 | 212 | 216 | 574 | 760 | 2026-12-04 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (int8) | fast | 12,112 | 256 | 285 | – | – | 2026-12-04 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | mtp ×2 | auto (int8) | fast | 11,752 | 354 | 335 | 726 | 928 | 2026-12-04 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8) | fast | 11,759 | 347 | 317 | 651 | – | 2026-12-04 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ3_XXS | off | auto (int8) | fast | 12,250 | 212 | 216 | 576 | 760 | 2026-12-04 |
 
 ## Measurement
 
