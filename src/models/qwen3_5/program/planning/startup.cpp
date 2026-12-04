@@ -276,6 +276,18 @@ StateShape qwen3_5_state_shape(const qwen3_5::Config& config, std::int32_t publi
         out.key_dim     = dimension(text.gdn->linear_key_head_dim);
         out.conv_kernel = dimension(text.gdn->linear_conv_kernel_dim);
     }
+    if (text.qwen4) {
+        // As the plan without the weights (product/plan/plan_facts.cpp): the indexer plane, the
+        // PLE convolution history, the hyper-connection streams.
+        const auto& q     = *text.qwen4;
+        out.family        = StateFamily::Qwen4;
+        out.indexer_width = dimension(2ULL * q.indexer.head_dim);
+        out.hc_streams    = dimension(q.hc.count);
+        if (q.ple) {
+            out.ple_conv_channels = dimension(q.hc.residual_width(text.hidden_size));
+            out.ple_conv_rows     = dimension(q.ple->conv_history());
+        }
+    }
     if (config.draft) {
         const DraftConfig& draft = *config.draft;
         const std::int32_t features =
