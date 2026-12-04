@@ -431,11 +431,8 @@ void frt_report() {
                  acc[4] / n / 1e3, acc[5] / n / 1e3, acc[7] / n / 1e3);
     std::fprintf(stderr,
                  "FRT select: fence+loads+max %.3f scores+sync %.3f slices %.3f merge+weights "
-                 "%.3f us
-                 ",
-                     acc[8] /
-                     n / 1e3,
-                 acc[9] / n / 1e3, acc[10] / n / 1e3, acc[11] / n / 1e3);
+                 "%.3f us\n",
+                 acc[8] / n / 1e3, acc[9] / n / 1e3, acc[10] / n / 1e3, acc[11] / n / 1e3);
 }
 } // namespace
 
