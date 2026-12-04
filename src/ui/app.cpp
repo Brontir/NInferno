@@ -804,6 +804,18 @@ void App::prefetch_listings() {
                 std::cerr << "ninferno-ui: listing " << repo << ": " << error.what() << std::endl;
             }
         }
+        // The catalog the Find page asks for first (each GPU, context auto, one request), planned
+        // here so that its first draw does not wait for every repository's plan (#1393: 50 s on an
+        // RTX 4090); the plans it makes are kept (plan_json_idle).
+        for (const auto& stat : gpus_->snapshot()) {
+            if (stopping_) { return; }
+            try {
+                (void)catalog_json(stat.index, product::LaunchAsk{});
+            } catch (const std::exception& error) {
+                std::cerr << "ninferno-ui: catalog for GPU " << stat.index << ": " << error.what()
+                          << std::endl;
+            }
+        }
     });
 }
 
@@ -2055,6 +2067,7 @@ Json App::catalog_json(int gpu, const product::LaunchAsk& launch) {
     Json models        = Json::array();
     const auto catalog = this->catalog();
     for (const auto& listed : catalog->models()) {
+        if (stopping_) { break; } // a closing UI (the prefetch thread's warm-up) plans no more
         // The plan without the weights for a repository whose shape is read already (no network
         // here: the catalog is drawn often).
         // One plan per repository at the user's context x streams: its rows' states, and the
