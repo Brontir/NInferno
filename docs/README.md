@@ -7,10 +7,12 @@ the [local page](ui.md) or serve one straight from its Hugging Face checkpoint.
 
 | Document | Purpose |
 |---|---|
-| [Release notes 0.1.0-beta.1](release-notes/v0.1.0-beta.1.md) | the public beta: what is in it, how to install, known limitations, how to report a problem |
-| [0.1.0: what to know](release-notes/v0.1.0.md) | what is new in this release and what to expect if you come from another server |
+| [Release notes 0.1.0-beta.2](https://github.com/Brontir/NInferno/releases/tag/v0.1.0-beta.2) | **the newest release**: Qwen4-35B-A3B, faster speculation at several requests, how to update |
+| [Release notes 0.1.0-beta.1](release-notes/v0.1.0-beta.1.md) | the first public beta: what is in it, how to install, known limitations, how to report a problem |
+| [0.1.0: what to know](release-notes/v0.1.0.md) | not a release yet: the running notes of the 0.1.0 line (its betas and the 0.1.0 release to come), what changed and what to expect if you come from another server |
 | [Performance](performance/README.md) | measured prefill and decode speed for every GPU × model, with a page per GPU, per model and per GPU × model |
 | [The local page](ui.md) | `ninferno-ui`: pick, download and run models in the browser, its options |
+| [Windows](windows.md) | install, updates, which version runs, the engine folder and its command line |
 | [Building from source](building.md) | your own build, Docker images and release archives |
 | [Methodology](performance/methodology.md) | how the performance numbers are measured and how to reproduce them |
 | [HTTP serving](serving.md) | start a server, the main options, endpoints and examples, speculation, memory, authentication |
@@ -52,6 +54,7 @@ reference; the others own narrower contracts:
 | [Storage layouts](maintainer/storage-layouts.md) | packing, plane offsets, padding, encoded sizes and view addressing |
 | [Qwen3.5 model](maintainer/qwen3_5-model.md) | dense/MoE mathematics, instance config, logical parameters, MTP, Vision and state |
 | [Gemma 4 model](maintainer/gemma4-model.md) | Gemma 4 units, mathematics, KV pools, fused ops, drafters and the verify rule |
+| [Qwen4 model](maintainer/qwen4-model.md) | hyper-connections, QSA indexer, PLE engram, conversion (GGUF and HF FP8), state and the speculation state contract |
 | [DFlash and DFlash2](maintainer/dflash.md) | conditioning, masked draft computation, proposal distributions and backend state |
 | [Resource scheduling and context cache](maintainer/resource-scheduling-and-context-cache.md) | candidate selection, retention, materialization and device/host checkpoint policy |
 | [Paged KV context store](maintainer/paged-kv-cache.md) | typed pools, pages, replicas, address spaces, reservations and consumer views |

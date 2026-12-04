@@ -4,7 +4,9 @@
 endpoints from one resident NInferno Engine on one NVIDIA GPU.
 
 The commands below are an installed release's: `ninferno-serve` is on the PATH after the Linux
-installer; on Windows it is in the install folder's `bin` (the Start-menu entry opens the local page
+installer; on Windows it is `ninferno-serve.exe` in
+`%LOCALAPPDATA%\Programs\NInferno\engine\<release>\bin`, the folder of the installed version
+([Windows: command line](windows.md#command-line); the Start-menu entry opens the local page
 instead); in a source build it is `./build/apps/ninferno-serve`.
 
 - GPUs: Volta `sm_70` through Blackwell `sm_120`. NVFP4 weights run natively on `sm_120` (RTX 50); older GPUs run them on slower generic kernels, where a GGUF or FP8 checkpoint is usually the faster choice.
@@ -25,6 +27,7 @@ codes) is in the [serving reference](reference/serving.md).
 - [Memory, context and concurrency](#memory-context-and-concurrency)
 - [Authentication](#authentication)
 - [Health, shutdown and logs](#health-shutdown-and-logs)
+- [Troubleshooting](#troubleshooting)
 - [More](#more)
 
 ## Start the server
@@ -60,6 +63,13 @@ For a hub id:
   `--max-concurrency`, and names the largest that fits. `--plan-device "RTX 4090"` plans for another
   card. It is an estimate; the start decides
   ([reference](reference/serving.md#the-plan-without-the-weights)).
+- `--plan-device NAME` takes a board of the GPU table (`src/core/data/gpu_facts.json`): its exact
+  name, case and spaces aside and without "NVIDIA " or "GeForce ", else the shortest name that
+  contains it (`"RTX 3060"`, `"4090"` finds the RTX 4090, not the 4090 D), or its PCI device id
+  (`0x2684`). After a comma, `headless` or `display` and `linux` or `wddm` say how the card runs
+  (`"RTX 4090,display,wddm"` plans a Windows desktop's card with its
+  [desktop reserve](#memory-context-and-concurrency)); omitted, they follow this host (Windows and
+  WSL 2: a display). An unknown name stops with `no board named '...'` and lists close names.
 - `--recipe NAME` picks another conversion recipe. `--quant LABEL` picks a GGUF quantization.
   Without `--quant`, a GGUF repository is fetched at the largest quantization that fits the asked
   context and streams on this GPU's card type, and the log says which (`quant | ...`):
@@ -137,7 +147,9 @@ automatically, and the startup log states each choice (`context | ...`, `capacit
 | `--prefill-chunk N` | `1024` | text prefill chunk, a multiple of 128 (lowered automatically if memory is short); omitted, an MoE may take a wider one from the configuration choice |
 | `--kv-dtype auto\|bf16\|int8\|fp8\|nvfp4\|k8v4` | `auto` | KV-cache storage; `auto` is chosen for the model on your GPU ([configuration choice](maintainer/configuration-choice.md); the start logs it on a `choice \|` line) |
 | `--activations exact\|fast\|int8` | chosen (`fast`) | `exact` makes answers independent of load, but is slower; `int8` is for Qwen models (other families refuse it). Omitted, the configuration choice picks it (`fast` unless `exact` costs little) |
-| `--spec mtp\|dflash\|dflash2\|auto\|none` | `auto` | speculative decoding backend |
+| `--spec mtp\|dflash\|dflash2\|auto\|none` | `auto` | speculative decoding backend; keep `auto` unless you measured better ([below](#speculative-decoding)) |
+| `--with-drafters` | off: a GGUF hub model's separate drafter is fetched only when the automatic choice drafts with it on this GPU | always fetch and convert a GGUF model's separate drafters (DFlash, DFlash2), and fail the start if one cannot be attached; a model's own MTP block (Qwen4's, for one) needs no flag |
+| `--host-table auto\|device\|host` | `auto` | where a model's host table lives (today Qwen4's 11.5 GB engram table): `auto` keeps it in GPU memory when a 32K context still fits beside it, else in pinned system RAM the GPU reads over PCIe |
 | `--draft-tokens N` | profile's depth, else 3 (MTP) or 7 (DFlash) | draft depth, `1..15` |
 | `--vision` | off | accept image input (Qwen3.5, 3.6, 3.8, Gemma 4 26B-A4B and 31B) and video input (Qwen); a GGUF needs its `mmproj` file beside it |
 | `--default-max-tokens N` | `8192` | output limit when the request gives none |
@@ -184,7 +196,50 @@ Base URLs:
 - Anthropic SDKs: `http://127.0.0.1:8080` (they append `/v1/messages`).
 
 The `model` field must be present in OpenAI requests, but any value is accepted: one server runs
-one model, and the response names the served id. For Anthropic Messages it is only a label and is
+one model, and the response names the served id.
+
+### Connect a chat client
+
+An app that speaks the OpenAI or Anthropic API connects with these values, in its settings for a
+custom or "OpenAI-compatible" provider:
+
+| Setting | Value |
+|---|---|
+| Base URL (OpenAI) | `http://127.0.0.1:8080/v1` |
+| Base URL (Anthropic) | `http://127.0.0.1:8080` |
+| API key | the server's key (`--api-key-file`, `NINFERNO_API_KEY`); without one, any non-empty text (some apps insist on a key) |
+| Model | the served id: the hub id you started (`unsloth/Qwen4-35B-A3B-GGUF`), or `--model-id`'s alias; `GET /v1/models` lists it |
+
+A model started from the [local page](ui.md) has its own address, which the page shows. From another
+machine, start the server with `--host 0.0.0.0` and a key ([authentication](#authentication)), and
+use the machine's address in place of `127.0.0.1`. [Serving a router from behind NAT](connect.md) is
+a different thing: it connects a worker to a router, not a client to a server.
+
+**An app in Docker** (Open WebUI, for one): inside a container `127.0.0.1` is the container
+itself, not your machine. Start the server listening beyond loopback, with a key, and give the
+app the host's address:
+
+```bash
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --host 0.0.0.0 --api-key-file ~/.ninferno-key
+```
+
+- Base URL: `http://host.docker.internal:8080/v1` (Docker Desktop on Windows and macOS; on Linux
+  start the container with `--add-host=host.docker.internal:host-gateway`), or
+  `http://<the host's LAN address>:8080/v1`.
+- Open WebUI: *Settings → Connections → OpenAI API*, add a connection with that base URL and the
+  key from the file (any non-empty text when the server has no key); the model appears as
+  `unsloth/Qwen4-35B-A3B-GGUF` (or the `--model-id` alias).
+
+**Beyond your machine.** `--host 0.0.0.0` opens the port to the network:
+
+- On Windows, Windows Defender Firewall asks whether to allow `ninferno-serve.exe` the first time
+  it listens there; allow it on private networks only.
+- The server speaks plain HTTP, with no TLS option: on a network you do not trust, put a TLS
+  reverse proxy (Caddy, nginx) in front and keep the server on `127.0.0.1`.
+- `GET /health` answers without the key (so do CORS preflights with `--cors`); every other path,
+  `/v1/models`, `/props` and `/metrics` included, needs it ([authentication](#authentication)).
+
+The model id: for Anthropic Messages it is only a label and is
 echoed back. The examples below assume a server started with
 `--model-id qwen3.8-27b`.
 
@@ -280,8 +335,20 @@ Notes that often matter:
 
 ## Speculative decoding
 
-- `--spec auto` is the default. It runs the speculation tuned for your model and GPU, which
-  `ninferno-convert` attached to the model file. A GPU nobody tuned uses the portable `*` profile.
+- `--spec auto` is the default, and the setting to keep. It runs the speculation tuned for your
+  model and GPU, which `ninferno-convert` attached to the model file. A GPU nobody tuned uses the
+  portable `*` profile. Qwen4-35B-A3B: MTP at depth 2 with the ranked draft head, measured on the
+  RTX 3090, 4090 and 5090, the RTX 4090's profile elsewhere; its DFlash2 drafter
+  (`--with-drafters`) is not chosen in this release ([Qwen4](../README.md#qwen4-35b-a3b)).
+- **Speculation does not change answer quality.** The model verifies every drafted token, and
+  drafts only make that faster. Greedy decoding keeps the longest draft prefix that matches the
+  model's own argmax and then emits the model's token, so the output equals `--spec none` token for
+  token; under the default `--activations fast` the verify is a wider call with encoded activations
+  ([precision](cli.md#activation-precision)), so a near-tie between two tokens may round the other way (`--activations exact` makes it the
+  same whatever the speculation). With sampling, a draft is accepted with probability
+  min(1, p/q) and a rejection samples from the normalized max(p − q, 0) (speculative rejection
+  sampling), which keeps the model's own distribution. `--spec none` is no more accurate; it is
+  only slower.
 - Force a backend with `--spec mtp`, `--spec dflash` or `--spec dflash2`, and a depth with
   `--draft-tokens N`. Add `--lm-head-draft` for the optimized proposal head.
 - Disable it with `--spec none`.
@@ -310,7 +377,8 @@ Notes that often matter:
   `context_length_exceeded`.
 - **Desktop reserve.** On Windows (WDDM) and WSL 2 the plan keeps a reserve for what Windows adds
   while the server runs: an 8th of the card, at most 4 GiB, when the card drives the display (a
-  32nd, at most 1 GiB, headless); on a GPU sharing the host's memory (GB10, Jetson) an 8th, at
+  32nd, at most 1 GiB, headless: a card with no monitor attached, such as a second GPU or a
+  server's); on a GPU sharing the host's memory (GB10, Jetson) an 8th, at
   least 4 GiB. It is given up only by a survival rung or a plan that fits nothing else, both with
   a warning, and by the options that keep none: the reserve belongs to an automatic KV pool, so an
   explicit `--kv-capacity` keeps none, and so does an explicit `--max-context` with
@@ -335,7 +403,8 @@ Notes that often matter:
   A model without one for this GPU drafts with the drafter it carries at its default (MTP 3, with
   the proposal head when it has one; else DFlash2 or DFlash 7), its watchdog floors raised so a
   configuration that does not pay stops, and the startup log says so; a model without a drafter
-  decodes plainly. `--spec mtp` or `--spec dflash` speculates at the default depth.
+  decodes plainly. `--spec mtp` or `--spec dflash` speculates at the default depth. (Qwen4-35B-A3B
+  always has a profile: the `*` fallback covers every GPU, so it never takes this path.)
 - **Speculation needs room.** With `--spec auto`, an explicit `--max-context`, more than one
   request and the automatic KV pool, the drafter's weights and state come out of the pool. When
   the pool then holds fewer full contexts than `--max-concurrency` and plain decode holds more, the server
@@ -350,6 +419,18 @@ Notes that often matter:
   keeps the drafter, and an explicit `--spec` always keeps it.
 - **Prefix cache.** Compatible prompt prefixes are reused automatically, for text and images. Reuse
   state lives in Device memory and in pinned Host memory (`--host-state-slots`, `--host-kv-mib`).
+- **System RAM.** Pinned memory cannot be swapped out. The automatic Host tier (8 GiB of KV by
+  default) takes at most half of what the host can still pin: the available memory minus
+  max(4 GiB, an eighth of the RAM), at most three fifths of the RAM, divided among the host's GPUs.
+  It shrinks by itself on a smaller machine; `--host-kv-mib` and `--host-state-slots` set it
+  (an explicit size the host cannot pin refuses the start). A host table comes first: Qwen4's
+  engram table, 11.5 GB in the GGUF (21.8 GB in NInferno's own FP8 conversions), is pinned whole
+  when it lives in RAM (`--host-table`), at load, after the download and conversion. No RAM check
+  comes before that pin: a refused pin stops the start (`cudaMallocHost failed`), a granted one on
+  a host short of RAM may make it swap or stall
+  ([#1373](https://github.com/Brontir/NInferno/issues/1373)). For Qwen4
+  from the GGUF, 32 GB of RAM is the recommended minimum
+  ([Qwen4](../README.md#qwen4-35b-a3b)).
 - **Does not fit?** Try a smaller quantization, a lower `--max-concurrency`, a shorter
   `--max-context`, or a smaller `--prefill-chunk`. The refusal message names options that fit.
 - **Requests with images or video** need `--vision`. Without it they fail with HTTP 400
@@ -392,6 +473,35 @@ curl http://127.0.0.1:8080/v1/models -H 'Authorization: Bearer local-secret'
   (`--log-stats-interval-ms`). They never contain prompts or generated text.
 - `--request-log-jsonl FILE` writes one JSON record per event for measurement. The format is in the
   [logging reference](reference/serving.md#12-logging-and-metrics).
+
+## Troubleshooting
+
+**Where the log is.**
+
+- `ninferno-serve` writes its log to stderr only, no file (`--request-log-jsonl FILE` adds a
+  request log you name). Keep it with `2> serve.log`, or `journalctl` under systemd.
+- A model started from the [local page](ui.md) has no log file either, on Linux or Windows: the
+  page keeps the last 2,000 lines of each model's output and shows them with the model.
+- Windows: the installer, the tray launcher and the updates write
+  `%LOCALAPPDATA%\NInferno\setup.log`.
+
+**What the startup lines say.** Each decision is one line:
+
+- `quant | ...`: the GGUF quantization fetched without `--quant`, and why;
+- `choice | KV ..., activations ..., state ...: <why>`: the KV cache and the activations chosen;
+- `plan | rung k of N: ...`: the context, KV pool and cached states that fit, and what the rung
+  above would need;
+- `speculation | ...`: the drafter, its depth and the load table (`L:D`) it runs.
+
+**Narrow it down.** Restart with one thing changed, and see whether the problem goes:
+`--spec none` (no speculation), `--activations exact` (no encoded activations), a shorter
+`--max-context` or `--max-concurrency 1` (memory). `--plan --no-load` shows the plan without
+loading anything.
+
+**Open an issue** at [GitHub](https://github.com/Brontir/NInferno/issues/new/choose) with:
+`ninferno-serve --version`, `nvidia-smi`, the exact command (or what you clicked on the page), the
+model id and quant, the startup log from the first line through the failure (`--log-level debug`
+adds detail), and, for wrong output, the request. Logs hold no prompts or generated text.
 
 ## More
 

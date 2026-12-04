@@ -63,13 +63,18 @@ namespace ninferno::ops {
  *   not allocate or retain device memory.
  */
 /**
+ * Width H = 2048 (Qwen4-35B-A3B's and Qwen3.6-35B-A3B's DFlash2 drafters): the same formulas with
+ * G = H / 16 = 128 groups and d of H / 4 rows; residual/prepared/norm_weight/base_kernel take H for
+ * 5120, finish_delta G for 320, and every projection format takes the decomposed route. The
+ * capacity overloads take H (default 5120).
+ *
  * The capacity for a kernel projection stored as `kernel_projection`: BF16 runs the fused kernels
- * (the query above); any other format Linear computes takes the decomposed route (RMSNorm to BF16
- * n, Linear to BF16 d, then the element-wise convolution), whose capacity this returns.
+ * (the query above) at H 5120; any other format or width takes the decomposed route (RMSNorm to
+ * BF16 n, Linear to BF16 d, then the element-wise convolution), whose capacity this returns.
  */
 [[nodiscard]] std::size_t rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
     QType kernel_projection, std::int32_t min_width, std::int32_t max_width,
-    std::int32_t min_batch_size, std::int32_t max_batch_size);
+    std::int32_t min_batch_size, std::int32_t max_batch_size, std::int32_t hidden = 5120);
 
 void rmsnorm_dynamic_grouped_conv_prepare(const Tensor& residual, const Tensor& norm_weight,
                                           float eps, const Tensor& base_kernel,
@@ -123,12 +128,13 @@ void rmsnorm_dynamic_grouped_conv_prepare(const Tensor& residual, const Tensor& 
  */
 /**
  * The capacity for a projection stored as `projection`: Q8_G32_FP16 runs the fused kernels (the
- * query above); any other format Linear computes takes the decomposed route (Linear to BF16 z, then
- * the element-wise convolution added to residual), whose capacity this returns.
+ * query above) at H 5120; any other format or width (H 2048, any C) takes the decomposed route
+ * (Linear to BF16 z, then the element-wise convolution added to residual), whose capacity this
+ * returns.
  */
 [[nodiscard]] std::size_t linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
     QType projection, std::int32_t input_rows, std::int32_t min_width, std::int32_t max_width,
-    std::int32_t min_batch_size, std::int32_t max_batch_size);
+    std::int32_t min_batch_size, std::int32_t max_batch_size, std::int32_t hidden = 5120);
 
 void linear_dynamic_grouped_conv_add(const Tensor& x, const Weight& projection_weight,
                                      const Tensor& base_kernel, const Tensor& finish_delta,

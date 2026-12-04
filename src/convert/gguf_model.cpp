@@ -58,8 +58,10 @@ struct Part {
 
 struct Spec {
     std::vector<Part> parts;
-    // Stored (part, row) of every logical row, in order.
+    // Stored (part, row) of every logical row, in order. Empty with identity_rows: logical row r
+    // is part 0's row r (a whole table too long to list row by row: Qwen4's 160M-row engram).
     std::vector<std::pair<std::uint32_t, std::uint64_t>> rows;
+    std::uint64_t identity_rows = 0;
     std::uint64_t cols = 0;
     // Column chunks: logical chunk j reads stored chunk chunk_of[j] (empty: identity).
     std::uint64_t chunk = 0;
@@ -116,11 +118,12 @@ public:
             (type == ggml::NVFP4 || type == ggml::MXFP4) && s_.cols % 64 == 0 &&
             (s_.chunk_of.empty() || s_.chunk % 64 == 0)) {
             // One engine plane carries one divisor: every row must share its scales.
-            const auto& [p0, r0] = s_.rows.front();
+            const auto [p0, r0]  = row(0);
             weight_scale_        = s_.parts[p0].weight_scale(r0);
             input_scale_         = s_.parts[p0].input_scale(r0);
             bool uniform         = true;
-            for (const auto& [p, r] : s_.rows) {
+            for (std::uint64_t i = 0; i < row_count(); ++i) {
+                const auto [p, r] = row(i);
                 uniform = uniform && s_.parts[p].weight_scale(r) == weight_scale_ &&
                           s_.parts[p].input_scale(r) == input_scale_;
             }
@@ -165,9 +168,9 @@ public:
     void ranges(std::uint64_t begin, std::uint64_t end, ReadLog& out) const override {
         if (begin >= end) { return; }
         for (auto r = begin / s_.cols; r < (end - 1) / s_.cols + 1; ++r) {
-            const auto& [p, row] = s_.rows[r];
+            const auto [p, stored] = row(r);
             const auto& part     = s_.parts[p];
-            out.add(*part.tensor, part.tensor->data + row * part.row_bytes, part.row_bytes);
+            out.add(*part.tensor, part.tensor->data + stored * part.row_bytes, part.row_bytes);
         }
     }
 
@@ -175,12 +178,12 @@ public:
         if (begin >= end) { return; }
         const auto word = dtype_bytes(dtype_);
         auto* dst       = static_cast<std::byte*>(out);
-        std::vector<float> row(passthrough_ ? 0 : s_.cols);
+        std::vector<float> decoded(passthrough_ ? 0 : s_.cols);
         std::vector<std::uint8_t> codes, scales;
         for (auto r = begin / s_.cols; r < (end - 1) / s_.cols + 1; ++r) {
             const auto low       = r == begin / s_.cols ? begin - r * s_.cols : 0;
             const auto high      = std::min<std::uint64_t>(s_.cols, end - r * s_.cols);
-            const auto& [p, idx] = s_.rows[r];
+            const auto [p, idx]  = row(r);
             const auto& part     = s_.parts[p];
             const auto* src      = part.tensor->data + idx * part.row_bytes;
             if (log) { log->add(*part.tensor, src, part.row_bytes); }
@@ -207,13 +210,13 @@ public:
                 }
                 dequantize_nvfp4_row(codes.data(), scales.data(),
                                      f32_from_bits(divisor_word(part.weight_scale(idx))), s_.cols,
-                                     row.data());
+                                     decoded.data());
             } else {
-                ggml::dequantize(part.tensor->ggml_type, src, s_.cols, row.data());
+                ggml::dequantize(part.tensor->ggml_type, src, s_.cols, decoded.data());
             }
             auto* values = reinterpret_cast<float*>(target);
             for (auto c = low; c < high; ++c) {
-                values[c - low] = transform(row[s_.chunk_of.empty() ? c : stored_col(c)]);
+                values[c - low] = transform(decoded[s_.chunk_of.empty() ? c : stored_col(c)]);
             }
         }
     }
@@ -246,7 +249,7 @@ public:
         std::vector<std::uint8_t> codes(k / 2);
         std::vector<std::uint8_t> scales(k / 16);
         for (auto r = first; r < last; ++r) {
-            const auto& [p, idx] = s_.rows[r];
+            const auto [p, idx]  = row(r);
             const auto& part     = s_.parts[p];
             const auto* src =
                 reinterpret_cast<const std::uint8_t*>(part.tensor->data + idx * part.row_bytes);
@@ -300,7 +303,7 @@ public:
         std::vector<std::uint8_t> codes(k / 2);
         std::vector<std::uint8_t> exponents(k / 32);
         for (auto r = first; r < last; ++r) {
-            const auto& [p, idx] = s_.rows[r];
+            const auto [p, idx]  = row(r);
             const auto& part     = s_.parts[p];
             const auto* src =
                 reinterpret_cast<const std::uint8_t*>(part.tensor->data + idx * part.row_bytes);
@@ -331,6 +334,14 @@ public:
     }
 
 private:
+    [[nodiscard]] std::pair<std::uint32_t, std::uint64_t> row(std::uint64_t r) const {
+        return s_.rows.empty() ? std::pair<std::uint32_t, std::uint64_t>{0, r} : s_.rows[r];
+    }
+
+    [[nodiscard]] std::uint64_t row_count() const {
+        return s_.rows.empty() ? s_.identity_rows : s_.rows.size();
+    }
+
     // Q8_0 rows as q8_g32_fp16 words: int8 codes [rows, k] and binary16 scales [rows, k/32]
     // (little-endian bytes), in the logical column order. The engine format admits codes
     // -127..127 and nonnegative finite scales; ggml's quantizer writes nothing else, and any
@@ -340,7 +351,7 @@ private:
         std::vector<std::uint8_t> codes(k);
         std::vector<std::uint8_t> scales(k / 16);
         for (auto r = first; r < last; ++r) {
-            const auto& [p, idx] = s_.rows[r];
+            const auto [p, idx]  = row(r);
             const auto& part     = s_.parts[p];
             const auto* src =
                 reinterpret_cast<const std::uint8_t*>(part.tensor->data + idx * part.row_bytes);
@@ -458,7 +469,7 @@ private:
             }
         };
         for (auto r = first; r < last; ++r) {
-            const auto& [p, idx] = s_.rows[r];
+            const auto [p, idx]  = row(r);
             const auto& part     = s_.parts[p];
             const auto* src =
                 reinterpret_cast<const std::uint8_t*>(part.tensor->data + idx * part.row_bytes);
@@ -530,7 +541,8 @@ private:
         std::call_once(mx_once_, [this] {
             const auto k = s_.cols;
             int emax     = -1;
-            for (const auto& [p, idx] : s_.rows) {
+            for (std::uint64_t i = 0; i < row_count(); ++i) {
+                const auto [p, idx] = row(i);
                 const auto* src = reinterpret_cast<const std::uint8_t*>(
                     s_.parts[p].tensor->data + idx * s_.parts[p].row_bytes);
                 for (std::uint64_t b = 0; b < k / 32; ++b) {
@@ -538,8 +550,8 @@ private:
                 }
             }
             bool ok = emax >= 8 && emax <= 261 && emax != 0xFF;
-            for (std::size_t r = 0; ok && r < s_.rows.size(); ++r) {
-                const auto& [p, idx] = s_.rows[r];
+            for (std::uint64_t r = 0; ok && r < row_count(); ++r) {
+                const auto [p, idx]  = row(r);
                 const auto* src      = reinterpret_cast<const std::uint8_t*>(
                     s_.parts[p].tensor->data + idx * s_.parts[p].row_bytes);
                 for (std::uint64_t b = 0; ok && b < k / 32; ++b) {
@@ -723,6 +735,15 @@ public:
         return slice(tensor, 0, rows_of(tensor));
     }
 
+    // The whole tensor, its rows in stored order and not listed (Spec::identity_rows).
+    [[nodiscard]] Spec whole_table(const TensorInfo& tensor) const {
+        Spec spec;
+        spec.parts.push_back(part(tensor));
+        spec.cols          = spec.parts[0].cols;
+        spec.identity_rows = rows_of(tensor);
+        return spec;
+    }
+
 
     [[nodiscard]] float element(const TensorInfo& tensor, std::uint64_t index) const {
         if (tensor.ggml_type != ggml::F32 || index >= tensor.elements()) {
@@ -737,9 +758,10 @@ public:
     void add(const std::string& name, Shape shape, Spec spec) {
         std::uint64_t elements = 1;
         for (const auto dim : shape) { elements *= dim; }
-        if (spec.rows.size() * spec.cols != elements) {
+        const auto rows = spec.rows.empty() ? spec.identity_rows : spec.rows.size();
+        if (rows * spec.cols != elements) {
             throw std::runtime_error(label_ + ": " + name + " maps to " +
-                                     std::to_string(spec.rows.size() * spec.cols) +
+                                     std::to_string(rows * spec.cols) +
                                      " stored values, expected " + std::to_string(elements));
         }
         for (const auto& part : spec.parts) {
@@ -853,6 +875,15 @@ std::uint64_t trunk_blocks(Mapper& m, const std::string& arch) {
 // ---------------------------------------------------------------------------------------------
 // qwen35 / qwen35moe
 
+// A ggml type whose superblock holds 256 values under one d (and dmin): a column permutation of
+// value heads narrower than that cannot be repacked losslessly in the same format.
+bool superblock_type(std::uint32_t t) {
+    return t == ggml::Q2_K || t == ggml::Q3_K || t == ggml::Q4_K || t == ggml::Q5_K ||
+           t == ggml::Q6_K || t == ggml::IQ4_XS || t == ggml::IQ3_XXS || t == ggml::IQ3_S ||
+           t == ggml::IQ2_XXS || t == ggml::IQ2_XS || t == ggml::IQ2_S || t == ggml::IQ1_S ||
+           t == ggml::IQ1_M || t == ggml::TQ1_0 || t == ggml::TQ2_0;
+}
+
 void map_qwen35(Mapper& m) {
     const bool moe       = m.arch() == "qwen35moe";
     const auto& embd     = m.need("token_embd.weight");
@@ -953,12 +984,7 @@ void map_qwen35(Mapper& m) {
     for (std::uint64_t i = 0; i < layers && per > 1 && dv % 256 != 0; ++i) {
         const auto* out = recurrent[i] ? m.find("blk." + std::to_string(i) + ".ssm_out.weight") : nullptr;
         if (out == nullptr) { continue; }
-        const auto t = out->ggml_type;
-        tiled_output = tiled_output || t == ggml::Q2_K || t == ggml::Q3_K || t == ggml::Q4_K ||
-                       t == ggml::Q5_K || t == ggml::Q6_K || t == ggml::IQ4_XS ||
-                       t == ggml::IQ3_XXS || t == ggml::IQ3_S || t == ggml::IQ2_XXS ||
-                       t == ggml::IQ2_XS || t == ggml::IQ2_S || t == ggml::IQ1_S ||
-                       t == ggml::IQ1_M || t == ggml::TQ1_0 || t == ggml::TQ2_0;
+        tiled_output = tiled_output || superblock_type(out->ggml_type);
     }
     if (tiled_output) { config["linear_output_head_order"] = "tiled"; }
     m.out.config = std::move(config);
@@ -1102,6 +1128,360 @@ void map_qwen35(Mapper& m) {
         }
         m.note("MTP block moved back from nextn layer to mtp.*");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// qwen4exp: Qwen4-35B-A3B (llama.cpp src/models/qwen4exp.cpp, conversion/qwen4exp.py). The Qwen
+// 3.6 MoE trunk with hyper-connections, the QSA indexer and PLE (docs/maintainer/qwen4-model.md).
+// Every tensor keeps its stored encoding: the merged projections (attn_qkv_gate, ssm_beta_alpha,
+// hc_*_down_inject) stay merged, their value-head rows regrouped as map_qwen35 regroups them (a
+// row permutation, lossless in any format); every norm weight is the multiplier llama.cpp applies
+// (the gammas are folded to 1 + w in the file), kept as stored. The engram table
+// (per_layer_token_embd, the second split) keeps its IQ4_NL / Q5_1 / Q8_0 / BF16 rows and its F32
+// scale when the file has one. The MTP block is the main file's block `trunk`; unsloth's separate
+// MTP GGUF carries the same block alone and is not needed.
+
+// A merged projection kept as stored, or the separate halves llama.cpp also reads (create_merged):
+// the first's rows, then the second's.
+Spec merged_or_pair(Mapper& m, const std::string& s, const std::string& merged,
+                    const std::string& first, const std::string& second) {
+    if (const auto* whole = m.find(s + merged)) { return m.whole(*whole); }
+    const auto& a = m.need(s + first);
+    const auto& b = m.need(s + second);
+    Spec spec;
+    spec.parts = {m.part(a), m.part(b)};
+    spec.cols  = spec.parts[0].cols;
+    for (std::uint32_t p = 0; p < 2; ++p) {
+        for (std::uint64_t r = 0; r < Mapper::rows_of(p ? b : a); ++r) {
+            spec.rows.emplace_back(p, r);
+        }
+    }
+    m.note("separate " + first + " / " + second + " read as one merged projection");
+    return spec;
+}
+
+void map_qwen4exp(Mapper& m) {
+    const auto& embd  = m.need("token_embd.weight");
+    const auto vocab  = embd.shape[0];
+    const auto hidden = m.count("embedding_length");
+    const auto mtp    = m.count_or("nextn_predict_layers", 0);
+    const auto blocks = m.count("block_count");
+    if (m.find("blk.0.hc_attn_norm.weight") == nullptr && mtp != 0 &&
+        m.find("blk." + std::to_string(blocks - mtp) + ".nextn.eh_proj.weight") != nullptr) {
+        throw std::runtime_error(
+            "qwen4exp: this GGUF holds the MTP block alone (unsloth's MTP/mtp-*.gguf); the main "
+            "GGUF carries the same block after its trunk: convert the main GGUF");
+    }
+    const auto layers   = trunk_blocks(m, "qwen4exp");
+    const auto head_dim = m.count("attention.key_length");
+    const auto nk       = m.count("ssm.group_count");
+    const auto dk       = m.count("ssm.state_size");
+    const auto nv       = m.count("ssm.time_step_rank");
+    const auto inner    = m.count("ssm.inner_size");
+    const auto streams  = m.count("hyper_connection.count");
+    const auto low_rank = m.count("hyper_connection.low_rank");
+    if (!nv || !nk || inner % nv || nv % nk) {
+        throw std::runtime_error("qwen4exp: invalid linear-attention geometry");
+    }
+    if (streams < 2 || !low_rank) {
+        throw std::runtime_error("qwen4exp: hyper_connection.count must exceed one and "
+                                 "hyper_connection.low_rank be positive");
+    }
+    if (embd.shape.size() != 2 || embd.shape[1] != hidden) {
+        throw std::runtime_error("qwen4exp: token_embd is not [vocab, embedding_length]");
+    }
+    const auto dv  = inner / nv;
+    const auto per = nv / nk;
+    const auto hc  = streams * hidden;
+
+    // Which blocks attend: attention.recurrent_layers over trunk and MTP, else every
+    // full_attention_interval-th trunk layer (the MTP blocks attend).
+    std::vector<bool> recurrent(layers);
+    if (const auto* flags = m.meta("attention.recurrent_layers"); flags && flags->is_array()) {
+        if (flags->size() < layers) {
+            throw std::runtime_error("qwen4exp: attention.recurrent_layers is too short");
+        }
+        for (std::uint64_t i = 0; i < layers; ++i) { recurrent[i] = flag((*flags)[i]); }
+    } else {
+        const auto interval = m.count_or("full_attention_interval", 4);
+        if (!interval) { throw std::runtime_error("qwen4exp: full_attention_interval is zero"); }
+        for (std::uint64_t i = 0; i < layers; ++i) { recurrent[i] = (i + 1) % interval != 0; }
+    }
+    std::uint64_t attention_layer = layers;
+    for (std::uint64_t i = 0; i < layers && attention_layer == layers; ++i) {
+        if (!recurrent[i]) { attention_layer = i; }
+    }
+    if (attention_layer == layers && !mtp) {
+        throw std::runtime_error("qwen4exp: no attention layer");
+    }
+    const auto heads    = m.per_layer("attention.head_count", attention_layer);
+    const auto kv_heads = m.per_layer("attention.head_count_kv", attention_layer);
+
+    // The QSA compress ratio of every block (trunk then MTP): one ratio, on the attention blocks.
+    OJson ratios             = OJson::array();
+    const auto* given_ratios = m.meta("attention.compress_ratios");
+    for (std::uint64_t i = 0; i < blocks; ++i) {
+        const bool attends = i >= layers || !recurrent[i];
+        std::uint64_t r    = 0;
+        if (given_ratios && given_ratios->is_array()) {
+            if (i >= given_ratios->size()) {
+                throw std::runtime_error("qwen4exp: attention.compress_ratios is too short");
+            }
+            r = (*given_ratios)[i].get<std::uint64_t>();
+        } else if (given_ratios) {
+            r = attends ? m.count("attention.compress_ratios") : 0;
+        }
+        if ((r != 0) != attends) {
+            throw std::runtime_error("qwen4exp: attention.compress_ratios must be set on the "
+                                     "attention blocks alone");
+        }
+        ratios.push_back(r);
+    }
+
+    OJson config                      = OJson::object();
+    config["architectures"]           = OJson::array({"Qwen4MoeForCausalLM"});
+    config["model_type"]              = "qwen4_moe_text";
+    config["hidden_size"]             = hidden;
+    config["vocab_size"]              = vocab;
+    config["num_hidden_layers"]       = layers;
+    config["max_position_embeddings"] = m.count("context_length");
+    config["tie_word_embeddings"]     = m.find("output.weight") == nullptr;
+    config["rms_norm_eps"]            = m.real("attention.layer_norm_rms_epsilon");
+    OJson types                       = OJson::array();
+    for (std::uint64_t i = 0; i < layers; ++i) {
+        types.push_back(recurrent[i] ? "linear_attention" : "full_attention");
+    }
+    config["layer_types"]         = types;
+    config["num_attention_heads"] = heads;
+    config["num_key_value_heads"] = kv_heads;
+    config["head_dim"]            = head_dim;
+    const auto rotary             = m.count("rope.dimension_count");
+    OJson sections                = OJson::array();
+    if (const auto* given = m.meta("rope.dimension_sections"); given && given->is_array()) {
+        for (std::size_t i = 0; i < 3 && i < given->size(); ++i) {
+            sections.push_back((*given)[i].get<std::int64_t>());
+        }
+    }
+    if (sections.size() != 3) { sections = OJson::array({11, 11, 10}); }
+    config["rope_parameters"] = OJson{
+        {"rope_type", "default"},
+        {"rope_theta", m.real("rope.freq_base")},
+        {"partial_rotary_factor", static_cast<double>(rotary) / static_cast<double>(head_dim)},
+        {"mrope_section", sections},
+        {"mrope_interleaved", true}};
+    config["linear_num_key_heads"]            = nk;
+    config["linear_key_head_dim"]             = dk;
+    config["linear_num_value_heads"]          = nv;
+    config["linear_value_head_dim"]           = dv;
+    config["linear_conv_kernel_dim"]          = m.count("ssm.conv_kernel");
+    config["linear_output_gate"]              = "sigmoid";
+    config["num_experts"]                     = m.count("expert_count");
+    config["num_experts_per_tok"]             = m.count("expert_used_count");
+    config["moe_intermediate_size"]           = m.count("expert_feed_forward_length");
+    config["shared_expert_intermediate_size"] = m.count("expert_shared_feed_forward_length");
+    config["hidden_act"]                      = "silu";
+    config["attention_bias"]                  = false;
+    config["attn_output_gate"]                = true;
+    config["mamba_ssm_dtype"]                 = "float32";
+    if (mtp) { config["mtp_num_hidden_layers"] = mtp; }
+    config["hc_count"]        = streams;
+    config["hc_low_rank"]     = low_rank;
+    config["index_n_heads"]   = m.count("attention.indexer.head_count");
+    config["index_head_dim"]  = m.count("attention.indexer.key_length");
+    config["index_topk"]      = m.count("attention.indexer.top_k");
+    config["compress_ratios"] = ratios;
+
+    // PLE: one layer, its hash constants as the file states them (uint64 multipliers and
+    // ranges), the table's rows from its tensor.
+    const auto* ple_layers  = m.meta("ple.layers");
+    const bool ple          = ple_layers && ple_layers->is_array() && !ple_layers->empty();
+    std::uint64_t ple_layer = 0, ple_dim = 0;
+    const TensorInfo* table = nullptr;
+    if (ple) {
+        if (ple_layers->size() != 1) {
+            throw std::runtime_error("qwen4exp: ple.layers must name one layer");
+        }
+        ple_layer = (*ple_layers)[0].get<std::uint64_t>();
+        if (ple_layer >= layers || !recurrent[ple_layer]) {
+            throw std::runtime_error("qwen4exp: the PLE layer must be a linear-attention layer");
+        }
+        ple_dim = m.count("embedding_length_per_layer_input");
+        table   = &m.need("per_layer_token_embd.weight");
+        if (table->shape.size() != 2 || table->shape[1] != ple_dim) {
+            throw std::runtime_error("qwen4exp: per_layer_token_embd is not [rows, "
+                                     "embedding_length_per_layer_input]");
+        }
+        const auto numbers = [&](const std::string& key) {
+            const auto* value = m.meta(key);
+            if (!value || !value->is_array()) {
+                throw std::runtime_error("qwen4exp: missing qwen4exp." + key);
+            }
+            OJson out = OJson::array();
+            for (const auto& v : *value) { out.push_back(v.get<std::uint64_t>()); }
+            return out;
+        };
+        config["ple_layers"]            = OJson::array({ple_layer});
+        config["ple_ngram_size"]        = m.count("ple.ngram_size");
+        config["ple_heads_per_ngram"]   = m.count("ple.heads_per_ngram");
+        config["ple_conv_kernel"]       = m.count("ple.conv_kernel");
+        config["ple_eos_token_id"]      = m.count("ple.eos_token_id");
+        config["ple_image_token_id"]    = m.count_or("ple.image_token_id", 0);
+        config["ple_dim"]               = ple_dim;
+        config["ple_layer_multipliers"] = numbers("ple.layer_multipliers");
+        config["ple_head_offsets"]      = numbers("ple.head_offsets");
+        config["ple_head_vocab_sizes"]  = numbers("ple.head_vocab_sizes");
+        config["ple_table_rows"]        = table->shape[0];
+    }
+    // The GDN out_proj's tiled value-head columns, as map_qwen35 decides (a K-quant superblock
+    // spans value heads: kept tiled, regrouped at run time).
+    bool tiled_output = false;
+    for (std::uint64_t i = 0; i < layers && per > 1 && dv % 256 != 0; ++i) {
+        const auto* out =
+            recurrent[i] ? m.find("blk." + std::to_string(i) + ".ssm_out.weight") : nullptr;
+        if (out == nullptr) { continue; }
+        tiled_output = tiled_output || superblock_type(out->ggml_type);
+    }
+    if (tiled_output) { config["linear_output_head_order"] = "tiled"; }
+    m.out.config = std::move(config);
+
+    const auto kept = [&](const std::string& from, const std::string& to, Shape shape) {
+        m.add(to, std::move(shape), m.whole(m.need(from)));
+    };
+    kept("token_embd.weight", "model.embed_tokens.weight", {vocab, hidden});
+    if (m.find("output.weight")) { kept("output.weight", "lm_head.weight", {vocab, hidden}); }
+    // The head's hyper-connection mixer in place of the final norm.
+    kept("output_hc_norm.weight", "model.hc_head.norm.weight", {hc});
+    kept("output_hc_down.weight", "model.hc_head.down.weight", {low_rank, hc});
+    kept("output_hc_up.weight", "model.hc_head.up.weight", {hc, low_rank});
+    if (table) {
+        m.add("model.ple.embed_tokens.weight", {table->shape[0], ple_dim}, m.whole_table(*table));
+        if (const auto* scale = m.find("per_layer_token_embd.scale")) {
+            if (scale->ggml_type != ggml::F32 || scale->elements() != 1) {
+                throw std::runtime_error("qwen4exp: per_layer_token_embd.scale must be one F32");
+            }
+            m.add("model.ple.embed_scale", {1}, m.whole(*scale));
+        }
+        m.note("engram table kept in its stored encoding");
+    }
+
+    const auto kg    = nk * dk;
+    const auto vg    = nv * dv;
+    const auto block = [&](const std::string& s, const std::string& p, bool linear,
+                           std::uint64_t index) {
+        for (const char* site : {"attn", "ffn"}) {
+            const std::string h = std::string("hc_") + site;
+            kept(s + h + "_norm.weight", p + h + ".norm.weight", {hc});
+            m.add(p + h + ".down_inject.weight", {low_rank + streams, hc},
+                  merged_or_pair(m, s, h + "_down_inject.weight", h + "_down.weight",
+                                 h + "_inject.weight"));
+            kept(s + h + "_up.weight", p + h + ".up.weight", {hc, low_rank});
+        }
+        if (!linear) {
+            const auto q = heads * head_dim;
+            const auto idx =
+                m.count("attention.indexer.head_count") * m.count("attention.indexer.key_length");
+            const auto ik = m.count("attention.indexer.key_length");
+            kept(s + "attn_q.weight", p + "self_attn.q_proj.weight", {2 * q, hidden});
+            kept(s + "attn_k.weight", p + "self_attn.k_proj.weight", {kv_heads * head_dim, hidden});
+            kept(s + "attn_v.weight", p + "self_attn.v_proj.weight", {kv_heads * head_dim, hidden});
+            kept(s + "attn_output.weight", p + "self_attn.o_proj.weight", {hidden, q});
+            kept(s + "attn_q_norm.weight", p + "self_attn.q_norm.weight", {head_dim});
+            kept(s + "attn_k_norm.weight", p + "self_attn.k_norm.weight", {head_dim});
+            kept(s + "indexer.q_proj.weight", p + "self_attn.indexer.q_proj.weight", {idx, hidden});
+            kept(s + "indexer.k_proj.weight", p + "self_attn.indexer.k_proj.weight", {ik, hidden});
+            kept(s + "indexer.q_norm.weight", p + "self_attn.indexer.q_norm.weight", {ik});
+            kept(s + "indexer.k_norm.weight", p + "self_attn.indexer.k_norm.weight", {ik});
+        } else {
+            const auto l = p + "linear_attn.";
+            // [q | k | v | z]: v and z regrouped by value heads.
+            auto qkvz =
+                merged_or_pair(m, s, "attn_qkv_gate.weight", "attn_qkv.weight", "attn_gate.weight");
+            reorder_rows(qkvz, 2 * kg, nk, per, dv);
+            reorder_rows(qkvz, 2 * kg + vg, nk, per, dv);
+            m.add(l + "in_proj_qkvz.weight", {2 * kg + 2 * vg, hidden}, std::move(qkvz));
+            // [beta | alpha]: each regrouped by value heads.
+            auto ba = merged_or_pair(m, s, "ssm_beta_alpha.weight", "ssm_beta.weight",
+                                     "ssm_alpha.weight");
+            reorder_rows(ba, 0, nk, per, 1);
+            reorder_rows(ba, nv, nk, per, 1);
+            m.add(l + "in_proj_ba.weight", {2 * nv, hidden}, std::move(ba));
+            auto out = m.whole(m.need(s + "ssm_out.weight"));
+            if (tiled_output) {
+                m.note("GDN out_proj kept in tiled value-head order; its input is regrouped at "
+                       "run time");
+            } else {
+                reorder_columns(out, nk, per, dv);
+            }
+            m.add(l + "out_proj.weight", {hidden, vg}, std::move(out));
+            kept(s + "ssm_norm.weight", l + "norm.weight", {dv});
+            const auto& conv_tensor = m.need(s + "ssm_conv1d.weight");
+            auto conv               = m.whole(conv_tensor);
+            reorder_rows(conv, 2 * kg, nk, per, dv);
+            m.add(l + "conv1d.weight", {2 * kg + vg, 1, conv_tensor.shape.back()}, std::move(conv));
+            // A_log, as map_qwen35 reads it back from llama.cpp's -exp(A_log); dt_bias.
+            auto a = m.whole(m.need(s + "ssm_a"));
+            reorder_columns(a, nk, per, 1);
+            a.transform = Transform::NegExpLog;
+            a.note      = "-exp(A_log) stored";
+            m.add(l + "A_log", {nv}, std::move(a));
+            auto dt = m.whole(m.need(s + "ssm_dt.bias"));
+            reorder_columns(dt, nk, per, 1);
+            m.add(l + "dt_bias", {nv}, std::move(dt));
+            if (per > 1) { m.note("GDN layer with value heads re-tiled back to grouped order"); }
+        }
+        if (ple && index == ple_layer) {
+            const auto e = p + "ple.";
+            kept(s + "ple_key.weight", e + "key.weight", {hc, hidden});
+            kept(s + "ple_value.weight", e + "value.weight", {hidden, hidden});
+            kept(s + "ple_norm_key.weight", e + "norm_key.weight", {hc});
+            kept(s + "ple_norm_query.weight", e + "norm_query.weight", {hc});
+            kept(s + "ple_norm_conv.weight", e + "norm_conv.weight", {hc});
+            const auto& conv = m.need(s + "ple_conv1d.weight");
+            m.add(e + "conv1d.weight", {hc, 1, conv.shape.back()}, m.whole(conv));
+        }
+        const auto experts = m.count("expert_count");
+        const auto ir      = m.count("expert_feed_forward_length");
+        const auto shared  = m.count("expert_shared_feed_forward_length");
+        kept(s + "ffn_gate_inp.weight", p + "mlp.gate.weight", {experts, hidden});
+        kept(s + "ffn_gate_inp_shexp.weight", p + "mlp.shared_expert_gate.weight", {1, hidden});
+        for (const auto& [from, to, rows, cols] :
+             {std::tuple{"ffn_gate_shexp.weight", "gate_proj", shared, hidden},
+              std::tuple{"ffn_up_shexp.weight", "up_proj", shared, hidden},
+              std::tuple{"ffn_down_shexp.weight", "down_proj", hidden, shared}}) {
+            kept(s + from, p + "mlp.shared_expert." + to + ".weight", {rows, cols});
+        }
+        const auto* fused = m.find(s + "ffn_gate_up_exps.weight");
+        const auto* gate  = fused ? nullptr : &m.need(s + "ffn_gate_exps.weight");
+        const auto* up    = fused ? nullptr : &m.need(s + "ffn_up_exps.weight");
+        const auto& down  = m.need(s + "ffn_down_exps.weight");
+        for (std::uint64_t e = 0; e < experts; ++e) {
+            const auto ep = p + "mlp.experts." + std::to_string(e) + ".";
+            for (std::uint32_t half = 0; half < 2; ++half) {
+                const auto* tensor = fused ? fused : (half ? up : gate);
+                const auto first   = fused ? e * 2 * ir + half * ir : e * ir;
+                m.add(ep + (half ? "up_proj.weight" : "gate_proj.weight"), {ir, hidden},
+                      m.slice(*tensor, first, ir));
+            }
+            m.add(ep + "down_proj.weight", {hidden, ir}, m.slice(down, e * hidden, hidden));
+        }
+    };
+    for (std::uint64_t i = 0; i < layers; ++i) {
+        block("blk." + std::to_string(i) + ".", "model.layers." + std::to_string(i) + ".",
+              recurrent[i], i);
+    }
+    for (std::uint64_t j = 0; j < mtp; ++j) {
+        const auto s = "blk." + std::to_string(layers + j) + ".";
+        block(s, "mtp.layers." + std::to_string(j) + ".", false, layers + j);
+        if (j) { continue; }
+        kept(s + "nextn.eh_proj.weight", "mtp.fc.weight", {hidden, 2 * hidden});
+        kept(s + "nextn.enorm.weight", "mtp.pre_fc_norm_embedding.weight", {hidden});
+        kept(s + "nextn.hnorm.weight", "mtp.pre_fc_norm_hidden.weight", {hc});
+        kept(s + "nextn.hc_head_norm.weight", "mtp.hc_head.norm.weight", {hc});
+        kept(s + "nextn.hc_head_down.weight", "mtp.hc_head.down.weight", {low_rank, hc});
+        kept(s + "nextn.hc_head_up.weight", "mtp.hc_head.up.weight", {hc, low_rank});
+        m.note("MTP block moved back from nextn layer to mtp.*");
+    }
+    m.note("norm weights kept as the multipliers llama.cpp applies (1 + w folded in the file)");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2976,7 +3356,7 @@ void map_inkling2(Mapper& m) {
 const std::vector<std::string>& supported_gguf_architectures() {
     static const std::vector<std::string> names = [] {
         std::vector<std::string> out = {
-            "qwen35", "qwen35moe",      "gemma4",        "gpt-oss",  "gemma4-assistant",
+            "qwen35", "qwen35moe",      "qwen4exp",      "gemma4",   "gpt-oss", "gemma4-assistant",
             "dflash", "nemotron_h_moe", "inkling2_loop", "inkling2", "clip"};
         for (const auto& arch : kDenseArchs) { out.emplace_back(arch.gguf); }
         return out;
@@ -2989,6 +3369,8 @@ GgufMapping map_gguf_model(const GgufFile& file, const StoredLookup& stored, con
     Mapper m(file, stored, read, label);
     if (m.arch() == "qwen35" || m.arch() == "qwen35moe") {
         map_qwen35(m);
+    } else if (m.arch() == "qwen4exp") {
+        map_qwen4exp(m);
     } else if (m.arch() == "gemma4") {
         map_gemma4(m);
     } else if (m.arch() == "gpt-oss") {

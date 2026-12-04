@@ -35,6 +35,9 @@ struct ConvertOptions {
     // changes nothing (the drafter is published quantized, and kept) is expected and not warned of.
     bool drafter_quant_declared = false;
     std::filesystem::path out;       // --out
+    // --ple FILE: a per-layer token table read in place of the GGUF model's own (Qwen4's engram
+    // tables of unsloth's engram/ folder; the model's table part may then be absent).
+    std::filesystem::path ple_table;
     std::optional<std::string> name; // --name
     std::vector<std::pair<std::string, std::filesystem::path>> resources; // --resource ROLE=PATH
     std::vector<std::pair<std::string, std::filesystem::path>> sources;   // --source NAME=PATH

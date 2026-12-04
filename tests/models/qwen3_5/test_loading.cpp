@@ -1,6 +1,7 @@
 #include "artifact/binder.h"
 #include "artifact/fixture.h"
 #include "artifact/formats.h"
+#include "models/qwen3_5/config.h"
 #include "models/qwen3_5/load.h"
 #include "ops/common/native_nvfp4.h"
 #include "product/plan/plan_facts.h"
@@ -11,6 +12,7 @@
 #include <array>
 #include <filesystem>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <limits>
 
@@ -573,6 +575,56 @@ void draft_positions() {
             "a sliding-only drafter kept a position bound");
 }
 
+// The Qwen4 kernels' geometry: the published one passes; any field off it is refused at engine
+// start with the field and the supported value named.
+void qwen4_kernel_geometry() {
+    namespace q35 = ninferno::models::qwen3_5;
+    q35::TextConfig text;
+    text.hidden_size = 2048;
+    text.attention   = q35::AttentionConfig{16, 2, 256};
+    q35::Qwen4TextConfig q;
+    q.hc      = {4, 256};
+    q.indexer = {4, 128, 2048, 4, {0, 0, 0, 4, 0, 0, 0, 4}};
+    q35::PleConfig ple;
+    ple.ngram_size      = 3;
+    ple.heads_per_ngram = 8;
+    ple.dim             = 128;
+    ple.conv_kernel     = 4;
+    q.ple               = ple;
+    text.qwen4          = q;
+    q35::require_qwen4_kernel_geometry(text);
+    const auto refused = [](q35::TextConfig bad, const std::string& field) {
+        try {
+            q35::require_qwen4_kernel_geometry(bad);
+        } catch (const std::invalid_argument& error) {
+            if (std::string(error.what()).find(field) == std::string::npos) {
+                throw std::runtime_error("Qwen4 geometry refusal does not name " + field + ": " +
+                                         error.what());
+            }
+            return;
+        }
+        throw std::runtime_error("Qwen4 geometry with another " + field + " was accepted");
+    };
+    auto bad                          = text;
+    bad.qwen4->indexer.compress_ratio = 8;
+    refused(bad, "compress_ratio");
+    bad                                = text;
+    bad.qwen4->indexer.layer_ratios[3] = 8;
+    refused(bad, "compress_ratios[]");
+    bad                        = text;
+    bad.qwen4->ple->ngram_size = 4;
+    refused(bad, "ple_ngram_size");
+    bad                 = text;
+    bad.qwen4->hc.count = 2;
+    refused(bad, "hc_count");
+    bad             = text;
+    bad.hidden_size = 4096;
+    refused(bad, "hidden_size");
+    bad                                = text;
+    bad.attention->num_key_value_heads = 4;
+    refused(bad, "num_key_value_heads");
+}
+
 int main() {
     try {
         text_only_artifact();
@@ -582,6 +634,7 @@ int main() {
         u4_expert_bank();
         invalid_model_data();
         moe_path_selection();
+        qwen4_kernel_geometry();
         std::cout << "model config, binding, resources and Use checks passed\n";
         return 0;
     } catch (const std::exception& error) {

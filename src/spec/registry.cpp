@@ -211,6 +211,9 @@ std::string engine_for_architecture(std::string_view architecture) {
         return "gemma4";
     }
     if (architecture.starts_with("Qwen3_5")) { return "qwen3_5"; }
+    // Qwen4 (convert/qwen4.cpp's architectures): its own entry, though the Qwen 3.6 MoE geometry
+    // it shares would match that model's drafters.
+    if (architecture.starts_with("Qwen4")) { return "qwen4"; }
     if (architecture == "NemotronHForCausalLM") { return "nemotron_h"; }
     // Inkling 2: the converter takes both checkpoint classes (convert/inkling2.cpp).
     if (architecture == "Inkling2LoopForCausalLM" ||

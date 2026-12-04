@@ -136,16 +136,17 @@ inline Int8PromptFastLayout int8_prompt_fast_layout(int width, int query_heads,
     return best;
 }
 
-template <class G>
+template <class G, bool KeyMask = false>
 void launch_int8_kv_prompt_fast(const CausalAttentionOperands& p, Int8KvReadView cache,
-                                int multiprocessors, cudaStream_t stream) {
+                                int multiprocessors, cudaStream_t stream,
+                                CausalKeyBlockMask key_mask = {}) {
     validate_quantized_causal_operands<G>(p, cache);
     if (p.batch != 1)
         throw std::invalid_argument("INT8 prompt attention requires a complete single query row");
     const auto layout = int8_prompt_fast_layout(p.width, G::QHeads, multiprocessors);
     const auto invoke = [&]<int Warps, class Metadata>(Metadata metadata) {
         using Shape              = Int8PromptFastShape<Warps>;
-        static constexpr auto kernel = int8_kv_prompt_fast_kernel<G, Metadata, Warps>;
+        static constexpr auto kernel = int8_kv_prompt_fast_kernel<G, Metadata, Warps, KeyMask>;
         static ::ninferno::PerDevice<bool> status;
         ::ninferno::allow_dynamic_smem(status, kernel, Shape::kSharedBytes);
         // Four-warp CTAs never split: their 64 rows are already the half height.
@@ -156,7 +157,7 @@ void launch_int8_kv_prompt_fast(const CausalAttentionOperands& p, Int8KvReadView
         const dim3 grid(slots, G::QHeads);
         kernel<<<grid, Shape::kThreads, Shape::kSharedBytes, stream>>>(
             p.q, cache.keys, cache.values, cache.key_scales, cache.value_scales, metadata,
-            p.positions, p.scale, p.out, p.width, narrow_slots);
+            p.positions, p.scale, p.out, p.width, narrow_slots, key_mask);
         CUDA_CHECK(cudaGetLastError());
     };
     const auto shaped = [&]<class Metadata>(Metadata metadata) {

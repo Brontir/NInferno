@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 111 tok/s:
+One stream, 115 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --spec dflash2 --draft-tokens 7
 ```
 
-8 concurrent chats, 228 tok/s over all streams:
+4 concurrent chats, 244 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --spec none --max-concurrency 8
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --max-concurrency 4
 ```
 
 ## Every setting measured
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 1,672 | 116 | 111 | – | – | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto (int8/k8v4) | fast | 1,688 | 49.4 | 57.2 | 181 | 228 | 2026-12-02 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8/k8v4) | fast | 1,680 | 118 | 115 | 244 | – | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto (int8/k8v4) | fast | 1,695 | 55.3 | 59.1 | 193 | 240 | 2026-12-04 |
 
 ## Against other engines
 
@@ -80,14 +80,15 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4070ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4070 Ti: driver 615.71.09, power limit 285 W.
-- NInferno 0.1.0-beta.1.
+- NInferno 0.1.0-beta.2-rc.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 
---max-context 32768 --max-concurrency 1 --spec none 
---max-context 32768 --max-concurrency 4 --spec none 
---max-context 32768 --max-concurrency 8 --spec none 
+--max-context 32768 --max-concurrency 1 --spec dflash2 --draft-tokens 7
+--max-context 32768 --max-concurrency 1 --spec none
+--max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec none
+--max-context 32768 --max-concurrency 8 --spec none
 ```

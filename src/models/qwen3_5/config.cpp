@@ -9,7 +9,9 @@
 #include <cmath>
 #include <limits>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace ninferno::models::qwen3_5 {
 namespace {
@@ -46,7 +48,16 @@ AttentionConfig attention(const Json& value) {
 
 RopeConfig rope(const Json& value, std::uint32_t head_dim) {
     require_members(value, {"rope_theta", "partial_rotary_factor", "mrope_section"},
-                    {"yarn_factor", "yarn_original"}, "text RoPE");
+                    {"yarn_factor", "yarn_original", "rope_type", "mrope_interleaved"},
+                    "text RoPE");
+    // The interleaved MRoPE of the default type is the one the family implements (Qwen4's
+    // converters state both).
+    if (value.contains("rope_type") && value.at("rope_type") != "default") {
+        throw ArtifactError("text RoPE: rope_type must be default");
+    }
+    if (value.contains("mrope_interleaved") && value.at("mrope_interleaved") != true) {
+        throw ArtifactError("text RoPE: MRoPE must be interleaved");
+    }
     RopeConfig out;
     if (value.contains("yarn_factor")) {
         out.artifact_yarn_factor   = json_positive_float(value, "yarn_factor");
@@ -85,6 +96,130 @@ RopeConfig rope(const Json& value, std::uint32_t head_dim) {
     return out;
 }
 
+std::vector<std::uint64_t> u64_array(const Json& value, const char* name, std::size_t size) {
+    const auto& array = value.at(name);
+    if (!array.is_array() || array.size() < size) {
+        throw ArtifactError(std::string(name) + " must hold at least " + std::to_string(size) +
+                            " integers");
+    }
+    std::vector<std::uint64_t> out;
+    for (std::size_t i = 0; i < size; ++i) {
+        if (!array[i].is_number_unsigned()) {
+            throw ArtifactError(std::string(name) + " must hold nonnegative integers");
+        }
+        out.push_back(array[i].get<std::uint64_t>());
+    }
+    return out;
+}
+
+// Qwen4's hyper-connections, QSA indexer and PLE (qwen4_config.h), checked against what its
+// mathematics fixes (llama.cpp qwen4exp.cpp load_arch_hparams): more than one stream, one pooled
+// block for every QSA layer that divides the budget, a QSA layer exactly where attention is, one
+// PLE layer on a GatedDeltaNet layer whose heads' row ranges fit the table and int32.
+Qwen4TextConfig qwen4_text(const Json& value, const TextConfig& text) {
+    Qwen4TextConfig out;
+    out.hc.count    = json_dimension(value, "hc_count");
+    out.hc.low_rank = json_dimension(value, "hc_low_rank");
+    if (out.hc.count < 2) { throw ArtifactError("hc_count must exceed one"); }
+    const auto& gate = value.at("linear_output_gate");
+    if (gate != "sigmoid" && gate != "silu") {
+        throw ArtifactError("linear_output_gate must be sigmoid or silu");
+    }
+    out.gdn_gate = gate == "sigmoid" ? GdnOutputGate::Sigmoid : GdnOutputGate::Silu;
+    out.mtp_layers =
+        value.contains("mtp_num_hidden_layers")
+            ? json_u32(value.at("mtp_num_hidden_layers"), "mtp_num_hidden_layers", false)
+            : 0;
+    if (!text.attention) { throw ArtifactError("Qwen4 needs attention layers"); }
+    // The converters state the trunk's fixed choices; the execution implements exactly these.
+    const auto fixed = [&](const char* key, const Json& expected) {
+        if (value.contains(key) && value.at(key) != expected) {
+            throw ArtifactError(std::string("Qwen4 ") + key + " must be " + expected.dump());
+        }
+    };
+    fixed("hidden_act", "silu");
+    fixed("attention_bias", false);
+    fixed("attn_output_gate", true);
+    fixed("mamba_ssm_dtype", "float32");
+
+    IndexerConfig& idx = out.indexer;
+    idx.heads          = json_dimension(value, "index_n_heads");
+    idx.head_dim       = json_dimension(value, "index_head_dim");
+    idx.top_k          = json_dimension(value, "index_topk");
+    const auto blocks  = std::size_t(text.num_hidden_layers) + out.mtp_layers;
+    const auto& ratios = value.at("compress_ratios");
+    if (!ratios.is_array() || ratios.size() != blocks) {
+        throw ArtifactError("compress_ratios must name every trunk and MTP block");
+    }
+    for (std::size_t i = 0; i < blocks; ++i) {
+        const std::uint32_t r = json_u32(ratios[i], "compress ratio", false);
+        const bool attention =
+            i >= text.num_hidden_layers || text.layer_types[i] == MixerKind::FullAttention;
+        if ((r != 0) != attention) {
+            throw ArtifactError("a compress ratio is set exactly on the attention blocks");
+        }
+        if (r != 0 && idx.compress_ratio != 0 && r != idx.compress_ratio) {
+            throw ArtifactError("QSA layers must share one compress ratio");
+        }
+        if (r != 0) { idx.compress_ratio = r; }
+        idx.layer_ratios.push_back(r);
+    }
+    if (idx.compress_ratio < 2 || idx.top_k % idx.compress_ratio != 0) {
+        throw ArtifactError("QSA needs a compress ratio above one that divides index_topk");
+    }
+
+    if (!value.contains("ple_layers")) {
+        for (const auto* key : {"ple_ngram_size", "ple_dim", "ple_head_offsets"}) {
+            if (value.contains(key)) { throw ArtifactError("PLE fields without ple_layers"); }
+        }
+        return out;
+    }
+    const auto& layers = value.at("ple_layers");
+    if (!layers.is_array() || layers.size() != 1) {
+        throw ArtifactError("ple_layers must name one layer");
+    }
+    PleConfig ple;
+    ple.layer = json_u32(layers[0], "PLE layer", false);
+    if (ple.layer >= text.num_hidden_layers ||
+        text.layer_types[ple.layer] != MixerKind::LinearAttention) {
+        throw ArtifactError("the PLE layer must be a GatedDeltaNet trunk layer");
+    }
+    ple.ngram_size      = json_dimension(value, "ple_ngram_size");
+    ple.heads_per_ngram = json_dimension(value, "ple_heads_per_ngram");
+    ple.conv_kernel     = json_dimension(value, "ple_conv_kernel");
+    ple.eos_token_id    = json_u32(value.at("ple_eos_token_id"), "ple_eos_token_id", false);
+    ple.image_token_id  = value.contains("ple_image_token_id")
+                              ? json_u32(value.at("ple_image_token_id"), "ple_image_token_id", false)
+                              : 0;
+    ple.dim             = json_dimension(value, "ple_dim");
+    if (ple.ngram_size < 2 || ple.ngram_size > 8 || ple.heads() > 64) {
+        throw ArtifactError("PLE n-gram size or head count out of range");
+    }
+    if (ple.missing_token() >= text.vocab_size || ple.eos_token_id >= text.vocab_size) {
+        throw ArtifactError("PLE token ids exceed the vocabulary");
+    }
+    ple.layer_multipliers = u64_array(value, "ple_layer_multipliers", ple.ngram_size);
+    const auto offsets    = u64_array(value, "ple_head_offsets", ple.heads());
+    const auto sizes      = u64_array(value, "ple_head_vocab_sizes", ple.heads());
+    ple.table_rows        = value.at("ple_table_rows").get<std::uint64_t>();
+    for (std::uint32_t h = 0; h < ple.heads(); ++h) {
+        constexpr std::uint64_t int32_max = std::numeric_limits<std::int32_t>::max();
+        if (sizes[h] == 0 || offsets[h] + sizes[h] > int32_max ||
+            offsets[h] + sizes[h] > ple.table_rows) {
+            throw ArtifactError("PLE head " + std::to_string(h) +
+                                " rows exceed the table or the int32 row index");
+        }
+        ple.head_offsets.push_back(static_cast<std::uint32_t>(offsets[h]));
+        ple.head_vocab_sizes.push_back(static_cast<std::uint32_t>(sizes[h]));
+    }
+    // The gathered rows feed the hidden width (ple_value: hidden -> hidden).
+    if (ple.gathered_width() != text.hidden_size) {
+        throw ArtifactError("PLE heads x dim must equal the hidden width");
+    }
+    out.ple = std::move(ple);
+    return out;
+}
+
 TextConfig text(const Json& value, bool mtp) {
     require_members(
         value,
@@ -93,8 +228,14 @@ TextConfig text(const Json& value, bool mtp) {
         {"num_attention_heads", "num_key_value_heads", "head_dim", "rope_parameters",
          "linear_num_key_heads", "linear_key_head_dim", "linear_num_value_heads",
          "linear_value_head_dim", "linear_conv_kernel_dim", "linear_output_head_order",
-         "intermediate_size", "num_experts",
-         "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size"},
+         "intermediate_size", "num_experts", "num_experts_per_tok", "moe_intermediate_size",
+         "shared_expert_intermediate_size",
+         // Qwen4 (qwen4_text below).
+         "linear_output_gate", "mtp_num_hidden_layers", "hc_count", "hc_low_rank", "index_n_heads",
+         "index_head_dim", "index_topk", "compress_ratios", "ple_layers", "ple_ngram_size",
+         "ple_heads_per_ngram", "ple_conv_kernel", "ple_eos_token_id", "ple_image_token_id",
+         "ple_dim", "ple_layer_multipliers", "ple_head_offsets", "ple_head_vocab_sizes",
+         "ple_table_rows", "hidden_act", "attention_bias", "attn_output_gate", "mamba_ssm_dtype"},
         "text config");
     TextConfig out;
     out.architecture = resolve_architecture(
@@ -150,7 +291,8 @@ TextConfig text(const Json& value, bool mtp) {
         (void)gdn.conv_channels();
         out.gdn = gdn;
     }
-    if (out.architecture == Architecture::Qwen3_5Moe) {
+    if (out.architecture == Architecture::Qwen3_5Moe ||
+        out.architecture == Architecture::Qwen4Moe) {
         if (value.contains("intermediate_size")) {
             throw ArtifactError("MoE config carries Dense FFN width");
         }
@@ -168,6 +310,38 @@ TextConfig text(const Json& value, bool mtp) {
             if (value.contains(key)) { throw ArtifactError("Dense config carries MoE fields"); }
         }
         out.ffn = DenseConfig{json_dimension(value, "intermediate_size")};
+    }
+    if (out.architecture == Architecture::Qwen4Moe) {
+        out.qwen4 = qwen4_text(value, out);
+    } else {
+        for (const auto* key : {"linear_output_gate",
+                                "hc_count",
+                                "hc_low_rank",
+                                "index_n_heads",
+                                "index_head_dim",
+                                "index_topk",
+                                "compress_ratios",
+                                "ple_layers",
+                                "ple_dim",
+                                "hidden_act",
+                                "attention_bias",
+                                "attn_output_gate",
+                                "mamba_ssm_dtype",
+                                "mtp_num_hidden_layers",
+                                "ple_ngram_size",
+                                "ple_heads_per_ngram",
+                                "ple_conv_kernel",
+                                "ple_eos_token_id",
+                                "ple_image_token_id",
+                                "ple_layer_multipliers",
+                                "ple_head_offsets",
+                                "ple_head_vocab_sizes",
+                                "ple_table_rows"}) {
+            if (value.contains(key)) {
+                throw ArtifactError(std::string("a Qwen 3.5 config carries the Qwen4 field ") +
+                                    key);
+            }
+        }
     }
     return out;
 }
@@ -216,7 +390,7 @@ DraftConfig draft(const Json& value, const TextConfig& target, bool dflash2) {
                      "num_key_value_heads", "head_dim", "num_hidden_layers",
                      "max_position_embeddings", "rms_norm_eps", "rope_parameters", "layer_types",
                      "dflash_config"},
-                    {"sliding_window"}, "draft config");
+                    {"sliding_window", "is_causal"}, "draft config");
     if (architecture(value) != (dflash2 ? "DFlash2DraftModel" : "DFlashDraftModel") ||
         value.at("model_type") != "qwen3") {
         throw ArtifactError("draft architecture/model_type mismatch");
@@ -252,6 +426,16 @@ DraftConfig draft(const Json& value, const TextConfig& target, bool dflash2) {
     }
     if (sliding || value.contains("sliding_window")) {
         out.sliding_window = json_dimension(value, "sliding_window");
+    }
+    if (value.contains("is_causal")) {
+        if (!value.at("is_causal").is_boolean()) {
+            throw ArtifactError("draft is_causal must be boolean");
+        }
+        out.causal_block = value.at("is_causal").get<bool>();
+        // sliding_window_attention takes the causal block; the full-layer ops see it whole.
+        if (out.causal_block && out.full_layer_count() != 0) {
+            throw ArtifactError("a causal draft block needs every draft layer sliding");
+        }
     }
     const auto& config = value.at("dflash_config");
     if (dflash2) {
@@ -351,9 +535,10 @@ Config parse_config(const artifact::Directory& directory, const LoadOptions& opt
         if (out.mtp) {
             const auto& config = companion(directory, "mtp").config;
             require_members(config, {"architectures"}, {}, "MTP config");
-            if (architecture(config) != (out.text.architecture == Architecture::Qwen3_5Moe
-                                             ? "Qwen3_5MoeMTP"
-                                             : "Qwen3_5MTP")) {
+            if (architecture(config) !=
+                (out.text.architecture == Architecture::Qwen4Moe     ? "Qwen4MoeMTP"
+                 : out.text.architecture == Architecture::Qwen3_5Moe ? "Qwen3_5MoeMTP"
+                                                                     : "Qwen3_5MTP")) {
                 throw ArtifactError("MTP architecture differs from target mathematics");
             }
         }
@@ -382,6 +567,38 @@ Config parse_config(const artifact::Directory& directory, const LoadOptions& opt
         return out;
     } catch (const std::exception& error) {
         throw ArtifactError(std::string("Qwen3.5 config: ") + error.what());
+    }
+}
+
+void require_qwen4_kernel_geometry(const TextConfig& text) {
+    if (!text.qwen4) { return; }
+    const auto& q   = *text.qwen4;
+    const auto need = [](std::string_view field, std::uint64_t value, std::uint64_t supported) {
+        if (value != supported) {
+            throw std::invalid_argument("Qwen4: " + std::string(field) + " is " +
+                                        std::to_string(value) + "; the kernels support " +
+                                        std::to_string(supported) + " only");
+        }
+    };
+    need("hidden_size", text.hidden_size, 2048);
+    if (!text.attention) { throw std::invalid_argument("Qwen4: no full-attention geometry"); }
+    need("head_dim", text.attention->head_dim, 256);
+    need("num_attention_heads", text.attention->num_attention_heads, 16);
+    need("num_key_value_heads", text.attention->num_key_value_heads, 2);
+    need("hc_count", q.hc.count, 4);
+    need("hc_low_rank", q.hc.low_rank, 256);
+    need("index_n_heads", q.indexer.heads, 4);
+    need("index_head_dim", q.indexer.head_dim, 128);
+    need("index_topk", q.indexer.top_k, 2048);
+    need("compress_ratio", q.indexer.compress_ratio, 4);
+    for (const auto ratio : q.indexer.layer_ratios) {
+        if (ratio != 0) { need("compress_ratios[]", ratio, 4); }
+    }
+    if (q.ple) {
+        need("ple_ngram_size", q.ple->ngram_size, 3);
+        need("ple_heads_per_ngram", q.ple->heads_per_ngram, 8);
+        need("ple_dim", q.ple->dim, 128);
+        need("ple_conv_kernel", q.ple->conv_kernel, 4);
     }
 }
 

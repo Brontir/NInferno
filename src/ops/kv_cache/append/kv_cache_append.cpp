@@ -82,11 +82,10 @@ void require_vector_aligned(const Tensor& tensor, const char* name) {
     }
 }
 
-detail::KVCacheAppendPrefixPlan validate_inputs(const Tensor& k, const Tensor& v,
-                                                const Tensor& positions, const Tensor& counts,
-                                                const Tensor& selectors,
-                                                KVCacheAppendPrefixExecutionEnvelope envelope,
-                                                std::int32_t head_dim) {
+detail::KVCacheAppendPrefixPlan
+validate_inputs(const Tensor& k, const Tensor& v, const Tensor& positions, const Tensor& counts,
+                const Tensor& selectors, KVCacheAppendPrefixExecutionEnvelope envelope,
+                std::int32_t head_dim, std::int32_t kv_heads = kKVHeads) {
     if (k.dtype != DType::BF16 || v.dtype != DType::BF16) {
         throw std::invalid_argument("kv_cache_append_prefix: k/v must be BF16");
     }
@@ -101,8 +100,8 @@ detail::KVCacheAppendPrefixPlan validate_inputs(const Tensor& k, const Tensor& v
     if (batch < 1 || batch > 8) {
         throw std::invalid_argument("kv_cache_append_prefix: B must be 1..8");
     }
-    require_shape(k, head_dim, kKVHeads, tokens, batch, kPrefixAppendOp, "k");
-    require_shape(v, head_dim, kKVHeads, tokens, batch, kPrefixAppendOp, "v");
+    require_shape(k, head_dim, kv_heads, tokens, batch, kPrefixAppendOp, "k");
+    require_shape(v, head_dim, kv_heads, tokens, batch, kPrefixAppendOp, "v");
     require_shape(positions, tokens, batch, 1, 1, kPrefixAppendOp, "positions");
     require_shape(counts, batch, 1, 1, 1, kPrefixAppendOp, "counts");
     require_shape(selectors, batch, 1, 1, 1, kPrefixAppendOp, "selectors");
@@ -168,12 +167,15 @@ void validate_paged_cache(const PagedKVBatchLayerView& cache,
 
 void validate_cyclic_cache(const CyclicKVCacheLayerView& cache,
                            KVCacheAppendPrefixExecutionEnvelope envelope) {
-    // The cyclic profiles: D=128 (the Qwen, Gemma 4 and Muse drafters, BF16 or Int8Group64) and
-    // D=64 (gpt-oss's, BF16).
+    // The cyclic profiles: D=128 with 8 heads (the Qwen, Gemma 4 and Muse drafters, BF16 or
+    // Int8Group64), D=128 with 2 heads (Qwen4's DFlash2 drafter, BF16) and D=64 with 8 (gpt-oss's,
+    // BF16).
     const bool registered_capacity = cache.capacity == 2048 || cache.capacity == 4096;
     const std::int32_t d           = cache.head_dim;
-    if (cache.num_kv_heads != kKVHeads || (d != kHeadDim && (d != kHalfHeadDim || cache.int8)) ||
-        !registered_capacity || cache.padded_capacity < cache.capacity ||
+    const bool two_heads           = cache.num_kv_heads == 2 && d == kHeadDim && !cache.int8;
+    if ((cache.num_kv_heads != kKVHeads && !two_heads) ||
+        (d != kHeadDim && (d != kHalfHeadDim || cache.int8)) || !registered_capacity ||
+        cache.padded_capacity < cache.capacity ||
         cache.padded_capacity >
             static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
         envelope.max_count > cache.capacity) {
@@ -184,8 +186,8 @@ void validate_cyclic_cache(const CyclicKVCacheLayerView& cache,
     const DType k_dtype    = cache.int8 ? DType::I8 : DType::BF16;
     const DType v_dtype    = cache.int8 ? DType::I8 : DType::FP16;
     if (cache.k.dtype != k_dtype || cache.v.dtype != v_dtype || cache.k.ne[0] != row ||
-        cache.k.ne[1] != padded || cache.k.ne[2] != kKVHeads || cache.v.ne[0] != row ||
-        cache.v.ne[1] != padded || cache.v.ne[2] != kKVHeads ||
+        cache.k.ne[1] != padded || cache.k.ne[2] != cache.num_kv_heads || cache.v.ne[0] != row ||
+        cache.v.ne[1] != padded || cache.v.ne[2] != cache.num_kv_heads ||
         cache.v.ne[3] != cache.lane_capacity || cache.lane_capacity <= 0 ||
         cache.k.ne[3] != cache.lane_capacity) {
         throw std::invalid_argument("kv_cache_append_prefix: invalid cyclic cache tensors");
@@ -244,7 +246,8 @@ void kv_cache_append_prefix(const Tensor& k, const Tensor& v, const Tensor& posi
                             KVCacheAppendPrefixExecutionEnvelope envelope,
                             CyclicKVCacheLayerView cache, cudaStream_t stream) {
     validate_cyclic_cache(cache, envelope);
-    const auto plan = validate_inputs(k, v, positions, counts, lanes, envelope, cache.head_dim);
+    const auto plan = validate_inputs(k, v, positions, counts, lanes, envelope, cache.head_dim,
+                                      cache.num_kv_heads);
     detail::kv_cache_append_prefix_launch(k, v, positions, counts, lanes, cache, plan, stream);
 }
 

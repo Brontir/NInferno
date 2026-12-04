@@ -177,8 +177,15 @@ std::int32_t state_image_slots(const SequencePlanImpl& plan, const char* not_nor
 bool dflash_local_int8(std::int64_t head_dim, bool dflash2) { return head_dim == 128 && !dflash2; }
 
 // ---- Qwen 3.5 / 3.6: the paged KV of the full layers and the MTP layer, GatedDeltaNet states and
-// their replay records, a DFlash drafter's ring and pool.
+// their replay records, a DFlash drafter's ring and pool. Qwen4 adds a QSA indexer plane to every
+// attention layer's pages (the MTP layer's too), the PLE convolution's history to every
+// StateImage slot, and the hyper-connection residual to the Program's buffers.
 PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl& plan) {
+    const bool qwen4 = shape.family == StateFamily::Qwen4;
+    if (qwen4 && (shape.indexer_width <= 0 || shape.hc_streams < 2 ||
+                  (shape.ple_conv_channels != 0) != (shape.ple_conv_rows != 0))) {
+        throw std::invalid_argument("Qwen4 state geometry is invalid");
+    }
     if (!plan.context_cache.device_state_slots) {
         throw std::logic_error("Qwen3.5 context cache options are not normalized");
     }
@@ -220,6 +227,7 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
                      .kv_table_rows             = static_cast<std::int32_t>(plan.max_concurrency),
                      .text_physical_page_groups = physical_pages,
                      .mtp_physical_page_groups  = mtp_physical_pages,
+                     .indexer_width             = qwen4 ? shape.indexer_width : 0,
                  });
     qwen3_5::StateImageSpec state_image_spec{
         .linear =
@@ -237,6 +245,10 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
             },
         .hidden = shape.hidden,
     };
+    if (qwen4 && shape.ple_conv_channels != 0) {
+        state_image_spec.history = qwen3_5::HistoryPlaneSpec{.channels = shape.ple_conv_channels,
+                                                             .rows     = shape.ple_conv_rows};
+    }
     if (plan.features.masked_draft()) {
         const DrafterStateShape& draft = drafter_of(shape);
         state_image_spec.dflash_local  = qwen3_5::DFlashLocalStateSpec{
@@ -273,6 +285,7 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
                                         drafter_int8 ? KvCacheStorage::Int8Group64
                                                                   : KvCacheStorage::BFloat16);
     }
+    // Qwen4's hyper-connection residual pair lives in the workspace arena (workspace_plan.cpp).
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
     out.kv_payload_bytes =
         out.decoder.kv_payload_bytes() + (out.dflash ? out.dflash->kv_payload_bytes() : 0);
@@ -546,6 +559,7 @@ PersistentLayout inkling2_layout(const StateShape& shape, const SequencePlanImpl
 PersistentLayout plan_persistent_layout(const StateShape& shape, const SequencePlanImpl& plan) {
     switch (shape.family) {
     case StateFamily::Qwen35:
+    case StateFamily::Qwen4:
         return qwen3_5_layout(shape, plan);
     case StateFamily::DenseDecoder:
         return dense_layout(shape, plan);
@@ -576,6 +590,21 @@ void validate_ring_decoder_storage(const EngineOptions& options, std::string_vie
 void validate_state_storage(const StateShape& shape, const EngineOptions& options) {
     switch (shape.family) {
     case StateFamily::Qwen35:
+    case StateFamily::Qwen4:
+        // Qwen4's QSA attention (ninferno/ops/qwen4_qsa.h) reads BF16, INT8 groups and FP8 rows.
+        if (shape.family == StateFamily::Qwen4 && options.kv_cache != KvCacheStorage::BFloat16 &&
+            options.kv_cache != KvCacheStorage::Int8Group64 &&
+            options.kv_cache != KvCacheStorage::Fp8E4M3Row256) {
+            throw std::invalid_argument(
+                "Qwen4 keeps keys and values in BF16, INT8 or FP8 (--kv-dtype bf16|int8|fp8)");
+        }
+        // The BF16 QSA prefill past the dense context has no invariant form
+        // (qwen4_qsa_masked_attention): --activations exact takes the 8-bit codecs.
+        if (shape.family == StateFamily::Qwen4 && options.kv_cache == KvCacheStorage::BFloat16 &&
+            options.activations == ActivationMode::Exact) {
+            throw std::invalid_argument("Qwen4 under --activations exact keeps keys and values in "
+                                        "INT8 or FP8 (--kv-dtype int8|fp8)");
+        }
         if (options.sliding_kv_cache != KvCacheStorage::BFloat16) {
             throw std::invalid_argument(
                 "Qwen 3.5 has no sliding-window layers (--sliding-kv-dtype is for their rings)");

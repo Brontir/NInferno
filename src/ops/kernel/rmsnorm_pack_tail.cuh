@@ -8,11 +8,10 @@
 
 namespace ninferno::ops {
 
-inline constexpr int kRmsnormPackTailRows        = 5120;
-inline constexpr int kRmsnormPackTailPairsPerRow = kRmsnormPackTailRows / 2;
-inline constexpr float kRmsnormPackTailEps       = 1.0e-6F;
+inline constexpr float kRmsnormPackTailEps = 1.0e-6F;
 
-template <int kBlock>
+// kRows: the target width, 5120 (Qwen3.8 27B) or 2048 (Qwen4-35B-A3B, Qwen3.6-35B-A3B).
+template <int kBlock, int kRows>
 __device__ __forceinline__ float rmsnorm_pack_tail_inverse(float local_sum, float* warp_sums,
                                                            float* inverse) {
     constexpr int kWarps = kBlock / kWarpSize;
@@ -25,20 +24,19 @@ __device__ __forceinline__ float rmsnorm_pack_tail_inverse(float local_sum, floa
     if (warp == 0) {
         float block_sum = lane < kWarps ? warp_sums[lane] : 0.0F;
         block_sum       = warp_reduce_sum(block_sum);
-        if (lane == 0) {
-            *inverse = rsqrtf(block_sum * (1.0F / kRmsnormPackTailRows) + kRmsnormPackTailEps);
-        }
+        if (lane == 0) { *inverse = rsqrtf(block_sum * (1.0F / kRows) + kRmsnormPackTailEps); }
     }
     __syncthreads();
     return *inverse;
 }
 
 // Grid x selects a mask column, grid y its request. Anchor columns are never read.
-template <int kBlock>
+template <int kBlock, int kRows>
 __global__ __launch_bounds__(kBlock) void rmsnorm_pack_tail_kernel(
     const __nv_bfloat162* __restrict__ input, const __nv_bfloat162* __restrict__ weight,
     __nv_bfloat162* __restrict__ output, int width) {
-    constexpr int kPairsPerThread = kRmsnormPackTailPairsPerRow / kBlock;
+    constexpr int kRmsnormPackTailPairsPerRow = kRows / 2;
+    constexpr int kPairsPerThread             = kRmsnormPackTailPairsPerRow / kBlock;
     static_assert(kRmsnormPackTailPairsPerRow % kBlock == 0);
 
     const int tail  = static_cast<int>(blockIdx.x);
@@ -62,7 +60,7 @@ __global__ __launch_bounds__(kBlock) void rmsnorm_pack_tail_kernel(
 
     __shared__ float warp_sums[kBlock / kWarpSize];
     __shared__ float inverse;
-    const float inv = rmsnorm_pack_tail_inverse<kBlock>(local_sum, warp_sums, &inverse);
+    const float inv = rmsnorm_pack_tail_inverse<kBlock, kRows>(local_sum, warp_sums, &inverse);
 
 #pragma unroll
     for (int item = 0; item < kPairsPerThread; ++item) {

@@ -979,6 +979,27 @@ int main() {
         const auto plain_labels = sp::round_cost_estimate(pair, rtx4060ti);
         expect(plain_labels.known && plain_labels.cost.at("mtp:3") == lab.cost.at("mtp:3"),
                "a configuration without +head was measured with the full head");
+        // A start whose artifact serves MTP through its head drafts every MTP round through it:
+        // where the lab measured the "+head" twin, the full-head label (its acceptance the full
+        // head's) is left out. Qwen4's sibling quantizations took mtp:3 over the measured
+        // mtp:2+head when both were priced at the start's head rows.
+        {
+            const auto& q4 = pair_of("unsloth/Qwen4-35B-A3B-GGUF", "ad102:128sm");
+            const sp::ProposalRows head{{{"mtp", 57344}}};
+            const auto with    = sp::round_cost_estimate(q4, rtx4060ti, &head);
+            const auto without = sp::round_cost_estimate(q4, rtx4060ti);
+            expect(with.known && without.known && !with.cost.contains("mtp:2") &&
+                       !with.cost.contains("mtp:3") && with.cost.contains("mtp:2+head") &&
+                       without.cost.contains("mtp:2") && without.cost.contains("mtp:2+head"),
+                   "a start with the head prices only the +head twins it runs");
+            sp::SelectOptions headed;
+            headed.proposal_rows = head;
+            const sp::Profile p  = sp::profile_for_target({&q4}, "sm89", headed, &rtx4060ti);
+            expect(p.overall.config.proposal_head && p.thinking.config.proposal_head &&
+                       p.non_thinking.config.proposal_head,
+                   "a Qwen4 sibling start with the head takes a measured +head choice, got " +
+                       p.overall.config.label());
+        }
         // An artifact's rows: its proposal head where a Use binds it to the drafter, MTP its
         // own prefix (drafter_rows), DFlash all of them; DFlash2 none (the whole domain).
         namespace art = ninferno::artifact;
@@ -1352,6 +1373,66 @@ int main() {
         expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
                "each count within the bound before: plain from three (" +
                    sp::load_label(sp::facts_load(p)) + ")");
+    }
+    // One configuration for every request (facts_load_one: no per-request choice): a thinking
+    // mtp:3 (x2.5 on the thinking section, x1.25 on the answers) beside a non-thinking mtp:1
+    // (x1.538 on the answers, x1.667 thinking). facts_load lets each run its own depth: under 3
+    // the non-thinking one still runs 1, so 3 (thinking 2.5 x 0.8 = 2). Run for every request,
+    // mtp:3 drafts the answers too: under 3 they gain 1.25 x 0.8 = 1 (no gain), under 1
+    // 1.538 x 0.9, so the bound is 1 (#1350: the 5090 35B ran dflash:7 where depth 3 gained).
+    {
+        sp::Profile p;
+        p.thinking.config          = sp::SpecConfig::parse("mtp:3");
+        p.thinking.tok_s           = 2.5;
+        p.thinking.plain_tok_s     = 1.0;
+        p.non_thinking.config      = sp::SpecConfig::parse("mtp:1");
+        p.non_thinking.tok_s       = 1.0 / 0.65;
+        p.non_thinking.plain_tok_s = 1.0;
+        for (const char* family : {"math", "code", "prose", "thinking"}) {
+            const bool thinking = std::string(family) == "thinking";
+            p.measurements.push_back({.family = family, .tokens = 100, .seconds = 1.0});
+            p.measurements.push_back({.config  = p.thinking.config,
+                                      .family  = family,
+                                      .tokens  = 100,
+                                      .seconds = thinking ? 0.4 : 0.8});
+            p.measurements.push_back({.config  = p.non_thinking.config,
+                                      .family  = family,
+                                      .tokens  = 100,
+                                      .seconds = thinking ? 0.6 : 0.65});
+        }
+        p.joint_scale["mtp:1"] = {{2, 0.9}};
+        p.joint_scale["mtp:3"] = {{2, 0.8}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:3,3:0",
+               "each choice at its own depth: 3 (" + sp::load_label(sp::facts_load(p)) + ")");
+        const auto one = sp::facts_load_one(p, p.thinking, true);
+        expect(one && sp::load_label(*one) == "2:1,3:0",
+               "one configuration for every request, judged on the answers too: 1 (" +
+                   (one ? sp::load_label(*one) : std::string("none")) + ")");
+        sp::Choice unmeasured;
+        unmeasured.config = sp::SpecConfig::parse("mtp:2");
+        expect(!sp::facts_load_one(p, unmeasured, true),
+               "a configuration measured on no section: none");
+        // A server without thinking: one group, the answers (mtp:1 there: 1.538 x 0.9).
+        const auto answers = sp::facts_load_one(p, p.non_thinking, false);
+        expect(answers && sp::load_label(*answers) == "2:1,3:0",
+               "the answers alone: 1 (" + (answers ? sp::load_label(*answers) : "none") + ")");
+        // The thinking group alone decides nothing when the server does not think: a profile
+        // measured on the thinking section only gives no table without thinking.
+        sp::Profile only = p;
+        std::erase_if(only.measurements,
+                      [](const sp::Measurement& m) { return m.family != "thinking"; });
+        expect(!sp::facts_load_one(only, only.thinking, false) &&
+                   sp::facts_load_one(only, only.thinking, true),
+               "thinking off: the thinking section is no group of the server's");
+        // The worst group vetoes a depth: with depth 1's price at 0.6 the answers lose under 1
+        // (1.538 x 0.6) and under 3 (1.25 x 0.8 = 1), so plain from two streams although the
+        // thinking section gains under 3 (2.5 x 0.8).
+        sp::Profile veto          = p;
+        veto.joint_scale["mtp:1"] = {{2, 0.6}};
+        const auto vetoed         = sp::facts_load_one(veto, veto.thinking, true);
+        expect(vetoed && sp::load_label(*vetoed) == "2:0",
+               "a depth any group loses at is not run: plain (" +
+                   (vetoed ? sp::load_label(*vetoed) : "none") + ")");
     }
     // The table bounds the choices the Engine runs: the served ones where the profile has them,
     // not the fit fallback (#713: it runs under a table of its own). The profile chose mtp:3 (x2,

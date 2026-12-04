@@ -345,9 +345,11 @@ void ProgramImpl::prepare_graphs() {
         }
     };
     const auto execution_core = [&](const GdnReplayRecords* records) {
-        return execution::ExecutionCore{
-            device,         model,         work,     *state_images, records,     io,
-            prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load};
+        return execution::ExecutionCore{device,           model,         work,
+                                        *state_images,    records,       io,
+                                        prefill_hidden,   prefill_chunk, capacity,
+                                        proposal_head,    draft_width,   &speculation_load,
+                                        qwen4_state.get()};
     };
     const auto representative_for = [&](std::uint32_t drafts) {
         return [&, drafts](std::uint32_t frontier, std::uint32_t batch_size) {

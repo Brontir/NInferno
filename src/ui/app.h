@@ -407,6 +407,10 @@ private:
     std::map<std::string, std::uint64_t> tables_generation_; // by hub key
     // A table read that failed (the network): not tried again for a minute.
     std::map<std::string, std::chrono::steady_clock::time_point> gguf_failed_;
+    // The bytes a quantization's header read needed (its metadata and tensor table), by hub key:
+    // the repository's next quantizations are read at that size first (their metadata is the
+    // same tokenizer and tensor names), not 8 MiB then 32 MiB (Qwen4's is 10.5 MiB).
+    std::map<std::string, std::uint64_t> gguf_head_bytes_;
     // hub_key -> the plan facts kv_json read with it (product/plan/plan_facts.h)
     std::map<std::string, product::PlanSourceFacts> plan_facts_;
     // plan_json's documents by their inputs (the listing and the GPU's facts do not change;

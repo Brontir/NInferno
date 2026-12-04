@@ -34,3 +34,8 @@ set_tests_properties(
 ninferno_add_test(ninferno_artifact_routed_experts_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_routed_experts.cpp"
   LIBRARIES ninferno_artifact)
+
+# The RAM check before a host-placed table is pinned (#1373). No GPU.
+ninferno_add_test(ninferno_artifact_mapped_host_fit_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mapped_host_fit.cpp"
+  LIBRARIES ninferno_artifact)

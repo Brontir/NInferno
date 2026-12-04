@@ -43,6 +43,15 @@ struct KvRingSpec {
     friend bool operator==(const KvRingSpec&, const KvRingSpec&) = default;
 };
 
+// One FP32 history plane [channels, rows] a slot: the inputs a dilated causal convolution still
+// reads (Qwen4's PLE convolution: hc x hidden channels, (taps - 1) x dilation rows, oldest first).
+struct HistoryPlaneSpec {
+    std::int32_t channels = 0;
+    std::int32_t rows     = 0;
+
+    friend bool operator==(const HistoryPlaneSpec&, const HistoryPlaneSpec&) = default;
+};
+
 // linear.slot_count is the pool's slot count; linear.layers == 0 means the family keeps no linear
 // attention state.
 struct StateImageSpec {
@@ -50,6 +59,7 @@ struct StateImageSpec {
     std::int32_t hidden = 0;
     std::optional<DFlashLocalStateSpec> dflash_local;
     std::vector<KvRingSpec> rings;
+    std::optional<HistoryPlaneSpec> history;
 };
 
 struct KvRingHostLayout {
@@ -83,6 +93,7 @@ struct StateImageHostLayout {
     std::optional<LayoutRegion> dflash_local_v;
     std::size_t dflash_local_layer_bytes = 0;
     std::vector<KvRingHostLayout> rings;
+    std::optional<LayoutRegion> history;
     std::size_t image_bytes = 0;
 };
 
@@ -91,6 +102,8 @@ struct StateImageDeviceLayout {
     TensorRegion continuation_hidden;
     std::optional<CyclicKVCacheLayout> dflash_local;
     std::vector<KvRingDeviceLayout> rings;
+    // The history plane [channels, rows, slots] (StateImageSpec::history).
+    std::optional<TensorRegion> history;
     StateImageHostLayout host;
 };
 
@@ -207,6 +220,9 @@ public:
     [[nodiscard]] CyclicKVCache* dflash_local() noexcept;
     [[nodiscard]] const CyclicKVCache* dflash_local() const noexcept;
 
+    // The history plane [channels, rows, slots] (FP32), empty without one.
+    [[nodiscard]] const Tensor& history() const noexcept { return history_; }
+
     [[nodiscard]] const StateImageHostLayout& host_layout() const noexcept { return host_layout_; }
 
     void zero_slot(std::int32_t slot, cudaStream_t stream);
@@ -245,6 +261,7 @@ private:
     Tensor continuation_hidden_;
     std::optional<CyclicKVCache> dflash_local_;
     std::vector<RingGroup> rings_;
+    Tensor history_;
     StateImageHostLayout host_layout_;
 };
 

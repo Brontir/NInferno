@@ -67,6 +67,7 @@ void validate_target_options(const execution::Parameters& parameters, DeviceCont
         options.max_context > parameters.model.config().draft->position_capacity()) {
         throw std::invalid_argument("max_context exceeds the selected draft position capacity");
     }
+    require_qwen4_kernel_geometry(parameters.model.config().text);
     validate_state_storage(
         qwen3_5_state_shape(parameters.model.config(),
                             dimension(parameters.model.resources().public_token_count)),
@@ -83,15 +84,19 @@ void validate_target_options(const execution::Parameters& parameters, DeviceCont
             throw std::invalid_argument(
                 "selected masked draft backend is not supported by this target");
         }
-        // The DFlash2 kernels (the dynamic grouped convolution, the packed tail norm) are built for
-        // a 5120-wide target in groups of 16: another would plan here and fail at warm-up.
+        // The DFlash2 kernels (the dynamic grouped convolution, the packed tail norm) are
+        // registered for a 5120-wide (Qwen3.8 27B) or 2048-wide (Qwen4-35B-A3B, Qwen3.6-35B-A3B)
+        // target, groups of 16 channels and two taps: another would plan here and fail at warm-up.
         const auto& extra = parameters.model.config().draft->dflash2;
         const std::uint64_t hidden = parameters.model.config().text.hidden_size;
-        if (extra && (hidden != 5120 || extra->conv_group_size != 16)) {
+        if (extra && ((hidden != 5120 && hidden != 2048) || extra->conv_group_size != 16 ||
+                      extra->conv_kernel_size != 2)) {
             throw std::invalid_argument(
-                "this DFlash2 drafter runs on a 5120-wide target in groups of 16 (Qwen3.8 27B); "
-                "this target is " + std::to_string(hidden) + " wide: serve it with --spec mtp or "
-                "--spec none");
+                "this DFlash2 drafter needs a 5120- or 2048-wide target, groups of 16 and two "
+                "taps; this target is " +
+                std::to_string(hidden) +
+                " wide: serve it with --spec "
+                "mtp or --spec none");
         }
     }
     // The runtime's routes issue BF16, FP8 (.kind::f8f6f4) and NVFP4 (.kind::mxf4nvf4) mma.sync,
@@ -276,6 +281,22 @@ StateShape qwen3_5_state_shape(const qwen3_5::Config& config, std::int32_t publi
         out.key_dim     = dimension(text.gdn->linear_key_head_dim);
         out.conv_kernel = dimension(text.gdn->linear_conv_kernel_dim);
     }
+    if (text.qwen4) {
+        // As the plan without the weights (product/plan/plan_facts.cpp): the indexer plane, the
+        // PLE convolution history, the hyper-connection streams.
+        const auto& q = *text.qwen4;
+        out.family    = StateFamily::Qwen4;
+        // The hidden the program carries (prefill, rounds, continuation): the whole residual.
+        out.hidden = dimension(q.hc.residual_width(text.hidden_size));
+        // C's pooled plane (ninferno/ops/qwen4_qsa.h): a cell holds 1 / compress_ratio of a
+        // pooled key (a 64-cell page: 16 pools x 128); the open pool's raw keys live in the tail.
+        out.indexer_width = dimension(q.indexer.head_dim / q.indexer.compress_ratio);
+        out.hc_streams    = dimension(q.hc.count);
+        // The per-slot state plane: the PLE convolution history (none without PLE), then one aux
+        // row for the n-gram token history and the QSA tails (execution/qwen4.h).
+        out.ple_conv_channels = dimension(q.hc.residual_width(text.hidden_size));
+        out.ple_conv_rows     = dimension((q.ple ? q.ple->conv_history() : 0) + 1);
+    }
     if (config.draft) {
         const DraftConfig& draft = *config.draft;
         const std::int32_t features =
@@ -299,9 +320,10 @@ WorkspacePlan prepared_workspace_plan(const qwen3_5::Config& config, std::int32_
                                       const SequencePlanImpl& plan) {
     // The text, MTP, proposal and drafter arenas over the prepared forms (workspace_plan.h), then
     // the Vision encoder's region above them.
-    WorkspacePlan out = build_workspace_plan(
-        workspace_inputs(config, public_tokens, forms.text, forms.mtp, forms.proposal, forms.draft),
-        plan);
+    WorkspacePlan out =
+        build_workspace_plan(workspace_inputs(config, public_tokens, forms.text, forms.mtp,
+                                              forms.proposal, forms.draft, forms.qwen4),
+                             plan);
     if (plan.features.vision) {
         if (!config.vision || !forms.vision) {
             throw std::invalid_argument("workspace inputs: a Vision plan without the encoder");

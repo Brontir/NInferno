@@ -1,6 +1,7 @@
 #pragma once
 
 #include "models/load_options.h"
+#include "models/qwen3_5/qwen4_config.h"
 #include "models/registry.h"
 
 #include <array>
@@ -103,6 +104,8 @@ struct TextConfig {
     std::optional<RopeConfig> rope_parameters;
     std::optional<GdnConfig> gdn;
     std::variant<DenseConfig, MoeConfig> ffn;
+    // Qwen4 (Architecture::Qwen4Moe): hyper-connections, the QSA indexer, PLE; none otherwise.
+    std::optional<Qwen4TextConfig> qwen4;
 };
 
 struct VisionConfig {
@@ -141,6 +144,9 @@ struct DraftConfig {
     std::vector<std::uint32_t> target_layer_ids;
     std::uint32_t mask_token_id = 0;
     std::optional<DFlash2Config> dflash2;
+    // is_causal: the draft block attends causally (row i sees block rows j <= i; Qwen4's DFlash2
+    // drafter), else bidirectionally. Its sliding layers only (the full-layer ops are symmetric).
+    bool causal_block = false;
 
     [[nodiscard]] std::uint32_t local_layer_count() const noexcept {
         return static_cast<std::uint32_t>(std::count(layer_types.begin(), layer_types.end(),
@@ -175,5 +181,12 @@ struct Config {
 };
 
 [[nodiscard]] Config parse_config(const artifact::Directory& directory, const LoadOptions& options);
+
+// The geometry the Qwen4 kernels are built for (hidden 2048, attention 256 x 16/2, 4 x 256
+// hyper-connections, the 4 x 128 indexer keeping 2048 keys in pools of 4, PLE trigrams of 8 heads
+// x 128 with a 4-tap conv). The config parse admits more (the converter's synthetic models are
+// smaller); an engine refuses anything else at start, naming the field and the value it needs,
+// instead of running it wrong.
+void require_qwen4_kernel_geometry(const TextConfig& text);
 
 } // namespace ninferno::models::qwen3_5

@@ -642,6 +642,24 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
         if (!r.load.empty() && served && !served->load_basis.empty()) {
             r.load_basis = served->load_basis;
         }
+        // Which table that is (#1350), of the step served last (the profile's choice, a fit
+        // fallback, a shallower draft, the MTP head): a one-configuration table comes only from
+        // the profile's choice (served_load), so its gains are the resolved profile's.
+        if (ask.automatic && served) {
+            const bool one = served->load_one_configuration;
+            r.load_rule    = one ? "one_configuration" : "per_choice";
+            if (one && subject != nullptr && subject->resolved) {
+                const spec::Profile& profile = subject->resolved->profile;
+                for (const bool group : {true, false}) {
+                    if (group && !ask.thinking) { continue; }
+                    for (const auto& [label, by_streams] : profile.joint_scale) {
+                        const auto gain =
+                            spec::measured_gain(profile, spec::SpecConfig::parse(label), group);
+                        if (gain) { r.section_gains[group ? "thinking" : "answer"][label] = *gain; }
+                    }
+                }
+            }
+        }
         r.depth_at_concurrency = depth_at(r.engine, concurrency);
     }
     return out;
@@ -696,6 +714,8 @@ Json to_json(const SpeculationReport& r) {
             // on the lab board's rates would sit beside a table it did not produce.
             {"joint_scale", r.load_basis == "facts" ? joint_scale : Json::object()},
             {"gains", r.load_basis == "facts" ? Json(r.gains) : Json::object()},
+            {"load_rule", r.load_basis == "facts" ? Json(r.load_rule) : Json(nullptr)},
+            {"section_gains", r.load_basis == "facts" ? Json(r.section_gains) : Json::object()},
             {"by_thinking", r.with_thinking && r.without_thinking
                                 ? Json{{"thinking",
                                         {{"config", r.with_thinking->label},

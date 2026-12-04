@@ -721,7 +721,12 @@ void check_drafter(const DrafterTarget& target, const Json& config,
     } else if (d.decl.kind == "dflash" || d.decl.kind == "dflash2") {
         expect("hidden_size", spec::json_unsigned(config, "hidden_size"),
                target.geometry.hidden_size);
-        if (config.contains("num_target_layers") || (d.decl.gguf.empty() && !d.taps_only)) {
+        // A null num_target_layers (Qwen4's DFlash2 drafter) is unrecorded: the entry's geometry
+        // and the taps are checked instead.
+        const bool null_layers =
+            config.contains("num_target_layers") && config["num_target_layers"].is_null();
+        if ((config.contains("num_target_layers") && !null_layers) ||
+            (d.decl.gguf.empty() && !d.taps_only && !null_layers)) {
             expect("num_target_layers", spec::json_unsigned(config, "num_target_layers"),
                    target.geometry.num_hidden_layers);
         } else if (d.taps_only) {
@@ -729,10 +734,12 @@ void check_drafter(const DrafterTarget& target, const Json& config,
         } else if (d.entry_geometry.num_hidden_layers != 0) {
             // llama.cpp's DFlash GGUF records the taps only: the target has the layers of the
             // model the registry entry publishes the drafter for (the taps are checked below).
-            expect("num_target_layers unrecorded (a GGUF drafter): the entry's num_hidden_layers",
+            expect("num_target_layers unrecorded (a GGUF drafter, or null): the entry's "
+                   "num_hidden_layers",
                    d.entry_geometry.num_hidden_layers, target.geometry.num_hidden_layers);
         } else {
-            fail("num_target_layers unrecorded (a GGUF drafter) and no entry geometry to check");
+            fail("num_target_layers unrecorded (a GGUF drafter, or null) and no entry geometry to "
+                 "check");
         }
         const auto draft = config.value("dflash_config", Json::object());
         const auto taps  = draft.contains("target_layer_ids")

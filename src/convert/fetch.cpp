@@ -1119,9 +1119,14 @@ std::vector<RemoteFile> choose_files(const Listing& listing, const FetchOptions&
         if (name.ends_with(".safetensors")) { safetensors.push_back(&file); }
         if (name.ends_with(".gguf") && !gguf_auxiliary_file(name)) { ggufs.push_back(&file); }
     }
+    // The front-end files, and the tokenizers-library ones a checkpoint keeps beside its own
+    // tokenizer in tokenizer-compat/ (Qwen/Qwen4-35B-A3B-FP8: convert/qwen4.cpp reads them).
     const auto add_frontend = [&] {
         for (const auto& file : listing.files) {
-            if (std::find(std::begin(kFrontend), std::end(kFrontend), file.path) !=
+            const std::string_view compat = "tokenizer-compat/";
+            const std::string name =
+                file.path.starts_with(compat) ? file.path.substr(compat.size()) : file.path;
+            if (std::find(std::begin(kFrontend), std::end(kFrontend), name) !=
                 std::end(kFrontend)) {
                 out.push_back(file);
             }

@@ -165,6 +165,13 @@ using SourcePtr = std::shared_ptr<const Source>;
                                            std::vector<SourcePtr> divisor_group = {});
 // _scaled_source: values of `source` times a binary32 constant.
 [[nodiscard]] SourcePtr scaled_source(SourcePtr source, float factor);
+// Values of `source` plus a binary32 constant (a zero-centred RMSNorm gamma folded to 1 + w).
+[[nodiscard]] SourcePtr offset_source(SourcePtr source, float add);
+// The rows of FP8 E4M3 matrices [rows_i, k] stacked in order, each code times one `scale`
+// (Qwen4's n-gram table, published as 128 shards under one scale), as binary32 values.
+[[nodiscard]] SourcePtr fp8_stacked_source(const Checkpoint& checkpoint,
+                                           std::vector<std::string> shards, float scale,
+                                           Shape shape);
 
 // Mxfp4: the checkpoint's MXFP4 words kept unchanged as the engine's mxfp4 format.
 enum class MatrixFormat { Auto, Nvfp4, Fp8Row, Mxfp4 };

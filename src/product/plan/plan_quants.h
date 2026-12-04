@@ -100,6 +100,9 @@ struct QuantListing {
     std::uint64_t head_bytes = 0;
     // A GGUF's own tensor table when its header was read (nullopt: the file size stands).
     std::optional<GgufTensorTable> table;
+    // A split GGUF's last part's bytes (0: one file): Qwen4's per-layer token table where the
+    // model has one (with_host_table).
+    std::uint64_t last_part_bytes = 0;
 };
 
 

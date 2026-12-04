@@ -114,7 +114,14 @@ bool fused_q8(const Weight& weight) {
 }
 
 // FUSION-SITE: drafter_context_kv
-bool fused_context(const DraftParameters& draft) {
+// context_kv_materialize is registered for the 27B / 35B drafters' geometry only (D128, 8 KV heads
+// over a 5120-wide context; ninferno/ops/context_kv_materialize.h): another drafter (Qwen4's
+// DFlash2, 2 KV heads over 2048) takes the per-layer path whatever its weights' format.
+bool fused_context(const DraftParameters& draft, const DraftConfig& config,
+                   const TextConfig& target) {
+    if (config.attention.head_dim != 128 || config.attention.num_key_value_heads != 8 ||
+        target.hidden_size != 5120)
+        return false;
     return std::all_of(draft.layers.begin(), draft.layers.end(), [](const auto& layer) {
         return fused_q8(layer.context_key.weight) && fused_q8(layer.context_value.weight);
     });
@@ -192,8 +199,8 @@ void append_context_impl(Context& state, const Tensor& features, const Tensor& p
         // path, whose append encodes.
         const bool int8_ring = config.dflash2 && dflash_state(state).local_layer(0).int8;
         if (config.dflash2 &&
-            (int8_ring ||
-             !fused_context(*qwen3_5::detail::qwen_parameters(state.execution).draft))) {
+            (int8_ring || !fused_context(*qwen3_5::detail::qwen_parameters(state.execution).draft,
+                                         config, target))) {
             // Every DFlash2 layer is local and the context holds only the local window: per layer
             // K/V projections, the key norm and RoPE, appended to the layer's cyclic cache.
             const Tensor local_positions =
@@ -326,7 +333,7 @@ void prepare_dynamic_branch(ExecutionCore& execution, const Tensor& residual, co
     const int width = residual.ne[1], batch = residual.ne[2];
     WorkspaceArena scratch(execution.work.alloc_bytes(
         ops::rmsnorm_dynamic_grouped_conv_prepare_workspace_capacity_bytes(
-            weights.kernel_projection.weight.qtype, width, width, batch, batch)));
+            weights.kernel_projection.weight.qtype, width, width, batch, batch, residual.ne[0])));
     ops::rmsnorm_dynamic_grouped_conv_prepare(
         residual, norm, eps, weights.base_kernel, weights.kernel_projection.weight, branch.prepared,
         branch.finish_delta, scratch, execution.device.stream);
@@ -339,7 +346,7 @@ void finish_dynamic_branch(ExecutionCore& execution, const Tensor& input,
     const int width = input.ne[1], batch = input.ne[2];
     WorkspaceArena scratch(
         execution.work.alloc_bytes(ops::linear_dynamic_grouped_conv_add_workspace_capacity_bytes(
-            projection.weight.qtype, input.ne[0], width, width, batch, batch)));
+            projection.weight.qtype, input.ne[0], width, width, batch, batch, residual.ne[0])));
     ops::linear_dynamic_grouped_conv_add(input, projection.weight, weights.base_kernel,
                                          finish_delta, residual, scratch, execution.device.stream);
 }
@@ -423,7 +430,7 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
                     dimension(config.sliding_window.value_or(0)),
                     static_cast<float>(1.0 / std::sqrt(double(config.attention.head_dim))),
                     state.dflash.local_layer(static_cast<std::uint32_t>(layer_index)),
-                    envelopes.local, work, attention, stream);
+                    envelopes.local, work, attention, stream, config.causal_block);
                 finish_dynamic_branch(
                     state.execution,
                     attention.view({dimension(config.attention.query_width()), width, batch}),
@@ -592,7 +599,7 @@ void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& f
                         static_cast<float>(1.0 / std::sqrt(double(config.attention.head_dim))),
                         dflash_state(state).local_layer(config.compact_layer_index(layer)),
                         envelopes.local, state.execution.work, attention_batch,
-                        state.execution.device.stream);
+                        state.execution.device.stream, config.causal_block);
                 } else if (config.fold_window != 0) {
                     // FOLD: the full layer's window at exact positions and its far memory at one
                     // shared position (DraftConfig::fold_window).
@@ -757,6 +764,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                          state.execution.work, {}, state.execution.state_images.linear(),
                          state.execution.io, state.execution.prefill_hidden,
                          state.execution.prefill_chunk, 0, {}, &state.text_cache);
+        card.bind_qwen4_state(state.execution.qwen4_state);
         DFlashFeatureSink sink =
             batch_feature_sink_impl(state, active_lanes, valid_columns, width, batch_size);
         {

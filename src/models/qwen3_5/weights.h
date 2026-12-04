@@ -6,12 +6,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
 #include <vector>
 
 namespace ninferno::models::qwen3_5 {
+
+struct Qwen4Weights; // qwen4_weights.h
 
 struct WeightId {
     std::size_t index                          = std::numeric_limits<std::size_t>::max();
@@ -139,6 +142,9 @@ struct ModelWeights {
     std::optional<MtpWeights> mtp;
     std::optional<DraftWeights> draft;
     std::optional<ProposalWeights> proposal;
+    // Qwen4 (Architecture::Qwen4Moe): its blocks, mixers, indexer and PLE (load/qwen4.cpp). Its
+    // text.token_embedding / output_head / output_head_use are set; text.layers stays empty.
+    std::shared_ptr<const Qwen4Weights> qwen4;
 };
 
 } // namespace ninferno::models::qwen3_5

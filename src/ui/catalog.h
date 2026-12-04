@@ -162,8 +162,13 @@ using QuantPickOf = std::function<std::optional<std::string>(const std::string& 
 // without facts.
 [[nodiscard]] nlohmann::json kv_summary(const product::PlanSourceFacts* facts);
 
+// `planned_fit(source)`: the plan's fit for a source where the download size does not say it (a
+// Qwen4 quantization's engram table, its split GGUF's last part, is kept in host memory, not on
+// the card): fits | tight | no, nullopt where the size stands.
+using PlannedFit = std::function<std::optional<std::string>(const CatalogSource& source)>;
 [[nodiscard]] ModelEstimate estimate(const Catalog& catalog, const CatalogModel& model,
-                                     const TargetGpu& gpu, const SizeTable& sizes);
+                                     const TargetGpu& gpu, const SizeTable& sizes,
+                                     const PlannedFit& planned_fit = {});
 [[nodiscard]] nlohmann::json to_json(const ModelEstimate& estimate);
 
 } // namespace ninferno::ui

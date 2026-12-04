@@ -430,6 +430,59 @@ class LoopFinder(unittest.TestCase):
             sc.relocation_calls(rel("_Z6kernelv", 8) + [""] +
                                 rel("_Z6kernelv", 8, "_Z9some_helperv"))
 
+    def test_cubin_relocations(self):
+        # The sm_70 check reads the emulated-MMA call relocations from the cubins `cuobjdump -xelf`
+        # writes (kernel_facts.cubin_relocations), not from the hour-long `cuobjdump -elf` text: the
+        # same .rel.text.<function> entries, as the lines relocation_calls reads. A tiny ELF64 with
+        # a REL section of two calls, a relocation table of another section (left out) and a
+        # RELA-shaped one (24-byte entries) gives the same calls as the text of those sections.
+        import struct
+        mma = "_ZN61_INTERNAL_x_ninferno3ops16mma_s8_dp4a_callILi8EEE4int4"
+        names = [b"", b".shstrtab", b".strtab", b".symtab", b".rel.text._Z6kernelv",
+                 b".rel.nv.info._Z6kernelv", b".rel.text._Z7kernel2v", b".text._Z6kernelv"]
+        shstr = b"\0".join(names) + b"\0"
+        sh_name = [sum(len(n) + 1 for n in names[:i]) for i in range(len(names))]
+        strtab = b"\0" + mma.encode() + b"\0_Z9some_helperv\0"
+        symtab = bytes(24) + struct.pack("<IBBHQQ", 1, 0x12, 0, 0, 0, 0) + \
+            struct.pack("<IBBHQQ", 2 + len(mma), 0x12, 0, 0, 0, 0)
+        rel = struct.pack("<QQ", 0x40, 1 << 32 | 0x2B) + struct.pack("<QQ", 0x90, 1 << 32 | 0x2B)
+        rel_info = struct.pack("<QQ", 0x10, 2 << 32 | 1)
+        rela = struct.pack("<QQq", 0x20, 2 << 32 | 0x2B, 0)
+        bodies = [b"", shstr, strtab, symtab, rel, rel_info, rela, bytes(16)]
+        offsets, at = [], 64
+        for body in bodies:
+            offsets.append(at)
+            at += len(body)
+        shoff = at
+        # (type, link, entsize) per section: null, STRTAB x2, SYMTAB, REL, REL, RELA, PROGBITS
+        kinds = [(0, 0, 0), (3, 0, 0), (3, 0, 0), (2, 2, 24), (9, 3, 16), (9, 3, 16), (4, 3, 24),
+                 (1, 0, 0)]
+        header = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9) + struct.pack(
+            "<HHIQQQIHHHHHH", 2, 190, 1, 0, 0, shoff, 0, 64, 0, 0, 64, len(names), 1)
+        sections = b"".join(struct.pack("<IIQQQQIIQQ", sh_name[i], t, 0, 0, offsets[i],
+                                        len(bodies[i]), link, 0, 1, ent)
+                            for i, (t, link, ent) in enumerate(kinds))
+        cubin = header + b"".join(bodies) + sections
+        self.assertEqual(kernel_facts.cubin_relocations(cubin), [
+            (".rel.text._Z6kernelv", [(0x40, mma), (0x90, mma)]),
+            (".rel.text._Z7kernel2v", [(0x20, "_Z9some_helperv")])])
+        text = [".section .rel.text._Z6kernelv\tREL", f"0x40    {mma}    R_CUDA_ABS47_34",
+                f"0x90    {mma}    R_CUDA_ABS47_34", "", ".section .rel.nv.info._Z6kernelv\tREL",
+                "0x10    _Z9some_helperv    R_CUDA_32", "",
+                ".section .rel.text._Z7kernel2v\tRELA",
+                "0x20    _Z9some_helperv    R_CUDA_ABS47_34", ""]
+        self.assertEqual(sc.relocation_calls(kernel_facts.relocation_lines(cubin)),
+                         sc.relocation_calls(text))
+        # An engine's main image has more sections than e_shnum holds (extended numbering): the
+        # count is section 0's sh_size and the name table's index its sh_link.
+        ext_header = header[:0x3C] + struct.pack("<HH", 0, 0xFFFF)
+        ext_sections = struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, len(names), 1, 0, 0, 0) + sections[64:]
+        extended = ext_header + b"".join(bodies) + ext_sections
+        self.assertEqual(kernel_facts.cubin_relocations(extended),
+                         kernel_facts.cubin_relocations(cubin))
+        with self.assertRaises(ValueError):
+            kernel_facts.cubin_relocations(b"MZ" + bytes(62))
+
     def test_prologue_loop(self):
         # The R8 kernels' quantizer loop (#613 PR-10): a second loop, marked by F2I, counted into
         # the pro_ columns beside the dp4a loop; none where the body has no F2I loop.

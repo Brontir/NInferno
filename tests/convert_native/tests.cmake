@@ -153,6 +153,14 @@ add_test(NAME ninferno_convert_gguf_synthetic_test
 ninferno_label_tests(ninferno_convert_gguf_synthetic_test LABELS host)
 set_tests_properties(ninferno_convert_gguf_synthetic_test PROPERTIES SKIP_RETURN_CODE 77)
 
+# A Hugging Face Qwen4 checkpoint (block-scaled FP8 experts, the FP8 n-gram table in shards, the
+# tokenizer in tokenizer-compat/): the names, config and folded values of its artifact.
+add_test(NAME ninferno_convert_qwen4_synthetic_test
+  COMMAND ${NINFERNO_CONVERT_PYTHON} -B "${CMAKE_CURRENT_LIST_DIR}/synthetic_qwen4.py"
+    $<TARGET_FILE:ninferno-convert> "${PROJECT_SOURCE_DIR}")
+ninferno_label_tests(ninferno_convert_qwen4_synthetic_test LABELS host)
+set_tests_properties(ninferno_convert_qwen4_synthetic_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # llama.cpp's dflash GGUF with DFlash2's convolutions and selector (a Qwen3.5 target's dflash2
 # component) against its z-lab twin: BF16 byte for byte, Q4_0 kept as published.
 add_test(NAME ninferno_convert_gguf_dflash2_test

@@ -1,0 +1,196 @@
+#pragma once
+
+// Qwen4 sparse attention (QSA): the lightning indexer over pooled keys, the per-row top-512
+// pool selection and attention over the selected keys (docs/maintainer/qwen4-qsa.md). Each Op
+// states its mathematics per row; the FP64 oracle is tests/ops/qwen4_qsa_oracle.h.
+//
+// Rows. A call serves B sequences of W rows each, [W, B] columns. positions is device I32 [W, B]:
+// the cache ordinals (ranks) of the rows, sequential per sequence, so row i of sequence b has rank
+// r = positions[0, b] + i and positions[0, b] = L_b is the number of committed tokens before the
+// call. rope_positions is device I32 [W, B, A] (A = 1: text, A = 3: M-RoPE axes; element
+// (i, b, a) at (a * B + b) * W + i). valid_columns is device I32 [B] (V_b live rows, a prefix) or
+// an empty Tensor (every row live). table_rows is device I32 [B]: the KV block-table row and the
+// tail row of each sequence. Rows i >= V_b are inert: they read nothing, write no state and their
+// outputs are zero.
+
+#include "core/arena.h"
+#include "core/device.h"
+#include "core/paged_kv_cache.h"
+#include "core/tensor.h"
+#include "ninferno/ops/softmax_attention.h"
+
+#include <cuda_runtime.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace ninferno::ops {
+
+inline constexpr std::int32_t kQwen4QsaIndexDim     = 128; // indexer head size
+inline constexpr std::int32_t kQwen4QsaIndexHeads   = 4;   // indexer query heads
+inline constexpr std::int32_t kQwen4QsaPool         = 4;   // keys per pool (compress ratio)
+inline constexpr std::int32_t kQwen4QsaTopPools     = 512; // indexer top_k 2048 / 4
+inline constexpr std::int32_t kQwen4QsaPoolsPerPage = kPagedKVPageSize / kQwen4QsaPool;
+inline constexpr std::int32_t kQwen4QsaRotaryDim    = 64;
+/// The most rows per sequence the union-sparse attention and the per-block row masks take.
+inline constexpr std::int32_t kQwen4QsaMaxSparseRows = 16;
+
+/**
+ * Per-layer indexer state of the sequences (docs/maintainer/qwen4-qsa.md section 5).
+ *
+ * pooled: BF16 [128, 16, Nphysical]. Physical KV page g holds the pooled keys of its 16 pools:
+ * pool j of the sequence whose block table maps logical page j / 16 to g is row j % 16.
+ * block_tables: I32 [Nlogical, rows], the attention KV's tables.
+ * tail_keys: BF16 [128, 4, rows]. For table row t whose sequence has L committed tokens, slots
+ * m < L % 4 hold the raw indexer keys of ranks 4 floor(L / 4) + m; other slots are unspecified.
+ * tail_positions: I32 [A, rows], the RoPE position of rank 4 floor(L / 4) (unspecified when
+ * L % 4 == 0).
+ */
+struct Qwen4QsaIndexCache {
+    Tensor pooled;
+    Tensor block_tables;
+    Tensor tail_keys;
+    Tensor tail_positions;
+};
+
+struct Qwen4QsaRows {
+    Tensor positions;
+    Tensor rope_positions;
+    Tensor valid_columns;
+    Tensor table_rows;
+};
+
+/** The indexer's norms (FP32 [128] each) and rotation: rmsnorm epsilon and the RoPE base. */
+struct Qwen4QsaIndexNorms {
+    Tensor q_norm;
+    Tensor k_norm;
+    float eps        = 1.0e-6F;
+    float rope_theta = 0.0F;
+};
+
+/**
+ * Op: indexer queries and the pools the call completes.
+ *
+ * index_q is the indexer q_proj output, contiguous BF16 [128, 4, W, B]; index_k the k_proj output
+ * (the raw keys kr), contiguous BF16 [128, W, B]. For every live row (rank r, RoPE position p):
+ *
+ *   query[:, h, i, b] = rope(index_q[:, h, i, b] / sqrt(mean(index_q[:, h, i, b]^2) + eps)
+ *                            * q_norm, p)                                    FP32 [128, 4, W, B]
+ *
+ * and for every pool j whose last member 4j + 3 is a live row of the call (members of rank < L_b
+ * come from the tail, the others from index_k):
+ *
+ *   m = mean of the four raw keys (FP32),  n = m / sqrt(mean(m^2) + eps) * k_norm,
+ *   pooled row of pool j = BF16_RNE(rope(n, RoPE position of rank 4j)).
+ *
+ * rope turns the NeoX pairs (i, i + 32), i < 32, by p[axis] * theta^(-2i/64), axis = i % 3 for
+ * A = 3 and 0 for A = 1; dimensions 64..127 are unchanged. Inert rows get query 0. The pooled
+ * slots of the completed pools are the only cache bytes written; their pages must be
+ * materialized. CUDA Graph capturable for fixed W, B and tensor views; one launch.
+ */
+void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
+                             const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
+                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream);
+
+/**
+ * The selection of a call, caller-owned device buffers sized by max_keys, the largest r + 1 of a
+ * live row the call can see (its envelope):
+ *
+ *   pools  = floor(max_keys / 4)       blocks = pools + 1       words = ceil(blocks / 32)
+ *
+ * scores:       FP32 [pools, W, B]   s(r, j) for j < nv(r); other entries unspecified.
+ * row_blocks:   I32  [words, W, B]   bit j % 32 of word j / 32: block j (keys 4j..4j+3) is
+ *                                    attended by the row: j selected, or j the row's tail block.
+ * union_count:  I32  [B]             written by qwen4_qsa_sparse_attention: the number of blocks
+ *                                    some live row of the sequence attends.
+ */
+struct Qwen4QsaSelection {
+    Tensor scores;
+    Tensor row_blocks;
+    Tensor union_count;
+    std::int32_t max_keys = 0;
+};
+
+[[nodiscard]] std::size_t qwen4_qsa_selection_bytes(std::int32_t max_keys, std::int32_t width,
+                                                    std::int32_t batch);
+/// Carves a selection from the arena (its scope must outlive the attention that reads it).
+[[nodiscard]] Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena,
+                                                             std::int32_t max_keys,
+                                                             std::int32_t width,
+                                                             std::int32_t batch);
+
+/**
+ * Op: indexer scores and top-k (docs section 4). query is the prepare output; the cache holds the
+ * pooled keys of every pool a live row can see (committed pools and those prepare wrote). For a
+ * live row of rank r, nv = floor((r + 1) / 4):
+ *
+ *   s(r, j) = sum_h max(query[:, h] . pooled_j, 0) / sqrt(128)                 j < nv
+ *   Sel(r)  = all j < nv                                 if nv <= 512
+ *           = the 512 j < nv of largest s(r, j), equal scores taken lowest j first, otherwise
+ *   attended blocks = Sel(r), plus block nv when (r + 1) % 4 != 0 (the tail; the attention
+ *   masks its keys after r)
+ *
+ * written to selection.row_blocks (every word of every row). The pooled keys are read once per
+ * sequence for all its rows. Two launches; CUDA Graph capturable.
+ */
+void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
+                            const Qwen4QsaIndexCache& cache, const Qwen4QsaSelection& selection,
+                            cudaStream_t stream);
+
+/**
+ * Op: union-sparse attention for decode and verify rounds (W <= 16).
+ *
+ * q/out are contiguous BF16 [256, 16, W, B], k/v contiguous BF16 [256, 2, W, B], the cache is the
+ * 16/2 D256 layer view in BFloat16, Fp8E4M3Row256 or Int8Group64 storage. The live rows' k/v are
+ * appended at their ranks first (kv_cache_append semantics). Then every live row attends, with the
+ * oracle of softmax_attention.h, the key set
+ *
+ *   J(r) = { k : block floor(k / 4) attended by the row (selection.row_blocks), k <= r }.
+ *
+ * The kernel reads each block of the sequence's union once for all its rows (bytes <= the dense
+ * read and <= W x the one-row read); each CTA forms the union from the rows' bitmaps. gate, when
+ * given, multiplies the output by sigmoid(gate) as causal_softmax_attention does. Inert rows
+ * produce exact zeros.
+ */
+void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& v,
+                                const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,
+                                PagedKVBatchLayerView cache, WorkspaceArena& workspace, Tensor& out,
+                                DeviceExecutionView execution, const Tensor* gate = nullptr);
+
+[[nodiscard]] std::size_t qwen4_qsa_sparse_attention_workspace_bytes(std::int32_t max_keys,
+                                                                     std::int32_t width,
+                                                                     std::int32_t batch,
+                                                                     DeviceExecutionView execution);
+
+/**
+ * Op: the same attention for any W, prefill included. Same inputs, append and result as
+ * causal_softmax_attention restricted to J(r); envelope as there. BFloat16 storage runs the dense
+ * causal kernels with selection.row_blocks as a key mask (not under the invariant route profile);
+ * Fp8E4M3Row256 and Int8Group64 (sm_80+, W >= 64) run the dense prompt kernels with the same key
+ * mask, or the union-sparse kernel over groups of 8 rows; the choice is a fixed rule of W and the
+ * envelope (docs/maintainer/qwen4-qsa.md section 7), never of the data.
+ */
+void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
+                                const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,
+                                PagedKVBatchLayerView cache,
+                                CausalAttentionExecutionEnvelope envelope,
+                                WorkspaceArena& workspace, Tensor& out,
+                                DeviceExecutionView execution, const Tensor* gate = nullptr);
+
+/// The workspace qwen4_qsa_masked_attention takes for this storage, envelope, W and B.
+[[nodiscard]] std::size_t qwen4_qsa_masked_attention_workspace_bytes(
+    KvCacheStorage storage, CausalAttentionExecutionEnvelope envelope, std::int32_t width,
+    std::int32_t batch, DeviceExecutionView execution);
+
+/**
+ * Op: commit after acceptance, every QSA layer in one launch. committed is device I32 [B], the
+ * number c_b <= V_b of the call's rows that become committed (L'_b = L_b + c_b). For each layer
+ * and sequence the tail becomes that of L'_b: slots m < L'_b % 4 hold the raw keys of ranks
+ * 4 floor(L'_b / 4) + m (from index_k[layer] for ranks >= L_b) and tail_positions the RoPE position
+ * of rank 4 floor(L'_b / 4). index_k[layer] is the layer's BF16 [128, W, B] raw keys of the call.
+ */
+void qwen4_qsa_commit(std::span<const Tensor> index_k, std::span<const Qwen4QsaIndexCache> caches,
+                      const Qwen4QsaRows& rows, const Tensor& committed, cudaStream_t stream);
+
+} // namespace ninferno::ops

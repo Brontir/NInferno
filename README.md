@@ -2,10 +2,12 @@
 
 **Fast LLM inference on the NVIDIA GPU you already own.**
 
-> **Public beta (0.1.0-beta.1).** NInferno runs every day on the cards in our lab, but this is its
-> first public release: expect rough edges on other cards and setups. If something breaks or runs
-> slower than the tables below say, please [open an issue](https://github.com/Brontir/NInferno/issues)
-> with `ninferno-serve --version` and the startup log.
+> **Public beta (0.1.0-beta.2, the newest release).** New in it: [Qwen4-35B-A3B](#qwen4-35b-a3b).
+> NInferno runs every day on the cards in our lab, but it is still a beta (the second, after
+> 0.1.0-beta.1; 0.1.0 itself is not released yet): expect rough edges on other cards and setups. If
+> something breaks or runs slower than the tables below say, please
+> [open an issue](https://github.com/Brontir/NInferno/issues) with `ninferno-serve --version` and
+> the startup log. [Release notes](https://github.com/Brontir/NInferno/releases/tag/v0.1.0-beta.2).
 
 NInferno is an inference server for a single NVIDIA GPU, from a GeForce RTX 20 or a V100 up to an
 RTX 5090. It ships with settings measured on real cards of each generation: which quantization fits,
@@ -35,7 +37,7 @@ Exact mode (`--activations exact`), the same tokens whatever the load: the defau
 - **GPUs:** NVIDIA only: GeForce RTX 20 to 50, RTX PRO and workstation cards, V100, T4, A10, A100,
   L4, L40S. H100, H200, B200 and B300 have their own engines in the release, but nobody has run
   them on those cards yet.
-- **Models:** Qwen3.5, 3.6 and 3.8, Gemma 4, gpt-oss, Nemotron 3.5, Muse Glimmer and Inkling 2, and fine-tunes of those
+- **Models:** Qwen4, Qwen3.5, 3.6 and 3.8, Gemma 4, gpt-oss, Nemotron 3.5, Muse Glimmer and Inkling 2, and fine-tunes of those
   architectures with their weights merged, as published on Hugging Face: GGUF, NVFP4, MXFP4, FP8, AWQ,
   GPTQ. Llama, Mistral, Qwen2/3, Phi-3, Gemma 3 and similar decoders run on a generic path that is
   less tuned; other architectures are refused at start.
@@ -60,7 +62,8 @@ So you do not find out after the download:
 - **One GPU per process.** No tensor or pipeline parallelism yet; pipeline parallelism across a few
   consumer cards is on the [roadmap](#roadmap).
 - **The model must fit in GPU memory.** No offload of layers or experts to system RAM yet (also on the
-  roadmap).
+  roadmap). The one exception is Qwen4's engram table, a lookup table read from pinned system RAM
+  when the card has no room for it.
 - **One to eight concurrent requests**, fixed at startup. It is built for a person or a small team,
   not for serving hundreds of users.
 - **NVIDIA only**, on Linux and Windows (a native engine, or WSL 2). No AMD, Apple, Intel or CPU-only
@@ -100,7 +103,9 @@ on your own card. If something does not hold up, please open an issue.
 There is no telemetry. A release build checks in the background, at start, whether a newer
 release exists (the answer is kept for a day, so the network is asked at most once a day): two small requests to `ninferno.brontir.com` (the manifest and its signature), carrying only the
 product name and version in the user agent. On Windows the tray launcher and the server check separately, so a start there can make
-two such pairs. It logs a notice and installs nothing. `NINFERNO_UPDATE_CHECK=0` turns the check off. Models
+two such pairs. The check itself installs nothing: the server only logs a notice. An update is
+installed only when you ask for it: `ninferno-update` on Linux, the notification or the page's
+**Update** button on Windows. `NINFERNO_UPDATE_CHECK=0` turns the check off. Models
 are downloaded from Hugging Face only when you name one.
 
 ## Contents
@@ -119,6 +124,7 @@ are downloaded from Hugging Face only when you name one.
 
 | Family | Models | Speculative decoding | Input |
 |---|---|---|---|
+| Qwen4 | [Qwen4-35B-A3B](#qwen4-35b-a3b) (MoE) | MTP (DFlash2 loads, not chosen by `auto`) | text |
 | Qwen3.5 | Qwen3.5-0.8B, Qwen3.5-2B, Qwen3.5-4B, Qwen3.5-9B | MTP | text, image, video |
 | Qwen3.6 | Qwen3.6-27B, Qwen3.6-35B-A3B (MoE) | MTP, DFlash | text, image, video |
 | Qwen3.8 | Qwen3.8-27B | MTP, DFlash2 | text, image, video |
@@ -154,26 +160,128 @@ are downloaded from Hugging Face only when you name one.
 ¹ Runs on generic kernels, not yet measured; the model's GGUF is the measured choice.
 ² FP16 range: values under 2⁻²⁴ round to zero.
 
+### Qwen4-35B-A3B
+
+New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
+[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), and pass it with
+`--quant`:
+
+| GPU memory | `--quant` | Download |
+|---|---|---|
+| 16 GB | `UD-IQ2_XXS` (about 185K context measured at one request on an RTX 4070 Ti SUPER) | 11.88 + 11.52 GB |
+| 24 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
+| 32 GB | `UD-IQ3_XXS` for speed (measured on the RTX 5090); `UD-Q4_K_M` for higher precision (measured on the RTX 5090 and 3090, below) | 17.21 + 11.52 GB; 23.66 + 11.52 GB |
+
+- **The local page** marks a quant with ★ by its own fit rule; for Qwen4, pick the table's quant
+  ([#1386](https://github.com/Brontir/NInferno/issues/1386)).
+  Without `--quant`, `ninferno-serve` also picks by that rule, not by this table.
+- **Two files per quant.** The second is the engram table (a lookup table that layer 1 reads 16
+  rows of per token): 11.52 GB, the same file for every quant up to `UD-Q4_K_XL`, 15.36 GB for the
+  `UD-Q5_K` quants and 21.76 GB from `UD-Q6_K` on. `--quant` fetches both.
+- **12 GB or less: it does not fit.** Even `UD-IQ2_XXS`'s main file is 11.88 GB. On those cards run
+  Qwen3.8-27B (`UD-IQ2_XXS`) or Qwen3.5-9B (`Q4_K_M`), both measured on 11-12 GB cards
+  ([how to launch each model](docs/performance/launch.md)).
+- **Why one quant below Qwen3.6-35B-A3B on the same card:** at the same quant Qwen4's main file is
+  larger (`UD-Q4_K_M`: 23.66 GB, too much for a 24 GB card driving a Windows desktop, by the plan),
+  its residual is
+  4 streams wide, which widens the activations and saved states, and its engram table would take
+  another 11.5 GB of the card. So the table goes to system RAM, and the next smaller quant keeps a
+  long context on the card.
+- **First start** converts the download once (about 82 s for `UD-IQ3_XXS` on an RTX 3090 machine)
+  into a ~28.7 GB `.ninferno` file, table included, and reuses it afterwards. `ninferno-serve` keeps
+  the download in the Hugging Face cache, so the disk holds both (about 58 GB for `UD-IQ3_XXS`); the
+  [local page](docs/ui.md) deletes the download once the converted model has started, unless it runs
+  with `--keep-originals`.
+- **System RAM: 32 GB recommended.** Where the table does not fit on the card beside a 32K context
+  (every card of 32 GB or less), it lives in pinned system memory, which the GPU reads over PCIe
+  (`--host-table auto`, the default; `host` or `device` forces it). That is 11.5 GB (up to
+  `UD-Q4_K_XL`) that cannot be
+  swapped out. The prompt cache's host tier (`--host-kv-mib`, 8 GiB by default) then takes at most
+  half of what is left to pin, after a reserve of max(4 GiB, an eighth of the RAM) for the system,
+  so it shrinks by itself on a smaller machine. By that arithmetic 24 GB can still start, with a
+  small prompt cache; 16 GB is too little (the table alone, 11.52 GB = 10.7 GiB, would pin two
+  thirds of 16 GiB). Nothing checks the RAM for the table before the download: it is pinned when
+  the model loads, after the download and the conversion. A start that cannot pin the table
+  (available memory minus max(4 GiB, RAM/8), at most 3/5 of RAM) refuses with the numbers and what
+  to do: a smaller quant, freeing memory, or `--host-table device` on a card that holds the table
+  ([#1373](https://github.com/Brontir/NInferno/issues/1373)).
+  The GGUF quants from `UD-Q6_K` on and NInferno's own
+  conversions of the FP8 checkpoint keep a 21.8 GB table: 48 GB of RAM or more
+  ([weight conversion](docs/weight-conversion.md)).
+  In 0.1.0-beta.2 a start from the official `Qwen/Qwen4-35B-A3B-FP8` checkpoint converts but then
+  stops on its tokenizer ([#1391](https://github.com/Brontir/NInferno/issues/1391)); use the GGUF until the next update.
+- **Speculation:** leave it at the default, `--spec auto`. It runs the model's own MTP block at depth
+  2 with the ranked draft head, from profiles measured on the RTX 3090, 4090 and 5090; other GPUs
+  take a fallback profile measured on the RTX 4090. With several requests at once the depth drops to
+  1 (from 2 requests on the 3090 and 5090, from 3 on the 4090). MTP is inside the model, so
+  `--with-drafters` is not needed: it only adds the DFlash2 drafter, which `auto` does not choose for
+  Qwen4 in this release (it loses on chat prompts,
+  [#1367](https://github.com/Brontir/NInferno/issues/1367)).
+- **Precision:** against llama.cpp on the same `UD-IQ3_XXS` file the KL divergence is 0.012 with the
+  default int8 KV cache and 0.0123 with `--kv-dtype bf16`, fast or exact activations alike. So
+  `--kv-dtype bf16` and `--activations exact` buy no measurable accuracy here; `exact` is for
+  output that does not change with the load. The quant you pick matters more.
+
+```bash
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS                      # one user, 24 GB card
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --max-concurrency 8  # a server for several
+```
+
+**Context per user.** The 8 requests of the second line share one KV pool. On a 24 GB RTX 4090
+under Linux with no display attached, the plan holds 480,768 tokens (int8 KV, the engram table in
+system RAM): one request may grow to all of it, and 8 long ones get about 60K each. With 1 request
+the plan holds 547,456 tokens; the model's own limit is 1,048,576. So 128K fits on a 24 GB card at
+the default KV, and `--max-context` is not needed; give one only to cap every request. When the pool
+runs short, the request admitted last pauses and resumes from its text later; its stream does not
+break. On Windows with the card driving the display, the [desktop reserve](docs/serving.md#memory-context-and-concurrency)
+brings the 8-request pool to 115,072 tokens (about 14K each when all 8 are long). A 16 GB RTX
+5070 Ti driving a Windows desktop keeps 18,624 tokens with `UD-IQ2_XXS` at one request by the plan
+(298,496 without the reserve). These are the plan's estimates; the start decides and logs the
+context it got (`plan | ...`). Check your own
+card without loading anything: add `--plan --no-load` (and `--plan-device "RTX 4090"` for another
+card, [names](docs/serving.md#start-the-server)).
+
+Measured on short chats, tok/s over all requests, `--spec auto` (plain decoding in brackets);
+`UD-IQ3_XXS` on the 24-32 GB cards, `UD-IQ2_XXS` on the 16 GB cards, and `UD-Q4_K_M` (the 32 GB pick) on
+the RTX 5090 and 3090:
+
+| GPU | Quant | 1 request | 4 requests | 8 requests |
+|---|---|---:|---:|---:|
+| RTX 5090 | `UD-Q4_K_M` | 455 (314) | 997 (800) | 1,229 (1,048) |
+| RTX 5090 | `UD-IQ3_XXS` | 474 (334) | 1,017 (862) | 1,313 (1,099) |
+| RTX 4090 | `UD-IQ3_XXS` | 335 (216) | 726 (576) | 928 (760) |
+| RTX 3090 | `UD-IQ3_XXS` | 251 (170) | 489 (423) | 625 (512) |
+| RTX 3090 | `UD-Q4_K_M` | 243 (161) | 404³ (407) | 502³ (507) |
+| RTX 5070 Ti (16 GB) | `UD-IQ2_XXS` | 320 (241) | 657 (588) | 766 (697) |
+| RTX 4070 Ti SUPER (16 GB) | `UD-IQ2_XXS` | 279 (188) | 559 (466) | 694 (590) |
+
+³ At 4 and 8 requests `auto` decodes plain on the RTX 3090 with `UD-Q4_K_M` (the pool rule,
+[#1389](https://github.com/Brontir/NInferno/issues/1389)), so both numbers are plain decoding.
+
+For comparison, llama.cpp on the RTX 3090 with the same `UD-IQ3_XXS` file: 129 tok/s plain, 92-172
+with MTP.
+
 ## Performance
 
 <!-- perf:begin -->
 Tokens per second, best settings: **one stream / all streams**, superscript = concurrent streams. Click a GPU, model or number for details ([all GPUs and models](docs/performance/README.md)).
 
-| GPU | [Qwen3.8<br>27B](docs/performance/models/qwen3.8-27b.md "Qwen3.5 dense, 27B") | [Qwen3.6<br>35B-A3B](docs/performance/models/qwen3.6-35b-a3b.md "Qwen3.5 MoE, 35B total, 3B active") | [Gemma 4<br>31B](docs/performance/models/gemma-4-31b-it.md "Gemma 4 dense, 31B") | [Gemma 4<br>26B-A4B](docs/performance/models/gemma-4-26b-a4b-it.md "Gemma 4 MoE, 26B total, 4B active") | [gpt-oss<br>20b](docs/performance/models/gpt-oss-20b.md "MoE decoder, 21B total, 3.6B active") | [Muse Glimmer<br>30B](docs/performance/models/muse-glimmer-30b.md "dense decoder, 30B") | [Nemotron 3.5<br>30B-A3B](docs/performance/models/nemotron-3.5-lightning-30b-a3b.md "Nemotron-H hybrid MoE, 30B total, 3B active") |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| [**RTX&nbsp;5090**](docs/performance/gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [215](docs/performance/runs/rtx5090/qwen3.8-27b.md "one stream: 215 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-12-03") / [609<sup>8</sup>](docs/performance/runs/rtx5090/qwen3.8-27b.md "all streams: 609 tok/s at 8 streams, UD-Q4_K_XL, mtp ×5, measured 2026-12-02") | [653](docs/performance/runs/rtx5090/qwen3.6-35b-a3b.md "one stream: 653 tok/s, UD-Q4_K_M, dflash ×7, measured 2026-12-03") / [1,368<sup>8</sup>](docs/performance/runs/rtx5090/qwen3.6-35b-a3b.md "all streams: 1,368 tok/s at 8 streams, UD-Q4_K_M, dflash ×7, measured 2026-12-02") | [202](docs/performance/runs/rtx5090/gemma-4-31b-it.md "one stream: 202 tok/s, UD-Q4_K_XL, mtp ×10, measured 2026-12-02") / [675<sup>8</sup>](docs/performance/runs/rtx5090/gemma-4-31b-it.md "all streams: 675 tok/s at 8 streams, UD-Q4_K_XL, mtp ×5, measured 2026-12-03") | [595](docs/performance/runs/rtx5090/gemma-4-26b-a4b-it.md "one stream: 595 tok/s, UD-Q4_K_XL, mtp ×5, measured 2026-12-02") / [1,540<sup>8</sup>](docs/performance/runs/rtx5090/gemma-4-26b-a4b-it.md "all streams: 1,540 tok/s at 8 streams, UD-Q4_K_XL, mtp ×5, measured 2026-12-02") | [537](docs/performance/runs/rtx5090/gpt-oss-20b.md "one stream: 537 tok/s, gpt-oss-20b-GGUF, dflash ×5, measured 2026-12-03") / [1,461<sup>8</sup>](docs/performance/runs/rtx5090/gpt-oss-20b.md "all streams: 1,461 tok/s at 8 streams, gpt-oss-20b, dflash ×7, measured 2026-12-03") | [182](docs/performance/runs/rtx5090/muse-glimmer-30b.md "one stream: 182 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-12-03") / [758<sup>8</sup>](docs/performance/runs/rtx5090/muse-glimmer-30b.md "all streams: 758 tok/s at 8 streams, UD-Q4_K_XL, dflash ×3, measured 2026-12-03") | [548](docs/performance/runs/rtx5090/nemotron-3.5-lightning-30b-a3b.md "one stream: 548 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") / [1,273<sup>8</sup>](docs/performance/runs/rtx5090/nemotron-3.5-lightning-30b-a3b.md "all streams: 1,273 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") |
-| [**RTX&nbsp;5070&nbsp;Ti**](docs/performance/gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | [129](docs/performance/runs/rtx5070ti/qwen3.8-27b.md "one stream: 129 tok/s, UD-IQ3_XXS, dflash2 ×7, measured 2026-12-03") / [364<sup>8</sup>](docs/performance/runs/rtx5070ti/qwen3.8-27b.md "all streams: 364 tok/s at 8 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-03") | [413](docs/performance/runs/rtx5070ti/qwen3.6-35b-a3b.md "one stream: 413 tok/s, UD-IQ3_XXS, dflash ×7, measured 2026-12-03") / [819<sup>8</sup>](docs/performance/runs/rtx5070ti/qwen3.6-35b-a3b.md "all streams: 819 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-02") |  | [359](docs/performance/runs/rtx5070ti/gemma-4-26b-a4b-it.md "one stream: 359 tok/s, UD-IQ3_XXS, mtp ×4, measured 2026-12-02") / [934<sup>8</sup>](docs/performance/runs/rtx5070ti/gemma-4-26b-a4b-it.md "all streams: 934 tok/s at 8 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-03") | [294](docs/performance/runs/rtx5070ti/gpt-oss-20b.md "one stream: 294 tok/s, gpt-oss-20b-GGUF, dflash ×7, measured 2026-12-03") / [684<sup>8</sup>](docs/performance/runs/rtx5070ti/gpt-oss-20b.md "all streams: 684 tok/s at 8 streams, gpt-oss-20b, dflash ×7, measured 2026-12-02") | [107](docs/performance/runs/rtx5070ti/muse-glimmer-30b.md "one stream: 107 tok/s, UD-IQ3_XXS, dflash ×3, measured 2026-12-03") / [266<sup>8</sup>](docs/performance/runs/rtx5070ti/muse-glimmer-30b.md "all streams: 266 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-03") |  |
-| [**RTX&nbsp;4090**](docs/performance/gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | [134](docs/performance/runs/rtx4090/qwen3.8-27b.md "one stream: 134 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-12-03") / [419<sup>8</sup>](docs/performance/runs/rtx4090/qwen3.8-27b.md "all streams: 419 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-02") | [445](docs/performance/runs/rtx4090/qwen3.6-35b-a3b.md "one stream: 445 tok/s, UD-Q4_K_M, dflash ×7, measured 2026-12-03") / [845<sup>4</sup>](docs/performance/runs/rtx4090/qwen3.6-35b-a3b.md "all streams: 845 tok/s at 4 streams, UD-Q4_K_M, dflash ×7, measured 2026-12-02") | [131](docs/performance/runs/rtx4090/gemma-4-31b-it.md "one stream: 131 tok/s, UD-Q4_K_XL, mtp ×5, measured 2026-12-03") / [150<sup>4</sup>](docs/performance/runs/rtx4090/gemma-4-31b-it.md "all streams: 150 tok/s at 4 streams, UD-Q4_K_XL, no speculation, measured 2026-12-02") | [376](docs/performance/runs/rtx4090/gemma-4-26b-a4b-it.md "one stream: 376 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") / [1,069<sup>8</sup>](docs/performance/runs/rtx4090/gemma-4-26b-a4b-it.md "all streams: 1,069 tok/s at 8 streams, UD-Q4_K_XL, mtp ×5, measured 2026-12-02") | [287](docs/performance/runs/rtx4090/gpt-oss-20b.md "one stream: 287 tok/s, gpt-oss-20b, dflash ×7, measured 2026-12-02") / [886<sup>8</sup>](docs/performance/runs/rtx4090/gpt-oss-20b.md "all streams: 886 tok/s at 8 streams, gpt-oss-20b, dflash ×7, measured 2026-12-03") | [137](docs/performance/runs/rtx4090/muse-glimmer-30b.md "one stream: 137 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-12-02") / [490<sup>8</sup>](docs/performance/runs/rtx4090/muse-glimmer-30b.md "all streams: 490 tok/s at 8 streams, UD-Q4_K_XL, dflash ×3, measured 2026-12-03") | [395](docs/performance/runs/rtx4090/nemotron-3.5-lightning-30b-a3b.md "one stream: 395 tok/s, UD-IQ3_XXS, mtp ×3, measured 2026-12-03") / [979<sup>8</sup>](docs/performance/runs/rtx4090/nemotron-3.5-lightning-30b-a3b.md "all streams: 979 tok/s at 8 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-03") |
-| [**RTX&nbsp;4070&nbsp;Ti**](docs/performance/gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | [111](docs/performance/runs/rtx4070ti/qwen3.8-27b.md "one stream: 111 tok/s, UD-IQ2_XXS, dflash2 ×7, measured 2026-12-03") / [228<sup>8</sup>](docs/performance/runs/rtx4070ti/qwen3.8-27b.md "all streams: 228 tok/s at 8 streams, UD-IQ2_XXS, no speculation, measured 2026-12-02") |  |  |  |  |  |  |
-| [**L4**](docs/performance/gpus/l4.md "L4 24 GB (AD104, sm_89)") | [35.0](docs/performance/runs/l4/qwen3.8-27b.md "one stream: 35.0 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-12-03") / [66.0<sup>8</sup>](docs/performance/runs/l4/qwen3.8-27b.md "all streams: 66.0 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-12-03") | [83.8](docs/performance/runs/l4/qwen3.6-35b-a3b.md "one stream: 83.8 tok/s, UD-Q4_K_M, no speculation, measured 2026-12-03") / [254<sup>8</sup>](docs/performance/runs/l4/qwen3.6-35b-a3b.md "all streams: 254 tok/s at 8 streams, UD-Q4_K_M, no speculation, measured 2026-12-03") | [35.2](docs/performance/runs/l4/gemma-4-31b-it.md "one stream: 35.2 tok/s, UD-Q4_K_XL, mtp ×5, measured 2026-12-03") / – | [109](docs/performance/runs/l4/gemma-4-26b-a4b-it.md "one stream: 109 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") / [215<sup>4</sup>](docs/performance/runs/l4/gemma-4-26b-a4b-it.md "all streams: 215 tok/s at 4 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") | [74.5](docs/performance/runs/l4/gpt-oss-20b.md "one stream: 74.5 tok/s, gpt-oss-20b, dflash ×7, measured 2026-12-03") / [168<sup>8</sup>](docs/performance/runs/l4/gpt-oss-20b.md "all streams: 168 tok/s at 8 streams, gpt-oss-20b, no speculation, measured 2026-12-03") | [26.8](docs/performance/runs/l4/muse-glimmer-30b.md "one stream: 26.8 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-12-03") / [83.0<sup>8</sup>](docs/performance/runs/l4/muse-glimmer-30b.md "all streams: 83.0 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-12-03") | [82.3](docs/performance/runs/l4/nemotron-3.5-lightning-30b-a3b.md "one stream: 82.3 tok/s, UD-IQ3_XXS, no speculation, measured 2026-12-03") / [202<sup>8</sup>](docs/performance/runs/l4/nemotron-3.5-lightning-30b-a3b.md "all streams: 202 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-03") |
-| [**RTX&nbsp;4060&nbsp;Ti**](docs/performance/gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") | [57.5](docs/performance/runs/rtx4060ti/qwen3.8-27b.md "one stream: 57.5 tok/s, UD-IQ3_XXS, dflash2 ×7, measured 2026-12-03") / [117<sup>8</sup>](docs/performance/runs/rtx4060ti/qwen3.8-27b.md "all streams: 117 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-02") | [177](docs/performance/runs/rtx4060ti/qwen3.6-35b-a3b.md "one stream: 177 tok/s, UD-IQ3_XXS, dflash ×7, measured 2026-12-03") / [361<sup>8</sup>](docs/performance/runs/rtx4060ti/qwen3.6-35b-a3b.md "all streams: 361 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-02") |  | [139](docs/performance/runs/rtx4060ti/gemma-4-26b-a4b-it.md "one stream: 139 tok/s, UD-IQ3_XXS, mtp ×5, measured 2026-12-03") / [315<sup>4</sup>](docs/performance/runs/rtx4060ti/gemma-4-26b-a4b-it.md "all streams: 315 tok/s at 4 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-03") | [107](docs/performance/runs/rtx4060ti/gpt-oss-20b.md "one stream: 107 tok/s, gpt-oss-20b-GGUF, dflash ×7, measured 2026-12-03") / [264<sup>8</sup>](docs/performance/runs/rtx4060ti/gpt-oss-20b.md "all streams: 264 tok/s at 8 streams, gpt-oss-20b, dflash ×7, measured 2026-12-02") | [45.8](docs/performance/runs/rtx4060ti/muse-glimmer-30b.md "one stream: 45.8 tok/s, UD-IQ3_XXS, dflash ×7, measured 2026-12-02") / [117<sup>8</sup>](docs/performance/runs/rtx4060ti/muse-glimmer-30b.md "all streams: 117 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-03") |  |
-| [**RTX&nbsp;3090**](docs/performance/gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | [104](docs/performance/runs/rtx3090/qwen3.8-27b.md "one stream: 104 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-12-02") / [304<sup>8</sup>](docs/performance/runs/rtx3090/qwen3.8-27b.md "all streams: 304 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-02") | [320](docs/performance/runs/rtx3090/qwen3.6-35b-a3b.md "one stream: 320 tok/s, UD-Q4_K_M, dflash ×7, measured 2026-12-03") / [622<sup>8</sup>](docs/performance/runs/rtx3090/qwen3.6-35b-a3b.md "all streams: 622 tok/s at 8 streams, UD-Q4_K_M, no speculation, measured 2026-12-02") | [106](docs/performance/runs/rtx3090/gemma-4-31b-it.md "one stream: 106 tok/s, UD-Q4_K_XL, mtp ×6, measured 2026-12-02") / – | [301](docs/performance/runs/rtx3090/gemma-4-26b-a4b-it.md "one stream: 301 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") / [555<sup>4</sup>](docs/performance/runs/rtx3090/gemma-4-26b-a4b-it.md "all streams: 555 tok/s at 4 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") | [233](docs/performance/runs/rtx3090/gpt-oss-20b.md "one stream: 233 tok/s, gpt-oss-20b-GGUF, no speculation, measured 2026-12-02") / [590<sup>8</sup>](docs/performance/runs/rtx3090/gpt-oss-20b.md "all streams: 590 tok/s at 8 streams, gpt-oss-20b-GGUF, dflash ×5, measured 2026-12-02") | [96.4](docs/performance/runs/rtx3090/muse-glimmer-30b.md "one stream: 96.4 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-12-02") / [330<sup>8</sup>](docs/performance/runs/rtx3090/muse-glimmer-30b.md "all streams: 330 tok/s at 8 streams, UD-Q4_K_XL, dflash ×3, measured 2026-12-03") | [310](docs/performance/runs/rtx3090/nemotron-3.5-lightning-30b-a3b.md "one stream: 310 tok/s, UD-IQ3_XXS, mtp ×3, measured 2026-12-02") / [691<sup>8</sup>](docs/performance/runs/rtx3090/nemotron-3.5-lightning-30b-a3b.md "all streams: 691 tok/s at 8 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-03") |
-| [**A10**](docs/performance/gpus/a10.md "A10 24 GB (GA102, sm_86)") | [49.8](docs/performance/runs/a10/qwen3.8-27b.md "one stream: 49.8 tok/s, UD-Q4_K_XL, mtp ×7, measured 2026-12-03") / [107<sup>8</sup>](docs/performance/runs/a10/qwen3.8-27b.md "all streams: 107 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-12-03") | [134](docs/performance/runs/a10/qwen3.6-35b-a3b.md "one stream: 134 tok/s, UD-Q4_K_M, no speculation, measured 2026-12-03") / [382<sup>8</sup>](docs/performance/runs/a10/qwen3.6-35b-a3b.md "all streams: 382 tok/s at 8 streams, UD-Q4_K_M, no speculation, measured 2026-12-03") | [59.1](docs/performance/runs/a10/gemma-4-31b-it.md "one stream: 59.1 tok/s, UD-Q4_K_XL, mtp ×5, measured 2026-12-03") / – | [182](docs/performance/runs/a10/gemma-4-26b-a4b-it.md "one stream: 182 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") / [333<sup>4</sup>](docs/performance/runs/a10/gemma-4-26b-a4b-it.md "all streams: 333 tok/s at 4 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") | [120](docs/performance/runs/a10/gpt-oss-20b.md "one stream: 120 tok/s, gpt-oss-20b, dflash ×7, measured 2026-12-03") / [271<sup>8</sup>](docs/performance/runs/a10/gpt-oss-20b.md "all streams: 271 tok/s at 8 streams, gpt-oss-20b, no speculation, measured 2026-12-03") | [51.0](docs/performance/runs/a10/muse-glimmer-30b.md "one stream: 51.0 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-12-03") / [136<sup>8</sup>](docs/performance/runs/a10/muse-glimmer-30b.md "all streams: 136 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-12-03") | [139](docs/performance/runs/a10/nemotron-3.5-lightning-30b-a3b.md "one stream: 139 tok/s, UD-IQ3_XXS, no speculation, measured 2026-12-03") / [330<sup>8</sup>](docs/performance/runs/a10/nemotron-3.5-lightning-30b-a3b.md "all streams: 330 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-03") |
-| [**A100**](docs/performance/gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") | [87.8](docs/performance/runs/a100-40gb/qwen3.8-27b.md "one stream: 87.8 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-10-19") / [211<sup>8</sup>](docs/performance/runs/a100-40gb/qwen3.8-27b.md "all streams: 211 tok/s at 8 streams, UD-Q4_K_XL, dflash2 ×7, measured 2026-10-19") | [298](docs/performance/runs/a100-40gb/qwen3.6-35b-a3b.md "one stream: 298 tok/s, UD-Q4_K_M, dflash ×7, measured 2026-10-20") / [773<sup>8</sup>](docs/performance/runs/a100-40gb/qwen3.6-35b-a3b.md "all streams: 773 tok/s at 8 streams, UD-Q4_K_M, dflash ×7, measured 2026-10-20") | [106](docs/performance/runs/a100-40gb/gemma-4-31b-it.md "one stream: 106 tok/s, UD-Q4_K_XL, mtp ×6, measured 2026-10-20") / [247<sup>8</sup>](docs/performance/runs/a100-40gb/gemma-4-31b-it.md "all streams: 247 tok/s at 8 streams, UD-Q4_K_XL, mtp ×6, measured 2026-10-20") | [268](docs/performance/runs/a100-40gb/gemma-4-26b-a4b-it.md "one stream: 268 tok/s, UD-Q4_K_XL, mtp ×6, measured 2026-10-20") / [683<sup>8</sup>](docs/performance/runs/a100-40gb/gemma-4-26b-a4b-it.md "all streams: 683 tok/s at 8 streams, UD-Q4_K_XL, mtp ×6, measured 2026-10-20") | [225](docs/performance/runs/a100-40gb/gpt-oss-20b.md "one stream: 225 tok/s, gpt-oss-20b, dflash ×7, measured 2026-10-20") / [627<sup>8</sup>](docs/performance/runs/a100-40gb/gpt-oss-20b.md "all streams: 627 tok/s at 8 streams, gpt-oss-20b, dflash ×7, measured 2026-10-20") | [93.0](docs/performance/runs/a100-40gb/muse-glimmer-30b.md "one stream: 93.0 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-10-20") / [244<sup>8</sup>](docs/performance/runs/a100-40gb/muse-glimmer-30b.md "all streams: 244 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-10-20") | [270](docs/performance/runs/a100-40gb/nemotron-3.5-lightning-30b-a3b.md "one stream: 270 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-10-21") / [612<sup>8</sup>](docs/performance/runs/a100-40gb/nemotron-3.5-lightning-30b-a3b.md "all streams: 612 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-10-21") |
-| [**RTX&nbsp;2080&nbsp;Ti**](docs/performance/gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") | [61.0](docs/performance/runs/rtx2080ti/qwen3.8-27b.md "one stream: 61.0 tok/s, UD-IQ2_XXS, dflash2 ×7, measured 2026-12-03") / [135<sup>8</sup>](docs/performance/runs/rtx2080ti/qwen3.8-27b.md "all streams: 135 tok/s at 8 streams, UD-IQ2_XXS, no speculation, measured 2026-12-02") |  |  |  |  |  |  |
-| [**Tesla&nbsp;V100**](docs/performance/gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | [44.1](docs/performance/runs/v100-32gb/qwen3.8-27b.md "one stream: 44.1 tok/s, UD-Q4_K_XL, dflash2 ×5, measured 2026-10-22") / [97.2<sup>8</sup>](docs/performance/runs/v100-32gb/qwen3.8-27b.md "all streams: 97.2 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-10-22") | [111](docs/performance/runs/v100-32gb/qwen3.6-35b-a3b.md "one stream: 111 tok/s, UD-Q4_K_M, dflash ×3, measured 2026-10-19") / [193<sup>8</sup>](docs/performance/runs/v100-32gb/qwen3.6-35b-a3b.md "all streams: 193 tok/s at 8 streams, UD-Q4_K_M, dflash ×3, measured 2026-10-19") | [57.6](docs/performance/runs/v100-32gb/gemma-4-31b-it.md "one stream: 57.6 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-10-20") / [73.9<sup>4</sup>](docs/performance/runs/v100-32gb/gemma-4-31b-it.md "all streams: 73.9 tok/s at 4 streams, UD-Q4_K_XL, no speculation, measured 2026-10-20") | [106](docs/performance/runs/v100-32gb/gemma-4-26b-a4b-it.md "one stream: 106 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-10-20") / [141<sup>8</sup>](docs/performance/runs/v100-32gb/gemma-4-26b-a4b-it.md "all streams: 141 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-10-20") | [93.6](docs/performance/runs/v100-32gb/gpt-oss-20b.md "one stream: 93.6 tok/s, gpt-oss-20b, no speculation, measured 2026-10-20") / [188<sup>8</sup>](docs/performance/runs/v100-32gb/gpt-oss-20b.md "all streams: 188 tok/s at 8 streams, gpt-oss-20b, no speculation, measured 2026-10-20") | [38.9](docs/performance/runs/v100-32gb/muse-glimmer-30b.md "one stream: 38.9 tok/s, UD-Q4_K_XL, no speculation, measured 2026-10-20") / [115<sup>8</sup>](docs/performance/runs/v100-32gb/muse-glimmer-30b.md "all streams: 115 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-10-20") | [88.7](docs/performance/runs/v100-32gb/nemotron-3.5-lightning-30b-a3b.md "one stream: 88.7 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-10-20") / [134<sup>8</sup>](docs/performance/runs/v100-32gb/nemotron-3.5-lightning-30b-a3b.md "all streams: 134 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-10-20") |
+| GPU | [Qwen4<br>35B-A3B](docs/performance/models/qwen4-35b-a3b.md "Qwen4 MoE, 35B total, 3B active") | [Qwen3.8<br>27B](docs/performance/models/qwen3.8-27b.md "Qwen3.5 dense, 27B") | [Qwen3.6<br>35B-A3B](docs/performance/models/qwen3.6-35b-a3b.md "Qwen3.5 MoE, 35B total, 3B active") | [Gemma 4<br>31B](docs/performance/models/gemma-4-31b-it.md "Gemma 4 dense, 31B") | [Gemma 4<br>26B-A4B](docs/performance/models/gemma-4-26b-a4b-it.md "Gemma 4 MoE, 26B total, 4B active") | [gpt-oss<br>20b](docs/performance/models/gpt-oss-20b.md "MoE decoder, 21B total, 3.6B active") | [Muse Glimmer<br>30B](docs/performance/models/muse-glimmer-30b.md "dense decoder, 30B") | [Nemotron 3.5<br>30B-A3B](docs/performance/models/nemotron-3.5-lightning-30b-a3b.md "Nemotron-H hybrid MoE, 30B total, 3B active") |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [**RTX&nbsp;5090**](docs/performance/gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [474](docs/performance/runs/rtx5090/qwen4-35b-a3b.md "one stream: 474 tok/s, UD-IQ3_XXS, mtp ×2, measured 2026-12-04") / [1,313<sup>8</sup>](docs/performance/runs/rtx5090/qwen4-35b-a3b.md "all streams: 1,313 tok/s at 8 streams, UD-IQ3_XXS, mtp ×2, measured 2026-12-04") | [216](docs/performance/runs/rtx5090/qwen3.8-27b.md "one stream: 216 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-12-04") / [649<sup>8</sup>](docs/performance/runs/rtx5090/qwen3.8-27b.md "all streams: 649 tok/s at 8 streams, UD-Q4_K_XL, dflash2 ×7, measured 2026-12-04") | [680](docs/performance/runs/rtx5090/qwen3.6-35b-a3b.md "one stream: 680 tok/s, UD-Q4_K_M, dflash ×7, measured 2026-12-04") / [1,624<sup>8</sup>](docs/performance/runs/rtx5090/qwen3.6-35b-a3b.md "all streams: 1,624 tok/s at 8 streams, UD-Q4_K_M, dflash ×7, measured 2026-12-04") | [223](docs/performance/runs/rtx5090/gemma-4-31b-it.md "one stream: 223 tok/s, UD-Q4_K_XL, mtp ×5, measured 2026-12-04") / [670<sup>8</sup>](docs/performance/runs/rtx5090/gemma-4-31b-it.md "all streams: 670 tok/s at 8 streams, UD-Q4_K_XL, mtp ×5, measured 2026-12-04") | [600](docs/performance/runs/rtx5090/gemma-4-26b-a4b-it.md "one stream: 600 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-04") / [1,540<sup>8</sup>](docs/performance/runs/rtx5090/gemma-4-26b-a4b-it.md "all streams: 1,540 tok/s at 8 streams, UD-Q4_K_XL, mtp ×5, measured 2026-12-02") | [559](docs/performance/runs/rtx5090/gpt-oss-20b.md "one stream: 559 tok/s, gpt-oss-20b-GGUF, dflash ×5, measured 2026-12-04") / [1,657<sup>8</sup>](docs/performance/runs/rtx5090/gpt-oss-20b.md "all streams: 1,657 tok/s at 8 streams, gpt-oss-20b-GGUF, dflash ×5, measured 2026-12-04") | [193](docs/performance/runs/rtx5090/muse-glimmer-30b.md "one stream: 193 tok/s, UD-Q4_K_XL, dflash ×3, measured 2026-12-04") / [743<sup>8</sup>](docs/performance/runs/rtx5090/muse-glimmer-30b.md "all streams: 743 tok/s at 8 streams, UD-Q4_K_XL, dflash ×3, measured 2026-12-04") | [551](docs/performance/runs/rtx5090/nemotron-3.5-lightning-30b-a3b.md "one stream: 551 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-04") / [1,265<sup>8</sup>](docs/performance/runs/rtx5090/nemotron-3.5-lightning-30b-a3b.md "all streams: 1,265 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-04") |
+| [**RTX&nbsp;5070&nbsp;Ti**](docs/performance/gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | [320](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md "one stream: 320 tok/s, UD-IQ2_XXS, mtp ×3, measured 2026-12-04") / [766<sup>8</sup>](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md "all streams: 766 tok/s at 8 streams, UD-IQ2_XXS, mtp ×3, measured 2026-12-04") | [139](docs/performance/runs/rtx5070ti/qwen3.8-27b.md "one stream: 139 tok/s, UD-IQ3_XXS, mtp ×3, measured 2026-12-04") / [362<sup>8</sup>](docs/performance/runs/rtx5070ti/qwen3.8-27b.md "all streams: 362 tok/s at 8 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-04") | [414](docs/performance/runs/rtx5070ti/qwen3.6-35b-a3b.md "one stream: 414 tok/s, UD-IQ3_XXS, dflash ×7, measured 2026-12-04") / [930<sup>8</sup>](docs/performance/runs/rtx5070ti/qwen3.6-35b-a3b.md "all streams: 930 tok/s at 8 streams, UD-IQ3_XXS, dflash ×7, measured 2026-12-04") |  | [408](docs/performance/runs/rtx5070ti/gemma-4-26b-a4b-it.md "one stream: 408 tok/s, UD-IQ3_XXS, mtp ×3, measured 2026-12-04") / [934<sup>8</sup>](docs/performance/runs/rtx5070ti/gemma-4-26b-a4b-it.md "all streams: 934 tok/s at 8 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-04") | [297](docs/performance/runs/rtx5070ti/gpt-oss-20b.md "one stream: 297 tok/s, gpt-oss-20b-GGUF, dflash ×7, measured 2026-12-04") / [842<sup>8</sup>](docs/performance/runs/rtx5070ti/gpt-oss-20b.md "all streams: 842 tok/s at 8 streams, gpt-oss-20b-GGUF, dflash ×7, measured 2026-12-04") | [109](docs/performance/runs/rtx5070ti/muse-glimmer-30b.md "one stream: 109 tok/s, UD-IQ3_XXS, dflash ×3, measured 2026-12-04") / [268<sup>8</sup>](docs/performance/runs/rtx5070ti/muse-glimmer-30b.md "all streams: 268 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-04") |  |
+| [**RTX&nbsp;4090**](docs/performance/gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | [335](docs/performance/runs/rtx4090/qwen4-35b-a3b.md "one stream: 335 tok/s, UD-IQ3_XXS, mtp ×2, measured 2026-12-04") / [928<sup>8</sup>](docs/performance/runs/rtx4090/qwen4-35b-a3b.md "all streams: 928 tok/s at 8 streams, UD-IQ3_XXS, mtp ×2, measured 2026-12-04") | [135](docs/performance/runs/rtx4090/qwen3.8-27b.md "one stream: 135 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-12-04") / [419<sup>8</sup>](docs/performance/runs/rtx4090/qwen3.8-27b.md "all streams: 419 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-02") | [444](docs/performance/runs/rtx4090/qwen3.6-35b-a3b.md "one stream: 444 tok/s, UD-Q4_K_M, dflash ×7, measured 2026-12-04") / [1,082<sup>8</sup>](docs/performance/runs/rtx4090/qwen3.6-35b-a3b.md "all streams: 1,082 tok/s at 8 streams, UD-Q4_K_M, dflash ×7, measured 2026-12-04") | [132](docs/performance/runs/rtx4090/gemma-4-31b-it.md "one stream: 132 tok/s, UD-Q4_K_XL, mtp ×5, measured 2026-12-04") / [322<sup>4</sup>](docs/performance/runs/rtx4090/gemma-4-31b-it.md "all streams: 322 tok/s at 4 streams, UD-Q4_K_XL, mtp ×5, measured 2026-12-04") | [376](docs/performance/runs/rtx4090/gemma-4-26b-a4b-it.md "one stream: 376 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-04") / [1,069<sup>8</sup>](docs/performance/runs/rtx4090/gemma-4-26b-a4b-it.md "all streams: 1,069 tok/s at 8 streams, UD-Q4_K_XL, mtp ×5, measured 2026-12-02") | [274](docs/performance/runs/rtx4090/gpt-oss-20b.md "one stream: 274 tok/s, gpt-oss-20b, dflash ×7, measured 2026-12-04") / [932<sup>8</sup>](docs/performance/runs/rtx4090/gpt-oss-20b.md "all streams: 932 tok/s at 8 streams, gpt-oss-20b, dflash ×7, measured 2026-12-04") | [137](docs/performance/runs/rtx4090/muse-glimmer-30b.md "one stream: 137 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-12-02") / [489<sup>8</sup>](docs/performance/runs/rtx4090/muse-glimmer-30b.md "all streams: 489 tok/s at 8 streams, UD-Q4_K_XL, dflash ×3, measured 2026-12-04") | [395](docs/performance/runs/rtx4090/nemotron-3.5-lightning-30b-a3b.md "one stream: 395 tok/s, UD-IQ3_XXS, mtp ×3, measured 2026-12-04") / [983<sup>8</sup>](docs/performance/runs/rtx4090/nemotron-3.5-lightning-30b-a3b.md "all streams: 983 tok/s at 8 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-04") |
+| [**RTX&nbsp;4070&nbsp;Ti&nbsp;SUPER**](docs/performance/gpus/rtx4070tisuper.md "RTX 4070 Ti SUPER 16 GB (AD103, sm_89)") | [279](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md "one stream: 279 tok/s, UD-IQ2_XXS, mtp ×2, measured 2026-12-04") / [694<sup>8</sup>](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md "all streams: 694 tok/s at 8 streams, UD-IQ2_XXS, mtp ×2, measured 2026-12-04") |  |  |  |  |  |  |  |
+| [**RTX&nbsp;4070&nbsp;Ti**](docs/performance/gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") |  | [115](docs/performance/runs/rtx4070ti/qwen3.8-27b.md "one stream: 115 tok/s, UD-IQ2_XXS, dflash2 ×7, measured 2026-12-04") / [244<sup>4</sup>](docs/performance/runs/rtx4070ti/qwen3.8-27b.md "all streams: 244 tok/s at 4 streams, UD-IQ2_XXS, dflash2 ×7, measured 2026-12-04") |  |  |  |  |  |  |
+| [**L4**](docs/performance/gpus/l4.md "L4 24 GB (AD104, sm_89)") |  | [35.0](docs/performance/runs/l4/qwen3.8-27b.md "one stream: 35.0 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-12-03") / [66.0<sup>8</sup>](docs/performance/runs/l4/qwen3.8-27b.md "all streams: 66.0 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-12-03") | [83.8](docs/performance/runs/l4/qwen3.6-35b-a3b.md "one stream: 83.8 tok/s, UD-Q4_K_M, no speculation, measured 2026-12-03") / [254<sup>8</sup>](docs/performance/runs/l4/qwen3.6-35b-a3b.md "all streams: 254 tok/s at 8 streams, UD-Q4_K_M, no speculation, measured 2026-12-03") | [35.2](docs/performance/runs/l4/gemma-4-31b-it.md "one stream: 35.2 tok/s, UD-Q4_K_XL, mtp ×5, measured 2026-12-03") / – | [109](docs/performance/runs/l4/gemma-4-26b-a4b-it.md "one stream: 109 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") / [215<sup>4</sup>](docs/performance/runs/l4/gemma-4-26b-a4b-it.md "all streams: 215 tok/s at 4 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") | [74.5](docs/performance/runs/l4/gpt-oss-20b.md "one stream: 74.5 tok/s, gpt-oss-20b, dflash ×7, measured 2026-12-03") / [168<sup>8</sup>](docs/performance/runs/l4/gpt-oss-20b.md "all streams: 168 tok/s at 8 streams, gpt-oss-20b, no speculation, measured 2026-12-03") | [26.8](docs/performance/runs/l4/muse-glimmer-30b.md "one stream: 26.8 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-12-03") / [83.0<sup>8</sup>](docs/performance/runs/l4/muse-glimmer-30b.md "all streams: 83.0 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-12-03") | [82.3](docs/performance/runs/l4/nemotron-3.5-lightning-30b-a3b.md "one stream: 82.3 tok/s, UD-IQ3_XXS, no speculation, measured 2026-12-03") / [202<sup>8</sup>](docs/performance/runs/l4/nemotron-3.5-lightning-30b-a3b.md "all streams: 202 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-03") |
+| [**RTX&nbsp;4060&nbsp;Ti**](docs/performance/gpus/rtx4060ti.md "RTX 4060 Ti 16 GB (AD106, sm_89)") |  | [57.5](docs/performance/runs/rtx4060ti/qwen3.8-27b.md "one stream: 57.5 tok/s, UD-IQ3_XXS, dflash2 ×7, measured 2026-12-03") / [117<sup>8</sup>](docs/performance/runs/rtx4060ti/qwen3.8-27b.md "all streams: 117 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-02") | [177](docs/performance/runs/rtx4060ti/qwen3.6-35b-a3b.md "one stream: 177 tok/s, UD-IQ3_XXS, dflash ×7, measured 2026-12-03") / [361<sup>8</sup>](docs/performance/runs/rtx4060ti/qwen3.6-35b-a3b.md "all streams: 361 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-02") |  | [139](docs/performance/runs/rtx4060ti/gemma-4-26b-a4b-it.md "one stream: 139 tok/s, UD-IQ3_XXS, mtp ×5, measured 2026-12-03") / [315<sup>4</sup>](docs/performance/runs/rtx4060ti/gemma-4-26b-a4b-it.md "all streams: 315 tok/s at 4 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-03") | [107](docs/performance/runs/rtx4060ti/gpt-oss-20b.md "one stream: 107 tok/s, gpt-oss-20b-GGUF, dflash ×7, measured 2026-12-03") / [264<sup>8</sup>](docs/performance/runs/rtx4060ti/gpt-oss-20b.md "all streams: 264 tok/s at 8 streams, gpt-oss-20b, dflash ×7, measured 2026-12-02") | [45.8](docs/performance/runs/rtx4060ti/muse-glimmer-30b.md "one stream: 45.8 tok/s, UD-IQ3_XXS, dflash ×7, measured 2026-12-02") / [117<sup>8</sup>](docs/performance/runs/rtx4060ti/muse-glimmer-30b.md "all streams: 117 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-03") |  |
+| [**RTX&nbsp;3090**](docs/performance/gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | [251](docs/performance/runs/rtx3090/qwen4-35b-a3b.md "one stream: 251 tok/s, UD-IQ3_XXS, mtp ×2, measured 2026-12-04") / [625<sup>8</sup>](docs/performance/runs/rtx3090/qwen4-35b-a3b.md "all streams: 625 tok/s at 8 streams, UD-IQ3_XXS, mtp ×2, measured 2026-12-04") | [104](docs/performance/runs/rtx3090/qwen3.8-27b.md "one stream: 104 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-12-04") / [304<sup>8</sup>](docs/performance/runs/rtx3090/qwen3.8-27b.md "all streams: 304 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-02") | [325](docs/performance/runs/rtx3090/qwen3.6-35b-a3b.md "one stream: 325 tok/s, UD-Q4_K_M, dflash ×7, measured 2026-12-04") / [707<sup>8</sup>](docs/performance/runs/rtx3090/qwen3.6-35b-a3b.md "all streams: 707 tok/s at 8 streams, UD-Q4_K_M, dflash ×7, measured 2026-12-04") | [106](docs/performance/runs/rtx3090/gemma-4-31b-it.md "one stream: 106 tok/s, UD-Q4_K_XL, mtp ×6, measured 2026-12-02") / – | [301](docs/performance/runs/rtx3090/gemma-4-26b-a4b-it.md "one stream: 301 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-04") / [672<sup>8</sup>](docs/performance/runs/rtx3090/gemma-4-26b-a4b-it.md "all streams: 672 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-04") | [233](docs/performance/runs/rtx3090/gpt-oss-20b.md "one stream: 233 tok/s, gpt-oss-20b-GGUF, no speculation, measured 2026-12-02") / [590<sup>8</sup>](docs/performance/runs/rtx3090/gpt-oss-20b.md "all streams: 590 tok/s at 8 streams, gpt-oss-20b-GGUF, dflash ×5, measured 2026-12-02") | [96.4](docs/performance/runs/rtx3090/muse-glimmer-30b.md "one stream: 96.4 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-12-02") / [337<sup>8</sup>](docs/performance/runs/rtx3090/muse-glimmer-30b.md "all streams: 337 tok/s at 8 streams, UD-Q4_K_XL, dflash ×3, measured 2026-12-04") | [309](docs/performance/runs/rtx3090/nemotron-3.5-lightning-30b-a3b.md "one stream: 309 tok/s, UD-IQ3_XXS, mtp ×3, measured 2026-12-04") / [682<sup>8</sup>](docs/performance/runs/rtx3090/nemotron-3.5-lightning-30b-a3b.md "all streams: 682 tok/s at 8 streams, UD-IQ3_XXS, mtp ×3, measured 2026-12-04") |
+| [**A10**](docs/performance/gpus/a10.md "A10 24 GB (GA102, sm_86)") |  | [49.8](docs/performance/runs/a10/qwen3.8-27b.md "one stream: 49.8 tok/s, UD-Q4_K_XL, mtp ×7, measured 2026-12-03") / [107<sup>8</sup>](docs/performance/runs/a10/qwen3.8-27b.md "all streams: 107 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-12-03") | [134](docs/performance/runs/a10/qwen3.6-35b-a3b.md "one stream: 134 tok/s, UD-Q4_K_M, no speculation, measured 2026-12-03") / [382<sup>8</sup>](docs/performance/runs/a10/qwen3.6-35b-a3b.md "all streams: 382 tok/s at 8 streams, UD-Q4_K_M, no speculation, measured 2026-12-03") | [59.1](docs/performance/runs/a10/gemma-4-31b-it.md "one stream: 59.1 tok/s, UD-Q4_K_XL, mtp ×5, measured 2026-12-03") / – | [182](docs/performance/runs/a10/gemma-4-26b-a4b-it.md "one stream: 182 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") / [333<sup>4</sup>](docs/performance/runs/a10/gemma-4-26b-a4b-it.md "all streams: 333 tok/s at 4 streams, UD-Q4_K_XL, mtp ×3, measured 2026-12-03") | [120](docs/performance/runs/a10/gpt-oss-20b.md "one stream: 120 tok/s, gpt-oss-20b, dflash ×7, measured 2026-12-03") / [271<sup>8</sup>](docs/performance/runs/a10/gpt-oss-20b.md "all streams: 271 tok/s at 8 streams, gpt-oss-20b, no speculation, measured 2026-12-03") | [51.0](docs/performance/runs/a10/muse-glimmer-30b.md "one stream: 51.0 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-12-03") / [136<sup>8</sup>](docs/performance/runs/a10/muse-glimmer-30b.md "all streams: 136 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-12-03") | [139](docs/performance/runs/a10/nemotron-3.5-lightning-30b-a3b.md "one stream: 139 tok/s, UD-IQ3_XXS, no speculation, measured 2026-12-03") / [330<sup>8</sup>](docs/performance/runs/a10/nemotron-3.5-lightning-30b-a3b.md "all streams: 330 tok/s at 8 streams, UD-IQ3_XXS, no speculation, measured 2026-12-03") |
+| [**A100**](docs/performance/gpus/a100-40gb.md "A100 40 GB (GA100, sm_80)") |  | [87.8](docs/performance/runs/a100-40gb/qwen3.8-27b.md "one stream: 87.8 tok/s, UD-Q4_K_XL, dflash2 ×7, measured 2026-10-19") / [211<sup>8</sup>](docs/performance/runs/a100-40gb/qwen3.8-27b.md "all streams: 211 tok/s at 8 streams, UD-Q4_K_XL, dflash2 ×7, measured 2026-10-19") | [298](docs/performance/runs/a100-40gb/qwen3.6-35b-a3b.md "one stream: 298 tok/s, UD-Q4_K_M, dflash ×7, measured 2026-10-20") / [773<sup>8</sup>](docs/performance/runs/a100-40gb/qwen3.6-35b-a3b.md "all streams: 773 tok/s at 8 streams, UD-Q4_K_M, dflash ×7, measured 2026-10-20") | [106](docs/performance/runs/a100-40gb/gemma-4-31b-it.md "one stream: 106 tok/s, UD-Q4_K_XL, mtp ×6, measured 2026-10-20") / [247<sup>8</sup>](docs/performance/runs/a100-40gb/gemma-4-31b-it.md "all streams: 247 tok/s at 8 streams, UD-Q4_K_XL, mtp ×6, measured 2026-10-20") | [268](docs/performance/runs/a100-40gb/gemma-4-26b-a4b-it.md "one stream: 268 tok/s, UD-Q4_K_XL, mtp ×6, measured 2026-10-20") / [683<sup>8</sup>](docs/performance/runs/a100-40gb/gemma-4-26b-a4b-it.md "all streams: 683 tok/s at 8 streams, UD-Q4_K_XL, mtp ×6, measured 2026-10-20") | [225](docs/performance/runs/a100-40gb/gpt-oss-20b.md "one stream: 225 tok/s, gpt-oss-20b, dflash ×7, measured 2026-10-20") / [627<sup>8</sup>](docs/performance/runs/a100-40gb/gpt-oss-20b.md "all streams: 627 tok/s at 8 streams, gpt-oss-20b, dflash ×7, measured 2026-10-20") | [93.0](docs/performance/runs/a100-40gb/muse-glimmer-30b.md "one stream: 93.0 tok/s, UD-Q4_K_XL, dflash ×7, measured 2026-10-20") / [244<sup>8</sup>](docs/performance/runs/a100-40gb/muse-glimmer-30b.md "all streams: 244 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-10-20") | [270](docs/performance/runs/a100-40gb/nemotron-3.5-lightning-30b-a3b.md "one stream: 270 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-10-21") / [612<sup>8</sup>](docs/performance/runs/a100-40gb/nemotron-3.5-lightning-30b-a3b.md "all streams: 612 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-10-21") |
+| [**RTX&nbsp;2080&nbsp;Ti**](docs/performance/gpus/rtx2080ti.md "RTX 2080 Ti 11 GB (TU102, sm_75)") |  | [60.9](docs/performance/runs/rtx2080ti/qwen3.8-27b.md "one stream: 60.9 tok/s, UD-IQ2_XXS, dflash2 ×7, measured 2026-12-04") / [135<sup>8</sup>](docs/performance/runs/rtx2080ti/qwen3.8-27b.md "all streams: 135 tok/s at 8 streams, UD-IQ2_XXS, no speculation, measured 2026-12-04") |  |  |  |  |  |  |
+| [**Tesla&nbsp;V100**](docs/performance/gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") |  | [44.1](docs/performance/runs/v100-32gb/qwen3.8-27b.md "one stream: 44.1 tok/s, UD-Q4_K_XL, dflash2 ×5, measured 2026-10-22") / [97.2<sup>8</sup>](docs/performance/runs/v100-32gb/qwen3.8-27b.md "all streams: 97.2 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-10-22") | [111](docs/performance/runs/v100-32gb/qwen3.6-35b-a3b.md "one stream: 111 tok/s, UD-Q4_K_M, dflash ×3, measured 2026-10-19") / [193<sup>8</sup>](docs/performance/runs/v100-32gb/qwen3.6-35b-a3b.md "all streams: 193 tok/s at 8 streams, UD-Q4_K_M, dflash ×3, measured 2026-10-19") | [57.6](docs/performance/runs/v100-32gb/gemma-4-31b-it.md "one stream: 57.6 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-10-20") / [73.9<sup>4</sup>](docs/performance/runs/v100-32gb/gemma-4-31b-it.md "all streams: 73.9 tok/s at 4 streams, UD-Q4_K_XL, no speculation, measured 2026-10-20") | [106](docs/performance/runs/v100-32gb/gemma-4-26b-a4b-it.md "one stream: 106 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-10-20") / [141<sup>8</sup>](docs/performance/runs/v100-32gb/gemma-4-26b-a4b-it.md "all streams: 141 tok/s at 8 streams, UD-Q4_K_XL, mtp ×3, measured 2026-10-20") | [93.6](docs/performance/runs/v100-32gb/gpt-oss-20b.md "one stream: 93.6 tok/s, gpt-oss-20b, no speculation, measured 2026-10-20") / [188<sup>8</sup>](docs/performance/runs/v100-32gb/gpt-oss-20b.md "all streams: 188 tok/s at 8 streams, gpt-oss-20b, no speculation, measured 2026-10-20") | [38.9](docs/performance/runs/v100-32gb/muse-glimmer-30b.md "one stream: 38.9 tok/s, UD-Q4_K_XL, no speculation, measured 2026-10-20") / [115<sup>8</sup>](docs/performance/runs/v100-32gb/muse-glimmer-30b.md "all streams: 115 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-10-20") | [88.7](docs/performance/runs/v100-32gb/nemotron-3.5-lightning-30b-a3b.md "one stream: 88.7 tok/s, UD-Q4_K_XL, mtp ×3, measured 2026-10-20") / [134<sup>8</sup>](docs/performance/runs/v100-32gb/nemotron-3.5-lightning-30b-a3b.md "all streams: 134 tok/s at 8 streams, UD-Q4_K_XL, no speculation, measured 2026-10-20") |
 
-<sub>Measured 2026-10-19 – 2026-12-03 · NInferno 0.1.0, 0.1.0-beta.1, d0846d74f · [methodology](docs/performance/methodology.md)</sub>
+<sub>Measured 2026-10-19 – 2026-12-04 · NInferno 0.1.0, 0.1.0-beta.1, 0.1.0-beta.2-rc, d0846d74f · [methodology](docs/performance/methodology.md)</sub>
 <!-- perf:end -->
 
 ## Quick start
@@ -186,7 +294,8 @@ newer (570 for a V100).
 
 **Windows:** download `NInferno-Setup.exe` from the newest
 [release](https://github.com/Brontir/NInferno/releases) and run it. It needs no administrator rights, installs the native engine, and adds NInferno to the Start
-menu; it updates itself. [Windows](docs/windows.md) has the details.
+menu. A newer release shows a notification and an **Update** button on the page; one click
+installs it. [Windows](docs/windows.md) has the details.
 
 **Linux** (or WSL 2): x86-64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and
 later); the installer refuses an older one. It needs `openssl`, and `curl` for its downloads
@@ -207,16 +316,33 @@ manifest (still checked),
 `NINFERNO_MANIFEST=FILE` reads a manifest already downloaded (with `FILE.sig` beside it), and
 `NINFERNO_ARCHIVE=FILE` installs an archive you already have instead of downloading it. The archive
 is checked against the signed manifest all the same: it has to be the one the manifest names, so a
-build of your own is not installed this way. Besides `ninferno-ui` and
-`ninferno-serve` it installs `ninferno-start`, which lists the models measured on your GPU and starts
-one at its measured settings (`--list` only lists them, `--multi` takes the setting for several
-users, `NINFERNO_DEVICE` picks the GPU), and `ninferno-update`, which installs a newer release
-(`--check` only says whether there is one, `--yes` skips the question, `--rollback` returns to the
-newest kept version older than the installed one).
+build of your own is not installed this way. The commands it links:
 
-To remove it, run the installer with `--uninstall` (`curl -fsSL .../install.sh | sh -s -- --uninstall`;
+- `ninferno-ui`, the [local page](docs/ui.md), and `ninferno-serve`, the [server](docs/serving.md);
+- `ninferno-convert`, the [converter](docs/weight-conversion.md) (rarely needed: `ninferno-serve`
+  converts a model on its first start);
+- `ninferno-start`: lists the models measured on your GPU and starts one at its measured settings.
+  `ninferno-start` alone lists them and asks which to start, `--list` only lists them,
+  `ninferno-start N` starts choice N, `--multi` takes the setting for several users, other
+  arguments go to `ninferno-serve` (`ninferno-start 2 --host 0.0.0.0`), and `NINFERNO_DEVICE`
+  picks the GPU;
+- `ninferno-update`: installs a newer release (`--yes` skips the question, `--rollback` returns to
+  the newest kept version older than the installed one). `--check` only says whether there is one:
+  it exits 0 when a newer release is out and 1 otherwise, also when the manifest cannot be read or
+  is refused, so read its message (`NInferno X is the newest release.` or an error naming the
+  manifest). Nothing needs stopping first: the update installs beside the running version and
+  keeps it, so running models and `ninferno-ui` go on with the files they started with until you
+  restart them (the update says so). The page's **Update** runs the same update while the models
+  keep serving; its restart then stops them (10 s for each to finish) and starts the new page,
+  where you start them again;
+- `ninferno-kit`, the [measurement kit](docs/maintainer/user-measurement-kit.md).
+
+`ninferno-serve --version` prints the installed version.
+
+To remove it, run the installer with `--uninstall` (`curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh -s -- --uninstall`;
 it asks first unless `--yes` is added). It removes the releases and the command links it made;
-downloaded models stay. `--help` lists the options.
+downloaded and converted models (the Hugging Face cache, `~/.cache/ninferno/converted`) and the
+Hugging Face token stay. `--help` lists the options.
 
 ### 2. Run with the GUI
 
@@ -240,8 +366,13 @@ forward port 8090.
 Name a model on Hugging Face. The first start downloads it and converts it once for your GPU:
 
 ```bash
-ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters
+ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
 ```
+
+`UD-Q4_K_M` is the quant measured for this model on 24 and 32 GB cards. `--with-drafters` always
+fetches its separate DFlash drafter, which its measured settings use; without the flag the drafter
+is fetched only when the automatic choice drafts with it on your GPU. [How to launch each model](docs/performance/launch.md)
+gives the measured command for each model and GPU; for Qwen4, see [above](#qwen4-35b-a3b).
 
 The server answers the OpenAI API (`/v1/chat/completions`, `/v1/responses`) and the Anthropic API
 (`/v1/messages`) on `http://127.0.0.1:8080`; an Anthropic client takes that address as its base URL.
@@ -259,13 +390,23 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 - [Serving](docs/serving.md), [CLI](docs/cli.md) and [weight conversion](docs/weight-conversion.md)
   list every option; the [performance pages](docs/performance/README.md) show what fits and how
   fast it runs.
+- Something wrong? [Troubleshooting](docs/serving.md#troubleshooting).
+- An app in Docker (Open WebUI) or on another machine: [connect a chat client](docs/serving.md#connect-a-chat-client).
 
 ### 4. Manual settings
 
 `ninferno-serve` chooses every setting for the model and the GPU (`ninferno-start` starts the
 settings measured for yours), and the startup log prints each choice. To fix one, pass its flag;
-the others stay automatic, except speculation: an explicit `--spec` runs without the measured load
-table, so give `--spec-load` too.
+the others stay automatic, except speculation. Leave speculation at `--spec auto` unless you have
+measured something better: an explicit `--spec` runs without the measured load table (how deep to
+draft as more requests run at once), so give `--spec-load` too. Each `L:D` pair reads "from `L`
+requests decoding at once, draft at most `D` tokens deep", and `D` = 0 turns drafting off. For
+example, `--spec mtp --draft-tokens 2 --spec-load 3:1,6:0` drafts 2 tokens with one or two requests,
+1 with three to five, none from six. The startup log prints the table `auto` chose
+(`speculation | ...`); copy it rather than guess. Speculation does not change answer quality: the
+model verifies every drafted token, so greedy output equals `--spec none`'s up to the rounding of a
+batched call, and sampling keeps the model's own distribution
+([how](docs/serving.md#speculative-decoding)). `--spec none` is only slower.
 
 | Flag | Automatic | Set it to |
 |---|---|---|
@@ -289,7 +430,7 @@ table, so give `--spec-load` too.
 > choose one with `CUDA_VISIBLE_DEVICES=MIG-<uuid>`, and the process runs on it by default.
 
 ```bash
-ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters \
+ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters \
   --max-context 32768 --max-concurrency 4 \
   --spec dflash --draft-tokens 5 --spec-load 3:3 \
   --host 0.0.0.0 --api-key-file ~/.ninferno-key
@@ -399,7 +540,8 @@ NInferno is open source (Apache 2.0). There is a lot to do:
 
 - [Documentation index](docs/README.md)
 - [Performance by GPU and model](docs/performance/README.md)
-- [The local page (GUI)](docs/ui.md) · [HTTP serving](docs/serving.md) · [CLI](docs/cli.md) · [Weight conversion](docs/weight-conversion.md)
+- [The local page (GUI)](docs/ui.md) · [Windows](docs/windows.md) · [HTTP serving](docs/serving.md) · [CLI](docs/cli.md) · [Weight conversion](docs/weight-conversion.md)
+- [Troubleshooting](docs/serving.md#troubleshooting): where the log is, what its lines say, what to put in an issue
 - [Building from source](docs/building.md)
 - [Perplexity evaluation](docs/perplexity.md)
 - [Maintainer documentation](docs/maintainer/) · [Contributing](CONTRIBUTING.md)

@@ -13,6 +13,9 @@ struct LoadOptions {
     ProposalHead proposal_head     = ProposalHead::Full;
     ActivationMode activations     = kDefaultActivationMode;
     float rope_yarn_factor         = 1.0F; // EngineOptions::rope_yarn_factor (Qwen 3.5)
+    // EngineOptions::host_table: where Qwen4's engram table is bound (Device: Residency::Device;
+    // Host and Auto: mapped pinned host memory, the host gather where pinning fails).
+    HostTablePlacement host_table = HostTablePlacement::Auto;
 
     bool operator==(const LoadOptions&) const = default;
 
@@ -51,12 +54,13 @@ struct LoadOptions {
 }
 
 [[nodiscard]] inline LoadOptions load_options(const EngineOptions& options) noexcept {
-    return {.purpose       = options.purpose,
-            .vision        = options.enable_vision,
-            .speculative   = options.speculative.backend,
-            .proposal_head = options.speculative.proposal_head,
-            .activations   = options.activations,
-            .rope_yarn_factor = options.rope_yarn_factor};
+    return {.purpose          = options.purpose,
+            .vision           = options.enable_vision,
+            .speculative      = options.speculative.backend,
+            .proposal_head    = options.speculative.proposal_head,
+            .activations      = options.activations,
+            .rope_yarn_factor = options.rope_yarn_factor,
+            .host_table       = options.host_table};
 }
 
 } // namespace ninferno::models

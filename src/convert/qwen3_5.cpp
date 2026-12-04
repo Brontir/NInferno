@@ -278,13 +278,21 @@ OJson draft_config(const OJson& raw, const OJson& target, const std::string& bac
     fixed(raw, "model_type", "qwen3", backend);
     fixed(raw, "hidden_act", "silu", backend);
     fixed(raw, "attention_bias", false, backend);
-    fixed(raw, "is_causal", false, backend);
+    // is_causal: the draft block attends causally (Qwen4's DFlash2 drafter) or bidirectionally
+    // (absent or false: every other drafter); recorded only when true.
+    const auto causal = get_or(raw, "is_causal", false);
+    if (!causal.is_boolean()) { throw std::runtime_error(backend + ".is_causal must be boolean"); }
     fixed(raw, "hidden_size", target["hidden_size"], backend);
     fixed(raw, "vocab_size", target["vocab_size"], backend);
-    fixed(raw, "num_target_layers", target["num_hidden_layers"], backend);
+    // num_target_layers null (Qwen4's DFlash2 drafter) records nothing: the taps are checked
+    // against the target as for a drafter that omits it.
+    if (const auto* layers = member(raw, "num_target_layers"); layers && !layers->is_null()) {
+        fixed(raw, "num_target_layers", target["num_hidden_layers"], backend);
+    }
     OJson result            = OJson::object();
     result["architectures"] = OJson::array({architecture});
     result["model_type"]    = "qwen3";
+    if (causal.get<bool>()) { result["is_causal"] = true; }
     for (const char* key : {"intermediate_size", "num_attention_heads", "num_key_value_heads",
                             "head_dim", "num_hidden_layers", "max_position_embeddings"}) {
         result[key] = positive(member(raw, key), backend + "." + key);
@@ -1274,6 +1282,24 @@ void qwen3_6_35b_a3b_nvfp4(Model& model, Recipe& recipe, SourceInputs& sources) 
 
 bool is_qwen3_5_architecture(std::string_view architecture) noexcept {
     return text_architectures().contains(architecture);
+}
+
+void add_qwen_drafter(Model& model, const Checkpoint& store, const std::string& backend) {
+    const auto config = model.config();
+    model.components[backend] =
+        OJson{{"config", draft_config(store.config(), config, backend)}, {"target", "text"}};
+    const auto draft = model.components[backend]["config"];
+    if (backend == "dflash2" &&
+        draft["dflash_config"]["selector_top_k"].get<std::uint64_t>() > model.token_count) {
+        throw std::runtime_error("DFlash2 selector_top_k exceeds public token domain");
+    }
+    Builder builder(model);
+    builder.draft(store, draft, config, backend);
+}
+
+void qwen_drafter_recipe(const Model& model, Recipe& recipe) {
+    companion_drafter_q8(model, recipe);
+    share_draft_context(model, recipe);
 }
 
 Model build_qwen3_5_model(const Checkpoint& base, const std::vector<std::string>& components,

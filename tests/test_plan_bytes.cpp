@@ -125,6 +125,7 @@ namespace pr     = ninferno::product;
 namespace m      = ninferno::models;
 namespace detail = ninferno::models::qwen3_5::detail;
 using ninferno::EngineOptions;
+using ninferno::HostTablePlacement;
 using ninferno::KvCacheStorage;
 using ninferno::RecurrentStateStorage;
 using ninferno::ProposalHead;
@@ -1508,6 +1509,33 @@ void test_dry_run_basis() {
 
 // The advice is the start's: the asked concurrency only when an axis was pinned, then each lower
 // one that fits longer, until one fits the ceiling.
+// A forced --host-table placement is the one the dry run plans (the engine loads it so); Auto
+// keeps the table on the Device while that still serves a useful context.
+void test_dry_run_forced_host_table() {
+    rt::PlanDeviceFacts device;
+    device.name               = "RTX 5070 Ti";
+    device.total_bytes        = rt::plan_board_total_bytes(16);
+    device.compute_capability = 120;
+    rt::PlanModelFacts facts  = pr::plan_facts_of_gguf_metadata(qwen27b_gguf(), 0).model;
+    facts.weight_bytes        = static_cast<std::uint64_t>(10.20 * kGiB);
+    facts.host_table_bytes    = static_cast<std::uint64_t>(1.0 * kGiB);
+    device.free_bytes         = facts.weight_bytes + static_cast<std::uint64_t>(5.0 * kGiB);
+    EngineOptions o =
+        pr::launch_options({.max_context = 0, .max_concurrency = 1, .spec = "none"}).options;
+    check(rt::dry_run_plan(facts, device, o).host_table_placement == "device",
+          "auto keeps the table on the Device with room to spare");
+    o.host_table = HostTablePlacement::Host;
+    check(rt::dry_run_plan(facts, device, o).host_table_placement == "host",
+          "a forced host table is planned on the host");
+    device.free_bytes = facts.weight_bytes + static_cast<std::uint64_t>(0.3 * kGiB);
+    o.host_table      = HostTablePlacement::Device;
+    check(rt::dry_run_plan(facts, device, o).host_table_placement == "device",
+          "a forced device table is planned on the Device even where auto would not");
+    o.host_table = HostTablePlacement::Auto;
+    check(rt::dry_run_plan(facts, device, o).host_table_placement == "host",
+          "auto moves the table to the host when the Device is short");
+}
+
 void test_fits_instead() {
     // Contexts each concurrency fits: 1 -> 64K, 2 -> 32K, 3 -> 32K, 4 -> 8K.
     const rt::PlanLongestContextFn longest = [](std::uint32_t c,
@@ -1758,6 +1786,7 @@ int main() {
     test_what_the_estimate_missed();
     test_dry_run_basis();
     test_fits_instead();
+    test_dry_run_forced_host_table();
     test_proposal_bytes_only_when_drafting();
     test_proposal_bytes_per_quant();
     test_default_proposal_possible();

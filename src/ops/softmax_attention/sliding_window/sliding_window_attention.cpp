@@ -16,10 +16,15 @@ namespace {
 
 bool registered_window(std::uint32_t window) { return window == 2048 || window == 4096; }
 
-// The registered profiles: D128 with 32/8 heads (the Qwen, Gemma 4 and Muse drafters) and D64 with
-// 64/8 (gpt-oss's), the scale 1/sqrt(D) either way.
+// The registered profiles: D128 with 32/8 heads (the Qwen, Gemma 4 and Muse drafters), D128 with
+// 16/2 (Qwen4's DFlash2 drafter, BF16 context only) and D64 with 64/8 (gpt-oss's), the scale
+// 1/sqrt(D) in each.
 bool d128_profile(AttentionHeadGeometry g) {
     return g.head_dim == 128 && g.query_heads == 32 && g.kv_heads == 8;
+}
+
+bool d128_g8_profile(AttentionHeadGeometry g) {
+    return g.head_dim == 128 && g.query_heads == 16 && g.kv_heads == 2;
 }
 
 bool d64_profile(AttentionHeadGeometry g) {
@@ -28,7 +33,7 @@ bool d64_profile(AttentionHeadGeometry g) {
 
 void require_profile(AttentionHeadGeometry geometry, std::uint32_t window, const char* op) {
     if (!valid_attention_head_geometry(geometry) ||
-        (!d128_profile(geometry) && !d64_profile(geometry))) {
+        (!d128_profile(geometry) && !d128_g8_profile(geometry) && !d64_profile(geometry))) {
         throw std::invalid_argument(std::string(op) + ": unsupported head geometry");
     }
     if (!registered_window(window)) {
@@ -116,7 +121,8 @@ void sliding_window_attention(const Tensor& q, const Tensor& query_k, const Tens
                               std::uint32_t window, float scale,
                               const CyclicKVCacheLayerView& context,
                               SlidingWindowAttentionExecutionEnvelope envelope,
-                              WorkspaceArena& workspace, Tensor& out, cudaStream_t stream) {
+                              WorkspaceArena& workspace, Tensor& out, cudaStream_t stream,
+                              bool causal_block) {
     constexpr const char* op = "sliding_window_attention";
     require_profile(geometry, window, op);
     if (q.dtype != DType::BF16 || query_k.dtype != DType::BF16 || query_v.dtype != DType::BF16 ||
@@ -171,7 +177,7 @@ void sliding_window_attention(const Tensor& q, const Tensor& query_k, const Tens
     }
     detail::sliding_window_attention_launch(q, query_k, query_v, positions, valid_columns, lanes,
                                             geometry, scale, context, plan, partial.acc, partial.m,
-                                            partial.l, out, stream);
+                                            partial.l, out, stream, causal_block);
 }
 
 } // namespace ninferno::ops
