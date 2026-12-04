@@ -15,6 +15,8 @@ namespace {
 // codes' integer sum): the min term m*sum then completes sum_i (d*q_i + m)*x_q_i exactly, so the
 // activation error enters as sum_i w_i*(x_q_i - x_i) whatever the min (as ggml's Q8_1 sum).
 // Rows of `ld` values (ld >= k, whole blocks): the blocks past k are zero codes, scale and sum.
+// `group` > 1 lays each row's blocks group-major for R8 (codec_traits.h r8_group_blocks, #1248):
+// block b at (b % group) * (blocks / group) + b / group, its codes, scale and sum alike.
 // The block and the CTA are the kernel's own constants below, which its indexing, its launch
 // bounds, its launch and the cost model's counts (the asserts after it) all read.
 constexpr int kW4a8QuantBlock   = 32;  // values a thread quantizes (w4a8_load_block's block)
@@ -22,7 +24,7 @@ constexpr int kW4a8QuantThreads = 256; // threads a CTA
 using W4a8QuantCodes            = unsigned[kW4a8QuantBlock / 4]; // a block's int8 codes, packed
 
 __global__ __launch_bounds__(kW4a8QuantThreads) void w4a8_quantize_kernel(
-    const __nv_bfloat16* __restrict__ x, int ldx, int k, int ld, int tokens,
+    const __nv_bfloat16* __restrict__ x, int ldx, int k, int ld, int tokens, int group,
     std::int8_t* __restrict__ codes, float* __restrict__ scales, float* __restrict__ sums) {
     const int blocks = ld / kW4a8QuantBlock;
     const std::int64_t task =
@@ -38,12 +40,14 @@ __global__ __launch_bounds__(kW4a8QuantThreads) void w4a8_quantize_kernel(
         w4a8_load_block(x + static_cast<std::int64_t>(token) * ldx + block * kW4a8QuantBlock, v);
         w4a8_quantize_block(v, words, scale, qsum);
     }
+    const int at = group > 1 ? (block % group) * (blocks / group) + block / group : block;
     auto* dst    = reinterpret_cast<uint4*>(codes + static_cast<std::int64_t>(token) * ld +
-                                            block * kW4a8QuantBlock);
+                                            at * kW4a8QuantBlock);
     dst[0] = make_uint4(words[0], words[1], words[2], words[3]);
     dst[1] = make_uint4(words[4], words[5], words[6], words[7]);
-    scales[task] = scale;
-    sums[task]   = scale * static_cast<float>(qsum);
+    const std::int64_t slot = static_cast<std::int64_t>(token) * blocks + at;
+    scales[slot]            = scale;
+    sums[slot]              = scale * static_cast<float>(qsum);
 }
 
 // The quantizer's DRAM bytes and grid, counted from the kernel above for the cost model
@@ -65,14 +69,17 @@ static_assert(route_cost::kQuantThreadsPerCta.value() == kW4a8QuantThreads);
 } // namespace
 
 void launch_w4a8_quantize(const GemmArgs& args, std::int8_t* codes, float* scales, float* sums,
-                          cudaStream_t stream, int ld) {
+                          cudaStream_t stream, int ld, int group) {
     if (ld <= 0) ld = args.k;
+    if (group > 1 && (ld / kW4a8QuantBlock) % group != 0) {
+        throw std::invalid_argument("W4A8 quantizer: a group-major row needs whole groups");
+    }
     const std::int64_t tasks = static_cast<std::int64_t>(args.tokens) * (ld / kW4a8QuantBlock);
     if (tasks > 0) {
         w4a8_quantize_kernel<<<
             static_cast<unsigned>((tasks + kW4a8QuantThreads - 1) / kW4a8QuantThreads),
             kW4a8QuantThreads, 0, stream>>>(static_cast<const __nv_bfloat16*>(args.x), args.ldx,
-                                            args.k, ld, args.tokens, codes, scales, sums);
+                                            args.k, ld, args.tokens, group, codes, scales, sums);
         CUDA_CHECK(cudaGetLastError());
     }
 }
