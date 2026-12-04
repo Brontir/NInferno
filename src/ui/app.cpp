@@ -3733,10 +3733,16 @@ bool App::run() {
             std::cerr << "ninferno-ui: still busy " << kSignalGrace.count()
                       << " s after the signal (a hub read or a plan): stopping the started "
                          "servers and exiting\n";
-            processes_.stop_all(std::chrono::seconds(3));
+            // The started servers and the plan children (their own process groups: an exit
+            // leaves them running), at once.
+            std::thread plans([this] { planner_.close_and_stop_all(std::chrono::seconds(3)); });
+            processes_.close_and_stop_all(std::chrono::seconds(3));
+            plans.join();
             std::_Exit(0);
         });
     }
+    // Stopped already (a signal during the listings prefetch): nothing is served.
+    if (stopping_) { return true; }
     server_ = std::make_unique<httplib::Server>();
     install(*server_);
     if (!server_->bind_to_port(options_.access.listen, options_.access.port)) { return false; }
