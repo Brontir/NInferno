@@ -171,13 +171,21 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
 | 24 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
 | 32 GB | `UD-Q4_K_M` | 23.66 + 11.52 GB |
 
+- **Without `--quant`** `ninferno-serve` does not take this table: it fetches the largest
+  quantization of at least 3.5 bits per weight with which each request keeps 32K tokens of its
+  own (then 16K, 8K; [the rule](docs/serving.md#start-the-server)), and logs it on a `quant |`
+  line. By the plan, on a card with no display under Linux: `UD-Q6_K_XL` on an RTX 5090 (32 GB,
+  149,248 tokens), `UD-Q4_K_M` on an RTX 4090 (24 GB, 38,912 tokens). Those are larger files with
+  less context than the table's, and not measured; the speeds below are the table's quants, so
+  pass `--quant`.
 - **Two files per quant.** The second, 11.52 GB, is the engram table (a lookup table that layer 1
   reads 16 rows of per token), the same file for every quant. `--quant` fetches both.
 - **12 GB or less: it does not fit.** Even `UD-IQ2_XXS`'s main file is 11.88 GB. On those cards run
   Qwen3.8-27B (`UD-IQ2_XXS`) or Qwen3.5-9B (`Q4_K_M`), both measured on 11-12 GB cards
   ([how to launch each model](docs/performance/launch.md)).
 - **Why one quant below Qwen3.6-35B-A3B on the same card:** at the same quant Qwen4's main file is
-  larger (`UD-Q4_K_M`: 23.66 GB, more than a 24 GB card holds next to a context), its residual is
+  larger (`UD-Q4_K_M`: 23.66 GB; by the plan a 24 GB card with no display holds it with a 38,912
+  token context, one driving a Windows desktop not at all), its residual is
   4 streams wide, which widens the activations and saved states, and its engram table would take
   another 11.5 GB of the card. So the table goes to system RAM, and the next smaller quant keeps a
   useful context on the card.
