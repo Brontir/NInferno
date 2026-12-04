@@ -106,6 +106,11 @@ python3 -m tools.convert \
   has a BF16 recipe (dense decoders, MoE decoders, Qwen3.5 Dense, Gemma 4). An unquantized
   Qwen3.5 MoE (Qwen3.6-35B-A3B) has none: convert a quantized checkpoint of it (a GGUF, or one
   `qwen3_5_published` keeps), or quantize it with `--maintainer-quantize`.
+- One exception: Qwen4-35B-A3B's Hugging Face checkpoint (FP8). Its default recipe, `qwen4_q4`
+  (also `qwen4_q4_q8`, `qwen4_nvfp4`), decodes the FP8 experts and quantizes them again, as
+  `--maintainer-quantize` would, and records the artifact as NInferno's own quantization; only
+  `qwen4_published` keeps them as published. The checkpoint is too large for a consumer card as
+  published (below).
 - A published quantization the engine cannot run as published is refused, with the reason and the
   alternatives. It is never dequantized and quantized again.
 - A recipe that would quantize an unquantized checkpoint is refused too (`dense_q8`, `dense_fp8`,
@@ -151,6 +156,14 @@ select kernels. Recipes are Python functions in
 else it stays in pinned system RAM ([Qwen4 in the README](../README.md#qwen4-35b-a3b)). System RAM:
 32 GB for a GGUF up to `UD-Q4_K_XL` (11.52 GB table), 48 GB or more for the FP8 recipes (21.8 GB
 table). Only the GGUF quants are measured in this release; the FP8 recipes' speed and quality are not.
+
+Converting Qwen/Qwen4-35B-A3B-FP8: the download is 60.2 GB (56 files) into the Hugging Face cache,
+and the cache's disk must hold it before anything is fetched. Before writing, the converter checks
+that the output's disk has room for the whole converted file plus 64 MiB (about 19.3 GB plus the
+21.8 GB table for `qwen4_q4`), so both together need about 101 GB; `--consume-source` deletes source
+shards as they are converted and needs less. There is no RAM estimate: the shards are mapped
+read-only and the write queue is bounded, so the conversion takes what free RAM there is as page
+cache; serving it needs the 48 GB above.
 
 Notes on the table:
 

@@ -192,8 +192,12 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   swapped out. The prompt cache's host tier (`--host-kv-mib`, 8 GiB by default) then takes at most
   half of what is left to pin, after a reserve of max(4 GiB, an eighth of the RAM) for the system,
   so it shrinks by itself on a smaller machine. By that arithmetic 24 GB can still start, with a
-  small prompt cache; 16 GB is too little (the table alone would pin two thirds of it). When the
-  table cannot be pinned the start stops with an error.
+  small prompt cache; 16 GB is too little (the table alone, 11.52 GB = 10.7 GiB, would pin two
+  thirds of 16 GiB). Nothing checks the RAM for the table before the download: it is pinned when
+  the model loads, after the download and the conversion, and without a check of its own. When the
+  driver refuses the pin, the start stops with a `cudaMallocHost failed` error; when it grants it
+  on a machine that is short of RAM, the system may swap or stall instead
+  ([#1373](https://github.com/Brontir/NInferno/issues/1373)).
   NInferno's own conversions of the FP8 checkpoint keep a 21.8 GB table: 48 GB of RAM or more
   ([weight conversion](docs/weight-conversion.md)).
 - **Speculation:** leave it at the default, `--spec auto`. It runs the model's own MTP block at depth
@@ -212,6 +216,17 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
 ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS                      # one user, 24 GB card
 ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --max-concurrency 8  # a server for several
 ```
+
+**Context per user.** The 8 requests of the second line share one KV pool. On a 24 GB RTX 4090
+under Linux with no display attached, the plan holds 480,768 tokens (int8 KV, the engram table in
+system RAM): one request may grow to all of it, and 8 long ones get about 60K each. With 1 request
+the plan holds 547,456 tokens; the model's own limit is 1,048,576. So 128K fits on a 24 GB card at
+the default KV, and `--max-context` is not needed; give one only to cap every request. When the pool
+runs short, the request admitted last pauses and resumes from its text later; its stream does not
+break. On Windows with the card driving the display, the [desktop reserve](docs/serving.md#memory-context-and-concurrency)
+brings the 8-request pool to 115,072 tokens (about 14K each when all 8 are long). Check your own
+card without loading anything: add `--plan --no-load` (and `--plan-device "RTX 4090"` for another
+card, [names](docs/serving.md#start-the-server)).
 
 Measured on short chats, tok/s over all requests, `--spec auto` (plain decoding in brackets);
 `UD-IQ3_XXS` on the 24-32 GB cards, `UD-IQ2_XXS` on the 16 GB card:
@@ -294,14 +309,19 @@ build of your own is not installed this way. The commands it links:
   the newest kept version older than the installed one). `--check` only says whether there is one:
   it exits 0 when a newer release is out and 1 otherwise, also when the manifest cannot be read or
   is refused, so read its message (`NInferno X is the newest release.` or an error naming the
-  manifest);
+  manifest). Nothing needs stopping first: the update installs beside the running version and
+  keeps it, so running models and `ninferno-ui` go on with the files they started with until you
+  restart them (the update says so). The page's **Update** runs the same update while the models
+  keep serving; its restart then stops them (10 s for each to finish) and starts the new page,
+  where you start them again;
 - `ninferno-kit`, the [measurement kit](docs/maintainer/user-measurement-kit.md).
 
 `ninferno-serve --version` prints the installed version.
 
-To remove it, run the installer with `--uninstall` (`curl -fsSL .../install.sh | sh -s -- --uninstall`;
+To remove it, run the installer with `--uninstall` (`curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh -s -- --uninstall`;
 it asks first unless `--yes` is added). It removes the releases and the command links it made;
-downloaded models stay. `--help` lists the options.
+downloaded and converted models (the Hugging Face cache, `~/.cache/ninferno/converted`) and the
+Hugging Face token stay. `--help` lists the options.
 
 ### 2. Run with the GUI
 
@@ -349,6 +369,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 - [Serving](docs/serving.md), [CLI](docs/cli.md) and [weight conversion](docs/weight-conversion.md)
   list every option; the [performance pages](docs/performance/README.md) show what fits and how
   fast it runs.
+- Something wrong? [Troubleshooting](docs/serving.md#troubleshooting).
+- An app in Docker (Open WebUI) or on another machine: [connect a chat client](docs/serving.md#connect-a-chat-client).
 
 ### 4. Manual settings
 
@@ -360,7 +382,10 @@ draft as more requests run at once), so give `--spec-load` too. Each `L:D` pair 
 requests decoding at once, draft at most `D` tokens deep", and `D` = 0 turns drafting off. For
 example, `--spec mtp --draft-tokens 2 --spec-load 3:1,6:0` drafts 2 tokens with one or two requests,
 1 with three to five, none from six. The startup log prints the table `auto` chose
-(`speculation | ...`); copy it rather than guess.
+(`speculation | ...`); copy it rather than guess. Speculation does not change answer quality: the
+model verifies every drafted token, so greedy output equals `--spec none`'s up to the rounding of a
+batched call, and sampling keeps the model's own distribution
+([how](docs/serving.md#speculative-decoding)). `--spec none` is only slower.
 
 | Flag | Automatic | Set it to |
 |---|---|---|
@@ -495,6 +520,7 @@ NInferno is open source (Apache 2.0). There is a lot to do:
 - [Documentation index](docs/README.md)
 - [Performance by GPU and model](docs/performance/README.md)
 - [The local page (GUI)](docs/ui.md) · [Windows](docs/windows.md) · [HTTP serving](docs/serving.md) · [CLI](docs/cli.md) · [Weight conversion](docs/weight-conversion.md)
+- [Troubleshooting](docs/serving.md#troubleshooting): where the log is, what its lines say, what to put in an issue
 - [Building from source](docs/building.md)
 - [Perplexity evaluation](docs/perplexity.md)
 - [Maintainer documentation](docs/maintainer/) · [Contributing](CONTRIBUTING.md)

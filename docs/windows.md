@@ -46,6 +46,9 @@ starts and once a day, and never waits for it:
 - a newer release shows a notification, and a bar on the page with **Update**; one click downloads the
   new installer (its SHA-256 checked against the manifest), which installs the new engine beside the
   old one and starts NInferno again; your models stay;
+- you need not stop anything first, but the update does: it closes NInferno, and the page and every
+  model it started end with it at once (answers still running are cut off). After the install
+  NInferno starts again with the page; start the models again from there;
 - a release older than the manifest's `min_version` is out of date: NInferno asks to update at every
   start.
 
@@ -66,6 +69,18 @@ update NInferno, and the page lists and starts the models measured on your GPU.
 engine leaves the downloaded models in the Hugging Face cache, which other tools may share; delete
 `%USERPROFILE%\.cache\huggingface\hub` yourself to free that space. With WSL, the `NInferno`
 distribution goes, and the models in it with it.
+
+What goes and what stays (native engine):
+
+- removed: the program folder `%LOCALAPPDATA%\Programs\NInferno` and the data folder
+  `%LOCALAPPDATA%\NInferno` (with `setup.log` and `converted\`, the conversions of local model
+  folders and files), the Start menu and desktop shortcuts and the registry keys;
+- kept: the Hugging Face cache `%USERPROFILE%\.cache\huggingface\hub`, which also holds the
+  converted hub models (`models--org--name\ninferno\`), and the Hugging Face token the page saves
+  where `hf auth login` keeps it (`%USERPROFILE%\.cache\huggingface\token`, unless `HF_TOKEN_PATH`
+  or `HF_HOME` say otherwise);
+- kept: the driver's compile cache for a GPU newer than the release (NInferno sets only its size,
+  `CUDA_CACHE_MAXSIZE`, not its place; the driver keeps it in its default folder).
 
 ## Command line
 
