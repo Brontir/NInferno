@@ -295,6 +295,21 @@ int main() {
             expect(gain("mtp:3", 2, true) && gain("mtp:3", 3, true) && gain("mtp:7", 8, true) &&
                        !gain("mtp:8", 8, true),
                    "mtp:3 priced at two and three streams; a verify of 64 rows priced, of 72 not");
+            // From two streams the drafter runs k + 1 columns a stream, not its block (the
+            // engine's default width, dflash_draft_width): a block of 4 rows prices the same round
+            // at two streams, a different one at one.
+            {
+                sp::RoundFacts narrow             = facts;
+                narrow.drafters.at("dflash").rows = 4;
+                const auto c3                     = sp::SpecConfig::parse("dflash:3");
+                const auto at = [&](const sp::RoundFacts& f, std::int32_t streams) {
+                    return sp::joint_round_cost(f, c3, k4070, {}, 0, {}, streams, true);
+                };
+                expect(at(facts, 2) && at(narrow, 2) &&
+                           near(*at(facts, 2), *at(narrow, 2), 1e-12) && at(facts, 1) &&
+                           at(narrow, 1) && *at(facts, 1) > *at(narrow, 1),
+                       "DFlash at two streams drafts k + 1 columns a stream; at one, its block");
+            }
             // DFlash's block of 16 rows a stream priced from two streams (DECISIONS 107, #1337):
             // its gain falls with the streams, below the one-request 2.
             const auto d2 = gain("dflash:3", 2, true), d8 = gain("dflash:3", 8, true);
@@ -303,8 +318,10 @@ int main() {
             // Without mma.sync tiles (Volta's tiled route, Pascal's none) nothing past 8 rows.
             expect(gain("mtp:3", 2, false) && !gain("mtp:3", 3, false) && !gain("mtp:7", 8, false),
                    "without mma.sync tiles a joint verify past 8 rows is not priced");
-            expect(!gain("dflash:1", 2, false),
-                   "without mma.sync tiles a DFlash block of 32 rows is not priced");
+            // From two streams DFlash drafts k + 1 columns a stream (dflash_draft_width): dflash:7
+            // at three streams runs 24 rows of its own, past its 16-row block, without tiles.
+            expect(!gain("dflash:7", 3, false) && !gain("dflash:3", 5, false),
+                   "without mma.sync tiles a DFlash pass past its block is not priced");
         }
         // Which cards' verify GEMMs run mma.sync's tiles (#795): sm_75 on. The Quadro GV100
         // (Volta: its verify of 17 tokens or more takes the tiled route's 128-token blocks) does

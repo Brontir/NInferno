@@ -316,12 +316,11 @@ joint_round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa
 // price over the joint one's, speedup x R_1(k) / R_C(k) (joint_round_cost); one stream's is
 // `speedup` itself. At two or more streams, nullopt where a joint verify exceeds kPricedVerifyRows
 // on a card without mma.sync tiles (`mma_tiles` false) or kVerifyColumnRows on one with them, or
-// either round is not priced. A DFlash drafter's block (16 rows a stream) is priced at C >= 2 as
-// at one on a card with mma.sync tiles (without them its wider pass stays refused, as the
-// verify's), its bytes once and its operations by its rows (DECISIONS 107, #1337: until then it was
-// refused for DECISIONS 54's k-independent excess, and the class table or plain decode stood; the
-// price's R_1 / R_C sat within 6 % of the measured forced-depth ratios at C = 2..4 on AD102 and
-// GA102 and errs low at C = 8, so the load table it bounds is a cautious one, not a wrong one).
+// either round is not priced. A DFlash drafter is priced at C >= 2 on a card with mma.sync tiles
+// (without them a pass past its own block stays refused, as the verify's), at the width the
+// engine drafts there: k + 1 columns a stream, its whole block only for one (round_price,
+// dflash_draft_width), bytes once and operations by rows (DECISIONS 107, #1337: until then it was
+// refused for DECISIONS 54's k-independent excess, and the class table or plain decode stood).
 // An MoE's experts are read as different streams route them, apart (moe_read_fraction),
 // and their operations counted by rows (the expert kernels' tiles are not the verify's). The KV
 // and attention bytes and each stream's recurrent state, which grow with C in both, are left out
