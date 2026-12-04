@@ -1421,7 +1421,7 @@ bool TextContext::qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor&
     const auto heads = ops::kQwen4QsaIndexHeads;
     // The raw keys stay until the commit (qwen4_forward's root); the queries are this call's.
     Tensor keys    = mtp ? (q4_mtp_index_keys_.data != nullptr ? q4_mtp_index_keys_.view({dim, T})
-                                                           : work_.alloc(DType::BF16, {dim, T}))
+                                                               : work_.alloc(DType::BF16, {dim, T}))
                      : q4_index_keys_.data != nullptr ? q4_index_keys_.slice(2, fidx, 1).view({dim, T})
                                                       : work_.alloc(DType::BF16, {dim, T});
     Tensor queries = work_.alloc(DType::BF16, {dim * heads, T});
@@ -1512,8 +1512,8 @@ void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
     Tensor mixed     = work_.alloc(DType::BF16, {h, T});
     Tensor block     = work_.alloc(DType::BF16, {h, T});
     // A committing call keeps the indexer's raw keys until its tail commit below.
-    const bool commit  = q4_mtp_committed_ != nullptr && qwen4_qsa_available() &&
-                         parameters_.qwen4_mtp->block.indexer.has_value();
+    const bool commit = q4_mtp_committed_ != nullptr && qwen4_qsa_available() &&
+                        parameters_.qwen4_mtp->block.indexer.has_value();
     q4_mtp_index_keys_ = commit ? work_.alloc(DType::BF16, {ops::kQwen4QsaIndexDim, T}) : Tensor{};
     {
         auto scope = work_.scope();
@@ -1541,8 +1541,8 @@ void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
         q4_mtp_    = false;
     }
     if (commit) {
-        const auto view = qwen4_qsa_rows(T, true);
-        const auto axes = view.rows.rope_positions.ne[2];
+        const auto view      = qwen4_qsa_rows(T, true);
+        const auto axes      = view.rows.rope_positions.ne[2];
         const Tensor keys[1] = {
             q4_mtp_index_keys_.view({ops::kQwen4QsaIndexDim, view.width, view.batch})};
         const ops::Qwen4QsaIndexCache caches[1] = {qwen4_qsa_cache(0, true, axes)};
