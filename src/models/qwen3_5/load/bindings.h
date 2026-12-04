@@ -10,6 +10,7 @@
 #include <map>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ninferno::models::qwen3_5::loading {
@@ -68,10 +69,11 @@ void bind_dflash2(Bindings& bindings, DraftWeights& weights, const DraftConfig& 
 [[nodiscard]] ProposalWeights bind_proposal(Bindings& bindings, const artifact::Proposal& proposal,
                                             const TextConfig& target, const LoadOptions& options,
                                             std::uint32_t public_tokens, bool read_ids = true);
-// Qwen4's parameters (load/qwen4.cpp); `mtp`: bind the MTP component.
+// Qwen4's parameters (load/qwen4.cpp); `mtp`: bind the MTP component; `draft`: the companion
+// drafter the load runs ("dflash2"; empty: none), whose final hidden rows the output head reads.
 // `table`: where the engram table lives (Device: device memory; Host or Auto: mapped pinned host).
 [[nodiscard]] Qwen4Weights bind_qwen4(Bindings& bindings, const TextConfig& config, bool mtp,
-                                      HostTablePlacement table);
+                                      HostTablePlacement table, std::string_view draft = {});
 [[nodiscard]] std::vector<BoundWeight>
 resolve_weights(std::vector<PendingWeight>&& pending,
                 const artifact::MaterializedArtifact& materialized);
