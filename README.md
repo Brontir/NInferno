@@ -213,18 +213,18 @@ ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS                    
 ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --max-concurrency 8  # a server for several
 ```
 
-Measured with `UD-IQ3_XXS` on short chats, tok/s over all requests, `--spec auto` (plain decoding in
-brackets):
+Measured on short chats, tok/s over all requests, `--spec auto` (plain decoding in brackets);
+`UD-IQ3_XXS` on the 24-32 GB cards, `UD-IQ2_XXS` on the 16 GB card:
 
-| GPU | 1 request | 4 requests | 8 requests |
-|---|---:|---:|---:|
-| RTX 5090 | 474 (334) | 1,017 (863) | 1,313 (1,099) |
-| RTX 4090 | 358 (219)¹ | | |
-| RTX 3090 | 251 (170) | 489 (423) | 625 (512) |
+| GPU | Quant | 1 request | 4 requests | 8 requests |
+|---|---|---:|---:|---:|
+| RTX 5090 | `UD-IQ3_XXS` | 474 (334) | 1,017 (863) | 1,313 (1,099) |
+| RTX 4090 | `UD-IQ3_XXS` | 335 (216) | 727 (574) | 939 (760) |
+| RTX 3090 | `UD-IQ3_XXS` | 251 (170) | 489 (423) | 625 (512) |
+| RTX 5070 Ti (16 GB) | `UD-IQ2_XXS` | 320 (241) | 656 (580) | 770 (697) |
 
-¹ On the speculation tuner's prompt set; the short-chat rows follow. For comparison, llama.cpp on the RTX 3090 with the same
-file: 129 tok/s plain, 92-172 with MTP. `UD-Q4_K_M` on a 32 GB card and `UD-IQ2_XXS` on a 16 GB card
-are not measured yet.
+For comparison, llama.cpp on the RTX 3090 with the same `UD-IQ3_XXS` file: 129 tok/s plain, 92-172
+with MTP. `UD-Q4_K_M` on a 32 GB card is not measured yet.
 
 ## Performance
 
