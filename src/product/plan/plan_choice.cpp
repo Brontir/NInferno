@@ -208,7 +208,8 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         // bounds (the configuration's below the first bound), and a round of C x (depth + 1) rows
         // costs more than one request's, R_1 / R_C of it, where the round cost prices it. A
         // DFlash bound's draft width (LoadBound::width) is not read: the facts price the drafter's
-        // whole block (load_gain refuses it past the priced rows), the widest it can run.
+        // whole block (DECISIONS 107: its C x 16 rows; refused only without mma.sync tiles), the
+        // widest it can run.
         // The joint verify is priced at C = 2..kPricedStreams streams (Profile::joint_scale:
         // a round of C x (k + 1) rows up to kVerifyColumnRows, at its tiles' rows). A gain
         // nobody measured (option.measured false) is not priced: the estimate does not count it.

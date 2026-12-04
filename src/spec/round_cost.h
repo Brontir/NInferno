@@ -317,7 +317,8 @@ joint_round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa
 // `speedup` itself. At two or more streams, nullopt where a joint verify exceeds kPricedVerifyRows
 // on a card without mma.sync tiles (`mma_tiles` false) or kVerifyColumnRows on one with them, or
 // either round is not priced. A DFlash drafter's block (16 rows a stream) is priced at C >= 2 as
-// at one, its bytes once and its operations by its rows (DECISIONS 107, #1337: until then it was
+// at one on a card with mma.sync tiles (without them its wider pass stays refused, as the
+// verify's), its bytes once and its operations by its rows (DECISIONS 107, #1337: until then it was
 // refused for DECISIONS 54's k-independent excess, and the class table or plain decode stood; the
 // price's R_1 / R_C sat within 6 % of the measured forced-depth ratios at C = 2..4 on AD102 and
 // GA102 and errs low at C = 8, so the load table it bounds is a cautious one, not a wrong one).

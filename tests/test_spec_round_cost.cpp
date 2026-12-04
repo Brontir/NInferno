@@ -303,6 +303,8 @@ int main() {
             // Without mma.sync tiles (Volta's tiled route, Pascal's none) nothing past 8 rows.
             expect(gain("mtp:3", 2, false) && !gain("mtp:3", 3, false) && !gain("mtp:7", 8, false),
                    "without mma.sync tiles a joint verify past 8 rows is not priced");
+            expect(!gain("dflash:1", 2, false),
+                   "without mma.sync tiles a DFlash block of 32 rows is not priced");
         }
         // Which cards' verify GEMMs run mma.sync's tiles (#795): sm_75 on. The Quadro GV100
         // (Volta: its verify of 17 tokens or more takes the tiled route's 128-token blocks) does
@@ -771,17 +773,17 @@ int main() {
             sp::ServedChoices served;
             served.overall.config = sp::SpecConfig::parse("dflash:7");
             p.served              = served;
-            expect(
-                !sp::prices_two_streams(p),
-                "the Engine serves DFlash, unpriced at two streams: the own MTP's price is not it");
+            expect(!sp::prices_two_streams(p), "the Engine serves a choice unpriced at two "
+                                               "streams: the own MTP's price is not it");
             p.joint_scale["dflash:7"] = {{2, 0.95}};
             expect(sp::prices_two_streams(p), "the served choice priced");
             // One choice unpriced at two streams (a DFlash2 thinking choice beside an MTP
             // default, #1321) vetoes every depth of facts_load's one bound: not priced.
             p.served.reset();
             p.thinking.config = sp::SpecConfig::parse("dflash2:7");
-            expect(!sp::prices_two_streams(p),
-                   "an MTP default beside an unpriced DFlash2 thinking choice counts as priced");
+            expect(
+                !sp::prices_two_streams(p),
+                "an MTP default beside a thinking choice unpriced at two streams counts as priced");
             // A choice whose drafter the facts lack is not served: it does not count
             // (runnable_of, as price_load prices; Opus on #1327).
             sp::RoundFacts mtp_only;

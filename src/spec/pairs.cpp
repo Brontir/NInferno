@@ -907,10 +907,11 @@ ServedChoices engine_runs(const Profile& p) {
 
 bool prices_two_streams(const Profile& p) {
     // facts_load serves every choice with one bound, and a choice it cannot price vetoes every
-    // depth: a profile with one choice unpriced at two streams (a DFlash2 thinking choice beside an
-    // MTP default, #1321's 5070 Ti Qwen3.8 27B) would decode plainly from two streams, the MTP's
-    // gain forgone (C4 203 tok/s plain against 270 forced mtp:3). So two streams are priced only
-    // where every choice the Engine runs is, at some depth up to its own.
+    // depth: a profile with one choice unpriced at two streams (#1321's 5070 Ti Qwen3.8 27B: a
+    // DFlash2 thinking choice beside an MTP default, before DECISIONS 107 priced its block) would
+    // decode plainly from two streams, the MTP's gain forgone (C4 203 tok/s plain against 270
+    // forced mtp:3). So two streams are priced only where every choice the Engine runs is, at some
+    // depth up to its own.
     const ServedChoices runs = engine_runs(p);
     bool any                 = false;
     for (const Choice* c : {&runs.overall, &runs.thinking, &runs.non_thinking}) {
@@ -944,15 +945,15 @@ bool prices_two_streams(const Profile& p) {
 // cost of that greedy order: a deeper depth that would gain at a higher count is never run there
 // once a shallower one was best at the count before.
 // Past kPricedStreams streams (a plain step of more rows than the rounds were measured at), or
-// where a depth is not priced (a joint verify past kVerifyColumnRows rows, a DFlash block at two
-// streams or more: load_gain), it is not run; plain decode from the first stream count nothing is
-// priced for. The compute term of a joint verify
-// overtakes the weight bytes at a row count that grows with SMs x clock x int8 rate over DRAM
-// rate, which is what the price carries. A choice's gain at a shallower depth is over its own
-// sections, as its own gain at its depth is: every section for the overall default (nullopt), the
-// thinking or the other sections for the thinking and non-thinking ones. That gain is over the mix
-// of those sections, without select's rule that a default loses to plain decode on none of them:
-// the bound governs throughput over the mix, so a depth may pass here while one section loses.
+// where a depth is not priced (a joint verify past kVerifyColumnRows rows, or a drafter's pass past
+// kPricedVerifyRows on a card without mma.sync tiles: load_gain), it is not run; plain decode from
+// the first stream count nothing is priced for. The compute term of a joint verify overtakes the
+// weight bytes at a row count that grows with SMs x clock x int8 rate over DRAM rate, which is what
+// the price carries. A choice's gain at a shallower depth is over its own sections, as its own gain
+// at its depth is: every section for the overall default (nullopt), the thinking or the other
+// sections for the thinking and non-thinking ones. That gain is over the mix of those sections,
+// without select's rule that a default loses to plain decode on none of them: the bound governs
+// throughput over the mix, so a depth may pass here while one section loses.
 std::vector<LoadBound> facts_load(const Profile& p) {
     // The choices the table bounds are those the Engine runs: the served ones where the profile
     // has them (engine_choices: the Engine cannot run its own). The fit fallback is not among

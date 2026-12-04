@@ -1216,7 +1216,7 @@ std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& 
     }
     // Its load table from the facts where the profile prices the head's configuration (its
     // one-request gain measured, its joint verify priced: Profile::joint_scale) and its own table
-    // is priced or measured (the class's measured table where a DFlash choice is unpriced,
+    // is priced or measured (the class's measured table where a choice is unpriced at two streams,
     // price_or_measured: the head runs alone, and the facts price it); else it stays unpriced
     // (spec::set_unpriced_load, as default_for_builtin_drafter leaves it). The profile that
     // prices it is the one that measured the model's MTP (head_priced_profile: the subject's

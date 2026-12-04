@@ -3570,7 +3570,8 @@ outcomes followed, and both cost real speed:
 
 **Rule.** The block is priced at C streams as at one: its bytes once and its operations by its C x
 16 rows (`round_price`). `load_gain` now refuses only what any joint verify is refused: past
-`kVerifyColumnRows`, or past `kPricedVerifyRows` without mma.sync tiles. No constant is added.
+`kVerifyColumnRows`, or past `kPricedVerifyRows` without mma.sync tiles. Without the tiles the
+drafter's wider pass stays refused too (an unmeasured route; no such card carries a price today). No constant is added.
 `kPricedStreams` still ends the table by 9 streams.
 
 **Why the excess of DECISIONS 54 does not stop it.** The block's one-stream cost carries an excess
@@ -3587,8 +3588,8 @@ built with the refusal skipped (exp/dflash-joint-price). The measured ratio is f
 | RTX 4090 (AD102) | 0.86 / 0.90 | 0.69 / 0.73 | 0.51 / 0.73 |
 | RTX 3090 (GA102) | 0.83 / 0.80 | 0.64 / 0.70 | 0.47 / 0.59 |
 
-The price is within 6 % at C = 2..4 and errs low at C = 8. A low price draws a shallower bound, so
-it is cautious, never a loss against plain decode.
+The price is within 6 % at C = 2..4. At C = 8 it errs low, and on GA102 at C = 2 slightly high
+(0.83 against 0.80).
 
 End to end, auto with the price (bounds 2:7,4:5,6:3,9:0 on both) against master's `2:0`:
 
@@ -3598,11 +3599,23 @@ End to end, auto with the price (bounds 2:7,4:5,6:3,9:0 on both) against master'
 | RTX 3090 | x0.99 | x1.46 | x1.27 | x1.15 |
 
 The RTX 4090's C1 gain over master is master serving plain there (#1344). Against the best forced
-depth per load, the price is behind on the RTX 3090 at C2 (382.3 against dflash:3's 436.7: the
-price ranks depth 7 above 3 there) and on the RTX 4090 at C8 (1029.0 against dflash:7's 1120.4: the
-low C8 price). Both are depth-ranking errors inside a large gain over plain.
+depth per load, the price is behind in two places, both depth-ranking errors inside a large gain
+over plain:
+- RTX 3090, C2: 382.3 against dflash:3's 436.7 (the price ranks depth 7 above 3 there);
+- RTX 4090, C8: 1029.0 against dflash:7's 1120.4 (the low C8 price).
 
-**On a 12 GB card the drafter costs memory, not price.** On the RTX 3060 the forced price ran C8 at
-232-246 against plain 279. Its plan held 4.5 contexts and 8 cached states, against plain decode's 8
-and 16. Under `--spec auto` the pool rule already serves plain decode there ("leaves the KV pool 5 of
-8 full contexts"). This rule does not change that.
+**Where it is not shown yet.**
+- **12 GB cards.** On the RTX 3060 the price bounds 2:7,4:3,7:0 and ran C8 at 232-246, against plain
+  279 and the forced dflash:7's 308.7 (#1341's measurement). The low price drops the drafter at 7
+  streams on a card where it still gains. The pool rule decides there under `--spec auto`, and its
+  inputs now include this price. An auto run of this rule on the RTX 3060 decides whether it stands
+  there.
+- **A profile with an MTP default beside a DFlash2 thinking choice** (#1321's RTX 5070 Ti Qwen3.8
+  27B). `facts_load` gives every choice one bound, and a choice priced at or below plain vetoes the
+  count. A low DFlash2 price can therefore cut the MTP's depth.
+- **An MoE target** (Qwen3.6-35B-A3B): its measured class table 2:5,5:3 gives way to the price.
+
+**The class tables' fallback no longer runs where the price runs.** `price_or_measured` fell back
+to a class's measured table only where a choice was unpriced at two streams, and a DFlash block was
+the only such choice on the cards that carry a price (ada, ga10x, gb20x: all with mma.sync tiles).
+The analyzer is the one decision source (DECISIONS 106), and the tables are its exam.
