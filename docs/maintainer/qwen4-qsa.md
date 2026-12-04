@@ -166,17 +166,22 @@ rows' selections nearly independent, 0.1 strongly overlapping):
 |---|---|---|---|
 | indexer (prepare + score + select) | 7.7 ms | 7.7 | 7.7 |
 | masked attention, BF16 KV (dense kernels + key mask) | 86.0 | 86.0 | 86.0 |
-| masked attention, INT8 KV (union-sparse, 8-row groups) | 93.2 | 59.1 | 41.1 |
-| masked attention, FP8 KV | 86.6 | 55.0 | |
+| masked attention, INT8 KV (shape rule: dense prompt kernel + key mask on every chunk) | 60.0 | 60.0* | 60.0* |
+| masked attention, FP8 KV (same) | 61.9 | 61.9* | 61.9* |
+| INT8 KV forced to the union-sparse kernel (8-row groups) | 93.2 | 59.1 | 41.1 |
+| FP8 KV forced to the union-sparse kernel | 86.6 | 55.0 | |
 | plain dense causal attention: BF16 / INT8 / FP8 (not QSA) | 70.6 / 49.4 / 55.4 | | |
 
-The union-sparse prefill is tensor-core bound: a group of 8 rows multiplies its union of blocks
-(up to the whole context when selections are independent), with BF16/F16 MMA and FP32
-accumulation, while the dense INT8 prompt kernel uses INT8 QK and FP16-accumulated PV. It beats
-the BF16 masked path unless the rows' selections are nearly independent. The next step for
-long 8-bit prefill is the key mask inside the INT8 / FP8 dense prompt kernels (expected within
-about 10-20 % of their dense time whatever the selections), chosen per chunk against the sparse
-path.
+\* measured at spread 1.0; the masked dense kernels do not depend on the selections (24K chunk,
+INT8: 9.40 ms at spread 1.0, 9.29 at 0.1).
+
+Per 2048-row chunk the dense prompt kernels with the key mask cost 1.13-1.21x their unmasked
+time whatever the selections (a warp skips a tile only when none of its 16 rows admits a block of
+it). The union-sparse kernel is tensor-core bound on the union of a group's blocks (BF16/F16 MMA,
+FP32 accumulation): it wins large with overlapping selections (24K chunk: 4.0 against 9.4 ms) and
+loses with independent ones (10.9 against 9.4). The fixed rule of section 7 takes it from about
+N = 30K keys on, where it is no slower even for independent rows (32K chunk, independent: 11.7
+sparse against 12.7 dense masked).
 
 ## 7. Integration notes
 
@@ -194,9 +199,17 @@ path.
   `qwen4_qsa_masked_attention_workspace_bytes`.
 - KV storage per path: `qwen4_qsa_sparse_attention` (W <= 16) takes BFloat16, Fp8E4M3Row256 and
   Int8Group64. `qwen4_qsa_masked_attention` (any W) takes the same three: BFloat16 runs the dense
-  kernels with the bitmap as a key mask; FP8 / INT8 run the union-sparse kernel in one launch over
-  groups of 16 rows (each group reads the union of its rows' blocks once; with one split a group
-  the main kernel writes the output, no merge). Rows with r + 1 <= 2051 may use the plain
+  kernels with the bitmap as a key mask. FP8 / INT8 run either the dense prompt kernels (INT8:
+  `int8/prompt_fast.cuh`; FP8: the MXFP8 tiled kernel and its merge) with the same key mask, or
+  the union-sparse kernel in one launch over groups of 8 rows (each group reads the union of its
+  rows' blocks once; with one split a group the main kernel writes the output, no merge).
+- The FP8 / INT8 choice is a fixed rule of the call's shape (`dense_masked_takes` in
+  `masked_attention.cu`), never of the data: with N the envelope's max visible keys, the dense
+  kernels unless W < 64, sm < 80 or the invariant route profile, or
+  2.2 x N (1 - (1 - min(N, 2052) / N)^8) < N - W / 2 (the sparse kernel's cost for rows choosing
+  independently against the dense kernels' cost; from N of about 30K on with W = 2048). The
+  environment variable `NINFERNO_QSA_PREFILL=dense|sparse` forces one path, for measurement
+  only. Rows with r + 1 <= 2051 may use the plain
   `causal_softmax_attention` with any storage.
 - The selection's `max_keys` bounds r + 1 of every live row (the envelope's max visible keys).
 - With every row at r + 1 <= 2051 the selection is all keys and the dense attention gives the same

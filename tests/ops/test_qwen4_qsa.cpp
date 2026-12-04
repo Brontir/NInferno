@@ -92,7 +92,20 @@ struct Case {
     bool ties              = false;
     bool gate              = false;
     std::uint32_t seed     = 1;
+    // NINFERNO_QSA_PREFILL for the case: "dense" / "sparse" forces the quantized masked path.
+    std::string prefill;
 };
+
+void set_prefill_override(const std::string& value) {
+#ifdef _WIN32
+    _putenv_s("NINFERNO_QSA_PREFILL", value.c_str());
+#else
+    if (value.empty())
+        unsetenv("NINFERNO_QSA_PREFILL");
+    else
+        setenv("NINFERNO_QSA_PREFILL", value.c_str(), 1);
+#endif
+}
 
 // Host copy of one sequence's inputs, by rank.
 struct Sequence {
@@ -628,6 +641,7 @@ struct Fixture {
 
 int run_case(const Case& c, DeviceExecutionView execution) {
     const auto start = std::chrono::steady_clock::now();
+    set_prefill_override(c.prefill);
     Fixture f(c);
     std::vector<int> valid = c.valid.empty() ? std::vector<int>(f.batch, c.width) : c.valid;
     for (int b = 0; b < f.batch; ++b) {
@@ -637,6 +651,7 @@ int run_case(const Case& c, DeviceExecutionView execution) {
     }
     f.round(1, valid, execution);
     f.round(2, valid, execution);
+    set_prefill_override("");
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     std::cout << c.name << (f.errors ? " FAILED" : " ok") << " (" << seconds << " s)\n";
@@ -888,8 +903,9 @@ int main(int argc, char** argv) {
             c.seed     = seed++;
             cases.push_back(c);
         }
-        // 120 groups of 16 rows: one split a group on 60 SMs (the output written by the main
-        // kernel, no merge).
+        // Wide quantized prefill: the dense prompt kernels with the key mask (the shape rule's
+        // pick here), and the union-sparse kernel forced (240 groups of 8 rows: one split a group
+        // on 60 SMs, the output written by the main kernel, no merge).
         c.name     = "int8_prefill_ctx2600_T1920_B1";
         c.width    = 1920;
         c.contexts = {2600};
@@ -898,6 +914,23 @@ int main(int argc, char** argv) {
         c.gate     = true;
         c.seed     = seed++;
         cases.push_back(c);
+        c.name    = "int8_prefill_sparse_ctx2600_T1920_B1";
+        c.prefill = "sparse";
+        c.seed    = seed++;
+        cases.push_back(c);
+        c.prefill = "";
+        for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
+            c.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "int8") +
+                     "_prefill_dense_ctx3000_T200_B2";
+            c.width    = 200;
+            c.contexts = {3000, 2300};
+            c.valid    = {200, 77};
+            c.storage  = storage;
+            c.gate     = true;
+            c.seed     = seed++;
+            cases.push_back(c);
+        }
+        c.valid    = {};
         c.storage  = KvCacheStorage::BFloat16;
         c.gate     = false;
         c.name     = "prefill_ctx4500_T300_B1";

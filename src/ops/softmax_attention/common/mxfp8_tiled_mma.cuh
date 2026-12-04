@@ -7,19 +7,22 @@
 #include "ops/softmax_attention/common/causal_partition.h"
 #include "ops/softmax_attention/common/causal_softmax.cuh"
 #include "ops/softmax_attention/common/causal_tile_io.cuh"
+#include "ops/softmax_attention/common/key_block_mask.h"
 
 namespace ninferno::ops::detail {
 
 // Each warp retains 16 query rows through MXFP8 QK, softmax, and FP16 PV.
 // Values selects the stored V representation; split outputs remain FP32 with
 // maxima in natural scaled-score units for the final merge.
-template <class Geometry, class Schedule, class Values, class Metadata>
+// KeyMask: key_mask (Qwen4 QSA's selection, rows = the call's columns) restricts every row's keys
+// further; every tile then takes the masked path.
+template <class Geometry, class Schedule, class Values, class Metadata, bool KeyMask = false>
 __global__ __maxnreg__(Schedule::kMaxRegisters) void mxfp8_kv_tiled_mma_kernel(
     const __nv_bfloat16* __restrict__ q, const std::uint8_t* __restrict__ cache_k,
     const std::uint8_t* __restrict__ cache_v, const __half* __restrict__ cache_k_scale,
     const typename Values::Scale* __restrict__ cache_v_scale, Metadata metadata,
     const std::int32_t* __restrict__ positions, float scale, std::int32_t width,
-    CausalKvPartition partition, CausalPartialView partial) {
+    CausalKvPartition partition, CausalPartialView partial, CausalKeyBlockMask key_mask = {}) {
     constexpr int D             = 256;
     constexpr int Br            = Schedule::kQueryRows;
     constexpr int Bc            = Schedule::kKeyRows;
@@ -284,14 +287,26 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void mxfp8_kv_tiled_mma_kernel(
                 bm1 = fmaxf(bm1, fmaxf(score[nt][2], score[nt][3]));
             }
         } else {
+            [[maybe_unused]] unsigned admit0 = ~0U, admit1 = ~0U;
+            if constexpr (KeyMask) {
+                admit0 = qrow0 < tokens ? key_mask.blocks<Bc / 4>(qrow0, k0) : 0U;
+                admit1 = qrow1 < tokens ? key_mask.blocks<Bc / 4>(qrow1, k0) : 0U;
+            }
 #pragma unroll
             for (int nt = 0; nt < QKNt; ++nt) {
                 const int key0 = k0 + nt * 8 + 2 * lid;
                 const int key1 = key0 + 1;
-                score[nt][0]   = (qrow0 < tokens && key0 <= qabs0) ? score[nt][0] : -CUDART_INF_F;
-                score[nt][1]   = (qrow0 < tokens && key1 <= qabs0) ? score[nt][1] : -CUDART_INF_F;
-                score[nt][2]   = (qrow1 < tokens && key0 <= qabs1) ? score[nt][2] : -CUDART_INF_F;
-                score[nt][3]   = (qrow1 < tokens && key1 <= qabs1) ? score[nt][3] : -CUDART_INF_F;
+                // key0 and key1 share a block: bit (key0 - k0) / 4.
+                const bool a0 = (admit0 >> ((nt * 8 + 2 * lid) >> 2)) & 1U;
+                const bool a1 = (admit1 >> ((nt * 8 + 2 * lid) >> 2)) & 1U;
+                score[nt][0] =
+                    (a0 && qrow0 < tokens && key0 <= qabs0) ? score[nt][0] : -CUDART_INF_F;
+                score[nt][1] =
+                    (a0 && qrow0 < tokens && key1 <= qabs0) ? score[nt][1] : -CUDART_INF_F;
+                score[nt][2] =
+                    (a1 && qrow1 < tokens && key0 <= qabs1) ? score[nt][2] : -CUDART_INF_F;
+                score[nt][3] =
+                    (a1 && qrow1 < tokens && key1 <= qabs1) ? score[nt][3] : -CUDART_INF_F;
                 bm0            = fmaxf(bm0, fmaxf(score[nt][0], score[nt][1]));
                 bm1            = fmaxf(bm1, fmaxf(score[nt][2], score[nt][3]));
             }
@@ -422,8 +437,9 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void mxfp8_kv_tiled_mma_kernel(
         __syncthreads();
     };
     const int full_blocks =
-        q0 + Br <= tokens ? min(key_blocks, max(0, (base_pos + q0 + 1) / Bc - first_owned_tile))
-                          : 0;
+        !KeyMask && q0 + Br <= tokens
+            ? min(key_blocks, max(0, (base_pos + q0 + 1) / Bc - first_owned_tile))
+            : 0;
     for (int kb = 0; kb < full_blocks; ++kb) step.template operator()<true>(kb);
     for (int kb = full_blocks; kb < key_blocks; ++kb) step.template operator()<false>(kb);
     l0             = warp_sum<4>(l0, FullMask);

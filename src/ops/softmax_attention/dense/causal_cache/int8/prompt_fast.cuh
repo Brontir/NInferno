@@ -20,6 +20,7 @@
 //     multiplies the partial back.
 //   * CTAs issue longest-first, so a causal prompt's heaviest row blocks do not form the tail.
 
+#include "ops/softmax_attention/common/key_block_mask.h"
 #include "ops/softmax_attention/dense/causal_cache/int8/tile_io.cuh"
 
 #include "ops/kv_cache/hadamard_d256.cuh"
@@ -86,13 +87,16 @@ __device__ __forceinline__ void int8_prompt_fast_decode_v_pair(unsigned codes, u
     odd                   = load_vec<unsigned>(&vo);
 }
 
-template <typename Geometry, typename Metadata, int Warps>
-__global__ __launch_bounds__(Int8PromptFastShape<Warps>::kThreads, 1) void int8_kv_prompt_fast_kernel(
+// KeyMask: key_mask (Qwen4 QSA's selection, rows = the call's columns) restricts every row's keys
+// further; a warp skips a tile none of its rows admits.
+template <typename Geometry, typename Metadata, int Warps, bool KeyMask = false>
+__global__
+__launch_bounds__(Int8PromptFastShape<Warps>::kThreads, 1) void int8_kv_prompt_fast_kernel(
     const __nv_bfloat16* __restrict__ q, const std::int8_t* __restrict__ cache_k,
     const std::int8_t* __restrict__ cache_v, const __half* __restrict__ cache_k_scale,
     const __half* __restrict__ cache_v_scale, Metadata metadata,
     const std::int32_t* __restrict__ positions, float scale, __nv_bfloat16* __restrict__ out,
-    std::int32_t width, std::int32_t narrow_slots) {
+    std::int32_t width, std::int32_t narrow_slots, CausalKeyBlockMask key_mask = {}) {
     constexpr int D             = kInt8PromptFastD;
     constexpr int DB16          = D / 2;
     using Shape                 = Int8PromptFastShape<Warps>;
@@ -278,6 +282,12 @@ __global__ __launch_bounds__(Int8PromptFastShape<Warps>::kThreads, 1) void int8_
         tile_live    = false;
         const int k0 = kb * Bc;
         if (!warp_active || k0 > warp_max_qabs) { return; }
+        [[maybe_unused]] unsigned admit0 = 0U, admit1 = 0U;
+        if constexpr (KeyMask) {
+            admit0 = qabs0 >= 0 ? key_mask.blocks<Bc / 4>(q0 + row0, k0) : 0U;
+            admit1 = qabs1 >= 0 ? key_mask.blocks<Bc / 4>(q0 + row1, k0) : 0U;
+            if (!__any_sync(FullMask, (admit0 | admit1) != 0U)) { return; }
+        }
         const unsigned char* base  = stage_base(kb & 1);
         const __nv_bfloat16* k_b16 = reinterpret_cast<const __nv_bfloat16*>(base);
         const __half* ks_s         = reinterpret_cast<const __half*>(base + KScaleOffset);
@@ -323,7 +333,7 @@ __global__ __launch_bounds__(Int8PromptFastShape<Warps>::kThreads, 1) void int8_
             }
         }
 
-        const bool full_tile = k0 + Bc - 1 <= warp_min_qabs;
+        const bool full_tile = !KeyMask && k0 + Bc - 1 <= warp_min_qabs;
         float bm0            = -CUDART_INF_F;
         float bm1            = -CUDART_INF_F;
 #pragma unroll
@@ -331,10 +341,14 @@ __global__ __launch_bounds__(Int8PromptFastShape<Warps>::kThreads, 1) void int8_
             if (!full_tile) {
                 const int key0 = k0 + nt * 8 + 2 * lid;
                 const int key1 = key0 + 1;
-                score[nt][0]   = key0 <= qabs0 ? score[nt][0] : -CUDART_INF_F;
-                score[nt][1]   = key1 <= qabs0 ? score[nt][1] : -CUDART_INF_F;
-                score[nt][2]   = key0 <= qabs1 ? score[nt][2] : -CUDART_INF_F;
-                score[nt][3]   = key1 <= qabs1 ? score[nt][3] : -CUDART_INF_F;
+                // key0 and key1 share a block: bit (key0 - k0) / 4.
+                const int blk = (nt * 8 + 2 * lid) >> 2;
+                const bool a0 = !KeyMask || ((admit0 >> blk) & 1U);
+                const bool a1 = !KeyMask || ((admit1 >> blk) & 1U);
+                score[nt][0]  = a0 && key0 <= qabs0 ? score[nt][0] : -CUDART_INF_F;
+                score[nt][1]  = a0 && key1 <= qabs0 ? score[nt][1] : -CUDART_INF_F;
+                score[nt][2]  = a1 && key0 <= qabs1 ? score[nt][2] : -CUDART_INF_F;
+                score[nt][3]  = a1 && key1 <= qabs1 ? score[nt][3] : -CUDART_INF_F;
             }
             bm0 = fmaxf(bm0, fmaxf(score[nt][0], score[nt][1]));
             bm1 = fmaxf(bm1, fmaxf(score[nt][2], score[nt][3]));
