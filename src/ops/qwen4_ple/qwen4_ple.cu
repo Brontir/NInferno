@@ -557,7 +557,7 @@ void qwen4_ple_rows(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std:
     constexpr const char* op = "qwen4_ple_rows";
     check_hash(hash, op);
     check_tokens(hash, tokens, columns, op);
-    need(rows.data != nullptr && rows.dtype == DType::INT32 && rows.is_contiguous() &&
+    need(rows.data != nullptr && rows.dtype == DType::I32 && rows.is_contiguous() &&
              rows.numel() == std::int64_t(hash.heads()) * columns,
          op, "rows must be contiguous I32 [heads, N]");
     ple_rows_kernel<<<unsigned((columns + 127) / 128), 128, 0, stream>>>(
@@ -568,7 +568,7 @@ void qwen4_ple_rows(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std:
 void qwen4_ple_gather(const Tensor& rows, const Weight& table, float scale, Tensor& out,
                       cudaStream_t stream) {
     constexpr const char* op = "qwen4_ple_gather";
-    need(rows.data != nullptr && rows.dtype == DType::INT32 && rows.is_contiguous() &&
+    need(rows.data != nullptr && rows.dtype == DType::I32 && rows.is_contiguous() &&
              rows.ne[0] >= 1 && rows.ne[0] <= kQwen4PleMaxHeads,
          op, "rows must be contiguous I32 [heads, N]");
     RowSource src;

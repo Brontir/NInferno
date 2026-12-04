@@ -152,7 +152,7 @@ int hash_context_case(const RefHparams& hp, const char* label) {
     // device, context form
     auto dctx = to_device_i32(context);
     DeviceBuffer drows(expected.size() * 4);
-    Tensor trows(drows.p, DType::INT32, {std::int32_t(hp.heads()), columns});
+    Tensor trows(drows.p, DType::I32, {std::int32_t(hp.heads()), columns});
     ops::Qwen4PleTokens tk;
     tk.context = static_cast<const std::int32_t*>(dctx.p);
     ops::qwen4_ple_rows(h, tk, columns, trows, nullptr);
@@ -201,7 +201,7 @@ int hash_chain_case(const RefHparams& hp, int T, int B, bool tree, std::uint32_t
     auto dtok = to_device_i32(tokens), dpar = to_device_i32(parents),
          dhist = to_device_i32(history), dslots = to_device_i32(slots);
     DeviceBuffer drows(expected.size() * 4);
-    Tensor trows(drows.p, DType::INT32, {std::int32_t(hp.heads()), T * B});
+    Tensor trows(drows.p, DType::I32, {std::int32_t(hp.heads()), T * B});
     ops::Qwen4PleTokens tk;
     tk.tokens            = static_cast<const std::int32_t*>(dtok.p);
     tk.parents           = tree ? static_cast<const std::int32_t*>(dpar.p) : nullptr;
@@ -331,7 +331,7 @@ int gather_case(QType qtype, int columns, bool host_mapped, std::uint32_t seed) 
     auto drows = to_device_i32(rows), dctx = to_device_i32(context);
     DeviceBuffer bf(std::size_t(columns) * 2048 * 2), f32(std::size_t(columns) * 2048 * 4),
         fused(std::size_t(columns) * 2048 * 2);
-    Tensor trows(drows.p, DType::INT32, {16, columns});
+    Tensor trows(drows.p, DType::I32, {16, columns});
     Tensor tbf(bf.p, DType::BF16, {2048, columns}), tf32(f32.p, DType::FP32, {2048, columns}),
         tfused(fused.p, DType::BF16, {2048, columns});
     ops::qwen4_ple_gather(trows, w, scale, tbf, nullptr);
