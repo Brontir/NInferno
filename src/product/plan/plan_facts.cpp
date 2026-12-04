@@ -13,6 +13,7 @@
 #include "core/device_class.h"
 #include "core/dflash_ring.h"
 #include "core/format_facts.h"
+#include "core/sha256.h"
 #include "core/ggml_frag.h"
 #include "core/machine_facts.h"
 #include "core/moe_w4a8_blocks.h"
@@ -1724,12 +1725,49 @@ std::map<std::string, std::optional<std::uint32_t>>& tail_calls_counted() {
 // where the program serves none of its own (--chat-template: the reader's), whose conversion takes
 // the base model's files (convert/acquire.cpp base_tokenizer), not read here: 0, as before the
 // GGUF counted any.
+std::optional<std::uint32_t> prompt_tail_calls_of_frontend(const convert::GgufFile& head);
+
+// The same counts by the GGUF metadata the rebuild reads (every tokenizer key and the
+// architecture, convert::gguf_frontend_resources): the rebuild itself is what a plan of a
+// repository's every quantization repeated (#1400: 13-20 % of a --plan), the metadata is one.
+std::map<std::string, std::optional<std::uint32_t>>& gguf_tail_calls_counted() {
+    static std::map<std::string, std::optional<std::uint32_t>> counted;
+    return counted;
+}
+
+std::string gguf_frontend_identity(const convert::GgufFile& head) {
+    std::string keys;
+    for (const auto& [key, value] : head.metadata.items()) {
+        if (key.rfind("tokenizer.", 0) != 0 && key != "general.architecture") { continue; }
+        keys += key;
+        keys += '=';
+        keys += value.dump();
+        keys += '\n';
+    }
+    return sha256_hex(keys);
+}
+
 std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head) {
     {
         std::lock_guard lock(tail_calls_mutex());
         if (!prompt_tail_calls_files_source()) { return std::nullopt; }
     }
     if (head.find("tokenizer.ggml.tokens") == nullptr) { return std::nullopt; }
+    const std::string identity = gguf_frontend_identity(head);
+    {
+        std::lock_guard lock(tail_calls_mutex());
+        if (const auto it = gguf_tail_calls_counted().find(identity);
+            it != gguf_tail_calls_counted().end()) {
+            return it->second;
+        }
+    }
+    const std::optional<std::uint32_t> calls = prompt_tail_calls_of_frontend(head);
+    std::lock_guard lock(tail_calls_mutex());
+    gguf_tail_calls_counted()[identity] = calls;
+    return calls;
+}
+
+std::optional<std::uint32_t> prompt_tail_calls_of_frontend(const convert::GgufFile& head) {
     PromptFrontendFiles files;
     try {
         const convert::RebuiltResources rebuilt = convert::gguf_frontend_resources(head);
@@ -1760,6 +1798,7 @@ void set_prompt_tail_calls_files_source(PromptTailCallsFilesSource source) {
     std::lock_guard lock(tail_calls_mutex());
     prompt_tail_calls_files_source() = std::move(source);
     tail_calls_counted().clear();
+    gguf_tail_calls_counted().clear();
 }
 
 namespace {
