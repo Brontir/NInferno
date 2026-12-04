@@ -24,9 +24,10 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
    concurrency and speed each leaves on your GPU. **★** marks the largest quantization that fits
    this card at the context and the number of parallel requests you ask for (✓: already
    downloaded); one that does not fit says so. Set those two first: the pick follows them. For
-   Qwen4 on a 16 GB card at Auto context and 1 request, ★ is `UD-IQ2_M` (about 44K of context);
-   choose `UD-IQ2_XXS` instead for long prompts (about 185K), as the
-   [README's table](../README.md#qwen4-35b-a3b) says.
+   Qwen4 on a 16 GB card, ★ marks `UD-IQ2_M`, but its real start keeps only about 8K of context
+   with speculation on (the plan over-counts its room,
+   [#1386](https://github.com/Brontir/NInferno/issues/1386)): choose `UD-IQ2_XXS` there (about
+   185K), as the [README's table](../README.md#qwen4-35b-a3b) says.
 3. Leave the generation speed-up (speculation) on **Auto**, and **Activations** on Auto, then
    **Download**. **Downloads** shows the progress.
 4. The model then appears under **My models**: **Run** it. The first start converts it once; after
@@ -75,9 +76,9 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
   The size column is the download (both files: UD-IQ2_XXS 23.4 GB, UD-IQ3_XXS 28.7 GB, UD-Q4_K_M
   35.2 GB); the fit and the pick count only what the card holds, and the pick line names the
   system RAM the table takes. The page picks the largest quantization that fits at the context
-  and streams you ask for: on a 16 GB card at automatic context and 1 stream that is UD-IQ2_M,
-  with about 44K of context; UD-IQ2_XXS, smaller, leaves far more (a start on an RTX 4070 Ti
-  SUPER took 185K). Type a longer context and the pick moves down. Its speed-up is the model's
+  and streams you ask for. On a 16 GB card that is UD-IQ2_M, which in practice starts with only
+  about 8K of context (#1386); choose UD-IQ2_XXS, which a start on an RTX 4070 Ti SUPER gave 185K.
+  Type a longer context and the pick moves down. Its speed-up is the model's
   own MTP block: nothing more to download.
 - **Downloads:** progress of every download and conversion.
 - **Start:** a model with the measured speculation and its precision (exact output or the
