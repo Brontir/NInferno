@@ -74,6 +74,11 @@ void launch_w4a8_quantize(const GemmArgs& args, std::int8_t* codes, float* scale
     if (group > 1 && (ld / kW4a8QuantBlock) % group != 0) {
         throw std::invalid_argument("W4A8 quantizer: a group-major row needs whole groups");
     }
+    // R8 reads a group-major row over K / 32 blocks: a padded row (ld > K) would be permuted over
+    // other blocks than it reads.
+    if (group > 1 && ld != args.k) {
+        throw std::invalid_argument("W4A8 quantizer: a group-major row is not padded (ld == K)");
+    }
     const std::int64_t tasks = static_cast<std::int64_t>(args.tokens) * (ld / kW4a8QuantBlock);
     if (tasks > 0) {
         w4a8_quantize_kernel<<<

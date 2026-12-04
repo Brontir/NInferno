@@ -85,11 +85,10 @@ int main() {
           "K = 2080: W4A8 pads its rows to 2176, R8 reads 2080: no match");
     // R8 lays Q4_K's blocks group-major in pairs and Q6_K's in fours (r8_group_blocks, #1248):
     // neither is W4A8's layout, nor the other's.
-    check(
-        !match(rule(Family::W4a8Mma, q6k.weight), rule(Family::R8Mma, q6k.weight, true)) &&
-            !match(rule(Family::R8Mma, q4k.weight, true), rule(Family::R8Mma, q6k.weight, true)) &&
-            match(rule(Family::R8Mma, q6k.weight, true), rule(Family::R8Mma, q6k.weight, true)),
-        "R8's group-major blocks match only their own group");
+    check(!match(rule(Family::W4a8Mma, q6k.weight), rule(Family::R8Mma, q6k.weight, true)) &&
+              !match(rule(Family::W4a8Mma, q4k.weight), rule(Family::R8Mma, q4k.weight, true)) &&
+              !match(rule(Family::R8Mma, q4k.weight, true), rule(Family::R8Mma, q6k.weight, true)),
+          "R8's group-major blocks match only their own group");
     // The same nominal int8 activation, another rule: no match.
     check(!match(rule(Family::GgmlVec, q4k.weight), rule(Family::GgmlMmq, q4k.weight)),
           "ggml's vector q8_1 and MMQ's q8_1_mmq tiles");
