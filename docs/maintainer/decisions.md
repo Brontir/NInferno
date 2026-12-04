@@ -2341,7 +2341,9 @@ at C8 against forced dflash:7's 255.4 and 308.7. Its depth does not change the p
 both leave 4.7 contexts: the drafter's weights take the room). The running drafter of any mode is
 now priced as the head is, over its own pool, from the profile that measured its mode
 (`product::drafter_priced_profile`; `head_priced_profile` is its MTP case), and stays where that
-pays; unpriced, the four fifths decide as before. The plain-decode reason names whose pool was
+pays. Unpriced, the four fifths decide for an MTP as before, and a drafter of another mode gives
+way as it did before: the four fifths are the MTP head's literal, and a built-in DFlash's load table
+is a literal too (Opus on #1341). The plain-decode reason names whose pool was
 priced (`PoolDecision::priced`). Measured on the RTX 3060 (short chats, master's rc build against
 the branch, M F F M): C1 61.1 -> 117.6 tok/s, C2 109.0 -> 110.0, C4 192.2 -> 192.0, C8 277.7 ->
 274.7. Beyond one stream the kept DFlash runs its load table, 2:0: `spec::load_gain` leaves the

@@ -835,13 +835,25 @@ int main() {
                         check(loses.keep == pr::PoolKeep::Plain && loses.head_price &&
                                   *loses.head_price < 1.0,
                               "a priced DFlash slower than plain decode: plain, " + loses.weighed);
-                    // Unpriced (no step prices): four fifths, 4 of 8 refused as before.
+                    // Unpriced (no step prices): plain decode, even where the MTP head's four
+                    // fifths would keep it (4 of 5 contexts at 5 streams): that literal is the
+                    // head's, not a price of DFlash (Opus on #1341).
                     sp::Profile bare = d;
                     bare.plain_step_scale.clear();
                     const auto refused = by_drafter(bare, 0.6);
                     failures +=
                         check(refused.keep == pr::PoolKeep::Plain && !refused.head_price,
                               "an unpriced DFlash in 4 of 8 contexts: plain, " + refused.weighed);
+                    auto unpriced     = *pr::served_speculation(subject_of(bare), false, false);
+                    const auto fifths = pr::pool_rule(
+                        subject_of(bare), false, 4, 5, [&] { return pool(5, 32768); },
+                        [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                            return std::nullopt;
+                        },
+                        unpriced.menu.mode, &unpriced, pool(4, 32768));
+                    failures += check(fifths.keep == pr::PoolKeep::Plain && !fifths.head_price,
+                                      "an unpriced DFlash in 4 of 5: plain, not four fifths, " +
+                                          fifths.weighed);
                 }
             }
         }
