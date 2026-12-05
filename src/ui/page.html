@@ -1098,6 +1098,21 @@ for (const [code, words] of Object.entries({
       actNotHere:"Недоступно для цієї моделі",actAgainst:"проти Авто ({v}): декод {d}, час запиту {t}, KLD {k}",actTime:"час",actNoFit:"не тримає контекст",
       actDropped:"{m}: недоступно для цієї моделі, використовується Авто",reason_activations_not_run:"сімейство цієї моделі не запускає вибрані активації: виберіть Авто, 16 біт або змішаний",kvWhy_family_codec:"ця модель зберігає кеш лише в BF16 або FP8",kvWhy_head_width:"голови цієї моделі не шириною 256: цей компактний кеш лише для голів 256",kvWhy_shape_unknown:"форму моделі ще не прочитано: перевірити можна лише BF16",kvNotRead:"чекаємо на план: які формати бере ця модель",kvSlowCard:"працює, але ця карта перетворює FP8 програмно: кеш менший, крок повільніший",kvPinRefused:"Вибрано KV {kv}, але ця модель його не бере: {why}",kvUseAuto:"Взяти Авто",reason_kv_not_run:"ця модель не бере вибраний формат KV-кешу: виберіть Авто або інший формат",unsup_kv_not_run:"ця модель не бере вибраний формат KV-кешу",unsup_activations_not_run:"сімейство цієї моделі не запускає вибрані активації"},
 })) { if (T[code]) Object.assign(T[code], words); }
+// The first start of a quantization not here yet (#1375).
+for (const [code, words] of Object.entries({
+  en:{firstStart:"First start: downloads {dl}, then converts it (a few minutes; later starts load it directly). Needs ≈ {need} free on disk",
+      firstStartDrafter:"First start: downloads {dl} with its drafter, then converts them (a few minutes; later starts load them directly). Needs ≈ {need} free on disk",
+      firstStartFree:"{free} free",firstStartShort:"not enough free disk: {free} free, ≈ {need} needed",
+      firstStartTip:"The conversion is written beside the download, so the disk holds about twice the download (until the download is removed, or for good with --keep-originals)"},
+  uk:{firstStart:"Перший запуск: завантажить {dl}, потім сконвертує (кілька хвилин; наступні запуски читають готове). Потрібно ≈ {need} вільного місця на диску",
+      firstStartDrafter:"Перший запуск: завантажить {dl} разом із драфтером, потім сконвертує (кілька хвилин; наступні запуски читають готове). Потрібно ≈ {need} вільного місця на диску",
+      firstStartFree:"вільно {free}",firstStartShort:"замало місця на диску: вільно {free}, потрібно ≈ {need}",
+      firstStartTip:"Конвертація пишеться поруч із завантаженням, тож диск тримає приблизно вдвічі більше (доки завантаження не видалено, або назавжди з --keep-originals)"},
+  ru:{firstStart:"Первый запуск: загрузит {dl}, затем сконвертирует (несколько минут; следующие запуски читают готовое). Нужно ≈ {need} свободного места на диске",
+      firstStartDrafter:"Первый запуск: загрузит {dl} вместе с драфтером, затем сконвертирует (несколько минут; следующие запуски читают готовое). Нужно ≈ {need} свободного места на диске",
+      firstStartFree:"свободно {free}",firstStartShort:"мало места на диске: свободно {free}, нужно ≈ {need}",
+      firstStartTip:"Конвертация пишется рядом с загрузкой, поэтому диск держит примерно вдвое больше (пока загрузка не удалена, или насовсем с --keep-originals)"},
+})) { if (T[code]) Object.assign(T[code], words); }
 const LANGS = [
   ["en", "English", '<svg viewBox="0 0 60 30"><rect width="60" height="30" fill="#012169"/><path d="M0,0L60,30M60,0L0,30" stroke="#fff" stroke-width="6"/><path d="M0,0L60,30M60,0L0,30" stroke="#C8102E" stroke-width="2"/><path d="M30,0V30M0,15H60" stroke="#fff" stroke-width="10"/><path d="M30,0V30M0,15H60" stroke="#C8102E" stroke-width="6"/></svg>'],
   ["uk", "Українська", '<svg viewBox="0 0 3 2"><rect width="3" height="1" fill="#0057B7"/><rect y="1" width="3" height="1" fill="#FFD700"/></svg>'],
@@ -1260,7 +1275,12 @@ function renderUpdate(u) {
 async function refreshState() {
   // An update on Windows restarts the page itself (NInferno.exe): gone while one runs counts too.
   const updating = S.update && S.update.job && live({state: S.update.job_state});
+  const before = new Map((S.processes || []).map(p => [p.id, p.state]));
   try { S = await api("/api/state"); } catch (e) { if (restarting || updating) restarting = "down"; return; }
+  // A start or a download that settled (ready, exited, failed) may have left a model here: the
+  // models on disk again, so a pick card stops offering its first start (#1375).
+  if (S.processes.some(p => before.has(p.id) && before.get(p.id) !== p.state && ["ready", "exited", "failed"].includes(p.state)))
+    refreshMine().then(() => { if (selected) renderDetail(); });
   // Gone and back after a restart: the new version's page.
   if (restarting === "down") { location.reload(); return; }
   renderUpdate(S.update);
@@ -1528,6 +1548,9 @@ async function search(q) {
       const known = archKnown[hubName + ":" + h.id];
       if (known) Object.assign(h, known);
     }
+    // The server's picks match an empty or one-letter query to nearly every catalog model; the
+    // hub's own list leads there.
+    if (hubName === "huggingface" && q.trim().length >= 2) j.hub = picksFirst(j.hub, j.picks);
     found = j;
     renderResults(j.error);
     verifyDoubtful();
@@ -1602,7 +1625,7 @@ function renderResults(error) {
     const tested = catalogFor(h.id);
     return `<button class="item ${sel === "h:" + h.id ? "sel" : ""} ${supOf(h) === "none" ? "unsup" : ""}" data-hub="${esc(h.id)}">
       <div class="title">${supportBadge(h)}<span class="nm">${esc(h.id.split("/")[1])}</span>${h.gguf ? '<span class="chip">GGUF</span>' : ""}${h.library === "ninferno" ? '<span class="chip">NInferno</span>' : ""}${tested ? `<span class="pill ok" data-tip="${esc(t("testedTip"))}">${t("tested")}</span>` : ""}</div>
-      <div class="sub">${esc(h.id.split("/")[0])} · ↓ ${human(h.downloads)} · ♥ ${human(h.likes)}${h.updated ? " · " + esc(ago(h.updated)) : ""}${h.context ? " · " + ctxLabel(h.context) : ""}</div></button>`;
+      <div class="sub">${esc(h.id.split("/")[0])}${h.downloads == null ? "" : ` · ↓ ${human(h.downloads)} · ♥ ${human(h.likes)}`}${h.updated ? " · " + esc(ago(h.updated)) : ""}${h.context ? " · " + ctxLabel(h.context) : ""}</div></button>`;
   }).join("");
   if (!html) html = `<div class="empty">${error ? `<span class="err">${esc(error)}</span>` : t("nothing")}</div>`;
   $("results").innerHTML = html;
@@ -2250,6 +2273,30 @@ function nowHoldOf(g) {
   const ps = (g && g.processes) || [];
   return mode + "/" + (ps.length ? "held" : "free") + (ps.some(p => p.mps_server) ? "/mps" : "");
 }
+// A catalog pick the query matches leads the search list even where the hub ranks its repository
+// low or not at all (a new one whose downloads are not counted yet: Qwen4-35B-A3B under "Qwen4",
+// #1393): each pick's repository the hub did not return, first, once; the hub's own after.
+function picksFirst(hub, picks) {
+  const have = new Set(hub.map(h => h.id)), picked = [];
+  for (const p of picks || []) {
+    for (const repo of new Set(p.repos || [])) {
+      if (have.has(repo)) continue;
+      have.add(repo);
+      picked.push({id: repo, downloads: null, likes: null, updated: "", pipeline: "",
+                   gguf: /gguf/i.test(repo), architecture: "", context: 0, library: "",
+                   support: "full", note: p.name || ""});
+    }
+  }
+  return picked.concat(hub);
+}
+// The first start of a quantization not downloaded yet (#1375): its download, then the conversion
+// written beside it before the download is removed (about as much again: the peak is twice the
+// download). `free`: the hub cache's free bytes (/api/state hub_free_bytes; 0 when not known).
+function firstStartOf(downloadBytes, free) {
+  if (!(downloadBytes > 0)) return null;
+  const need = 2 * downloadBytes;
+  return {download: downloadBytes, need, free: free > 0 ? free : 0, short: free > 0 && free < need};
+}
 // ---- end plan helpers ----
 
 // Detail: one hub repository; the catalog's model when it lists the repository.
@@ -2799,6 +2846,12 @@ function renderBody() {
         <div class="sub">${status}</div>
         ${warns ? `<div class="sub">${warns}</div>` : ""}
         <div class="sub">${mem ? `<span data-tip="${esc(memTipOf(mem))}">${t("need")} ≈ ${need.toFixed(1)} ${t("of")} ${gib(mem.free)}</span> · ` : ""}${(() => { const h = !stale && selRow && selRow.plan && selRow.plan.host_table; return h && h.placement === "host" && h.host_bytes > 0 ? `<span>${esc(fill(t("hostTable"), {gib: (h.host_bytes / GiB).toFixed(1)}))}</span> · ` : ""; })()}${stale ? "" : `<span data-tip="${esc(t("ctxPlanTip") + (st.ctxTip ? "\n" + st.ctxTip : ""))}">${esc(st.ctxText)}</span>`}${(() => { const n = stale ? null : nowLine(cdoc || sel.plan, selRow && selRow.plan, planTr); return n ? ` · <span class="${n.cls}" data-tip="${esc(t("nowTip"))}">${esc(n.text)}</span>` : ""; })()}</div>
+        ${(() => { const drafter = selRow && selRow.drafter_bytes > 0 ? selRow.drafter_bytes : 0;
+          const f = here || stale ? null : firstStartOf(q.size_gib * GiB + drafter, S && S.hub_free_bytes);
+          if (!f) return "";
+          const need = gib(f.need), free = f.free ? gib(f.free) : "";
+          const text = fill(t(drafter ? "firstStartDrafter" : "firstStart"), {dl: gib(f.download), need}) + (free ? " (" + fill(t("firstStartFree"), {free}) + ")" : "");
+          return `<div class="sub" data-tip="${esc(t("firstStartTip"))}">${esc(text)}${f.short ? ` · <span class="err">⚠ ${esc(fill(t("firstStartShort"), {free, need}))}</span>` : ""}</div>`; })()}
         ${one ? `<div class="sub" data-tip="${esc(t("estBasis") + (bandText(cho, planTr) ? "\n" + t("bandHead") + ": " + bandText(cho, planTr) : ""))}">${fill(t(parallel > 1 ? "speedLine" : "speedLine1"), {depth: ctxLabel(est.depth), one: rate(one), all: rate(one * parallel), n: nReq(parallel)})}${((cho && cho.speed_basis) || (est && est.speed_basis)) === "lent_generation" ? " (" + esc(t("lentGen")) + ")" : ""}${(() => { const l = loadOf(), lc = loadHere(l) && q.quant === l.quant ? llamaReq(est.depth, parallel) : 0; return lc > 0 ? ` · llama.cpp ≈ ${rate(lc)}` : ""; })()} · ${t("prefill")} ≈ ${rate(est.prefill_tok_s)} ${t("perSec")}</div>` : ""}</div>
         <span style="flex:1"></span>
         <div class="pickacts">

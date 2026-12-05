@@ -116,20 +116,29 @@ case ${1:-} in
   *) die "unknown argument $1 (--yes, --check, --rollback)" ;;
 esac
 
-if [ "$mode" = rollback ]; then
-  previous=$(previous_version)
-  [ -n "$previous" ] || die "no version older than $current is kept in $home"
-  # Switched to only when it starts here, as install.sh does for a new release.
-  "$previous/bin/ninferno-serve" --version > /dev/null 2>&1 ||
-    die "$(basename "$previous") does not start on this machine: nothing changed"
+# switch_to DIR: `current` and the commands to a kept release DIR, only when it starts here (as
+# install.sh switches to a new one).
+switch_to() {
+  "$1/bin/ninferno-serve" --version > /dev/null 2>&1 ||
+    die "$(basename "$1") does not start on this machine: nothing changed"
   recorded_bin=$(sed -n 1p "$home/.bin-dir" 2> /dev/null || true)
   bin=${NINFERNO_BIN:-${recorded_bin:-$HOME/.local/bin}}
   mkdir -p "$bin" || die "cannot make the commands directory $bin: nothing changed"
-  ln -sfn "$previous" "$home/current"
+  # As an absolute path, recorded as install.sh records it: later updates, rollbacks and the
+  # uninstall find the directory the commands are in now.
+  bin=$(CDPATH= cd -- "$bin" && pwd)
+  ln -sfn "$1" "$home/current"
   for exe in "$home/current/bin/"*; do
     case $(basename "$exe") in *-sm[0-9]*) continue ;; esac  # the engines: ninferno-serve starts them
     ln -sf "$exe" "$bin/$(basename "$exe")"
   done
+  printf '%s\n' "$bin" > "$home/.bin-dir"
+}
+
+if [ "$mode" = rollback ]; then
+  previous=$(previous_version)
+  [ -n "$previous" ] || die "no version older than $current is kept in $home"
+  switch_to "$previous"
   say "Back to $(basename "$previous")."
   exit 0
 fi
@@ -173,10 +182,33 @@ if [ "$mode" = ask ]; then
   case $answer in [nN]*) say "Not installed."; exit 0 ;; esac
 fi
 
-say "Installing NInferno $latest ..."
-# --yes: the GPU was accepted when NInferno was first installed here (install.sh asks on one it
-# does not support); this installer is the one released with this script, so it takes --yes.
-NINFERNO_MANIFEST=$tmp/latest.json NINFERNO_HOME=$home sh "$installer" --yes
+# A kept copy of exactly this release (left by a --rollback: its version, and the archive SHA-256
+# its install recorded equal to the signed manifest's) is switched to without downloading the
+# archive again (#1394). A copy installed before the record was kept is downloaded as before.
+want=$(sh "$installer" --archive-sha256 "$tmp/latest.json" 2> /dev/null || true)
+kept=""
+if [ -n "$want" ]; then
+  while read -r v dir; do
+    [ "$v" = "$latest" ] && [ -n "$dir" ] || continue
+    # Only the directory an install of this release made here: its exact name, a real directory
+    # (not a link to one elsewhere) and this user's. The recorded SHA-256 is no signature (the
+    # manifest's is public), so a copy anyone else could have placed is downloaded instead.
+    [ "$(basename "$dir")" = "ninferno-$latest-linux-x86_64" ] && [ ! -L "$dir" ] && [ -O "$dir" ] ||
+      continue
+    if [ "$(sed -n 1p "$dir/share/ninferno/archive.sha256" 2> /dev/null)" = "$want" ]; then kept=$dir; fi
+  done << EOF
+$(kept_versions)
+EOF
+fi
+if [ -n "$kept" ] && "$kept/bin/ninferno-serve" --version > /dev/null 2>&1; then
+  say "Switching to the kept $(basename "$kept") (the signed release's archive; nothing downloaded) ..."
+  switch_to "$kept"
+else
+  say "Installing NInferno $latest ..."
+  # --yes: the GPU was accepted when NInferno was first installed here (install.sh asks on one it
+  # does not support); this installer is the one released with this script, so it takes --yes.
+  NINFERNO_MANIFEST=$tmp/latest.json NINFERNO_HOME=$home sh "$installer" --yes
+fi
 
 # Keep the new version, the newest one older than it (where --rollback goes) and the one this
 # update ran from (running models may still use it); older ones go.

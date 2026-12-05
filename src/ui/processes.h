@@ -70,6 +70,9 @@ public:
     std::uint64_t start(LaunchSpec spec);
     // false when no such process or it already ended.
     bool stop(std::uint64_t id, std::chrono::milliseconds grace = std::chrono::seconds(20));
+    // Refuses every later start(), then stops every child at once, each given `grace` to end
+    // before it is killed (a shutdown: a handler still running starts nothing after it).
+    void close_and_stop_all(std::chrono::milliseconds grace);
     // Marks a serve process ready (its /health answered).
     void mark_ready(std::uint64_t id);
 
@@ -105,6 +108,7 @@ private:
     mutable std::mutex mutex_;
     std::map<std::uint64_t, std::unique_ptr<Child>> children_;
     std::uint64_t next_id_ = 1;
+    bool closed_           = false; // close_and_stop_all: start() refuses
     std::size_t log_lines_;
 };
 

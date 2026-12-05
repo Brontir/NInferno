@@ -11,6 +11,7 @@
 #include "convert/cache.h"
 
 #include "artifact/reader.h"
+#include "convert/acquire.h"
 #include "convert/convert.h"
 #include "convert/dense.h"
 #include "convert/ggml_quants.h"
@@ -1033,8 +1034,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
             const auto fetched = fetch_model(d.decl.repo, fetch);
             fetching           = false;
             d.commit           = fetched.commit;
-            const auto dir =
-                fetched.snapshot.parent_path().parent_path() / "ninferno" / fetched.commit;
+            const auto dir     = conversion_home(fetched);
             fs::create_directories(dir);
             ConvertOptions convert_options;
             convert_options.model         = fetched.model;

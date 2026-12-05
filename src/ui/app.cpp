@@ -44,6 +44,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <thread>
 #include <iterator>
 #include <future>
 #include <map>
@@ -374,7 +375,11 @@ bool deletable_artifact(const fs::path& path, const fs::path& hub_root,
     if (!rel.empty() && *rel.begin() != ".." && std::distance(rel.begin(), rel.end()) >= 3) {
         auto it             = rel.begin();
         const auto repo_dir = (*it++).string();
-        if (repo_dir.rfind("models--", 0) == 0 && (*it).string() == "ninferno") { return true; }
+        // Its ninferno/ or an epoch's ninferno-r<N>/ this build reads (convert::kCacheEpoch).
+        const auto epoch = hub_conversion_epoch((*it).string());
+        if (repo_dir.rfind("models--", 0) == 0 && epoch && *epoch <= convert::kCacheEpoch) {
+            return true;
+        }
     }
     return std::any_of(model_dirs.begin(), model_dirs.end(), under);
 }
@@ -694,6 +699,9 @@ App::~App() {
     }
     if (prefetch_thread_.joinable()) { prefetch_thread_.join(); }
     if (catalog_thread_.joinable()) { catalog_thread_.join(); }
+    // Last: up to here a signal's deadline may still cut a join short.
+    finished_ = true;
+    if (watchdog_thread_.joinable()) { watchdog_thread_.join(); }
 }
 
 std::shared_ptr<const Catalog> App::catalog() const {
@@ -730,6 +738,11 @@ bool App::refresh_catalog() {
 void App::stop() {
     stopping_ = true;
     if (server_) { server_->stop(); }
+}
+
+void App::stop_from_signal() {
+    signalled_ = true;
+    stop();
 }
 
 nlohmann::json App::update_json() {
@@ -802,6 +815,24 @@ void App::prefetch_listings() {
                 (void)quants_json(repo, -1);
             } catch (const std::exception& error) {
                 std::cerr << "ninferno-ui: listing " << repo << ": " << error.what() << std::endl;
+            }
+        }
+        // The catalog the Find page asks for first (each GPU, context auto, one request), planned
+        // here so that its first draw does not wait for every repository's plan (#1393: 50 s on an
+        // RTX 4090); the plans it makes are kept (plan_json_idle).
+        for (const auto& stat : gpus_->snapshot()) {
+            if (stopping_) { return; }
+            try {
+                const auto start = std::chrono::steady_clock::now();
+                (void)catalog_json(stat.index, product::LaunchAsk{});
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - start)
+                                    .count();
+                std::cerr << "ninferno-ui: catalog planned for GPU " << stat.index << " in "
+                          << ms / 1000.0 << " s" << std::endl;
+            } catch (const std::exception& error) {
+                std::cerr << "ninferno-ui: catalog for GPU " << stat.index << ": " << error.what()
+                          << std::endl;
             }
         }
     });
@@ -2032,7 +2063,19 @@ Json App::state_json() {
     for (const auto& stat : gpus_->snapshot()) { gpus.push_back(stat.to_json()); }
     Json processes = Json::array();
     for (const auto& info : processes_.list()) { processes.push_back(info.to_json()); }
+    // The hub cache's free disk: a first start needs about twice the download there (the page's
+    // first-start line, #1375); 0 where it cannot be read.
+    // On a fresh machine the cache is not there yet: the disk of its nearest existing parent.
+    std::error_code ec;
+    fs::path where = hub_root();
+    while (!where.empty() && !fs::exists(where, ec) && where.has_parent_path() &&
+           where.parent_path() != where) {
+        where = where.parent_path();
+    }
+    const auto space          = fs::space(where, ec);
+    const std::uint64_t free_ = ec ? 0 : static_cast<std::uint64_t>(space.available);
     return {{"gpus", gpus},
+            {"hub_free_bytes", free_},
             {"gpu_error", gpus_->error()},
             {"processes", processes},
             {"listen", options_.access.listen},
@@ -2054,19 +2097,29 @@ Json App::catalog_json(int gpu, const product::LaunchAsk& launch) {
     }
     Json models        = Json::array();
     const auto catalog = this->catalog();
+    // One plan per repository for this drawing: a kept plan's lookup still walks the hub's
+    // directories (plan_key's stamps), and a model asks for its plan once per quant.
+    std::map<std::string, std::optional<Json>> docs;
     for (const auto& listed : catalog->models()) {
+        if (stopping_) { break; } // a closing UI (the prefetch thread's warm-up) plans no more
         // The plan without the weights for a repository whose shape is read already (no network
         // here: the catalog is drawn often).
         // One plan per repository at the user's context x streams: its rows' states, and the
         // rule's pick (product/plan/plan_quants.h) as the quant the catalog adds.
         const auto doc_of = [&](const std::string& repo) -> std::optional<Json> {
+            if (const auto it = docs.find(repo); it != docs.end()) { return it->second; }
+            std::optional<Json> doc;
+            bool known = false;
             {
                 std::lock_guard lock(sizes_mutex_);
-                if (!plan_facts_.contains(hub_key(repo, "huggingface"))) { return std::nullopt; }
+                known = plan_facts_.contains(hub_key(repo, "huggingface"));
             }
-            try {
-                return plan_json_idle(repo, "huggingface", gpu, "", launch);
-            } catch (const std::exception&) { return std::nullopt; }
+            if (known) {
+                try {
+                    doc = plan_json_idle(repo, "huggingface", gpu, "", launch);
+                } catch (const std::exception&) { doc.reset(); }
+            }
+            return docs.emplace(repo, std::move(doc)).first->second;
         };
         const auto fits = [&](const std::string& repo, const Json& q) -> std::optional<bool> {
             const auto doc = doc_of(repo);
@@ -2138,6 +2191,37 @@ Json App::catalog_json(int gpu, const product::LaunchAsk& launch) {
             {"catalog_source", source}};
 }
 
+namespace {
+
+// The conversions in a hub commit's directories (not below them: one with options of its own
+// stays out), the newest epoch's first, one per file name (convert::hub_conversion_roots: an older
+// release's legacy copy of the same file is not another conversion).
+std::vector<fs::path> commit_conversions(const fs::path& repo_dir, const std::string& commit) {
+    std::vector<fs::path> out;
+    std::set<fs::path> names;
+    for (const auto& root : convert::hub_conversion_roots(repo_dir)) {
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(root / commit, ec)) {
+            if (entry.path().extension() == ".ninferno" &&
+                names.insert(entry.path().filename()).second) {
+                out.push_back(entry.path());
+            }
+        }
+    }
+    return out;
+}
+
+// Whether any of a hub repository's conversion directories holds `commit` (`commit` empty: any).
+bool has_conversions(const fs::path& repo_dir, const std::string& commit = {}) {
+    const auto roots = convert::hub_conversion_roots(repo_dir);
+    return std::any_of(roots.begin(), roots.end(), [&](const fs::path& root) {
+        std::error_code ec;
+        return fs::is_directory(commit.empty() ? root : root / commit, ec);
+    });
+}
+
+} // namespace
+
 Json App::moved_json() {
     Json out = Json::array();
     if (options_.offline) { return {{"models", out}, {"offline", true}}; }
@@ -2146,16 +2230,17 @@ Json App::moved_json() {
     std::error_code ec;
     for (const auto& repo_dir : fs::directory_iterator(root, ec)) {
         const auto repo = hub_repo_of_directory(repo_dir.path().filename().string());
-        if (repo.empty() || !fs::is_directory(repo_dir.path() / "ninferno", ec)) { continue; }
+        if (repo.empty() || !has_conversions(repo_dir.path())) { continue; }
         // The branches (refs/<name>) and the commit each named when it was fetched.
         for (const auto& ref_file : fs::directory_iterator(repo_dir.path() / "refs", ec)) {
             if (!ref_file.is_regular_file(ec)) { continue; }
             std::string commit;
             std::ifstream(ref_file.path()) >> commit;
-            const auto dir = repo_dir.path() / "ninferno" / commit;
+            // The commit's record of an accepted move (convert::accept_converted).
+            const auto dir = convert::hub_conversion_root(repo_dir.path(), 0) / commit;
             // A conversion of the commit the ref named, its download removed or still here: a
             // start keeps it either way (convert::acquire_model).
-            if (commit.size() != 40 || !fs::is_directory(dir, ec)) { continue; }
+            if (commit.size() != 40 || !has_conversions(repo_dir.path(), commit)) { continue; }
             const auto ref = ref_file.path().filename().string();
             const auto key = repo + "@" + ref;
             std::string hub_commit;
@@ -2175,10 +2260,8 @@ Json App::moved_json() {
             }
             if (hub_commit.empty() || hub_commit == commit) { continue; }
             Json artifacts = Json::array();
-            for (const auto& entry : fs::directory_iterator(dir, ec)) {
-                if (entry.path().extension() == ".ninferno" && !facts(entry.path()).drafter) {
-                    artifacts.push_back(entry.path().string());
-                }
+            for (const auto& artifact : commit_conversions(repo_dir.path(), commit)) {
+                if (!facts(artifact).drafter) { artifacts.push_back(artifact.string()); }
             }
             out.push_back({{"repo", repo},
                            {"ref", ref},
@@ -2217,7 +2300,9 @@ Json App::answer_moved(const std::string& repo, const std::string& ref, const st
         !std::regex_match(commit, hex40) || !std::regex_match(ref, ref_name)) {
         throw std::invalid_argument("bad repo, ref or commit");
     }
-    const auto dir = hub_root() / hub_repo_directory(repo) / "ninferno" / commit;
+    const auto repo_dir = hub_root() / hub_repo_directory(repo);
+    // The commit's record of an accepted move (convert::accept_converted).
+    const auto dir = convert::hub_conversion_root(repo_dir, 0) / commit;
     std::string hub_commit;
     {
         std::lock_guard lock(moved_mutex_);
@@ -2225,11 +2310,12 @@ Json App::answer_moved(const std::string& repo, const std::string& ref, const st
         if (it != hub_commits_.end()) { hub_commit = it->second.second; }
     }
     std::error_code ec;
-    if (!fs::is_directory(dir, ec) || hub_commit.empty() || hub_commit == commit) {
+    if (!has_conversions(repo_dir, commit) || hub_commit.empty() || hub_commit == commit) {
         throw std::invalid_argument(repo + "@" + ref + " is not known to have moved from " +
                                     commit.substr(0, 12));
     }
     if (action == "accept") {
+        fs::create_directories(dir, ec);
         convert::accept_converted(dir, ref, hub_commit);
         return {{"accepted", true}};
     }
@@ -2247,20 +2333,20 @@ Json App::answer_moved(const std::string& repo, const std::string& ref, const st
     update.hub_commit = hub_commit;
     update.state      = "downloading";
     Json ids = Json::array();
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (entry.path().extension() != ".ninferno" || facts(entry.path()).drafter) { continue; }
+    for (const auto& artifact : commit_conversions(repo_dir, commit)) {
+        if (facts(artifact).drafter) { continue; }
         LaunchRequest request;
         request.model         = ref == "main" ? repo : repo + "@" + ref;
-        const auto name       = artifact_name(entry.path().filename().string());
+        const auto name       = artifact_name(artifact.filename().string());
         request.quant         = name.quant;
         request.recipe        = name.recipe; // the replaced conversion's, official or not
         request.prepare_only  = true;
         request.refetch       = true;
         request.keep_replaced = true; // removed here once nothing serves it
-        request.vision        = facts(entry.path()).vision; // a Vision conversion stays one
+        request.vision        = facts(artifact).vision; // a Vision conversion stays one
         request.gpu           = -1;
         const auto id = processes_.start(make_launch(options_, request));
-        update.parts.push_back({.old_artifact = entry.path(), .new_artifact = {}, .prepare = id});
+        update.parts.push_back({.old_artifact = artifact, .new_artifact = {}, .prepare = id});
         ids.push_back(id);
     }
     if (update.parts.empty()) { throw std::invalid_argument("no converted model of " + key); }
@@ -2534,21 +2620,26 @@ Json App::local_json() {
                        // when it asks for it (spec_profile).
                        {"own_profile", fs::exists(spec::default_profile_path(path), ec)}});
     };
-    // Converted hub models: <cache>/models--org--name/ninferno/<commit>/*.ninferno.
+    // Converted hub models: <cache>/models--org--name/ninferno/<commit>/*.ninferno, and the same
+    // in each epoch's ninferno-r<N>/ (convert::hub_conversion_roots; an older release's legacy
+    // copy of one is a row of its own).
     if (fs::is_directory(root, ec)) {
         for (const auto& repo_dir : fs::directory_iterator(root, ec)) {
             const auto repo = hub_repo_of_directory(repo_dir.path().filename().string());
             if (repo.empty()) { continue; }
-            const auto converted = repo_dir.path() / "ninferno";
-            if (!fs::is_directory(converted, ec)) { continue; }
-            for (const auto& entry : fs::recursive_directory_iterator(converted, ec)) {
-                if (entry.is_regular_file(ec) && entry.path().extension() == ".ninferno") {
-                    add(repo, repo.substr(0, repo.find('/')), entry.path(), repo_dir.path());
+            for (const auto& converted : convert::hub_conversion_roots(repo_dir.path())) {
+                if (!fs::is_directory(converted, ec)) { continue; }
+                for (const auto& entry : fs::recursive_directory_iterator(converted, ec)) {
+                    if (entry.is_regular_file(ec) && entry.path().extension() == ".ninferno") {
+                        add(repo, repo.substr(0, repo.find('/')), entry.path(), repo_dir.path());
+                    }
                 }
             }
         }
     }
-    // Artifacts in the --models-dir directories, two levels deep.
+    // Artifacts in the --models-dir directories, two levels deep; and where a .ninferno-cache's
+    // own artifacts are listed, its epochs' too (convert::local_conversion_dirs: below the depth
+    // an older release lists).
     for (const auto& dir : options_.model_dirs) {
         for (auto it = fs::recursive_directory_iterator(
                  dir, fs::directory_options::skip_permission_denied, ec);
@@ -2558,6 +2649,18 @@ Json App::local_json() {
             const auto& path = it->path();
             if (it->is_regular_file(ec) && path.extension() == ".ninferno") {
                 add("", path.parent_path().filename().string(), path, fs::path());
+            } else if (it.depth() < 2 && path.filename() == ".ninferno-cache" &&
+                       it->is_directory(ec)) {
+                auto epochs = convert::local_conversion_dirs(path);
+                epochs.pop_back(); // the cache itself: this walk lists it
+                for (const auto& epoch : epochs) {
+                    std::error_code e;
+                    for (const auto& entry : fs::directory_iterator(epoch, e)) {
+                        if (entry.is_regular_file(e) && entry.path().extension() == ".ninferno") {
+                            add("", path.filename().string(), entry.path(), fs::path());
+                        }
+                    }
+                }
             }
         }
     }
@@ -2589,19 +2692,30 @@ bool is_default_conversion(const fs::path& artifact) {
     return artifact.parent_path().filename().string().rfind("options-", 0) != 0;
 }
 
+bool launchable_conversion(const fs::path& artifact) {
+    const auto commit_dir = artifact.parent_path();
+    std::error_code ec;
+    return convert::cache_serves(artifact) ||
+           !fs::exists(commit_dir.parent_path().parent_path() / "snapshots" / commit_dir.filename(),
+                       ec);
+}
+
 fs::path App::local_artifact(const std::string& repo, const std::string& quant) {
     std::error_code ec;
-    const auto dir = hub_root() / hub_repo_directory(repo) / "ninferno";
-    if (!fs::is_directory(dir, ec)) { return {}; }
-    for (const auto& entry : fs::recursive_directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec) || entry.path().extension() != ".ninferno") { continue; }
-        // A plain launch of the repository serves its default conversion, never one made with
-        // --round-tiny-scales, --components, ... (options-<hash>/).
-        if (!is_default_conversion(entry.path())) { continue; }
-        const auto f = facts(entry.path());
-        if (!f.readable || f.drafter) { continue; }
-        if (quant.empty() || artifact_name(entry.path().filename().string()).quant == quant) {
-            return entry.path();
+    // The newest epoch's conversions first (convert::hub_conversion_roots).
+    for (const auto& dir : convert::hub_conversion_roots(hub_root() / hub_repo_directory(repo))) {
+        if (!fs::is_directory(dir, ec)) { continue; }
+        for (const auto& entry : fs::recursive_directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file(ec) || entry.path().extension() != ".ninferno") { continue; }
+            // A plain launch of the repository serves its default conversion, never one made
+            // with --round-tiny-scales, --components, ... (options-<hash>/).
+            if (!is_default_conversion(entry.path())) { continue; }
+            const auto f = facts(entry.path());
+            if (!f.readable || f.drafter) { continue; }
+            if ((quant.empty() || artifact_name(entry.path().filename().string()).quant == quant) &&
+                launchable_conversion(entry.path())) {
+                return entry.path();
+            }
         }
     }
     return {};
@@ -2661,26 +2775,42 @@ std::uint64_t App::delete_artifact(const fs::path& requested) {
             }
             return false;
         };
+        // Its ninferno/ and each epoch's ninferno-r<N>/ (convert::hub_conversion_roots).
+        const auto roots   = convert::hub_conversion_roots(repo_dir);
+        const auto is_root = [&](const fs::path& p) {
+            return std::find(roots.begin(), roots.end(), p) != roots.end();
+        };
         auto dir = path.parent_path();
         // The last conversion of an options-<hash>/ directory takes the directory with it (its
         // lock file, its drafters); the commit's directory is looked at next.
         if (dir.filename().string().rfind("options-", 0) == 0 &&
-            dir.parent_path().parent_path() == repo_dir / "ninferno") {
+            is_root(dir.parent_path().parent_path())) {
             if (!conversions_left(dir)) {
                 freed += tree_bytes(dir);
                 fs::remove_all(dir, ec);
             }
             dir = dir.parent_path();
         }
-        if (dir.parent_path() == repo_dir / "ninferno" && !conversions_left(dir)) {
+        if (is_root(dir.parent_path()) && !conversions_left(dir)) {
             freed += tree_bytes(dir);
             fs::remove_all(dir, ec);
         }
-        bool left = convert::conversion_in_progress(repo_dir / "ninferno");
-        for (const auto& entry : fs::recursive_directory_iterator(repo_dir / "ninferno", ec)) {
-            if (entry.is_regular_file(ec) && entry.path().extension() == ".ninferno" &&
-                !facts(entry.path()).drafter) {
-                left = true;
+        // The repository goes when no tree holds a conversion: any epoch's, a newer release's too
+        // (ninferno-r<N> above convert::kCacheEpoch), keeps it.
+        std::vector<fs::path> trees;
+        for (const auto& entry : fs::directory_iterator(repo_dir, ec)) {
+            if (hub_conversion_epoch(entry.path().filename().string())) {
+                trees.push_back(entry.path());
+            }
+        }
+        bool left = false;
+        for (const auto& converted : trees) {
+            left = left || convert::conversion_in_progress(converted);
+            for (const auto& entry : fs::recursive_directory_iterator(converted, ec)) {
+                if (entry.is_regular_file(ec) && entry.path().extension() == ".ninferno" &&
+                    !facts(entry.path()).drafter) {
+                    left = true;
+                }
             }
         }
         if (!left) {
@@ -2699,7 +2829,7 @@ std::uint64_t App::delete_original(const std::string& repo) {
     }
     const auto dir = hub_root() / hub_repo_directory(repo);
     std::error_code ec;
-    if (!fs::is_directory(dir / "ninferno", ec)) {
+    if (!has_conversions(dir)) {
         throw std::invalid_argument(repo + " has no converted model here; its download is kept");
     }
     // A download or a conversion of the repository (a prepare, or a serve not yet loaded) still
@@ -3707,6 +3837,33 @@ void App::install_chat(httplib::Server& server) {
 }
 
 bool App::run() {
+    // A signal's deadline (stop_from_signal): the listener waits for its handlers, ~App for its
+    // threads, and a handler may sit in a hub read without a deadline; past kSignalGrace the
+    // started servers are stopped and the process exits rather than hang until a SIGKILL that
+    // would leave them running (#1377).
+    if (!watchdog_thread_.joinable()) {
+        watchdog_thread_ = std::thread([this] {
+            constexpr auto kSignalGrace = std::chrono::seconds(5);
+            constexpr auto kTick        = std::chrono::milliseconds(100);
+            while (!signalled_ && !finished_) { std::this_thread::sleep_for(kTick); }
+            const auto deadline = std::chrono::steady_clock::now() + kSignalGrace;
+            while (!finished_ && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(kTick);
+            }
+            if (finished_) { return; }
+            std::cerr << "ninferno-ui: still busy " << kSignalGrace.count()
+                      << " s after the signal (a hub read or a plan): stopping the started "
+                         "servers and exiting\n";
+            // The started servers and the plan children (their own process groups: an exit
+            // leaves them running), at once.
+            std::thread plans([this] { planner_.close_and_stop_all(std::chrono::seconds(3)); });
+            processes_.close_and_stop_all(std::chrono::seconds(3));
+            plans.join();
+            std::_Exit(0);
+        });
+    }
+    // Stopped already (a signal during the listings prefetch): nothing is served.
+    if (stopping_) { return true; }
     server_ = std::make_unique<httplib::Server>();
     install(*server_);
     if (!server_->bind_to_port(options_.access.listen, options_.access.port)) { return false; }
