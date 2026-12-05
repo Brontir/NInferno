@@ -1520,6 +1520,7 @@ double prefill_attention_tiled_seconds(const ModelFacts& model, const CardFacts&
             << peak(card, Route::Bf16) << '|' << static_cast<int>(kv) << '|' << prompt << '|'
             << chunk;
     const std::string key = spelled.str();
+
     struct Priced {
         double seconds;
         bool transferred;
