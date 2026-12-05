@@ -2298,10 +2298,11 @@ function firstStartOf(downloadBytes, free) {
   return {download: downloadBytes, need, free: free > 0 ? free : 0, short: free > 0 && free < need};
 }
 // A host table the plan keeps in pinned host memory (#1373: Qwen4's engram table) against what this
-// machine may pin now (/api/state host_pin_limit_bytes; 0 when not known): null where the plan pins
-// none or the limit is not known; `short` where the start would refuse it.
+// machine may pin now (/api/state host_pin_limit_bytes; null when not known, 0 when nothing may be
+// pinned): null where the plan pins none or the limit is not known; `short` where the start would
+// refuse it.
 function hostRamOf(hostTable, limit) {
-  if (!hostTable || hostTable.placement !== "host" || !(hostTable.host_bytes > 0) || !(limit > 0)) return null;
+  if (!hostTable || hostTable.placement !== "host" || !(hostTable.host_bytes > 0) || typeof limit !== "number" || !(limit >= 0)) return null;
   return {need: hostTable.host_bytes, limit, short: hostTable.host_bytes > limit};
 }
 // ---- end plan helpers ----

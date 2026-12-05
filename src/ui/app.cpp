@@ -2077,11 +2077,12 @@ Json App::state_json() {
     const std::uint64_t free_ = ec ? 0 : static_cast<std::uint64_t>(space.available);
     // The most a start may pin now (pinned_host_limit: available within the cgroup, less what the
     // rest of the host keeps), which Qwen4's engram table must fit in host memory (#1373: the
-    // engine refuses a start past it); 0 where the memory cannot be read.
-    std::uint64_t pin_limit = 0;
+    // engine refuses a start past it); null where the memory cannot be read (0 is a limit: the
+    // available memory within the headroom, every pin refused; codex on #1408).
+    Json pin_limit = nullptr;
     try {
         if (const auto memory = read_host_memory()) { pin_limit = pinned_host_limit(*memory); }
-    } catch (const std::exception&) { pin_limit = 0; }
+    } catch (const std::exception&) { pin_limit = nullptr; }
     return {{"gpus", gpus},
             {"hub_free_bytes", free_},
             {"host_pin_limit_bytes", pin_limit},
