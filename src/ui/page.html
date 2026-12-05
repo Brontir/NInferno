@@ -1101,14 +1101,17 @@ for (const [code, words] of Object.entries({
 // The first start of a quantization not here yet (#1375).
 for (const [code, words] of Object.entries({
   en:{firstStart:"First start: downloads {dl}, then converts it (a few minutes; later starts load it directly). Needs ≈ {need} free on disk",
+      firstStartDrafter:"First start: downloads {dl} with its drafter, then converts them (a few minutes; later starts load them directly). Needs ≈ {need} free on disk",
       firstStartFree:"{free} free",firstStartShort:"not enough free disk: {free} free, ≈ {need} needed",
-      firstStartTip:"The conversion is written beside the download before the download is removed, so the peak is about twice the download"},
+      firstStartTip:"The conversion is written beside the download, so the disk holds about twice the download (until the download is removed, or for good with --keep-originals)"},
   uk:{firstStart:"Перший запуск: завантажить {dl}, потім сконвертує (кілька хвилин; наступні запуски читають готове). Потрібно ≈ {need} вільного місця на диску",
+      firstStartDrafter:"Перший запуск: завантажить {dl} разом із драфтером, потім сконвертує (кілька хвилин; наступні запуски читають готове). Потрібно ≈ {need} вільного місця на диску",
       firstStartFree:"вільно {free}",firstStartShort:"замало місця на диску: вільно {free}, потрібно ≈ {need}",
-      firstStartTip:"Конвертація пишеться поруч із завантаженням, доки те не видалено, тож на піку потрібно приблизно вдвічі більше за завантаження"},
+      firstStartTip:"Конвертація пишеться поруч із завантаженням, тож диск тримає приблизно вдвічі більше (доки завантаження не видалено, або назавжди з --keep-originals)"},
   ru:{firstStart:"Первый запуск: загрузит {dl}, затем сконвертирует (несколько минут; следующие запуски читают готовое). Нужно ≈ {need} свободного места на диске",
+      firstStartDrafter:"Первый запуск: загрузит {dl} вместе с драфтером, затем сконвертирует (несколько минут; следующие запуски читают готовое). Нужно ≈ {need} свободного места на диске",
       firstStartFree:"свободно {free}",firstStartShort:"мало места на диске: свободно {free}, нужно ≈ {need}",
-      firstStartTip:"Конвертация пишется рядом с загрузкой, пока та не удалена, поэтому на пике нужно примерно вдвое больше загрузки"},
+      firstStartTip:"Конвертация пишется рядом с загрузкой, поэтому диск держит примерно вдвое больше (пока загрузка не удалена, или насовсем с --keep-originals)"},
 })) { if (T[code]) Object.assign(T[code], words); }
 const LANGS = [
   ["en", "English", '<svg viewBox="0 0 60 30"><rect width="60" height="30" fill="#012169"/><path d="M0,0L60,30M60,0L0,30" stroke="#fff" stroke-width="6"/><path d="M0,0L60,30M60,0L0,30" stroke="#C8102E" stroke-width="2"/><path d="M30,0V30M0,15H60" stroke="#fff" stroke-width="10"/><path d="M30,0V30M0,15H60" stroke="#C8102E" stroke-width="6"/></svg>'],
@@ -1272,7 +1275,12 @@ function renderUpdate(u) {
 async function refreshState() {
   // An update on Windows restarts the page itself (NInferno.exe): gone while one runs counts too.
   const updating = S.update && S.update.job && live({state: S.update.job_state});
+  const before = new Map((S.processes || []).map(p => [p.id, p.state]));
   try { S = await api("/api/state"); } catch (e) { if (restarting || updating) restarting = "down"; return; }
+  // A start or a download that settled (ready, exited, failed) may have left a model here: the
+  // models on disk again, so a pick card stops offering its first start (#1375).
+  if (S.processes.some(p => before.has(p.id) && before.get(p.id) !== p.state && ["ready", "exited", "failed"].includes(p.state)))
+    refreshMine();
   // Gone and back after a restart: the new version's page.
   if (restarting === "down") { location.reload(); return; }
   renderUpdate(S.update);
@@ -2838,10 +2846,11 @@ function renderBody() {
         <div class="sub">${status}</div>
         ${warns ? `<div class="sub">${warns}</div>` : ""}
         <div class="sub">${mem ? `<span data-tip="${esc(memTipOf(mem))}">${t("need")} ≈ ${need.toFixed(1)} ${t("of")} ${gib(mem.free)}</span> · ` : ""}${(() => { const h = !stale && selRow && selRow.plan && selRow.plan.host_table; return h && h.placement === "host" && h.host_bytes > 0 ? `<span>${esc(fill(t("hostTable"), {gib: (h.host_bytes / GiB).toFixed(1)}))}</span> · ` : ""; })()}${stale ? "" : `<span data-tip="${esc(t("ctxPlanTip") + (st.ctxTip ? "\n" + st.ctxTip : ""))}">${esc(st.ctxText)}</span>`}${(() => { const n = stale ? null : nowLine(cdoc || sel.plan, selRow && selRow.plan, planTr); return n ? ` · <span class="${n.cls}" data-tip="${esc(t("nowTip"))}">${esc(n.text)}</span>` : ""; })()}</div>
-        ${(() => { const f = here || stale ? null : firstStartOf(q.size_gib * GiB, S && S.hub_free_bytes);
+        ${(() => { const drafter = selRow && selRow.drafter_bytes > 0 ? selRow.drafter_bytes : 0;
+          const f = here || stale ? null : firstStartOf(q.size_gib * GiB + drafter, S && S.hub_free_bytes);
           if (!f) return "";
           const need = gib(f.need), free = f.free ? gib(f.free) : "";
-          const text = fill(t("firstStart"), {dl: gib(f.download), need}) + (free ? " (" + fill(t("firstStartFree"), {free}) + ")" : "");
+          const text = fill(t(drafter ? "firstStartDrafter" : "firstStart"), {dl: gib(f.download), need}) + (free ? " (" + fill(t("firstStartFree"), {free}) + ")" : "");
           return `<div class="sub" data-tip="${esc(t("firstStartTip"))}">${esc(text)}${f.short ? ` · <span class="err">⚠ ${esc(fill(t("firstStartShort"), {free, need}))}</span>` : ""}</div>`; })()}
         ${one ? `<div class="sub" data-tip="${esc(t("estBasis") + (bandText(cho, planTr) ? "\n" + t("bandHead") + ": " + bandText(cho, planTr) : ""))}">${fill(t(parallel > 1 ? "speedLine" : "speedLine1"), {depth: ctxLabel(est.depth), one: rate(one), all: rate(one * parallel), n: nReq(parallel)})}${((cho && cho.speed_basis) || (est && est.speed_basis)) === "lent_generation" ? " (" + esc(t("lentGen")) + ")" : ""}${(() => { const l = loadOf(), lc = loadHere(l) && q.quant === l.quant ? llamaReq(est.depth, parallel) : 0; return lc > 0 ? ` · llama.cpp ≈ ${rate(lc)}` : ""; })()} · ${t("prefill")} ≈ ${rate(est.prefill_tok_s)} ${t("perSec")}</div>` : ""}</div>
         <span style="flex:1"></span>

@@ -711,7 +711,7 @@ for (const lang of ["en", "ru", "uk"]) {
   eq(H.firstStartOf(35.2 * GB, 50 * GB).short, true, "50 GB free does not hold a 35.2 GB download's start");
   const unknown = H.firstStartOf(35.2 * GB, 0);
   eq([unknown.free, unknown.short], [0, false], "unknown free disk: said without a warning");
-  for (const k of ["firstStart", "firstStartFree", "firstStartShort", "firstStartTip"]) {
+  for (const k of ["firstStart", "firstStartDrafter", "firstStartFree", "firstStartShort", "firstStartTip"]) {
     assert.ok(T.en[k] && T.ru[k] && T.uk[k], "words for " + k); ++checks;
   }
 }
