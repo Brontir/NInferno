@@ -1632,11 +1632,13 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   | RTX 4070 Ti SUPER, Qwen4 UD-IQ2_XXS | +1.0 % | +1.3 % (C4/C8 +0.1 %) | (none written) |
   | RTX 3090, Qwen4 UD-IQ3_XXS | +3.6 % | +0.4 % (C4/C8 -0.6 / -0.1 %) | auto +2-3 %: missed |
   | RTX 3060, Qwen3.6 UD-IQ2_XXS | +1.9 % | 0.0 % | plain +2-4 % (at the edge), auto +1-2 %: missed |
-  | RTX 5090, Qwen4 UD-IQ3_XXS | running | running | plain +1.5-3 %, auto +1-2 % |
+  | RTX 5090, Qwen4 UD-IQ3_XXS | +0.06 % | +0.5 % | plain +1.5-3 %, auto +1-2 %: missed both |
 
   The speculating rounds gain less than the plain steps: at T 3-4 the variant runs one or two
-  warps a token, and the round's other kernels hide part of the router. That term was not in the
-  predictions.
-- **Decision.** Kept: exact, no card slower beyond its spread, plain decode faster on every card
-  measured. The missed auto predictions are recorded here; the router's share at verify widths is
+  warps a token, and the round's other kernels hide part of the router. On the RTX 5090 (170
+  SMs) the router is 7.4 % of the speculating C1 round, yet neither form moves: one wave of CTAs
+  there, so the select was not the round's critical path (the RTX 5070 Ti micro-bench already
+  showed T 1 slower, 5.99 -> 6.24 us). Neither term was in the predictions.
+- **Decision.** Kept: exact, no card slower beyond its spread, plain decode faster on the four
+  cards below 170 SMs and neutral on the RTX 5090. The missed auto predictions are recorded here; the router's share at verify widths is
   the next term to count before another router variant.
