@@ -15,6 +15,8 @@
 #include <cmath>
 #include <functional>
 #include <iomanip>
+#include <map>
+#include <mutex>
 #include <span>
 #include <sstream>
 #include <string_view>
@@ -1494,11 +1496,54 @@ double fp8_attention_chunk_seconds(const Fp8AttentionTileCost& cost, const CardF
 
 } // namespace
 
+namespace {
+double prefill_attention_tiled_seconds_now(const ModelFacts& model, const CardFacts& card,
+                                           KvCacheStorage kv, double prompt, std::uint32_t chunk,
+                                           bool* transferred);
+} // namespace
+
 double prefill_attention_tiled_seconds(const ModelFacts& model, const CardFacts& card, KvCacheStorage kv,
                                        double prompt, std::uint32_t chunk, bool* transferred) {
     if (prompt > 0 && card.sms > 0 && card.clock_hz > 0 && model.family == "gemma4_text") {
         return gemma_attention_tiled_seconds(model, card, prompt, chunk, transferred);
     }
+    // A pure function of what it reads below (the model's attention geometry, the board's SMs,
+    // clock, bytes and generation, the codec, the prompt and the chunk), priced per candidate and
+    // context a choice weighs: half of a --plan's time walked the same prompts' chunks again
+    // (#1400). Computed once per key and thread; the key holds every input exactly.
+    std::ostringstream spelled;
+    spelled << std::hexfloat << model.family.size() << ':' << model.family << '|'
+            << static_cast<double>(model.full_layers) << '|' << model.full_head_dim << '|'
+            << model.sliding_attention_width << '|' << model.full_attention_width << '|'
+            << model.full_kv_heads << '|' << card.sms << '|' << card.clock_hz << '|'
+            << card.dram_bytes_per_s << '|' << card.l2_bytes << '|' << generation_of(card) << '|'
+            << peak(card, Route::Bf16) << '|' << static_cast<int>(kv) << '|' << prompt << '|'
+            << chunk;
+    const std::string key = spelled.str();
+
+    struct Priced {
+        double seconds;
+        bool transferred;
+    };
+
+    thread_local std::map<std::string, Priced, std::less<>> priced;
+    if (const auto it = priced.find(key); it != priced.end()) {
+        if (transferred != nullptr && it->second.transferred) { *transferred = true; }
+        return it->second.seconds;
+    }
+    bool moved = false;
+    const double seconds =
+        prefill_attention_tiled_seconds_now(model, card, kv, prompt, chunk, &moved);
+    if (priced.size() >= 4096) { priced.clear(); }
+    priced.emplace(key, Priced{seconds, moved});
+    if (transferred != nullptr && moved) { *transferred = true; }
+    return seconds;
+}
+
+namespace {
+double prefill_attention_tiled_seconds_now(const ModelFacts& model, const CardFacts& card,
+                                           KvCacheStorage kv, double prompt, std::uint32_t chunk,
+                                           bool* transferred) {
     const bool bf16 = kv == KvCacheStorage::BFloat16;
     const bool fp8  = kv == KvCacheStorage::Fp8E4M3Row256;
     if (prompt <= 0 || chunk == 0 || (kv != KvCacheStorage::Int8Group64 && !bf16 && !fp8) || model.full_layers == 0 ||
@@ -1587,6 +1632,7 @@ double prefill_attention_tiled_seconds(const ModelFacts& model, const CardFacts&
     }
     return model.full_layers * clocks / card.clock_hz + seconds;
 }
+} // namespace
 
 namespace {
 
@@ -1875,7 +1921,9 @@ WeightClass weight_class_of(std::span<const QType> formats) noexcept {
                 : WeightClass::Other;
 }
 
-std::optional<std::set<QType>> label_formats(std::string_view label) {
+namespace {
+
+std::optional<std::set<QType>> parse_label_formats(std::string_view label) {
     const std::vector<std::string> t = label_tokens(label);
     std::set<QType> out;
     // Whether `spelling` (words joined by '_') is the label's words from i on, not followed by
@@ -1907,6 +1955,25 @@ std::optional<std::set<QType>> label_formats(std::string_view label) {
     }
     if (out.empty()) { return std::nullopt; }
     return out;
+}
+
+} // namespace
+
+std::optional<std::set<QType>> label_formats(std::string_view label) {
+    // A pure function of the label that a plan asks per quantization for every candidate it
+    // prices (#1400: a quarter of a --plan's time re-parsed the same labels): parsed once each.
+    // A process sees a few hundred labels at most; the bound only keeps a long-running UI's
+    // memory flat.
+    static std::mutex mutex;
+    static std::map<std::string, std::optional<std::set<QType>>, std::less<>> parsed;
+    {
+        std::lock_guard lock(mutex);
+        if (const auto it = parsed.find(label); it != parsed.end()) { return it->second; }
+    }
+    auto out = parse_label_formats(label);
+    std::lock_guard lock(mutex);
+    if (parsed.size() >= 4096) { parsed.clear(); }
+    return parsed.emplace(std::string(label), std::move(out)).first->second;
 }
 
 WeightClass label_class(std::string_view label) {
