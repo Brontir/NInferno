@@ -1089,14 +1089,11 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
                 return;
             }
         }
-        // A call the decoded copy does not fit runs scalar: a demotion (other bytes and speed);
-        // volta_tiled_runs_scalar says it for a description.
+        // A call the decoded copy does not fit never reaches here: resolve_route took it to the
+        // A16 register MMA (volta_tiled_refused, Demotion::VoltaCopy), by the rule asked above.
         if (volta_cutlass_only(codec)) {
-            note_demotion(route, Route{Family::Scalar, 0}, call.rows, args.tokens, w.k,
-                          aligned_to(args.x, 16), args.ldx,
-                          workspace != nullptr ? workspace->capacity() : 0);
-            launch_scalar(codec, call.epilogue, args, stream);
-            return;
+            throw std::logic_error("generic tiled: a CUTLASS-only call without room for its copy "
+                                   "was not demoted by resolve_route");
         }
         launch_tiled(route.schedule, codec, call.epilogue, args, stream);
         return;

@@ -1826,8 +1826,11 @@ ScheduleRefusal tiled_refusal(int index, const Weight& w) {
     const WeightCodec codec = codec_of(w);
     const bool cutlass_only = volta_cutlass_only(codec);
     if (!cutlass_only && !tiled_takes(codec)) return ScheduleRefusal::Format;
-    // A CUTLASS-only format (volta_cutlass_only) runs no tile of its own: schedule 0 names it.
+    // A CUTLASS-only format (volta_cutlass_only) runs no tile of its own: schedule 0 names it, the
+    // CUTLASS GEMM over the decoded copy, which a build without that kernel (every tree but
+    // sm_70's) cannot run: there the route cannot take the call, so it is never asked (#1407).
     if (cutlass_only && index != 0) return ScheduleRefusal::CodecTile;
+    if (cutlass_only && !volta_cutlass_compiled()) return ScheduleRefusal::NotCompiled;
     if (!cutlass_only && !tiled_fits(index, codec)) return ScheduleRefusal::Resource;
     const Route route{Family::TiledMma, static_cast<std::uint8_t>(index)};
     if (!has_features(current_features(), route_requires(route))) {
@@ -2443,8 +2446,8 @@ bool volta_cutlass_runs(bool only, std::int32_t tokens) {
 
 // Whether a TiledMma call of a format with `codec` runs CUTLASS over the decoded copy: the band
 // takes it (volta_cutlass_runs), the build has the kernel, and the call has workspace that holds
-// a chunk. run_route asks it before launching and route_query's description after resolving, so
-// they cannot drift apart.
+// a chunk. resolve_route (volta_tiled_refused), run_route before launching and route_query's
+// description after resolving ask it, so they cannot drift apart.
 bool volta_cutlass_call_runs(WeightCodec codec, std::int32_t n, std::int32_t k, std::int32_t tokens,
                              bool swiglu, std::optional<std::size_t> workspace_free) {
     return workspace_free.has_value() && volta_cutlass_compiled() &&
@@ -2453,9 +2456,9 @@ bool volta_cutlass_call_runs(WeightCodec codec, std::int32_t n, std::int32_t k, 
 }
 
 // A TiledMma call of a CUTLASS-only format (no tile of its own) that volta_cutlass_call_runs
-// refuses runs the scalar kernel: a demotion (other bytes and speed).
-bool volta_tiled_runs_scalar(WeightCodec codec, std::int32_t n, std::int32_t k, std::int32_t tokens,
-                             bool swiglu, std::optional<std::size_t> workspace_free) {
+// refuses: resolve_route demotes it to the A16 register MMA (Demotion::VoltaCopy).
+bool volta_tiled_refused(WeightCodec codec, std::int32_t n, std::int32_t k, std::int32_t tokens,
+                         bool swiglu, std::optional<std::size_t> workspace_free) {
     return volta_cutlass_only(codec) &&
            !volta_cutlass_call_runs(codec, n, k, tokens, swiglu, workspace_free);
 }
