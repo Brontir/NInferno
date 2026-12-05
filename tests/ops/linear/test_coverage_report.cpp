@@ -135,10 +135,10 @@ const std::vector<Allowed>& allowed_holes() {
     // tiled tile of its own (tiled_supports; Q8 has one on Volta) reaches the tensor cores through
     // CUTLASS over a decoded copy, which starts at the prefill band (kVoltaCutlassMinTokens = 17,
     // so that a prefill token's bytes do not depend on its call's width; below it a CUTLASS-only
-    // tiled call runs scalar, volta_tiled_runs_scalar, and the selection keeps the register MMA);
-    // Volta's HMMA verify kernel reads Q4_K / Q5_K / Q6_K / Q8 only (volta_hmma_codec). These calls
-    // run the register MMA's FMA-emulated fragments; decode (1..4 tokens: lane by lane, or the
-    // GEMV) and prefill are covered. Market weight: one board class, at verify widths only.
+    // tiled call runs the register MMA, volta_tiled_refused, and the selection keeps the register
+    // MMA); Volta's HMMA verify kernel reads Q4_K / Q5_K / Q6_K / Q8 only (volta_hmma_codec). These
+    // calls run the register MMA's FMA-emulated fragments; decode (1..4 tokens: lane by lane, or
+    // the GEMV) and prefill are covered. Market weight: one board class, at verify widths only.
     static const std::vector<std::string_view> kVerify = {"5-8", "9-16"};
     static const std::vector<Allowed> kAllowed         = {
         // BF16 and the FP8 rows (an output head, a BF16 checkpoint's projections), and the

@@ -890,20 +890,19 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
                         stream);
         call.x = &gathered;
     }
-    GemmArgs args     = make_args(call);
-    const Route asked = route;
-    const ResolvedRoute resolved =
-        resolve_route(route, w,
-                      CallLayout{.x_aligned16    = aligned_to(args.x, 16),
-                                 .x_aligned8     = aligned_to(args.x, 8),
-                                 .ldx            = args.ldx,
-                                 .tokens         = args.tokens,
-                                 .rows           = call.rows,
-                                 .segments       = args.segments,
-                                 .epilogue       = call.epilogue,
-                                 .workspace_free = workspace_free(workspace),
-                                 .row_begin      = call.row_begin,
-                                 .up_offset      = call.up_offset});
+    GemmArgs args                = make_args(call);
+    const Route asked            = route;
+    const CallLayout layout      = {.x_aligned16    = aligned_to(args.x, 16),
+                                    .x_aligned8     = aligned_to(args.x, 8),
+                                    .ldx            = args.ldx,
+                                    .tokens         = args.tokens,
+                                    .rows           = call.rows,
+                                    .segments       = args.segments,
+                                    .epilogue       = call.epilogue,
+                                    .workspace_free = workspace_free(workspace),
+                                    .row_begin      = call.row_begin,
+                                    .up_offset      = call.up_offset};
+    const ResolvedRoute resolved = resolve_route(route, w, layout);
     route             = resolved.executed;
     const bool r8_pre = resolved.r8_prequantized;
     // A caller that sized its workspace short of ggml's route (said below, with every other
@@ -1089,13 +1088,17 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
                 return;
             }
         }
-        // A call the decoded copy does not fit runs scalar: a demotion (other bytes and speed);
-        // volta_tiled_runs_scalar says it for a description.
+        // A call the decoded copy does not fit never reaches here: resolve_route took it to the
+        // A16 register MMA (volta_tiled_refused, Demotion::VoltaCopy), by the rule asked above.
+        // One whose copy fit but whose launch CUTLASS refused (run_gemm: can_implement, its
+        // initialize) runs that A16 route too, said as a demotion: never a failed call (#1414
+        // review).
         if (volta_cutlass_only(codec)) {
-            note_demotion(route, Route{Family::Scalar, 0}, call.rows, args.tokens, w.k,
-                          aligned_to(args.x, 16), args.ldx,
+            const Route to = a16_route(w, layout);
+            note_demotion(route, to, call.rows, args.tokens, w.k, layout.x_aligned16, args.ldx,
                           workspace != nullptr ? workspace->capacity() : 0);
-            launch_scalar(codec, call.epilogue, args, stream);
+            scope.reset();
+            run_route(to, ordered, workspace, stream, released);
             return;
         }
         launch_tiled(route.schedule, codec, call.epilogue, args, stream);

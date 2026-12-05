@@ -152,7 +152,8 @@ ninferno_add_op_test(ninferno_route_description_test
 set_tests_properties(ninferno_route_description_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # The same on a substituted GV100: a tiled call of a CUTLASS-only format without room for the
-# decoded copy runs scalar and the description says so (#653).
+# decoded copy runs the A16 register MMA and the description says so (#653, #1407); a MoE layer's
+# A16 shared expert has its copy reserved (#1407).
 ninferno_add_op_test(ninferno_route_description_volta_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_route_description_volta.cpp"
   LIBRARIES ninferno_linear_test_support)

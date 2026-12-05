@@ -271,6 +271,19 @@ bool r8_prequantized_takes(Route route, QType qtype, std::int32_t k, std::int32_
            *workspace_free >= route_workspace_bytes(route, k, tokens);
 }
 
+// The A16 route a call another family cannot take runs (generic_gemm.h): the register MMA, the
+// scalar kernel only where that cannot read x or the weight.
+Route a16_route(const Weight& w, const CallLayout& call) {
+    const Problem problem{w.qtype, LinearPolicy::A16Only, call.rows, w.k, call.epilogue};
+    Route r{Family::RegisterMma,
+            static_cast<std::uint8_t>(heuristic_rmma(problem, call.tokens, false))};
+    if (!call.x_aligned16 || (w.k % k_multiple(codec_of(w))) != 0 ||
+        !route_admits(r, w, LinearPolicy::A16Only)) {
+        r = Route{Family::Scalar, 0};
+    }
+    return r;
+}
+
 // FUSION-SITE: r8_prequantized
 ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call) {
     ResolvedRoute out{.asked = asked, .executed = asked};
@@ -281,10 +294,25 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
         if (to.family != route.family || to.schedule != route.schedule) out.reason = why;
         route = to;
     };
+    // The A16 route a call another family cannot take runs: the register MMA (on Volta the HMMA
+    // kernel where it takes the call, volta_hmma_takes), the scalar kernel only where that cannot
+    // read x or the weight (x off 16 bytes, K off its step, a tile the build lacks for the codec).
+    const auto a16 = [&] { return a16_route(w, call); };
     if (!x16 && route.family == Family::RegisterMma)
         demote(Route{Family::Scalar, 0}, Demotion::Alignment);
     if (route.family == Family::TiledMma && !staged)
         demote(Route{Family::Scalar, 0}, Demotion::Alignment);
+    // Volta: a CUTLASS-only format (no tile of its own, volta_cutlass_only) runs its tiled call as
+    // CUTLASS over an FP16 copy of its rows in the call's workspace (volta_cutlass_call_runs). A
+    // call whose workspace holds no chunk of the copy runs the A16 register MMA, which reads the
+    // weight itself: never the scalar kernel while that can (#1407: the Nemotron 3.5 MTP head's
+    // Q4_0 shared expert, given no room, ran scalar at 60 ms a prefill call on the GV100). Asked
+    // here, so run_route and every description read the one rule.
+    if (route.family == Family::TiledMma &&
+        volta_tiled_refused(codec_of(w), call.rows, w.k, call.tokens,
+                            call.epilogue == Epilogue::SwiGlu, call.workspace_free)) {
+        demote(a16(), Demotion::VoltaCopy);
+    }
     // The NVFP4 tiled route stages activations in 16-byte copies; otherwise the register MMA of
     // the same order takes the call (or the scalar route where that cannot read x either).
     if (route.family == Family::Nvfp4TiledMma && !staged) {
@@ -315,14 +343,6 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
     if (route.family == Family::RegisterMma && (w.k % k_multiple(codec_of(w))) != 0) {
         demote(Route{Family::Scalar, 0}, Demotion::KStep);
     }
-    // The A16 route a call the quantized families cannot take runs.
-    const auto a16 = [&] {
-        const Problem problem{w.qtype, LinearPolicy::A16Only, call.rows, w.k, call.epilogue};
-        Route r{Family::RegisterMma,
-                static_cast<std::uint8_t>(heuristic_rmma(problem, call.tokens, false))};
-        if (!x16 || (w.k % k_multiple(codec_of(w))) != 0) r = Route{Family::Scalar, 0};
-        return r;
-    };
     // R8 quantizes 32 BF16 values of a token as four 16-byte words, and holds the call's tokens in
     // shared memory; a call it cannot take (a route table or a probe naming it) runs A16.
     // At verify widths a format with the pre-quantized form needs the workspace instead of the fit.

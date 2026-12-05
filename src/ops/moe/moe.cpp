@@ -673,16 +673,28 @@ LinearPolicy shared_projection_policy(const MoeWeights& w, const Weight& m) {
                                                                          : LinearPolicy::AllowA8;
 }
 
-// The activation planes an A8 shared expert's projections take on the generic path (where they
-// run, whatever the Linear tables own: a Q8 shape with its own kernels has no A8 there).
+// The workspace the shared expert's projections take on the generic path (where they run, whatever
+// the Linear tables own: a Q8 shape with its own kernels has no A8 there), under whatever policy
+// they run: an A8 one's activation planes, and under any policy what its A16 route reads too (on
+// Volta the FP16 copy a CUTLASS-only format's prefill call decodes its rows into, as
+// linear_workspace_capacity_bytes reserves it for a Linear). An A16 expert's was not reserved, so
+// the Nemotron 3.5 MTP head's Q4_0 shared expert (A16: a drafter keeps BF16 inputs) found no room
+// for the copy and ran the scalar kernel, 60 ms a prefill call on the GV100 (#1407). 0 where its
+// routes read none (every A16 call with tensor mma.sync and the group-sums plane off).
 std::size_t shared_planes_bytes(const MoeWeights& w, std::int32_t min_tokens,
                                 std::int32_t max_tokens) {
-    const auto bytes = [&](const Weight& m) {
+    const auto bytes = [&](const Weight& m, LinearPolicy policy) {
         return generic::workspace_capacity_bytes(
-            {m.qtype, shared_projection_policy(w, m), m.n, m.k, generic::Epilogue::Store}, &m,
-            min_tokens, max_tokens);
+            {m.qtype, policy, m.n, m.k, generic::Epilogue::Store}, &m, min_tokens, max_tokens);
     };
-    return std::max(bytes(w.shared_gate_up), bytes(w.shared_down));
+    std::size_t out =
+        std::max(bytes(w.shared_gate_up, shared_projection_policy(w, w.shared_gate_up)),
+                 bytes(w.shared_down, shared_projection_policy(w, w.shared_down)));
+    // The shared gate (one row, A16) on the same arena (run's run_shared).
+    if (present(w.shared_gate)) {
+        out = std::max(out, bytes(w.shared_gate, LinearPolicy::A16Only));
+    }
+    return out;
 }
 
 } // namespace
@@ -715,8 +727,9 @@ std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& conf
     const auto bound = [&](std::int32_t tokens, const MoePlan& plan) {
         WorkspaceLayoutBuilder layout;
         (void)allocate(layout, g, config, tokens, plan);
-        // An A8 shared expert's projections take their activation planes after the Op's buffers.
-        if (g.shared && weights.shared_policy != LinearPolicy::A16Only) {
+        // The shared expert's projections take their workspace after the Op's buffers, under any
+        // policy (shared_planes_bytes; none taken where it is 0).
+        if (g.shared) {
             (void)layout.alloc_bytes(shared_planes_bytes(weights, min_tokens, max_tokens), 256);
         }
         return layout.peak_bytes(256);
@@ -1539,9 +1552,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const std::int32_t jobs = max_jobs(a, g.experts, p.job_columns);
 
     // The shared expert, through the generic projection path: x and its own buffers only, and
-    // (A8) its activation planes in `arena`. On the branch it runs beside steps 1-5, which take
-    // nothing from the workspace past ws, so its planes get a region of their own right after ws
-    // (moe_workspace_bytes reserves it there).
+    // its routes' workspace (A8 activation planes, Volta's FP16 copy) in `arena`. On the branch it
+    // runs beside steps 1-5, which take nothing from the workspace past ws, so its planes get a
+    // region of their own right after ws (moe_workspace_bytes reserves it there).
     const auto run_shared = [&](cudaStream_t s, WorkspaceArena* arena) {
         if (!g.shared) return;
         Tensor mid  = ws.shared_mid;
@@ -1560,17 +1573,17 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         }
     };
     // The shared expert runs on the branch (on the stream: RTX 4090, Qwen3.6-35B-A3B -6..-10 %,
-    // Nemotron -3 %), A8 with its activation planes in a region of its own. One of a weight stored
+    // Nemotron -3 %), with its routes' workspace in a region of its own. One of a weight stored
     // in another column order stays on the stream: its gathered activation takes workspace no
     // capacity bound covers here.
     SharedBranch* branch = nullptr;
     std::optional<WorkspaceArena> branch_arena;
     if (g.shared && w.shared_gate_up.k_order == nullptr && w.shared_down.k_order == nullptr &&
         (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
-        if (w.shared_policy != LinearPolicy::A16Only) {
-            const std::size_t bytes = shared_planes_bytes(w, t, t);
-            // A route that takes no planes at this T reads no workspace.
-            if (bytes > 0) { branch_arena.emplace(workspace.alloc_bytes(bytes, 256)); }
+        // Under any policy (an A16 expert's Volta copy as an A8 one's planes); a route that takes
+        // no workspace at this T reads none.
+        if (const std::size_t bytes = shared_planes_bytes(w, t, t); bytes > 0) {
+            branch_arena.emplace(workspace.alloc_bytes(bytes, 256));
         }
         branch = &shared_branch();
         CUDA_CHECK(cudaEventRecord(branch->fork, stream));

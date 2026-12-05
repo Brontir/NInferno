@@ -254,7 +254,13 @@ BoardDump dump_body(const GoldenBoard& b, double sm_scale, double memory_scale) 
                                 // selected (#298): the planned scratch is what the launch needs,
                                 // and nothing demotes it but a W4A8 tile the weight is not
                                 // admitted to (the same bytes). The resolved query resolves as the
-                                // launch does. Either difference shows in the dump.
+                                // launch does. Either difference shows in the dump. Both under the
+                                // call's profile, as the plan sizes a prefill chunk's calls
+                                // (ScopedPrefillRoutes) and they run: on Volta the speed profile's
+                                // HMMA band (T <= 32) reserves no CUTLASS copy, which a prefill
+                                // call of 17..32 tokens on the tiled route reads (#1407).
+                                std::optional<ops::ScopedPrefillRoutes> call_profile;
+                                if (prefill) call_profile.emplace(true);
                                 const std::size_t own =
                                     generic::workspace_capacity_bytes(problem, &w, t, t);
                                 const generic::ResolvedRoute ran = generic::resolve_route(
