@@ -24,7 +24,8 @@ const NAMES = ["parseCtxText", "planTok", "ctxInput", "ctxNoteText", "planSpecOf
                "planRowOf", "launchContextOf", "reasonText", "unsupportedText", "cardGbOf", "cardGbText", "ruleText", "planRowState",
                "runGate", "rowEstimate", "choiceFor", "choiceRows", "quantChangeNotice", "busyGpuModels", "planMemory", "planSpecSummary", "specVariantsLine", "specBasisText", "launchSettingsOf", "actOptions", "actAskOf", "ACT_MODES", "artifactPlanQuery", "replayDiff", "nowLine", "nowHoldOf", "nowReasonText", "kvOptionsOf", "kvWhyText", "KV_CODECS", "KV_WHY_CODES",
                "gateTexts", "decidedOnText", "decidedChunkText", "decidedText", "bandText", "answerText", "qualityText", "GATE_CODES", "GATE_OPENS", "QUALITY_AUTHORITIES", "GEN_LABELS", "PREFILL_WHY",
-               "REASON_CODES", "UNSUPPORTED_CODES", "RULE_TIERS", "SPEC_BASES", "picksFirst", "firstStartOf", "hostRamOf"];
+               "REASON_CODES", "UNSUPPORTED_CODES", "RULE_TIERS", "SPEC_BASES", "picksFirst", "firstStartOf"];
+NAMES.push("hostRamOf"); // #1373
 const ctx = vm.createContext({});
 vm.runInContext(html.slice(from, to) + `\n;globalThis.H = {${NAMES.join(", ")}};`, ctx);
 const H = ctx.H;
