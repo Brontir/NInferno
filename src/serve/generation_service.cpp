@@ -652,7 +652,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             mark_fit_fallback(engine_options.speculative, "pool_plain");
             standing = Built::Plain;
             try {
-                engine_ = new_engine();
+                engine_                              = new_engine();
                 const ninferno::MemorySummary memory = engine_->memory_summary();
                 plain_tokens                         = memory.kv_capacity;
                 plain_survival                       = memory.plan.chosen.survival;
