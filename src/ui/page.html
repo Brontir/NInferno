@@ -1280,7 +1280,7 @@ async function refreshState() {
   // A start or a download that settled (ready, exited, failed) may have left a model here: the
   // models on disk again, so a pick card stops offering its first start (#1375).
   if (S.processes.some(p => before.has(p.id) && before.get(p.id) !== p.state && ["ready", "exited", "failed"].includes(p.state)))
-    refreshMine();
+    refreshMine().then(() => { if (selected) renderDetail(); });
   // Gone and back after a restart: the new version's page.
   if (restarting === "down") { location.reload(); return; }
   renderUpdate(S.update);
