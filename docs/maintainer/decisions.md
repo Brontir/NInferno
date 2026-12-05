@@ -3724,9 +3724,65 @@ registry, both rules, and that the drafter axis weighs the served tables.
 **Not measured yet.** No end-to-end A/B of the new tables has run: auto at C1 / C2 / C4 / C8 on the
 RTX 5090 and the RTX 5070 Ti 35B against the forced-depth grids decides whether it stands.
 
-## 111. The RTX 3090's Qwen3.6-35B-A3B-MTP UD-Q4_K_M pair; ga10x eta 0.258 -> 0.216 (#1416, 05.12, measured)
+## 110. Turing's small-T eta from two lab cards: turing 0.162 (#1331, 05.12, fitted)
 
-(110 is #1415's, the Turing eta, open when this was written.)
+**Question.** Turing had one lab card (RTX 2080 Ti; its two board names are one tu102 chip), so no
+`kSmallTEta` row: `card_rates` was not known there and every load table was `set_unpriced_load`'s
+2:0 (one request speculates, two or more decode plainly). On beta.2 that cost the RTX 2080 Ti 30 %
+at C4 and 15 % at C8 against forced mtp:3 (Qwen3.5-4B-MTP Q4_K_M, short chats, #1331). Every Volta
+board is GV100 at 80 SMs, one card; Turing can have a second one: a TU104 board.
+
+**Measured.** An RTX 2070 SUPER (tu104, 40 SMs, PCI 0x1E84, stock 215 W, SM about 1875 MHz under
+load; rented on Vast), the user kit's spec-tune (`tools/kit/measure.py`) with the published
+v0.1.0-beta.2 binary: Qwen3.5-9B-MTP Q4_K_M twice (every configuration's round within 0.2 % between
+the runs) and Qwen3.5-4B-MTP Q4_K_M. The kit's validator marked the 9B runs' round costs "rejected:
+S3 sw_thermal_slowdown during the tune": a momentary reason bit, the telemetry samples show it Not
+Active; taken anyway, the repeat agreeing. It accepted the 4B run's. The RTX 2080 Ti re-measured
+both targets with the same kit and binary the same day.
+
+**The 2080 Ti's 9B pair: replaced.** Its 30.10 Qwen3.5-9B MTP pair against the beta.2 tune, R
+measured (rounds in plain steps): at the fitted depths k 4..7 -0.8..-1.3 % (dflash:5+head 1.698 ->
+1.684, dflash:7+head 1.796 -> 1.772, mtp:4+head 1.533 -> 1.518, mtp:5+head 1.630 -> 1.609), at k 2-3
+-4..-8 % (dflash:3+head 1.741 -> 1.601, the old one non-monotone in k), dflash:11 -11 %. The RTX
+3060's beta.2 tune of the same pair moves alike (k 4..7 within 1 %, k 2-3 -4..-6 %): the engine's
+change, not the card. So the pair is replaced (`registry_add.py --pair`, same target, generation and
+class), like for like with the 2070 SUPER's. The 4B-MTP target is new to the registry on both cards;
+its round facts are `round_facts.py`'s (the tables read from the hub) for those two pairs only.
+Kept: the 2080 Ti's Qwen3.5-9B DFlash pair (26.10) and Gemma 4 12B pair (no beta.2 re-measurement).
+Registry 324 -> 327 (the 2070 SUPER's pairs carry lab board 0x1E84, `LAB_BOARDS["tu104:40sm"]`).
+
+**Hold-out (fit_eta.py item 3).** Qwen rounds k <= 7, R measured / R facts, with the 4B pairs and
+(in brackets) without:
+
+| held-out card | eta of the other card | rounds | mean | rms |
+|---|---|---|---|---|
+| RTX 2070 SUPER | 0.157 (2080 Ti) [0.139] | 14 [7] | +0.8 % [+0.1 %] | 4.8 % [5.5 %] |
+| RTX 2080 Ti | 0.170 (2070 SUPER) [0.162] | 17 [10] | +2.8 % [+3.9 %] | 7.2 % [8.3 %] |
+
+The 2080 Ti's rms is mostly its 26.10 DFlash pair's (+9..+21 % at 0.170, dflash:5 dearer than
+dflash:7); its MTP pairs alone are within -5..+7 %. All four beta.2 pairs show one signature: MTP
+rounds at k 2-3 dearer than their facts (+3..+8 %), DFlash rounds cheaper (-3..-7 %). The plan's
+pick on the other card's pairs: the 2080 Ti 9B mtp:5+head (x2.07 measured) against its best
+mtp:4+head (x2.11, 1.9 % short), 4B mtp:3+head = its best (x2.12); the 2070 SUPER 9B mtp:3+head
+(x2.04) against mtp:4+head (x2.05, 0.5 % short), 4B mtp:3+head = its best (x2.09). Within the bars
+ga10x (95) and gb20x (56) met (mean within 5 %, rms up to 8.3-8.4 % for gb20x; picks within 2.7 %).
+
+**Decision.** `kSmallTEta` gets `{"turing", 0.162, 2}`, `fit_eta.py`'s fit over both cards (18
+rounds; the one-card fit was 0.135; 0.148 without the 4B pairs, 0.180 without the 26.10 DFlash
+pair), recorded in `fitted_holdouts.h`. The GTX 16 boards (TU116 / TU117, `mma_slow`: mma.sync
+without tensor cores) take no eta: it was fitted on the tensor cores' s8 rate, which they do not
+reach. Their rounds stay unpriced, as every Turing board's were.
+
+What moves: Turing boards with tensor cores price their rounds from facts (a board that is not a
+lab board) and their load tables from the joint verify (`price_load`) instead of 2:0; the pool
+rule's priced branch decides there. `test_spec_round_cost` holds each Turing card's pairs out of
+the registry (as it does Ada's, Blackwell's and Ampere's) and moves the transfer check (no eta, the
+median of other generations' lab cards) from the RTX 2080 Ti to the Quadro GV100.
+
+**Not measured yet.** #1331's A/B on the branch: the RTX 2080 Ti, Qwen3.5-4B-MTP Q4_K_M, auto
+against forced mtp:3 and plain at C4 / C8.
+
+## 111. The RTX 3090's Qwen3.6-35B-A3B-MTP UD-Q4_K_M pair; ga10x eta 0.258 -> 0.216 (#1416, 05.12, measured)
 
 **Question.** On the RTX 3090 `--spec auto` for unsloth/Qwen3.6-35B-A3B-MTP-GGUF UD-Q4_K_M had no
 measured pair: it resolved to the sibling UD-IQ3_S pair (the RTX 5070 Ti's) and beta.2 ran its
@@ -3742,7 +3798,8 @@ samples a run, 296-314 show reason 0x4 (the 390 W software power cap), sw_therma
 in 1 (second run) and 4 (first run), at most 62 C. Taken on the agreeing repeat, as the RTX 2070
 SUPER's 9B pair (110). The pair is the second run's (`registry_add.py --pair`); its round facts
 are `round_facts.py`'s `round_facts()` over the hub's tensor tables (the target GGUF and
-z-lab/Qwen3.6-35B-A3B-DFlash@f181eece), for this pair only. Registry 324 -> 326.
+z-lab/Qwen3.6-35B-A3B-DFlash@f181eece), for this pair only. Registry 327 -> 329 (after
+#1415's Turing pairs; turing stays 0.162).
 
 **Resolution (`--plan --no-load --plan-device "RTX 3090,headless,linux" --max-context 32768
 --max-concurrency 1 --spec auto`, this build, the registry before and after).** Without thinking:
@@ -3763,5 +3820,8 @@ mtp:5+head 2.7 % short), its Gemma 4 12B mtp:3 (10.7 % short of mtp:5, was mtp:4
 `test_spec_round_cost`'s pair removal at 0.216: the 3060's and the 3090's 9B picks are their
 measured best (-0.2 % and +3.7 % predicted).
 
-**Open.** The MoE rounds' deficit is the facts' (the routed experts' price from 5 rows on, GA102
-and GB203 alike), not the eta's: a fix there gives ga10x its dense 0.258 back.
+**Decision.** The fit stays as the method gives it: ga10x 0.216. One rule for every generation:
+gb20x's 0.160 is fitted over MoE rounds too (0.201 on its dense rounds alone), so leaving them out
+of ga10x alone would be a second rule. The MoE rounds' excess over their facts (GA10x +20..22 %, the
+RTX 5070 Ti +12 %) is an error of the round price, not of the eta: it is fixed in the round price
+(#1412's work), and every row is refitted then; ga10x's dense-only fit is 0.258.

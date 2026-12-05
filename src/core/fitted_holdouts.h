@@ -558,6 +558,19 @@ inline constexpr FittedHoldout kSmallTEtaHoldouts[] = {
          "the MoE pair's four rounds run +20..22 % over their facts at 0.216 or 0.258 (the dense "
          "rounds alone fit 0.258; DECISIONS 111)"),
      "ga10x"},
+    {kRoundCost, "kSmallTEta",
+     Holdout::none(
+         "registry spec-tune rounds of Qwen targets, k 4..7, RTX 2080 Ti and RTX 2070 SUPER (both "
+         "cards' Qwen3.5-9B and 4B MTP pairs beta.2 spec-tunes of 2026-12-05, the 2070 SUPER "
+         "rented)",
+         "the shipped 0.162 is fit_eta.py's fit over both cards (#1331), so no card is held out of "
+         "it; item 3 holds each card out of a refit, R measured / R facts: RTX 2070 SUPER at the "
+         "2080 Ti's 0.157 +0.8 % (rms 4.8 %), RTX 2080 Ti at the 2070 SUPER's 0.170 +2.8 % (rms "
+         "7.2 %, its 26.10 Qwen3.5-9B DFlash pair +9..+21 %), a hold-out of the procedure, not of "
+         "the shipped row",
+         "tools/fits/round_cost/fit_eta.py; tests/test_round_cost_eta_fit.py",
+         "the GTX 16 boards (no tensor cores) take no eta (spec/round_cost.cpp rates)"),
+     "turing"},
 };
 
 inline constexpr FittedHoldout kSpecHoldouts[] = {

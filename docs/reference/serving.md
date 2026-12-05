@@ -2482,8 +2482,9 @@ whole contexts than `--max-concurrency` and plain decode holds more, the rule ha
   streams (0.55-0.67 before).
 - **Unpriced**: where any part is not priced, the rule before #777 stays, a literal with no
   derivation: the MTP head runs if it keeps four fifths of plain decode's contexts; otherwise plain
-  decode runs. Today that is Ampere, Turing and Volta cards, which have no round-cost row (their
-  rounds are transferred from other generations' lab cards, unpriced), a lab card's own measured
+  decode runs. Today that is Volta cards and the GTX 16 boards (Turing without tensor cores), which
+  have no round-cost row (their rounds are the median of the Turing lab cards' rounds, or the
+  one Turing card's profile, and stay unpriced), a lab card's own measured
   record, whose load table is a literal with no step prices (the RTX 5070 Ti), and any head whose
   load table is a literal.
 

@@ -57,8 +57,8 @@ This page states the rule and its target. The engine does not meet all of it yet
   The gap closes with the chip fact they lack, MMQ's dequantize on 64 CUDA-core lanes a SM against
   128 on Ampere and Ada, or with a fit on a second Turing card (#789);
 - a speculation round's cost from facts (`spec/round_cost.h`) has its small-T tensor share (eta)
-  only for Ada and Blackwell, each fitted on two lab cards (DECISIONS 53, 56); Ampere (RTX 3060),
-  Turing (RTX 2080 Ti) and Volta (Quadro GV100) each rest on one lab card, so their cards keep the
+  for Ada, Blackwell, Ampere and Turing, each fitted on two lab cards (DECISIONS 53, 56, 110);
+  Volta (every board is GV100 with 80 SMs, one card) cannot get a second, so its cards keep the
   lab-measured profiles until a second card of the generation measures registry pairs: the
   generation's lab card's own rounds, else the median round cost of every lab card that measured
   the target, said as a transfer (`spec::profile_for_target`; the records' order never decides,

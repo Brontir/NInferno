@@ -140,15 +140,23 @@ struct RoundFacts {
 //                 measured best or within 2.7 % of it). 0.258 on those dense rounds; the 3090's
 //                 Qwen3.6-35B-A3B MoE pair (#1416) moved it to 0.216; its four rounds run +20..22 %
 //                 over their facts at either eta (the RTX 5070 Ti's: +12 %; DECISIONS 111)
+//   turing 0.162  RTX 2080 Ti and RTX 2070 SUPER (#1331: the 2070 SUPER's rounds predicted from
+//                 the 2080 Ti's fit, 0.157: +0.8 % on average, rms 4.8 %; the 2080 Ti's from the
+//                 2070 SUPER's, 0.170: +2.8 %, rms 7.2 %; the plan's pick on the other card's
+//                 pairs is the held-out card's measured best or within 1.9 % of it). Both cards'
+//                 Qwen3.5-9B and 4B MTP pairs are beta.2 spec-tunes of 2026-12-05 (the 2080 Ti's
+//                 9B one replaced its 30.10 pair); the 2080 Ti's Qwen3.5-9B DFlash pair is the
+//                 26.10 one, without which the fit is 0.180 (0.148 without the 4B pairs).
 // The ada and gb20x rows follow the registry's pairs as of #244 (fresh Qwen3.5 9B and Gemma 4 12B
 // pairs and the RTX 4060 Ti's): they were 0.148 (RTX 4070 Ti and RTX 4090) and 0.165 before.
 // DECISIONS 53 and 56 hold the older hold-out figures of those rows. fit_eta.py prints the rows,
 // and tests/test_round_cost_eta_fit.py fails when they differ from this table. Each other
 // generation needs a second lab card's registry pairs before it gets a row; until then it has no
-// estimate, and its cards keep the lab-measured profiles (as before the facts). Their one-card
-// fits, for when the second card comes (DECISIONS 53 had turing 0.099, volta 0.179; on the registry
-// as of #244, fit_eta.py prints): turing 0.135 (RTX 2080 Ti; its table names two boards of tu102),
-// volta 0.534 (Quadro GV100). The RTX 3060's two boards of the one ga106 chip are one card too. The
+// estimate, and its cards keep the lab-measured profiles (as before the facts). Its one-card fit,
+// for when the second card comes (DECISIONS 53 had volta 0.179; on the registry as of #244,
+// fit_eta.py prints): volta 0.534 (Quadro GV100; every Volta board is GV100 at 80 SMs, one card,
+// #1331). Turing's one-card fit was 0.135 (RTX 2080 Ti, DECISIONS 53 0.099) before the RTX 2070
+// SUPER came. The RTX 2080 Ti's and RTX 3060's two boards of one chip are one card each. The
 // rounds are the registry's after #156 (Gemma 4 assistants and DFlash drafters attached q8): their
 // q8 drafters' block passes are compute-bound enough that eta fell from 0.54 (Ada, BF16 drafters)
 // to 0.15.
@@ -162,6 +170,7 @@ inline constexpr SmallTEta kSmallTEta[] = {
     {"ada", 0.160, 3},
     {"gb20x", 0.160, 2},
     {"ga10x", 0.216, 2},
+    {"turing", 0.162, 2},
 };
 
 // A kernel's launch time inside a graph replay (t0: ninferno::launch_node_seconds, the one launch
@@ -175,7 +184,7 @@ inline constexpr SmallTEta kSmallTEta[] = {
 // Kernel nodes only (a memset or copy node is not counted), and kernels launched outside the graphs
 // (a plain multi-step's token feed between replays) are not counted. Ampere and Turing have no row:
 // their graph gaps were measured (RTX 2080 Ti 0.38 us a kernel, RTX 3060 ~0) but no intercept was
-// fitted, and each has one lab card (a generation constant rests on two, as kSmallTEta does).
+// fitted (when they were measured each had one lab card; a generation constant rests on two).
 // gb20x has none either: PDL chains its launches (t0 about 0.5 us), but no intercept was fitted
 // there, and its two lab cards' counted spec-tunes (RTX 5070 Ti, 5090) cannot tell 0.5 us from
 // the Ada node (R within +-1.5 % either way, the verify routes dominating the residuals).
@@ -227,7 +236,7 @@ struct CardRates {
 
 // From a compute capability (89: Ada), SMs, reference SM clock and nominal DRAM rate; not known()
 // when any is 0 or the generation has no kSmallTEta row. `mma_slow`: a board whose mma.sync has no
-// tensor cores (no mma_tiles).
+// tensor cores (no mma_tiles, and not known(): its generation's eta was fitted on tensor cores).
 [[nodiscard]] CardRates card_rates(int compute_capability, int sms, int sm_clock_khz,
                                    double dram_gbps, bool mma_slow = false);
 // The rates a GpuKey carries (product::choice_card_of's facts).
