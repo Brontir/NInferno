@@ -25,6 +25,7 @@ const NAMES = ["parseCtxText", "planTok", "ctxInput", "ctxNoteText", "planSpecOf
                "runGate", "rowEstimate", "choiceFor", "choiceRows", "quantChangeNotice", "busyGpuModels", "planMemory", "planSpecSummary", "specVariantsLine", "specBasisText", "launchSettingsOf", "actOptions", "actAskOf", "ACT_MODES", "artifactPlanQuery", "replayDiff", "nowLine", "nowHoldOf", "nowReasonText", "kvOptionsOf", "kvWhyText", "KV_CODECS", "KV_WHY_CODES",
                "gateTexts", "decidedOnText", "decidedChunkText", "decidedText", "bandText", "answerText", "qualityText", "GATE_CODES", "GATE_OPENS", "QUALITY_AUTHORITIES", "GEN_LABELS", "PREFILL_WHY",
                "REASON_CODES", "UNSUPPORTED_CODES", "RULE_TIERS", "SPEC_BASES", "picksFirst", "firstStartOf"];
+NAMES.push("hostRamOf"); // #1373
 const ctx = vm.createContext({});
 vm.runInContext(html.slice(from, to) + `\n;globalThis.H = {${NAMES.join(", ")}};`, ctx);
 const H = ctx.H;
@@ -714,6 +715,25 @@ for (const lang of ["en", "ru", "uk"]) {
   for (const k of ["firstStart", "firstStartDrafter", "firstStartFree", "firstStartShort", "firstStartTip"]) {
     assert.ok(T.en[k] && T.ru[k] && T.uk[k], "words for " + k); ++checks;
   }
+}
+// ---- hostRamOf (#1373): a host table the plan pins against what the machine may pin now ----
+{
+    const GiB   = 2 ** 30;
+    const table = {placement : "host", host_bytes : 11.52e9};
+    eq(H.hostRamOf(null, 20 * GiB), null, "no host table: no RAM line");
+    eq(H.hostRamOf({placement : "device", host_bytes : 11.52e9}, 4 * GiB), null,
+       "a table on the card pins no host memory");
+    eq(H.hostRamOf(table, null), null, "the pin limit not known: no warning");
+    eq(H.hostRamOf(table, undefined), null, "an older server sends no limit: no warning");
+    eq(H.hostRamOf(table, 0).short, true,
+       "0 pinnable (available within the headroom): the start refuses");
+    eq(H.hostRamOf(table, 20 * GiB).short, false, "20 GiB pinnable holds the 11.5 GB table");
+    const r = H.hostRamOf(table, 6 * GiB);
+    eq([ r.short, r.need, r.limit ], [ true, 11.52e9, 6 * GiB ],
+       "6 GiB pinnable (a 16 GB machine) refuses the table");
+    assert.ok(T.en.hostTableShort && T.ru.hostTableShort && T.uk.hostTableShort,
+              "words for hostTableShort");
+    ++checks;
 }
 
 // Every gate code the server sends (choice.h ClosedGate) has words here.
