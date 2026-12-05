@@ -2050,7 +2050,13 @@ Json App::state_json() {
     for (const auto& stat : gpus_->snapshot()) { gpus.push_back(stat.to_json()); }
     Json processes = Json::array();
     for (const auto& info : processes_.list()) { processes.push_back(info.to_json()); }
+    // The hub cache's free disk: a first start needs about twice the download there (the page's
+    // first-start line, #1375); 0 where it cannot be read.
+    std::error_code ec;
+    const auto space          = fs::space(hub_root(), ec);
+    const std::uint64_t free_ = ec ? 0 : static_cast<std::uint64_t>(space.available);
     return {{"gpus", gpus},
+            {"hub_free_bytes", free_},
             {"gpu_error", gpus_->error()},
             {"processes", processes},
             {"listen", options_.access.listen},
