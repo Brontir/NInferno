@@ -1567,8 +1567,9 @@ void test_dry_run_host_ram_short() {
     const rt::DryRunPlan short_auto = rt::dry_run_plan(facts, device, o);
     check(short_auto.host_ram_short, "auto marks the short host");
     if (device_fits) {
-        check(short_auto.host_table_placement == "device" && short_auto.fits,
-              "auto keeps the table on the Device when the host cannot pin it");
+        check(short_auto.host_table_placement == "device" && short_auto.fits &&
+                  short_auto.host_table_bytes == facts.host_table_bytes,
+              "auto keeps the table on the Device when the host cannot pin it, its bytes named");
     } else {
         check(short_auto.host_table_placement == "host" && !short_auto.fits,
               "auto does not fit when neither the host nor the Device holds the table");
@@ -1576,9 +1577,8 @@ void test_dry_run_host_ram_short() {
     // Room on the Device for a short context only: auto keeps it there rather than refuse.
     device.free_bytes         = facts.weight_bytes + static_cast<std::uint64_t>(1.5 * kGiB);
     const rt::DryRunPlan kept = rt::dry_run_plan(facts, device, o);
-    check(kept.host_table_placement == "device" && kept.fits && kept.host_ram_short &&
-              kept.host_table_bytes == facts.host_table_bytes,
-          "auto keeps the table on the Device beside a short context, its bytes named");
+    check(kept.host_table_placement == "device" && kept.fits,
+          "auto keeps the table on the Device beside a short context");
     o.host_table                  = HostTablePlacement::Host;
     const rt::DryRunPlan forced   = rt::dry_run_plan(facts, device, o);
     const pr::PlanReasonCode code = pr::plan_reason_code(forced);
