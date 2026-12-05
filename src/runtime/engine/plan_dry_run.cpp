@@ -739,8 +739,20 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
                        ? std::optional<std::uint64_t>(candidate_bytes[index]->total())
                        : std::nullopt;
         });
+        // A kept rung that is a candidate as it was takes the bytes laid out for it above (#1400:
+        // each layout is a family planner's whole persistent layout); a rung the pruning changed,
+        // or one without bytes at the top of the served ladder (its refusal is thrown there), is
+        // laid out again.
         for (std::size_t i = 0; i < built.rungs.size(); ++i) {
-            built.bytes.push_back(bytes_at(built.rungs[i], pins && i == 0));
+            const bool top  = pins && i == 0;
+            const auto same = std::find(candidates.begin(), candidates.end(), built.rungs[i]) -
+                              candidates.begin();
+            if (static_cast<std::size_t>(same) < candidates.size() &&
+                candidate_bytes[static_cast<std::size_t>(same)] && (!top || same == 0)) {
+                built.bytes.push_back(candidate_bytes[static_cast<std::size_t>(same)]);
+                continue;
+            }
+            built.bytes.push_back(bytes_at(built.rungs[i], top));
         }
         return built;
     };
