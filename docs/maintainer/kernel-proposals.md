@@ -1600,3 +1600,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept as the first form. Open: a double-buffered conv state (two 9-column halves
   and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
   ~10 ms token); not worth the state-contract change before the family runs e2e.
+
+### AE. MoE router top-k select on four warps at small widths (#1359, PR #1403): built before its entry
+- **Regime.** The generic MoE's SIMT router (`router_simt_kernel`) at T 1-4 (and the fused
+  select-and-plan at T up to 8), E 256, k 8: Qwen3.6-35B-A3B and Qwen4-35B-A3B decode and verify
+  rounds, every board. Share of the round: 10 % of Qwen4's plain C1 step on the RTX 3090
+  (0.62 ms of 6.07, #1366), 7.4 % of its speculating C1 round on the RTX 5090 (#1365).
+- **Law.** Phase stamps inside the real kernel (RTX 4090, T 1, 785K calls, #1359) put 3.42 of its
+  7.4 us in the last CTA's top-8 select: one warp walks a token's 256 experts, about 1600 dependent
+  instructions (ncu SASS executed counts), a latency chain, not bytes (the 1 MB BF16 read is 1.97
+  us). The generic `select_token<kPerLane>` held the kernel at 250 registers: 2 CTAs an SM, so the
+  64 CTAs run in two waves on small-SM cards (RTX 3060, 28 SMs: +4.9 us of CTA start skew).
+- **Variant.** `select_warps<Wpt>` (`moe_route.cuh`): each of Wpt warps takes the top-k of a
+  64-expert slice with select_token's arithmetic and warp t merges them (Wpt 4 / 2 / 1 at
+  T 1 / 2 / 3-4); E > 256 or k > 8 selects in its own launch. Registers 250 -> 116.
+- **Prediction (not frozen before the micro-bench, which came first in #1359; the end-to-end
+  predictions were written before each A/B, in #1359 and on the PR).** Kernel: the select chain
+  cut to about a quarter at T 1, so the router 7.4 -> ~5 us on the RTX 4090 and the second wave
+  gone on the RTX 3060. End to end, C1, written before the runs: RTX 3090 auto +2-3 %; RTX 3060
+  plain +2-4 %, auto +1-2 %; RTX 5090 plain +1.5-3 %, auto +1-2 %.
+- **Acceptance (not frozen beforehand; this entry records that).** Exact: expert ids, weights and
+  the plan bit-identical to select_token (`check_router_route`, 1440 cases; the routing router
+  against the standalone select and plan, bit for bit). No card slower beyond its spread.
+- **Measured.** Router kernel (moe_bench, Qwen3.6 geometry, cold L2): RTX 3060 T 1 15.1 -> 10.3 us,
+  T 4 19.3 -> 11.4; RTX 5070 Ti 5.99 -> 6.24 (T 1), 8.38 -> 7.01 (T 4); RTX 4090 in situ 7.4 -> 6.2
+  (select 3.42 -> 2.27: under the quarter predicted). End to end, short chat C1, ABBA:
+
+  | card, model | plain C1 | auto C1 | predicted |
+  |---|---:|---:|---|
+  | RTX 4090, Qwen4 UD-IQ3_XXS | +3.0 % | +2.9 % | (none written) |
+  | RTX 4070 Ti SUPER, Qwen4 UD-IQ2_XXS | +1.0 % | +1.3 % (C4/C8 +0.1 %) | (none written) |
+  | RTX 3090, Qwen4 UD-IQ3_XXS | +3.6 % | +0.4 % (C4/C8 -0.6 / -0.1 %) | auto +2-3 %: missed |
+  | RTX 3060, Qwen3.6 UD-IQ2_XXS | +1.9 % | 0.0 % | plain +2-4 % (at the edge), auto +1-2 %: missed |
+  | RTX 5090, Qwen4 UD-IQ3_XXS | +0.06 % | +0.5 % | plain +1.5-3 %, auto +1-2 %: missed both |
+
+  The speculating rounds gain less than the plain steps: at T 3-4 the variant runs one or two
+  warps a token, and the round's other kernels hide part of the router. On the RTX 5090 (170
+  SMs) the router is 7.4 % of the speculating C1 round, yet neither form moves: one wave of CTAs
+  there, so the select was not the round's critical path (the RTX 5070 Ti micro-bench already
+  showed T 1 slower, 5.99 -> 6.24 us). Neither term was in the predictions.
+- **Decision.** Kept: exact, no card slower beyond its spread, plain decode faster on the four
+  cards below 170 SMs and neutral on the RTX 5090. The missed auto predictions are recorded here; the router's share at verify widths is
+  the next term to count before another router variant.

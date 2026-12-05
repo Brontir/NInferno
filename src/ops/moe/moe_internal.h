@@ -93,6 +93,10 @@ struct PlanArgs {
 // stages keep R8 to eight tokens (r8_token_limit(bank)) its tokens' bytes are a decode call's.
 inline constexpr int kRouterSimtWarps     = 4;
 inline constexpr int kRouterSimtMaxTokens = 8;
+// A routing router's last CTA selects for at most this many experts and top-k (its warps' fast
+// selection, moe_router_simt.cu); a wider layer selects in its own launch.
+inline constexpr int kRouterRouteExperts = 256;
+inline constexpr int kRouterRouteTopK    = 8;
 
 [[nodiscard]] constexpr std::size_t router_simt_smem_bytes(int tokens, int k) {
     return static_cast<std::size_t>(tokens) * static_cast<std::size_t>(k) * 2;
