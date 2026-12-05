@@ -1236,7 +1236,8 @@ void qwen4(const DeviceClass& device, const Layout& layout, const std::string& n
     // never the MTP layer's; the MTP pass its own), as a GGUF's facts keep them: every layer, the
     // MTP one too, stores the same bank.
     check(facts.mtp_routed_expert_bytes > 0 && facts.mtp_routed_expert_bytes <= facts.mtp_bytes &&
-              facts.routed_expert_bytes == std::uint64_t{facts.layers} * facts.mtp_routed_expert_bytes,
+              facts.routed_expert_bytes ==
+                  std::uint64_t{facts.layers} * facts.mtp_routed_expert_bytes,
           name + ": routed banks " + std::to_string(facts.routed_expert_bytes) + " = " +
               std::to_string(facts.layers) + " trunk layers x the MTP layer's " +
               std::to_string(facts.mtp_routed_expert_bytes) + " (MTP bytes " +
