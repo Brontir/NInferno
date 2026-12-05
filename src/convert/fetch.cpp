@@ -731,6 +731,31 @@ public:
     }
 
     Listing list(const std::string& repo, const std::string& revision) override {
+        // A commit's files never change: its listing is asked once per process (#1400: a plan
+        // asked the same commit's 28 times). A branch or tag may move, so it is asked each time.
+        // The token is part of the key: another one may not see a private commit.
+        const bool commit =
+            revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
+                return std::isxdigit(static_cast<unsigned char>(c));
+            });
+        const std::string key = endpoint_ + "\n" + repo + "\n" + revision + "\n" +
+                                (token_.empty() ? std::string() : sha256_hex(token_));
+        static std::mutex listed_mutex;
+        static std::map<std::string, Listing> listed;
+        if (commit) {
+            std::lock_guard lock(listed_mutex);
+            if (const auto it = listed.find(key); it != listed.end()) { return it->second; }
+        }
+        Listing out = list_now(repo, revision);
+        if (commit) {
+            std::lock_guard lock(listed_mutex);
+            if (listed.size() >= 256) { listed.clear(); }
+            listed.emplace(key, out);
+        }
+        return out;
+    }
+
+    Listing list_now(const std::string& repo, const std::string& revision) {
         const auto url = endpoint_ + "/api/models/" + repo + "/revision/" + url_path(revision) +
                          "?blobs=true";
         const auto response = request(url, credentials(), false, true);

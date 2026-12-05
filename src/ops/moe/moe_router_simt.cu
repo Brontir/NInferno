@@ -20,15 +20,22 @@
 #include <cuda_bf16.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 
 namespace ninferno::ops::detail::moe {
 namespace {
 
+// Warps a token in the routing router's selection: its four warps over T tokens.
+__host__ __device__ constexpr int router_select_wpt(int tokens) {
+    return tokens == 1 ? 4 : tokens == 2 ? 2 : 1;
+}
+
 // Steps of 256 values (32 lanes x 8) whose loads a warp has in flight at once: a whole row of
 // up to 3072 values.
 constexpr int kSimtSteps = 12;
+
 
 // The route ticket (`ticket`, Route only) is one int of the arena's ticket page (zero since the
 // page was made, #889) or of the call's workspace (zeroed by the call in stream order), zero when
@@ -148,7 +155,15 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         __threadfence();
         int* ids     = reinterpret_cast<int*>(router_smem);
         int* jobs_at = ids + 32;
-        if (warp < s.tokens) select_token(s, warp, lane, ids);
+        // The selection on the CTA's warps (moe_route.cuh select_warps): 4 a token at T = 1,
+        // 2 at T = 2, 1 from T = 3.
+        if constexpr (T <= kRouterSimtWarps) {
+            select_warps<router_select_wpt(T)>(s, warp, lane, router_smem + 64 * sizeof(int), ids);
+        } else {
+            // The host routes in the router only up to kRouterSimtWarps tokens (moe.cpp
+            // route_in_router): a wider launch here would plan unselected ids.
+            __trap();
+        }
         __syncthreads();
         if (warp == 0) plan_warp(p, lane, ids, jobs_at);
     }
@@ -158,9 +173,13 @@ template <int T, bool Route, bool Staged>
 void launch_route(const GemmArgs& args, const SelectArgs& select, const PlanArgs& plan, int* ticket,
                   cudaStream_t stream) {
     const dim3 grid(static_cast<unsigned>((args.rows + kRouterSimtWarps - 1) / kRouterSimtWarps));
-    // The route's ids and job offsets reuse x's staging: 64 ints.
-    const std::size_t smem = std::max<std::size_t>(
-        Staged ? router_simt_smem_bytes(T, args.w.k) : 0, Route ? 64 * sizeof(int) : 0);
+    // The route's ids and job offsets reuse x's staging: 64 ints, then the fast selection's
+    // scores, keys and picks.
+    const std::size_t route_smem =
+        64 * sizeof(int) +
+        (T <= kRouterSimtWarps ? select_warps_smem_bytes(T, router_select_wpt(T)) : std::size_t{0});
+    const std::size_t smem = std::max<std::size_t>(Staged ? router_simt_smem_bytes(T, args.w.k) : 0,
+                                                   Route ? route_smem : 0);
     const auto kernel = router_simt_kernel<T, Route, Staged>;
     // Urgent: a decode layer's shared expert runs beside it on the branch stream (moe.cpp
     // shared_branch), and its pending CTAs otherwise go first.
@@ -190,8 +209,10 @@ void launch_t(const GemmArgs& args, const SelectArgs* select, const PlanArgs* pl
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream, const SelectArgs* select,
                         const PlanArgs* plan, int* route_ticket) {
     if (select != nullptr &&
-        (plan == nullptr || plan->assignments > 32 || select->tokens > kRouterSimtWarps)) {
-        throw std::invalid_argument("moe: the router routes at most 32 assignments");
+        (plan == nullptr || plan->assignments > 32 || select->tokens > kRouterSimtWarps ||
+         select->experts > kRouterRouteExperts || select->top_k > kRouterRouteTopK)) {
+        throw std::invalid_argument(
+            "moe: the router routes at most 32 assignments of at most 256 experts, top-k <= 8");
     }
     if (select != nullptr && route_ticket == nullptr) {
         throw std::invalid_argument("moe: a routing router counts on the call's route ticket");
