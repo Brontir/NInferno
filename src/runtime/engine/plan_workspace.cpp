@@ -18,6 +18,7 @@
 #include "models/qwen3_5/program/planning/described_start.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
 #include "models/qwen3_5/program/planning/sequence_plan.h"
+#include "models/qwen3_5/program/planning/workspace_plan.h"
 #include "ninferno/ops/gemma4_attention.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/linear_swiglu.h"
@@ -415,9 +416,8 @@ described_start(const std::shared_ptr<const artifact::Directory>& directory,
 // automatic path; a pinned start may take the other MoE), where the start would refuse the
 // weights or a binding needs the payload (a Use's activation divisor: NVFP4 A4 routes), and
 // where no device class is known.
-PlanWorkspaceAnswer qwen3_5_workspace(const PlanModelFacts& m, const EngineOptions& options,
-                                      const detail::SequencePlanImpl* plan) {
-    if (m.model_type != "qwen3_5_text" && m.model_type != "qwen3_5_moe_text") { return {}; }
+PlanWorkspaceAnswer qwen3_5_start_workspace(const PlanModelFacts& m, const EngineOptions& options,
+                                            const detail::SequencePlanImpl* plan) {
     if (!m.artifact_directory) {
         return {std::nullopt,
                 "the start's forms are a converted artifact's bindings, not in these facts"};
@@ -449,6 +449,90 @@ PlanWorkspaceAnswer qwen3_5_workspace(const PlanModelFacts& m, const EngineOptio
     detail::WorkspacePlan arenas = start->workspace_plan(planned);
     return {arenas.capacity, "the start's planner over the artifact's bindings",
             std::move(arenas.text_prefill_regions)};
+}
+
+// Qwen4's text geometry from the facts (a GGUF header's, a text config's): what its
+// context-dependent workspace terms read (detail::qwen4_context_workspace_bytes): the residual
+// width and the hyper-connection streams, the attention layers' count, heads and head width, the
+// PLE gather, the MTP block. nullopt with why where the facts lack it.
+std::optional<models::qwen3_5::TextConfig> qwen4_text_of(const PlanModelFacts& m,
+                                                         std::string& why) {
+    const auto& q = m.qwen4;
+    if (!q || q->hc_streams < 2 || m.hidden == 0 || m.full_layers == 0 || m.query_heads == 0 ||
+        m.full_key_dim == 0 || m.full_kv_heads_total % m.full_layers != 0) {
+        why = "the facts lack Qwen4's hyper-connection or attention geometry";
+        return std::nullopt;
+    }
+    models::qwen3_5::TextConfig c;
+    c.architecture            = models::Architecture::Qwen4Moe;
+    c.hidden_size             = m.hidden;
+    c.vocab_size              = m.vocab;
+    c.num_hidden_layers       = m.layers;
+    c.full_attention_layers   = m.full_layers;
+    c.linear_attention_layers = m.layers > m.full_layers ? m.layers - m.full_layers : 0;
+    c.attention               = models::qwen3_5::AttentionConfig{
+        m.query_heads, m.full_kv_heads_total / m.full_layers, m.full_key_dim};
+    models::qwen3_5::Qwen4TextConfig q4;
+    q4.hc.count               = q->hc_streams;
+    q4.hc.low_rank            = q->hc_low_rank;
+    q4.indexer.heads          = q->indexer_heads;
+    q4.indexer.head_dim       = q->indexer_key;
+    q4.indexer.top_k          = q->indexer_top_k;
+    q4.indexer.compress_ratio = q->compress_ratio;
+    q4.mtp_layers             = q->mtp_layers;
+    if (q->ple_ngram != 0) {
+        if (q->ple_heads_per_ngram == 0 || q->ple_dim == 0) {
+            why = "the facts lack Qwen4's PLE heads or row width";
+            return std::nullopt;
+        }
+        models::qwen3_5::PleConfig ple;
+        ple.ngram_size      = q->ple_ngram;
+        ple.heads_per_ngram = q->ple_heads_per_ngram;
+        ple.dim             = q->ple_dim;
+        ple.conv_kernel     = q->ple_conv_kernel;
+        q4.ple              = ple;
+    }
+    c.qwen4 = std::move(q4);
+    return c;
+}
+
+// Qwen 3.5's and Qwen4's arena (qwen3_5_start_workspace). Qwen4 runs in the Qwen 3.5 family's
+// Program: its start's planner sizes its hyper-connection roots, per-layer embeddings, indexer keys
+// and the QSA selection, which grows with the context (#1386). Where the start's planner does not
+// answer (no artifact binds the model: a GGUF header, a hub listing, another quantization's row),
+// Qwen4's context-dependent terms are added to the formula (PlanWorkspaceAnswer::added), sized by
+// the start's own functions over the facts' geometry at the rung's sequence plan and this board's
+// multiprocessors; the formula stands for the weights' route scratch.
+PlanWorkspaceAnswer qwen3_5_workspace(const PlanModelFacts& m, const EngineOptions& options,
+                                      const detail::SequencePlanImpl* plan) {
+    if (m.model_type != "qwen3_5_text" && m.model_type != "qwen3_5_moe_text" &&
+        m.model_type != "qwen4_moe_text") {
+        return {};
+    }
+    PlanWorkspaceAnswer answer = qwen3_5_start_workspace(m, options, plan);
+    if (answer.bytes || m.model_type != "qwen4_moe_text") { return answer; }
+    const auto unsized = [&](const std::string& why) {
+        answer.why += "; Qwen4's context-dependent terms not sized: " + why;
+        return answer;
+    };
+    if (plan == nullptr) { return unsized("no sequence plan laid out for the rung"); }
+    std::string why;
+    const auto config = qwen4_text_of(m, why);
+    if (!config) { return unsized(why); }
+    detail::SequencePlanImpl planned = *plan;
+    if (planned.multiprocessor_count <= 0) {
+        try {
+            planned.multiprocessor_count = device_class().sms;
+        } catch (const std::exception&) {}
+        if (planned.multiprocessor_count <= 0) {
+            return unsized("no device class to size the attention splits for");
+        }
+    }
+    const ops::ScopedInvariantRoutes routes(options.activations == ActivationMode::Exact);
+    answer.added = detail::qwen4_context_workspace_bytes(*config, planned);
+    answer.why += "; Qwen4's context-dependent terms (QSA selection and attention, roots, PLE, the "
+                  "MTP call) added by the start's own functions";
+    return answer;
 }
 
 // A dense decoder's, NemotronH's or Inkling 2's model described once for a directory and its
