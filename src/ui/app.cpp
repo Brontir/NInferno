@@ -374,7 +374,11 @@ bool deletable_artifact(const fs::path& path, const fs::path& hub_root,
     if (!rel.empty() && *rel.begin() != ".." && std::distance(rel.begin(), rel.end()) >= 3) {
         auto it             = rel.begin();
         const auto repo_dir = (*it++).string();
-        if (repo_dir.rfind("models--", 0) == 0 && (*it).string() == "ninferno") { return true; }
+        // Its ninferno/ or an epoch's ninferno-r<N>/ this build reads (convert::kCacheEpoch).
+        const auto epoch = hub_conversion_epoch((*it).string());
+        if (repo_dir.rfind("models--", 0) == 0 && epoch && *epoch <= convert::kCacheEpoch) {
+            return true;
+        }
     }
     return std::any_of(model_dirs.begin(), model_dirs.end(), under);
 }
@@ -2166,6 +2170,37 @@ Json App::catalog_json(int gpu, const product::LaunchAsk& launch) {
             {"catalog_source", source}};
 }
 
+namespace {
+
+// The conversions in a hub commit's directories (not below them: one with options of its own
+// stays out), the newest epoch's first, one per file name (convert::hub_conversion_roots: an older
+// release's legacy copy of the same file is not another conversion).
+std::vector<fs::path> commit_conversions(const fs::path& repo_dir, const std::string& commit) {
+    std::vector<fs::path> out;
+    std::set<fs::path> names;
+    for (const auto& root : convert::hub_conversion_roots(repo_dir)) {
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(root / commit, ec)) {
+            if (entry.path().extension() == ".ninferno" &&
+                names.insert(entry.path().filename()).second) {
+                out.push_back(entry.path());
+            }
+        }
+    }
+    return out;
+}
+
+// Whether any of a hub repository's conversion directories holds `commit` (`commit` empty: any).
+bool has_conversions(const fs::path& repo_dir, const std::string& commit = {}) {
+    const auto roots = convert::hub_conversion_roots(repo_dir);
+    return std::any_of(roots.begin(), roots.end(), [&](const fs::path& root) {
+        std::error_code ec;
+        return fs::is_directory(commit.empty() ? root : root / commit, ec);
+    });
+}
+
+} // namespace
+
 Json App::moved_json() {
     Json out = Json::array();
     if (options_.offline) { return {{"models", out}, {"offline", true}}; }
@@ -2174,16 +2209,17 @@ Json App::moved_json() {
     std::error_code ec;
     for (const auto& repo_dir : fs::directory_iterator(root, ec)) {
         const auto repo = hub_repo_of_directory(repo_dir.path().filename().string());
-        if (repo.empty() || !fs::is_directory(repo_dir.path() / "ninferno", ec)) { continue; }
+        if (repo.empty() || !has_conversions(repo_dir.path())) { continue; }
         // The branches (refs/<name>) and the commit each named when it was fetched.
         for (const auto& ref_file : fs::directory_iterator(repo_dir.path() / "refs", ec)) {
             if (!ref_file.is_regular_file(ec)) { continue; }
             std::string commit;
             std::ifstream(ref_file.path()) >> commit;
-            const auto dir = repo_dir.path() / "ninferno" / commit;
+            // The commit's record of an accepted move (convert::accept_converted).
+            const auto dir = convert::hub_conversion_root(repo_dir.path(), 0) / commit;
             // A conversion of the commit the ref named, its download removed or still here: a
             // start keeps it either way (convert::acquire_model).
-            if (commit.size() != 40 || !fs::is_directory(dir, ec)) { continue; }
+            if (commit.size() != 40 || !has_conversions(repo_dir.path(), commit)) { continue; }
             const auto ref = ref_file.path().filename().string();
             const auto key = repo + "@" + ref;
             std::string hub_commit;
@@ -2203,10 +2239,8 @@ Json App::moved_json() {
             }
             if (hub_commit.empty() || hub_commit == commit) { continue; }
             Json artifacts = Json::array();
-            for (const auto& entry : fs::directory_iterator(dir, ec)) {
-                if (entry.path().extension() == ".ninferno" && !facts(entry.path()).drafter) {
-                    artifacts.push_back(entry.path().string());
-                }
+            for (const auto& artifact : commit_conversions(repo_dir.path(), commit)) {
+                if (!facts(artifact).drafter) { artifacts.push_back(artifact.string()); }
             }
             out.push_back({{"repo", repo},
                            {"ref", ref},
@@ -2245,7 +2279,9 @@ Json App::answer_moved(const std::string& repo, const std::string& ref, const st
         !std::regex_match(commit, hex40) || !std::regex_match(ref, ref_name)) {
         throw std::invalid_argument("bad repo, ref or commit");
     }
-    const auto dir = hub_root() / hub_repo_directory(repo) / "ninferno" / commit;
+    const auto repo_dir = hub_root() / hub_repo_directory(repo);
+    // The commit's record of an accepted move (convert::accept_converted).
+    const auto dir = convert::hub_conversion_root(repo_dir, 0) / commit;
     std::string hub_commit;
     {
         std::lock_guard lock(moved_mutex_);
@@ -2253,11 +2289,12 @@ Json App::answer_moved(const std::string& repo, const std::string& ref, const st
         if (it != hub_commits_.end()) { hub_commit = it->second.second; }
     }
     std::error_code ec;
-    if (!fs::is_directory(dir, ec) || hub_commit.empty() || hub_commit == commit) {
+    if (!has_conversions(repo_dir, commit) || hub_commit.empty() || hub_commit == commit) {
         throw std::invalid_argument(repo + "@" + ref + " is not known to have moved from " +
                                     commit.substr(0, 12));
     }
     if (action == "accept") {
+        fs::create_directories(dir, ec);
         convert::accept_converted(dir, ref, hub_commit);
         return {{"accepted", true}};
     }
@@ -2275,20 +2312,20 @@ Json App::answer_moved(const std::string& repo, const std::string& ref, const st
     update.hub_commit = hub_commit;
     update.state      = "downloading";
     Json ids = Json::array();
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (entry.path().extension() != ".ninferno" || facts(entry.path()).drafter) { continue; }
+    for (const auto& artifact : commit_conversions(repo_dir, commit)) {
+        if (facts(artifact).drafter) { continue; }
         LaunchRequest request;
         request.model         = ref == "main" ? repo : repo + "@" + ref;
-        const auto name       = artifact_name(entry.path().filename().string());
+        const auto name       = artifact_name(artifact.filename().string());
         request.quant         = name.quant;
         request.recipe        = name.recipe; // the replaced conversion's, official or not
         request.prepare_only  = true;
         request.refetch       = true;
         request.keep_replaced = true; // removed here once nothing serves it
-        request.vision        = facts(entry.path()).vision; // a Vision conversion stays one
+        request.vision        = facts(artifact).vision; // a Vision conversion stays one
         request.gpu           = -1;
         const auto id = processes_.start(make_launch(options_, request));
-        update.parts.push_back({.old_artifact = entry.path(), .new_artifact = {}, .prepare = id});
+        update.parts.push_back({.old_artifact = artifact, .new_artifact = {}, .prepare = id});
         ids.push_back(id);
     }
     if (update.parts.empty()) { throw std::invalid_argument("no converted model of " + key); }
@@ -2562,21 +2599,26 @@ Json App::local_json() {
                        // when it asks for it (spec_profile).
                        {"own_profile", fs::exists(spec::default_profile_path(path), ec)}});
     };
-    // Converted hub models: <cache>/models--org--name/ninferno/<commit>/*.ninferno.
+    // Converted hub models: <cache>/models--org--name/ninferno/<commit>/*.ninferno, and the same
+    // in each epoch's ninferno-r<N>/ (convert::hub_conversion_roots; an older release's legacy
+    // copy of one is a row of its own).
     if (fs::is_directory(root, ec)) {
         for (const auto& repo_dir : fs::directory_iterator(root, ec)) {
             const auto repo = hub_repo_of_directory(repo_dir.path().filename().string());
             if (repo.empty()) { continue; }
-            const auto converted = repo_dir.path() / "ninferno";
-            if (!fs::is_directory(converted, ec)) { continue; }
-            for (const auto& entry : fs::recursive_directory_iterator(converted, ec)) {
-                if (entry.is_regular_file(ec) && entry.path().extension() == ".ninferno") {
-                    add(repo, repo.substr(0, repo.find('/')), entry.path(), repo_dir.path());
+            for (const auto& converted : convert::hub_conversion_roots(repo_dir.path())) {
+                if (!fs::is_directory(converted, ec)) { continue; }
+                for (const auto& entry : fs::recursive_directory_iterator(converted, ec)) {
+                    if (entry.is_regular_file(ec) && entry.path().extension() == ".ninferno") {
+                        add(repo, repo.substr(0, repo.find('/')), entry.path(), repo_dir.path());
+                    }
                 }
             }
         }
     }
-    // Artifacts in the --models-dir directories, two levels deep.
+    // Artifacts in the --models-dir directories, two levels deep; and where a .ninferno-cache's
+    // own artifacts are listed, its epochs' too (convert::local_conversion_dirs: below the depth
+    // an older release lists).
     for (const auto& dir : options_.model_dirs) {
         for (auto it = fs::recursive_directory_iterator(
                  dir, fs::directory_options::skip_permission_denied, ec);
@@ -2586,6 +2628,18 @@ Json App::local_json() {
             const auto& path = it->path();
             if (it->is_regular_file(ec) && path.extension() == ".ninferno") {
                 add("", path.parent_path().filename().string(), path, fs::path());
+            } else if (it.depth() < 2 && path.filename() == ".ninferno-cache" &&
+                       it->is_directory(ec)) {
+                auto epochs = convert::local_conversion_dirs(path);
+                epochs.pop_back(); // the cache itself: this walk lists it
+                for (const auto& epoch : epochs) {
+                    std::error_code e;
+                    for (const auto& entry : fs::directory_iterator(epoch, e)) {
+                        if (entry.is_regular_file(e) && entry.path().extension() == ".ninferno") {
+                            add("", path.filename().string(), entry.path(), fs::path());
+                        }
+                    }
+                }
             }
         }
     }
@@ -2617,19 +2671,30 @@ bool is_default_conversion(const fs::path& artifact) {
     return artifact.parent_path().filename().string().rfind("options-", 0) != 0;
 }
 
+bool launchable_conversion(const fs::path& artifact) {
+    const auto commit_dir = artifact.parent_path();
+    std::error_code ec;
+    return convert::cache_serves(artifact) ||
+           !fs::exists(commit_dir.parent_path().parent_path() / "snapshots" / commit_dir.filename(),
+                       ec);
+}
+
 fs::path App::local_artifact(const std::string& repo, const std::string& quant) {
     std::error_code ec;
-    const auto dir = hub_root() / hub_repo_directory(repo) / "ninferno";
-    if (!fs::is_directory(dir, ec)) { return {}; }
-    for (const auto& entry : fs::recursive_directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec) || entry.path().extension() != ".ninferno") { continue; }
-        // A plain launch of the repository serves its default conversion, never one made with
-        // --round-tiny-scales, --components, ... (options-<hash>/).
-        if (!is_default_conversion(entry.path())) { continue; }
-        const auto f = facts(entry.path());
-        if (!f.readable || f.drafter) { continue; }
-        if (quant.empty() || artifact_name(entry.path().filename().string()).quant == quant) {
-            return entry.path();
+    // The newest epoch's conversions first (convert::hub_conversion_roots).
+    for (const auto& dir : convert::hub_conversion_roots(hub_root() / hub_repo_directory(repo))) {
+        if (!fs::is_directory(dir, ec)) { continue; }
+        for (const auto& entry : fs::recursive_directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file(ec) || entry.path().extension() != ".ninferno") { continue; }
+            // A plain launch of the repository serves its default conversion, never one made
+            // with --round-tiny-scales, --components, ... (options-<hash>/).
+            if (!is_default_conversion(entry.path())) { continue; }
+            const auto f = facts(entry.path());
+            if (!f.readable || f.drafter) { continue; }
+            if ((quant.empty() || artifact_name(entry.path().filename().string()).quant == quant) &&
+                launchable_conversion(entry.path())) {
+                return entry.path();
+            }
         }
     }
     return {};
@@ -2689,26 +2754,42 @@ std::uint64_t App::delete_artifact(const fs::path& requested) {
             }
             return false;
         };
+        // Its ninferno/ and each epoch's ninferno-r<N>/ (convert::hub_conversion_roots).
+        const auto roots   = convert::hub_conversion_roots(repo_dir);
+        const auto is_root = [&](const fs::path& p) {
+            return std::find(roots.begin(), roots.end(), p) != roots.end();
+        };
         auto dir = path.parent_path();
         // The last conversion of an options-<hash>/ directory takes the directory with it (its
         // lock file, its drafters); the commit's directory is looked at next.
         if (dir.filename().string().rfind("options-", 0) == 0 &&
-            dir.parent_path().parent_path() == repo_dir / "ninferno") {
+            is_root(dir.parent_path().parent_path())) {
             if (!conversions_left(dir)) {
                 freed += tree_bytes(dir);
                 fs::remove_all(dir, ec);
             }
             dir = dir.parent_path();
         }
-        if (dir.parent_path() == repo_dir / "ninferno" && !conversions_left(dir)) {
+        if (is_root(dir.parent_path()) && !conversions_left(dir)) {
             freed += tree_bytes(dir);
             fs::remove_all(dir, ec);
         }
-        bool left = convert::conversion_in_progress(repo_dir / "ninferno");
-        for (const auto& entry : fs::recursive_directory_iterator(repo_dir / "ninferno", ec)) {
-            if (entry.is_regular_file(ec) && entry.path().extension() == ".ninferno" &&
-                !facts(entry.path()).drafter) {
-                left = true;
+        // The repository goes when no tree holds a conversion: any epoch's, a newer release's too
+        // (ninferno-r<N> above convert::kCacheEpoch), keeps it.
+        std::vector<fs::path> trees;
+        for (const auto& entry : fs::directory_iterator(repo_dir, ec)) {
+            if (hub_conversion_epoch(entry.path().filename().string())) {
+                trees.push_back(entry.path());
+            }
+        }
+        bool left = false;
+        for (const auto& converted : trees) {
+            left = left || convert::conversion_in_progress(converted);
+            for (const auto& entry : fs::recursive_directory_iterator(converted, ec)) {
+                if (entry.is_regular_file(ec) && entry.path().extension() == ".ninferno" &&
+                    !facts(entry.path()).drafter) {
+                    left = true;
+                }
             }
         }
         if (!left) {
@@ -2727,7 +2808,7 @@ std::uint64_t App::delete_original(const std::string& repo) {
     }
     const auto dir = hub_root() / hub_repo_directory(repo);
     std::error_code ec;
-    if (!fs::is_directory(dir / "ninferno", ec)) {
+    if (!has_conversions(dir)) {
         throw std::invalid_argument(repo + " has no converted model here; its download is kept");
     }
     // A download or a conversion of the repository (a prepare, or a serve not yet loaded) still

@@ -456,6 +456,17 @@ def free_bytes(path):
         return None
 
 
+# A hub repository's conversion trees: ninferno/, and an epoch's ninferno-r<N>/ (a conversion an
+# older release would misread, convert::kCacheEpoch).
+CONVERSION_TREE = re.compile(r"ninferno(-r[1-9]\d*)?")
+
+
+def conversions(root, pattern):
+    """The files matching `pattern` in the commit directories of every conversion tree of the
+    repository at `root` (<tree>/<commit>/<pattern>)."""
+    return [f for f in root.glob("ninferno*/*/" + pattern) if CONVERSION_TREE.fullmatch(f.parent.parent.name)]
+
+
 def cached_parts(model):
     """Whether the hub cache already holds the model's source weights (a snapshot file naming the
     quant, or safetensors) and its converted artifact (a .ninferno naming it)."""
@@ -463,7 +474,7 @@ def cached_parts(model):
     quant = model["quant"].lower()
     source = any(quant in f.name.lower() or f.suffix == ".safetensors"
                  for f in root.glob("snapshots/*/*"))
-    converted = any(quant in f.name.lower() for f in root.glob("ninferno/*/*.ninferno"))
+    converted = any(quant in f.name.lower() for f in conversions(root, "*.ninferno"))
     return source, converted
 
 
@@ -475,7 +486,7 @@ def gguf_cached(model):
     quant = model["quant"].lower()
     # A converted artifact of the quant is reused as it is (the UI may have removed the snapshot).
     if any(re.search(r"(^|[-.])" + re.escape(quant) + r"\.ninferno$", f.name.lower())
-           for f in root.glob("ninferno/*/*.ninferno")):
+           for f in conversions(root, "*.ninferno")):
         return True
     parts = collections.defaultdict(set)
     for f in root.glob("snapshots/*/**/*.gguf"):
@@ -501,7 +512,7 @@ def drafters_cached(model):
     --spec-tune run's prepare would otherwise fetch."""
     root = hub_dir() / ("models--" + model["repo"].replace("/", "--"))
     quant = model["quant"].lower()
-    for f in root.glob("ninferno/*/*.ninferno.speculation.json"):
+    for f in conversions(root, "*.ninferno.speculation.json"):
         if not re.search(r"(^|[-.])" + re.escape(quant) + r"\.ninferno\.speculation\.json$", f.name.lower()):
             continue
         try:
@@ -927,8 +938,8 @@ def target_identity(artifact):
     files of the snapshot the artifact was converted from, hashed (a blob's name is what the hub
     promised, not what is on disk). None when the artifact is not in a hub cache's layout."""
     path = Path(artifact)
-    revision = path.parent.name  # <hub>/models--org--name/ninferno/<revision>/<artifact>
-    if path.parent.parent.name != "ninferno" or not re.fullmatch(r"[0-9a-f]{40}", revision):
+    revision = path.parent.name  # <hub>/models--org--name/<CONVERSION_TREE>/<revision>/<artifact>
+    if not CONVERSION_TREE.fullmatch(path.parent.parent.name) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         return None
     snapshot = path.parent.parent.parent / "snapshots" / revision
     weights = []
