@@ -1,6 +1,6 @@
 # Quadro GV100: NInferno against other engines
 
-GV100, sm_70, 32 GB · [all comparisons](../README.md)
+GV100, sm_70, 32 GB · [all comparisons](../README.md) · [NInferno on this GPU](../../gpus/quadro-gv100.md)
 
 Tokens per second; beside each other engine, NInferno's ratio over it (above 1 NInferno is faster, **bold** slower). Inputs identical within a table ([rules](../README.md)).
 
