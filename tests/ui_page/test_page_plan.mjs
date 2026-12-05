@@ -725,7 +725,8 @@ for (const lang of ["en", "ru", "uk"]) {
        "a table on the card pins no host memory");
     eq(H.hostRamOf(table, null), null, "the pin limit not known: no warning");
     eq(H.hostRamOf(table, undefined), null, "an older server sends no limit: no warning");
-    eq(H.hostRamOf(table, 0).short, true, "0 pinnable (available within the headroom): the start refuses");
+    eq(H.hostRamOf(table, 0).short, true,
+       "0 pinnable (available within the headroom): the start refuses");
     eq(H.hostRamOf(table, 20 * GiB).short, false, "20 GiB pinnable holds the 11.5 GB table");
     const r = H.hostRamOf(table, 6 * GiB);
     eq([ r.short, r.need, r.limit ], [ true, 11.52e9, 6 * GiB ],
