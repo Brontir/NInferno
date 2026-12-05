@@ -24,7 +24,7 @@ const NAMES = ["parseCtxText", "planTok", "ctxInput", "ctxNoteText", "planSpecOf
                "planRowOf", "launchContextOf", "reasonText", "unsupportedText", "cardGbOf", "cardGbText", "ruleText", "planRowState",
                "runGate", "rowEstimate", "choiceFor", "choiceRows", "quantChangeNotice", "busyGpuModels", "planMemory", "planSpecSummary", "specVariantsLine", "specBasisText", "launchSettingsOf", "actOptions", "actAskOf", "ACT_MODES", "artifactPlanQuery", "replayDiff", "nowLine", "nowHoldOf", "nowReasonText", "kvOptionsOf", "kvWhyText", "KV_CODECS", "KV_WHY_CODES",
                "gateTexts", "decidedOnText", "decidedChunkText", "decidedText", "bandText", "answerText", "qualityText", "GATE_CODES", "GATE_OPENS", "QUALITY_AUTHORITIES", "GEN_LABELS", "PREFILL_WHY",
-               "REASON_CODES", "UNSUPPORTED_CODES", "RULE_TIERS", "SPEC_BASES"];
+               "REASON_CODES", "UNSUPPORTED_CODES", "RULE_TIERS", "SPEC_BASES", "picksFirst"];
 const ctx = vm.createContext({});
 vm.runInContext(html.slice(from, to) + `\n;globalThis.H = {${NAMES.join(", ")}};`, ctx);
 const H = ctx.H;
@@ -55,6 +55,18 @@ const whole = (s, what) => {
   ok(!/\d x \d|\bauto x\b/.test(s), what + ": × not x: " + s);
 };
 const cyr = s => /[а-яё]/i.test(s);
+
+// ---- picksFirst (#1393): a matched catalog pick the hub did not return leads the list ----
+{
+  const hub = [{id: "someone/Qwen-4B-GGUF", downloads: 900}, {id: "unsloth/Qwen3.8-27B-GGUF", downloads: 8e6}];
+  const picks = [{name: "Qwen4 35B-A3B", repos: ["unsloth/Qwen4-35B-A3B-GGUF", "unsloth/Qwen4-35B-A3B-GGUF"]},
+                 {name: "Qwen3.8 27B", repos: ["unsloth/Qwen3.8-27B-GGUF"]}];
+  const list = H.picksFirst(hub, picks);
+  eq(list.map(h => h.id), ["unsloth/Qwen4-35B-A3B-GGUF", "someone/Qwen-4B-GGUF", "unsloth/Qwen3.8-27B-GGUF"],
+     "the missing pick first, once; a pick the hub returned keeps its place");
+  eq([list[0].support, list[0].gguf, list[0].downloads], ["full", true, null], "a pick's row: supported, GGUF, no counts");
+  eq(H.picksFirst(hub, undefined).length, 2, "no picks: the hub's list");
+}
 
 // ---- parseCtxText, ctxInput ----
 eq(H.parseCtxText(""), 0, "empty is auto");

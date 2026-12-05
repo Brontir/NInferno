@@ -128,7 +128,8 @@ struct SpeculationAsk {
 };
 
 // Whether the converter would add its default proposal head to the target (convert::
-// default_proposal): a Qwen 3.5 target with the default ranking found, and its MTP layers under a
+// default_proposal): a target whose Engine runs the head (spec::engine_support, Qwen 3.5 and Qwen4)
+// with the default ranking found, and its MTP layers under a
 // speculation that may draft with MTP (auto, or MTP asked), or a DFlash companion the registry
 // declares under one that may draft with DFlash.
 // Local facts only: the plan reads the quantizations' heads only when one is planned.

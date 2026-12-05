@@ -11,6 +11,7 @@
 #include "convert/gguf.h"
 #include "core/ascii.h"
 #include "core/machine_facts.h"
+#include "spec/engine_support.h"
 #include "spec/round_cost.h"
 
 #include "product/activation_options.h"
@@ -266,7 +267,7 @@ void complete_split_gguf_head(PlanSourceFacts& facts, const std::string& spec,
                               const convert::FetchOptions& fetch, const std::string& quant) {
     auto& m = facts.model;
     if (m.head_bytes != 0 || m.gguf_data_offset == 0 || m.hidden == 0 || m.vocab == 0 ||
-        !m.model_type.starts_with("qwen3_5")) {
+        !spec::engine_support(m.model_type).proposal_head) {
         return;
     }
     std::set<std::string> tied;
@@ -533,9 +534,10 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
                         std::string_view target_model_type, std::uint32_t target_hidden,
                         const convert::FetchOptions* fetch) {
     AttachedDrafterMemory out;
-    // A Qwen target takes the default proposal head where it has MTP layers or a DFlash
-    // companion (convert::default_proposal), priced per quantization (proposal_bytes_at).
-    out.proposal_planned = target_model_type.starts_with("qwen3_5");
+    // A Qwen target (Qwen 3.5 and Qwen4: the families whose Engine drafts through the ranked
+    // proposal head) takes the default proposal head where it has MTP layers or a DFlash companion
+    // (convert::default_proposal), priced per quantization (proposal_bytes_at).
+    out.proposal_planned = spec::engine_support(target_model_type).proposal_head;
     for (const spec::DrafterDecl& d : subject.attached_drafters) {
         std::uint64_t bytes = 0;
         if (!d.gguf.empty()) {
@@ -556,7 +558,7 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
                 // A Qwen target converted with a DFlash companion takes the proposal head the
                 // converter's default_proposal chooses: priced per quantization from that row's
                 // weights (proposal_bytes_at), so here only the companion's bytes it rests on.
-                if (target_model_type.starts_with("qwen3_5") && d.kind == "dflash") {
+                if (out.proposal_planned && d.kind == "dflash") {
                     out.proposal_drafter_bytes = static_cast<double>(bytes);
                 }
             } else if (!d.quant.empty() && published.config && !published.encoded) {
