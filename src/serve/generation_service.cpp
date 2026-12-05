@@ -506,13 +506,24 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         served_speculation_->engine.draft_width = speculative.draft_width;
     };
     bound_load(engine_options.speculative);
+    engine_options.startup_observer = std::move(startup_observer);
     // A host table (Qwen4's engram) where the plan places it at this card's free memory now, for
-    // the speculation the server runs (its MTP block, proposal head and their workspace, #1386).
-    engine_options.host_table               = product::plan_host_table(engine_options);
-    engine_options.startup_observer         = std::move(startup_observer);
+    // the speculation the Engine runs (its MTP block, proposal head and their workspace, #1386):
+    // placed again for each Engine built below, so a fit fallback, the pool rule's trials and plain
+    // decode are each placed for what they run (Opus on #1409).
+    const HostTablePlacement asked_table = engine_options.host_table;
+    const auto placed                    = [&](ninferno::EngineOptions& options) {
+        options.host_table = asked_table;
+        options.host_table = product::plan_host_table(options);
+    };
+    const auto new_engine = [&] {
+        placed(engine_options);
+        return std::make_unique<ninferno::Engine>(engine_options);
+    };
     // The --plan dry run stops here: the ladder of the first Engine the server would build.
     if (options_.plan_only) {
         ServePlan dry;
+        placed(engine_options);
         dry.plan        = ninferno::plan_engine(engine_options);
         dry.speculation = engine_options.speculative.backend == SpeculativeBackend::None
                               ? std::string("plain")
@@ -520,7 +531,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         if (dry.plan.rung == 0 && served_speculation_) {
             ninferno::EngineOptions plain = engine_options;
             plain.speculative             = SpeculativeOptions{};
-            dry.plain                     = ninferno::plan_engine(plain);
+            placed(plain);
+            dry.plain = ninferno::plan_engine(plain);
         }
         plan_ = std::move(dry);
         return;
@@ -531,7 +543,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // (a context too long for the device is not a graph shortage).
     const auto build = [&] {
         try {
-            engine_ = std::make_unique<ninferno::Engine>(engine_options);
+            engine_ = new_engine();
         } catch (const ninferno::CapacityError& refused) {
             const SpeculativeOptions asked = engine_options.speculative;
             if (!product::snap_load_to_captured(engine_options.speculative,
@@ -540,7 +552,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             }
             mark_fit_fallback(engine_options.speculative, "captured_load");
             try {
-                engine_ = std::make_unique<ninferno::Engine>(engine_options);
+                engine_ = new_engine();
             } catch (const ninferno::CapacityError&) {
                 engine_options.speculative = asked;
                 throw refused;
@@ -618,7 +630,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             // When plain decode does not fit either, the refusal is plain decode's, and it says
             // that --spec auto was refused first.
             try {
-                engine_ = std::make_unique<ninferno::Engine>(engine_options);
+                engine_ = new_engine();
             } catch (const ninferno::CapacityError& plain) {
                 throw ninferno::CapacityError(auto_then_plain_refusal(refused_label, plain.what()));
             }
@@ -640,7 +652,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             mark_fit_fallback(engine_options.speculative, "pool_plain");
             standing = Built::Plain;
             try {
-                engine_ = std::make_unique<ninferno::Engine>(engine_options);
+                engine_ = new_engine();
                 const ninferno::MemorySummary memory = engine_->memory_summary();
                 plain_tokens                         = memory.kv_capacity;
                 plain_survival                       = memory.plan.chosen.survival;
@@ -721,7 +733,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             engine_options.speculative = SpeculativeOptions{};
             mark_fit_fallback(engine_options.speculative, "pool_plain");
             try {
-                engine_ = std::make_unique<ninferno::Engine>(engine_options);
+                engine_ = new_engine();
                 served_speculation_.reset();
                 speculation_plain_reason_ = reason;
             } catch (const ninferno::CapacityError&) {
@@ -753,7 +765,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 engine_.reset();
                 engine_options.speculative = SpeculativeOptions{};
                 mark_fit_fallback(engine_options.speculative, "pool_plain");
-                engine_ = std::make_unique<ninferno::Engine>(engine_options);
+                engine_ = new_engine();
             }
         }
         // What the rule weighed where it kept a drafter or the head, in the start log (#1337: a
