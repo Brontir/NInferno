@@ -13,6 +13,7 @@
 #include "core/device_class.h"
 #include "core/dflash_ring.h"
 #include "core/format_facts.h"
+#include "core/host_memory.h"
 #include "core/sha256.h"
 #include "core/ggml_frag.h"
 #include "core/machine_facts.h"
@@ -2477,6 +2478,16 @@ std::optional<runtime::PlanDeviceFacts> plan_device_of_board(std::string_view sp
     return out;
 }
 
+namespace {
+// What this host may pin now (#1373), nullopt where its memory cannot be read.
+std::optional<std::uint64_t> host_pin_limit_now() {
+    try {
+        if (const auto memory = read_host_memory()) { return pinned_host_limit(*memory); }
+    } catch (const std::exception&) {}
+    return std::nullopt;
+}
+} // namespace
+
 runtime::PlanDeviceFacts plan_device_of_cuda(int device, bool measure_free, bool stack_reset) {
     const auto check = [&](cudaError_t status, const char* what) {
         if (status != cudaSuccess) {
@@ -2508,6 +2519,7 @@ runtime::PlanDeviceFacts plan_device_of_cuda(int device, bool measure_free, bool
     // board the row lists.
     out.pci_subsystem_id     = cls.pci_subsystem_id;
     out.pci_subsystem_unread = cls.pci_subsystem_unread;
+    out.host_pin_limit       = host_pin_limit_now();
     if (measure_free) {
         check(cudaSetDevice(device), "cudaSetDevice");
         // As a start reads it (model_instance.cpp, construct_or_plan): when its plan has an
@@ -2529,6 +2541,7 @@ runtime::PlanDeviceFacts plan_device_of_stats(const std::string& name, std::uint
     runtime::PlanDeviceFacts out;
     out.name               = name;
     out.source             = "GPU (NVML)";
+    out.host_pin_limit     = host_pin_limit_now();
     out.total_bytes        = total_bytes;
     out.compute_capability = cc_major * 10 + cc_minor;
     out.pci_device_id      = pci_device_id;

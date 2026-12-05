@@ -332,6 +332,10 @@ PlanReasonCode plan_reason_code(const runtime::DryRunPlan& plan) {
     PlanReasonCode out;
     if (!plan.refused_code.empty()) {
         out.code = plan.refused_code;
+        if (plan.refused_code == "host_ram_short") {
+            out.params = {{"host_bytes", plan.host_table_bytes},
+                          {"pin_limit_bytes", plan.host_pin_limit.value_or(0)}};
+        }
         return out;
     }
     if (!plan.planned) {
@@ -1155,7 +1159,9 @@ Json plan_json(const runtime::DryRunPlan& plan, bool ladder) {
                                    {"reason", plan.reason}};
     if (!plan.host_table_placement.empty()) {
         out["host_table"] = {{"placement", plan.host_table_placement},
-                             {"host_bytes", plan.host_table_bytes}};
+                             {"host_bytes", plan.host_table_bytes},
+                             {"ram_short", plan.host_ram_short}};
+        if (plan.host_pin_limit) { out["host_table"]["pin_limit_bytes"] = *plan.host_pin_limit; }
     }
     const PlanReasonCode reason = plan_reason_code(plan);
     out["reason_code"]          = reason.code;
@@ -1460,6 +1466,10 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
             << reserve_name(plan.reserve) << "): "
             << runtime::describe_plan_rung(plan.ladder[plan.rung].rung, plan.axes.concurrency)
             << (plan.private_contexts() ? "" : "; the streams share one pool") << "\n";
+        if (plan.host_ram_short) {
+            out << "plan   | the host table stays on the GPU: this machine can pin "
+                << gib(plan.host_pin_limit.value_or(0)) << " of system RAM now (#1373)\n";
+        }
     } else {
         out << "plan   | does not fit: " << plan.reason << "\n";
         for (const ConcurrencyFit& fit : plan.fits_instead) {

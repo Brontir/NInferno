@@ -454,6 +454,10 @@ struct PlanDeviceFacts {
     // The CUDA ordinal the facts were read from (product::plan_device_of_cuda); -1: none, a board
     // known by its facts alone (a named board, NVML's stats).
     int cuda_device = -1;
+    // What this host may pin now (core pinned_host_limit) where the facts are this machine's
+    // (product::plan_device_of_cuda, plan_device_of_stats); nullopt: unread, or a board known by
+    // its facts alone. dry_run_plan checks a host-placed table against it (#1373).
+    std::optional<std::uint64_t> host_pin_limit;
 };
 
 // The device class the plan reads for a board known by its facts (#829): core's board_class with
@@ -660,6 +664,12 @@ struct DryRunPlan {
     // otherwise; "" without one.
     std::string host_table_placement;
     std::uint64_t host_table_bytes = 0;
+    // The host could not pin the table now (PlanDeviceFacts::host_pin_limit, #1373): under Auto
+    // the Device keeps it (placement "device", where any rung fits there); otherwise the plan is
+    // refused (refused_code "host_ram_short") where the host placement would otherwise fit;
+    // host_table_bytes is then the table's either way. host_pin_limit: the limit the plan read.
+    bool host_ram_short = false;
+    std::optional<std::uint64_t> host_pin_limit;
     // Where the rung bytes come from: "family_planner" (the family planner's byte functions; the
     // workspace estimated) or "approximate" (plan_rung_estimate), and why.
     std::string estimate_basis = "approximate";

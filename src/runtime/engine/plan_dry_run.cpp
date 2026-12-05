@@ -841,15 +841,25 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
     // (kHostTableUsefulContext, or the model's own ceiling when shorter) on a rung that is not a
     // survival one; else in pinned host memory, the Device's bytes going to the KV.
     // A forced placement (--host-table device|host) is the one planned: the engine loads it so.
-    const HostTablePlacement forced = options.host_table;
+    // A host that cannot pin the table now (#1373: the engine refuses such a start) keeps it on the
+    // Device under Auto wherever any rung fits there, a survival one or a short context included.
+    const HostTablePlacement forced          = options.host_table;
+    const std::optional<std::uint64_t> limit = device.host_pin_limit;
+    const bool ram_short                     = limit.has_value() && model.host_table_bytes > *limit;
     if (forced != HostTablePlacement::Host) {
         DryRunPlan on_device           = dry_run_plan_placed(model, device, options);
         on_device.host_table_placement = "device";
+        on_device.host_pin_limit       = limit;
         const DryRunRung* chosen       = on_device.chosen();
         if (forced == HostTablePlacement::Device ||
             (chosen != nullptr && !chosen->rung.survival &&
              chosen->rung.max_context >=
                  std::min(kHostTableUsefulContext, on_device.axes.context_ceiling))) {
+            return on_device;
+        }
+        if (ram_short && chosen != nullptr) {
+            on_device.host_ram_short   = true;
+            on_device.host_table_bytes = model.host_table_bytes;
             return on_device;
         }
     }
@@ -858,6 +868,20 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
     DryRunPlan out           = dry_run_plan_placed(on_host, device, std::move(options));
     out.host_table_placement = "host";
     out.host_table_bytes     = model.host_table_bytes;
+    out.host_pin_limit       = limit;
+    // Refused only where the table's RAM is what stops it: a plan that does not fit the card
+    // even with the table on the host keeps its own reason (the card is the limit).
+    out.host_ram_short = ram_short;
+    if (ram_short && out.fits) {
+        out.fits         = false;
+        out.refused_code = "host_ram_short";
+        out.fits_instead.clear(); // priced with the table on the host, which cannot pin it
+        out.reason = "the model's host table (" + gib_text(model.host_table_bytes) +
+                     ") is read from pinned system RAM, and this machine can pin " +
+                     gib_text(*limit) + " now: close programs to free RAM" +
+                     (forced == HostTablePlacement::Host ? ", or pass --host-table device"
+                                                         : ", or use a card with more memory");
+    }
     return out;
 }
 
