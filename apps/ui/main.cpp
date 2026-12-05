@@ -50,7 +50,7 @@ namespace {
 ninferno::ui::App* g_app = nullptr;
 
 void on_signal(int) {
-    if (g_app != nullptr) { g_app->stop(); }
+    if (g_app != nullptr) { g_app->stop_from_signal(); }
 }
 
 const char* kUsage =

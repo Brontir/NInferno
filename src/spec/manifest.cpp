@@ -405,11 +405,12 @@ void attach_drafters(const SpeculationManifest& manifest, const Profile& p,
 }
 
 // The hub repository and commit (org/name@commit) of an artifact converted into the hub cache
-// (<cache>/models--org--name/ninferno/<commit>/<file>), "" elsewhere: the repository revision
-// whose sibling quantizations the lab measured (pair_choice).
+// (<cache>/models--org--name/ninferno/<commit>/<file>, or an epoch's ninferno-r<N>/<commit>/),
+// "" elsewhere: the repository revision whose sibling quantizations the lab measured
+// (pair_choice).
 std::string hub_repo_of_artifact(const std::filesystem::path& artifact) {
     const auto commit_dir = artifact.parent_path();
-    if (commit_dir.parent_path().filename() != "ninferno") { return {}; }
+    if (!hub_conversion_epoch(commit_dir.parent_path().filename().string())) { return {}; }
     const std::string repo =
         hub_repo_of_directory(commit_dir.parent_path().parent_path().filename().string());
     if (repo.find('/') == std::string::npos) { return {}; }

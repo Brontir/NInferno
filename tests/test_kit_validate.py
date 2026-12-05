@@ -656,6 +656,10 @@ class Kit(unittest.TestCase):
             self.assertEqual(got["revision"], rev)
             self.assertEqual([w["sha256"] for w in got["weights"]], [hashlib.sha256(b"weights").hexdigest()])
             self.assertIsNone(measure.target_identity(str(Path(root) / "x.ninferno")))
+            # An epoch's tree (ninferno-r<N>/, a conversion an older release would misread).
+            epoch = model / "ninferno-r10" / rev / "M-Q4_K_M.qwen4_gguf.ninferno"
+            self.assertEqual(measure.target_identity(str(epoch))["revision"], rev)
+            self.assertIsNone(measure.target_identity(str(model / "other" / rev / epoch.name)))
             # A split model: every part, by the artifact named after the model or its first part.
             for i in (1, 2):
                 (model / "snapshots" / rev / f"B-Q4_K_M-0000{i}-of-00002.gguf").write_bytes(b"p%d" % i)

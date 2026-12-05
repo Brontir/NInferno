@@ -213,6 +213,32 @@ serves "after the refused rollback" 0.2.0
 cp "$work/serve-0.1.0" "$old_serve"
 expect "rollback" 0 "${I[@]}" "$bin/ninferno-update" --rollback
 serves "after the rollback" 0.1.0
+# An update after a rollback switches to the kept copy of the offered release (its archive
+# SHA-256 recorded at its install, the signed manifest's), nothing downloaded (#1394): the archive
+# given here does not exist, so a download path would fail.
+kept2=$home/ninferno-0.2.0-linux-x86_64/share/ninferno/archive.sha256
+[ "$(cat "$kept2" 2> /dev/null)" = "$(cut -d' ' -f1 "$d2/ninferno-linux-x86_64.tar.gz.sha256")" ] ||
+  fail "the install did not record its archive's SHA-256"
+cp "$kept2" "$work/kept2.sha256"
+echo 0000 > "$kept2"
+expect "a kept copy of another archive is not switched to" 1 "${I[@]}" \
+  NINFERNO_UPDATE_URL="file://$d2/latest.json" NINFERNO_ARCHIVE="$work/missing.tar.gz" \
+  "$bin/ninferno-update" --yes
+said "Installing NInferno 0.2.0"
+serves "after the refused reuse" 0.1.0
+cp "$work/kept2.sha256" "$kept2"
+# Into a commands directory given now: the reuse links there and records it, as an install does.
+expect "an update after a rollback reuses the kept copy" 0 "${I[@]}" NINFERNO_BIN="$work/bin-reuse" \
+  NINFERNO_UPDATE_URL="file://$d2/latest.json" NINFERNO_ARCHIVE="$work/missing.tar.gz" \
+  "$bin/ninferno-update" --yes
+said "Switching to the kept ninferno-0.2.0-linux-x86_64"
+[ "$(cat "$home/.bin-dir")" = "$work/bin-reuse" ] ||
+  fail "the reuse recorded the commands directory '$(cat "$home/.bin-dir")', not $work/bin-reuse"
+[ -L "$work/bin-reuse/ninferno-serve" ] || fail "the reuse did not link its commands into $work/bin-reuse"
+serves "after reusing the kept 0.2.0" 0.2.0
+[ -d "$home/ninferno-0.1.0-linux-x86_64" ] || fail "the reuse removed the version it ran from"
+expect "rollback after the reuse" 0 "${I[@]}" "$bin/ninferno-update" --rollback
+serves "after the second rollback" 0.1.0
 # Asked with no terminal (a new session has none): it says so and installs nothing.
 if command -v setsid > /dev/null; then
   expect "the updater with no terminal to ask on" 0 "${I[@]}" NINFERNO_UPDATE_URL="file://$d2/latest.json" \

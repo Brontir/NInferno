@@ -5,10 +5,12 @@
 
 #include "convert/acquire.h"
 #include "convert/convert.h"
+#include "convert/gguf.h"
 #include "convert/safetensors.h"
 
 #include "core/cache_file.h"
 #include "core/fnv.h"
+#include "core/hub_revision.h"
 #include "core/sys.h"
 #include "spec/manifest.h"
 
@@ -156,6 +158,85 @@ bool default_head_outdated(const std::filesystem::path& artifact, int revision) 
 
 namespace {
 
+// Revision 10's change and epoch 10's: a model converted from a GGUF of this architecture, whose
+// rebuilt tokenizer.json declares no normalizer (#1391). An older release reads one of revision 10
+// as its own, so such conversions are converted again (qwen4_gguf_normalizer_outdated) and written
+// apart (conversion_epoch). One predicate for both.
+bool qwen4_gguf_architecture(const std::string& architecture) { return architecture == "qwen4exp"; }
+
+} // namespace
+
+int conversion_epoch(const std::filesystem::path& source) {
+    try {
+        const auto files = gguf_model_files(source, true);
+        if (files.empty()) { return 0; }
+        // general.architecture leads a GGUF's metadata (llama.cpp writes it first); a longer head
+        // only where a writer put other keys before it.
+        std::ifstream in(files.front(), std::ios::binary);
+        for (const std::size_t want : {std::size_t{64} << 10, std::size_t{16} << 20}) {
+            std::string bytes(want, '\0');
+            in.clear();
+            in.seekg(0);
+            in.read(bytes.data(), static_cast<std::streamsize>(want));
+            bytes.resize(static_cast<std::size_t>(in.gcount()));
+            const auto prefix =
+                parse_gguf_metadata_prefix(reinterpret_cast<const std::byte*>(bytes.data()),
+                                           bytes.size(), files.front().string());
+            const auto arch = prefix.metadata.find("general.architecture");
+            if (arch != prefix.metadata.end() && arch->is_string()) {
+                return qwen4_gguf_architecture(arch->get<std::string>()) ? kCacheEpoch : 0;
+            }
+            if (prefix.complete || bytes.size() < want) { return 0; }
+        }
+    } catch (const std::exception&) {}
+    return 0;
+}
+
+namespace {
+
+// The directories `dir_of` names for each epoch up to kCacheEpoch that exists, newest first, then
+// its legacy one (epoch 0), there or not.
+std::vector<std::filesystem::path>
+epoch_directories(const std::function<std::filesystem::path(int)>& dir_of) {
+    std::vector<std::filesystem::path> out;
+    for (int epoch = kCacheEpoch; epoch > 0; --epoch) {
+        std::error_code ec;
+        if (auto dir = dir_of(epoch); std::filesystem::is_directory(dir, ec)) {
+            out.push_back(std::move(dir));
+        }
+    }
+    out.push_back(dir_of(0));
+    return out;
+}
+
+} // namespace
+
+std::filesystem::path hub_conversion_root(const std::filesystem::path& repo_dir, int epoch) {
+    return repo_dir / (epoch > 0 ? "ninferno-r" + std::to_string(epoch) : std::string("ninferno"));
+}
+
+std::vector<std::filesystem::path> hub_conversion_roots(const std::filesystem::path& repo_dir) {
+    return epoch_directories([&](int epoch) { return hub_conversion_root(repo_dir, epoch); });
+}
+
+std::filesystem::path local_conversion_dir(const std::filesystem::path& cache, int epoch) {
+    return epoch > 0 ? cache / "epochs" / ("r" + std::to_string(epoch)) : cache;
+}
+
+std::vector<std::filesystem::path> local_conversion_dirs(const std::filesystem::path& cache) {
+    return epoch_directories([&](int epoch) { return local_conversion_dir(cache, epoch); });
+}
+
+std::filesystem::path local_cache_of(const std::filesystem::path& dir) {
+    const auto epoch = conversion_epoch_of(dir.filename().string(), "r");
+    if (epoch && *epoch <= kCacheEpoch && dir.parent_path().filename() == "epochs") {
+        return dir.parent_path().parent_path();
+    }
+    return dir;
+}
+
+namespace {
+
 // Whether an artifact at `revision` is served as it is (cache_current's rule).
 // Revision 9's: an artifact converted from a GGUF before it (its report's "gguf" summary), whose
 // tokenizer pair may mix the base model's and the GGUF's files (#1218). An unreadable report: not.
@@ -179,7 +260,7 @@ bool qwen4_gguf_normalizer_outdated(const std::filesystem::path& artifact, int r
         const OJson report = OJson::parse(stream);
         const auto gguf    = report.find("gguf");
         return gguf != report.end() && gguf->is_object() &&
-               gguf->value("architecture", std::string()) == "qwen4exp";
+               qwen4_gguf_architecture(gguf->value("architecture", std::string()));
     } catch (const std::exception&) { return false; }
 }
 
@@ -438,9 +519,15 @@ cached_artifact(const std::filesystem::path& path,
     out.recipe        = choice.recipe;
     // A GGUF file caches beside itself, named after it (a directory may hold several models'
     // files); a directory caches inside.
-    const bool file              = fs::is_regular_file(path);
-    const ArtifactCacheDirs dirs = artifact_cache_dirs(file ? path.parent_path() : path);
-    fs::path cache               = dirs.beside;
+    const bool file        = fs::is_regular_file(path);
+    ArtifactCacheDirs dirs = artifact_cache_dirs(file ? path.parent_path() : path);
+    // One an older release would misread goes to its epoch's directory inside them; the legacy
+    // artifact there stays that release's (kCacheEpoch).
+    if (const int epoch = conversion_epoch(path); epoch > 0) {
+        dirs.beside = local_conversion_dir(dirs.beside, epoch);
+        if (!dirs.own.empty()) { dirs.own = local_conversion_dir(dirs.own, epoch); }
+    }
+    fs::path cache = dirs.beside;
     std::optional<fs::path> projector;
     if (vision && recipe_has_vision(out.recipe)) {
         if (file) {

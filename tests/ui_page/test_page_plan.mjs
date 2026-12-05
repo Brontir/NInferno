@@ -24,7 +24,7 @@ const NAMES = ["parseCtxText", "planTok", "ctxInput", "ctxNoteText", "planSpecOf
                "planRowOf", "launchContextOf", "reasonText", "unsupportedText", "cardGbOf", "cardGbText", "ruleText", "planRowState",
                "runGate", "rowEstimate", "choiceFor", "choiceRows", "quantChangeNotice", "busyGpuModels", "planMemory", "planSpecSummary", "specVariantsLine", "specBasisText", "launchSettingsOf", "actOptions", "actAskOf", "ACT_MODES", "artifactPlanQuery", "replayDiff", "nowLine", "nowHoldOf", "nowReasonText", "kvOptionsOf", "kvWhyText", "KV_CODECS", "KV_WHY_CODES",
                "gateTexts", "decidedOnText", "decidedChunkText", "decidedText", "bandText", "answerText", "qualityText", "GATE_CODES", "GATE_OPENS", "QUALITY_AUTHORITIES", "GEN_LABELS", "PREFILL_WHY",
-               "REASON_CODES", "UNSUPPORTED_CODES", "RULE_TIERS", "SPEC_BASES"];
+               "REASON_CODES", "UNSUPPORTED_CODES", "RULE_TIERS", "SPEC_BASES", "picksFirst", "firstStartOf"];
 const ctx = vm.createContext({});
 vm.runInContext(html.slice(from, to) + `\n;globalThis.H = {${NAMES.join(", ")}};`, ctx);
 const H = ctx.H;
@@ -55,6 +55,18 @@ const whole = (s, what) => {
   ok(!/\d x \d|\bauto x\b/.test(s), what + ": × not x: " + s);
 };
 const cyr = s => /[а-яё]/i.test(s);
+
+// ---- picksFirst (#1393): a matched catalog pick the hub did not return leads the list ----
+{
+  const hub = [{id: "someone/Qwen-4B-GGUF", downloads: 900}, {id: "unsloth/Qwen3.8-27B-GGUF", downloads: 8e6}];
+  const picks = [{name: "Qwen4 35B-A3B", repos: ["unsloth/Qwen4-35B-A3B-GGUF", "unsloth/Qwen4-35B-A3B-GGUF"]},
+                 {name: "Qwen3.8 27B", repos: ["unsloth/Qwen3.8-27B-GGUF"]}];
+  const list = H.picksFirst(hub, picks);
+  eq(list.map(h => h.id), ["unsloth/Qwen4-35B-A3B-GGUF", "someone/Qwen-4B-GGUF", "unsloth/Qwen3.8-27B-GGUF"],
+     "the missing pick first, once; a pick the hub returned keeps its place");
+  eq([list[0].support, list[0].gguf, list[0].downloads], ["full", true, null], "a pick's row: supported, GGUF, no counts");
+  eq(H.picksFirst(hub, undefined).length, 2, "no picks: the hub's list");
+}
 
 // ---- parseCtxText, ctxInput ----
 eq(H.parseCtxText(""), 0, "empty is auto");
@@ -689,6 +701,21 @@ for (const lang of ["en", "ru", "uk"]) {
     ok(typeof T[lang][k] === "string" && T[lang][k].length > 0, `${lang}: ${k}`);
   ok(T[lang].decidedLent === undefined, `${lang}: no dead decidedLent`);
 }
+// ---- firstStartOf (#1375): a first start needs about twice the download free ----
+{
+  const GB = 1e9;
+  eq(H.firstStartOf(0, 100 * GB), null, "no download: no first-start line");
+  const f = H.firstStartOf(23.4 * GB, 66 * GB);
+  eq(f.need, 46.8 * GB, "the peak is twice the download (the conversion beside it)");
+  eq(f.short, false, "66 GB free holds a 23.4 GB download's start");
+  eq(H.firstStartOf(35.2 * GB, 50 * GB).short, true, "50 GB free does not hold a 35.2 GB download's start");
+  const unknown = H.firstStartOf(35.2 * GB, 0);
+  eq([unknown.free, unknown.short], [0, false], "unknown free disk: said without a warning");
+  for (const k of ["firstStart", "firstStartDrafter", "firstStartFree", "firstStartShort", "firstStartTip"]) {
+    assert.ok(T.en[k] && T.ru[k] && T.uk[k], "words for " + k); ++checks;
+  }
+}
+
 // Every gate code the server sends (choice.h ClosedGate) has words here.
 eq([...H.GATE_CODES].sort(), ["accuracy_gate_closed", "family_unmeasured", "int8_one_card", "int8_unmeasured", "kv_terms_one_card",
    "lent_generation", "no_reference_card", "quant_curve_one_card", "quant_curve_unmeasured", "quant_switches_closed", "reference_one_card", "reference_other_capability"], "the gate codes");

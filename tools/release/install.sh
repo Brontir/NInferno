@@ -11,6 +11,8 @@
 #   sh install.sh --verify MANIFEST    exit 0 when MANIFEST (MANIFEST.sig beside it) is signed
 #                                      by the release key and names an archive this script
 #                                      installs (ninferno-update asks this)
+#   sh install.sh --archive-sha256 MANIFEST  the SHA-256 the signed MANIFEST gives the archive
+#                                      (ninferno-update: a kept copy of that release is reused)
 #   sh install.sh --gpu-check ID CAP   exit 0 when NInferno supports the GPU of that PCI product
 #                                      id and compute capability, else say why (ninferno-start)
 #   sh install.sh --help               this text
@@ -126,6 +128,7 @@ usage() {
   say "  install.sh --uninstall [--yes]  remove what it installed from $HOME_DIR and $BIN_DIR"
   say "  install.sh --verify MANIFEST    exit 0 when MANIFEST.sig is the release key's signature"
   say "                                  and MANIFEST names an archive this script installs"
+  say "  install.sh --archive-sha256 MANIFEST  the SHA-256 the signed MANIFEST gives the archive"
   say "  install.sh --gpu-check ID CAP   exit 0 when NInferno supports that GPU, else say why"
   say "  install.sh --help               this text"
   say "Through a pipe: curl -fsSL .../install.sh | sh -s -- --uninstall"
@@ -196,6 +199,15 @@ case ${1:-} in
     [ $# = 2 ] && [ -f "$2" ] || die "usage: install.sh --verify MANIFEST"
     verify_manifest "$2" || die "$2 is not signed by the NInferno release key"
     why=$(installable "$2") || die "$why"
+    exit 0 ;;
+  --archive-sha256)
+    # The SHA-256 a signed MANIFEST gives this platform's archive (ninferno-update compares a kept
+    # copy's archive.sha256 with it).
+    [ $# = 2 ] && [ -f "$2" ] || die "usage: install.sh --archive-sha256 MANIFEST"
+    verify_manifest "$2" || die "$2 is not signed by the NInferno release key"
+    sha=$(asset_field "$archive" sha256 "$2")
+    printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$' || die "the release manifest names no $archive"
+    printf '%s\n' "$sha"
     exit 0 ;;
   --gpu-check)
     [ $# = 3 ] || die "usage: install.sh --gpu-check PCI_DEVICE_ID COMPUTE_CAP"
@@ -333,6 +345,11 @@ if ! version=$("$stage/$top/bin/ninferno-serve" --version 2>&1); then
   die "the release cannot run on this machine (see above), so nothing was installed; a newer NVIDIA driver usually fixes it"
 fi
 say "$version"
+# The archive this copy came from, as the signed manifest named it: ninferno-update switches to a
+# kept copy of the release it is offered (after a --rollback) instead of downloading it again.
+if [ -d "$stage/$top/share/ninferno" ]; then
+  printf '%s\n' "$sha" > "$stage/$top/share/ninferno/archive.sha256"
+fi
 if [ -e "$HOME_DIR/current" ] && [ ! -L "$HOME_DIR/current" ]; then
   die "$HOME_DIR/current is not NInferno's link (a file or directory of its own): move it away or set NINFERNO_HOME; nothing installed"
 fi

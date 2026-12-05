@@ -2,8 +2,11 @@
 
 #include "core/ascii.h"
 
+#include <charconv>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace ninferno {
 
@@ -50,6 +53,27 @@ struct HubRevision {
         repo.replace(separator, 2, "/");
     }
     return repo;
+}
+
+// The epoch N of a directory of conversions named <prefix>N (convert::kCacheEpoch: a hub
+// repository's ninferno-r<N>/, a local cache's r<N>/); nullopt for another name.
+[[nodiscard]] inline std::optional<int> conversion_epoch_of(std::string_view name,
+                                                            std::string_view prefix) {
+    if (!name.starts_with(prefix) || name.size() == prefix.size()) { return std::nullopt; }
+    name.remove_prefix(prefix.size());
+    int epoch               = 0;
+    const auto [end, error] = std::from_chars(name.data(), name.data() + name.size(), epoch);
+    if (error != std::errc() || end != name.data() + name.size() || epoch <= 0) {
+        return std::nullopt;
+    }
+    return epoch;
+}
+
+// A hub repository's directory of conversions by its name: 0 for the legacy ninferno/, N for
+// ninferno-r<N>/ (the conversions of epoch N); nullopt for any other directory.
+[[nodiscard]] inline std::optional<int> hub_conversion_epoch(std::string_view name) {
+    if (name == "ninferno") { return 0; }
+    return conversion_epoch_of(name, "ninferno-r");
 }
 
 } // namespace ninferno

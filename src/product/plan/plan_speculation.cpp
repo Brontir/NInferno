@@ -8,6 +8,7 @@
 #include "product/plan/plan_quants.h"
 #include "product/speculative_options.h"
 #include "runtime/engine/kv_capacity.h"
+#include "spec/engine_support.h"
 #include "spec/manifest.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
@@ -26,13 +27,9 @@ namespace {
 using Json = nlohmann::json;
 
 // The registry's engine of a family (the drafter plan's DrafterTarget::engine,
-// the choice's family).
+// the choice's family): the start's (Qwen4 included, #1386).
 std::string engine_of(std::string_view model_type) {
-    if (model_type == "qwen3_5_text" || model_type == "qwen3_5_moe_text") { return "qwen3_5"; }
-    if (model_type == "gemma4_text") { return "gemma4"; }
-    if (model_type == "nemotron_h") { return "nemotron_h"; }
-    if (model_type == "dense_decoder" || model_type == "moe_decoder") { return "dense"; }
-    return {};
+    return std::string(spec::engine_family_of(model_type));
 }
 
 // The registry's drafter kind a mode drafts with in a family.
@@ -187,7 +184,8 @@ std::uint32_t pool_whole_contexts(const runtime::DryRunPlan& plan, const EngineO
 }
 
 bool default_proposal_possible(const PlannedTarget& target, const SpeculationAsk& ask) {
-    if (!target.facts.model.model_type.starts_with("qwen3_5")) { return false; }
+    // The families whose Engine drafts through the ranked proposal head (Qwen 3.5 and Qwen4).
+    if (!spec::engine_support(target.facts.model.model_type).proposal_head) { return false; }
     const bool mtp = ask.automatic || ask.given.backend == SpeculativeBackend::Mtp;
     // A drafter file given (--drafter) drafts in the DFlash companion's place.
     const bool dflash = ask.given.drafter.empty() &&

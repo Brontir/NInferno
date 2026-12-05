@@ -136,15 +136,16 @@ struct AcquiredModel {
 // its ref `revision` ("" for main) names, when that commit's snapshot is gone and exactly one
 // complete artifact there matches `quant` (and `recipe` when given); nullopt otherwise. `key` (a
 // content_options_key, "" for the default conversion) names the conversion looked for: the
-// commit's directory itself, or its options-<key>/ for one made with options of its own.
+// commit's directory itself, or its options-<key>/ for one made with options of its own; the
+// newest epoch's directory of the commit first (commit_conversion).
 [[nodiscard]] std::optional<std::filesystem::path>
 kept_artifact(const std::filesystem::path& cache, const std::string& repo,
               const std::string& revision, const std::string& quant, const std::string& recipe,
               const std::string& key = {});
 
-// The one complete conversion in `commit_dir` (<cache>/models--org--name/ninferno/<commit>)
-// that matches `quant` (any, a label, or a width: "4bit") and `recipe` (any when empty); nullopt
-// when none or several do.
+// The one complete conversion in `commit_dir` (<cache>/models--org--name/ninferno/<commit>, or
+// ninferno-r<epoch>/<commit>: hub_conversion_roots) that matches `quant` (any, a label, or a
+// width: "4bit") and `recipe` (any when empty); nullopt when none or several do.
 [[nodiscard]] std::optional<std::filesystem::path>
 converted_artifact(const std::filesystem::path& commit_dir, const std::string& quant,
                    const std::string& recipe);
@@ -190,7 +191,8 @@ struct ConvertedName {
 
 // The record that the user keeps the conversion in `commit_dir` (<cache>/models--org--name/
 // ninferno/<commit>) for the ref `ref` while the hub names `hub_commit` (accepted.json there), and
-// whether it is there: a start then serves it without a notice, until the ref moves again.
+// whether it is there: a start then serves it without a notice, until the ref moves again. The
+// commit's record, in its legacy directory whichever epoch's directory holds the conversion.
 void accept_converted(const std::filesystem::path& commit_dir, const std::string& ref,
                       const std::string& hub_commit);
 [[nodiscard]] bool converted_accepted(const std::filesystem::path& commit_dir,
@@ -242,6 +244,18 @@ kept_for_options(const std::filesystem::path& cache, const std::string& repo,
 // takes the place of the default one (and a default run never serves it).
 [[nodiscard]] std::filesystem::path conversion_directory(const std::filesystem::path& commit_dir,
                                                          const std::string& key);
+// The directory a start writes its conversion of `fetched` in, before its options
+// (conversion_directory): the hub repository's <repo>/ninferno/<commit>, or
+// <repo>/ninferno-r<epoch>/<commit> for a model an older release would misread (conversion_epoch,
+// kCacheEpoch); a URL's beside its file (its r<epoch>/ for such a model).
+[[nodiscard]] std::filesystem::path conversion_home(const FetchResult& fetched);
+// converted_artifact of the conversions of `commit` of the hub repository at `repo_dir` with the
+// options `key` (conversion_directory), in each of its conversion directories in turn
+// (hub_conversion_roots: the newest epoch's first, the legacy one last): the first directory with
+// a match decides (several matches there: none, as converted_artifact).
+[[nodiscard]] std::optional<std::filesystem::path>
+commit_conversion(const std::filesystem::path& repo_dir, const std::string& commit,
+                  const std::string& key, const std::string& quant, const std::string& recipe);
 
 [[nodiscard]] AcquiredModel acquire_model(const std::string& spec, AcquireOptions options);
 

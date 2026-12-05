@@ -5,6 +5,7 @@
 // the speculation report follows the start's order. CPU, no network, no GPU.
 
 #include "artifact/formats.h"
+#include "convert/cache.h"
 #include "convert/drafters.h"
 #include "core/device_class.h"
 #include "core/weight_view.h"
@@ -22,6 +23,7 @@
 #include "runtime/engine/plan_ladder.h"
 #include "serve/generation_service.h"
 #include "serve/serve_options.h"
+#include "spec/engine_support.h"
 #include "spec/registry.h"
 
 #include <algorithm>
@@ -1118,6 +1120,38 @@ void test_rule() {
 
 // ---- 4. Speculation: the start's order, one step served.
 
+// Qwen4 (#1386): the plan names the start's engine family (spec::engine_family_of), so a hub
+// GGUF's subject finds the registry's qwen4 entry and its MTP block, as the start's
+// engine_for_architecture does; before, the plan knew no family and took the built-in mtp:3.
+void test_qwen4_speculation_subject() {
+    check(ninferno::spec::engine_family_of("qwen4_moe_text") == "qwen4" &&
+              ninferno::spec::engine_family_of("qwen3_5_moe_text") == "qwen3_5" &&
+              ninferno::spec::engine_family_of("llama").empty(),
+          "the model types' engine families");
+    pr::PlanSourceFacts facts;
+    facts.model                          = moe35b(15 * kGiB);
+    facts.model.model_type               = "qwen4_moe_text";
+    facts.shape.hidden_size              = 2048;
+    facts.shape.num_hidden_layers        = 40;
+    facts.shape.vocab_size               = 248320;
+    facts.shape.builtin_mtp              = true;
+    facts.shape.active_params            = 3e9;
+    const ninferno::spec::GpuKey gpu     = pr::gpu_key_of(card(24, 89));
+    const pr::SpeculationSubject subject = pr::planned_subject(
+        pr::PlannedTarget{.repo = "unsloth/Qwen4-35B-A3B-GGUF", .facts = facts, .gguf = true}, gpu);
+    check(subject.components.contains("mtp"), "Qwen4's MTP block is a component");
+    check(subject.resolved && subject.resolved->source.find("qwen4") != std::string::npos,
+          "a Qwen4 GGUF's subject finds the registry's qwen4 entry: " +
+              (subject.resolved ? subject.resolved->source : std::string("none")));
+    // Its ranked proposal head is planned (priced per quantization), as for Qwen 3.5; not for a
+    // family whose Engine drafts without one.
+    check(
+        pr::attached_drafter_memory(subject, {}, "qwen4_moe_text", 2048, nullptr).proposal_planned,
+        "Qwen4 plans the proposal head");
+    check(!pr::attached_drafter_memory(subject, {}, "gemma4_text", 2048, nullptr).proposal_planned,
+          "Gemma 4 plans none");
+}
+
 void test_speculation_order() {
     pr::PlanSourceFacts facts;
     facts.model                          = qwen27b(15 * kGiB);
@@ -2125,6 +2159,20 @@ void test_cached_quants() {
     pr::tables_of_cached(listing, cached);
     check(listing.front().table && listing.front().table->tensor_bytes == (4ULL << 30),
           "an unreadable file here leaves the row's table as it was");
+    // A conversion beside the snapshot's GGUF in its .ninferno-cache and its epoch's directory
+    // (convert::kCacheEpoch, #1398), the GGUF gone: the epoch's, whichever the walk meets first.
+    {
+        const auto beside = snap / ".ninferno-cache";
+        const auto epoch =
+            ninferno::convert::local_conversion_dir(beside, ninferno::convert::kCacheEpoch);
+        fs::create_directories(epoch);
+        std::ofstream(beside / "Model-Q5_K_M.r1.ninferno") << "legacy";
+        std::ofstream(epoch / "Model-Q5_K_M.r1.ninferno") << "epoch";
+        const auto both = pr::cached_quants(root, "huggingface", "org/Model-GGUF", "");
+        check(both.contains("Q5_K_M") && both.at("Q5_K_M") == epoch / "Model-Q5_K_M.r1.ninferno",
+              "of a legacy and an epoch's conversion, the epoch's");
+        fs::remove_all(beside);
+    }
     // The snapshot removed, its conversion kept (<repo>/ninferno/<commit>/): no complete artifact
     // in this fixture, so none is served.
     fs::remove_all(repo / "snapshots");
@@ -2132,6 +2180,19 @@ void test_cached_quants() {
     std::ofstream(repo / "ninferno" / commit / "Model-Q4_K_M.r1.ninferno") << "partial";
     check(pr::cached_quants(root, "huggingface", "org/Model-GGUF", "").empty(),
           "an incomplete conversion is not served");
+    // Complete in the legacy tree and in the epoch's: the epoch's.
+    {
+        const auto epoch =
+            ninferno::convert::hub_conversion_root(repo, ninferno::convert::kCacheEpoch) / commit;
+        fs::create_directories(epoch);
+        for (const auto& dir : {repo / "ninferno" / commit, epoch}) {
+            std::ofstream(dir / "Model-Q4_K_M.r1.ninferno.conversion.json") << "{}";
+        }
+        std::ofstream(epoch / "Model-Q4_K_M.r1.ninferno") << "epoch";
+        const auto kept = pr::cached_quants(root, "huggingface", "org/Model-GGUF", "");
+        check(kept.size() == 1 && kept.at("Q4_K_M") == epoch / "Model-Q4_K_M.r1.ninferno",
+              "a kept conversion in both trees: the epoch's");
+    }
     fs::remove_all(root);
 }
 
@@ -2514,6 +2575,7 @@ int main() {
     test_device_facts();
     test_rule();
     test_speculation_order();
+    test_qwen4_speculation_subject();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();
