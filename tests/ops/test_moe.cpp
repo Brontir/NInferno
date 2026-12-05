@@ -1686,8 +1686,8 @@ int check_warp_plan() {
     namespace mo = ops::detail::moe;
     int failures = 0;
     std::mt19937 rng(20261001U);
-    // Up to 128 assignments: past 32 the fused kernel is select_plan_kernel (its warps' selection
-    // up to eight tokens, select_warps), within 32 select_plan_warp_kernel.
+    // Up to 128 assignments: past 32 the fused kernel is select_plan_kernel (one warp a token),
+    // within 32 select_plan_warp_kernel.
     constexpr int kMaxA = 128, kMaxT = 16;
     float* logits = nullptr;
     int* ints     = nullptr;
@@ -1829,15 +1829,20 @@ int check_router_route() {
               "x");
     }
     for (const int experts : {8, 64, 100, 128, 200, 256}) {
-        for (const bool ties : {false, true}) {
-            // Ties: 8 distinct rows, each repeated over a run of experts.
+        for (const int ties : {0, 1, 2}) {
+            // Ties: 1, 8 distinct rows each repeated over a run of experts (ties within a warp's
+            // slice); 2, row e repeats row e % 64 (ties between the warps' 64-expert slices: the
+            // merge must break them by the lower id, not by the lane).
             std::normal_distribution<float> normal(0.0F, 0.08F);
             std::vector<std::uint16_t> rows(static_cast<std::size_t>(experts) * H);
             for (int e = 0; e < experts; ++e) {
+                const int copy = ties == 1 && e % 8 != 0 ? e - e % 8
+                                 : ties == 2 && e >= 64  ? e % 64
+                                                         : e;
                 for (int i = 0; i < H; ++i) {
                     rows[static_cast<std::size_t>(e) * H + i] =
-                        ties && e % 8 != 0 ? rows[static_cast<std::size_t>(e - e % 8) * H + i]
-                                           : to_bf16(normal(rng));
+                        copy != e ? rows[static_cast<std::size_t>(copy) * H + i]
+                                  : to_bf16(normal(rng));
                 }
             }
             check(cudaMemcpy(w, rows.data(), sizeof(std::uint16_t) * rows.size(),
@@ -1912,7 +1917,10 @@ int check_router_route() {
                                 ++failures;
                                 std::cout << "FAIL router route E" << experts << " k" << top_k
                                           << " T" << tokens << " scoring " << scoring
-                                          << (scaled ? " scaled" : "") << (ties ? " ties" : "")
+                                          << (scaled ? " scaled" : "")
+                                          << (ties == 1   ? " ties"
+                                              : ties == 2 ? " ties64"
+                                                          : "")
                                           << '\n';
                             }
                         }

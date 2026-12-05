@@ -1650,7 +1650,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const bool pdl = device_class().features.pdl && c.pdl;
     // The SIMT router's last CTA selects and plans (one launch fewer) when the warp plan covers
     // the call (at most 32 assignments, on the device) and its warps' selection does (at most 256
-    // experts, top-k 8: moe_router_simt.cu select_fast). Without PDL each launch is a gap (RTX
+    // experts, top-k 8: moe_route.cuh select_warps). Without PDL each launch is a gap (RTX
     // 3090: Gemma 4 26B C=1 +1.3 %, C=4 +2.1 %, Qwen3.6-35B and Nemotron C=1 +1.2 / +1.4 %; RTX
     // 4090 +2.0 %, GV100 +3.0 %). Under PDL it wins too now that the routing router triggers no
     // dependents (moe_router_simt.cu): an early trigger let the routed experts' CTAs sit resident

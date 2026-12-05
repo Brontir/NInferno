@@ -159,6 +159,10 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         // 2 at T = 2, 1 from T = 3.
         if constexpr (T <= kRouterSimtWarps) {
             select_warps<router_select_wpt(T)>(s, warp, lane, router_smem + 64 * sizeof(int), ids);
+        } else {
+            // The host routes in the router only up to kRouterSimtWarps tokens (moe.cpp
+            // route_in_router): a wider launch here would plan unselected ids.
+            __trap();
         }
         __syncthreads();
         if (warp == 0) plan_warp(p, lane, ids, jobs_at);
