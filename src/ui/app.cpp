@@ -1089,6 +1089,36 @@ bool same_now_point(const NowPoint& a, const NowPoint& b) {
            a.hold == b.hold;
 }
 
+// What this host may pin now (#1373), nullopt where its memory cannot be read.
+std::optional<std::uint64_t> host_pin_limit_now() {
+    try {
+        if (const auto memory = read_host_memory()) { return pinned_host_limit(*memory); }
+    } catch (const std::exception&) {}
+    return std::nullopt;
+}
+
+// Whether a kept plan document's host-table verdict (#1373: host_table.ram_short, the RAM this
+// machine could pin when it was planned against the table) differs from the RAM it can pin now:
+// the plan reads the host's memory, which no cache key holds, so such a document is planned again.
+bool host_ram_verdict_moved(const Json& doc, std::optional<std::uint64_t> limit) {
+    if (doc.is_object()) {
+        if (const auto it = doc.find("host_table"); it != doc.end() && it->is_object()) {
+            const auto bytes = it->value("host_bytes", std::uint64_t{0});
+            if (bytes > 0 && it->value("ram_short", false) != (limit && bytes > *limit)) {
+                return true;
+            }
+        }
+        for (const auto& item : doc) {
+            if (host_ram_verdict_moved(item, limit)) { return true; }
+        }
+    } else if (doc.is_array()) {
+        for (const auto& item : doc) {
+            if (host_ram_verdict_moved(item, limit)) { return true; }
+        }
+    }
+    return false;
+}
+
 // The free memory of GPU `gpu` now (NVML), nullopt when it does not say.
 std::optional<std::uint64_t> free_now_of(const std::vector<GpuStat>& stats, int gpu) {
     for (const auto& stat : stats) {
@@ -1379,8 +1409,9 @@ Json App::plan_json(const std::string& repo, const std::string& hub, int gpu,
                 // nothing when serve ran) is planned again once NVML reports: its `now` could
                 // never answer.
                 const bool moved =
-                    !failure && point_now &&
-                    (at == serve_free_at_.end() || !same_now_point(at->second, *point_now));
+                    !failure && ((point_now && (at == serve_free_at_.end() ||
+                                                !same_now_point(at->second, *point_now))) ||
+                                 host_ram_verdict_moved(it->second, host_pin_limit_now()));
                 // A re-plan that failed a while ago at the card as it is now: the kept document
                 // answers, no serve run a move (a card where serve times out would cost each ask
                 // its 45 s). A move from where it failed (a model unloaded, the card freed) plans
@@ -1678,7 +1709,10 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
         plan_key(repo, hub, gpu, quant, launch) + (read_tables ? "" : "|known-tables");
     {
         std::lock_guard lock(sizes_mutex_);
-        if (const auto it = plans_.find(key); it != plans_.end()) { return it->second; }
+        if (const auto it = plans_.find(key);
+            it != plans_.end() && !host_ram_verdict_moved(it->second, host_pin_limit_now())) {
+            return it->second;
+        }
     }
     if (!quant.empty() && std::none_of(list.begin(), list.end(), [&](const Json& q) {
             return !q.value("drafter", false) && q.value("quant", std::string()) == quant;

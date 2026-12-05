@@ -1570,21 +1570,22 @@ void test_dry_run_host_ram_short() {
         check(short_auto.host_table_placement == "device" && short_auto.fits,
               "auto keeps the table on the Device when the host cannot pin it");
     } else {
-        check(short_auto.host_table_placement == "host" && !short_auto.fits &&
-                  short_auto.refused_code == "host_ram_short",
-              "auto refuses when neither the host nor the Device holds the table");
+        check(short_auto.host_table_placement == "host" && !short_auto.fits,
+              "auto does not fit when neither the host nor the Device holds the table");
     }
     // Room on the Device for a short context only: auto keeps it there rather than refuse.
     device.free_bytes         = facts.weight_bytes + static_cast<std::uint64_t>(1.5 * kGiB);
     const rt::DryRunPlan kept = rt::dry_run_plan(facts, device, o);
-    check(kept.host_table_placement == "device" && kept.fits,
-          "auto keeps the table on the Device beside a short context");
+    check(kept.host_table_placement == "device" && kept.fits && kept.host_ram_short &&
+              kept.host_table_bytes == facts.host_table_bytes,
+          "auto keeps the table on the Device beside a short context, its bytes named");
     o.host_table                  = HostTablePlacement::Host;
     const rt::DryRunPlan forced   = rt::dry_run_plan(facts, device, o);
     const pr::PlanReasonCode code = pr::plan_reason_code(forced);
     check(!forced.fits && forced.chosen() == nullptr && forced.refused_code == "host_ram_short" &&
               forced.reason.find("--host-table device") != std::string::npos,
           "a forced host table the host cannot pin is refused");
+    check(forced.fits_instead.empty(), "the refusal advises no host-placed concurrency");
     check(code.code == "host_ram_short" &&
               code.params.value("host_bytes", std::uint64_t{0}) == facts.host_table_bytes &&
               code.params.value("pin_limit_bytes", std::uint64_t{0}) == *device.host_pin_limit,

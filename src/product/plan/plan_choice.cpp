@@ -866,8 +866,11 @@ ArtifactPlan plan_artifact(const std::filesystem::path& artifact, DryRunInputs i
     out.planned       = plan_model(out.facts, out.inputs);
     refuse_unrun_pins(out.facts, out.inputs, out.planned);
     out.served = choose_at_weights(out.facts, out.inputs, out.inputs.pins);
-    // A start serves the choice's storages and drafter: the plan shown is of them.
-    if (out.served && out.planned.plan.refused_code.empty()) {
+    // A start serves the choice's storages and drafter: the plan shown is of them. A pin refusal
+    // stands whatever the memory; a host table the RAM cannot hold (#1373) may fit the card at
+    // the choice's storages, as the start plans it.
+    if (out.served && (out.planned.plan.refused_code.empty() ||
+                       out.planned.plan.refused_code == "host_ram_short")) {
         out.planned = plan_at_choice(out.facts, out.inputs, *out.served, out.inputs.pins,
                                      std::move(out.planned));
     }

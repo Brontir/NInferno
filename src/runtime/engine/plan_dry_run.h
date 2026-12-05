@@ -666,7 +666,8 @@ struct DryRunPlan {
     std::uint64_t host_table_bytes = 0;
     // The host could not pin the table now (PlanDeviceFacts::host_pin_limit, #1373): under Auto
     // the Device keeps it (placement "device", where any rung fits there); otherwise the plan is
-    // refused (refused_code "host_ram_short"). host_pin_limit: the limit the plan read.
+    // refused (refused_code "host_ram_short") where the host placement would otherwise fit;
+    // host_table_bytes is then the table's either way. host_pin_limit: the limit the plan read.
     bool host_ram_short = false;
     std::optional<std::uint64_t> host_pin_limit;
     // Where the rung bytes come from: "family_planner" (the family planner's byte functions; the

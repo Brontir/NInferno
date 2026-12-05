@@ -858,7 +858,8 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
             return on_device;
         }
         if (ram_short && chosen != nullptr) {
-            on_device.host_ram_short = true;
+            on_device.host_ram_short   = true;
+            on_device.host_table_bytes = model.host_table_bytes;
             return on_device;
         }
     }
@@ -868,11 +869,14 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
     out.host_table_placement = "host";
     out.host_table_bytes     = model.host_table_bytes;
     out.host_pin_limit       = limit;
-    if (ram_short) {
-        out.host_ram_short = true;
-        out.fits           = false;
-        out.refused_code   = "host_ram_short";
-        out.reason         = "the model's host table (" + gib_text(model.host_table_bytes) +
+    // Refused only where the table's RAM is what stops it: a plan that does not fit the card
+    // even with the table on the host keeps its own reason (the card is the limit).
+    out.host_ram_short = ram_short;
+    if (ram_short && out.fits) {
+        out.fits         = false;
+        out.refused_code = "host_ram_short";
+        out.fits_instead.clear(); // priced with the table on the host, which cannot pin it
+        out.reason = "the model's host table (" + gib_text(model.host_table_bytes) +
                      ") is read from pinned system RAM, and this machine can pin " +
                      gib_text(*limit) + " now: close programs to free RAM" +
                      (forced == HostTablePlacement::Host ? ", or pass --host-table device"

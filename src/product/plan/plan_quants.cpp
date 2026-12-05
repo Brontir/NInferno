@@ -332,7 +332,7 @@ PlanReasonCode plan_reason_code(const runtime::DryRunPlan& plan) {
     PlanReasonCode out;
     if (!plan.refused_code.empty()) {
         out.code = plan.refused_code;
-        if (plan.host_ram_short) {
+        if (plan.refused_code == "host_ram_short") {
             out.params = {{"host_bytes", plan.host_table_bytes},
                           {"pin_limit_bytes", plan.host_pin_limit.value_or(0)}};
         }
