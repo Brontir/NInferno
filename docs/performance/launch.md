@@ -21,6 +21,9 @@ The fastest measured command for each model on each GPU, by workload: one chat a
 | [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | One chat | `ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters` | 251 |
 | [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Busy server | `ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8` | 625<sup>8</sup> |
 | [RTX&nbsp;3090](gpus/rtx3090.md "RTX 3090 24 GB (GA102, sm_86)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-context 32768` | 264 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters` | 113 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-concurrency 8` | 223<sup>8</sup> |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-context 32768` | 111 |
 
 ## Qwen3.8-27B
 
