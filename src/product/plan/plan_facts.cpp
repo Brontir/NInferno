@@ -1970,7 +1970,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
         }
     }
     std::uint64_t bytes = 0, vision_bytes = 0, mtp_bytes = 0, drafter_bytes = 0, proposal_bytes = 0,
-                  routed_bytes = 0, host_table_bytes = 0;
+                  routed_bytes = 0, mtp_routed_bytes = 0, host_table_bytes = 0;
     // The weights' elements the bytes cover, the own drafter and the proposal head left out: as a
     // GGUF's tensor table counts the model it converts from (bits_per_weight's denominator on both
     // paths).
@@ -1996,9 +1996,15 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
         }
         if (alone && m[Mtp]) { mtp_bytes += tensor->bytes; }
         if (routed[i]) {
-            routed_bytes += tensor->bytes;
-            // The trunk's banks only, as a GGUF's (its NextN blocks apart): an MTP layer's banks
-            // run under MTP alone.
+            // The trunk's banks and an MTP layer's apart, as a GGUF's (its NextN blocks apart): an
+            // MTP layer's banks run under MTP alone, and the decode step's weights leave the MTP
+            // layers out (plan_choice.cpp; #1366: counted with the trunk's, the step's routed
+            // read was 0.45 GB high and its rest as much low on Qwen4).
+            if (alone && m[Mtp]) {
+                mtp_routed_bytes += tensor->bytes;
+            } else {
+                routed_bytes += tensor->bytes;
+            }
             if (!tensor->shape.empty() && !(alone && m[Mtp])) {
                 const std::uint64_t k = tensor->shape.back();
                 expert_routes.add(*routed[i], reads_x[i] == 0, tensor->format, tensor->layout, k,
@@ -2023,6 +2029,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     out.model.mtp_bytes         = mtp_bytes;
     out.model.own_drafter_bytes = drafter_bytes;
     out.model.routed_expert_bytes = routed_bytes;
+    out.model.mtp_routed_expert_bytes = mtp_routed_bytes;
     out.model.expert_prefill      = expert_routes.route();
     out.model.expert_prefill_int8 = expert_routes.route(true);
     out.model.expert_layers       = expert_routes.layers(artifact_geometry.ffn_matrices != 2);
