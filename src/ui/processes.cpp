@@ -145,19 +145,28 @@ nlohmann::json ProcessInfo::to_json() const {
 ProcessPool::ProcessPool(std::size_t log_lines) : log_lines_(log_lines) {}
 
 void ProcessPool::close_and_stop_all(std::chrono::milliseconds grace) {
-    std::vector<std::uint64_t> ids;
-    {
-        std::lock_guard lock(mutex_);
-        closed_ = true;
-        for (const auto& [id, child] : children_) { ids.push_back(id); }
+    // A start() past its closed_ check registers its child after it spawned: collected again
+    // until none is new (only starts already under way can add one once closed_ is set).
+    std::set<std::uint64_t> handled;
+    for (;;) {
+        std::vector<std::uint64_t> ids;
+        {
+            std::lock_guard lock(mutex_);
+            closed_ = true;
+            for (const auto& [id, child] : children_) {
+                if (!handled.contains(id)) { ids.push_back(id); }
+            }
+        }
+        if (ids.empty()) { break; }
+        // At once: a shutdown waits for the slowest child's grace, not for their sum.
+        std::vector<std::thread> stoppers;
+        stoppers.reserve(ids.size());
+        for (const auto id : ids) {
+            handled.insert(id);
+            stoppers.emplace_back([this, id, grace] { stop(id, grace); });
+        }
+        for (auto& stopper : stoppers) { stopper.join(); }
     }
-    // At once: a shutdown waits for the slowest child's grace, not for their sum.
-    std::vector<std::thread> stoppers;
-    stoppers.reserve(ids.size());
-    for (const auto id : ids) {
-        stoppers.emplace_back([this, id, grace] { stop(id, grace); });
-    }
-    for (auto& stopper : stoppers) { stopper.join(); }
 }
 
 ProcessPool::~ProcessPool() {
