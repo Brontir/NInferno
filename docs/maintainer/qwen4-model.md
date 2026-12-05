@@ -162,7 +162,11 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 - **Engram table**: on the Device when the plan still serves a useful context beside it
   (kHostTableUsefulContext = 32K, or the model's own ceiling when shorter), else in pinned host
   memory mapped into the Device (TablePlacement::MappedHost; materializer.cpp's pinned host
-  mapping). `--plan --no-load --json` prints `host_table: {placement, host_bytes}`.
+  mapping). A host that cannot pin the table now (PlanDeviceFacts::host_pin_limit, core
+  pinned_host_limit) keeps it on the Device under Auto wherever any rung fits there, a survival
+  rung or a short context included; else, and under a forced `host`, the plan is refused
+  (`refused_code` host_ram_short, #1373). `--plan --no-load --json` prints
+  `host_table: {placement, host_bytes, ram_short, pin_limit_bytes}`.
 
 ## State contract (speculation and prefix reuse)
 

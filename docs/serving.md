@@ -149,7 +149,7 @@ automatically, and the startup log states each choice (`context | ...`, `capacit
 | `--activations exact\|fast\|int8` | chosen (`fast`) | `exact` makes answers independent of load, but is slower; `int8` is for Qwen models (other families refuse it). Omitted, the configuration choice picks it (`fast` unless `exact` costs little) |
 | `--spec mtp\|dflash\|dflash2\|auto\|none` | `auto` | speculative decoding backend; keep `auto` unless you measured better ([below](#speculative-decoding)) |
 | `--with-drafters` | off: a GGUF hub model's separate drafter is fetched only when the automatic choice drafts with it on this GPU | always fetch and convert a GGUF model's separate drafters (DFlash, DFlash2), and fail the start if one cannot be attached; a model's own MTP block (Qwen4's, for one) needs no flag |
-| `--host-table auto\|device\|host` | `auto` | where a model's host table lives (today Qwen4's 11.5 GB engram table): `auto` keeps it in GPU memory when a 32K context still fits beside it, else in pinned system RAM the GPU reads over PCIe |
+| `--host-table auto\|device\|host` | `auto` | where a model's host table lives (today Qwen4's 11.5 GB engram table): `auto` keeps it in GPU memory when a 32K context still fits beside it, else in pinned system RAM the GPU reads over PCIe; when the RAM this machine can pin now is short of the table, `auto` keeps it on the GPU at a shorter context, or `--plan` says `host_ram_short` |
 | `--draft-tokens N` | profile's depth, else 3 (MTP) or 7 (DFlash) | draft depth, `1..15` |
 | `--vision` | off | accept image input (Qwen3.5, 3.6, 3.8, Gemma 4 26B-A4B and 31B) and video input (Qwen); a GGUF needs its `mmproj` file beside it |
 | `--default-max-tokens N` | `8192` | output limit when the request gives none |
@@ -425,9 +425,10 @@ Notes that often matter:
   It shrinks by itself on a smaller machine; `--host-kv-mib` and `--host-state-slots` set it
   (an explicit size the host cannot pin refuses the start). A host table comes first: Qwen4's
   engram table, 11.5 GB in the GGUF (21.8 GB in NInferno's own FP8 conversions), is pinned whole
-  when it lives in RAM (`--host-table`), at load, after the download and conversion. No RAM check
-  comes before that pin: a refused pin stops the start (`cudaMallocHost failed`), a granted one on
-  a host short of RAM may make it swap or stall
+  when it lives in RAM (`--host-table`), at load, after the download and conversion. The plan
+  checks it against the RAM this machine can pin now: short, `auto` keeps the table on the GPU at
+  whatever context fits there, and a start that can only place it in RAM is refused before the
+  download with the numbers (`--plan`: `host_ram_short`); the start checks again before it pins
   ([#1373](https://github.com/Brontir/NInferno/issues/1373)). For Qwen4
   from the GGUF, 32 GB of RAM is the recommended minimum
   ([Qwen4](../README.md#qwen4-35b-a3b)).
