@@ -1727,30 +1727,61 @@ std::map<std::string, std::optional<std::uint32_t>>& tail_calls_counted() {
 // GGUF counted any.
 std::optional<std::uint32_t> prompt_tail_calls_of_frontend(const convert::GgufFile& head);
 
-// The same counts by the GGUF metadata the rebuild reads (every tokenizer key and the
-// architecture, convert::gguf_frontend_resources): the rebuild itself is what a plan of a
-// repository's every quantization repeated (#1400: 13-20 % of a --plan), the metadata is one.
+// The same counts by the GGUF metadata the count depends on (every tokenizer key and the
+// architecture: the files convert::gguf_frontend_resources rebuilds from it; its sampling defaults
+// it also reads never reach the count): the rebuild itself is what a plan of a repository's every
+// quantization repeated (#1400: 13-20 % of a --plan), the metadata is one.
 std::map<std::string, std::optional<std::uint32_t>>& gguf_tail_calls_counted() {
     static std::map<std::string, std::optional<std::uint32_t>> counted;
     return counted;
+}
+
+// Raised by set_prompt_tail_calls_files_source: a count made with the reader before it is dropped.
+std::uint64_t& tail_calls_generation() {
+    static std::uint64_t generation = 0;
+    return generation;
+}
+
+// A metadata value's bytes as they are: a GGUF's strings need not be UTF-8 (raw-byte vocabularies),
+// which Json::dump() refuses; strings length-prefixed, so no two values share a spelling.
+void append_metadata(std::string& out, const nlohmann::json& value) {
+    if (value.is_string()) {
+        const auto& text = value.get_ref<const std::string&>();
+        out += std::to_string(text.size());
+        out += ':';
+        out += text;
+    } else if (value.is_array()) {
+        out += '[';
+        for (const auto& item : value) { append_metadata(out, item); }
+        out += ']';
+    } else if (value.is_object()) {
+        out += '{';
+        for (const auto& [key, item] : value.items()) {
+            append_metadata(out, key);
+            append_metadata(out, item);
+        }
+        out += '}';
+    } else {
+        out += value.dump();
+    }
 }
 
 std::string gguf_frontend_identity(const convert::GgufFile& head) {
     std::string keys;
     for (const auto& [key, value] : head.metadata.items()) {
         if (key.rfind("tokenizer.", 0) != 0 && key != "general.architecture") { continue; }
-        keys += key;
-        keys += '=';
-        keys += value.dump();
-        keys += '\n';
+        append_metadata(keys, key);
+        append_metadata(keys, value);
     }
     return sha256_hex(keys);
 }
 
 std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head) {
+    std::uint64_t generation = 0;
     {
         std::lock_guard lock(tail_calls_mutex());
         if (!prompt_tail_calls_files_source()) { return std::nullopt; }
+        generation = tail_calls_generation();
     }
     if (head.find("tokenizer.ggml.tokens") == nullptr) { return std::nullopt; }
     const std::string identity = gguf_frontend_identity(head);
@@ -1763,7 +1794,7 @@ std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& 
     }
     const std::optional<std::uint32_t> calls = prompt_tail_calls_of_frontend(head);
     std::lock_guard lock(tail_calls_mutex());
-    gguf_tail_calls_counted()[identity] = calls;
+    if (tail_calls_generation() == generation) { gguf_tail_calls_counted()[identity] = calls; }
     return calls;
 }
 
@@ -1799,6 +1830,7 @@ void set_prompt_tail_calls_files_source(PromptTailCallsFilesSource source) {
     prompt_tail_calls_files_source() = std::move(source);
     tail_calls_counted().clear();
     gguf_tail_calls_counted().clear();
+    ++tail_calls_generation();
 }
 
 namespace {

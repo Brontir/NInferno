@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <cstdio>
 #include <functional>
 #include <iomanip>
 #include <map>
@@ -1512,24 +1511,22 @@ double prefill_attention_tiled_seconds(const ModelFacts& model, const CardFacts&
     // clock, bytes and generation, the codec, the prompt and the chunk), priced per candidate and
     // context a choice weighs: half of a --plan's time walked the same prompts' chunks again
     // (#1400). Computed once per key and thread; the key holds every input exactly.
-    char key[512];
-    std::snprintf(
-        key, sizeof key, "%s|%a|%a|%a|%a|%a|%d|%a|%a|%a|%.*s|%a|%d|%a|%u", model.family.c_str(),
-        static_cast<double>(model.full_layers), static_cast<double>(model.full_head_dim),
-        static_cast<double>(model.sliding_attention_width),
-        static_cast<double>(model.full_attention_width), static_cast<double>(model.full_kv_heads),
-        static_cast<int>(card.sms), static_cast<double>(card.clock_hz),
-        static_cast<double>(card.dram_bytes_per_s), static_cast<double>(card.l2_bytes),
-        static_cast<int>(generation_of(card).size()), generation_of(card).data(),
-        peak(card, Route::Bf16), static_cast<int>(kv), prompt, chunk);
-
+    std::ostringstream spelled;
+    spelled << std::hexfloat << model.family.size() << ':' << model.family << '|'
+            << static_cast<double>(model.full_layers) << '|' << model.full_head_dim << '|'
+            << model.sliding_attention_width << '|' << model.full_attention_width << '|'
+            << model.full_kv_heads << '|' << card.sms << '|' << card.clock_hz << '|'
+            << card.dram_bytes_per_s << '|' << card.l2_bytes << '|' << generation_of(card) << '|'
+            << peak(card, Route::Bf16) << '|' << static_cast<int>(kv) << '|' << prompt << '|'
+            << chunk;
+    const std::string key = spelled.str();
     struct Priced {
         double seconds;
         bool transferred;
     };
 
     thread_local std::map<std::string, Priced, std::less<>> priced;
-    if (const auto it = priced.find(std::string_view(key)); it != priced.end()) {
+    if (const auto it = priced.find(key); it != priced.end()) {
         if (transferred != nullptr && it->second.transferred) { *transferred = true; }
         return it->second.seconds;
     }
@@ -1537,7 +1534,7 @@ double prefill_attention_tiled_seconds(const ModelFacts& model, const CardFacts&
     const double seconds =
         prefill_attention_tiled_seconds_now(model, card, kv, prompt, chunk, &moved);
     if (priced.size() >= 4096) { priced.clear(); }
-    priced.emplace(std::string(key), Priced{seconds, moved});
+    priced.emplace(key, Priced{seconds, moved});
     if (transferred != nullptr && moved) { *transferred = true; }
     return seconds;
 }
