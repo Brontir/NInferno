@@ -432,8 +432,6 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
 GenerationService::GenerationService(ServeOptions options, StartupObserver startup_observer)
     : options_(std::move(options)) {
     ninferno::EngineOptions engine_options = engine_options_of(options_);
-    // A host table (Qwen4's engram) where the plan places it at this card's free memory now.
-    engine_options.host_table = product::plan_host_table(engine_options);
     // A tune named by --spec-profile serves or the server does not start (whatever --spec says).
     product::require_named_tune(options_.artifact_path, options_.device, options_.spec_profile);
     // An explicit --spec without --drafter drafts with the drafter that came with the model.
@@ -508,6 +506,9 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         served_speculation_->engine.draft_width = speculative.draft_width;
     };
     bound_load(engine_options.speculative);
+    // A host table (Qwen4's engram) where the plan places it at this card's free memory now, for
+    // the speculation the server runs (its MTP block, proposal head and their workspace, #1386).
+    engine_options.host_table               = product::plan_host_table(engine_options);
     engine_options.startup_observer         = std::move(startup_observer);
     // The --plan dry run stops here: the ladder of the first Engine the server would build.
     if (options_.plan_only) {
