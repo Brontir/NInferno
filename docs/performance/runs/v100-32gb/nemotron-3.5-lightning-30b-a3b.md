@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 88.7 tok/s:
+One stream, 168 tok/s:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 134 tok/s over all streams:
+8 concurrent chats, 329 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8
@@ -22,13 +22,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | mtp ×3 | auto | fast | 1,007 | 89.1 | 88.7 | 108 | 132 | 2026-10-20 |
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | off | auto | fast | 1,275 | 67.7 | 83.9 | 132 | 134 | 2026-10-20 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16) | fast | 2,061 | 172 | 168 | 291 | 323 | 2026-12-05 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 3,159 | 136 | 159 | 296 | 329 | 2026-12-05 |
 
 ## Measurement
 
-- Tesla V100-SXM2-32GB: driver 580.159.03, CUDA 13.0, power limit 250 W.
-- NInferno 0.1.0.
+- Tesla V100-SXM2-32GB: driver 580.65.06, CUDA 13.0, power limit 300 W.
+- NInferno 0.1.0-beta.2.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

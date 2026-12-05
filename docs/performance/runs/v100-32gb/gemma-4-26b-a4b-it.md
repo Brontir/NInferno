@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 106 tok/s:
+One stream, 196 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 141 tok/s over all streams:
+4 concurrent chats, 308 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4
 ```
 
 ## Every setting measured
@@ -22,13 +22,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto | fast | 861 | 90.6 | 106 | 133 | 141 | 2026-10-20 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto | fast | 862 | 69.7 | 78.0 | 123 | 132 | 2026-10-20 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16) | fast | 2,311 | 164 | 196 | 308 | 306 | 2026-12-05 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 2,309 | 102 | 129 | 258 | 307 | 2026-12-05 |
 
 ## Measurement
 
-- Tesla V100-SXM2-32GB: driver 580.159.03, CUDA 13.0, power limit 250 W.
-- NInferno 0.1.0.
+- Tesla V100-SXM2-32GB: driver 580.65.06, CUDA 13.0, power limit 300 W.
+- NInferno 0.1.0-beta.2.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 38.9 tok/s:
+One stream, 71.7 tok/s:
 
 ```bash
-ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --spec none
+ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 115 tok/s over all streams:
+8 concurrent chats, 179 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8
@@ -22,13 +22,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto | fast | 551 | 29.0 | 35.8 | 54.7 | 112 | 2026-10-20 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto | fast | 552 | 29.9 | 38.9 | 97.1 | 115 | 2026-10-20 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×3 | auto (bf16) | fast | 915 | 72.7 | 71.7 | 130 | 178 | 2026-12-05 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 920 | 39.4 | 43.6 | 132 | 179 | 2026-12-05 |
 
 ## Measurement
 
-- Tesla V100-SXM2-32GB: driver 580.159.03, CUDA 13.0, power limit 250 W.
-- NInferno 0.1.0.
+- Tesla V100-SXM2-32GB: driver 580.65.06, CUDA 13.0, power limit 300 W.
+- NInferno 0.1.0-beta.2.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

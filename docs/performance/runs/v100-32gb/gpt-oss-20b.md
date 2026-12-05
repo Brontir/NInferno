@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 93.6 tok/s:
+One stream, 145 tok/s:
 
 ```bash
 ninferno-serve openai/gpt-oss-20b --spec none
 ```
 
-8 concurrent chats, 188 tok/s over all streams:
+8 concurrent chats, 278 tok/s over all streams:
 
 ```bash
-ninferno-serve openai/gpt-oss-20b --spec none --max-concurrency 8
+ninferno-serve openai/gpt-oss-20b --with-drafters --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,13 +22,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `openai/gpt-oss-20b` | dflash ×7 | auto | fast | 995 | 52.2 | 85.1 | 132 | 187 | 2026-10-20 |
-| `openai/gpt-oss-20b` | off | auto | fast | 1,000 | 68.2 | 93.6 | 171 | 188 | 2026-10-20 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (bf16) | fast | 3,181 | 66.5 | 106 | 258 | 278 | 2026-12-05 |
+| `openai/gpt-oss-20b` | off | auto (bf16) | fast | 3,222 | 126 | 145 | 259 | 278 | 2026-12-05 |
 
 ## Measurement
 
-- Tesla V100-SXM2-32GB: driver 580.159.03, CUDA 13.0, power limit 250 W.
-- NInferno 0.1.0.
+- Tesla V100-SXM2-32GB: driver 580.65.06, CUDA 13.0, power limit 300 W.
+- NInferno 0.1.0-beta.2.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
