@@ -272,6 +272,17 @@ bool r8_prequantized_takes(Route route, QType qtype, std::int32_t k, std::int32_
 }
 
 // FUSION-SITE: r8_prequantized
+Route a16_route(const Weight& w, const CallLayout& call) {
+    const Problem problem{w.qtype, LinearPolicy::A16Only, call.rows, w.k, call.epilogue};
+    Route r{Family::RegisterMma,
+            static_cast<std::uint8_t>(heuristic_rmma(problem, call.tokens, false))};
+    if (!call.x_aligned16 || (w.k % k_multiple(codec_of(w))) != 0 ||
+        !route_admits(r, w, LinearPolicy::A16Only)) {
+        r = Route{Family::Scalar, 0};
+    }
+    return r;
+}
+
 ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call) {
     ResolvedRoute out{.asked = asked, .executed = asked};
     Route& route      = out.executed;
@@ -284,16 +295,7 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
     // The A16 route a call another family cannot take runs: the register MMA (on Volta the HMMA
     // kernel where it takes the call, volta_hmma_takes), the scalar kernel only where that cannot
     // read x or the weight (x off 16 bytes, K off its step, a tile the build lacks for the codec).
-    const auto a16 = [&] {
-        const Problem problem{w.qtype, LinearPolicy::A16Only, call.rows, w.k, call.epilogue};
-        Route r{Family::RegisterMma,
-                static_cast<std::uint8_t>(heuristic_rmma(problem, call.tokens, false))};
-        if (!x16 || (w.k % k_multiple(codec_of(w))) != 0 ||
-            !route_admits(r, w, LinearPolicy::A16Only)) {
-            r = Route{Family::Scalar, 0};
-        }
-        return r;
-    };
+    const auto a16 = [&] { return a16_route(w, call); };
     if (!x16 && route.family == Family::RegisterMma)
         demote(Route{Family::Scalar, 0}, Demotion::Alignment);
     if (route.family == Family::TiledMma && !staged)
