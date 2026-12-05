@@ -5,6 +5,7 @@
 // the speculation report follows the start's order. CPU, no network, no GPU.
 
 #include "artifact/formats.h"
+#include "convert/cache.h"
 #include "convert/drafters.h"
 #include "core/device_class.h"
 #include "core/weight_view.h"
@@ -2158,6 +2159,20 @@ void test_cached_quants() {
     pr::tables_of_cached(listing, cached);
     check(listing.front().table && listing.front().table->tensor_bytes == (4ULL << 30),
           "an unreadable file here leaves the row's table as it was");
+    // A conversion beside the snapshot's GGUF in its .ninferno-cache and its epoch's directory
+    // (convert::kCacheEpoch, #1398), the GGUF gone: the epoch's, whichever the walk meets first.
+    {
+        const auto beside = snap / ".ninferno-cache";
+        const auto epoch =
+            ninferno::convert::local_conversion_dir(beside, ninferno::convert::kCacheEpoch);
+        fs::create_directories(epoch);
+        std::ofstream(beside / "Model-Q5_K_M.r1.ninferno") << "legacy";
+        std::ofstream(epoch / "Model-Q5_K_M.r1.ninferno") << "epoch";
+        const auto both = pr::cached_quants(root, "huggingface", "org/Model-GGUF", "");
+        check(both.contains("Q5_K_M") && both.at("Q5_K_M") == epoch / "Model-Q5_K_M.r1.ninferno",
+              "of a legacy and an epoch's conversion, the epoch's");
+        fs::remove_all(beside);
+    }
     // The snapshot removed, its conversion kept (<repo>/ninferno/<commit>/): no complete artifact
     // in this fixture, so none is served.
     fs::remove_all(repo / "snapshots");
@@ -2165,6 +2180,19 @@ void test_cached_quants() {
     std::ofstream(repo / "ninferno" / commit / "Model-Q4_K_M.r1.ninferno") << "partial";
     check(pr::cached_quants(root, "huggingface", "org/Model-GGUF", "").empty(),
           "an incomplete conversion is not served");
+    // Complete in the legacy tree and in the epoch's: the epoch's.
+    {
+        const auto epoch =
+            ninferno::convert::hub_conversion_root(repo, ninferno::convert::kCacheEpoch) / commit;
+        fs::create_directories(epoch);
+        for (const auto& dir : {repo / "ninferno" / commit, epoch}) {
+            std::ofstream(dir / "Model-Q4_K_M.r1.ninferno.conversion.json") << "{}";
+        }
+        std::ofstream(epoch / "Model-Q4_K_M.r1.ninferno") << "epoch";
+        const auto kept = pr::cached_quants(root, "huggingface", "org/Model-GGUF", "");
+        check(kept.size() == 1 && kept.at("Q4_K_M") == epoch / "Model-Q4_K_M.r1.ninferno",
+              "a kept conversion in both trees: the epoch's");
+    }
     fs::remove_all(root);
 }
 

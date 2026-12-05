@@ -2334,20 +2334,26 @@ bool records_component(const std::filesystem::path& artifact, const std::string&
 // Whether an artifact of `recipe` was converted from a checkpoint directory: cache.cpp's
 // <dir>/.ninferno-cache/[vision.]<recipe>.ninferno (or the same names in NInferno's own cache where
 // the directory cannot be written, artifact_cache_dirs), or acquire.cpp's beside a hub snapshot,
-// <repo>/ninferno/<commit>/model[.vision].<recipe>.ninferno; with `mtp`, one whose report
-// records the checkpoint's MTP layers among its components.
+// <repo>/ninferno/<commit>/model[.vision].<recipe>.ninferno; in any epoch's directory of either
+// (local_conversion_dirs, hub_conversion_roots); with `mtp`, one whose report records the
+// checkpoint's MTP layers among its components.
 bool converted(const std::filesystem::path& checkpoint, const std::string& recipe,
                bool mtp = false) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const ArtifactCacheDirs dirs = artifact_cache_dirs(checkpoint);
-    const auto hub = checkpoint.parent_path().parent_path() / "ninferno" / checkpoint.filename();
-    std::vector<fs::path> paths = {hub / ("model." + recipe + ".ninferno"),
-                                   hub / ("model.vision." + recipe + ".ninferno")};
+    std::vector<fs::path> paths;
+    for (const auto& root : hub_conversion_roots(checkpoint.parent_path().parent_path())) {
+        const auto hub = root / checkpoint.filename();
+        paths.push_back(hub / ("model." + recipe + ".ninferno"));
+        paths.push_back(hub / ("model.vision." + recipe + ".ninferno"));
+    }
     for (const fs::path& cache : {dirs.beside, dirs.own}) {
         if (cache.empty()) { continue; }
-        paths.push_back(cache / (recipe + ".ninferno"));
-        paths.push_back(cache / ("vision." + recipe + ".ninferno"));
+        for (const auto& dir : local_conversion_dirs(cache)) {
+            paths.push_back(dir / (recipe + ".ninferno"));
+            paths.push_back(dir / ("vision." + recipe + ".ninferno"));
+        }
     }
     for (const auto& path : paths) {
         if (fs::exists(path, ec) && (!mtp || records_component(path, "mtp"))) { return true; }

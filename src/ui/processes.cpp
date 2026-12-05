@@ -144,13 +144,33 @@ nlohmann::json ProcessInfo::to_json() const {
 
 ProcessPool::ProcessPool(std::size_t log_lines) : log_lines_(log_lines) {}
 
-ProcessPool::~ProcessPool() {
-    std::vector<std::uint64_t> ids;
-    {
-        std::lock_guard lock(mutex_);
-        for (const auto& [id, child] : children_) { ids.push_back(id); }
+void ProcessPool::close_and_stop_all(std::chrono::milliseconds grace) {
+    // A start() past its closed_ check registers its child after it spawned: collected again
+    // until none is new (only starts already under way can add one once closed_ is set).
+    std::set<std::uint64_t> handled;
+    for (;;) {
+        std::vector<std::uint64_t> ids;
+        {
+            std::lock_guard lock(mutex_);
+            closed_ = true;
+            for (const auto& [id, child] : children_) {
+                if (!handled.contains(id)) { ids.push_back(id); }
+            }
+        }
+        if (ids.empty()) { break; }
+        // At once: a shutdown waits for the slowest child's grace, not for their sum.
+        std::vector<std::thread> stoppers;
+        stoppers.reserve(ids.size());
+        for (const auto id : ids) {
+            handled.insert(id);
+            stoppers.emplace_back([this, id, grace] { stop(id, grace); });
+        }
+        for (auto& stopper : stoppers) { stopper.join(); }
     }
-    for (const auto id : ids) { stop(id, std::chrono::seconds(5)); }
+}
+
+ProcessPool::~ProcessPool() {
+    close_and_stop_all(std::chrono::seconds(5));
     std::lock_guard lock(mutex_);
     for (auto& [id, child] : children_) {
         if (child->reader.joinable()) { child->reader.join(); }
@@ -165,6 +185,10 @@ ProcessPool::Child::~Child() {
 
 std::uint64_t ProcessPool::start(LaunchSpec spec) {
     if (spec.argv.empty()) { throw std::runtime_error("empty command"); }
+    {
+        std::lock_guard lock(mutex_);
+        if (closed_) { throw std::runtime_error("shutting down: nothing more is started"); }
+    }
     std::wstring command;
     for (const auto& arg : spec.argv) {
         command +=
@@ -310,7 +334,10 @@ bool ProcessPool::stop(std::uint64_t id, std::chrono::milliseconds grace) {
     for (;;) {
         {
             std::lock_guard lock(mutex_);
-            const auto& info = children_.at(id)->info;
+            // Forgotten meanwhile (forget: its log was read, so it had ended): stopped.
+            const auto it = children_.find(id);
+            if (it == children_.end()) { return true; }
+            const auto& info = it->second->info;
             if (info.state == "exited" || info.state == "failed") { return true; }
         }
         if (std::chrono::steady_clock::now() >= deadline) { break; }
@@ -322,6 +349,10 @@ bool ProcessPool::stop(std::uint64_t id, std::chrono::milliseconds grace) {
 #else
 std::uint64_t ProcessPool::start(LaunchSpec spec) {
     if (spec.argv.empty()) { throw std::runtime_error("empty command"); }
+    {
+        std::lock_guard lock(mutex_);
+        if (closed_) { throw std::runtime_error("shutting down: nothing more is started"); }
+    }
     int pipe_fds[2];
     if (::pipe2(pipe_fds, O_CLOEXEC) != 0) {
         throw std::runtime_error(std::string("pipe: ") + std::strerror(errno));
@@ -441,7 +472,10 @@ bool ProcessPool::stop(std::uint64_t id, std::chrono::milliseconds grace) {
     for (;;) {
         {
             std::lock_guard lock(mutex_);
-            const auto& info = children_.at(id)->info;
+            // Forgotten meanwhile (forget: its log was read, so it had ended): stopped.
+            const auto it = children_.find(id);
+            if (it == children_.end()) { return true; }
+            const auto& info = it->second->info;
             if (info.state == "exited" || info.state == "failed") { return true; }
         }
         if (std::chrono::steady_clock::now() >= deadline) { break; }

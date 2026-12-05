@@ -503,8 +503,12 @@ std::optional<ConvertedName> converted_name(const fs::path& artifact) {
     return out;
 }
 
-std::optional<fs::path> converted_artifact(const fs::path& commit_dir, const std::string& quant,
-                                           const std::string& recipe) {
+namespace {
+
+// The complete conversions in `commit_dir` converted_artifact chooses from: those matching `quant`
+// and `recipe`, narrowed to the one whose own label `quant` is where it is part of another's.
+std::vector<fs::path> converted_matches(const fs::path& commit_dir, const std::string& quant,
+                                        const std::string& recipe) {
     const int width = quant_width_tag(quant);
     std::vector<std::pair<fs::path, ConvertedName>> found;
     std::error_code ec;
@@ -529,8 +533,18 @@ std::optional<fs::path> converted_artifact(const fs::path& commit_dir, const std
         }
         if (exact.size() == 1) { found = exact; }
     }
+    std::vector<fs::path> out;
+    for (const auto& f : found) { out.push_back(f.first); }
+    return out;
+}
+
+} // namespace
+
+std::optional<fs::path> converted_artifact(const fs::path& commit_dir, const std::string& quant,
+                                           const std::string& recipe) {
+    const auto found = converted_matches(commit_dir, quant, recipe);
     if (found.size() != 1) { return std::nullopt; }
-    return found.front().first;
+    return found.front();
 }
 
 // The commit a kept conversion belongs to: its directory's name, or its parent's for one in
@@ -549,8 +563,22 @@ std::optional<fs::path> kept_artifact(const fs::path& cache, const std::string& 
     if (!commit) { return std::nullopt; }
     std::error_code ec;
     if (fs::exists(root / "snapshots" / *commit, ec)) { return std::nullopt; } // the usual path
-    return converted_artifact(conversion_directory(root / "ninferno" / *commit, key), quant,
-                              recipe);
+    return commit_conversion(root, *commit, key, quant, recipe);
+}
+
+std::optional<fs::path> commit_conversion(const fs::path& repo_dir, const std::string& commit,
+                                          const std::string& key, const std::string& quant,
+                                          const std::string& recipe) {
+    // The newest epoch's directory with a match decides: several there (an ambiguous label) are
+    // refused as in one directory, never resolved by an older tree's copy.
+    for (const auto& root : hub_conversion_roots(repo_dir)) {
+        const auto found =
+            converted_matches(conversion_directory(root / commit, key), quant, recipe);
+        if (found.empty()) { continue; }
+        if (found.size() != 1) { return std::nullopt; }
+        return found.front();
+    }
+    return std::nullopt;
 }
 
 namespace {
@@ -594,18 +622,22 @@ std::optional<fs::path> cached_conversion_with_drafters(const fs::path& cache,
     std::error_code gone;
     const bool download = fs::exists(root / "snapshots" / *commit, gone);
     // Complete conversions of exactly this label, the recipe and the --vision kind the start
-    // converts ([0] text, [1] --vision), each with whether the start serves it with drafters.
+    // converts ([0] text, [1] --vision), each with whether the start serves it with drafters: of
+    // the newest epoch's directory of the commit that holds one (hub_conversion_roots).
     std::vector<std::pair<fs::path, bool>> found[2];
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(root / "ninferno" / *commit, ec)) {
-        const auto path = entry.path();
-        const auto name = converted_name(path);
-        if (!name || !complete(path, false) || (!recipe.empty() && name->recipe != recipe) ||
-            ascii_lower(name->label) != ascii_lower(quant)) {
-            continue;
+    for (const auto& conversions : hub_conversion_roots(root)) {
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(conversions / *commit, ec)) {
+            const auto path = entry.path();
+            const auto name = converted_name(path);
+            if (!name || !complete(path, false) || (!recipe.empty() && name->recipe != recipe) ||
+                ascii_lower(name->label) != ascii_lower(quant)) {
+                continue;
+            }
+            found[name->vision].emplace_back(path, (!download || cache_serves(path)) &&
+                                                       conversion_carries_drafters(path));
         }
-        found[name->vision].emplace_back(
-            path, (!download || cache_serves(path)) && conversion_carries_drafters(path));
+        if (!found[0].empty() || !found[1].empty()) { break; }
     }
     auto& kept = found[vision && !found[1].empty() ? 1 : 0];
     if (kept.empty() ||
@@ -644,26 +676,29 @@ std::string conversions_stamp(const fs::path& cache, const std::string& repo) {
          !ec && it != fs::directory_iterator(); it.increment(ec)) {
         out += "snapshot " + it->path().filename().string() + ";";
     }
-    ec.clear();
-    for (auto it = fs::recursive_directory_iterator(root / "ninferno", ec);
-         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        std::error_code e;
-        if (!it->is_regular_file(e)) { continue; }
-        out += it->path().filename().string() + ":" + std::to_string(it->file_size(e)) + ":" +
-               std::to_string(it->last_write_time(e).time_since_epoch().count()) + ";";
-        if (!it->path().filename().string().ends_with(".speculation.json")) { continue; }
-        const auto manifest = spec::read_manifest(it->path());
-        if (!manifest) { continue; }
-        for (const auto& d : manifest->drafters) {
-            if (d.artifact.empty()) { continue; }
-            std::error_code gone;
-            const auto size = fs::file_size(d.artifact, gone);
-            out += d.artifact + (gone ? std::string(":gone")
-                                      : ":" + std::to_string(size) + ":" +
-                                            std::to_string(fs::last_write_time(d.artifact, gone)
-                                                               .time_since_epoch()
-                                                               .count())) +
-                   ";";
+    for (const auto& conversions : hub_conversion_roots(root)) {
+        ec.clear();
+        for (auto it = fs::recursive_directory_iterator(conversions, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            std::error_code e;
+            if (!it->is_regular_file(e)) { continue; }
+            out += it->path().filename().string() + ":" + std::to_string(it->file_size(e)) + ":" +
+                   std::to_string(it->last_write_time(e).time_since_epoch().count()) + ";";
+            if (!it->path().filename().string().ends_with(".speculation.json")) { continue; }
+            const auto manifest = spec::read_manifest(it->path());
+            if (!manifest) { continue; }
+            for (const auto& d : manifest->drafters) {
+                if (d.artifact.empty()) { continue; }
+                std::error_code gone;
+                const auto size = fs::file_size(d.artifact, gone);
+                out += d.artifact +
+                       (gone ? std::string(":gone")
+                             : ":" + std::to_string(size) + ":" +
+                                   std::to_string(fs::last_write_time(d.artifact, gone)
+                                                      .time_since_epoch()
+                                                      .count())) +
+                       ";";
+            }
         }
     }
     return std::to_string(std::hash<std::string>{}(out));
@@ -911,6 +946,13 @@ fs::path conversion_directory(const fs::path& commit_dir, const std::string& key
     return key.empty() ? commit_dir : commit_dir / ("options-" + key);
 }
 
+fs::path conversion_home(const FetchResult& fetched) {
+    const int epoch = conversion_epoch(fetched.model);
+    if (fetched.commit.empty()) { return local_conversion_dir(fetched.snapshot, epoch); }
+    return hub_conversion_root(fetched.snapshot.parent_path().parent_path(), epoch) /
+           fetched.commit;
+}
+
 AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
     AcquiredModel out;
     // MovedRef::Refetch: the old conversion goes once the new commit's artifact is there: the
@@ -1007,7 +1049,9 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                 }
             }
             if (!held_commit.empty() && revision != held_commit) {
-                const fs::path commit_dir = repo_dir / "ninferno" / held_commit;
+                // The record of an accepted move is the commit's, in its legacy directory, whatever
+                // epoch's directory holds its conversion (hub_conversion_roots).
+                const fs::path commit_dir = hub_conversion_root(repo_dir, 0) / held_commit;
                 std::optional<std::string> now;
                 bool checked = false;
                 try {
@@ -1076,11 +1120,10 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                                 }
                                 const std::string written_key =
                                     content_options_key(as_written, nullptr, written_context);
-                                if (auto old =
-                                        !chosen ? std::nullopt
-                                                : converted_artifact(
-                                                      conversion_directory(commit_dir, written_key),
-                                                      quant, convert_options.recipe)) {
+                                if (auto old = !chosen ? std::nullopt
+                                                       : commit_conversion(
+                                                             repo_dir, held_commit, written_key,
+                                                             quant, convert_options.recipe)) {
                                     replaced.artifact = *old;
                                 }
                             }
@@ -1132,12 +1175,20 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                                  " (converted earlier; its download was removed)");
                 // cache_current stamps a current one, so only a defective artifact's report
                 // is read on every start.
+                // One its revision rules would convert again is served as it is, said once a start.
                 if (!cache_current(*kept) && unquantized_drafter_attention(*kept)) {
                     say(options, "warning: this cached artifact predates conversion revision " +
                                      std::to_string(kCacheRevision) +
                                      " (its DFlash drafter is BF16: it runs the generic "
                                      "projections, slower than Q8), and its download is gone: "
                                      "delete " +
+                                     kept->string() + " or fetch the model again");
+                } else if (!cache_serves(*kept)) {
+                    say(options, "warning: this cached artifact is conversion revision " +
+                                     std::to_string(cached_revision(*kept)) +
+                                     ", older than this NInferno's rules serve (revision " +
+                                     std::to_string(kCacheRevision) +
+                                     "), and its download is gone: served as it is; delete " +
                                      kept->string() + " or fetch the model again");
                 }
                 // Its separate drafters planned from another registry, or one failed: planned
@@ -1262,11 +1313,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
     // Beside the hub cache's snapshots, per commit (a URL: beside the file); the file is named
     // <model stem>.<recipe>.ninferno once the recipe is known.
     const bool default_out = convert_options.out.empty();
-    const auto directory =
-        conversion_directory(fetched.commit.empty() ? fetched.snapshot
-                                                    : fetched.snapshot.parent_path().parent_path() /
-                                                          "ninferno" / fetched.commit,
-                             variant_key);
+    const auto directory   = conversion_directory(conversion_home(fetched), variant_key);
     const std::string stem = fs::is_regular_file(fetched.model) ? fetched.model.stem().string()
                                                                 : std::string("model");
     RecipeChoice choice;
