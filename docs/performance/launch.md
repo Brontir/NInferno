@@ -59,9 +59,9 @@ The fastest measured command for each model on each GPU, by workload: one chat a
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters` | 44.1 |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 97.2<sup>8</sup> |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 43.4 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3` | 54.3 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 108<sup>8</sup> |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-context 32768` | 61.1 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3` | 54.3 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 108<sup>8</sup> |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-context 32768` | 61.1 |
 
 ## Qwen3.6-35B-A3B
 
@@ -117,9 +117,9 @@ The fastest measured command for each model on each GPU, by workload: one chat a
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 57.6 |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 4` | 73.9<sup>4</sup> |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 43.1 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 63.7 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-concurrency 4` | 110<sup>4</sup> |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 51.7 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 63.7 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-concurrency 4` | 110<sup>4</sup> |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 51.7 |
 
 ## Gemma 4 26B-A4B
 
@@ -152,9 +152,9 @@ The fastest measured command for each model on each GPU, by workload: one chat a
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters` | 106 |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 141<sup>8</sup> |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 90.6 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3` | 170 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 263<sup>8</sup> |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-context 32768` | 142 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3` | 170 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 263<sup>8</sup> |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-context 32768` | 142 |
 
 ## gpt-oss-20b
 
@@ -219,9 +219,9 @@ The fastest measured command for each model on each GPU, by workload: one chat a
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --spec none` | 38.9 |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 115<sup>8</sup> |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --spec none --max-context 32768` | 29.9 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 59.2 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 151<sup>8</sup> |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 60.0 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters` | 59.2 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8` | 151<sup>8</sup> |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 60.0 |
 
 ## Nemotron 3.5 Lightning 30B-A3B
 
@@ -248,9 +248,9 @@ The fastest measured command for each model on each GPU, by workload: one chat a
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters` | 88.7 |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 134<sup>8</sup> |
 | [Tesla&nbsp;V100](gpus/v100-32gb.md "Tesla V100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --max-context 32768` | 89.1 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3` | 146 |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 288<sup>8</sup> |
-| [Quadro](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-context 32768` | 150 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | One chat | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3` | 146 |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Busy server | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8` | 288<sup>8</sup> |
+| [Quadro&nbsp;GV100](gpus/quadro-gv100.md "Quadro GV100 32 GB (GV100, sm_70)") | Long prompt (24K) | `ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3 --max-context 32768` | 150 |
 
 ## Qwen3.5-9B
 

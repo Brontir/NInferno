@@ -14,5 +14,5 @@
   "a100-40gb": {"name": "A100 40 GB", "chip": "GA100", "sm": 80, "vram_gb": 40, "match": ["NVIDIA A100-SXM4-40GB"], "label": ["A100", "40 GB"]},
   "rtx2080ti": {"name": "RTX 2080 Ti", "chip": "TU102", "sm": 75, "vram_gb": 11, "match": ["NVIDIA GeForce RTX 2080 Ti"]},
   "v100-32gb": {"name": "Tesla V100 32 GB", "chip": "GV100", "sm": 70, "vram_gb": 32, "match": ["Tesla V100-SXM2-32GB"], "label": ["Tesla V100", "32 GB"]},
-  "quadro-gv100": {"name": "Quadro GV100", "chip": "GV100", "sm": 70, "vram_gb": 32, "match": ["Quadro GV100"], "label": ["Quadro", "GV100"]}
+  "quadro-gv100": {"name": "Quadro GV100", "chip": "GV100", "sm": 70, "vram_gb": 32, "match": ["Quadro GV100"], "label": ["Quadro GV100", "32 GB"]}
 }
