@@ -266,6 +266,19 @@ struct PlanDrafterGeometry {
     std::vector<std::string> projection_formats;
 };
 
+// Qwen4's mechanisms as the facts read them (product/plan/plan_facts.cpp qwen4_extras: a GGUF
+// header's qwen4exp.* keys, an artifact's or a checkpoint's text config; 0: not read): the
+// hyper-connection streams and their mixers' rank, the QSA indexer's heads, key width, kept keys
+// and compress ratio, the PLE layer's n-gram, heads a gram, table row width and convolution taps
+// (ple_ngram 0: no PLE layer), the MTP blocks. What the dry run sizes Qwen4's context-dependent
+// workspace from where no artifact binds the model (#1386).
+struct PlanQwen4Geometry {
+    std::uint32_t hc_streams = 0, hc_low_rank = 0;
+    std::uint32_t indexer_heads = 0, indexer_key = 0, indexer_top_k = 0, compress_ratio = 0;
+    std::uint32_t ple_ngram = 0, ple_heads_per_ngram = 0, ple_dim = 0, ple_conv_kernel = 0;
+    std::uint32_t mtp_layers = 0;
+};
+
 // The families whose start reads an HF text frontend and whose workspace the start's own planner
 // sizes since #615 W3: the dense decoder (dense_decoder, moe_decoder) and NemotronH. One list for
 // plan_facts.cpp (binds_directory) and plan_workspace.cpp (the query and the tokenizer count).
@@ -323,6 +336,8 @@ struct PlanModelFacts {
     std::uint64_t head_rows   = 0;
     std::uint32_t ple_width   = 0;
     bool ple_known            = false;
+    // Qwen4's mechanisms (qwen4_moe_text; nullopt for any other family or where not read).
+    std::optional<PlanQwen4Geometry> qwen4;
     double params            = 0; // every weight (0: unknown)
     // The weights' elements as a whole GGUF tensor table counts them (0: unknown): the
     // denominator of bits_per_weight, exact where the geometry's parameter count above is an
@@ -401,9 +416,9 @@ struct PlanModelFacts {
     std::string offline_reason;
     models::StateShape state;
     // The parsed directory of the artifact the facts are read from (plan_facts_of_directory, a
-    // Qwen 3.5, dense decoder or NemotronH artifact's), null for any other source: what the
-    // family's workspace query binds the model over, as a start binds it (#615; its payload is
-    // never read). Shared: facts copy.
+    // Qwen 3.5, Qwen4, dense decoder, NemotronH or Inkling 2 artifact's), null for any other
+    // source: what the family's workspace query binds the model over, as a start binds it (#615;
+    // its payload is never read). Shared: facts copy.
     std::shared_ptr<const artifact::Directory> artifact_directory;
     // The ids the artifact's tokenizer makes public (a start's public_token_count: the sampler's
     // domain, the bound of an indexed proposal head), read from its resources when the facts come
@@ -527,10 +542,15 @@ struct PlanRungBytes {
 // bytes, `why` may say what they cover (PlanRungBytes::workspace_basis "start: ..."). The
 // engine registers it (it links the Ops this library does not: register_plan_workspace_queries);
 // unset, the formula stands everywhere.
+// Without bytes, `added` is what the family's start takes beside the formula's route scratch and
+// activations, sized by the start's own functions where the facts carry the geometry they read
+// (Qwen4: its context-dependent terms, models/qwen3_5 qwen4_context_workspace_bytes, #1386); the
+// estimate is then the formula plus it, and `why` says so. 0: none.
 struct PlanWorkspaceAnswer {
     std::optional<std::uint64_t> bytes;
     std::string why;
     std::vector<WorkspaceRegion> regions; // the prefill arena's, where the planner records them
+    std::uint64_t added = 0;
 };
 using PlanWorkspaceQuery = std::function<PlanWorkspaceAnswer(
     const PlanModelFacts& model, const PlanRung& rung, const EngineOptions& options,

@@ -144,6 +144,11 @@ struct Geometry {
     std::uint32_t hc_streams = 0, hc_low_rank = 0, indexer_heads = 0, indexer_key = 0;
     std::uint32_t indexer_ratio = 0; // cells a pooled key covers (compress ratio)
     std::uint32_t ple_conv_rows = 0;
+    // The rest of Qwen4's geometry (runtime::PlanQwen4Geometry): the keys the indexer keeps, the
+    // PLE n-gram, its heads a gram, a table row's width and the convolution's taps (0: no PLE).
+    std::uint32_t indexer_top_k = 0, ple_ngram = 0, ple_heads_per_ngram = 0, ple_dim = 0;
+    std::uint32_t ple_taps = 0;
+    bool qwen4             = false; // qwen4_extras read the source
     // A text config's engram table elements (rows x row width; a Hugging Face config's rows
     // estimated as heads x ngram_vocab_size_base, the per-head ranges' sum within 0.01 %).
     double ple_table_elements = 0;
@@ -183,8 +188,23 @@ void qwen4_extras(Geometry& g, const json& j, const std::string& p, bool gguf) {
     const double taps  = get("ple.conv_kernel", "ple_conv_kernel", "ple_conv_kernel_size");
     const double ngram = get("ple.ngram_size", "ple_ngram_size", "ngram_size");
     g.ple_conv_rows    = ple && taps > 1 && ngram > 0 ? u32((taps - 1) * ngram) : 0;
+    g.qwen4            = true;
+    g.indexer_top_k    = u32(get("attention.indexer.top_k", "index_topk", "indexer_budget"));
+    // Heads a gram: the GGUF's ple.heads_per_ngram, the artifact's ple_heads_per_ngram (the
+    // converters' spelling, convert/qwen4.cpp, gguf_model.cpp), the checkpoint's heads_per_ngram.
+    const double per = get("ple.heads_per_ngram", "ple_heads_per_ngram", "heads_per_ngram");
+    if (ple && ngram > 1 && per > 0) {
+        g.ple_ngram           = u32(ngram);
+        g.ple_heads_per_ngram = u32(per);
+        g.ple_taps            = u32(taps);
+        // A table row's width: the GGUF's embedding_length_per_layer_input, the artifact's
+        // ple_dim, the checkpoint's ple_embed_dim over the heads (the gathered width).
+        g.ple_dim =
+            u32(gguf ? number(j, p + "embedding_length_per_layer_input")
+                     : number(j, "ple_dim", number(j, "ple_embed_dim") / ((ngram - 1) * per)));
+    }
     if (ple && !gguf) {
-        const double heads   = (ngram - 1) * number(j, "heads_per_ngram");
+        const double heads   = (ngram - 1) * per;
         g.ple_table_elements = number(j, "ple_table_rows") > 0
                                    ? number(j, "ple_table_rows") * number(j, "ple_dim")
                                    : (heads > 0 ? heads * number(j, "ngram_vocab_size_base") *
@@ -369,6 +389,19 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
     m.experts_used           = u32(g.experts_used);
     m.ple_width              = u32(g.ple_width);
     m.ple_known              = g.ple_known;
+    if (g.qwen4) {
+        m.qwen4 = runtime::PlanQwen4Geometry{.hc_streams          = g.hc_streams,
+                                             .hc_low_rank         = g.hc_low_rank,
+                                             .indexer_heads       = g.indexer_heads,
+                                             .indexer_key         = g.indexer_key,
+                                             .indexer_top_k       = g.indexer_top_k,
+                                             .compress_ratio      = g.indexer_ratio,
+                                             .ple_ngram           = g.ple_ngram,
+                                             .ple_heads_per_ngram = g.ple_heads_per_ngram,
+                                             .ple_dim             = g.ple_dim,
+                                             .ple_conv_kernel     = g.ple_taps,
+                                             .mtp_layers          = g.mtp ? 1U : 0U};
+    }
     m.weight_bytes           = weight_bytes;
     m.weight_basis           = basis;
     m.offline_reason         = state_of(g, m.state);
@@ -1838,10 +1871,11 @@ namespace {
 PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::string& where);
 
 // The families whose workspace query binds the model over the artifact's directory (#615): Qwen
-// 3.5 (W2), the dense decoder and NemotronH (W3), Inkling 2.
+// 3.5 (W2) and Qwen4 in its Program (#1386: its QSA selection grows with the context), the dense
+// decoder and NemotronH (W3), Inkling 2.
 bool binds_directory(const runtime::PlanModelFacts& model) {
     const std::string& type = model.model_type;
-    return type == "qwen3_5_text" || type == "qwen3_5_moe_text" ||
+    return type == "qwen3_5_text" || type == "qwen3_5_moe_text" || type == "qwen4_moe_text" ||
            runtime::hf_decoder_family(type) || type == "inkling2_text";
 }
 
@@ -2198,14 +2232,18 @@ HostTablePlacement plan_host_table(const EngineOptions& options) {
         return options.host_table;
     }
     try {
-        const artifact::Reader reader(options.artifact_path);
-        const auto text = reader.directory().components.find("text");
-        if (text == reader.directory().components.end() ||
-            text->second.config.value("model_type", std::string()) != "qwen4_moe_text") {
-            return HostTablePlacement::Auto;
+        {
+            const artifact::Reader reader(options.artifact_path);
+            const auto text = reader.directory().components.find("text");
+            if (text == reader.directory().components.end() ||
+                text->second.config.value("model_type", std::string()) != "qwen4_moe_text") {
+                return HostTablePlacement::Auto;
+            }
         }
-        const PlanSourceFacts facts =
-            directory_facts(reader.directory(), options.artifact_path.string());
+        // The artifact's facts with its directory and tokenizer (plan_facts_of_artifact): the dry
+        // run sizes each rung's workspace by the start's own planner, the QSA selection that grows
+        // with the context included (#1386), so the placement is priced as the start will run.
+        const PlanSourceFacts facts = plan_facts_of_artifact(options.artifact_path);
         if (facts.model.host_table_bytes == 0) { return HostTablePlacement::Auto; }
         const runtime::PlanDeviceFacts device =
             plan_device_of_cuda(options.device, true, runtime::plan_automatic_fit(options));

@@ -21,6 +21,10 @@
 //   embedding rows); facts without the directory (a config.json, a GGUF header) or without the
 //   tokenizer's ids keep the formula and say so, as do a --moe-path pin and an indexed proposal
 //   head wider than the tokenizer's ids (the start refuses it).
+// - Qwen4 (#1386, qwen4() below): a converted Qwen4-35B-A3B artifact's dry run sizes the workspace
+//   by the start's planner, equal to prepared_workspace_plan to the byte at three contexts, plain
+//   and under mtp:2+head; the same model from a hub GGUF's header adds Qwen4's context-dependent
+//   terms to the formula, growing exactly as the start's above the crossover.
 // The capacity queries answer for a substituted board (the RTX 5090, the RTX 4060 Ti), and for
 // every target board of gpu_facts.json with every CUDA device hidden from the process (#615 W4:
 // a device read the substitute does not answer throws), the same in either board order.
@@ -38,6 +42,7 @@
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/planning/workspace_plan.h"
+#include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/weight_input.h"
 #include "ops/generic/scratch_lifetime.h"
@@ -56,6 +61,7 @@
 #include <deque>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -287,38 +293,13 @@ private:
 // object with the Uses it reads, each recording the converter's policy for its format, the MTP
 // component and an indexed proposal head of `proposal_rows`, and the text config as the converter
 // writes it (convert/qwen3_5.cpp text_config).
-class DirectoryOf {
-public:
-    DirectoryOf(const qwen::Config& config, const Layout& layout) : c_(config), f_(layout) {}
+// A directory's objects without their payload, in a layout's formats and packing: each object
+// the rows of its members stacked, each member a binding of its row range with the Uses it reads,
+// each Use recording the converter's policy for its format.
+class Objects {
+protected:
+    explicit Objects(const Layout& layout) : f_(layout) {}
 
-    art::Directory build(std::uint32_t proposal_rows) {
-        const std::uint64_t h = c_.text.hidden_size, v = c_.text.vocab_size;
-        const bool moe               = std::holds_alternative<qwen::MoeConfig>(c_.text.ffn);
-        d_.components["text"].config = text_config(moe);
-        d_.components["mtp"].config =
-            art::Json{{"architectures", art::Json::array({moe ? "Qwen3_5MoeMTP" : "Qwen3_5MTP"})}};
-        d_.components["mtp"].target = "text";
-        object(f_.head, h, {{"text/token_embedding", v, {}}});
-        object(f_.head, h, {{"text/output_head", v, {"text/final_hidden", "mtp/final_hidden"}}});
-        direct("text/final_norm", {h});
-        for (std::size_t i = 0; i < c_.text.layer_types.size(); ++i) {
-            block("text/layers/" + std::to_string(i) + "/", c_.text.layer_types[i]);
-        }
-        object(f_.linear, 2 * h, {{"mtp/input_projection", h, {"mtp/stem_input"}}});
-        for (const char* norm : {"mtp/embedding_norm", "mtp/hidden_norm", "mtp/final_norm"}) {
-            direct(norm, {h});
-        }
-        block("mtp/layers/0/", qwen::MixerKind::FullAttention);
-        art::Proposal proposal;
-        proposal.indexed               = true;
-        proposal.rows                  = proposal_rows;
-        d_.components["text"].proposal = proposal;
-        object(f_.head, h, {{"proposal/head", proposal_rows, {"mtp/final_hidden"}}});
-        direct("proposal/token_ids", {proposal_rows}, QType::INT32);
-        return std::move(d_);
-    }
-
-private:
     struct Member {
         std::string name;
         std::uint64_t rows = 0;
@@ -388,6 +369,43 @@ private:
         }
     }
 
+    Layout f_;
+    art::Directory d_;
+    std::uint64_t offset_ = 0;
+};
+
+class DirectoryOf : Objects {
+public:
+    DirectoryOf(const qwen::Config& config, const Layout& layout) : Objects(layout), c_(config) {}
+
+    art::Directory build(std::uint32_t proposal_rows) {
+        const std::uint64_t h = c_.text.hidden_size, v = c_.text.vocab_size;
+        const bool moe               = std::holds_alternative<qwen::MoeConfig>(c_.text.ffn);
+        d_.components["text"].config = text_config(moe);
+        d_.components["mtp"].config =
+            art::Json{{"architectures", art::Json::array({moe ? "Qwen3_5MoeMTP" : "Qwen3_5MTP"})}};
+        d_.components["mtp"].target = "text";
+        object(f_.head, h, {{"text/token_embedding", v, {}}});
+        object(f_.head, h, {{"text/output_head", v, {"text/final_hidden", "mtp/final_hidden"}}});
+        direct("text/final_norm", {h});
+        for (std::size_t i = 0; i < c_.text.layer_types.size(); ++i) {
+            block("text/layers/" + std::to_string(i) + "/", c_.text.layer_types[i]);
+        }
+        object(f_.linear, 2 * h, {{"mtp/input_projection", h, {"mtp/stem_input"}}});
+        for (const char* norm : {"mtp/embedding_norm", "mtp/hidden_norm", "mtp/final_norm"}) {
+            direct(norm, {h});
+        }
+        block("mtp/layers/0/", qwen::MixerKind::FullAttention);
+        art::Proposal proposal;
+        proposal.indexed               = true;
+        proposal.rows                  = proposal_rows;
+        d_.components["text"].proposal = proposal;
+        object(f_.head, h, {{"proposal/head", proposal_rows, {"mtp/final_hidden"}}});
+        direct("proposal/token_ids", {proposal_rows}, QType::INT32);
+        return std::move(d_);
+    }
+
+private:
     void block(const std::string& p, qwen::MixerKind kind) {
         const std::uint64_t h = c_.text.hidden_size;
         direct(p + "input_norm", {h});
@@ -488,10 +506,215 @@ private:
     }
 
     const qwen::Config& c_;
-    Layout f_;
-    art::Directory d_;
-    std::uint64_t offset_ = 0;
 };
+
+// Qwen4-35B-A3B (models/qwen3_5/qwen4_config.h) as a converted artifact's directory without its
+// payload: the Qwen 3.6 MoE trunk of 40 layers of 2048 (every fourth attention, 16/2 heads of 256;
+// GDN 16 key and 32 value heads of 128; 256 experts of 512, 8 routed, a shared expert of 512) with
+// 4 hyper-connection streams of rank 256, the 4 x 128 indexer keeping 2048 keys in pools of 4, PLE
+// trigrams of 8 heads x 128 on layer 1 with 4 taps (a small table: its rows read nothing the
+// workspace depends on), one MTP block, an indexed proposal head of `proposal_rows`. Every
+// parameter bind_qwen4 asks for (load/qwen4.cpp), with its shape, inputs and FP32 vectors; the
+// engram bound as the options place it. The text config as the converters write it
+// (convert/qwen4.cpp, gguf_model.cpp map_qwen4exp).
+class Qwen4DirectoryOf : Objects {
+public:
+    static constexpr std::uint64_t kHidden = 2048, kVocab = 248320, kLayers = 40, kHc = 4,
+                                   kLowRank = 256, kExperts = 256, kExpert = 512, kShared = 512,
+                                   kPleHeads = 16, kPleRows = 1000;
+
+    explicit Qwen4DirectoryOf(const Layout& layout) : Objects(layout) {}
+
+    art::Directory build(std::uint32_t proposal_rows) {
+        const std::uint64_t h = kHidden, hc = kHc * kHidden, v = kVocab;
+        d_.components["text"].config = text_config();
+        d_.components["mtp"].config =
+            art::Json{{"architectures", art::Json::array({"Qwen4MoeMTP"})}};
+        d_.components["mtp"].target = "text";
+        object(f_.head, h, {{"text/token_embedding", v, {}}});
+        object(f_.head, h, {{"text/output_head", v, {"text/final_hidden", "mtp/final_hidden"}}});
+        object(f_.linear, 128, {{"text/ple_table", kPleHeads * kPleRows, {}}});
+        mixer("text/hc_head/", true);
+        for (std::uint64_t i = 0; i < kLayers; ++i) {
+            block("text/layers/" + std::to_string(i) + "/", (i + 1) % 4 == 0, i == 1);
+        }
+        object(f_.linear, 2 * h, {{"mtp/input_projection", h, {"mtp/stem_input"}}});
+        direct("mtp/embedding_norm", {h}, QType::FP32);
+        direct("mtp/hidden_norm", {hc}, QType::FP32);
+        mixer("mtp/hc_head/", true);
+        block("mtp/layers/0/", true, false);
+        art::Proposal proposal;
+        proposal.indexed               = true;
+        proposal.rows                  = proposal_rows;
+        d_.components["text"].proposal = proposal;
+        object(f_.head, h, {{"proposal/head", proposal_rows, {"mtp/final_hidden"}}});
+        direct("proposal/token_ids", {proposal_rows}, QType::INT32);
+        return std::move(d_);
+    }
+
+private:
+    // A hyper-connection mixer: its grouped norm, the low-rank down projection (with one inject row
+    // a stream before a sublayer; the head's has none) and the up projection.
+    void mixer(const std::string& p, bool head) {
+        const std::uint64_t hc = kHc * kHidden;
+        direct(p + "norm", {hc}, QType::FP32);
+        object(f_.linear, hc,
+               {{p + (head ? "down" : "down_inject"), kLowRank + (head ? 0 : kHc), {p + "input"}}});
+        object(f_.linear, kLowRank, {{p + "up", hc, {p + "low_rank"}}});
+    }
+
+    void block(const std::string& p, bool attends, bool ple) {
+        const std::uint64_t h = kHidden, hc = kHc * kHidden;
+        mixer(p + "hc_attention/", false);
+        mixer(p + "hc_ffn/", false);
+        const std::vector<std::string> mixer_in{p + "mixer_input"};
+        if (attends) {
+            const std::uint64_t q = 16 * 256, kv = 2 * 256;
+            inputs(f_.packed, f_.linear, h,
+                   {{p + "attention/query", q, mixer_in},
+                    {p + "attention/key", kv, mixer_in},
+                    {p + "attention/gate", q, mixer_in},
+                    {p + "attention/value", kv, mixer_in}});
+            direct(p + "attention/query_norm", {256}, QType::FP32);
+            direct(p + "attention/key_norm", {256}, QType::FP32);
+            object(f_.linear, q, {{p + "attention/output", h, {p + "attention/gated_output"}}});
+            inputs(f_.packed, f_.linear, h,
+                   {{p + "indexer/query", 4 * 128, mixer_in}, {p + "indexer/key", 128, mixer_in}});
+            direct(p + "indexer/query_norm", {128}, QType::FP32);
+            direct(p + "indexer/key_norm", {128}, QType::FP32);
+        } else {
+            const std::uint64_t kw = 16 * 128, vw = 32 * 128, heads = 32;
+            inputs(f_.packed, f_.linear, h,
+                   {{p + "gdn/query", kw, mixer_in},
+                    {p + "gdn/key", kw, mixer_in},
+                    {p + "gdn/value", vw, mixer_in},
+                    {p + "gdn/z", vw, mixer_in}});
+            // beta rows then alpha rows, one parent (Prepare::qwen4_block's control projection).
+            inputs(f_.packed, f_.control, h,
+                   {{p + "gdn/b_projection", heads, mixer_in},
+                    {p + "gdn/a_projection", heads, mixer_in}});
+            direct(p + "gdn/a_log", {heads}, QType::FP32);
+            direct(p + "gdn/dt_bias", {heads}, QType::FP32);
+            direct(p + "gdn/convolution", {4, 2 * kw + vw}, QType::FP32);
+            direct(p + "gdn/norm", {128}, QType::FP32);
+            object(f_.linear, vw, {{p + "gdn/output", h, {p + "gdn/gated_output"}}});
+        }
+        if (ple) {
+            const std::vector<std::string> gathered{p + "ple/gathered"};
+            inputs(f_.packed, f_.linear, h,
+                   {{p + "ple/key", hc, gathered}, {p + "ple/value", h, gathered}});
+            for (const char* norm : {"ple/norm_key", "ple/norm_query", "ple/norm_conv"}) {
+                direct(p + norm, {hc}, QType::FP32);
+            }
+            direct(p + "ple/convolution", {hc, 4}, QType::FP32);
+        }
+        const std::vector<std::string> in{p + "ffn_input"};
+        inputs(f_.packed, QType::BF16, h,
+               {{p + "moe/router", kExperts, in}, {p + "moe/shared_score", 1, in}});
+        std::vector<Member> gate_up, down;
+        for (std::uint64_t x = 0; x < kExperts; ++x) {
+            const std::string ep = p + "moe/experts/" + std::to_string(x) + "/";
+            gate_up.push_back({ep + "gate", kExpert, in});
+            gate_up.push_back({ep + "up", kExpert, in});
+            down.push_back({ep + "down", h, {ep + "product"}});
+        }
+        object(f_.expert_up, h, gate_up);
+        object(f_.expert_down, kExpert, down);
+        object(f_.linear, h,
+               {{p + "moe/shared/gate", kShared, in}, {p + "moe/shared/up", kShared, in}});
+        object(f_.linear, kShared, {{p + "moe/shared/down", h, {p + "moe/shared/product"}}});
+    }
+
+    static art::Json text_config() {
+        art::Json layers = art::Json::array(), ratios = art::Json::array();
+        for (std::uint64_t i = 0; i < kLayers; ++i) {
+            const bool attends = (i + 1) % 4 == 0;
+            layers.push_back(attends ? "full_attention" : "linear_attention");
+            ratios.push_back(attends ? 4 : 0);
+        }
+        ratios.push_back(4); // the MTP block's
+        art::Json offsets = art::Json::array(), sizes = art::Json::array();
+        for (std::uint64_t head = 0; head < kPleHeads; ++head) {
+            offsets.push_back(head * kPleRows);
+            sizes.push_back(kPleRows);
+        }
+        return {{"architectures", art::Json::array({"Qwen4MoeForCausalLM"})},
+                {"model_type", "qwen4_moe_text"},
+                {"hidden_size", kHidden},
+                {"vocab_size", kVocab},
+                {"num_hidden_layers", kLayers},
+                {"max_position_embeddings", 1048576},
+                {"tie_word_embeddings", false},
+                {"rms_norm_eps", 1e-6},
+                {"layer_types", layers},
+                {"num_attention_heads", 16},
+                {"num_key_value_heads", 2},
+                {"head_dim", 256},
+                {"rope_parameters",
+                 {{"rope_theta", 10000000.0},
+                  {"partial_rotary_factor", 0.25},
+                  {"mrope_section", art::Json::array({11, 11, 10})}}},
+                {"linear_num_key_heads", 16},
+                {"linear_key_head_dim", 128},
+                {"linear_num_value_heads", 32},
+                {"linear_value_head_dim", 128},
+                {"linear_conv_kernel_dim", 4},
+                {"num_experts", kExperts},
+                {"num_experts_per_tok", 8},
+                {"moe_intermediate_size", kExpert},
+                {"shared_expert_intermediate_size", kShared},
+                {"linear_output_gate", "sigmoid"},
+                {"mtp_num_hidden_layers", 1},
+                {"hc_count", kHc},
+                {"hc_low_rank", kLowRank},
+                {"index_n_heads", 4},
+                {"index_head_dim", 128},
+                {"index_topk", 2048},
+                {"compress_ratios", ratios},
+                {"ple_layers", art::Json::array({1})},
+                {"ple_ngram_size", 3},
+                {"ple_heads_per_ngram", 8},
+                {"ple_conv_kernel", 4},
+                {"ple_eos_token_id", 248044},
+                {"ple_image_token_id", 248056},
+                {"ple_dim", 128},
+                {"ple_layer_multipliers",
+                 art::Json::array({23703573157769ULL, 20109073645365ULL, 8052911324071ULL})},
+                {"ple_head_offsets", offsets},
+                {"ple_head_vocab_sizes", sizes},
+                {"ple_table_rows", kPleHeads * kPleRows}};
+    }
+};
+
+// unsloth/Qwen4-35B-A3B-GGUF's header metadata (tests/test_plan_facts.cpp qwen4: the tokenizer
+// keys left out, the vocabulary given): the same model as Qwen4DirectoryOf, as a hub GGUF names it.
+art::Json qwen4_gguf_header() {
+    return art::Json::parse(
+        R"({"general.architecture":"qwen4exp","qwen4exp.block_count":41,"qwen4exp.context_length":104)"
+        R"(8576,"qwen4exp.embedding_length":2048,"qwen4exp.attention.head_count":16,"qwen4exp.attenti)"
+        R"(on.head_count_kv":2,"qwen4exp.rope.dimension_sections":[11,11,10,0],"qwen4exp.rope.freq_ba)"
+        R"(se":10000000.0,"qwen4exp.attention.layer_norm_rms_epsilon":9.999999974752427e-07,"qwen4exp)"
+        R"(.expert_count":256,"qwen4exp.expert_used_count":8,"qwen4exp.attention.key_length":256,"qwe)"
+        R"(n4exp.attention.value_length":256,"qwen4exp.expert_feed_forward_length":512,"qwen4exp.expe)"
+        R"(rt_shared_feed_forward_length":512,"qwen4exp.nextn_predict_layers":1,"qwen4exp.ssm.conv_ke)"
+        R"(rnel":4,"qwen4exp.ssm.state_size":128,"qwen4exp.ssm.group_count":16,"qwen4exp.ssm.time_ste)"
+        R"(p_rank":32,"qwen4exp.ssm.inner_size":4096,"qwen4exp.attention.recurrent_layers":[true,true)"
+        R"(,true,false,true,true,true,false,true,true,true,false,true,true,true,false,true,true,true,)"
+        R"(false,true,true,true,false,true,true,true,false,true,true,true,false,true,true,true,false,)"
+        R"(true,true,true,false,false],"qwen4exp.full_attention_interval":4,"qwen4exp.rope.dimension_)"
+        R"(count":64,"qwen4exp.hyper_connection.count":4,"qwen4exp.hyper_connection.low_rank":256,"qw)"
+        R"(en4exp.attention.indexer.head_count":4,"qwen4exp.attention.indexer.key_length":128,"qwen4e)"
+        R"(xp.attention.indexer.top_k":2048,"qwen4exp.attention.compress_ratios":[0,0,0,4,0,0,0,4,0,0)"
+        R"(,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,0,0,0,4,4],"qwen4exp.ple.layers":[1],)"
+        R"("qwen4exp.ple.ngram_size":3,"qwen4exp.ple.heads_per_ngram":8,"qwen4exp.ple.conv_kernel":4,)"
+        R"("qwen4exp.ple.eos_token_id":248044,"qwen4exp.ple.image_token_id":248056,"qwen4exp.embeddin)"
+        R"(g_length_per_layer_input":128,"qwen4exp.ple.layer_multipliers":[23703573157769,20109073645)"
+        R"(365,8052911324071],"qwen4exp.ple.head_offsets":[0,10000019,20000098,30000201,40000322,5000)"
+        R"(0461,60000602,70000771,80000960,90001183,100001412,110001659,120001912,130002173,140002444)"
+        R"(,150002747],"qwen4exp.ple.head_vocab_sizes":[10000019,10000079,10000103,10000121,10000139,)"
+        R"(10000141,10000169,10000189,10000223,10000229,10000247,10000253,10000261,10000271,10000303,)"
+        R"(10000339],"qwen4exp.vocab_size":248320})");
+}
 
 std::vector<qwen::MixerKind> hybrid_layers(std::uint32_t layers) {
     std::vector<qwen::MixerKind> out;
@@ -985,6 +1208,109 @@ void every_board(const std::vector<Case>& cases) {
     std::cout << boards.size() << " boards x " << cases.size() << " cases planned\n";
 }
 
+// Qwen4 (#1386). A converted Qwen4-35B-A3B artifact's directory (Qwen4DirectoryOf): its facts keep
+// the directory (binds_directory), the start describes it with the engram mapped (the options'
+// automatic placement binds it Mapped, load/qwen4.cpp), and the dry run's rung sizes the workspace
+// by the start's planner, equal to prepared_workspace_plan over the described start's forms to the
+// byte, at 32,768, 262,144 and 370,688 tokens (chunk 4096, one stream, int8 KV), plain and under
+// mtp:2+head; the arena grows with the context (the QSA selection: pools = keys / 4 scores a row).
+// The same model from a hub GGUF's header (no artifact): the facts name the same Qwen4 geometry as
+// the artifact's config, and the dry run adds Qwen4's context-dependent terms to the formula
+// (detail::qwen4_context_workspace_bytes, the start's own functions): between 262,144 and 370,688
+// tokens, where the QSA call is the peak stage of the widest arena in both, the workspace grows by
+// exactly the start's; at 370,688 it is at least the start's and within a quarter above it (the
+// formula's route scratch and activations stand beside the terms: ~330 MB at chunk 4096).
+void qwen4(const DeviceClass& device, const Layout& layout, const std::string& name) {
+    const ScopedDeviceClass substitute(device);
+    constexpr std::uint32_t kProposalRows = 32768;
+    constexpr std::uint32_t kPublicTokens = 240000;
+    constexpr std::uint32_t kChunk        = 4096;
+    const art::Directory directory        = Qwen4DirectoryOf(layout).build(kProposalRows);
+    rt::PlanModelFacts facts              = product::plan_facts_of_directory(directory, name).model;
+    check(facts.model_type == "qwen4_moe_text" && facts.offline_bytes &&
+              facts.artifact_directory != nullptr,
+          name + ": the artifact's facts lay out its state and keep its directory (" +
+              facts.offline_reason + ")");
+    facts.tokenizer_tokens = kPublicTokens; // as plan_facts_of_artifact reads them
+    const rt::PlanModelFacts hub =
+        product::plan_facts_of_gguf_metadata(qwen4_gguf_header(), 1).model;
+    check(hub.offline_bytes && hub.artifact_directory == nullptr,
+          name + ": the hub header's facts lay out the state without a directory");
+    check(facts.qwen4.has_value() && hub.qwen4.has_value(), name + ": both name Qwen4's geometry");
+    if (facts.qwen4 && hub.qwen4) {
+        const auto& a = *facts.qwen4;
+        const auto& g = *hub.qwen4;
+        check(a.hc_streams == 4 && a.hc_low_rank == 256 && a.indexer_heads == 4 &&
+                  a.indexer_key == 128 && a.indexer_top_k == 2048 && a.compress_ratio == 4 &&
+                  a.ple_ngram == 3 && a.ple_heads_per_ngram == 8 && a.ple_dim == 128 &&
+                  a.ple_conv_kernel == 4 && a.mtp_layers == 1,
+              name + ": the artifact config's Qwen4 geometry");
+        check(g.hc_streams == a.hc_streams && g.hc_low_rank == a.hc_low_rank &&
+                  g.indexer_heads == a.indexer_heads && g.indexer_key == a.indexer_key &&
+                  g.indexer_top_k == a.indexer_top_k && g.compress_ratio == a.compress_ratio &&
+                  g.ple_ngram == a.ple_ngram && g.ple_heads_per_ngram == a.ple_heads_per_ngram &&
+                  g.ple_dim == a.ple_dim && g.ple_conv_kernel == a.ple_conv_kernel &&
+                  g.mtp_layers == a.mtp_layers,
+              name + ": the hub header names the artifact's Qwen4 geometry");
+    }
+    check(hub.hidden == facts.hidden && hub.layers == facts.layers &&
+              hub.full_layers == facts.full_layers && hub.query_heads == facts.query_heads &&
+              hub.full_kv_heads_total == facts.full_kv_heads_total &&
+              hub.full_key_dim == facts.full_key_dim,
+          name + ": the hub header names the artifact's attention geometry");
+    for (const bool mtp : {false, true}) {
+        const std::string spec = name + (mtp ? ", mtp:2+head" : ", plain");
+        std::map<std::uint32_t, std::uint64_t> start_at, hub_at;
+        for (const std::uint32_t context : {32768U, 262144U, 370688U}) {
+            EngineOptions options = options_of(
+                context, kChunk, 1, mtp ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
+                mtp ? ProposalHead::Optimized : ProposalHead::Full);
+            options.kv_cache = KvCacheStorage::Int8Group64;
+            if (mtp) { options.speculative.draft_tokens = 2; }
+            const std::string at = spec + " at " + std::to_string(context);
+            // The start's three steps: the model bound as plan_load binds it, its forms, its
+            // planner.
+            const auto described =
+                detail::describe_start(directory, models::load_options(options), kPublicTokens);
+            const qwen::Config& config = described->model->config();
+            check(config.text.qwen4.has_value(), at + ": the described start is Qwen4's");
+            const auto plan                   = plan_of(config, options, device.sms);
+            const detail::WorkspacePlan start = detail::prepared_workspace_plan(
+                config, static_cast<std::int32_t>(kPublicTokens), described->forms, plan);
+            rt::PlanRung rung;
+            rung.max_context   = context;
+            rung.prefill_chunk = kChunk;
+            const auto dry     = rt::plan_rung_bytes(facts, rung, options, 1, false);
+            check(dry.workspace_basis.rfind("start", 0) == 0,
+                  at + ": the dry run sizes the workspace by the start's planner (" +
+                      dry.workspace_basis + ")");
+            check(dry.workspace == start.capacity,
+                  at + ": the dry run's workspace " + std::to_string(dry.workspace) +
+                      " is prepared_workspace_plan's " + std::to_string(start.capacity));
+            const auto from_hub = rt::plan_rung_bytes(hub, rung, options, 1, false);
+            check(from_hub.workspace_basis.rfind("formula: ", 0) == 0 &&
+                      from_hub.workspace_basis.find("Qwen4's context-dependent terms (") !=
+                          std::string::npos,
+                  at + ": the hub header's workspace is the formula plus Qwen4's terms (" +
+                      from_hub.workspace_basis + ")");
+            std::cout << at << ": start " << start.capacity << " (" << bytes(start)
+                      << "), hub header " << from_hub.workspace << '\n';
+            start_at[context] = start.capacity;
+            hub_at[context]   = from_hub.workspace;
+        }
+        check(start_at[370688] > start_at[262144] && start_at[262144] > start_at[32768],
+              spec + ": the start's arena grows with the context");
+        check(hub_at[370688] - hub_at[262144] == start_at[370688] - start_at[262144],
+              spec + ": the hub header's workspace grows by the start's from 262,144 to 370,688 (" +
+                  std::to_string(hub_at[370688] - hub_at[262144]) + " against " +
+                  std::to_string(start_at[370688] - start_at[262144]) + ")");
+        check(hub_at[370688] >= start_at[370688] &&
+                  hub_at[370688] <= start_at[370688] + start_at[370688] / 4,
+              spec + ": at 370,688 the hub header's workspace " + std::to_string(hub_at[370688]) +
+                  " is within a quarter above the start's " + std::to_string(start_at[370688]));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1044,6 +1370,11 @@ int main() {
         };
         for (const Case& k : cases) { run(k); }
         every_board(cases);
+        // Qwen4-35B-A3B on the RTX 4090 of #1386's measurement (128 SMs, 72 MiB L2): a
+        // converter's Q8 packing (SparseMoe) and a GGUF's (one tensor a parent, K-quant experts).
+        const DeviceClass rtx4090 = board(0x2684, 8, 9, 128, 72);
+        qwen4(rtx4090, converter_q8, "Qwen4-35B-A3B Q8, RTX 4090");
+        qwen4(rtx4090, gguf, "Qwen4-35B-A3B GGUF, RTX 4090");
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

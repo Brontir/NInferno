@@ -440,6 +440,7 @@ std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRun
                                       std::string* basis, std::vector<WorkspaceRegion>* regions) {
     if (regions != nullptr) { regions->clear(); }
     std::string why;
+    std::uint64_t added = 0; // the family's own terms beside the formula (PlanWorkspaceAnswer)
     if (const PlanWorkspaceQuery& query = workspace_query(); query) {
         PlanWorkspaceAnswer answer = query(model, rung, options, concurrency, plan);
         if (answer.bytes) {
@@ -447,17 +448,18 @@ std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRun
             if (regions != nullptr) { *regions = std::move(answer.regions); }
             return *answer.bytes;
         }
-        why = std::move(answer.why);
+        why   = std::move(answer.why);
+        added = answer.added;
     }
     if (basis != nullptr) { *basis = why.empty() ? "formula" : "formula: " + why; }
     const std::uint64_t chunk = std::min(rung.prefill_chunk, rung.max_context);
     const std::uint64_t round = workspace_round_columns(options.speculative);
-    if (model.hidden == 0) { return std::uint64_t{256} << 20; }
+    if (model.hidden == 0) { return (std::uint64_t{256} << 20) + added; }
     // About twelve hidden-wide BF16 rows a token (norms, residual, attention projections) and
     // three of the widest feed-forward it runs (catalog.h's estimate, checked on the RTX 4090
     // log of Qwen3.6 35B: 79 MiB at chunk 1024), and FP32 logits of every decode column.
     return chunk * (12ULL * model.hidden + 3ULL * model.ffn_active) * 2ULL +
-           static_cast<std::uint64_t>(concurrency) * round * model.vocab * 4ULL;
+           static_cast<std::uint64_t>(concurrency) * round * model.vocab * 4ULL + added;
 }
 
 PlanRungBytes plan_rung_bytes(const PlanModelFacts& model, const PlanRung& rung,
