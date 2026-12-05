@@ -271,7 +271,8 @@ bool r8_prequantized_takes(Route route, QType qtype, std::int32_t k, std::int32_
            *workspace_free >= route_workspace_bytes(route, k, tokens);
 }
 
-// FUSION-SITE: r8_prequantized
+// The A16 route a call another family cannot take runs (generic_gemm.h): the register MMA, the
+// scalar kernel only where that cannot read x or the weight.
 Route a16_route(const Weight& w, const CallLayout& call) {
     const Problem problem{w.qtype, LinearPolicy::A16Only, call.rows, w.k, call.epilogue};
     Route r{Family::RegisterMma,
@@ -283,6 +284,7 @@ Route a16_route(const Weight& w, const CallLayout& call) {
     return r;
 }
 
+// FUSION-SITE: r8_prequantized
 ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call) {
     ResolvedRoute out{.asked = asked, .executed = asked};
     Route& route      = out.executed;
