@@ -718,15 +718,19 @@ for (const lang of ["en", "ru", "uk"]) {
 }
 // ---- hostRamOf (#1373): a host table the plan pins against what the machine may pin now ----
 {
-  const GiB = 2 ** 30;
-  const table = {placement: "host", host_bytes: 11.52e9};
-  eq(H.hostRamOf(null, 20 * GiB), null, "no host table: no RAM line");
-  eq(H.hostRamOf({placement: "device", host_bytes: 11.52e9}, 4 * GiB), null, "a table on the card pins no host memory");
-  eq(H.hostRamOf(table, 0), null, "the pin limit not known: no warning");
-  eq(H.hostRamOf(table, 20 * GiB).short, false, "20 GiB pinnable holds the 11.5 GB table");
-  const r = H.hostRamOf(table, 6 * GiB);
-  eq([r.short, r.need, r.limit], [true, 11.52e9, 6 * GiB], "6 GiB pinnable (a 16 GB machine) refuses the table");
-  assert.ok(T.en.hostTableShort && T.ru.hostTableShort && T.uk.hostTableShort, "words for hostTableShort"); ++checks;
+    const GiB   = 2 ** 30;
+    const table = {placement : "host", host_bytes : 11.52e9};
+    eq(H.hostRamOf(null, 20 * GiB), null, "no host table: no RAM line");
+    eq(H.hostRamOf({placement : "device", host_bytes : 11.52e9}, 4 * GiB), null,
+       "a table on the card pins no host memory");
+    eq(H.hostRamOf(table, 0), null, "the pin limit not known: no warning");
+    eq(H.hostRamOf(table, 20 * GiB).short, false, "20 GiB pinnable holds the 11.5 GB table");
+    const r = H.hostRamOf(table, 6 * GiB);
+    eq([ r.short, r.need, r.limit ], [ true, 11.52e9, 6 * GiB ],
+       "6 GiB pinnable (a 16 GB machine) refuses the table");
+    assert.ok(T.en.hostTableShort && T.ru.hostTableShort && T.uk.hostTableShort,
+              "words for hostTableShort");
+    ++checks;
 }
 
 // Every gate code the server sends (choice.h ClosedGate) has words here.
