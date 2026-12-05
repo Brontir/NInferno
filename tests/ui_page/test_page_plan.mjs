@@ -308,7 +308,8 @@ whole(H.ruleText({...doc, rule_code: "none_served", rule_params: {}}, aCtx, EN),
 eq(H.ruleText({...doc, rule_params: {...doc.rule_params, automatic: false, context: 131072, concurrency: 2}}, {ctx: 131072, par: 2}, EN),
    "Q4_K_M, the largest that fits this 24 GB card at 128K × 2: each request has its own 128K", "EN pinned rule");
 const reasonParams = {shape_unknown: {}, weights_too_big: {weights_bytes: 30e9, free_bytes: 22e9}, smallest_plan_short: shortP,
-                      survival_only: {context: 16384, reserve_bytes: 3221225472}};
+                      survival_only: {context: 16384, reserve_bytes: 3221225472},
+                      host_ram_short: {host_bytes: 11.5 * 2 ** 30, pin_limit_bytes: 6 * 2 ** 30}};
 for (const code of H.REASON_CODES) {
   for (const [name, W] of [["EN", EN], ["RU", RU]]) {
     const text = H.reasonText({reason_code: code, reason_params: reasonParams[code], reason: "C++ english"}, W);
@@ -320,6 +321,9 @@ for (const code of H.REASON_CODES) {
 eq(H.reasonText({reason_code: "weights_too_big", reason_params: reasonParams.weights_too_big}, RU),
    "одни веса (27.9 GiB) больше, чем свободно на карте (20.5 GiB)", "RU weights_too_big");
 eq(H.reasonText({reason_code: "", reason: "older server text"}, RU), "older server text", "no code: the server's text");
+ok(H.reasonText({reason_code: "host_ram_short", reason_params: reasonParams.host_ram_short}, EN).includes("(11.5 GiB)") &&
+   H.reasonText({reason_code: "host_ram_short", reason_params: reasonParams.host_ram_short}, EN).includes("pin 6.0 GiB now"),
+   "EN host_ram_short names the table and the limit (#1373)");
 for (const code of H.UNSUPPORTED_CODES) {
   for (const [name, W] of [["EN", EN], ["RU", RU]]) {
     const text = H.unsupportedText({unsupported_code: code, why_unsupported: "C++ english"}, W);
