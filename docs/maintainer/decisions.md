@@ -3723,3 +3723,45 @@ registry, both rules, and that the drafter axis weighs the served tables.
 
 **Not measured yet.** No end-to-end A/B of the new tables has run: auto at C1 / C2 / C4 / C8 on the
 RTX 5090 and the RTX 5070 Ti 35B against the forced-depth grids decides whether it stands.
+
+## 111. The RTX 3090's Qwen3.6-35B-A3B-MTP UD-Q4_K_M pair; ga10x eta 0.258 -> 0.216 (#1416, 05.12, measured)
+
+(110 is #1415's, the Turing eta, open when this was written.)
+
+**Question.** On the RTX 3090 `--spec auto` for unsloth/Qwen3.6-35B-A3B-MTP-GGUF UD-Q4_K_M had no
+measured pair: it resolved to the sibling UD-IQ3_S pair (the RTX 5070 Ti's) and beta.2 ran its
+mtp:5 there, 13 % below mtp:3 at one stream.
+
+**Measured.** The user kit's spec-tune (`tools/kit/measure.py --spec-tune 900 --passes 2`, the
+published v0.1.0-beta.2 binary) on an RTX 3090 (ga102:82sm, lab board 0x2204, 390 W limit), twice:
+mtp:3+head x1.872 (396.3 against 211.7 tok/s) and x1.877 (396.6 against 211.3); every
+configuration's round within 0.3 % between the runs (R mtp:2..5+head 1.51 / 1.71 / 2.06 / 2.20,
+dflash:3 / 5 / 7 / 11+head 1.74 / 2.10 / 2.30 / 2.77). Thinking section: dflash:7+head x2.19. The
+kit's validator marked the round costs "rejected: S3 sw_thermal_slowdown during the tune": of 421
+samples a run, 296-314 show reason 0x4 (the 390 W software power cap), sw_thermal_slowdown is active
+in 1 (second run) and 4 (first run), at most 62 C. Taken on the agreeing repeat, as the RTX 2070
+SUPER's 9B pair (110). The pair is the second run's (`registry_add.py --pair`); its round facts
+are `round_facts.py`'s `round_facts()` over the hub's tensor tables (the target GGUF and
+z-lab/Qwen3.6-35B-A3B-DFlash@f181eece), for this pair only. Registry 324 -> 326.
+
+**Resolution (`--plan --no-load --plan-device "RTX 3090,headless,linux" --max-context 32768
+--max-concurrency 1 --spec auto`, this build, the registry before and after).** Without thinking:
+sibling mtp:2 (x1.52 priced, load 2:2,4:2,9:0) -> own pair mtp:3+head (x1.87 measured, load
+2:3,4:3,9:0). With thinking: sibling dflash:7 -> own pair dflash:7+head (x2.19 measured on the
+thinking section, load 2:7,4:3,9:0). The basis goes from preliminary to measured.
+
+**The fit moves.** The pair is the first MoE pair of the ga10x fit (`fit_eta.py`: Qwen, not Q8_0,
+k 4..7; 12 dense rounds and these 4). The dense rounds alone still fit 0.258 (R measured / R facts
++0.7 %, rms 4.7 %; at 0.216 -2.4 %, 5.4 %); the four MoE rounds run +22 % over their facts at 0.258
+and +20 % at 0.216 (a fit of them alone: 0.078). The MoE rounds are dearer than their bytes say
+from 5 verify rows on (R mtp:3 -> mtp:4 1.71 -> 2.06), as the RTX 5070 Ti's (+12 %), which the
+gb20x row already holds (0.201 without them, 0.160 with). The rule takes every Qwen round, so the
+row is re-read from the tool: `{"ga10x", 0.216, 2}`. Hold-out (item 3): the 3090 at the 3060's 0.269
++10.3 % (rms 13.4 %, 17 rounds; its dense rounds +4.4 %), the 3060 at the 3090's 0.182 -3.3 %
+(7.2 %); the plan's pick on the other card's pairs: the 3060's 9B mtp:4+head (= its best, was
+mtp:5+head 2.7 % short), its Gemma 4 12B mtp:3 (10.7 % short of mtp:5, was mtp:4 1.5 % short).
+`test_spec_round_cost`'s pair removal at 0.216: the 3060's and the 3090's 9B picks are their
+measured best (-0.2 % and +3.7 % predicted).
+
+**Open.** The MoE rounds' deficit is the facts' (the routed experts' price from 5 rows on, GA102
+and GB203 alike), not the eta's: a fix there gives ga10x its dense 0.258 back.
