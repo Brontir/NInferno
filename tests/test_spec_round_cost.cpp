@@ -202,9 +202,15 @@ int main() {
                "RTX 4070 Ti: kappa " + std::to_string(rtx4070ti.kappa()));
         // A generation with one lab card has no eta (a constant rests on two cards): no estimate.
         expect(gv100.generation == "volta" &&
-                   near(gv100.int8_ops_per_s, 512.0 * 80 * 1627e6, 1e-9) && !gv100.known() &&
-                   !sp::card_rates_of_board(0x1E04).known(),
-               "Volta (dp4a's rate), Turing: one lab card each, no eta yet");
+                   near(gv100.int8_ops_per_s, 512.0 * 80 * 1627e6, 1e-9) && !gv100.known(),
+               "Volta (dp4a's rate): one lab card, no eta yet");
+        // Turing's two lab cards (RTX 2080 Ti, RTX 2070 SUPER: #1331), both boards of the 2080 Ti.
+        const auto rtx2070s = sp::card_rates_of_board(0x1E84);
+        expect(rtx2070s.generation == "turing" && rtx2070s.known() && rtx2070s.eta_cards == 2 &&
+                   sp::card_rates_of_board(0x1E04).known() &&
+                   sp::card_rates_of_board(0x1E07).known() &&
+                   near(rtx2070s.kappa(), 448e9 / (0.162 * 2048.0 * 40 * 1770e6), 1e-9),
+               "Turing: eta from its two lab cards, kappa " + std::to_string(rtx2070s.kappa()));
         // Ampere's two lab cards (RTX 3060, RTX 3090: #794).
         expect(rtx3060.generation == "ga10x" && rtx3060.known() && rtx3060.eta_cards == 2 &&
                    sp::card_rates_of_board(0x2204).known(),
@@ -346,6 +352,10 @@ int main() {
             expect(!sp::card_rates_of_board(0x2182).mma_tiles && tensor_key &&
                        !sp::card_rates(gtx).mma_tiles,
                    "the GTX 1660 Ti has no mma.sync tiles, by its row and by its key");
+            // Nor Turing's eta (#1331: fitted on the tensor cores' rate): its rounds unpriced.
+            expect(!sp::card_rates_of_board(0x2182).known() && !sp::card_rates(gtx).known() &&
+                       sp::card_rates(75, 24, 1770000, 288).known(),
+                   "the GTX 1660 Ti has no eta, by its row and by its key");
             int volta = 0;
             for (const auto& p : sp::Registry::builtin().pairs()) {
                 if (p.lab_board != 0x1DBA || !p.round_facts) { continue; }
@@ -1541,21 +1551,21 @@ int main() {
                                      &ampere_note);
         expect(!ampere_note.empty(),
                "Ampere: another board of the lab card's class, priced by the facts");
-        // Turing: no eta and no lab pair of this target on Turing. The median R of every lab card
-        // that measured it, said as a transfer; never the registry's first pair (the RTX 4070
-        // Ti's own R, DECISIONS 57).
-        const auto rtx2080ti = card("tu102:68sm", "tu102", "sm75", 75, 68, 1545, 616);
+        // Volta (Turing until #1331): no eta and no lab pair of this target on Volta. The median R
+        // of every lab card that measured it, said as a transfer; never the registry's first pair
+        // (the RTX 4070 Ti's own R, DECISIONS 57).
+        const auto gv100 = card("gv100:80sm", "gv100", "sm70", 70, 80, 1627, 870);
         std::vector<const sp::MeasuredPair*> q9;
         std::map<std::string, std::vector<double>> each;
         for (const auto& p : sp::Registry::builtin().pairs()) {
-            // The other generations' pairs (the RTX 2080 Ti's own left out).
-            if (std::string_view(p.target_repo) != kQ9 || p.generation == "sm75") { continue; }
+            // The other generations' pairs (the Quadro GV100's own left out).
+            if (std::string_view(p.target_repo) != kQ9 || p.generation == "sm70") { continue; }
             q9.push_back(&p);
             for (const auto& [label, r] : sp::profile_round_costs(p.tune)) { each[label].push_back(r); }
         }
-        std::string turing_note;
-        const auto turing = sp::profile_for_target(q9, "sm75", {}, &rtx2080ti, &turing_note);
-        const auto cost   = sp::profile_round_costs(turing);
+        std::string volta_note;
+        const auto volta            = sp::profile_for_target(q9, "sm70", {}, &gv100, &volta_note);
+        const auto cost             = sp::profile_round_costs(volta);
         const sp::MeasuredPair* ada = nullptr;
         for (const auto* p : q9) {
             if (p->tune.key.gpu == "ad104:60sm") { ada = p; }
@@ -1570,15 +1580,25 @@ int main() {
             median = median && near(r, m, 1e-9);
         }
         expect(median && !near(cost.at("mtp:2+head"), ada_r.at("mtp:2+head"), 0.01),
-               "Turing takes the lab cards' median R, not the RTX 4070 Ti's");
-        expect(turing_note == "transferred: median of " + std::to_string(q9.size()) +
-                                  " lab cards of other generations (no facts for turing)",
-               "the transfer is said: " + turing_note);
+               "Volta takes the lab cards' median R, not the RTX 4070 Ti's");
+        expect(volta_note == "transferred: median of " + std::to_string(q9.size()) +
+                                 " lab cards of other generations (no facts for volta)",
+               "the transfer is said: " + volta_note);
         auto reversed = q9;
         std::reverse(reversed.begin(), reversed.end());
-        expect(sp::to_json(sp::profile_for_target(reversed, "sm75", {}, &rtx2080ti)).dump() ==
-                   sp::to_json(turing).dump(),
-               "the registry's order never moves Turing's profile");
+        expect(sp::to_json(sp::profile_for_target(reversed, "sm70", {}, &gv100)).dump() ==
+                   sp::to_json(volta).dump(),
+               "the registry's order never moves Volta's profile");
+        // Turing has eta since #1331 (two lab cards): another board of the RTX 2070 SUPER's class
+        // (a Tesla T4: tu104 at 40 SMs, its own clock and memory) is priced by the facts.
+        const auto tesla_t4 = card("tu104:40sm", "tu104", "sm75", 75, 40, 1590, 320);
+        std::string turing_note;
+        (void)sp::profile_for_target({&pair_of(kQ9, "tu104:40sm")}, "sm75", {}, &tesla_t4,
+                                     &turing_note);
+        expect(turing_note.find("turing, eta 0.162") != std::string::npos &&
+                   turing_note.find("from one lab card") == std::string::npos,
+               "Turing: another board of the lab card's class, priced by the facts: " +
+                   turing_note);
     }
     // Two lab cards of the generation that agree: their deep depths and load table are theirs; a
     // card that measured nothing is priced by the facts, no deeper than kPortableDepth (Codex P2
@@ -1761,6 +1781,8 @@ int main() {
             {"ga102:82sm", card("ga102:82sm", "ga102", "sm86", 86, 82, 1695, 936)},
             {"gb202:170sm", card("gb202:170sm", "gb202", "sm120", 120, 170, 2407, 1792)},
             {"gb203:70sm", card("gb203:70sm", "gb203", "sm120", 120, 70, 2452, 896)},
+            {"tu102:68sm", card("tu102:68sm", "tu102", "sm75", 75, 68, 1545, 616)},
+            {"tu104:40sm", card("tu104:40sm", "tu104", "sm75", 75, 40, 1770, 448)},
         };
         const auto& own_pair = pair_of(kQ9, "ad104:60sm");
         const std::vector<std::string> kinds = {"mtp", "dflash"};
@@ -1790,10 +1812,10 @@ int main() {
                         h.gpu, measured->profile.overall.config.label().c_str(), m,
                         predicted->profile.overall.config.label().c_str(), p, 100 * (p / m - 1),
                         predicted->source.c_str());
-            // Ada, Blackwell and Ampere (#794) have eta (two lab cards or more); Turing and Volta
-            // (one each) keep the previous transfer.
+            // Ada, Blackwell, Ampere (#794) and Turing (#1331) have eta (two lab cards or more);
+            // Volta (one) keeps the previous transfer.
             const bool facts = h.key.compute_capability == 89 || h.key.compute_capability == 120 ||
-                               h.key.compute_capability == 86;
+                               h.key.compute_capability == 86 || h.key.compute_capability == 75;
             expect((predicted->source.find("rounds priced from the weights' bytes") !=
                     std::string::npos) == facts,
                    std::string("the card's rounds are priced by the facts only with eta: ") + h.gpu);

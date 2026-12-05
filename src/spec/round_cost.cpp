@@ -130,6 +130,13 @@ CardRates rates(int major, int minor, int sms, double clock_hz, double dram_byte
             out.eta_cards = e.cards;
         }
     }
+    // The rows were fitted on boards whose verify runs the tensor cores at the row's s8 rate: a
+    // board whose mma.sync has none (mma_slow: the GTX 16 boards beside Turing's row, #1331)
+    // reaches neither that rate nor that share of it. No eta there: its rounds stay unpriced.
+    if (mma_slow) {
+        out.eta       = 0;
+        out.eta_cards = 0;
+    }
     out.launch_seconds = launch_node_seconds(out.generation);
     for (const auto& l : kLaunchTime) {
         if (l.generation == out.generation) { out.eta_dram = l.eta_dram; }
