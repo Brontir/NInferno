@@ -134,10 +134,12 @@ struct RoundFacts {
 //   gb20x  0.160  RTX 5070 Ti and RTX 5090 (each card's rounds predicted from the other's fit:
 //                 +3.2 % and +3.8 % on average; the plan's pick on the other card's pairs is the
 //                 held-out card's measured best or within 2.7 % of it)
-//   ga10x  0.258  RTX 3060 and RTX 3090 (#794: the 3090's rounds predicted from the 3060's fit,
+//   ga10x  0.216  RTX 3060 and RTX 3090 (#794: the 3090's rounds predicted from the 3060's fit,
 //                 0.269, before they were read: +4.4 % on average, rms 6.1 %; the 3060's from the
 //                 3090's: +1.7 %; the plan's pick on the other card's pairs is the held-out card's
-//                 measured best or within 2.7 % of it)
+//                 measured best or within 2.7 % of it). 0.258 on those dense rounds; the 3090's
+//                 Qwen3.6-35B-A3B MoE pair (#1416) moved it to 0.216; its four rounds run +20..22 %
+//                 over their facts at either eta (the RTX 5070 Ti's MoE rounds +12 %; DECISIONS 111)
 // The ada and gb20x rows follow the registry's pairs as of #244 (fresh Qwen3.5 9B and Gemma 4 12B
 // pairs and the RTX 4060 Ti's): they were 0.148 (RTX 4070 Ti and RTX 4090) and 0.165 before.
 // DECISIONS 53 and 56 hold the older hold-out figures of those rows. fit_eta.py prints the rows,
@@ -159,7 +161,7 @@ struct SmallTEta {
 inline constexpr SmallTEta kSmallTEta[] = {
     {"ada", 0.160, 3},
     {"gb20x", 0.160, 2},
-    {"ga10x", 0.258, 2},
+    {"ga10x", 0.216, 2},
 };
 
 // A kernel's launch time inside a graph replay (t0: ninferno::launch_node_seconds, the one launch
