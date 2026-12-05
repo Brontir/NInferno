@@ -27,6 +27,7 @@
 #include "artifact/framing.h"
 #include "core/cache_file.h"
 #include "core/clock.h"
+#include "core/host_memory.h"
 #include "core/parse.h"
 #include "core/sys.h"
 #include "core/units.h"
@@ -2074,8 +2075,16 @@ Json App::state_json() {
     }
     const auto space          = fs::space(where, ec);
     const std::uint64_t free_ = ec ? 0 : static_cast<std::uint64_t>(space.available);
+    // The most a start may pin now (pinned_host_limit: available within the cgroup, less what the
+    // rest of the host keeps), which Qwen4's engram table must fit in host memory (#1373: the
+    // engine refuses a start past it); 0 where the memory cannot be read.
+    std::uint64_t pin_limit = 0;
+    try {
+        if (const auto memory = read_host_memory()) { pin_limit = pinned_host_limit(*memory); }
+    } catch (const std::exception&) { pin_limit = 0; }
     return {{"gpus", gpus},
             {"hub_free_bytes", free_},
+            {"host_pin_limit_bytes", pin_limit},
             {"gpu_error", gpus_->error()},
             {"processes", processes},
             {"listen", options_.access.listen},
