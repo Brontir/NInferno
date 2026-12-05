@@ -72,8 +72,10 @@ void check_issue_1407(void* payload) {
     // The MoE layer: the A16 shared expert's workspace (the copy) is reserved after the Op's
     // buffers, as for an A8 one: the bound exceeds the same layer's without a shared expert by at
     // least the copy (its activation buffers come on top).
+    // The router in a format the patterned packer builds (it packs no BF16); the bound reads only
+    // its shape.
     const auto router_host =
-        quantized_weight::make_patterned_weight(QType::BF16, experts, hidden, 7U, {});
+        quantized_weight::make_patterned_weight(QType::Q8_G32_FP16, experts, hidden, 7U, {});
     const auto gate_up_host =
         quantized_weight::make_patterned_weight(QType::GGML_Q4_0, experts * inter, hidden, 9U, {});
     const auto down_bank_host =
@@ -142,7 +144,7 @@ int main() {
     int cutlass_only_formats = 0;
     for (const QType qtype :
          {QType::Q4_G64_FP16, QType::Q6_G64_FP16, QType::Q8_G32_FP16, QType::FP8_E4M3FN_ROW_BF16,
-          QType::GGML_Q4_K, QType::GGML_Q5_K, QType::GGML_Q4_0, QType::GGML_Q6_K, QType::BF16}) {
+          QType::GGML_Q4_K, QType::GGML_Q5_K, QType::GGML_Q4_0, QType::GGML_Q6_K}) {
         const auto host = quantized_weight::make_patterned_weight(qtype, n, k, 7U, {});
         const Weight w  = host.device_weight(payload);
         if (!generic::supports(w)) continue;
