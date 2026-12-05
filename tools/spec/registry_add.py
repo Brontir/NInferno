@@ -284,6 +284,7 @@ LAB_BOARDS = {
     "ga106:28sm": "0x2504",   # GeForce RTX 3060 Lite Hash Rate
     "ga102:82sm": "0x2204",   # GeForce RTX 3090
     "tu102:68sm": "0x1E07",   # GeForce RTX 2080 Ti Rev. A
+    "tu104:40sm": "0x1E84",   # GeForce RTX 2070 SUPER (rented, Vast: #1331)
     "gv100:80sm": "0x1DBA",   # Quadro GV100
 }
 
