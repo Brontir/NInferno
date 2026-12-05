@@ -1232,6 +1232,16 @@ void qwen4(const DeviceClass& device, const Layout& layout, const std::string& n
           name + ": the artifact's facts lay out its state and keep its directory (" +
               facts.offline_reason + ")");
     facts.tokenizer_tokens = kPublicTokens; // as plan_facts_of_artifact reads them
+    // The MTP layer's routed banks apart from the trunk's (#1366: a decode step reads the trunk's,
+    // never the MTP layer's; the MTP pass its own), as a GGUF's facts keep them: every layer, the
+    // MTP one too, stores the same bank.
+    check(facts.mtp_routed_expert_bytes > 0 && facts.mtp_routed_expert_bytes <= facts.mtp_bytes &&
+              facts.routed_expert_bytes ==
+                  std::uint64_t{facts.layers} * facts.mtp_routed_expert_bytes,
+          name + ": routed banks " + std::to_string(facts.routed_expert_bytes) + " = " +
+              std::to_string(facts.layers) + " trunk layers x the MTP layer's " +
+              std::to_string(facts.mtp_routed_expert_bytes) + " (MTP bytes " +
+              std::to_string(facts.mtp_bytes) + ")");
     const rt::PlanModelFacts hub =
         product::plan_facts_of_gguf_metadata(qwen4_gguf_header(), 1).model;
     check(hub.offline_bytes && hub.artifact_directory == nullptr,
