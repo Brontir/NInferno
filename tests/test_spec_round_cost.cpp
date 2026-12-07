@@ -215,8 +215,9 @@ int main() {
         expect(rtx3060.generation == "ga10x" && rtx3060.known() && rtx3060.eta_cards == 2 &&
                    sp::card_rates_of_board(0x2204).known(),
                "Ampere: eta from its two lab cards");
-        // Blackwell's two lab cards (RTX 5070 Ti, RTX 5090: DECISIONS 56). The eta is the header's row
-        // (fit_eta.py re-reads it when the registry changes; tests/test_round_cost_eta_fit.py pins it).
+        // Blackwell's two lab cards (RTX 5070 Ti, RTX 5090: DECISIONS 56). The eta is the header's
+        // row (fit_eta.py re-reads it when the registry changes; tests/test_round_cost_eta_fit.py
+        // pins it).
         double gb20x_eta = 0;
         for (const auto& row : sp::kSmallTEta)
             if (row.generation == "gb20x") gb20x_eta = row.eta;
