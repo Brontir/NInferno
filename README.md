@@ -208,7 +208,8 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   it with 60,096 tokens of context; later builds plan Qwen4's working memory more exactly and pick
   one step smaller, `UD-Q4_K_S` on a headless RTX 3090 by the plan, [#1386](https://github.com/Brontir/NInferno/issues/1386)). Both
   quants work; choose by what you need, with `--quant` or the page's row:
-  - `UD-Q4_K_M`: more bits, so closer to the original model, and about 60K tokens of context. With
+  - `UD-Q4_K_M`: more bits, so closer to the original model, but a much shorter context (see yours
+    with `--quant UD-Q4_K_M --plan --no-load`; the start decides and logs `plan | ...`). With
     several requests `auto` drafts nothing for it: on the RTX 3090 from 4 requests at a 32K context
     (the pool rule, [#1389](https://github.com/Brontir/NInferno/issues/1389); ³ below).
   - `UD-IQ3_XXS`: speculation at every load measured, and a far longer context (context per user,
