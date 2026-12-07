@@ -7,10 +7,10 @@
 One stream, 444 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
+ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --spec dflash --draft-tokens 7
 ```
 
-8 concurrent chats, 1,082 tok/s over all streams:
+8 concurrent chats, 1,154 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-concurrency 8
@@ -22,10 +22,12 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (bf16) | exact | 6,756 | 385 | 402 | – | – | 2026-12-03 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 17,507 | 416 | 444 | 912 | 1,082 | 2026-12-04 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | exact | – | – | – | – | 728 | 2026-12-03 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 17,973 | 246 | 272 | 631 | 844 | 2026-12-04 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×3 | auto (bf16/int8) | exact | 6,805 | 363 | 382 | – | 759 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×3 | auto (int8) | fast | 17,510 | 423 | 440 | 905 | 1,154 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (bf16) | exact | 6,777 | 399 | 401 | – | – | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 17,514 | 417 | 444 | 851 | 1,082 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | exact | – | – | – | – | 742 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 18,016 | 251 | 275 | 656 | 852 | 2026-12-07 |
 
 ## Against other engines
 
@@ -111,8 +113,8 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 
 | Weights | Mode | One stream tok/s | Prefill tok/s | Perplexity | KL from exact | Same top token | Measured |
 |---|---|---:|---:|---:|---:|---:|---|
-| UD-Q4_K_M | exact | 402 | 6,756 | 4.3359 | reference |  | 2026-10-20 |
-| UD-Q4_K_M | fast = int8 | 444 | 17,973 | 4.3371 | 0.00503 | 97.28 % | 2026-10-20 |
+| UD-Q4_K_M | exact | 401 | 6,805 | 4.3359 | reference |  | 2026-10-20 |
+| UD-Q4_K_M | fast = int8 | 444 | 18,016 | 4.3371 | 0.00503 | 97.28 % | 2026-10-20 |
 
 **fast = int8**: on these weights `fast` already runs 8-bit activations, so `int8` takes the same kernels and gives the same numbers.
 
@@ -120,7 +122,7 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.2-rc, 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -128,10 +130,14 @@ Server flags of the measured settings:
 ```
 --max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --activations exact
+--max-context 32768 --max-concurrency 1 --activations exact --spec dflash --draft-tokens 7
+--max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --activations exact
+--max-context 32768 --max-concurrency 8 --activations exact --spec none
 --max-context 32768 --max-concurrency 8 --spec none
 ```
