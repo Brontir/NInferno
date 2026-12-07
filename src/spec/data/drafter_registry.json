@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 328,
+  "version": 329,
   "published": "2026-12-07",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -3986,71 +3986,71 @@
             "unsloth/Qwen3.8-27B-GGUF"
           ],
           "default": {
-            "acceptance": 0.6674031271244052,
+            "acceptance": 0.6179938620578259,
             "config": "mtp:3+head",
             "drafter": "mtp",
-            "floor_tokens_per_round": 1.2853627148830142,
-            "plain_tok_s": 63.83607571786105,
-            "speedup": 2.4980905248773513,
-            "tok_s": 159.46829589614185,
-            "tokens_per_round": 3.1840934371523915
+            "floor_tokens_per_round": 1.284107056474875,
+            "plain_tok_s": 64.15441125438818,
+            "speedup": 2.46774488118664,
+            "tok_s": 158.31671997855898,
+            "tokens_per_round": 3.0126249342451343
           },
           "gpu": "NVIDIA GeForce RTX 5070 Ti",
           "gpu_class": "gb203:70sm",
           "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 5070 Ti, built-in corpus",
-          "measured_at": "2026-12-03",
+          "measured_at": "2026-12-07",
           "non_thinking": {
-            "acceptance": 0.6655370177267987,
+            "acceptance": 0.6625878677427753,
             "config": "mtp:3+head",
             "drafter": "mtp",
-            "floor_tokens_per_round": 1.2870583105676032,
-            "plain_tok_s": 63.84413689487169,
-            "speedup": 2.4999900886812783,
-            "tok_s": 159.60970945758993,
-            "tokens_per_round": 3.2453825857519787
+            "floor_tokens_per_round": 1.2860519363178302,
+            "plain_tok_s": 64.16593451285519,
+            "speedup": 2.4864171727337636,
+            "tok_s": 159.5432814772732,
+            "tokens_per_round": 3.2246503496503496
           },
           "portable": {
             "default": {
-              "acceptance": 0.6674031271244052,
+              "acceptance": 0.6179938620578259,
               "config": "mtp:3+head",
               "drafter": "mtp",
-              "floor_tokens_per_round": 1.2853627148830142,
-              "plain_tok_s": 63.83607571786105,
-              "speedup": 2.4980905248773513,
-              "tok_s": 159.46829589614185,
-              "tokens_per_round": 3.1840934371523915
+              "floor_tokens_per_round": 1.284107056474875,
+              "plain_tok_s": 64.15441125438818,
+              "speedup": 2.46774488118664,
+              "tok_s": 158.31671997855898,
+              "tokens_per_round": 3.0126249342451343
             },
             "non_thinking": {
-              "acceptance": 0.6655370177267987,
+              "acceptance": 0.6625878677427753,
               "config": "mtp:3+head",
               "drafter": "mtp",
-              "floor_tokens_per_round": 1.2870583105676032,
-              "plain_tok_s": 63.84413689487169,
-              "speedup": 2.4999900886812783,
-              "tok_s": 159.60970945758993,
-              "tokens_per_round": 3.2453825857519787
+              "floor_tokens_per_round": 1.2860519363178302,
+              "plain_tok_s": 64.16593451285519,
+              "speedup": 2.4864171727337636,
+              "tok_s": 159.5432814772732,
+              "tokens_per_round": 3.2246503496503496
             },
             "thinking": {
-              "acceptance": 0.5578911095796003,
-              "config": "dflash2:7",
-              "drafter": "dflash2",
-              "floor_tokens_per_round": 1.7406203595722463,
-              "plain_tok_s": 63.683299204979306,
-              "speedup": 2.797126355989942,
-              "tok_s": 178.13023464264094,
-              "tokens_per_round": 4.863961813842482
+              "acceptance": 0.5451063829787234,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.2472866114247156,
+              "plain_tok_s": 63.93625304439901,
+              "speedup": 2.1605684370058764,
+              "tok_s": 138.13865030814938,
+              "tokens_per_round": 2.6922060766182296
             }
           },
-          "source": "spec-tune 2026-12-03T12:17:20Z (ninferno-spec-1, 465 s)",
+          "source": "spec-tune 2026-12-07T14:25:37Z (ninferno-spec-1, 495 s)",
           "thinking": {
-            "acceptance": 0.5578911095796003,
-            "config": "dflash2:7",
-            "drafter": "dflash2",
-            "floor_tokens_per_round": 1.7406203595722463,
-            "plain_tok_s": 63.683299204979306,
-            "speedup": 2.797126355989942,
-            "tok_s": 178.13023464264094,
-            "tokens_per_round": 4.863961813842482
+            "acceptance": 0.5451063829787234,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.2472866114247156,
+            "plain_tok_s": 63.93625304439901,
+            "speedup": 2.1605684370058764,
+            "tok_s": 138.13865030814938,
+            "tokens_per_round": 2.6922060766182296
           },
           "requires": [
             "mtp",
@@ -4063,7 +4063,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 5070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:37:20Z",
-          "revision": "d69c4a99950e"
+          "revision": "52e8ae77ae60"
         },
         {
           "applies_to": [],
