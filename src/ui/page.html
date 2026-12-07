@@ -139,7 +139,7 @@ pre.log{margin:0;background:var(--soft);border-top:1px solid var(--line);padding
 .info{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-left:4px;border-radius:50%;
   border:1px solid var(--muted);color:var(--muted);font:italic 600 9px/1 Georgia,serif;cursor:default;vertical-align:1px;text-transform:none;letter-spacing:0}
 .info:hover{border-color:var(--accent);color:var(--accent)}
-[data-tip]{cursor:default}
+
 #tip{position:fixed;z-index:30;max-width:300px;padding:8px 10px;border-radius:8px;background:var(--panel);color:var(--fg);
   border:1px solid var(--line);box-shadow:0 8px 24px rgba(0,0,0,.18);font:12px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   pointer-events:none;text-transform:none;letter-spacing:0;font-weight:400}
@@ -991,7 +991,7 @@ Object.assign(T.en, {
   fitsDesktop:"Fits, the desktop may slow down",fitsDesktopTip:"Fits only by using the {reserve} kept for the desktop: the screen may stutter while it runs; the server warns at start",
   fitsNot:"Does not fit",fitsNotTip:"Does not fit: {reason}",fitsInstead:"fits instead",fitsInsteadTip:"Take this context × requests",
   noFitRun:"By the estimate it does not fit: the start may fail",pickedNoFit:"Your choice does not fit by the estimate at this context × requests: the start may fail",
-  unsupLabel:"The engine does not run it",lowQuality:"⚠ quality drops below 3 bits",
+  unsupLabel:"The engine does not run it",lowQuality:"⚠︎ quality drops below 3 bits",
   quantChanged:"A different quantization was picked: {from} → {to} ({why})",quantWhyMore:"{ask} needs more memory",quantWhyRoom:"{ask} leaves room for a larger one",quantWhyWorth:"at {ask} it is the best balance of speed and accuracy",
   busyGpu:"{models} already runs on this GPU: stop it first, or this start may not fit",
   poolHolds:"The cache holds {n} × {ctx}",largestFits:"Largest that fits",bestWorthPick:"The best balance of speed and accuracy",
@@ -1037,7 +1037,7 @@ Object.assign(T.ru, {
   fitsDesktop:"Влезает, но рабочий стол может подтормаживать",fitsDesktopTip:"Влезает только за счёт {reserve}, оставленных рабочему столу: экран может подтормаживать, пока модель работает; сервер предупредит при запуске",
   fitsNot:"Не влезает",fitsNotTip:"Не влезает: {reason}",fitsInstead:"влезет так",fitsInsteadTip:"Взять этот контекст × число запросов",
   noFitRun:"По расчёту не влезает; запуск может не стартовать",pickedNoFit:"Выбранный квант по расчёту не влезает при этом контексте × числе запросов; запуск может не стартовать",
-  unsupLabel:"Движок это не запускает",lowQuality:"⚠ качество падает: меньше 3 бит",
+  unsupLabel:"Движок это не запускает",lowQuality:"⚠︎ качество падает: меньше 3 бит",
   quantChanged:"Выбран другой квант: {from} → {to} ({why})",quantWhyMore:"для {ask} нужно больше памяти",quantWhyRoom:"при {ask} влезает квант побольше",quantWhyWorth:"при {ask} это лучший баланс скорости и точности",
   busyGpu:"На этой видеокарте уже работает {models}: сначала остановите, иначе запуск может не влезть",
   poolHolds:"Кеша хватает на {n} × {ctx}",largestFits:"Самый большой, что влезает",bestWorthPick:"Лучший баланс скорости и точности",
@@ -1177,7 +1177,7 @@ function shareTheme() {
     }
   } catch (e) {}
 }
-function paintTheme() { $("theme").textContent = isDark() ? "☀" : "☾"; $("theme").title = t(isDark() ? "toLight" : "toDark"); shareTheme(); }
+function paintTheme() { $("theme").textContent = isDark() ? "☀︎" : "☾"; $("theme").title = t(isDark() ? "toLight" : "toDark"); shareTheme(); }
 $("theme").onclick = () => {
   theme = isDark() ? "light" : "dark";
   document.documentElement.dataset.theme = theme;
@@ -1485,21 +1485,21 @@ async function refreshMine() {
     ? `${t("originalsKept")}: ${j.originals_gib.toFixed(1)} GiB <button class="ghost danger" data-delorig="*">${t("delOriginals")}</button>` : "";
   if (!mine.length) { $("mine").innerHTML = `<tr><td colspan="8" class="empty">${t("noModels")}</td></tr>`; return; }
   $("mine").innerHTML = mine.map((m, i) => {
-    const icons = (m.vision ? `<span class="icon i-vision" title="${t("vision")}" aria-label="${t("vision")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></span>` : "") +
-                  (m.mtp ? `<span class="icon i-spec" title="${t("spec")}" aria-label="${t("spec")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg></span>` : "") +
-                  (m.running ? `<span class="icon i-run" title="${t("running")}">▶</span>` : "");
+    const icons = (m.vision ? `<span class="icon i-vision" role="img" title="${t("vision")}" aria-label="${t("vision")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></span>` : "") +
+                  (m.mtp ? `<span class="icon i-spec" role="img" title="${t("spec")}" aria-label="${t("spec")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg></span>` : "") +
+                  (m.running ? `<span class="icon i-run" title="${t("running")}">▶︎</span>` : "");
     const key = "d" + i;
     const mv = moved[m.artifact], up = mv && updates[mv.repo + "@" + mv.ref];
     const pct = up ? up.prepares.filter(p => p >= 0) : [];
     const upLine = !up ? "" : updating(up)
       ? `<span class="warn">⟳ ${esc(up.state === "downloading" ? t("mvDownloading").replace("{p}", pct.length ? " " + Math.min(...pct) + "%" : "") : t("mvSwitching"))}</span>`
-      : up.state === "failed" ? `<span class="warn">⚠ ${esc(t("mvFailed").replace("{e}", up.error))}</span>` : "";
-    const movedLine = !mv ? "" : `<div class="sub">${upLine || `<span class="warn" title="${esc(mv.ref)}: ${esc(mv.commit.slice(0, 12))} → ${esc(mv.hub_commit.slice(0, 12))}">⚠ ${t("hubMoved")}</span>`}
+      : up.state === "failed" ? `<span class="warn">⚠︎ ${esc(t("mvFailed").replace("{e}", up.error))}</span>` : "";
+    const movedLine = !mv ? "" : `<div class="sub">${upLine || `<span class="warn" title="${esc(mv.ref)}: ${esc(mv.commit.slice(0, 12))} → ${esc(mv.hub_commit.slice(0, 12))}">⚠︎ ${t("hubMoved")}</span>`}
         ${updating(up) ? "" : `<button class="ghost" data-mvkeep="${i}" title="${t("keepTip")}">${t("keepThese")}</button>
         <button class="ghost" data-mvget="${i}" title="${t("refetchTip")}">${t("refetchNew")}</button>`}</div>`;
     const del = confirming.has(m.artifact)
       ? `<span class="confirm">${t("delq")} <button class="danger" data-delyes="${i}">${t("yes")}</button><button data-delno="${i}">${t("no")}</button></span>`
-      : `<button class="ghost danger" data-del="${i}" title="${t("del")}">🗑</button>`;
+      : `<button class="ghost danger" data-del="${i}" title="${t("del")}" aria-label="${t("del")}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg></button>`;
     return `<tr>
       <td>${m.arch ? `<span class="chip">${esc(m.arch)}</span>` : ""}</td>
       <td>${m.params ? `<span class="chip">${esc(m.params)}</span>` : ""}</td>
@@ -1516,7 +1516,7 @@ async function refreshMine() {
             (n.refused ? `<button class="primary" data-runauto="${esc(m.artifact)}">${t("replayAuto")}</button>` : `<button class="primary" data-runnow="${esc(m.artifact)}">${t(n.nofit ? "replayAnyway" : "replayRun")}</button>`) +
             `<button class="ghost" data-runno="${esc(m.artifact)}">${t("no")}</button></div>`; })()}
         <div class="acts">${m.running || replayNotes[m.artifact] ? "" : `<button class="primary" data-run="${i}">${t("run")}</button>`}
-        <button class="ghost" data-tune="${i}" title="${t("calibrate")}">⚙</button>${del}</div></td></tr>`;
+        <button class="ghost" data-tune="${i}" title="${t("calibrate")}">⚙︎</button>${del}</div></td></tr>`;
   }).join("");
   refreshMoved();
 }
@@ -2705,7 +2705,7 @@ function renderKv() {
     // A pinned codec the model does not take stays shown as chosen (it is what the plan was asked
     // for and refuses): never silently replaced.
     const on = kvChosen && k === kvType;
-    return `<span data-tip="${esc(tip)}"><button data-kv="${k}" class="${on ? (usable ? "on" : "on err") : ""}" ${usable || on ? "" : "disabled"}>${k.toUpperCase()}${o && o.slow ? " ⚠" : ""}</button></span>`;
+    return `<span data-tip="${esc(tip)}"><button data-kv="${k}" class="${on ? (usable ? "on" : "on err") : ""}" ${usable || on ? "" : "disabled"}>${k.toUpperCase()}${o && o.slow ? " ⚠︎" : ""}</button></span>`;
   }).join("") + (pinned ? `<div class="sub err">${esc(fill(t("kvPinRefused"), {kv: kvType.toUpperCase(), why: kvWhyText(pinned, planTr)}))} <button data-kv="auto">${esc(t("kvUseAuto"))}</button></div>` : "");
 }
 // The activation selector: Auto (the mode the choice takes) and each mode the model runs, with what it
@@ -2848,24 +2848,24 @@ function renderBody() {
       const status = stale ? `<span class="dot d-${st.cls}"></span> <span class="muted">${esc(t("planning"))}</span>`
         : `<span class="dot d-${st.cls}"></span> <span data-tip="${esc(st.tip)}" class="${st.cls === "no" ? "err" : ""}">${esc(st.label)}${st.why ? ": " + esc(st.why) : ""}</span>${instead}`;
       const warns = stale ? "" : [st.lowq ? `<span class="lowq">${esc(st.lowTip)}</span>` : "",
-        ["no", "desktop"].includes(st.state) ? `<span class="lowq">⚠ ${esc(st.warn)}</span>` : "",
+        ["no", "desktop"].includes(st.state) ? `<span class="lowq">⚠︎ ${esc(st.warn)}</span>` : "",
         busyGpu ? `<span class="err">${esc(busyGpu)}</span>` : ""].filter(Boolean).join(" · ");
       html += `<div class="pick ${stale ? "stale" : ""}"><div class="pickmain"><div class="sub">${st.star && !stale ? t(sel.plan && sel.plan.rule_code === "best_worth" ? "bestWorthPick" : "largestFits") : t("selected")}</div>
         <div class="big">${st.star ? '<span class="star">★</span> ' : ""}${esc(quantLabel(q, sel.repo))} · ${q.size_gib.toFixed(1)} GiB</div>
         <div class="sub">${status}</div>
         ${warns ? `<div class="sub">${warns}</div>` : ""}
-        <div class="sub">${mem ? `<span data-tip="${esc(memTipOf(mem))}">${t("need")} ≈ ${need.toFixed(1)} ${t("of")} ${gib(mem.free)}</span> · ` : ""}${(() => { const h = !stale && selRow && selRow.plan && selRow.plan.host_table; const r = h && !busyGpu ? hostRamOf(h, S && S.host_pin_limit_bytes) : null; return h && h.placement === "host" && h.host_bytes > 0 ? `<span>${esc(fill(t("hostTable"), {gib: (h.host_bytes / GiB).toFixed(1)}))}</span>${r && r.short ? ` <span class="err">⚠ ${esc(fill(t("hostTableShort"), {limit: (r.limit / GiB).toFixed(1)}))}</span>` : ""} · ` : ""; })()}${stale ? "" : `<span data-tip="${esc(t("ctxPlanTip") + (st.ctxTip ? "\n" + st.ctxTip : ""))}">${esc(st.ctxText)}</span>`}${(() => { const n = stale ? null : nowLine(cdoc || sel.plan, selRow && selRow.plan, planTr); return n ? ` · <span class="${n.cls}" data-tip="${esc(t("nowTip"))}">${esc(n.text)}</span>` : ""; })()}</div>
+        <div class="sub">${mem ? `<span data-tip="${esc(memTipOf(mem))}">${t("need")} ≈ ${need.toFixed(1)} ${t("of")} ${gib(mem.free)}</span> · ` : ""}${(() => { const h = !stale && selRow && selRow.plan && selRow.plan.host_table; const r = h && !busyGpu ? hostRamOf(h, S && S.host_pin_limit_bytes) : null; return h && h.placement === "host" && h.host_bytes > 0 ? `<span>${esc(fill(t("hostTable"), {gib: (h.host_bytes / GiB).toFixed(1)}))}</span>${r && r.short ? ` <span class="err">⚠︎ ${esc(fill(t("hostTableShort"), {limit: (r.limit / GiB).toFixed(1)}))}</span>` : ""} · ` : ""; })()}${stale ? "" : `<span data-tip="${esc(t("ctxPlanTip") + (st.ctxTip ? "\n" + st.ctxTip : ""))}">${esc(st.ctxText)}</span>`}${(() => { const n = stale ? null : nowLine(cdoc || sel.plan, selRow && selRow.plan, planTr); return n ? ` · <span class="${n.cls}" data-tip="${esc(t("nowTip"))}">${esc(n.text)}</span>` : ""; })()}</div>
         ${(() => { const drafter = selRow && selRow.drafter_bytes > 0 ? selRow.drafter_bytes : 0;
           const f = here || stale ? null : firstStartOf(q.size_gib * GiB + drafter, S && S.hub_free_bytes);
           if (!f) return "";
           const need = gib(f.need), free = f.free ? gib(f.free) : "";
           const text = fill(t(drafter ? "firstStartDrafter" : "firstStart"), {dl: gib(f.download), need}) + (free ? " (" + fill(t("firstStartFree"), {free}) + ")" : "");
-          return `<div class="sub" data-tip="${esc(t("firstStartTip"))}">${esc(text)}${f.short ? ` · <span class="err">⚠ ${esc(fill(t("firstStartShort"), {free, need}))}</span>` : ""}</div>`; })()}
+          return `<div class="sub" data-tip="${esc(t("firstStartTip"))}">${esc(text)}${f.short ? ` · <span class="err">⚠︎ ${esc(fill(t("firstStartShort"), {free, need}))}</span>` : ""}</div>`; })()}
         ${one ? `<div class="sub" data-tip="${esc(t("estBasis") + (bandText(cho, planTr) ? "\n" + t("bandHead") + ": " + bandText(cho, planTr) : ""))}">${fill(t(parallel > 1 ? "speedLine" : "speedLine1"), {depth: ctxLabel(est.depth), one: rate(one), all: rate(one * parallel), n: nReq(parallel)})}${((cho && cho.speed_basis) || (est && est.speed_basis)) === "lent_generation" ? " (" + esc(t("lentGen")) + ")" : ""}${(() => { const l = loadOf(), lc = loadHere(l) && q.quant === l.quant ? llamaReq(est.depth, parallel) : 0; return lc > 0 ? ` · llama.cpp ≈ ${rate(lc)}` : ""; })()} · ${t("prefill")} ≈ ${rate(est.prefill_tok_s)} ${t("perSec")}</div>` : ""}</div>
         <span style="flex:1"></span>
         <div class="pickacts">
         ${here ? `<span class="pill ok">✓ ${t("here")}</span>` : `<span ${unsupported ? `data-tip="${esc(t("unsupportedRun"))}"` : ""}><button data-get ${unsupported ? "disabled" : ""}>${t("download")}</button></span>`}
-        <span ${runTip ? `data-tip="${esc(runTip)}"` : ""}><button class="primary" data-go ${gate.disabled ? "disabled" : ""}>${t("run")}${warned ? " ⚠" : ""}</button></span></div></div>`;
+        <span ${runTip ? `data-tip="${esc(runTip)}"` : ""}><button class="primary" data-go ${gate.disabled ? "disabled" : ""}>${t("run")}${warned ? " ⚠︎" : ""}</button></span></div></div>`;
       html += choicePanel(cdoc, actAsk(sel) !== "auto", kvChosen);
     } else if (sel.plan && !stale) {
       html += `<div class="pick none"><ul class="why"><li>${esc(ruleText(sel.plan, {ctx: ctxValue, par: parallel, native: nativeCtx()}, planTr) || fill(t("recNone"), asked))}</li></ul></div>`;
