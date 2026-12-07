@@ -1919,7 +1919,7 @@ function ruleText(doc, ask, tr) {
     : c === "largest_drafting" ? tr("rule_largest_drafting", {quant, plain: v.plain_largest || "", card, at})
     : tr("rule_largest_fits", {quant, card, at});
   // #368: the rule's pick has no measured accuracy for its own files, so no trade was weighed.
-  const withheld = (c === "largest_fits" || c === "largest_drafting") && v.quality_withheld === true ? tr("ruleQualityWithheld") : "";
+  const withheld = c === "largest_fits" && v.quality_withheld === true ? tr("ruleQualityWithheld") : "";
   return head + (words ? ": " + words : "") + (c === "best_worth" ? tradeText(v, tr) : "") + withheld;
 }
 // The worth's trade against the rule's largest (rule_params time_ratio, kld_delta, accuracy_weight):

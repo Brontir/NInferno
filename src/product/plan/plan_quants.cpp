@@ -867,23 +867,6 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         out.rows.push_back(std::move(row));
     }
     out.pick = runtime::largest_fitting_quant(candidates, fits, ask);
-    // Speculation by default (#1437): under --spec auto, where the rule's largest decodes plainly
-    // at the asked streams while a quantization of its tier drafts there, the pick is the largest
-    // of those that draft. Only where none drafts does the largest plain one stand. Neither a tier
-    // nor the target context is given up for a drafter (no shared pool, no shorter context each, no
-    // floor quality, no desktop reserve for it).
-    if (out.pick && inputs.ask.automatic && !quant_row_drafts(out.rows[out.pick->index])) {
-        std::vector<runtime::QuantFit> drafting = fits;
-        for (std::size_t i = 0; i < drafting.size(); ++i) {
-            if (!quant_row_drafts(out.rows[i])) { drafting[i].state = runtime::QuantFitState::No; }
-        }
-        const auto drafted = runtime::largest_fitting_quant(candidates, drafting, ask);
-        if (drafted && drafted->tier == out.pick->tier &&
-            drafted->target_context >= out.pick->target_context) {
-            out.plain_largest_index = out.pick->index;
-            out.pick                = drafted;
-        }
-    }
     // Each row's accuracy authority (choice::quant_authority), kept for the plan JSON
     // (`quality_authority`, #618 step 11).
     const choice::ModelFacts quality_model = choice_model_of(shape);
@@ -956,9 +939,6 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
                 out.trade = QuantPlan::Trade{.time_ratio = l.decision_seconds / best_scored.decision_seconds,
                                              .kld_delta  = l.accuracy.kld - best_scored.accuracy.kld};
             }
-            // The worth took the plain largest back (at its own choice, which drafts at the
-            // context it was scored at): no longer passed over.
-            if (out.plain_largest_index == *best) { out.plain_largest_index.reset(); }
             out.largest_index = out.pick->index;
             out.pick->index   = *best;
             out.by_worth      = true;
@@ -1002,6 +982,25 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             }
             row.fit.state       = runtime::QuantFitState::Own;
             row.fit.own_context = capped_here ? best_context : std::max(row.fit.own_context, best_context);
+        }
+    }
+    // Speculation by default (#1437): under --spec auto, where the rule's largest decodes plainly
+    // at the asked streams while a quantization of its tier drafts there, and the worth did not
+    // pick (on a generation that decides, it weighs every row at its own choice, drafter and all),
+    // the pick is the largest of those that draft. Only where none drafts does the largest plain
+    // one stand. Neither a tier nor the target context is given up for a drafter (no shared pool,
+    // no shorter context each, no floor quality, no desktop reserve for it).
+    if (out.pick && !out.by_worth && inputs.ask.automatic &&
+        !quant_row_drafts(out.rows[out.pick->index])) {
+        std::vector<runtime::QuantFit> drafting = fits;
+        for (std::size_t i = 0; i < drafting.size(); ++i) {
+            if (!quant_row_drafts(out.rows[i])) { drafting[i].state = runtime::QuantFitState::No; }
+        }
+        const auto drafted = runtime::largest_fitting_quant(candidates, drafting, ask);
+        if (drafted && drafted->tier == out.pick->tier &&
+            drafted->target_context >= out.pick->target_context) {
+            out.plain_largest_index = out.pick->index;
+            out.pick                = drafted;
         }
     }
     if (out.pick) {
@@ -1117,7 +1116,8 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
         } else if (k.below_floor) {
             line += "; below 3.5 bits per weight: nothing larger fits";
         }
-        if (plan.quality_withheld) {
+        // The withheld trade was the plain largest's (the worth weighs before the drafting step).
+        if (plan.quality_withheld && !plan.plain_largest_index) {
             line += "; its accuracy was not measured on these files, so speed is not traded for it";
         }
         return line;
