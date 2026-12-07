@@ -1542,6 +1542,14 @@ int test_resolve() {
                               floor_ceiling(sources, SpecConfig::parse("dflash:6")) == 0.0 &&
                               floor_ceiling(sources, SpecConfig{}) == 0.0,
                           "a configuration's floor ceiling: exactly that one, over the model's GPUs");
+        // Floors copied from another record (registry_add.py --create, "floors_from") count for
+        // nothing: the record they came from is counted where it was measured.
+        const Json copied = Json::parse(R"([
+            {"gpu_class": "gb202", "default": {"config": "dflash:7", "floor_tokens_per_round": 1.8}},
+            {"gpu_class": "gv100", "floors_from": "gb202",
+             "default": {"config": "dflash:7", "floor_tokens_per_round": 2.6}}])");
+        failures += check(floor_ceiling(copied, SpecConfig::parse("dflash:7")) == 1.8,
+                          "a profile's copied floors move no ceiling");
         // A label of another syntax (an adaptive depth, no longer read) counts for nothing.
         const Json mtp = Json::parse(R"([
             {"gpu_class": "gb202", "default": {"config": "mtp:8:2", "floor_tokens_per_round": 9.0}},
