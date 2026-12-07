@@ -181,13 +181,33 @@ def day(r):
     return r["date"][:10]
 
 
+REGISTRY = ROOT / "src" / "spec" / "data" / "drafter_registry.json"
+_BUILTIN_MTP = None  # lower-case repository ids of the models whose MTP layers are in their own weights
+
+
+def builtin_mtp(model):
+    """Whether `model`'s "mtp" speculation runs MTP layers inside its own weights (Qwen3.5 to Qwen4), as
+    the drafter registry declares them (kind "mtp"), rather than a separate download labelled mtp (the
+    Gemma 4 assistant, Nemotron's MTP sidecar)."""
+    global _BUILTIN_MTP
+    if _BUILTIN_MTP is None:
+        _BUILTIN_MTP = set()
+        for entry in json.loads(REGISTRY.read_text(encoding="utf-8"))["models"]:
+            if any(d.get("kind") == "mtp" for d in entry.get("drafters", [])):
+                match = entry.get("match", {})
+                _BUILTIN_MTP.update(s.lower() for s in match.get("repos", []) + match.get("lineage", []))
+    return model.lower() in _BUILTIN_MTP
+
+
 def command(r, concurrency, context=False):
     """The server command line that reproduces a setting (the defaults choose everything else). A row
     measured under --spec auto (its flags name no --spec) reproduces with auto, not the depth auto took;
-    `context`: the measured --max-context too (a long prompt needs the context it was measured with)."""
+    `context`: the measured --max-context too (a long prompt needs the context it was measured with).
+    --with-drafters only where the setting drafts with a separate download (DFlash, DFlash2, the Gemma 4
+    assistant, Nemotron's MTP file): MTP layers in the model's own weights need none."""
     parts = ["ninferno-serve", r["recipe"]]
     flags = r.get("flags") or ""
-    if r.get("spec") not in ("none", "", None):  # the drafters the measured setting used
+    if r.get("spec") not in ("none", "", None) and not (r["spec"] == "mtp" and builtin_mtp(r["model"])):
         parts.append("--with-drafters")
     if r.get("spec") in ("none", "", None):
         parts.append("--spec none")
@@ -430,7 +450,10 @@ def page_launch(gpus, models, speed):
              "server under many concurrent requests (superscript = requests), and decode after a long "
              "prompt (its prompt set, about 20-23 thousand tokens). A command without `--spec` runs `--spec auto`, "
              "as measured; `--spec none` or a fixed depth measured fastest of the "
-             "settings tried there. Generated from the measurements ([all GPUs and models](README.md)).", ""]
+             "settings tried there. `--with-drafters` appears where the setting drafts with a separate "
+             "download (DFlash, DFlash2, the Gemma 4 assistant, Nemotron's MTP file); MTP inside the model "
+             "(Qwen3.5 to Qwen4) needs none ([what it fetches](../serving.md#separate-drafters)). "
+             "Generated from the measurements ([all GPUs and models](README.md)).", ""]
     rows, recs, plain_long = [], [], []
     for m in sort_present(models, {k[1] for k in speed}):
         present = sort_present(gpus, {k[0] for k in speed if k[1] == m})
