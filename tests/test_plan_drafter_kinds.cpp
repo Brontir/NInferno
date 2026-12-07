@@ -469,10 +469,11 @@ void test_pool_rule_lab_runs() {
 
 namespace {
 
-// #1330: the 27B's published gb203 profile drafts mtp:3+head by default and for non-thinking
-// requests, dflash2:7 for thinking ones. At the default thinking flag the drafter axis offers the
-// MTP too (subject_of_mode runs MTP's default where a choice is another drafter's), so the choice
-// can weigh it on a 16 GB card where DFlash2 does not fit.
+// #1330: the 27B's published ad103 profile (RTX 4070 Ti SUPER) drafts mtp:3+head by default and
+// for non-thinking requests, dflash2:7 for thinking ones. At the default thinking flag the drafter
+// axis offers the MTP too (subject_of_mode runs MTP's default where a choice is another drafter's),
+// so the choice can weigh it on a 16 GB card where DFlash2 does not fit. (The gb203:70sm profile
+// this case read first thinks with mtp:3+head since #1367's chat-like corpus: no longer mixed.)
 void test_mixed_published_profile_offers_each_drafter() {
     pr::PlanSourceFacts facts;
     facts.model.model_type        = "qwen3_5_text";
@@ -483,7 +484,7 @@ void test_mixed_published_profile_offers_each_drafter() {
     facts.shape.vocab_size        = 248320;
     facts.shape.builtin_mtp       = true;
     const spec::GpuKey gpu        = pr::gpu_key_of(pr::plan_device_of_stats(
-        "NVIDIA GeForce RTX 5070 Ti", 16ULL << 30, 12, 0, false, 0x2C05, 70));
+        "NVIDIA GeForce RTX 4070 Ti SUPER", 16ULL << 30, 8, 9, false, 0x2705, 66));
     const pr::SpeculationSubject subject =
         pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
                                               .facts         = facts,
@@ -493,13 +494,13 @@ void test_mixed_published_profile_offers_each_drafter() {
                                               .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
                             gpu);
     if (!subject.resolved) {
-        check(false, "the 27B resolves on the RTX 5070 Ti");
+        check(false, "the 27B resolves on the RTX 4070 Ti SUPER");
         return;
     }
     const spec::Profile& profile = subject.resolved->profile;
     const bool mixed             = spec::pick(profile, false).config.mode == spec::Mode::Mtp &&
                        spec::pick(profile, true).config.mode != spec::Mode::Mtp;
-    check(mixed, "the gb203 profile is mixed (MTP non-thinking, another drafter thinking): " +
+    check(mixed, "the ad103 profile is mixed (MTP non-thinking, another drafter thinking): " +
                      subject.resolved->source);
     const pr::SpeculationSubject mtp = pr::subject_of_mode(subject, spec::Mode::Mtp);
     check(mtp.resolved && spec::pick(mtp.resolved->profile, true).config.mode == spec::Mode::Mtp,
@@ -571,9 +572,21 @@ void test_one_configuration_tables() {
     dense.shape.vocab_size        = 248320;
     dense.shape.builtin_mtp       = true;
     dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
+    pr::PlanSourceFacts dense27;
+    dense27.model.model_type        = "qwen3_5_text";
+    dense27.model.architecture      = "qwen35";
+    dense27.model.hidden            = 5120;
+    dense27.shape.hidden_size       = 5120;
+    dense27.shape.num_hidden_layers = 64;
+    dense27.shape.vocab_size        = 248320;
+    dense27.shape.builtin_mtp       = true;
+    dense27.shape.base_models       = {"Qwen/Qwen3.8-27B"};
+
     const std::vector<Case> cases = {
         {"5090", "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
-         "UD-Q4_K_M", moe, "2:3,9:0", "2:7,6:3,9:0", true},
+         "UD-Q4_K_M", moe, "2:3,9:0", "2:3,9:0", false},
+        {"3090", "unsloth/Qwen3.8-27B-GGUF", "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+         "UD-Q4_K_XL", dense27, "?", "?", true},
         {"3060", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Q4_K_M",
          dense, "2:7,4:3,9:0", "2:7,4:3,9:0", false},
     };
