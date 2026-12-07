@@ -277,6 +277,7 @@ def generation_of(gpu_class: str) -> str:
 # stand's own is the one listed. Their rates are the same rows of the facts table either way.
 LAB_BOARDS = {
     "ad104:60sm": "0x2782",   # GeForce RTX 4070 Ti
+    "ad103:66sm": "0x2705",   # GeForce RTX 4070 Ti SUPER
     "ad102:128sm": "0x2684",  # GeForce RTX 4090
     "ad106:34sm": "0x2805",   # GeForce RTX 4060 Ti 16GB
     "gb203:70sm": "0x2C05",   # GeForce RTX 5070 Ti
