@@ -7,7 +7,7 @@
 One stream, 126 tok/s:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ2_XXS --spec none
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ2_XXS
 ```
 
 ## Every setting measured

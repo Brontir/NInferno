@@ -7,13 +7,13 @@
 One stream, 87.8 tok/s:
 
 ```bash
-ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-IQ2_XXS --spec none
+ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-IQ2_XXS
 ```
 
 8 concurrent chats, 239 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-IQ2_XXS --spec none --max-concurrency 8
+ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-IQ2_XXS --max-concurrency 8
 ```
 
 ## Every setting measured

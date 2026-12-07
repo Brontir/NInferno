@@ -13,7 +13,7 @@ ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters 
 8 concurrent chats, 117 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --spec none --max-concurrency 8
+ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --max-concurrency 8
 ```
 
 ## Every setting measured

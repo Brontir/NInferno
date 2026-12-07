@@ -13,7 +13,7 @@ ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters
 8 concurrent chats, 103 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --spec none --max-concurrency 8
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,8 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 577 | 50.9 | 49.6 | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 577 | 50.9 | 49.6‡ | – | 2026-12-07 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto (int8) | fast | – | – | – | 103 | 2026-12-07 |
+
+‡ DFlash2 accepts ~30 % of drafts on UD-IQ2_XXS here ([#1367](https://github.com/Brontir/NInferno/issues/1367))
 
 ## Against other engines
 

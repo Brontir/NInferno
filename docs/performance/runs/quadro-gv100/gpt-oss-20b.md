@@ -22,7 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (bf16) | fast | 2,816 | 68.6 | 117 | 274 | 2026-12-07 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (bf16) | fast | 2,816 | 68.6 | 117‡ | 274 | 2026-12-07 |
+
+‡ auto picks DFlash ×5; plain is about 20 % faster here ([#1367](https://github.com/Brontir/NInferno/issues/1367))
 
 ## Against other engines
 
