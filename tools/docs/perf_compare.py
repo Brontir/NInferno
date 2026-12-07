@@ -370,6 +370,48 @@ def ratios_of(groups):
     return [(g, e, g.ratio(e)) for g in groups if g.comparable for e in g.others]
 
 
+# NInferno's speculative row of an out-of-the-box pair, chosen before looking at the speeds: the model's
+# own MTP head first, else its DFlash drafter, else DFlash2 (the lowest depth measured of that method)
+DRAFTING = ("mtp", "dflash", "dflash2")
+# the one depth per method the out-of-the-box table reads, named in its text (DRAFTING_RULE)
+DRAFT_DEPTH = {"mtp": 3, "dflash": 7, "dflash2": 7}
+# engines whose own docs start their server drafting (`--spec ...`): out of the box they draft too, so they
+# pair with NInferno at the same method and depth, never with their own plain rows
+DRAFTS_BY_DEFAULT = {"ninfer-all", "ninfer"}
+
+
+def drafting_pairs(groups):
+    """Out of the box: [(NInferno's drafting group, the other engine's group, engine, ratio)], NInferno
+    decoding with speculation (its default) over another engine as it starts by default: without
+    speculation, or for an engine of DRAFTS_BY_DEFAULT with the same method and depth as NInferno. The two
+    rows share everything else: GPU, weights file, KV width, measurement, prompt set, prefill batch and
+    server shape, at the protocol's own setting; the engine's prompt token counts are NInferno's and every
+    answer it wrote is full length."""
+    by = defaultdict(list)
+    for g in groups:
+        by[(g.gpu, g.model, g.weights, g.kv, g.what, g.prompt_set, g.batch, g.shape)].append(g)
+    out = []
+    for gs in by.values():
+        plain = next((g for g in gs if g.spec == "none" and g.default), None)
+        drafting = sorted((g for g in gs if g.spec in DRAFTING and g.draft == DRAFT_DEPTH[g.spec] and g.default
+                           and OURS in g.rows and not g.fault),
+                          key=lambda g: (DRAFTING.index(g.spec), g.draft or 0))
+        if not drafting:
+            continue
+        ours = drafting[0].rows[OURS]
+        for e in in_order(plain.rows, ENGINES) if plain else []:
+            r = plain.rows[e]
+            if (e == OURS or e in PRESETS.values() or e in DRAFTS_BY_DEFAULT or not r["value"] or answers_fault(r)
+                    or r["tokens"]["prompt"] != ours["tokens"]["prompt"]):
+                continue
+            out.append((drafting[0], plain, e, ours["value"] / r["value"]))
+        for e in in_order(DRAFTS_BY_DEFAULT, ENGINES):
+            same = next((g for g in drafting if e in g.others), None)
+            if same:
+                out.append((same, same, e, same.ratio(e)))
+    return out
+
+
 # --- pages --------------------------------------------------------------------------------------
 
 def summary_table(groups, base, engine=None):
@@ -506,6 +548,9 @@ def page_index(groups, rows, gpus, models):
              "[All GPUs and models](../README.md) · strict comparisons on identical inputs, measured "
              f"{span(rows)}.", "", *rules("../"), "",
              f"{n} comparisons (one engine against NInferno in one measurement).", "",
+             *([f"Out of the box, NInferno drafting (its default) against engines without speculation (theirs): "
+                f"[every pair]({DRAFTING_PAGE}), the project README's first table.", ""]
+               if drafting_pairs(groups) else []),
              "## Summary", "",
              "Each cell: the median ratio over all comparisons of that measurement, the lowest and highest, and how "
              "many NInferno wins of all.", "", *summary_table(groups, ""), "",
@@ -619,41 +664,142 @@ def pair_section(gpu, model, groups, base):
             f"All engines on this GPU: [comparisons]({base}compare/gpus/{gpu}.md)."]
 
 
-def readme_line(groups, base):
-    """The project README's summary: a table of the other engines without speculation, the median of
-    NInferno's ratio over each at prefill, one stream and eight streams (Ollama's chats: the long-answer
-    prompts it is compared on), and one line on what NInferno's own exact mode costs against its
-    default. The modes (PRESETS) are NInferno itself, so they are not rows of the engines' table."""
-    found = [(g, e, x) for g, e, x in ratios_of(groups) if g.spec == "none" and g.default]
-    own = set(PRESETS.values())
+# The README's columns: the decisive first (one stream, eight streams), then the 24K prompt's prefill
+README_COLUMNS = (("One stream", "c1"), ("8 streams", "c8"), ("Prefill 24K", "prefill"))
 
-    def medians(e):
-        mine = [(g, x) for g, f, x in found if f == e]
-        standard = any(g.what.startswith("c") and not g.long_answers for g, _ in mine)
-        chats = [(g, x) for g, x in mine if g.what.startswith("c") and g.long_answers != standard]
-        return [statistics.median(v) if v else None for v in (
-            [x for g, x in mine if g.what == "prefill"],
-            [x for g, x in chats if g.what == "c1"],
-            [x for g, x in chats if g.what == "c8"])]
 
-    rows = []
-    for e in in_order({e for _, e, _ in found} - own, ENGINES):
-        m = medians(e)
-        if any(v is not None for v in m):
-            rows.append(f"| {ENGINES[e][0]} | " + " | ".join(times(v) if v is not None else "–" for v in m) + " |")
+def readme_cells(found, e):
+    """[[ratio]] of engine `e` in `found` [(group, engine, ratio)] per README column. Chats come from the
+    protocol's short-answer prompts, or for an engine with none (Ollama) from the long-answer prompts it
+    is compared on."""
+    mine = [(g, x) for g, f, x in found if f == e]
+    standard = any(g.what.startswith("c") and not g.long_answers for g, _ in mine)
+    return [[x for g, x in mine if g.what == w and (w == "prefill" or g.long_answers != standard)]
+            for _, w in README_COLUMNS]
+
+
+MIN_PAIRS = 3  # a README cell's median needs this many pairs; fewer show "–" and are named under the table
+
+
+def wins(ratios):
+    """"×2.20 · 85/86": the median ratio and the pairs NInferno wins of all; "–" below MIN_PAIRS."""
+    if len(ratios) < MIN_PAIRS:
+        return "–"
+    return f"{times(statistics.median(ratios))} · {sum(1 for x in ratios if x > 1)}/{len(ratios)}"
+
+
+def engine_table(found):
+    """README table lines, one row per other engine in `found` [(group, engine, ratio)], and a line naming
+    the cells with too few pairs for a median (none: no line)."""
+    rows, thin = [], []
+    for e in in_order({e for _, e, _ in found} - set(PRESETS.values()), ENGINES):
+        cells = readme_cells(found, e)
+        if any(cells):
+            rows.append(f"| {ENGINES[e][0]} | " + " | ".join(wins(v) for v in cells) + " |")
+            thin += [f"{ENGINES[e][0]} {h.lower()} {len(v)}" for (h, _), v in zip(README_COLUMNS, cells)
+                     if len(v) < MIN_PAIRS]
     if not rows:
         return []
-    lines = ["**Against other engines** on the same weights, KV width and batch, no speculation: the median of "
-             "NInferno's speed over theirs (above ×1.00 NInferno is faster, **bold** slower).", "",
-             "| Engine | Prefill | One stream | 8 streams |", "|---|---:|---:|---:|", *rows]
+    note = ([f"–: fewer than {MIN_PAIRS} pairs measured so far ({', '.join(thin)})."] if thin else [])
+    return ["| Engine | " + " | ".join(h for h, _ in README_COLUMNS) + " |",
+            "|---|" + "---:|" * len(README_COLUMNS), *rows] + (["", *note] if note else [])
+
+
+DRAFTING_RULE = ("A pair counts only when both engines ran one GPU, one weights file (the same sha256, or the same "
+                 "pinned repository revision for vLLM and SGLang), the same "
+                 "prompts, 16-bit KV cache, 2048-token prefill batch and context, every answer 512 tokens; "
+                 "NInferno drafting with MTP ×3 (DFlash ×7 where NInferno has no MTP ×3 row). Its default "
+                 "`--spec auto` picks the drafter and depth per card and load; at 4 to 8 streams it runs about 8–12 % "
+                 "below MTP ×3 on RTX 30 cards and about 3 % below on an RTX 4090 (#1412, one model). The other "
+                 "engine without speculation (ninfer-all, "
+                 "whose docs start it drafting, with the same method and depth).")
+
+
+def readme_line(groups, base):
+    """The project README's summary. First out of the box: NInferno as it serves by default, drafting,
+    over each other engine as it starts by default, without speculation (drafting_pairs). Then like for
+    like, no speculation on either side. Cells: the median of NInferno's ratio and the pairs it wins, at
+    one stream, eight streams and the 24K prefill. Last, one line on what NInferno's own exact mode costs
+    against its default; the modes (PRESETS) are NInferno itself, so they are not rows of the tables."""
+    pairs = drafting_pairs(groups)
+    n_models = len({g.model for g, _, _, _ in pairs})
+    drafted = engine_table([(plain, e, x) for _, plain, e, x in pairs])
+    found = [(g, e, x) for g, e, x in ratios_of(groups) if g.spec == "none" and g.default]
+    strict = engine_table(found)
+    if not drafted and not strict:
+        return []
+    lines = []
+    if drafted:
+        lines += ["**Out of the box**, NInferno decodes speculatively: a light drafter proposes tokens and the "
+                  "full model checks every one, so the output follows the full model's distribution. llama.cpp, "
+                  "ik_llama.cpp, Ollama, vLLM and SGLang do not draft unless set up to. NInferno drafting at a "
+                  "fixed MTP ×3 (DFlash ×7) over each engine as it starts by default, on the same weights, GPU and "
+                  f"prompts, on the {n_models} models with a drafter measured: the median, and the pairs NInferno "
+                  "wins of all (above ×1.00 NInferno is faster, **bold** slower).", "",
+                  *drafted, "", DRAFTING_RULE, ""]
+    if strict:
+        lines += ["**Like for like**, no speculation on either side, the same weights, KV width and batch:", "",
+                  *strict, ""]
     exact = PRESETS.get("exact")
     if exact in {e for _, e, _ in found}:
-        m = medians(exact)
-        if m[0] is not None and m[1] is not None:
-            lines += ["", f"Exact mode (`--activations exact`), the same tokens whatever the load: the default runs "
-                          f"prefill ×{m[0]:.2f} and one stream ×{m[1]:.2f} as fast as it."]
-    lines += ["", f"[Details, MTP too]({base}compare/README.md)."]
-    return lines
+        m = [statistics.median(v) if v else None for v in readme_cells(found, exact)]
+        if m[0] is not None and m[2] is not None:
+            lines += [f"Exact mode (`--activations exact`), the same tokens whatever the load: the default runs "
+                      f"prefill ×{m[2]:.2f} and one stream ×{m[0]:.2f} as fast as it.", ""]
+    links = ([f"[Every out-of-the-box pair]({base}compare/{DRAFTING_PAGE})"] if drafted else []) + [
+        f"[all comparisons, MTP against MTP too]({base}compare/README.md)"]
+    return lines + [" · ".join(links) + "."]
+
+
+DRAFTING_PAGE = "out-of-the-box.md"
+
+
+def page_drafting(groups, gpus, models):
+    """compare/out-of-the-box.md: every out-of-the-box pair of the README's first table, with both speeds."""
+    pairs = drafting_pairs(groups)
+    found = [(plain, e, x) for _, plain, e, x in pairs]
+    lines = ["# Out of the box: NInferno drafting against other engines without speculation", "",
+             "[All comparisons](README.md) · the project README's first table. NInferno serves with speculative "
+             "decoding by default (`--spec auto`); llama.cpp, ik_llama.cpp, Ollama, vLLM and SGLang do not draft "
+             "unless set up to, while ninfer-all's and NInfer's docs start their servers drafting. Each pair below "
+             "puts NInferno's drafting row beside another engine's row as that engine starts by default: without "
+             "speculation, or (ninfer-all, NInfer) drafting with the same method and depth; everything else is "
+             "the same.", "",
+             f"- {DRAFTING_RULE}",
+             "- NInferno's row is chosen by method, never by speed: MTP ×3 where measured, else DFlash ×7, else "
+             "DFlash2 ×7. Its default `--spec auto` drafts with the method and depth tuned per GPU; these rows "
+             "keep the comparison's fixed depth.",
+             "- The other engine's prompt token counts are NInferno's and every answer it wrote is 512 tokens "
+             "long, as NInferno's.",
+             "- Ratio = NInferno's tokens per second over the other engine's: above 1 NInferno is faster; "
+             "**bold**, slower. Prefill includes NInferno's drafter.",
+             "- Other rules: [all comparisons](README.md).", "",
+             f"{len(pairs)} pairs.", "",
+             "## Summary", "",
+             "Each cell: the median ratio over all pairs of that measurement, the lowest and highest, and how many "
+             "NInferno wins of all.", "",
+             "| Against | " + " | ".join(HEAD[w] for w in MEASUREMENTS) + " |",
+             "|---|" + "---:|" * len(MEASUREMENTS)]
+    for e in in_order({e for _, e, _ in found}, ENGINES):
+        for long in (False, True):
+            cells = [[x for g, f, x in found if f == e and g.what == w and g.long_answers == long]
+                     for w in MEASUREMENTS]
+            if any(cells):
+                lines.append(f"| {engine_link(e, '')}{', long answers' if long else ''} | "
+                             + " | ".join(stats(v) for v in cells) + " |")
+    lines += ["", "## Every pair", "",
+              "| GPU | Model | Weights | Measurement | NInferno speculation | NInferno | Against | Its speculation "
+              "| Other | Ratio |",
+              "|---|---|---|---|---|---:|---|---|---:|---:|"]
+    for d, plain, e, x in sorted(pairs, key=lambda p: (list(gpus).index(p[1].gpu), list(models).index(p[1].model),
+                                                       p[1].weights, MEASUREMENTS.index(p[1].what),
+                                                       p[1].long_answers, list(ENGINES).index(p[2]))):
+        lines.append(f"| [{gpus[plain.gpu]['name']}](gpus/{plain.gpu}.md) | "
+                     f"[{models[plain.model]['name']}](models/{plain.model}.md) | {file_label(plain.rows[e])} | "
+                     f"{plain.label()} | {spec_text(d.spec, d.draft)} | {fmt(d.rows[OURS]['value'])} | "
+                     f"{engine_link(e, '')} | {spec_text(plain.spec, plain.draft)} | {fmt(plain.rows[e]['value'])} | "
+                     f"{times(x)} |")
+    return "\n".join(lines + [""])
 
 
 def pages(out, rows, gpus, models, own_gpus, own_models):
@@ -662,6 +808,8 @@ def pages(out, rows, gpus, models, own_gpus, own_models):
     groups = strict_groups(rows)
     found = ratios_of(groups)
     result = {out / "compare" / "README.md": page_index(groups, rows, gpus, models)}
+    if drafting_pairs(groups):
+        result[out / "compare" / DRAFTING_PAGE] = page_drafting(groups, gpus, models)
     for gpu in {g.gpu for g, _, _ in found}:
         result[out / "compare" / "gpus" / f"{gpu}.md"] = page_gpu(gpu, groups, rows, gpus, models, gpu in own_gpus)
     for model in {g.model for g, _, _ in found}:

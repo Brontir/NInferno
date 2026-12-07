@@ -18,20 +18,35 @@ decoding of the same weights (about 1.4 times on a typical page; on a V100 it ca
 depending on the model and the task ([measured](docs/performance/README.md)).
 
 <!-- perf-summary:begin -->
-**Against other engines** on the same weights, KV width and batch, no speculation: the median of NInferno's speed over theirs (above ×1.00 NInferno is faster, **bold** slower).
+**Out of the box**, NInferno decodes speculatively: a light drafter proposes tokens and the full model checks every one, so the output follows the full model's distribution. llama.cpp, ik_llama.cpp, Ollama, vLLM and SGLang do not draft unless set up to. NInferno drafting at a fixed MTP ×3 (DFlash ×7) over each engine as it starts by default, on the same weights, GPU and prompts, on the 7 models with a drafter measured: the median, and the pairs NInferno wins of all (above ×1.00 NInferno is faster, **bold** slower).
 
-| Engine | Prefill | One stream | 8 streams |
+| Engine | One stream | 8 streams | Prefill 24K |
 |---|---:|---:|---:|
-| llama.cpp | ×1.09 | ×1.13 | ×1.51 |
-| ik_llama.cpp | ×1.28 | ×1.15 | ×3.03 |
-| Ollama | ×1.09 | ×1.13 | ×2.45 |
-| vLLM | ×1.10 | ×1.10 | **×0.98** |
-| SGLang | ×1.07 | ×1.06 | ×1.00 |
-| ninfer-all | **×0.96** | ×1.02 | ×1.09 |
+| llama.cpp | ×2.22 · 86/86 | ×2.24 · 73/83 | ×1.08 · 72/86 |
+| ik_llama.cpp | ×2.27 · 77/77 | ×4.42 · 70/70 | ×1.25 · 84/86 |
+| Ollama | – | – | ×1.08 · 74/86 |
+| vLLM | ×2.25 · 29/29 | ×1.37 · 25/28 | ×1.11 · 22/29 |
+| SGLang | ×2.19 · 20/20 | ×1.42 · 23/23 | ×1.10 · 15/20 |
+| ninfer-all | ×1.03 · 4/4 | **×0.93** · 0/4 | **×0.95** · 0/4 |
+
+–: fewer than 3 pairs measured so far (Ollama one stream 1, Ollama 8 streams 1).
+
+A pair counts only when both engines ran one GPU, one weights file (the same sha256, or the same pinned repository revision for vLLM and SGLang), the same prompts, 16-bit KV cache, 2048-token prefill batch and context, every answer 512 tokens; NInferno drafting with MTP ×3 (DFlash ×7 where NInferno has no MTP ×3 row). Its default `--spec auto` picks the drafter and depth per card and load; at 4 to 8 streams it runs about 8–12 % below MTP ×3 on RTX 30 cards and about 3 % below on an RTX 4090 (#1412, one model). The other engine without speculation (ninfer-all, whose docs start it drafting, with the same method and depth).
+
+**Like for like**, no speculation on either side, the same weights, KV width and batch:
+
+| Engine | One stream | 8 streams | Prefill 24K |
+|---|---:|---:|---:|
+| llama.cpp | ×1.13 · 149/149 | ×1.51 · 128/130 | ×1.09 · 126/149 |
+| ik_llama.cpp | ×1.15 · 106/106 | ×3.03 · 91/91 | ×1.28 · 128/131 |
+| Ollama | ×1.13 · 141/141 | ×2.45 · 123/123 | ×1.09 · 128/148 |
+| vLLM | ×1.10 · 39/40 | **×0.98** · 16/44 | ×1.10 · 26/40 |
+| SGLang | ×1.06 · 30/35 | ×1.00 · 20/40 | ×1.07 · 22/35 |
+| ninfer-all | ×1.02 · 12/16 | ×1.09 · 8/10 | **×0.96** · 5/16 |
 
 Exact mode (`--activations exact`), the same tokens whatever the load: the default runs prefill ×2.73 and one stream ×1.15 as fast as it.
 
-[Details, MTP too](docs/performance/compare/README.md).
+[Every out-of-the-box pair](docs/performance/compare/out-of-the-box.md) · [all comparisons, MTP against MTP too](docs/performance/compare/README.md).
 <!-- perf-summary:end -->
 
 - **GPUs:** NVIDIA only: GeForce RTX 20 to 50, RTX PRO and workstation cards, V100, T4, A10, A100,
