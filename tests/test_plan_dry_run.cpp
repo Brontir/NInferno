@@ -481,8 +481,7 @@ bool same_plan(const rt::DryRunPlan& a, const rt::DryRunPlan& b) {
     const auto axes = [](const rt::PlanAxes& x) {
         return std::tie(x.context_ceiling, x.context_automatic, x.concurrency, x.kv_automatic,
                         x.kv_explicit_tokens, x.headroom_bytes, x.states_pinned, x.states_minimum,
-                        x.prefill_chunk, x.chunk_automatic, x.class_reserve, x.speculation,
-                        x.round_tokens);
+                        x.prefill_chunk, x.chunk_automatic, x.class_reserve, x.round_tokens);
     };
     if (axes(a.axes) != axes(b.axes) || a.margins.base != b.margins.base ||
         a.margins.reserve != b.margins.reserve || a.margins.allowance != b.margins.allowance) {
