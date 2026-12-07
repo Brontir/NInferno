@@ -3855,3 +3855,39 @@ model with no gv100 table of its served mode keeps 2:0 on Volta until one is mea
 resolution with the proposal head (a group pair) does not take the table measured without it.
 
 **Not measured yet.** An end-to-end A/B of auto against master on the GV100 at C2 / C4 / C8.
+
+## 112. Qwen4 pairs for unsloth's MTP re-upload; the RTX 4070 Ti SUPER (ad103) as a lab board (#1438, #1447, 07.12, measured)
+
+**What happened.** unsloth re-uploaded every `unsloth/Qwen4-35B-A3B-GGUF` quant on 2026-12-07 (main
+`85a51187` -> `400b9113`, "Official Qwen4 MTP update"). Only shard 1 changed, and only the `blk.40.*`
+byte range (the MTP block, about 0.5 GB). The old shard with the new range spliced in hashes to the new
+LFS sha256 for UD-IQ3_XXS, UD-IQ2_XXS and UD-Q4_K_M, and the header is byte-identical. Greedy plain
+output is identical on 5/5 prompts (RTX 5090). A fresh download no longer matched the pairs, which are
+keyed by sha256 and `repo@commit`, and fell to the group step.
+
+**Decision.** New pairs for the new files sit beside the old ones (a host with the old download keeps
+serving it). They are `spec-tune` at master 0f2804439, with round facts from `round_facts.py`, equal to
+the old pairs':
+- UD-IQ3_XXS on the RTX 3090, 4090 and 5090 (the old pairs' cards);
+- UD-IQ2_XXS on the RTX 4070 Ti SUPER and 5070 Ti (new: the 16 GB pick had no pair).
+
+The thinking family is tuned on the #1441 chat-thinking corpus (`--corpus`) wherever a gate on
+`short_chat_20req` with thinking on showed a win (#1447). The old corpus chose mtp:5+head for thinking,
+and the chat corpus chooses mtp:3+head. Gate, auto C1 ABBA:
+- 4090: 351.4/351.3 -> 376.5/372.5;
+- 4070 Ti SUPER: 270.9/271.1 -> 308.2/307.8;
+- 5070 Ti: 324.9/324.8 -> 375.4/375.3;
+- 5090: 496.0/495.4 -> 533.7/533.6.
+
+C4 is within ±1 %. On the 3090 the chat corpus keeps mtp:3+head, so its old-corpus pair stays.
+
+**LAB_BOARDS gets ad103:66sm -> 0x2705** (the l4070s stand). A pair without a lab board left every board
+without lab rates at load basis `none`, not `facts` (tests/test_spec_round_cost.cpp, "no lab board
+of its rates"). With the board, the 4070 Ti SUPER's own plan is unchanged (load 2:2,9:0). The board
+changes the basis that other boards' plans for this target price from: the 4090's IQ2_XXS plan goes
+from 2:3,5:2,9:0 to 2:2,9:0. The pair also had `lab_board: null` for a moment, which stopped every
+start (json type_error.302). tests/test_registry_add.py now refuses a null pair field.
+
+**Measured, not changed:** RTX 3090, new files, `spec-tune --load 2,4,8`: no depth cap wins at C=2/4
+and depth 1 wins at C=8 (`5:1`). The model-level ga102 table (old MTP) says depth 1 from 2 lanes. Pairs
+price their load from round facts, so this table does not serve the new files.
