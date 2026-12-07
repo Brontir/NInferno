@@ -319,7 +319,11 @@ if [ -n "${NINFERNO_ARCHIVE:-}" ]; then
   cp "$NINFERNO_ARCHIVE" "$tmp/$archive"
 else
   say "Downloading $archive ..."
-  curl -fL --proto =https --progress-bar -o "$tmp/$archive" "$url" || die "download failed: $url"
+  # The bar redraws itself on a terminal; in a log (stderr not a terminal) it is a flood of
+  # partial lines, so there the download is silent but for its errors and one line at the end.
+  if [ -t 2 ]; then meter=--progress-bar; else meter=-sS; fi
+  curl -fL --proto =https "$meter" -o "$tmp/$archive" "$url" || die "download failed: $url"
+  [ -t 2 ] || say "Downloaded $archive ($(($(wc -c < "$tmp/$archive") >> 20)) MiB)"
 fi
 printf '%s  %s\n' "$sha" "$tmp/$archive" | sha256sum -c - > /dev/null 2>&1 ||
   die "$archive does not match the signed release manifest: nothing installed"
