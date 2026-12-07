@@ -1448,6 +1448,24 @@ void test_auto_quant_unknown_and_worth() {
         check(held_q8.pick && !held_q8.plain_largest_index &&
                   held_q8.rows[held_q8.pick->index].listing.quant == "Q8_0",
               "Q8_0 -> Q4_K_M stays capped at a bit: " + held_q8.rule_code);
+        // From above 8.5 bits the cap still holds on the saturated side: UD-Q8_K_XL 11.58 ->
+        // Q6_K 6.56 is 1.94 bits down (8.5 - 6.56), held; the boundary at 7.5 bits: 7.55 drafting
+        // moves (0.95 down), 7.45 drafting is held (1.05 down).
+        const auto high = listing_of({{"UD-Q8_K_XL", 11.58, ""}, {"Q6_K", 6.56, ""}}, 9e9);
+        const pr::QuantPlan held_xl = plan_of(high, 0, {{"Q6_K", &subj}}, &nine);
+        check(held_xl.pick && !held_xl.plain_largest_index &&
+                  held_xl.rows[held_xl.pick->index].listing.quant == "UD-Q8_K_XL",
+              "UD-Q8_K_XL 11.58 -> Q6_K 6.56 stays capped: " + held_xl.rule_code);
+        for (const auto& [bits, moves] :
+             std::vector<std::pair<double, bool>>{{7.55, true}, {7.45, false}}) {
+            const auto edge =
+                listing_of({{"UD-Q8_K_XL", 11.58, ""}, {"UD-Q6_K_XL", bits, ""}}, 9e9);
+            const pr::QuantPlan p = plan_of(edge, 0, {{"UD-Q6_K_XL", &subj}}, &nine);
+            check(p.pick && p.plain_largest_index.has_value() == moves &&
+                      p.rows[p.pick->index].listing.quant == (moves ? "UD-Q6_K_XL" : "UD-Q8_K_XL"),
+                  "UD-Q8_K_XL 11.58 -> " + std::to_string(bits) +
+                      (moves ? " moves: " : " is held: ") + p.rule_code);
+        }
     }
     // An unknown row between: Q6_K plain (no subject), Q5_K_L plain only by a placeholder bound,
     // Q5_K_M drafting 0.76 bits below Q6_K. Control: Q5_K_L plain too, and the pick moves.
