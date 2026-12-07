@@ -271,6 +271,19 @@ class Stamps(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+class ShippedPairs(unittest.TestCase):
+    """The shipped registry's pairs load in the engine (src/spec/pairs.cpp reads them typed)."""
+
+    def test_no_null_pair_fields(self):
+        # #1438: a pair written with "lab_board": null stopped every start with json type_error.302.
+        path = Path(__file__).resolve().parents[1] / "src/spec/data/drafter_registry.json"
+        for pair in json.loads(path.read_text(encoding="utf-8"))["pairs"]:
+            nulls = [k for k, v in pair.items() if v is None]
+            self.assertFalse(nulls, f"{pair.get('target_repo')}: null {nulls}")
+            if "lab_board" in pair:
+                self.assertRegex(pair["lab_board"], r"^0x[0-9A-Fa-f]{4}$", pair.get("target_repo"))
+
+
 class PairTest(unittest.TestCase):
     """--pair: a lab measurement of one target and its drafters as the registry's pair."""
 
