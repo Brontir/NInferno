@@ -44,13 +44,21 @@ def bench_recipes(path: Path) -> list[str]:
 
 def facts_of(serve: str, recipe: str) -> dict:
     cmd = [serve, *shlex.split(recipe), "--plan", "--no-load", "--json", "--plan-device", "RTX 4090"]
-    done = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"{recipe}: no plan in 600 s (the hub?)")
     try:
         doc = json.loads(done.stdout)
     except json.JSONDecodeError:
         raise SystemExit(f"{recipe}: no plan document (rc {done.returncode}): {done.stderr.strip()[-400:]}")
     if "source_facts" not in doc:
         raise SystemExit(f"{recipe}: the plan has no source_facts (a build before plan_facts_json?)")
+    # A GGUF repository without --quant plans the board's pick of its listing: facts of one file
+    # only when the listing holds one, else they would follow the board (RTX 4090) the tool names.
+    # (A recipe with --quant, or a checkpoint, plans one model and lists no quantizations.)
+    if " --quant " not in f" {recipe} " and len(doc.get("quants") or []) > 1:
+        raise SystemExit(f"{recipe}: a listing of {len(doc['quants'])} quantizations and no --quant")
     return doc["source_facts"]
 
 

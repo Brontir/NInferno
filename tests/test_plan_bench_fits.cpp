@@ -14,6 +14,9 @@
 // recipe's GGUF header and listing: the offline plan's "source_facts" (product::plan_facts_json),
 // which tools/plan/bench_models.py records for every recipe the bench measured; read back by
 // product::plan_facts_of_json. A bench row of a recipe without facts fails: run that tool.
+// Those facts leave out the family's state shape and the speculation, vision and workspace-query
+// shares, so this plan sizes the rungs by the approximate estimate (estimate_basis approximate),
+// not by the family planner serve's own plan uses: near the edge the two differ by tenths of a GiB.
 // A split Qwen4 GGUF's facts also carry host_table_bytes, its engram in the last part
 // (product::with_host_table, as read_hub reads it): the dry run places that table on the Device or
 // in pinned host memory (runtime::dry_run_plan); without it the plan counts the table as Device
@@ -118,16 +121,17 @@ struct Exception {
 };
 
 const std::vector<Exception> kKnownExceptions = {
-    // gpt-oss-20b's listing counted original/model.safetensors beside the served shards until
-    // list_quants took the top-level weights only, as the fetch does: fits now.
+    // The idle card's context reserve (512 MiB) is ~0.4 GiB above what a context takes on the
+    // lab's headless cards (0.09 GiB on its 2080 Ti): serve's own plan is short 0.17 and 0.27 GiB,
+    // this one 0.24 and 0.42 (#1456).
     {"NVIDIA GeForce RTX 2080 Ti", "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ2_XXS",
      "--max-context 32768 --max-concurrency 1", "none",
-     "the idle card's context reserve (512 MiB) is ~0.4 GiB above the 2080 Ti's measured 0.09; "
-     "short 0.24 GiB (#1456)"},
+     "idle-card context reserve ~0.4 GiB high: serve's plan short 0.17 GiB (#1456)"},
     {"NVIDIA GeForce RTX 4070 Ti", "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ2_XXS",
      "--max-context 32768 --max-concurrency 8", "none",
-     "the idle card's context reserve (512 MiB) is ~0.4 GiB high on a headless card; "
-     "short 0.42 GiB (#1456)"},
+     "idle-card context reserve ~0.4 GiB high: serve's plan short 0.27 GiB (#1456)"},
+    // gpt-oss-20b's listing counted original/model.safetensors beside the served shards until
+    // list_quants took the top-level weights only, as the fetch does: fits now.
 };
 
 const Exception* known_exception(const Setup& s) {
