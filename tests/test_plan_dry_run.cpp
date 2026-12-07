@@ -1186,7 +1186,7 @@ void test_start_attaches_drafters() {
     pr::PlannedSubjects subjects(
         pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu,
         {});
-    const pr::SpeculationSubject& with   = subjects.of("UD-IQ3_XXS", "");
+    const pr::SpeculationSubject& with  = subjects.of("UD-IQ3_XXS", "");
     const pr::SpeculationSubject* alone = subjects.alone("UD-IQ3_XXS", "");
     check(!with.attached_drafters.empty() && alone != nullptr && alone->attached_drafters.empty(),
           "the start without the drafters is another subject, none attached");

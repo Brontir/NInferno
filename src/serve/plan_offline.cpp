@@ -677,8 +677,9 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     // Whether the start attaches the model's separate drafters (a download of their own) beside a
     // GGUF hub model, as largest_fitting_hub_quant and hub_start_attaches_drafters decide.
     if (model.kind == "hub" && model.gguf && at_chosen.subject != nullptr) {
-        const std::string& weights =
-            quants && quants->chosen ? quants->rows[*quants->chosen].listing.weights : model.weights;
+        const std::string& weights = quants && quants->chosen
+                                         ? quants->rows[*quants->chosen].listing.weights
+                                         : model.weights;
         out.json["start_drafters"] =
             options.with_drafters ||
             attaches_at(facts, at_chosen, options, label, planned,
@@ -767,10 +768,10 @@ HubQuantChoice choice_of(const product::QuantRow& row, const product::QuantPlan&
                          const std::function<void(const std::string&)>& log) {
     HubQuantChoice out{.quant = row.listing.quant};
     const product::DryRunInputs at = product::inputs_for(planning.inputs, row.listing);
-    out.drafters = attaches_at(
+    out.drafters                   = attaches_at(
         product::row_facts(facts, row), at, options, row.listing.quant, row.planned,
         planning.subjects ? planning.subjects->alone(row.listing.quant, row.listing.weights)
-                          : nullptr);
+                                            : nullptr);
     // An automatic context with several streams: the launch keeps the own context it was chosen
     // for (as ninferno-ui's does), never a pool the streams silently share.
     if (options.max_context == 0 && options.max_concurrency > 1 && row.launch_context != 0) {

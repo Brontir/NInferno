@@ -270,7 +270,8 @@ PlannedSubjects::PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, Conversi
     model_.with_drafters = !model_.repo.empty(); // a hub model's start attaches them, a local one's not
 }
 
-PlannedTarget PlannedSubjects::target_of(const std::string& quant, const std::string& weights) const {
+PlannedTarget PlannedSubjects::target_of(const std::string& quant,
+                                         const std::string& weights) const {
     PlannedTarget target = model_;
     target.weights       = weights;
     target.quant         = quant;
@@ -280,12 +281,14 @@ PlannedTarget PlannedSubjects::target_of(const std::string& quant, const std::st
     return target;
 }
 
-const SpeculationSubject& PlannedSubjects::of(const std::string& quant, const std::string& weights) {
+const SpeculationSubject& PlannedSubjects::of(const std::string& quant,
+                                              const std::string& weights) {
     if (const auto it = made_.find(quant); it != made_.end()) { return it->second; }
     const std::optional<std::filesystem::path> converted =
         conversion_of_ && !quant.empty() ? conversion_of_(quant) : std::nullopt;
     return made_
-        .emplace(quant, hub_quant_subject(target_of(quant, weights), gpu_, converted, spec_profile_))
+        .emplace(quant,
+                 hub_quant_subject(target_of(quant, weights), gpu_, converted, spec_profile_))
         .first->second;
 }
 
@@ -294,8 +297,8 @@ const SpeculationSubject* PlannedSubjects::alone(const std::string& quant,
     if (!model_.with_drafters || of(quant, weights).attached_drafters.empty()) { return nullptr; }
     if (conversion_of_ && !quant.empty() && conversion_of_(quant)) { return nullptr; }
     if (const auto it = alone_.find(quant); it != alone_.end()) { return &it->second; }
-    PlannedTarget target  = target_of(quant, weights);
-    target.with_drafters  = false;
+    PlannedTarget target = target_of(quant, weights);
+    target.with_drafters = false;
     return &alone_.emplace(quant, planned_subject(target, gpu_)).first->second;
 }
 

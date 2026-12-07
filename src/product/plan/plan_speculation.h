@@ -112,7 +112,8 @@ public:
     [[nodiscard]] std::function<const SpeculationSubject*(const QuantListing&)> lookup();
 
 private:
-    [[nodiscard]] PlannedTarget target_of(const std::string& quant, const std::string& weights) const;
+    [[nodiscard]] PlannedTarget target_of(const std::string& quant,
+                                          const std::string& weights) const;
 
     PlannedTarget model_;
     spec::GpuKey gpu_;
