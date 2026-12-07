@@ -998,7 +998,7 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         for (std::size_t i = 0; i < drafting.size(); ++i) {
             if (!quant_row_drafts(out.rows[i])) { drafting[i].state = runtime::QuantFitState::No; }
         }
-        const auto drafted = runtime::largest_fitting_quant(candidates, drafting, ask);
+        const auto drafted      = runtime::largest_fitting_quant(candidates, drafting, ask);
         const double plain_bits = out.rows[out.pick->index].candidate.bits_per_weight;
         const double draft_bits = drafted ? out.rows[drafted->index].candidate.bits_per_weight : 0;
         if (drafted && drafted->tier == out.pick->tier &&
