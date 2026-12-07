@@ -3869,7 +3869,9 @@ asked streams, the pick is the largest quantization that drafts there (`quant_ro
 - the same tier and a target context no shorter (no shared pool, shorter context, floor quality
   or desktop reserve given up for a drafter);
 - at most `kPlanDraftingBitsDrop` = 1.0 bit per weight below the plain largest, measured (the
-  weights' bytes over the parameters, both known);
+  weights' bytes over the parameters, both known), bits above Q8_0's counting as
+  `kPlanDraftingBitsSaturation` = 8.5: past 8 bits the quality is saturated (Q8_0 against BF16
+  KLD ~0.001), so a file keeping 16-bit tensors beside Q8_0 gives up no real precision;
 - no row on the way down, the largest included, plain only by what nobody measured
   (`quant_row_plain_unknown`: a preliminary resolution, a sibling's or the group's pair,
   drafting at depth 0 or choosing plain decode; a drafter at depth 0 under the placeholder load
@@ -3882,15 +3884,20 @@ A start with cached files keeps a cached one that drafts before a plain one wher
 (`cached_quant_to_keep`).
 
 **Effect.** The beta.3 sweep's 1,100 cells without `--quant` (25 repositories x 18 boards x C1 /
-C4 / C8, `--plan --no-load --json --plan-device <board>,headless,linux`), master 33ea2f0ac against
-this rule: 35 picks move, every one from plain decode to a drafter, 0.16-0.96 bits per weight
-down; none loses a drafter, nothing else changes. Every move with an estimate both ways is faster
-(Qwen3.6-35B-A3B on the 5090 327 -> 793 tok/s at C1; Qwen3.8-27B on the 5090 52 -> 201 at C1,
-UD-Q8_K_XL -> Q8_0). Of the 54 moves the rule made without the last three guards, 11 are held as
-unknown (Qwen3.8-27B on the A100 at C4/C8, Q8 -> UD-Q3_K_XL: the large rows' 2:0 placeholder,
-#1448; on the RTX PRO 6000 and the 5090 at C8 the large rows' preliminary group pair, #1449;
-Qwen3.6-27B Q6_K, Qwen3.5-9B on Turing) and 8 by the cap: Qwen3.5-9B UD-Q8_K_XL -> Q8_0 on
-16 GB cards, measured 11.58 -> 8.50 bits per weight (UD-Q8_K_XL keeps tensors in 16 bits).
+C4 / C8, `--plan --no-load --json --plan-device <board>,headless,linux`), master f1baaa9bb against
+this rule (c417af289): 43 picks move, every one from plain decode to a drafter (C1 24, C4 12, C8
+7), 0.16-0.96 bits per weight down after the saturation; none loses a drafter. Every move with an
+estimate both ways is faster (Qwen3.6-35B-A3B on the 5090 327 -> 793 tok/s at C1; Qwen3.8-27B on
+the 5090 52 -> 201 at C1, UD-Q8_K_XL -> Q8_0; Qwen3.5-9B on 16 GB cards UD-Q8_K_XL -> Q8_0
+dflash:7, 24-77 -> 106-321 at C1, 11.58 -> 8.50 bits per weight measured, 0 after the
+saturation). Of the 54 moves the rule made without the last guards, 11 are held as unknown
+(Qwen3.8-27B on the A100 at C4/C8, Q8 -> UD-Q3_K_XL: the large rows' 2:0 placeholder, #1448; on
+the RTX PRO 6000 and the 5090 at C8 the large rows' preliminary group pair, #1449; Qwen3.6-27B
+Q6_K, Qwen3.5-9B on Turing, Qwen3.6-35B-A3B on the 2080 Ti). One cell changes otherwise:
+Qwen3.8-27B on the 5070 Ti at C4, UD-Q3_K_XL plain 16,384 each -> UD-IQ3_S plain 32,768 each
+(49.6 -> 53.9 tok/s): the moved pick's tensor table is read (`plan_quants_read`), UD-IQ3_S then
+fits each stream's 32,768 by its tensors, the better tier, where it decodes plainly; the row
+that drafts there (UD-IQ3_XXS) is below the quality floor, another tier.
 
 **Not changed.** One stream at an automatic context: a row's plan takes the longest context,
 which may leave its drafter out (#1428); the rule then reads it as plain. #1416 / #1429 / #1389
