@@ -24,7 +24,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×3 | auto (bf16) | fast | 925 | 42.3 | 42.8 | – | – | 2026-12-03 |
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×7 | auto (bf16) | fast | 927 | 45.4 | 45.8 | – | – | 2026-12-02 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto (bf16/fp8) | fast | 945 | 21.4 | 21.7 | 78.3 | 117 | 2026-12-03 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto (bf16/fp8) | fast | 945 | 21.4 | 21.7 | 78.3 | 117 | 2026-12-07 |
 
 ## Against other engines
 
@@ -48,7 +48,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4060ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4060 Ti: driver 615.71.09, power limit 165 W.
-- NInferno 0.1.0-beta.1.
+- NInferno 0.1.0-beta.1, 0f2804439.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -58,5 +58,5 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
---max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8
 ```

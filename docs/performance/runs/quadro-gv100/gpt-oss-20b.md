@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 147 tok/s:
+One stream, 117 tok/s:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none
+ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters
 ```
 
 8 concurrent chats, 274 tok/s over all streams:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none --max-concurrency 8
+ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | off | auto (bf16) | fast | 3,013 | 126 | 147 | 274 | 2026-12-07 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (bf16) | fast | 2,816 | 68.6 | 117 | 274 | 2026-12-07 |
 
 ## Against other engines
 
