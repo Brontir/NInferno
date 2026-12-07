@@ -392,8 +392,10 @@ once and kept beside the model.
 - **With the flag:** every separate drafter of the model is fetched and converted, also one that
   `auto` will not run, and the start fails if one cannot be attached.
 - **When you need it:** rarely. Use it to have every drafter on disk before you go offline
-  (`--prepare-only --with-drafters`; on a machine without a GPU, `--prepare-only` fetches drafters
-  only with the flag), or to make a missing drafter stop the start rather than run without it.
+  (`--prepare-only --with-drafters`: `--prepare-only` fetches a separate drafter without the flag
+  only with `--quant` given and a GPU it can read, so on a machine without a GPU, or without
+  `--quant`, it fetches drafters only with the flag), or to make a missing drafter stop the start
+  rather than run without it.
   MTP inside the model never needs it. Qwen4 does not need it: it would only add the DFlash2
   drafter, which `auto` does not run.
 
@@ -502,15 +504,17 @@ This is the measured busy-server setting: 1,624 tok/s over 8 short chats, agains
   `x 8 contexts` when every request has its own; a smaller number (`x 4.7 contexts`) means they
   share.
 - **On a Windows desktop** (the card drives the display) the [desktop reserve](#memory-context-and-concurrency)
-  leaves less: the same command plans 32,768 tokens x 4.7 contexts, and `--max-context 16384` gives
-  8 contexts of 16,384 tokens.
+  leaves less: the same command plans 32,768 tokens x 4.7 contexts, fewer than the 8 requests, so
+  the pool rule (below) may turn speculation off there. Use `--max-context 16384` on a Windows
+  desktop: it plans 8 contexts of 16,384 tokens.
 - **Speculation at 8 requests.** `--spec auto` keeps drafting under load, less deep: the load table
   sets the depth by how many requests decode at once (`L:D`: from `L` requests, at most `D` tokens;
   `D` = 0 is off). Two things can turn it off: a load table with a 0 at your load, and the pool rule
   above (with an explicit `--max-context`, when the pool beside the drafter holds fewer full
   contexts than `--max-concurrency` and plain decode holds more). `--plan --no-load` prints the
   table for this example as `load 2:3,9:0, at 8 streams depth 3`: 7 tokens deep for one request,
-  3 from two, never off. Read what the start decided in its log:
+  3 from two; the table itself never turns it off within 8 requests (headless Linux; on a Windows
+  desktop at 32K the pool rule still can, as above). Read what the start decided in its log:
   - `speculation | ... | load L:D,...`: the table in force;
   - `speculation | serves <config> (<selection>) | fallback <fallback> | <reason>`: what runs
     (`plain` when nothing drafts);

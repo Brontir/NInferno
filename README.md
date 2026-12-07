@@ -163,17 +163,20 @@ are downloaded from Hugging Face only when you name one.
 ### Which model for what
 
 A place to start, by your card's memory. NInferno measures speed, not answer quality: each pick is
-the largest model of its kind measured on cards of that size, with its one-request speed
-(tok/s, `--spec auto`; click for the commands).
+a model measured on cards of that size, with its speed for one request at the default settings
+(tok/s, `--spec auto`; click for every setting measured and its command).
 
-| GPU memory | Chat: a MoE model, fast answers | Code: a dense model, all 27B weights at work on every token |
+| GPU memory | Chat: a MoE model, fast answers | Code: a dense model, all its weights at work on every token² |
 |---|---|---|
-| 11-12 GB | Qwen3.5-9B `Q4_K_M`: [167](docs/performance/runs/rtx2080ti/qwen3.5-9b.md) (RTX 2080 Ti), [117](docs/performance/runs/rtx3060/qwen3.5-9b.md) (RTX 3060), [173](docs/performance/runs/rtx4070ti/qwen3.5-9b.md) (RTX 4070 Ti)¹ | Qwen3.8-27B `UD-IQ2_XXS`: [60.9](docs/performance/runs/rtx2080ti/qwen3.8-27b.md) (RTX 2080 Ti), [115](docs/performance/runs/rtx4070ti/qwen3.8-27b.md) (RTX 4070 Ti) |
-| 16 GB | Qwen4-35B-A3B `UD-IQ2_XXS`: [320](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md) (RTX 5070 Ti), [279](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md) (RTX 4070 Ti SUPER) | Qwen3.8-27B `UD-IQ3_XXS`: [139](docs/performance/runs/rtx5070ti/qwen3.8-27b.md) (RTX 5070 Ti), [57.5](docs/performance/runs/rtx4060ti/qwen3.8-27b.md) (RTX 4060 Ti) |
-| 24 GB | Qwen4-35B-A3B `UD-IQ3_XXS`: [335](docs/performance/runs/rtx4090/qwen4-35b-a3b.md) (RTX 4090), [251](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (RTX 3090) | Qwen3.8-27B `UD-Q4_K_XL`: [135](docs/performance/runs/rtx4090/qwen3.8-27b.md) (RTX 4090), [104](docs/performance/runs/rtx3090/qwen3.8-27b.md) (RTX 3090) |
+| 11-12 GB | Qwen3.5-9B `Q4_K_M`: [167](docs/performance/runs/rtx2080ti/qwen3.5-9b.md) (RTX 2080 Ti), [117](docs/performance/runs/rtx3060/qwen3.5-9b.md) (RTX 3060), [173](docs/performance/runs/rtx4070ti/qwen3.5-9b.md) (RTX 4070 Ti)¹ | Qwen3.8-27B `UD-IQ2_XXS`: [61.1](docs/performance/runs/rtx2080ti/qwen3.8-27b.md) (RTX 2080 Ti), [115](docs/performance/runs/rtx4070ti/qwen3.8-27b.md) (RTX 4070 Ti) |
+| 16 GB | Qwen4-35B-A3B `UD-IQ2_XXS`: [320](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md) (RTX 5070 Ti), [279](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md) (RTX 4070 Ti SUPER) | Qwen3.8-27B `UD-IQ3_XXS`: [130](docs/performance/runs/rtx5070ti/qwen3.8-27b.md) (RTX 5070 Ti), [57.5](docs/performance/runs/rtx4060ti/qwen3.8-27b.md) (RTX 4060 Ti) |
+| 24 GB | Qwen4-35B-A3B `UD-IQ3_XXS`: [335](docs/performance/runs/rtx4090/qwen4-35b-a3b.md) (RTX 4090), [251](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (RTX 3090) | Qwen3.8-27B `UD-Q4_K_XL`: [119](docs/performance/runs/rtx4090/qwen3.8-27b.md) (RTX 4090), [91.7](docs/performance/runs/rtx3090/qwen3.8-27b.md) (RTX 3090) |
 | 32 GB | Qwen4-35B-A3B `UD-IQ3_XXS`: [474](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (RTX 5090); `UD-Q4_K_M`: [113](docs/performance/runs/quadro-gv100/qwen4-35b-a3b.md) (Quadro GV100) | Qwen3.8-27B `UD-Q4_K_XL`: [216](docs/performance/runs/rtx5090/qwen3.8-27b.md) (RTX 5090), [61.7](docs/performance/runs/v100-32gb/qwen3.8-27b.md) (Tesla V100) |
 
 ¹ A dense 9B model: no MoE model was measured on an 11-12 GB card.
+
+² Qwen3.8-27B is the one dense model measured at every size here, from 11 GB up. Gemma 4 31B
+(24 GB and up) and Muse Glimmer 30B are larger dense models, measured too.
 
 - **Both kinds chat and write code.** A dense model is slower; its drafters gain the most on code
   and math, where the guesses are right most often (Qwen3.8-27B with DFlash2 on the RTX 4090: ×4.6
@@ -181,6 +184,8 @@ the largest model of its kind measured on cards of that size, with its one-reque
   [measured](docs/maintainer/decisions.md#50-speculation-gains-are-weighted-by-our-benchmark-task-mix-2610-2710)).
 - **Fewer bits fit a larger model on a small card** but cost some accuracy: on 11-16 GB the picks
   are 2- and 3-bit files. The other way is a smaller model at 4 bits, as the 11-12 GB chat pick.
+- **`auto` is not always the fastest.** On the RTX 4090, Qwen3.8-27B ran 135 tok/s with
+  `--spec dflash2 --draft-tokens 7` against 119 with `auto`; each linked page lists every setting.
 - **Qwen4 also wants 32 GB of system RAM** for its engram table ([Qwen4](#qwen4-35b-a3b)).
 - **More models:** Gemma 4, gpt-oss, Nemotron 3.5 and Muse Glimmer are measured too; your GPU's
   [page](docs/performance/README.md) lists every model measured on it.

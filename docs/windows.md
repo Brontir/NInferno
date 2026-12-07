@@ -35,8 +35,9 @@ is needed. WSL 2 comes in only in these cases:
   glibc 2.39 or newer: Ubuntu 24.04 or later. The Windows NVIDIA driver serves WSL 2; install no
   Linux driver inside it.
 
-The published speeds were measured on Linux machines, not on Windows or in WSL 2 (the drivers
-recorded with them are Linux drivers, such as 615.71.09). Expect less context on Windows and in
+The published speeds were measured on Linux, not on Windows or in WSL 2. The rows record no
+operating system; that follows from their drivers: each has a three-part version, such as
+615.71.09, as a Linux driver reports it, where Windows and WSL 2 report two parts, such as 581.57. Expect less context on Windows and in
 WSL 2 when the card drives your display: the plan keeps a
 [desktop reserve](serving.md#memory-context-and-concurrency) for Windows.
 

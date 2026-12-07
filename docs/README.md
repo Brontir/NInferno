@@ -36,8 +36,10 @@ The executable `--help` output is the exact source for option spelling and defau
 - **KV cache:** the memory where the model keeps what it has read of each request, so it does not
   read it again for every new token. It grows with the context and is, after the weights, the
   largest use of GPU memory. `--kv-dtype` sets how many bits each entry takes.
-- **Stream, request, user:** one answer being written. `--max-concurrency N` lets N of them run at
-  once (1 to 8); "8 streams", "C=8" and "8 requests" mean the same. More wait in a queue.
+- **Stream, request:** one answer being written. `--max-concurrency N` lets N of them run at
+  once (1 to 8); "8 streams", "C=8" and "8 requests" mean the same. More wait in a queue. A user
+  is not a stream: one person's app may send several requests at once (an agent, a chat that
+  writes a title beside the answer), and each takes a stream.
 - **Speculative decoding:** a small, fast drafter guesses the next few tokens, and the model checks
   all of them in one step and keeps the ones it agrees with. The answer is the model's own; it only
   comes faster ([how](serving.md#speculative-decoding)).
@@ -45,14 +47,16 @@ The executable `--help` output is the exact source for option spelling and defau
   download (DFlash, DFlash2, the Gemma 4 assistant): [separate drafters](serving.md#separate-drafters).
 - **MTP** (multi-token prediction): extra layers, trained with the model, that guess the tokens
   after the next one. Qwen3.5 to Qwen4 carry them in their own weights.
-- **DFlash, DFlash2:** separate drafters that guess a whole block of tokens in one pass (block
-  diffusion). DFlash2 is the newer kind (Qwen3.8, Qwen4).
+- **DFlash, DFlash2:** separate drafters that guess a whole block of tokens in one pass. DFlash2
+  is the newer kind (Qwen3.8, Qwen4).
 - **Depth, draft tokens:** how many tokens the drafter guesses per step (`--draft-tokens`). "mtp ×3"
   in the tables means MTP, 3 tokens deep. Deeper pays when the guesses are often right; with more
   requests at once the depth drops.
 - **`--spec auto`:** the default. It runs the drafter and depth measured for this model on this
-  kind of GPU, and a load table that drafts less as more requests run at once. `--spec none` turns
-  speculation off.
+  kind of GPU, with its load table. `--spec none` turns speculation off.
+- **Load table:** how deep to draft by how many requests decode at once, as `L:D` pairs: from `L`
+  requests, at most `D` tokens; `D` = 0 turns drafting off. `2:3,9:0` drafts fully for one
+  request and 3 deep from two. The startup log prints it (`load ...`); `--spec-load` replaces it.
 - **Quant names:** labels of a GGUF file's compression, from its publisher. The number is about the
   bits per weight: `Q4_K_M` is a 4-bit "K" quant, medium mix; `IQ3_XXS` a 3-bit "i-quant", the
   smallest of its kind. `UD-` marks Unsloth's Dynamic files, which keep more bits where the model
