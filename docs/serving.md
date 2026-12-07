@@ -128,6 +128,31 @@ You need none of these flags to start. Context, KV capacity and the Host cache a
 automatically, and the startup log states each choice (`context | ...`, `capacity | ...`,
 `context cache | ...`). Run `ninferno-serve --help` for the exact option list.
 
+### Disk space
+
+After a hub model's first start the disk holds two copies: the download in the Hugging Face cache,
+and the converted model beside it in `<cache>/models--org--name/ninferno/`. For Qwen4 `UD-IQ3_XXS`
+that is about 58 GB together. `ninferno-serve` keeps both; only the [local page](ui.md) removes the
+download, once the converted model has started (unless it runs with `--keep-originals`).
+
+To free the space yourself, once the model has started from its conversion and nothing is
+downloading it:
+
+- in the local page, the model list's **Delete originals** (or the model's own delete link beside
+  "original") removes it, also for a model you started from the command line;
+- or remove the download's folders by hand, as the page does, and keep `ninferno/`:
+
+  ```bash
+  rm -rf ~/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/{blobs,snapshots,.no_exist}
+  ```
+
+  (the cache is `$HF_HUB_CACHE` when set; on Windows `%USERPROFILE%\.cache\huggingface\hub`).
+  This removes every downloaded file of that repository, other quants too.
+
+Later starts serve the converted model, as [above](#start-the-server) says for a converted model
+whose download is gone. Do not delete the whole `models--org--name` folder (some cache cleaners
+remove a repository that way): the converted model is inside it.
+
 ## Important options
 
 | Option | Default | What it does |
@@ -220,8 +245,12 @@ itself, not your machine. Start the server listening beyond loopback, with a key
 app the host's address:
 
 ```bash
-ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --host 0.0.0.0 --api-key-file ~/.ninferno-key
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ3_XXS --max-concurrency 4   --host 0.0.0.0 --api-key-file ~/.ninferno-key
 ```
+
+`--max-concurrency 4` lets 4 requests run at once; without it (the default, 1) every request
+waits for the one before it, and an app such as Open WebUI also sends side requests (a chat
+title, say) beside the answer.
 
 - Base URL: `http://host.docker.internal:8080/v1` (Docker Desktop on Windows and macOS; on Linux
   start the container with `--add-host=host.docker.internal:host-gateway`), or
@@ -350,13 +379,19 @@ Notes that often matter:
   sampling), which keeps the model's own distribution. `--spec none` is no more accurate; it is
   only slower.
 - Force a backend with `--spec mtp`, `--spec dflash` or `--spec dflash2`, and a depth with
-  `--draft-tokens N`. Add `--lm-head-draft` for the optimized proposal head.
+  `--draft-tokens N`. Add `--lm-head-draft` for the optimized proposal head. An explicit `--spec`
+  drafts at that depth at every load unless `--spec-load` bounds it (below).
 - Disable it with `--spec none`.
 - Every round drafts a fixed depth. There is no adaptive depth (one that moves with the drafts
   accepted): it was measured and removed, as it gained only on synthetic text.
 - Under concurrency the profile lowers the draft depth per decode step, because deep drafts stop
   paying off on a busy server. `--spec-load LANES:DEPTH,...` replaces those bounds (`none` removes
-  them).
+  them). Each pair reads "from `LANES` requests decoding at once, at most `DEPTH` tokens"; below
+  the first pair the depth is `--draft-tokens`'s, and `DEPTH` 0 turns drafting off. To keep depth 3
+  up to 4 requests and stop drafting from 5:
+  `--spec mtp --draft-tokens 3 --spec-load 5:0`. Depth 3 up to 4 requests, then 1:
+  `--spec-load 5:1`. Depth 5 alone, 3 from 2 requests, off from 6:
+  `--draft-tokens 5 --spec-load 2:3,6:0`.
 - Best settings per model and task: [CLI guide](cli.md#choosing-the-backend-and-draft-count).
 - Internals, bounds, graphs and measured throughput under load:
   [reference](reference/serving.md#3-speculative-decoding).
@@ -381,8 +416,10 @@ server (`ninferno-convert --with-drafters` adds them, [drafters](weight-conversi
 | Nemotron 3.5 Lightning 30B-A3B | MTP, as its own `mtp-*.gguf` file | separate | 1.16 GB |
 
 The sizes are the Hugging Face files at the revision the
-[drafter registry](../src/spec/data/drafter_registry.json) pins. A separate drafter is converted
-once and kept beside the model.
+[drafter registry](../src/spec/data/drafter_registry.json) pins. Qwen's DFlash and DFlash2 drafters
+are built into the converted model: a GGUF model is converted text first, then a second time with
+the drafter (`converting ... again with its companion drafters`), once. The others are converted
+into their own file beside the model.
 
 - **Without the flag** (the default, and what the [local page](ui.md) does): the start fetches a
   separate drafter only when the automatic choice drafts with it on this GPU, at the asked context

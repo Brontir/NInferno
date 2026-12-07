@@ -99,7 +99,8 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
   `Authorization: Bearer KEY`, the page's key. Set `NINFERNO_API_KEY` for `ninferno-ui` as well to
   make the models themselves ask for a key. Only chat completions and the model list pass through
   the page. For the whole API on the LAN, start the model yourself:
-  `ninferno-serve ... --host 0.0.0.0 --api-key-file FILE`.
+  `ninferno-serve ... --max-concurrency N --host 0.0.0.0 --api-key-file FILE` (`--max-concurrency`
+  is 1 unless set: without it, users wait in turn).
 - **Calibrate (⚙):** measures speculation for a converted model on the chosen GPU
   (`ninferno-serve spec-tune`, about two minutes; a Gemma 4 model needs `ninferno-gemma4` from a
   source build, and the page says so without it) and writes `<model>.ninferno.spec_profile.json` beside

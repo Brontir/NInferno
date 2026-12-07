@@ -199,12 +199,20 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
 | GPU memory | `--quant` | Download |
 |---|---|---|
 | 16 GB | `UD-IQ2_XXS` (about 185K context measured at one request on an RTX 4070 Ti SUPER) | 11.88 + 11.52 GB |
-| 24 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
+| 24 GB | `UD-IQ3_XXS` for speed under load and a long context; `UD-Q4_K_M` for higher precision (the local page's ★, below) | 17.21 + 11.52 GB; 23.66 + 11.52 GB |
 | 32 GB | `UD-IQ3_XXS` for speed (measured on the RTX 5090); `UD-Q4_K_M` for higher precision (measured on the RTX 5090 and 3090, below) | 17.21 + 11.52 GB; 23.66 + 11.52 GB |
 
-- **The local page** marks a quant with ★ by its own fit rule; for Qwen4, pick the table's quant
-  ([#1386](https://github.com/Brontir/NInferno/issues/1386)).
-  Without `--quant`, `ninferno-serve` also picks by that rule, not by this table.
+- **The local page's ★ and a start without `--quant` follow one rule**, not this table: the
+  largest file that fits the context and requests you ask for on your kind of card, planned before
+  the download. On a 24 GB card, 0.1.0-beta.2 picks `UD-Q4_K_M` (a fresh install on an RTX 3090 started
+  it with 60,096 tokens of context; later builds plan Qwen4's working memory more exactly and pick
+  one step smaller, `UD-Q4_K_S` on a headless RTX 3090 by the plan, [#1386](https://github.com/Brontir/NInferno/issues/1386)). Both
+  quants work; choose by what you need, with `--quant` or the page's row:
+  - `UD-Q4_K_M`: more bits, so closer to the original model, and about 60K tokens of context. With
+    several requests `auto` drafts nothing for it: on the RTX 3090 from 4 requests at a 32K context
+    (the pool rule, [#1389](https://github.com/Brontir/NInferno/issues/1389); ³ below).
+  - `UD-IQ3_XXS`: speculation at every load measured, and a far longer context (context per user,
+    below).
 - **Two files per quant.** The second is the engram table (a lookup table that layer 1 reads 16
   rows of per token): 11.52 GB, the same file for every quant up to `UD-Q4_K_XL`, 15.36 GB for the
   `UD-Q5_K` quants and 21.76 GB from `UD-Q6_K` on. `--quant` fetches both.
@@ -218,10 +226,12 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   another 11.5 GB of the card. So the table goes to system RAM, and the next smaller quant keeps a
   long context on the card.
 - **First start** converts the download once (about 82 s for `UD-IQ3_XXS` on an RTX 3090 machine)
-  into a ~28.7 GB `.ninferno` file, table included, and reuses it afterwards. `ninferno-serve` keeps
+  into a ~28.7 GB `.ninferno` file, table included, and reuses it afterwards (`--with-drafters`
+  would convert it a second time, to build the DFlash2 drafter in). `ninferno-serve` keeps
   the download in the Hugging Face cache, so the disk holds both (about 58 GB for `UD-IQ3_XXS`); the
   [local page](docs/ui.md) deletes the download once the converted model has started, unless it runs
-  with `--keep-originals`.
+  with `--keep-originals`. To free that space after a command-line start:
+  [disk space](docs/serving.md#disk-space).
 - **System RAM: 32 GB recommended.** Where the table does not fit on the card beside a 32K context
   (every card of 32 GB or less), it lives in pinned system memory, which the GPU reads over PCIe
   (`--host-table auto`, the default; `host` or `device` forces it). That is 11.5 GB (up to
@@ -359,7 +369,7 @@ build of your own is not installed this way. The commands it links:
 - `ninferno-start`: lists the models measured on your GPU and starts one at its measured settings.
   `ninferno-start` alone lists them and asks which to start, `--list` only lists them,
   `ninferno-start N` starts choice N, `--multi` takes the setting for several users, other
-  arguments go to `ninferno-serve` (`ninferno-start 2 --host 0.0.0.0`), and `NINFERNO_DEVICE`
+  arguments go to `ninferno-serve` (`ninferno-start 2 --multi --host 0.0.0.0`), and `NINFERNO_DEVICE`
   picks the GPU;
 - `ninferno-update`: installs a newer release (`--yes` skips the question, `--rollback` returns to
   the newest kept version older than the installed one). `--check` only says whether there is one:
@@ -398,7 +408,8 @@ forward port 8090.
 
 ### 3. Or run from the command line
 
-Name a model on Hugging Face. The first start downloads it and converts it once for your GPU:
+Name a model on Hugging Face. The first start downloads it and converts it for your GPU; later
+starts reuse the conversion:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
@@ -406,13 +417,21 @@ ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
 
 `UD-Q4_K_M` is the quant measured for this model on 24 and 32 GB cards. `--with-drafters` always
 fetches its separate DFlash drafter (0.77 GB), which its measured settings use; without the flag the
-drafter is fetched only when the automatic choice drafts with it on your GPU. A model whose drafter
+drafter is fetched only when the automatic choice drafts with it on your GPU. Qwen's DFlash and
+DFlash2 drafters are built into the converted model, so a first start that attaches one converts
+the model a second time (`converting ... again with its companion drafters` in the log); later
+starts reuse it. A model whose drafter
 is inside its own weights (MTP: Qwen3.5 to Qwen4) never needs the flag
 ([separate drafters](docs/serving.md#separate-drafters)). [How to launch each model](docs/performance/launch.md)
 gives the measured command for each model and GPU; for Qwen4, see [above](#qwen4-35b-a3b).
 
 The server answers the OpenAI API (`/v1/chat/completions`, `/v1/responses`) and the Anthropic API
 (`/v1/messages`) on `http://127.0.0.1:8080`; an Anthropic client takes that address as its base URL.
+
+**One request at a time by default.** `--max-concurrency` is 1 unless you set it, so a second request
+waits in a queue until the first one ends. For several users, or an app that sends requests in
+parallel, start with `--max-concurrency N` (up to 8): the requests then share the card's memory
+([serving several users](docs/serving.md#serving-several-users)).
 
 ```bash
 curl http://127.0.0.1:8080/v1/chat/completions \
