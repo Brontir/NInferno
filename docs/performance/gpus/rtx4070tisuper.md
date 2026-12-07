@@ -6,8 +6,8 @@ Each model on this GPU, tokens per second, each column at its best setting: one 
 
 | Model | Weights | One stream | All streams | Prefill 24K | Decode @24K | |
 |---|---|---:|---:|---:|---:|---|
-| [Qwen4-35B-A3B](../models/qwen4-35b-a3b.md) | [`UD-IQ2_XXS`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF "unsloth/Qwen4-35B-A3B-GGUF") | 279 | 694<sup>8</sup> | 7,220 | 294 | [details](../runs/rtx4070tisuper/qwen4-35b-a3b.md) |
+| [Qwen4-35B-A3B](../models/qwen4-35b-a3b.md) | [`UD-IQ2_XXS`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF "unsloth/Qwen4-35B-A3B-GGUF") | 307 | 707<sup>8</sup> | 7,222 | 352 | [details](../runs/rtx4070tisuper/qwen4-35b-a3b.md) |
 
 Weights from [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF).
 
-<sub>Measured 2026-12-04 · NInferno 0.1.0-beta.2-rc · NVIDIA GeForce RTX 4070 Ti SUPER, driver 615.71.09, 285 W · [methodology](../methodology.md)</sub>
+<sub>Measured 2026-12-04 to 2026-12-07 · NInferno 0.1.0-beta.2-rc, 0f2804439 · NVIDIA GeForce RTX 4070 Ti SUPER, driver 615.71.09, 285 W · [methodology](../methodology.md)</sub>
