@@ -826,8 +826,15 @@ std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask
                " is refused at start; --spec auto or none)";
     }
     for (const std::uint32_t k : depths) {
-        const spec::SpecConfig config{.mode = mode, .k = static_cast<std::int32_t>(k)};
+        const spec::SpecConfig config{.mode = mode,
+                                      .k    = static_cast<std::int32_t>(k),
+                                      .proposal_head =
+                                          given.proposal_head == ProposalHead::Optimized};
         if (support.runs(config)) { continue; }
+        if (config.proposal_head && !support.proposal_head) {
+            return "this model's Engine family does not run the optimized proposal head "
+                   "(--lm-head-draft is refused at start)";
+        }
         const bool runs_mode = support.runs({.mode = mode, .k = 1});
         if (!runs_mode) {
             return "this model's Engine family does not run " + name + " speculation (--spec " +

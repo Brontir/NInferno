@@ -2026,6 +2026,16 @@ void test_spec_not_run() {
               !pr::spec_refusal(gptoss, ask(SpeculativeBackend::Mtp, 3)).empty() &&
               !pr::spec_refusal(gptoss, ask(SpeculativeBackend::DFlash2, 3)).empty(),
           "gpt-oss runs DFlash only");
+    // --lm-head-draft (the optimized proposal head): Qwen runs it, Gemma 4 and gpt-oss refuse it.
+    const auto with_head = [&](SpeculativeBackend backend, std::uint32_t k) {
+        pr::SpeculationAsk a  = ask(backend, k);
+        a.given.proposal_head = ninferno::ProposalHead::Optimized;
+        return a;
+    };
+    check(pr::spec_refusal(qwen, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
+              !pr::spec_refusal(gemma, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
+              !pr::spec_refusal(gptoss, with_head(SpeculativeBackend::DFlash, 7)).empty(),
+          "the proposal head is judged as the start judges it");
     pr::SpeculationAsk deeper         = ask(SpeculativeBackend::Mtp, 3);
     deeper.given.request_draft_tokens = {7};
     check(!pr::spec_refusal(qwen, deeper).empty(), "a per-request depth is judged too");
