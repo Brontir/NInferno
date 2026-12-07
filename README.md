@@ -187,6 +187,15 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
 | 24 GB | `UD-IQ3_XXS` | 17.21 + 11.52 GB |
 | 32 GB | `UD-IQ3_XXS` for speed (measured on the RTX 5090); `UD-Q4_K_M` for higher precision (measured on the RTX 5090 and 3090, below) | 17.21 + 11.52 GB; 23.66 + 11.52 GB |
 
+- **Which files were measured:** unsloth re-uploaded every quant on 2026-12-07 (commit `400b9113`)
+  with an updated MTP layer. Only the MTP block (`blk.40.*`, about 0.5 GB of the main file) changed.
+  The header, the tokenizer, every other tensor and the engram file are byte-identical to the
+  2026-12-04 files (commit `85a51187`)
+  ([#1438](https://github.com/Brontir/NInferno/issues/1438)). So the precision numbers below hold for
+  both. The new MTP layer is accepted more often, so speculation runs deeper and faster; the speed
+  rows marked 2026-12-07 were measured on the new files. A download made before 2026-12-07 keeps
+  serving its old files, with a notice. `--refetch` takes the new ones, or unsloth's
+  `MTP/graft_mtp.py` patches only the MTP bytes in place (the result is the new file, byte for byte).
 - **The local page** marks a quant with ★ by its own fit rule; for Qwen4, pick the table's quant
   ([#1386](https://github.com/Brontir/NInferno/issues/1386)).
   Without `--quant`, `ninferno-serve` also picks by that rule, not by this table.
@@ -225,14 +234,16 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   ([weight conversion](docs/weight-conversion.md)).
   In 0.1.0-beta.2 a start from the official `Qwen/Qwen4-35B-A3B-FP8` checkpoint converts but then
   stops on its tokenizer ([#1391](https://github.com/Brontir/NInferno/issues/1391)); use the GGUF until the next update.
-- **Speculation:** leave it at the default, `--spec auto`. It runs the model's own MTP block at depth
-  2 with the ranked draft head, from profiles measured on the RTX 3090, 4090 and 5090; other GPUs
-  take a fallback profile measured on the RTX 4090. With several requests at once the depth drops to
-  1 (from 2 requests on the 3090 and 5090, from 3 on the 4090). MTP is inside the model, so
+- **Speculation:** leave it at the default, `--spec auto`. It runs the model's own MTP block with the
+  ranked draft head, from pairs measured for both file versions: `UD-IQ3_XXS` on the RTX 3090, 4090
+  and 5090, and, for the new files, `UD-IQ2_XXS` on the RTX 4070 Ti SUPER. Other quants and GPUs take
+  the nearest measured pair, priced for the card. On the new files it drafts 3 tokens a round (5 on
+  thinking prompts on the 4090, 4070 Ti SUPER and 5090); on the old files, 2. With several requests at once the
+  start lowers the depth by the card's measured round costs. MTP is inside the model, so
   `--with-drafters` is not needed: it only adds the DFlash2 drafter, which `auto` does not choose for
   Qwen4 in this release (it loses on chat prompts,
   [#1367](https://github.com/Brontir/NInferno/issues/1367)).
-- **Precision:** against llama.cpp on the same `UD-IQ3_XXS` file the KL divergence is 0.012 with the
+- **Precision** (measured on the 2026-12-04 files; the re-upload did not change these bytes): against llama.cpp on the same `UD-IQ3_XXS` file the KL divergence is 0.012 with the
   default int8 KV cache and 0.0123 with `--kv-dtype bf16`, fast or exact activations alike. So
   `--kv-dtype bf16` and `--activations exact` buy no measurable accuracy here; `exact` is for
   output that does not change with the load. The quant you pick matters more.
