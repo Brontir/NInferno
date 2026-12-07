@@ -1196,8 +1196,9 @@ void test_auto_quant_keeps_speculation() {
             inputs.subject_of = std::move(subject_of);
             return pr::plan_quants(facts, listing, inputs);
         };
-    bool moved_once  = false;
-    bool capped_once = false;
+    bool moved_once   = false;
+    bool capped_once  = false;
+    bool unknown_once = false;
     for (const std::uint32_t streams : {1U, 4U}) {
         const std::string at = " at C" + std::to_string(streams);
         // Every quantization drafts: the rule's largest, unchanged.
@@ -1244,6 +1245,64 @@ void test_auto_quant_keeps_speculation() {
                   moved.rule_params["quant"] == chosen.listing.quant,
               "the rule as data" + at + ": " + moved.rule_code);
         check(line.find("would decode plainly") != std::string::npos, "the rule line: " + line);
+        // A start with cached files (product::cached_quant_to_keep): with the plain largest and
+        // the drafting pick both cached it keeps the pick; with only the plain largest cached it
+        // keeps that one (no silent download); without a move the largest cached one.
+        {
+            const std::string pick_q  = chosen.listing.quant;
+            const std::string plain_q = plain.listing.quant;
+            const pr::QuantRow* both  = pr::cached_quant_to_keep(
+                moved, [&](const std::string& q) { return q == pick_q || q == plain_q; });
+            check(both && both->listing.quant == pick_q,
+                  "cached: the drafting pick before the plain largest" + at);
+            const pr::QuantRow* only =
+                pr::cached_quant_to_keep(moved, [&](const std::string& q) { return q == plain_q; });
+            check(only && only->listing.quant == plain_q, "cached: the plain largest alone" + at);
+            const pr::QuantRow* unmoved = pr::cached_quant_to_keep(
+                all, [&](const std::string& q) { return q == pick_q || q == plain_q; });
+            check(unmoved && unmoved->listing.quant == plain_q,
+                  "cached without a move: the largest cached" + at);
+        }
+        // The rows above the pick plain only by a placeholder bound (load basis none, 2:0): their
+        // speculation is unknown, not off, and the pick stays the largest (#1437).
+        if (subj.resolved) {
+            pr::SpeculationSubject placeholder       = subj;
+            placeholder.resolved->profile.load       = {{.lanes = 2, .depth = 0}};
+            placeholder.resolved->profile.load_basis = "none";
+            const auto unknown_above =
+                [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+                const pr::SpeculationSubject* own = below(l);
+                return own != nullptr ? own : &placeholder;
+            };
+            const pr::QuantPlan held = plan_at(streams, "auto", unknown_above);
+            if (streams > 1 && held.pick) {
+                check(pr::quant_row_plain_unknown(held.rows[all.pick->index]),
+                      "a placeholder 2:0 row is plain-unknown" + at);
+                check(!held.plain_largest_index && held.rule_code != "largest_drafting",
+                      "an unknown largest is not passed over" + at);
+                unknown_once = true;
+            }
+            // The same table measured: the rows above are off at this load, and the pick moves.
+            pr::SpeculationSubject off       = placeholder;
+            off.resolved->profile.load_basis = "measured";
+            const auto off_above = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+                const pr::SpeculationSubject* own = below(l);
+                return own != nullptr ? own : &off;
+            };
+            const pr::QuantPlan known = plan_at(streams, "auto", off_above);
+            if (streams > 1 && known.pick &&
+                !pr::quant_row_plain_unknown(known.rows[all.pick->index])) {
+                check(known.plain_largest_index.has_value(),
+                      "a measured 2:0 largest is passed over" + at);
+            }
+            // Speculation off at this load for every quantization: no forced drop.
+            const pr::QuantPlan everyone =
+                plan_at(streams, "auto", [&](const pr::QuantListing&) { return &off; });
+            if (streams > 1 && everyone.pick) {
+                check(!everyone.plain_largest_index && everyone.rule_code != "largest_drafting",
+                      "off at this load everywhere: the largest stands" + at);
+            }
+        }
         // Only quantizations more than kPlanDraftingBitsDrop bits per weight below the largest
         // draft: the largest plain one stands (DECISIONS 112), the rule says it fits.
         const auto far = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
@@ -1278,6 +1337,44 @@ void test_auto_quant_keeps_speculation() {
     }
     check(moved_once, "the pick moved at least once");
     check(capped_once, "the bits cap held the largest at least once");
+    check(unknown_once, "an unknown largest held at least once");
+    // The worth's verdict stands (a 24 GB Ada card weighs the 27B's measured rows): where it
+    // weighed, the drafting step does not run, whichever row it kept.
+    {
+        const char* q6 = "91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59";
+        const char* q5 = "dc2a39aef291f91a9116ad214058da0d86eb648743a124bd8c333787c4b9c91c";
+        const char* q4 = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8";
+        std::vector<pr::QuantListing> mixed;
+        for (const auto& [label, bits, digest] :
+             std::vector<std::tuple<std::string, double, std::string>>{
+                 {"Q6_K", 6.665, q6}, {"Q5_K_M", 5.878, q5}, {"Q4_K_M", 5.080, q4}}) {
+            pr::QuantListing l{.quant  = label,
+                               .format = "gguf",
+                               .bytes  = static_cast<std::uint64_t>(bits * 27e9 / 8),
+                               .bits   = static_cast<int>(bits)};
+            l.weights = digest;
+            mixed.push_back(l);
+        }
+        int weighed = 0;
+        for (const std::uint32_t context : {0U, 32768U}) {
+            pr::DryRunInputs inputs;
+            inputs.device = device;
+            inputs.gpu    = gpu;
+            const pr::LaunchPlanOptions o =
+                pr::launch_options({.max_context = context, .max_concurrency = 1});
+            inputs.options    = o.options;
+            inputs.ask        = o.ask;
+            inputs.subject_of = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+                return l.quant == "Q6_K" ? nullptr : &subj;
+            };
+            const pr::QuantPlan p = pr::plan_quants(facts, mixed, inputs);
+            if (!p.worth_weighed) { continue; }
+            ++weighed;
+            check(!p.plain_largest_index && p.rule_code != "largest_drafting",
+                  "the worth weighed: no drafting step at ctx " + std::to_string(context));
+        }
+        check(weighed > 0, "the worth weighed at least once");
+    }
 }
 
 void test_speculation_order() {

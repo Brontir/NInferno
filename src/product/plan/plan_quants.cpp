@@ -724,6 +724,35 @@ bool quant_row_drafts(const QuantRow& row) {
            row.planned.speculation.depth_at_concurrency > 0;
 }
 
+bool quant_row_plain_unknown(const QuantRow& row) {
+    const SpeculationReport& s = row.planned.speculation;
+    return row.candidate.supported && s.engine.backend != SpeculativeBackend::None &&
+           s.depth_at_concurrency == 0 &&
+           (s.load_basis.empty() || s.load_basis == "none" || s.load_basis == "literal" ||
+            s.basis == "preliminary");
+}
+
+const QuantRow* cached_quant_to_keep(const QuantPlan& plan,
+                                     const std::function<bool(const std::string&)>& cached) {
+    const auto runs_here = [&](const QuantRow& r) {
+        return r.candidate.supported && cached(r.listing.quant) &&
+               (r.fit.state == runtime::QuantFitState::Own ||
+                r.fit.state == runtime::QuantFitState::Shared);
+    };
+    const bool drafting_first =
+        plan.plain_largest_index &&
+        std::any_of(plan.rows.begin(), plan.rows.end(),
+                    [&](const QuantRow& r) { return runs_here(r) && quant_row_drafts(r); });
+    const QuantRow* kept = nullptr;
+    for (const QuantRow& r : plan.rows) {
+        if (!runs_here(r) || (drafting_first && !quant_row_drafts(r))) { continue; }
+        if (kept == nullptr || runtime::quant_ranks_above(r.candidate, kept->candidate)) {
+            kept = &r;
+        }
+    }
+    return kept;
+}
+
 QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
                       const DryRunInputs& inputs) {
     QuantPlan out;
@@ -928,6 +957,7 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             out.quality_estimates.push_back(out.rows[i].listing.quant);
         }
         out.quality_withheld                  = ranking.withheld;
+        out.worth_weighed                     = ranking.weighs && !ranking.withheld;
         const std::optional<std::size_t> best = ranking.row;
         const std::uint32_t best_context      = ranking.context;
         const choice::Scored best_scored      = ranking.scored;
@@ -984,24 +1014,28 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             row.fit.own_context = capped_here ? best_context : std::max(row.fit.own_context, best_context);
         }
     }
-    // Speculation by default (#1437): under --spec auto, where the rule's largest decodes plainly
-    // at the asked streams while a quantization of its tier drafts there, and the worth did not
-    // pick (on a generation that decides, it weighs every row at its own choice, drafter and all),
-    // the pick is the largest of those that draft. Only where none drafts, or the largest that
-    // does is more than kPlanDraftingBitsDrop bits per weight below (measured, both known), does
-    // the largest plain one stand (DECISIONS 112). Neither a tier nor the target context is given
-    // up for a drafter (no shared pool, no shorter context each, no floor quality, no desktop
-    // reserve for it).
-    if (out.pick && !out.by_worth && inputs.ask.automatic &&
+    // Speculation by default (#1437, DECISIONS 112): under --spec auto, where the rule's largest
+    // decodes plainly at the asked streams while a quantization of its tier drafts there, and the
+    // worth gave no verdict (on a generation that decides it weighs every row at its own choice,
+    // drafter and all, and its verdict stands whichever row it kept), the pick is the largest of
+    // those that draft. The largest plain one stands where none drafts; where the largest that
+    // does is more than kPlanDraftingBitsDrop bits per weight below (measured, both known); and
+    // where a row on the way down is plain only by an unmeasured bound (quant_row_plain_unknown:
+    // its speculation is unknown, not off). Neither a tier nor the target context is given up for
+    // a drafter (no shared pool, no shorter context each, no floor quality, no desktop reserve).
+    if (out.pick && !out.by_worth && !out.worth_weighed && inputs.ask.automatic &&
         !quant_row_drafts(out.rows[out.pick->index])) {
         std::vector<runtime::QuantFit> drafting = fits;
         for (std::size_t i = 0; i < drafting.size(); ++i) {
-            if (!quant_row_drafts(out.rows[i])) { drafting[i].state = runtime::QuantFitState::No; }
+            if (!quant_row_drafts(out.rows[i]) && !quant_row_plain_unknown(out.rows[i])) {
+                drafting[i].state = runtime::QuantFitState::No;
+            }
         }
         const auto drafted      = runtime::largest_fitting_quant(candidates, drafting, ask);
         const double plain_bits = out.rows[out.pick->index].candidate.bits_per_weight;
         const double draft_bits = drafted ? out.rows[drafted->index].candidate.bits_per_weight : 0;
-        if (drafted && drafted->tier == out.pick->tier &&
+        if (drafted && quant_row_drafts(out.rows[drafted->index]) &&
+            drafted->tier == out.pick->tier &&
             drafted->target_context >= out.pick->target_context && plain_bits > 0 &&
             draft_bits > 0 && plain_bits - draft_bits <= runtime::kPlanDraftingBitsDrop) {
             out.plain_largest_index = out.pick->index;

@@ -867,28 +867,18 @@ largest_fitting_hub_quant(const ServeOptions& options,
     }
     const product::QuantRow& row = plan.rows[plan.pick->index];
     // A quantization already here that runs at the ask is kept: other flags never download
-    // another file silently. Where the pick passed a plain largest over for one that drafts
-    // (#1437), a cached one that drafts is kept before any that would decode plainly.
-    const auto runs_here = [&](const product::QuantRow& r) {
-        return cached.contains(r.listing.quant) && r.candidate.supported &&
-               (r.fit.state == runtime::QuantFitState::Own ||
-                r.fit.state == runtime::QuantFitState::Shared);
-    };
-    const bool drafting_kept =
-        plan.plain_largest_index &&
-        std::any_of(plan.rows.begin(), plan.rows.end(), [&](const product::QuantRow& r) {
-            return runs_here(r) && product::quant_row_drafts(r);
-        });
-    const product::QuantRow* kept = nullptr;
-    for (const product::QuantRow& r : plan.rows) {
-        if (!runs_here(r) || (drafting_kept && !product::quant_row_drafts(r))) { continue; }
-        if (kept == nullptr || runtime::quant_ranks_above(r.candidate, kept->candidate)) {
-            kept = &r;
-        }
-    }
+    // another file silently (product::cached_quant_to_keep).
+    const product::QuantRow* kept = product::cached_quant_to_keep(
+        plan, [&](const std::string& quant) { return cached.contains(quant); });
     if (kept != nullptr && kept != &row) {
         if (log) {
-            if (runtime::quant_ranks_above(kept->candidate, row.candidate)) {
+            if (plan.plain_largest_index && !product::quant_row_drafts(*kept)) {
+                // The pick drafts; no cached one does here (#1437).
+                log("quant | using the cached " + kept->listing.quant +
+                    ", which decodes without speculation here; the pick at this ask is " +
+                    row.listing.quant + ", with speculation (--quant " + row.listing.quant +
+                    " downloads it)");
+            } else if (runtime::quant_ranks_above(kept->candidate, row.candidate)) {
                 // Larger than the pick (the pick is in an earlier tier: each stream its own
                 // context, where the cached one only fits as a shared pool, or the reverse).
                 log("quant | using the cached " + kept->listing.quant + " (" +

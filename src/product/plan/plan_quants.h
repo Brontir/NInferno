@@ -298,6 +298,10 @@ struct QuantPlan {
     // Under --spec auto, the rule's largest where it decodes plainly and a quantization of its tier
     // that drafts at the asked streams was picked instead (#1437); nullopt otherwise.
     std::optional<std::size_t> plain_largest_index;
+    // The worth weighed the rows against a rule's pick with measured accuracy
+    // (choice::QuantAxisPick weighs and not withheld): its verdict stands, whichever row it kept,
+    // and the drafting step (#1437) does not run.
+    bool worth_weighed = false;
     // What the worth weighed against the rule's largest, each at its own choice on the generation's
     // reference card (choice::Scored::decision_seconds, accuracy): the largest's time per request
     // over the pick's, and its KLD less the pick's (the trade lambda priced).
@@ -350,6 +354,19 @@ using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::
 // drafter at a depth above zero there): what the automatic pick keeps under --spec auto (#1437)
 // and what a start's cached quantization is held to.
 [[nodiscard]] bool quant_row_drafts(const QuantRow& row);
+
+// Whether a row decodes plainly at the asked streams only by a bound nobody measured: a drafter
+// is served, but its depth there is 0 under a placeholder load table (basis none or literal) or a
+// preliminary profile's (a sibling's or the group's pair). Its speculation is unknown, not off: it
+// never moves the automatic pick to a smaller quantization (#1437).
+[[nodiscard]] bool quant_row_plain_unknown(const QuantRow& row);
+
+// The cached quantization a start without --quant keeps (other flags never download another file
+// silently): the largest cached one that runs at the ask (own or shared), and, where the pick
+// passed a plain largest over for one that drafts (#1437), the largest cached one that drafts
+// before any that would decode plainly. nullptr: none cached runs here.
+[[nodiscard]] const QuantRow*
+cached_quant_to_keep(const QuantPlan& plan, const std::function<bool(const std::string&)>& cached);
 
 // The rule's line ("<quant>: the largest that fits on this <device> (<N> GB) at <ctx> x <C>
 // streams, ..."), and the line when nothing fits (what fits instead, from the smallest
