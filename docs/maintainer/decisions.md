@@ -3781,3 +3781,66 @@ median of other generations' lab cards) from the RTX 2080 Ti to the Quadro GV100
 
 **Not measured yet.** #1331's A/B on the branch: the RTX 2080 Ti, Qwen3.5-4B-MTP Q4_K_M, auto
 against forced mtp:3 and plain at C4 / C8.
+
+## 111. Volta's load tables measured on the Quadro GV100 (#1331, 07.12, measured)
+
+**Question.** Every Volta board is the GV100 chip at 80 SMs, so no second lab card can ever fit
+Volta a `kSmallTEta` row (DECISIONS 110 fitted Turing's from a TU104): `card_rates` stays unknown
+there, no load table is priced, and `measured_or_unpriced` serves the GPU class's measured table
+(`attach_class_load`: the gv100 profile `select_published` picks over the resolution's drafters,
+of its mode and proposal head), else `set_unpriced_load`'s 2:0, plain decode from two streams. On
+master a Quadro GV100 or a Tesla V100 decoded Qwen3.8-27B, Qwen3.5-9B, Nemotron 3.5 Lightning and
+Qwen4-35B-A3B plainly from two streams; Gemma 4 26B and 31B ran tables measured on 27.10.
+
+**Measured.** Quadro GV100, master 015c5bb51 (sm_70): `ninferno spec-tune <artifact> --max-context
+8192 --load 2,4,8` over the speculation each artifact serves under `--spec auto` (thinking on,
+temperature 1.0, the built-in corpus), the GGUF quantizations below:
+
+| model | served | C=2 | C=4 | C=8 | table |
+|---|---|---|---|---|---|
+| Qwen3.8-27B UD-Q4_K_XL | sibling pair, mtp:5 | depth 3, x1.646 | 1, x1.252 | plain | 2:3,3:1,5:0 |
+| Gemma 4 26B-A4B UD-Q4_K_XL | sibling pair, mtp:3 | none, x1.469 | 1, x1.145 | none, x1.170 | 3:1,5:3 |
+| Gemma 4 31B UD-Q4_K_XL | sibling pair, mtp:5 | 3, x2.034 | 1, x1.415 | 1, x1.078 | 2:3,3:1 |
+| Qwen3.5-9B Q4_K_M | its pair, dflash:7 | 3, x1.594 | 3, x1.092 | plain | 2:3,5:0 |
+| Nemotron 3.5 Lightning 30B-A3B UD-Q4_K_XL | the ga102 profile, mtp:3 | 1, x1.097 | plain | plain | 2:1,3:0 |
+| Qwen4-35B-A3B UD-Q4_K_M | sibling pair, mtp:2+head | 1, x1.266 | plain | plain | 2:1,3:0 |
+
+(x: over plain decode at that concurrency; "none": the served depth unbounded.)
+
+**Where each table goes** (`registry_add.py --load`; a table attaches only to a gv100 profile of
+the served mode and proposal head):
+
+- Gemma 4 26B and 31B: their gv100 profiles' tables are replaced.
+- Qwen4-35B-A3B: `--create --requires mtp`, a gv100 profile with the `*` fallback's mtp:2+head.
+- Qwen3.8-27B: the sibling pair (UD-Q4_K_S, RTX 5070 Ti) serves the MTP layers without the
+  proposal head, and every profile of the model drafts with it, so `--create` from `*`
+  (mtp:5+head) would not attach. A gv100 profile with that pair's choices (mtp:3 by default and
+  for non-thinking requests, mtp:5 for thinking ones, their floors, not their 5070 Ti speeds;
+  requires mtp) is published first, then the table.
+- Nemotron 3.5 Lightning: the model has no `*` profile; the GV100 ran the ga102 profile as the most
+  similar measured class. `registry_add.py --create-from ga102` (new: `--create` with another
+  class's profile as the template) copies it into gv100, its choices and one-request measurements
+  as served there, then the table. Its watchdog floors are no longer raised as a foreign
+  profile's (thinking mtp:3: 2.12 -> 2.11 tokens a round).
+- Qwen3.5-9B: its registry pair (whose six cards include this GV100, 28.10) serves dflash:7, and no
+  published profile of the model drafts with DFlash. The pair's GV100 tune is published as the
+  gv100 profile (`ninferno spec-reselect`, requires dflash), then the table.
+
+Registry 327 -> 328.
+
+**Effect.** `ninferno-serve <repo> --quant Q --with-drafters --plan --json --no-load --plan-device
+"Quadro GV100"` (and "Tesla V100 PCIe 32GB", the same), context 8192, concurrency 8, master's
+registry against this one: the six tables above serve, load basis `measured`; plain decode starts
+at 5 streams (Qwen3.8, Qwen3.5-9B), 3 (Nemotron, Qwen4) or never (the Gemmas) instead of 2. The
+plan's speculation differs in nothing else but Nemotron's source (gv100 instead of ga102 standing
+in) and two floors (the Nemotron's above, Qwen4's group 1.7632 -> 1.7637). The converted Qwen3.8
+artifact itself (`--plan` on the .ninferno) serves 2:3,3:1,5:0 too. tests/test_plan_drafter_kinds.cpp
+asserts the Qwen3.8 and Qwen3.5-9B tables on both boards.
+
+**Not changed.** The pool rule's price needs the joint verify's R_1 / R_C, which only the facts
+give, so on Volta a pool that leaves fewer whole contexts than C with the drafter still takes
+DECISIONS 80's literal branch (the MTP head holds by four fifths, another drafter gives way).
+Other models on Volta keep 2:0 until measured. A Qwen3.8 resolution with the proposal head (a
+group pair) does not take the table measured without it.
+
+**Not measured yet.** An end-to-end A/B of auto against master on the GV100 at C2 / C4 / C8.

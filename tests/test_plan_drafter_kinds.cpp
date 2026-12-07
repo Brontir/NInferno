@@ -672,8 +672,8 @@ void test_volta_measured_tables() {
         };
 
         const std::vector<Case> cases = {
-            // The MTP layers at the group's mtp:5+head: depth 3 at two streams, 1 at three and
-            // four, plain from five.
+            // The sibling pair's MTP layers (no proposal head, as the GGUF's artifact serves them):
+            // depth 3 at two streams, 1 at three and four, plain from five.
             {"Qwen3.8-27B", qwen27b_on(board), "2:3,3:1,5:0"},
             // The registry pair's dflash:7 (its GV100 tune published as the class's profile).
             {"Qwen3.5-9B Q4_K_M",

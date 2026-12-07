@@ -4157,29 +4157,29 @@
         },
         {
           "gpu_class": "gv100",
+          "gpu": "Quadro GV100",
           "applies_to": [],
-          "measured_on": "choices: the * fallback's (fallback for unmeasured GPUs: the choices measured on NVIDIA GeForce RTX 5090 (gb202), qwen3_8_27b_nvfp4_dflash2_v3.ninferno with the MTP configurations only (its DFlash2 component unused), INT8 KV, context 4096, chunk 1024, RTX 5090 (native Linux driver 580.95.05, 575 W), greedy, built-in corpus (8 prompts x 4 families)); load measured here",
+          "measured_on": "choices: the registry pair of unsloth/Qwen3.8-27B-GGUF UD-Q4_K_S (RTX 5070 Ti, its MTP layers alone, 2026-10-25T15:41:49Z), which serves every quantization of that repository revision on the GV100 as a sibling, without its measured speeds; load measured here",
           "measured_at": "2026-12-07",
-          "source": "spec-tune 2026-09-24T21:55:56Z (ninferno-spec-1, 226 s)",
+          "source": "registry pair unsloth/Qwen3.8-27B-GGUF@4ca720788d1e01f1bff70c033e0d0028fd02e502 UD-Q4_K_S",
+          "default": {
+            "config": "mtp:3",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.4175796177792073
+          },
+          "non_thinking": {
+            "config": "mtp:3",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.424880876300945
+          },
+          "thinking": {
+            "config": "mtp:5",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.706447130442093
+          },
           "requires": [
             "mtp"
           ],
-          "default": {
-            "config": "mtp:5+head",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.3458198843988372
-          },
-          "non_thinking": {
-            "config": "mtp:5+head",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.3441565355500036
-          },
-          "thinking": {
-            "config": "mtp:4+head",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.2781476664582212
-          },
-          "gpu": "Quadro GV100",
           "load": [
             {
               "depth": 3,
@@ -4195,7 +4195,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T05:25:00Z",
-          "revision": "b90be6bd2fd4"
+          "revision": "18356d4a942e"
         },
         {
           "applies_to": [],
