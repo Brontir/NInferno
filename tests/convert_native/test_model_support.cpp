@@ -439,6 +439,15 @@ int main(int argc, char** argv) {
             (void)cv::gguf_group_for_quant(groups, "Q4_K", "r");
         } catch (const std::runtime_error&) { threw = true; }
         expect(threw, "a label several models hold, none exactly, names them");
+        // A split model's group starts with its folder (unsloth/Qwen4-35B-A3B-GGUF): the label
+        // ending the file's name is the exact one, not the folder's.
+        const std::map<std::string, std::uint64_t> folders = {{"UD-Q6_K/m-UD-Q6_K", 40},
+                                                              {"UD-Q6_K_XL/m-UD-Q6_K_XL", 42},
+                                                              {"UD-Q4_K_M/m-UD-Q4_K_M", 20}};
+        expect(cv::gguf_group_for_quant(folders, "UD-Q6_K", "r") == "UD-Q6_K/m-UD-Q6_K" &&
+                   cv::gguf_group_for_quant(folders, "UD-Q6_K_XL", "r") ==
+                       "UD-Q6_K_XL/m-UD-Q6_K_XL",
+               "an exact label in a folder of its name wins");
         std::vector<cv::RepoQuant> listing(3);
         listing[0].quant  = "UD-Q4_K_M";
         listing[0].format = "gguf";
