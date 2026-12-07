@@ -2579,6 +2579,15 @@ void settles_the_step_on_speculation(const json& fixture) {
     check(kept.chosen && chosen(kept).candidate.drafter == 0 && kept.context == 32768 &&
               kept.shortened_from == 0,
           "plain decode wins the drafters' step: its own 32K, not shortened: " + kept.why);
+    bool weighed_shorter = false;
+    for (const ch::Alternative& a : ch::explain(kept)) {
+        if (a.axis == ch::Axis::Drafter && a.value == "dflash:7") {
+            weighed_shorter = a.why_code == "lower_worth" &&
+                              a.why_not.find("weighed at 16384") != std::string::npos;
+        }
+    }
+    check(kept.drafters_weighed_at == 16384 && weighed_shorter,
+          "the drafters said weighed at their 16K step, not left out of the context");
     // No drafter holds the 8K floor: plain decode's 32K, as before.
     const ch::Choice none = ch::choose(b.model, b.card, b.quants[0], allowed, int8, task,
                                        oracle_steps(33000, 26000), open);

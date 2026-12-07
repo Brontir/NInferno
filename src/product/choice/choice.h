@@ -850,6 +850,9 @@ struct Choice {
     // Auto's longer step plain decode holds, where the choice settled on a shorter one for a
     // drafter that does not hold it (0: not shortened).
     std::uint32_t shortened_from = 0;
+    // Where plain decode won the drafters' shorter step and kept its own: that step (the drafters
+    // were weighed there and lost on worth; 0: not so).
+    std::uint32_t drafters_weighed_at = 0;
     bool by_worth = false;             // the worth decided the KV codec and activations (else the defaults)
     // The worth decided the activations too (by_worth and the reference card's exact-route factor
     // on two lab cards, Reference::activations_decide); else the default (or the pin) stood.

@@ -2742,6 +2742,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         settled  = 0;
         resolved = false;
         anchor   = 0;
+        for (Scored& s : out.scored) { s.weighed_at = 0; }
         for (std::size_t k = from; k < task.contexts.size(); ++k) {
             const std::uint32_t context = task.contexts[k];
             Task at                     = task;
@@ -2776,7 +2777,10 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         }
     };
     settle(first_step);
-    if (first_step > 0 && (!chosen || out.scored[*chosen].candidate.drafter == 0)) { settle(0); }
+    if (first_step > 0 && (!chosen || out.scored[*chosen].candidate.drafter == 0)) {
+        if (chosen) { out.drafters_weighed_at = task.contexts[first_step]; }
+        settle(0);
+    }
     // The step plain decode alone would have settled, where the drafter's is shorter (the explain).
     if (chosen && first_step > 0 && out.scored[*chosen].candidate.drafter != 0) {
         for (std::size_t k = 0; k < first_step; ++k) {
@@ -2842,10 +2846,10 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     }
     out.why =
         quant.label + ": every stream holds " + std::to_string(settled) + " tokens" +
-        (out.shortened_from != 0
-             ? " (shortened from " + std::to_string(out.shortened_from) +
-                   " for speculation: no drafter holds " + std::to_string(out.shortened_from) + ")"
-             : std::string()) +
+        (out.shortened_from != 0 ? " (shortened from " + std::to_string(out.shortened_from) +
+                                       " for speculation: no drafter weighed holds " +
+                                       std::to_string(out.shortened_from) + ")"
+                                 : std::string()) +
         "; KV " + std::string(kv_cache_storage_name(c.candidate.kv)) + ", activations " +
         activation_name(c.candidate.activations) +
         (out.by_worth
@@ -3060,6 +3064,14 @@ std::vector<Alternative> explain(const Choice& choice) {
             alt.value  = value_of(s, axis);
             if (&s == &chosen) {
                 // the chosen value
+            } else if (!s.fits && axis == Axis::Drafter && choice.drafters_weighed_at != 0 &&
+                       held_of(s).holds(choice.drafters_weighed_at)) {
+                alt.why_code = "lower_worth";
+                alt.why_not =
+                    "weighed at " + std::to_string(choice.drafters_weighed_at) +
+                    " tokens, the longest step it holds, and slower there than plain decode "
+                    "at its own " +
+                    std::to_string(choice.context);
             } else if (!s.fits) {
                 alt.why_code = "no_fit";
                 alt.why_not  = "does not hold the asked context (" + std::to_string(s.own_context) + " each)";
