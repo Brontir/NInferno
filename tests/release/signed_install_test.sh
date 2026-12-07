@@ -295,6 +295,14 @@ expect "0.1.0 downloads into a log" 0 "${I[@]}" PATH="$work/curlrec:$PATH" \
 said "Downloaded ninferno-linux-x86_64.tar.gz"
 grep -q -- "-sS" "$work/curl.args" && ! grep -q -- "--progress-bar" "$work/curl.args" ||
   fail "a download into a log drew the progress bar: $(cat "$work/curl.args")"
+# A failed download into a log: curl's own error and the installer's both show.
+mkdir -p "$work/curlfail"
+printf '#!/bin/sh\necho "curl: (22) The requested URL returned error: 404" >&2\nexit 22\n' > "$work/curlfail/curl"
+chmod +x "$work/curlfail/curl"
+expect "a failed download" 1 "${I[@]}" PATH="$work/curlfail:$PATH" NINFERNO_MANIFEST="$d1/latest.json" \
+  sh "$work/install.sh"
+said "curl: (22) The requested URL returned error: 404"
+said "download failed:"
 
 # The version order is update_check.cpp's (tests/test_update_check.cpp has the same cases).
 eval "$(sed -n '/^version_newer() {$/,/^}$/p' "$REPO/tools/release/ninferno-update")"

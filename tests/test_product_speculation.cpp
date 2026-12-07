@@ -9,6 +9,9 @@
 #include "product/choice/choice.h"
 #include "product/choice/choice_constants.h"
 #include "product/speculation/speculation.h"
+#include "artifact/fixture.h"
+#include "spec/fingerprint.h"
+#include "spec/manifest.h"
 #include "spec/pairs.h"
 #include "spec/profile.h"
 #include "spec/registry.h"
@@ -1828,6 +1831,66 @@ int main() {
                           copy_proposal(std::vector<std::int32_t>{7}, 1, 3, out) == 0,
                       "no copy below the minimum match, without a limit or a history");
         }
+    }
+
+    // A converted model without its speculation.json: the note on the missing manifest is kept
+    // only when nothing resolves a profile.
+    {
+        namespace sp = ninferno::spec;
+        namespace fx = ninferno::test::artifact_fixture;
+        const sp::GpuKey gpu{{"gb202:170sm", "gb202", "sm120", "*"}, 31ULL << 30};
+        const auto missing_note = [](const sp::ResolvedSpeculation& r) {
+            return std::any_of(r.notes.begin(), r.notes.end(), [](const std::string& note) {
+                return note.starts_with("no model.ninferno.speculation.json beside the artifact");
+            });
+        };
+        // An artifact of `config` (no tokenizer: no vocabulary fingerprint) with an MTP head.
+        const auto artifact_of = [](fx::Fixture& fixture, const nlohmann::json& config) {
+            fixture.root["components"]["text"] = {{"config", config}};
+            fixture.root["components"]["mtp"]  = {{"config", nlohmann::json::object()}};
+            fixture.write();
+            return fixture.entry;
+        };
+        // No registry entry of its shape: the built-in MTP drafter's default serves, and the
+        // note is dropped; the resolution alone (spec) keeps it.
+        {
+            fx::Fixture fixture;
+            const auto artifact = artifact_of(fixture, nlohmann::json::object());
+            const auto alone =
+                sp::resolve_speculation(artifact, sp::artifact_id_hex(artifact), gpu);
+            failures +=
+                check(!alone.found() && missing_note(alone) &&
+                          alone.missing_manifest.find("no registry entry") != std::string::npos,
+                      "nothing resolved: the missing manifest is not noted");
+            const auto served = ninferno::product::speculation_subject(artifact, gpu).resolved;
+            failures += check(served && served->basis == "builtin" && !missing_note(*served),
+                              "the built-in drafter's default serves: the note is not dropped");
+        }
+        // A registry entry of its exact shape with a profile here: resolved, no note.
+        bool entry_served = false;
+        for (const sp::ModelEntry& entry : sp::Registry::builtin().models()) {
+            const bool has_mtp =
+                std::any_of(entry.drafters.begin(), entry.drafters.end(),
+                            [](const sp::DrafterDecl& d) { return d.kind == "mtp"; });
+            if (entry.engine != "qwen3_5" || !has_mtp || entry.geometry.hidden_size == 0 ||
+                entry.geometry.num_hidden_layers == 0 || entry.geometry.vocab_size == 0) {
+                continue;
+            }
+            fx::Fixture fixture;
+            const auto artifact = artifact_of(
+                fixture,
+                {{"architectures", nlohmann::json::array({"Qwen3_5ForConditionalGeneration"})},
+                 {"hidden_size", entry.geometry.hidden_size},
+                 {"num_hidden_layers", entry.geometry.num_hidden_layers},
+                 {"vocab_size", entry.geometry.vocab_size}});
+            const auto r = sp::resolve_speculation(artifact, sp::artifact_id_hex(artifact), gpu);
+            if (!r.found()) { continue; }
+            entry_served = true;
+            failures += check(!missing_note(r) && r.missing_manifest.empty(),
+                              "a registry entry served: the missing manifest is still noted");
+            break;
+        }
+        failures += check(entry_served, "no registry entry of an MTP shape resolved a profile");
     }
 
     std::filesystem::remove_all(dir);

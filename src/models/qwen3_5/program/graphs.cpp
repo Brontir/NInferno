@@ -62,6 +62,15 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, Devi
     std::size_t mismatched = 0;
     std::size_t split_off  = 0;
     std::string first_mismatch;
+    // Served correctly, at the cost of the split-off executables' memory and instantiation; the
+    // plan merged kernel routes CUDA cannot update across and should be fixed.
+    const auto report_mismatches = [&] {
+        if (mismatched == 0) { return; }
+        std::fprintf(stderr,
+                     "warning: %s CUDA Graph: %zu of %zu profiles do not match their planned "
+                     "topology class (first %s); %zu split-off executable(s) serve them\n",
+                     label, mismatched, family.profiles.size(), first_mismatch.c_str(), split_off);
+    };
     const auto topology_of = [&](std::uint32_t topology_class) -> DecodeGraphTopology* {
         for (DecodeGraphTopology& topology : family.topologies) {
             if (topology.topology_class == topology_class) { return &topology; }
@@ -118,17 +127,15 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, Devi
         // shortage, which --spec auto answers with a shallower draft or plain decode.
         try {
             topology.executable.instantiate(profile.definition);
-        } catch (const GraphMemoryError& error) { throw CapacityError(error.what()); }
+        } catch (const GraphMemoryError& error) {
+            // The split-off executables may be what ran the graph memory out: said before the
+            // capacity fallback takes over.
+            report_mismatches();
+            throw CapacityError(error.what());
+        }
         topology.installed_profile = i;
     }
-    if (mismatched != 0) {
-        // Served correctly, at the cost of the split-off executables' memory and instantiation;
-        // the plan merged kernel routes CUDA cannot update across and should be fixed.
-        std::fprintf(stderr,
-                     "warning: %s CUDA Graph: %zu of %zu profiles do not match their planned "
-                     "topology class (first %s); %zu split-off executable(s) serve them\n",
-                     label, mismatched, family.profiles.size(), first_mismatch.c_str(), split_off);
-    }
+    report_mismatches();
 
     const auto install_and_upload = [&](DecodeGraphTopology& topology, std::size_t profile_index) {
         DecodeGraphProfile& profile = family.profiles[profile_index];

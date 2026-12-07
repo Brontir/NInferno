@@ -1011,11 +1011,12 @@ int main() {
         moved.plan.reserve            = "soft";
         moved.plan.reserve_bytes      = 4ULL << 30;
         const auto warned             = render_plan(moved, false, 1);
-        failures += check(
-            warned.size() == 2 && warned[1].message.find("survival rung") != std::string::npos &&
-                warned[1].message.find("class reserve is not kept") != std::string::npos &&
-                warned[1].message.find("from rung 16 down to rung 17") != std::string::npos,
-            "a survival rung, a soft reserve or a warm-up move does not warn");
+        failures +=
+            check(warned.size() == 2 && warned[1].severity == OperationalSeverity::Warning &&
+                      warned[1].message.find("survival rung") != std::string::npos &&
+                      warned[1].message.find("class reserve is not kept") != std::string::npos &&
+                      warned[1].message.find("from rung 16 down to rung 17") != std::string::npos,
+                  "a survival rung, a soft reserve or a warm-up move does not warn");
         // A warm-up move alone: the declared ladder at work, named on INFO, not a warning.
         ninferno::MemorySummary warm = memory;
         warm.plan.selected_rung      = 16;
