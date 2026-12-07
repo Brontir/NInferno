@@ -373,6 +373,8 @@ def ratios_of(groups):
 # NInferno's speculative row of an out-of-the-box pair, chosen before looking at the speeds: the model's
 # own MTP head first, else its DFlash drafter, else DFlash2 (the lowest depth measured of that method)
 DRAFTING = ("mtp", "dflash", "dflash2")
+# the one depth per method the out-of-the-box table reads, named in its text (DRAFTING_RULE)
+DRAFT_DEPTH = {"mtp": 3, "dflash": 7, "dflash2": 7}
 # engines whose own docs start their server drafting (`--spec ...`): out of the box they draft too, so they
 # pair with NInferno at the same method and depth, never with their own plain rows
 DRAFTS_BY_DEFAULT = {"ninfer-all", "ninfer"}
@@ -391,7 +393,8 @@ def drafting_pairs(groups):
     out = []
     for gs in by.values():
         plain = next((g for g in gs if g.spec == "none" and g.default), None)
-        drafting = sorted((g for g in gs if g.spec in DRAFTING and g.default and OURS in g.rows and not g.fault),
+        drafting = sorted((g for g in gs if g.spec in DRAFTING and g.draft == DRAFT_DEPTH[g.spec] and g.default
+                           and OURS in g.rows and not g.fault),
                           key=lambda g: (DRAFTING.index(g.spec), g.draft or 0))
         if not drafting:
             continue
@@ -702,11 +705,13 @@ def engine_table(found):
             "|---|" + "---:|" * len(README_COLUMNS), *rows] + (["", *note] if note else [])
 
 
-DRAFTING_RULE = ("A pair counts only when both engines ran one GPU, one weights file (same sha256), the same "
+DRAFTING_RULE = ("A pair counts only when both engines ran one GPU, one weights file (the same sha256, or the same "
+                 "pinned repository revision for vLLM and SGLang), the same "
                  "prompts, 16-bit KV cache, 2048-token prefill batch and context, every answer 512 tokens; "
                  "NInferno drafting with MTP ×3 (DFlash ×7 where NInferno has no MTP ×3 row). Its default "
-                 "`--spec auto` picks the drafter and depth per card and load; on RTX 30 cards at 4 to 8 streams it "
-                 "runs up to about 10 % below MTP ×3 (#1412). The other engine without speculation (ninfer-all, "
+                 "`--spec auto` picks the drafter and depth per card and load; at 4 to 8 streams it runs about 8–12 % "
+                 "below MTP ×3 on RTX 30 cards and about 3 % below on an RTX 4090 (#1412, one model). The other "
+                 "engine without speculation (ninfer-all, "
                  "whose docs start it drafting, with the same method and depth).")
 
 
@@ -716,7 +721,9 @@ def readme_line(groups, base):
     like, no speculation on either side. Cells: the median of NInferno's ratio and the pairs it wins, at
     one stream, eight streams and the 24K prefill. Last, one line on what NInferno's own exact mode costs
     against its default; the modes (PRESETS) are NInferno itself, so they are not rows of the tables."""
-    drafted = engine_table([(plain, e, x) for _, plain, e, x in drafting_pairs(groups)])
+    pairs = drafting_pairs(groups)
+    n_models = len({g.model for g, _, _, _ in pairs})
+    drafted = engine_table([(plain, e, x) for _, plain, e, x in pairs])
     found = [(g, e, x) for g, e, x in ratios_of(groups) if g.spec == "none" and g.default]
     strict = engine_table(found)
     if not drafted and not strict:
@@ -724,10 +731,11 @@ def readme_line(groups, base):
     lines = []
     if drafted:
         lines += ["**Out of the box**, NInferno decodes speculatively: a light drafter proposes tokens and the "
-                  "full model checks every one, so the output stays the full model's. llama.cpp, ik_llama.cpp, "
-                  "Ollama, vLLM and SGLang do not draft unless set up to. NInferno's speed over each engine as "
-                  "each starts by default, on the same weights, GPU and prompts: the median, and the pairs "
-                  "NInferno wins of all (above ×1.00 NInferno is faster, **bold** slower).", "",
+                  "full model checks every one, so the output follows the full model's distribution. llama.cpp, "
+                  "ik_llama.cpp, Ollama, vLLM and SGLang do not draft unless set up to. NInferno drafting at a "
+                  "fixed MTP ×3 (DFlash ×7) over each engine as it starts by default, on the same weights, GPU and "
+                  f"prompts, on the {n_models} models with a drafter measured: the median, and the pairs NInferno "
+                  "wins of all (above ×1.00 NInferno is faster, **bold** slower).", "",
                   *drafted, "", DRAFTING_RULE, ""]
     if strict:
         lines += ["**Like for like**, no speculation on either side, the same weights, KV width and batch:", "",
