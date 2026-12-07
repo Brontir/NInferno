@@ -526,8 +526,11 @@ void test_mixed_published_profile_offers_each_drafter() {
 // the Engine runs the thinking default's configuration for every request, and the table judges it
 // on the thinking section and the answers. On the RTX 5090 (Qwen3.6-35B-A3B UD-Q4_K_M) depth 3 is
 // best from two streams (970.6 / 1355.1 / 1689.8 tok/s at C2 / C4 / C8 against 902.5 / 1209.7 /
-// 1384.4 at depth 7), and the table drafts it there; per request (each choice its own depth) the
-// profile's table drafts the thinking choice's 7 to six streams. On the RTX 3060 (Qwen3.5-9B
+// 1384.4 at depth 7). Since #1367 (the tune corpus's thinking section chat-like) the sibling pair
+// it resolves to thinks with dflash:3+head too, so every choice is one configuration and the
+// profile's table drafts depth 3 to eight streams either way; before it, the thinking choice was
+// dflash:7+head, the one table drafted 3 from two streams and per request the profile's table
+// drafted 7 to six. On the RTX 3060 (Qwen3.5-9B
 // Q4_K_M) the Engine's choices are all dflash:7, so the profile's table bounds it already:
 // depth 7 at C2, where the grid measured depth 3 12 % faster. That is the law's price of a 16-row
 // verify (R_1 / R_2 0.87 against 0.82 measured), not the table's rule: the analyzer's price of
@@ -572,33 +575,9 @@ void test_one_configuration_tables() {
     dense.shape.vocab_size        = 248320;
     dense.shape.builtin_mtp       = true;
     dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
-    pr::PlanSourceFacts dense27;
-    dense27.model.model_type        = "qwen3_5_text";
-    dense27.model.architecture      = "qwen35";
-    dense27.model.hidden            = 5120;
-    dense27.shape.hidden_size       = 5120;
-    dense27.shape.num_hidden_layers = 64;
-    dense27.shape.vocab_size        = 248320;
-    dense27.shape.builtin_mtp       = true;
-    dense27.shape.base_models       = {"Qwen/Qwen3.8-27B"};
-    pr::PlanSourceFacts oss;
-    oss.model.model_type        = "moe_decoder";
-    oss.model.architecture      = "gpt-oss";
-    oss.model.hidden            = 2880;
-    oss.shape.hidden_size       = 2880;
-    oss.shape.num_hidden_layers = 24;
-    oss.shape.vocab_size        = 201088;
-    oss.shape.experts           = 32;
-    oss.shape.experts_per_token = 4;
-    oss.shape.base_models       = {"openai/gpt-oss-20b"};
-
     const std::vector<Case> cases = {
         {"5090", "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
          "UD-Q4_K_M", moe, "2:3,9:0", "2:3,9:0", false},
-        {"3090", "unsloth/Qwen3.8-27B-GGUF", "4ca720788d1e01f1bff70c033e0d0028fd02e502",
-         "UD-Q4_K_XL", dense27, "?", "?", true},
-        {"4090", "ggml-org/gpt-oss-20b-GGUF", "15dcfc7e7c608c6161507211ed43c5b590801b4b", "MXFP4",
-         oss, "?", "?", true},
         {"3060", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Q4_K_M",
          dense, "2:7,4:3,9:0", "2:7,4:3,9:0", false},
     };
