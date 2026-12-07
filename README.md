@@ -18,7 +18,7 @@ decoding of the same weights (about 1.4 times on a typical page; on a V100 it ca
 depending on the model and the task ([measured](docs/performance/README.md)).
 
 <!-- perf-summary:begin -->
-**Out of the box**, NInferno drafts tokens ahead and the full model checks every one (speculative decoding, on by default); llama.cpp, ik_llama.cpp, Ollama, vLLM and SGLang do not draft unless set up to. NInferno's speed over each engine with speculation as each ships, on the same weights, GPU and prompts: the median, and the pairs NInferno wins of all (above ×1.00 NInferno is faster, **bold** slower).
+**Out of the box**, NInferno decodes speculatively: a light drafter proposes tokens and the full model checks every one, so the output stays the full model's. llama.cpp, ik_llama.cpp, Ollama, vLLM and SGLang do not draft unless set up to. NInferno's speed over each engine as each starts by default, on the same weights, GPU and prompts: the median, and the pairs NInferno wins of all (above ×1.00 NInferno is faster, **bold** slower).
 
 | Engine | One stream | 8 streams | Prefill 24K |
 |---|---:|---:|---:|
@@ -31,7 +31,7 @@ depending on the model and the task ([measured](docs/performance/README.md)).
 
 –: fewer than 3 pairs measured so far (Ollama one stream 1, Ollama 8 streams 1).
 
-A pair counts only when both engines ran one GPU, one weights file (same sha256), the same prompts, 16-bit KV cache, 2048-token prefill batch and context, every answer 512 tokens; NInferno drafting with MTP ×3 (DFlash ×7 where NInferno has no MTP ×3 row), the other engine without speculation (ninfer-all, whose docs start it drafting, with the same method and depth).
+A pair counts only when both engines ran one GPU, one weights file (same sha256), the same prompts, 16-bit KV cache, 2048-token prefill batch and context, every answer 512 tokens; NInferno drafting with MTP ×3 (DFlash ×7 where NInferno has no MTP ×3 row). Its default `--spec auto` picks the drafter and depth per card and load; on RTX 30 cards at 4 to 8 streams it runs up to about 10 % below MTP ×3 (#1412). The other engine without speculation (ninfer-all, whose docs start it drafting, with the same method and depth).
 
 **Like for like**, no speculation on either side, the same weights, KV width and batch:
 
