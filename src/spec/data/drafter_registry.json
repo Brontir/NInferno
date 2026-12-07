@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 335,
+  "version": 336,
   "published": "2026-12-07",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -66275,751 +66275,6 @@
       "target_repo": "unsloth/Qwen4-35B-A3B-GGUF@400b9113d44de8dfb8541a690aebbeaf8f597d3b UD-IQ3_XXS",
       "engine": "qwen4",
       "target_bits": 3.0,
-      "generation": "sm120",
-      "tune": {
-        "created": "2026-12-07T15:00:05Z",
-        "default": {
-          "acceptance": 0.6378627968337731,
-          "config": "mtp:3+head",
-          "drafter": "mtp",
-          "floor_tokens_per_round": 1.677806229431225,
-          "plain_tok_s": 328.49825610375126,
-          "speedup": 1.7403973934057007,
-          "tok_s": 571.717508661287,
-          "tokens_per_round": 3.1323042998897463
-        },
-        "drafters": [
-          {
-            "acceptance": 0.5863603787107239,
-            "artifact_id": "",
-            "best_speedup": 1.8951941391208302,
-            "kind": "mtp",
-            "mode": "mtp",
-            "name": "mtp",
-            "reason": "",
-            "repo": "",
-            "status": "accepted"
-          }
-        ],
-        "key": {
-          "artifact_id": "ace752b7ba64404fb75e946860a3f9de",
-          "drafters": "",
-          "engine": "ninferno-spec-1",
-          "gpu": "gb202:170sm"
-        },
-        "measurements": [
-          {
-            "acceptance": 0.0,
-            "accepted": 0,
-            "compared": 1280,
-            "config": "plain",
-            "drafted": 0,
-            "family": "math",
-            "graph_kernels": 990888,
-            "graph_rounds": 1272,
-            "identical": 1280,
-            "prompts": 8,
-            "rounds": 0,
-            "seconds": 3.8713801569999995,
-            "tok_s": 328.564994502037,
-            "tokens": 1272,
-            "tokens_per_round": 1.0
-          },
-          {
-            "acceptance": 0.0,
-            "accepted": 0,
-            "compared": 1130,
-            "config": "plain",
-            "drafted": 0,
-            "family": "code",
-            "graph_kernels": 874038,
-            "graph_rounds": 1122,
-            "identical": 1130,
-            "prompts": 8,
-            "rounds": 0,
-            "seconds": 3.414923679000001,
-            "tok_s": 328.5578553042677,
-            "tokens": 1122,
-            "tokens_per_round": 1.0
-          },
-          {
-            "acceptance": 0.0,
-            "accepted": 0,
-            "compared": 1280,
-            "config": "plain",
-            "drafted": 0,
-            "family": "prose",
-            "graph_kernels": 990888,
-            "graph_rounds": 1272,
-            "identical": 1280,
-            "prompts": 8,
-            "rounds": 0,
-            "seconds": 3.872865559,
-            "tok_s": 328.4389764173583,
-            "tokens": 1272,
-            "tokens_per_round": 1.0
-          },
-          {
-            "acceptance": 0.0,
-            "accepted": 0,
-            "compared": 2048,
-            "config": "plain",
-            "drafted": 0,
-            "family": "thinking",
-            "graph_kernels": 1589160,
-            "graph_rounds": 2040,
-            "identical": 2048,
-            "prompts": 8,
-            "rounds": 0,
-            "seconds": 6.214042798,
-            "tok_s": 328.288694866501,
-            "tokens": 2040,
-            "tokens_per_round": 1.0
-          },
-          {
-            "acceptance": 0.8250517598343685,
-            "accepted": 797,
-            "compared": 1280,
-            "config": "mtp:2+head",
-            "drafted": 966,
-            "family": "math",
-            "graph_kernels": 403361,
-            "graph_rounds": 475,
-            "identical": 768,
-            "prompts": 8,
-            "rounds": 472,
-            "seconds": 2.1203874360000006,
-            "tok_s": 599.8903683373833,
-            "tokens": 1272,
-            "tokens_per_round": 2.6885593220338984
-          },
-          {
-            "acceptance": 0.896551724137931,
-            "accepted": 858,
-            "compared": 1113,
-            "config": "mtp:2+head",
-            "drafted": 957,
-            "family": "code",
-            "graph_kernels": 217151,
-            "graph_rounds": 254,
-            "identical": 904,
-            "prompts": 8,
-            "rounds": 252,
-            "seconds": 1.2813988780000003,
-            "tok_s": 865.4604113052765,
-            "tokens": 1109,
-            "tokens_per_round": 4.404761904761905
-          },
-          {
-            "acceptance": 0.39546420978029767,
-            "accepted": 558,
-            "compared": 1280,
-            "config": "mtp:2+head",
-            "drafted": 1411,
-            "family": "prose",
-            "graph_kernels": 606186,
-            "graph_rounds": 714,
-            "identical": 144,
-            "prompts": 8,
-            "rounds": 708,
-            "seconds": 3.136674030999999,
-            "tok_s": 405.5250840312773,
-            "tokens": 1272,
-            "tokens_per_round": 1.7881355932203389
-          },
-          {
-            "acceptance": 0.8664536741214057,
-            "accepted": 1356,
-            "compared": 2048,
-            "config": "mtp:2+head",
-            "drafted": 1565,
-            "family": "thinking",
-            "graph_kernels": 581404,
-            "graph_rounds": 684,
-            "identical": 989,
-            "prompts": 8,
-            "rounds": 681,
-            "seconds": 3.114378894,
-            "tok_s": 655.0262731134472,
-            "tokens": 2040,
-            "tokens_per_round": 2.9911894273127753
-          },
-          {
-            "acceptance": 0.7612068965517241,
-            "accepted": 883,
-            "compared": 1280,
-            "config": "mtp:3+head",
-            "drafted": 1160,
-            "family": "math",
-            "graph_kernels": 341974,
-            "graph_rounds": 389,
-            "identical": 768,
-            "prompts": 8,
-            "rounds": 385,
-            "seconds": 1.8912822089999999,
-            "tok_s": 672.5595968422712,
-            "tokens": 1272,
-            "tokens_per_round": 3.2935064935064937
-          },
-          {
-            "acceptance": 0.8736740597878495,
-            "accepted": 906,
-            "compared": 1113,
-            "config": "mtp:3+head",
-            "drafted": 1037,
-            "family": "code",
-            "graph_kernels": 183458,
-            "graph_rounds": 207,
-            "identical": 904,
-            "prompts": 8,
-            "rounds": 206,
-            "seconds": 1.145801535,
-            "tok_s": 967.8814053953943,
-            "tokens": 1109,
-            "tokens_per_round": 5.398058252427185
-          },
-          {
-            "acceptance": 0.29402985074626864,
-            "accepted": 591,
-            "compared": 1280,
-            "config": "mtp:3+head",
-            "drafted": 2010,
-            "family": "prose",
-            "graph_kernels": 598599,
-            "graph_rounds": 681,
-            "identical": 144,
-            "prompts": 8,
-            "rounds": 675,
-            "seconds": 3.2521287239999994,
-            "tok_s": 391.1284293923909,
-            "tokens": 1272,
-            "tokens_per_round": 1.8755555555555556
-          },
-          {
-            "acceptance": 0.8012924071082391,
-            "accepted": 1488,
-            "compared": 2048,
-            "config": "mtp:3+head",
-            "drafted": 1857,
-            "family": "thinking",
-            "graph_kernels": 485982,
-            "graph_rounds": 552,
-            "identical": 916,
-            "prompts": 8,
-            "rounds": 548,
-            "seconds": 2.751862919,
-            "tok_s": 741.3159957623601,
-            "tokens": 2040,
-            "tokens_per_round": 3.7153284671532845
-          },
-          {
-            "acceptance": 0.7095310136157338,
-            "accepted": 938,
-            "compared": 1280,
-            "config": "mtp:4+head",
-            "drafted": 1322,
-            "family": "math",
-            "graph_kernels": 316969,
-            "graph_rounds": 334,
-            "identical": 694,
-            "prompts": 8,
-            "rounds": 331,
-            "seconds": 1.837162304,
-            "tok_s": 692.3721422056785,
-            "tokens": 1272,
-            "tokens_per_round": 3.8338368580060425
-          },
-          {
-            "acceptance": 0.8357400722021661,
-            "accepted": 926,
-            "compared": 1113,
-            "config": "mtp:4+head",
-            "drafted": 1108,
-            "family": "code",
-            "graph_kernels": 176616,
-            "graph_rounds": 186,
-            "identical": 904,
-            "prompts": 8,
-            "rounds": 185,
-            "seconds": 1.136083635,
-            "tok_s": 976.1605271252762,
-            "tokens": 1109,
-            "tokens_per_round": 6.005405405405406
-          },
-          {
-            "acceptance": 0.20506329113924052,
-            "accepted": 567,
-            "compared": 1280,
-            "config": "mtp:4+head",
-            "drafted": 2765,
-            "family": "prose",
-            "graph_kernels": 669045,
-            "graph_rounds": 705,
-            "identical": 105,
-            "prompts": 8,
-            "rounds": 698,
-            "seconds": 3.7912499350000006,
-            "tok_s": 335.50940238921487,
-            "tokens": 1272,
-            "tokens_per_round": 1.8123209169054442
-          },
-          {
-            "acceptance": 0.7652513421181064,
-            "accepted": 1568,
-            "compared": 2048,
-            "config": "mtp:4+head",
-            "drafted": 2049,
-            "family": "thinking",
-            "graph_kernels": 447976,
-            "graph_rounds": 472,
-            "identical": 834,
-            "prompts": 8,
-            "rounds": 471,
-            "seconds": 2.6417119669999996,
-            "tok_s": 772.2265051918888,
-            "tokens": 2040,
-            "tokens_per_round": 4.329087048832272
-          },
-          {
-            "acceptance": 0.6490288010716678,
-            "accepted": 969,
-            "compared": 1280,
-            "config": "mtp:5+head",
-            "drafted": 1493,
-            "family": "math",
-            "graph_kernels": 296640,
-            "graph_rounds": 303,
-            "identical": 694,
-            "prompts": 8,
-            "rounds": 301,
-            "seconds": 1.8080391630000003,
-            "tok_s": 703.5245839970778,
-            "tokens": 1272,
-            "tokens_per_round": 4.219269102990033
-          },
-          {
-            "acceptance": 0.8568872987477638,
-            "accepted": 958,
-            "compared": 1113,
-            "config": "mtp:5+head",
-            "drafted": 1118,
-            "family": "code",
-            "graph_kernels": 155763,
-            "graph_rounds": 159,
-            "identical": 904,
-            "prompts": 8,
-            "rounds": 158,
-            "seconds": 1.0535012320000001,
-            "tok_s": 1052.6803066899497,
-            "tokens": 1109,
-            "tokens_per_round": 7.063291139240507
-          },
-          {
-            "acceptance": 0.16891891891891891,
-            "accepted": 575,
-            "compared": 1280,
-            "config": "mtp:5+head",
-            "drafted": 3404,
-            "family": "prose",
-            "graph_kernels": 682363,
-            "graph_rounds": 697,
-            "identical": 105,
-            "prompts": 8,
-            "rounds": 690,
-            "seconds": 4.053292062,
-            "tok_s": 313.8189848012981,
-            "tokens": 1272,
-            "tokens_per_round": 1.8333333333333333
-          },
-          {
-            "acceptance": 0.7020532983835737,
-            "accepted": 1607,
-            "compared": 2048,
-            "config": "mtp:5+head",
-            "drafted": 2289,
-            "family": "thinking",
-            "graph_kernels": 423952,
-            "graph_rounds": 433,
-            "identical": 834,
-            "prompts": 8,
-            "rounds": 432,
-            "seconds": 2.619017839,
-            "tok_s": 778.917947645182,
-            "tokens": 2040,
-            "tokens_per_round": 4.719907407407407
-          }
-        ],
-        "non_thinking": {
-          "acceptance": 0.5657237936772047,
-          "config": "mtp:3+head",
-          "drafter": "mtp",
-          "floor_tokens_per_round": 1.6793470573937113,
-          "plain_tok_s": 328.509293054007,
-          "speedup": 1.7196327071389446,
-          "tok_s": 564.9153249347629,
-          "tokens_per_round": 2.8799368088467614
-        },
-        "portable": {
-          "default": {
-            "acceptance": 0.6378627968337731,
-            "config": "mtp:3+head",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.677806229431225,
-            "plain_tok_s": 328.49825610375126,
-            "speedup": 1.7403973934057007,
-            "tok_s": 571.717508661287,
-            "tokens_per_round": 3.1323042998897463
-          },
-          "non_thinking": {
-            "acceptance": 0.5657237936772047,
-            "config": "mtp:3+head",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.6793470573937113,
-            "plain_tok_s": 328.509293054007,
-            "speedup": 1.7196327071389446,
-            "tok_s": 564.9153249347629,
-            "tokens_per_round": 2.8799368088467614
-          },
-          "thinking": {
-            "acceptance": 0.7652513421181064,
-            "config": "mtp:4+head",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.8412827470480828,
-            "plain_tok_s": 328.288694866501,
-            "speedup": 2.352278702457043,
-            "tok_s": 772.2265051918889,
-            "tokens_per_round": 4.329087048832272
-          }
-        },
-        "proposal_rows": {
-          "mtp": 65536
-        },
-        "schema": 1,
-        "settings": "max context 4096, prefill chunk 1024, KV bf16, greedy, wait spin",
-        "skipped": [],
-        "thinking": {
-          "acceptance": 0.7020532983835737,
-          "config": "mtp:5+head",
-          "drafter": "mtp",
-          "floor_tokens_per_round": 1.9902637689754488,
-          "plain_tok_s": 328.288694866501,
-          "speedup": 2.372661501371316,
-          "tok_s": 778.917947645182,
-          "tokens_per_round": 4.719907407407407
-        },
-        "tune_seconds": 100.568192232
-      },
-      "lab_board": "0x2B85",
-      "round_facts": {
-        "target": {
-          "bytes": 2254352896,
-          "params": 2316792960,
-          "expert_bytes": 14176747520,
-          "expert_params": 32212254720,
-          "experts": 256,
-          "experts_used": 8,
-          "linears": [
-            {
-              "format": "gguf:BF16",
-              "n": 128,
-              "k": 2048,
-              "count": 10,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:BF16",
-              "n": 512,
-              "k": 2048,
-              "count": 10,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:BF16",
-              "n": 2048,
-              "k": 2048,
-              "count": 1,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:BF16",
-              "n": 8192,
-              "k": 2048,
-              "count": 1,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:F32",
-              "n": 256,
-              "k": 2048,
-              "count": 40,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:Q6_K",
-              "n": 12288,
-              "k": 2048,
-              "count": 30,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:Q8_0",
-              "n": 64,
-              "k": 2048,
-              "count": 30,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:Q8_0",
-              "n": 256,
-              "k": 8192,
-              "count": 1,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:Q8_0",
-              "n": 260,
-              "k": 8192,
-              "count": 80,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:Q8_0",
-              "n": 512,
-              "k": 2048,
-              "count": 100,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:Q8_0",
-              "n": 2048,
-              "k": 512,
-              "count": 40,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:Q8_0",
-              "n": 2048,
-              "k": 4096,
-              "count": 40,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:Q8_0",
-              "n": 8192,
-              "k": 256,
-              "count": 81,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:Q8_0",
-              "n": 8192,
-              "k": 2048,
-              "count": 10,
-              "head": false,
-              "expert": false
-            },
-            {
-              "format": "gguf:IQ3_S",
-              "n": 512,
-              "k": 2048,
-              "count": 4096,
-              "head": false,
-              "expert": true
-            },
-            {
-              "format": "gguf:IQ3_S",
-              "n": 2048,
-              "k": 512,
-              "count": 6144,
-              "head": false,
-              "expert": true
-            },
-            {
-              "format": "gguf:IQ3_XXS",
-              "n": 512,
-              "k": 2048,
-              "count": 12288,
-              "head": false,
-              "expert": true
-            },
-            {
-              "format": "gguf:IQ4_XS",
-              "n": 512,
-              "k": 2048,
-              "count": 4096,
-              "head": false,
-              "expert": true
-            },
-            {
-              "format": "gguf:IQ4_XS",
-              "n": 2048,
-              "k": 512,
-              "count": 2048,
-              "head": false,
-              "expert": true
-            },
-            {
-              "format": "gguf:Q4_K",
-              "n": 2048,
-              "k": 512,
-              "count": 2048,
-              "head": false,
-              "expert": true
-            },
-            {
-              "format": "gguf:Q6_K",
-              "n": 248320,
-              "k": 2048,
-              "count": 1,
-              "head": true,
-              "expert": false
-            }
-          ]
-        },
-        "drafters": {
-          "mtp": {
-            "bytes": 33807360,
-            "params": 53318400,
-            "expert_bytes": 452984832,
-            "expert_params": 805306368,
-            "experts": 256,
-            "experts_used": 8,
-            "linears": [
-              {
-                "format": "gguf:BF16",
-                "n": 128,
-                "k": 2048,
-                "count": 1,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:BF16",
-                "n": 512,
-                "k": 2048,
-                "count": 1,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:F32",
-                "n": 256,
-                "k": 2048,
-                "count": 1,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:Q4_K",
-                "n": 256,
-                "k": 8192,
-                "count": 1,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:Q4_K",
-                "n": 260,
-                "k": 8192,
-                "count": 2,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:Q4_K",
-                "n": 512,
-                "k": 2048,
-                "count": 4,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:Q4_K",
-                "n": 2048,
-                "k": 512,
-                "count": 1,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:Q4_K",
-                "n": 2048,
-                "k": 4096,
-                "count": 2,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:Q4_K",
-                "n": 8192,
-                "k": 256,
-                "count": 3,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:Q4_K",
-                "n": 8192,
-                "k": 2048,
-                "count": 1,
-                "head": false,
-                "expert": false
-              },
-              {
-                "format": "gguf:Q4_K",
-                "n": 512,
-                "k": 2048,
-                "count": 512,
-                "head": false,
-                "expert": true
-              },
-              {
-                "format": "gguf:Q4_K",
-                "n": 2048,
-                "k": 512,
-                "count": 256,
-                "head": false,
-                "expert": true
-              }
-            ],
-            "head": {
-              "bytes": 417177600,
-              "params": 508559360,
-              "linears": [
-                {
-                  "format": "gguf:Q6_K",
-                  "n": 248320,
-                  "k": 2048,
-                  "count": 1,
-                  "head": true,
-                  "expert": false
-                }
-              ]
-            },
-            "rows": 1,
-            "per_draft": true
-          }
-        }
-      }
-    },
-    {
-      "target": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4,baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30",
-      "target_repo": "unsloth/Qwen4-35B-A3B-GGUF@400b9113d44de8dfb8541a690aebbeaf8f597d3b UD-IQ3_XXS",
-      "engine": "qwen4",
-      "target_bits": 3.0,
       "generation": "sm89",
       "tune": {
         "created": "2026-12-07T15:31:19Z",
@@ -69268,6 +68523,751 @@
               "linears": [
                 {
                   "format": "gguf:Q5_K",
+                  "n": 248320,
+                  "k": 2048,
+                  "count": 1,
+                  "head": true,
+                  "expert": false
+                }
+              ]
+            },
+            "rows": 1,
+            "per_draft": true
+          }
+        }
+      }
+    },
+    {
+      "target": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4,baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30",
+      "target_repo": "unsloth/Qwen4-35B-A3B-GGUF@400b9113d44de8dfb8541a690aebbeaf8f597d3b UD-IQ3_XXS",
+      "engine": "qwen4",
+      "target_bits": 3.0,
+      "generation": "sm120",
+      "tune": {
+        "created": "2026-12-07T16:04:58Z",
+        "default": {
+          "acceptance": 0.5509833585476551,
+          "config": "mtp:3+head",
+          "drafter": "mtp",
+          "floor_tokens_per_round": 1.6753721850645704,
+          "plain_tok_s": 329.00297611712847,
+          "speedup": 1.715734199516947,
+          "tok_s": 564.4816578670146,
+          "tokens_per_round": 2.784419402253797
+        },
+        "drafters": [
+          {
+            "acceptance": 0.4946736327859954,
+            "artifact_id": "",
+            "best_speedup": 1.7557126668746763,
+            "kind": "mtp",
+            "mode": "mtp",
+            "name": "mtp",
+            "reason": "",
+            "repo": "",
+            "status": "accepted"
+          }
+        ],
+        "key": {
+          "artifact_id": "fbd69057d9034ba4a29975fc2ed4a9ca",
+          "drafters": "",
+          "engine": "ninferno-spec-1",
+          "gpu": "gb202:170sm"
+        },
+        "measurements": [
+          {
+            "acceptance": 0.0,
+            "accepted": 0,
+            "compared": 1280,
+            "config": "plain",
+            "drafted": 0,
+            "family": "math",
+            "graph_kernels": 990888,
+            "graph_rounds": 1272,
+            "identical": 1280,
+            "prompts": 8,
+            "rounds": 0,
+            "seconds": 3.861573644,
+            "tok_s": 329.39938928172364,
+            "tokens": 1272,
+            "tokens_per_round": 1.0
+          },
+          {
+            "acceptance": 0.0,
+            "accepted": 0,
+            "compared": 1130,
+            "config": "plain",
+            "drafted": 0,
+            "family": "code",
+            "graph_kernels": 874038,
+            "graph_rounds": 1122,
+            "identical": 1130,
+            "prompts": 8,
+            "rounds": 0,
+            "seconds": 3.411645578999999,
+            "tok_s": 328.8735520788985,
+            "tokens": 1122,
+            "tokens_per_round": 1.0
+          },
+          {
+            "acceptance": 0.0,
+            "accepted": 0,
+            "compared": 1280,
+            "config": "plain",
+            "drafted": 0,
+            "family": "prose",
+            "graph_kernels": 990888,
+            "graph_rounds": 1272,
+            "identical": 1280,
+            "prompts": 8,
+            "rounds": 0,
+            "seconds": 3.867131586,
+            "tok_s": 328.92596792024443,
+            "tokens": 1272,
+            "tokens_per_round": 1.0
+          },
+          {
+            "acceptance": 0.0,
+            "accepted": 0,
+            "compared": 2048,
+            "config": "plain",
+            "drafted": 0,
+            "family": "thinking",
+            "graph_kernels": 1589160,
+            "graph_rounds": 2040,
+            "identical": 2048,
+            "prompts": 8,
+            "rounds": 0,
+            "seconds": 6.201705403,
+            "tok_s": 328.9417776944346,
+            "tokens": 2040,
+            "tokens_per_round": 1.0
+          },
+          {
+            "acceptance": 0.8250517598343685,
+            "accepted": 797,
+            "compared": 1280,
+            "config": "mtp:2+head",
+            "drafted": 966,
+            "family": "math",
+            "graph_kernels": 403361,
+            "graph_rounds": 475,
+            "identical": 768,
+            "prompts": 8,
+            "rounds": 472,
+            "seconds": 2.118540578,
+            "tok_s": 600.4133285003333,
+            "tokens": 1272,
+            "tokens_per_round": 2.6885593220338984
+          },
+          {
+            "acceptance": 0.896551724137931,
+            "accepted": 858,
+            "compared": 1113,
+            "config": "mtp:2+head",
+            "drafted": 957,
+            "family": "code",
+            "graph_kernels": 217151,
+            "graph_rounds": 254,
+            "identical": 904,
+            "prompts": 8,
+            "rounds": 252,
+            "seconds": 1.278409467,
+            "tok_s": 867.4841892421625,
+            "tokens": 1109,
+            "tokens_per_round": 4.404761904761905
+          },
+          {
+            "acceptance": 0.39546420978029767,
+            "accepted": 558,
+            "compared": 1280,
+            "config": "mtp:2+head",
+            "drafted": 1411,
+            "family": "prose",
+            "graph_kernels": 606186,
+            "graph_rounds": 714,
+            "identical": 144,
+            "prompts": 8,
+            "rounds": 708,
+            "seconds": 3.1315416160000007,
+            "tok_s": 406.18971611329204,
+            "tokens": 1272,
+            "tokens_per_round": 1.7881355932203389
+          },
+          {
+            "acceptance": 0.6373142542652724,
+            "accepted": 1158,
+            "compared": 2048,
+            "config": "mtp:2+head",
+            "drafted": 1817,
+            "family": "thinking",
+            "graph_kernels": 749033,
+            "graph_rounds": 882,
+            "identical": 352,
+            "prompts": 8,
+            "rounds": 878,
+            "seconds": 3.9363123390000005,
+            "tok_s": 518.2515573747004,
+            "tokens": 2040,
+            "tokens_per_round": 2.3189066059225514
+          },
+          {
+            "acceptance": 0.7612068965517241,
+            "accepted": 883,
+            "compared": 1280,
+            "config": "mtp:3+head",
+            "drafted": 1160,
+            "family": "math",
+            "graph_kernels": 341974,
+            "graph_rounds": 389,
+            "identical": 768,
+            "prompts": 8,
+            "rounds": 385,
+            "seconds": 1.888191455,
+            "tok_s": 673.6605001742262,
+            "tokens": 1272,
+            "tokens_per_round": 3.2935064935064937
+          },
+          {
+            "acceptance": 0.8736740597878495,
+            "accepted": 906,
+            "compared": 1113,
+            "config": "mtp:3+head",
+            "drafted": 1037,
+            "family": "code",
+            "graph_kernels": 183458,
+            "graph_rounds": 207,
+            "identical": 904,
+            "prompts": 8,
+            "rounds": 206,
+            "seconds": 1.1437937029999998,
+            "tok_s": 969.5804384053338,
+            "tokens": 1109,
+            "tokens_per_round": 5.398058252427185
+          },
+          {
+            "acceptance": 0.29402985074626864,
+            "accepted": 591,
+            "compared": 1280,
+            "config": "mtp:3+head",
+            "drafted": 2010,
+            "family": "prose",
+            "graph_kernels": 598599,
+            "graph_rounds": 681,
+            "identical": 144,
+            "prompts": 8,
+            "rounds": 675,
+            "seconds": 3.2463425110000004,
+            "tok_s": 391.82556852516905,
+            "tokens": 1272,
+            "tokens_per_round": 1.8755555555555556
+          },
+          {
+            "acceptance": 0.525176862255514,
+            "accepted": 1262,
+            "compared": 2048,
+            "config": "mtp:3+head",
+            "drafted": 2403,
+            "family": "thinking",
+            "graph_kernels": 684163,
+            "graph_rounds": 778,
+            "identical": 352,
+            "prompts": 8,
+            "rounds": 775,
+            "seconds": 3.786566125999999,
+            "tok_s": 538.7466987549976,
+            "tokens": 2040,
+            "tokens_per_round": 2.6283870967741936
+          },
+          {
+            "acceptance": 0.7095310136157338,
+            "accepted": 938,
+            "compared": 1280,
+            "config": "mtp:4+head",
+            "drafted": 1322,
+            "family": "math",
+            "graph_kernels": 316969,
+            "graph_rounds": 334,
+            "identical": 694,
+            "prompts": 8,
+            "rounds": 331,
+            "seconds": 1.833289702,
+            "tok_s": 693.8346943269962,
+            "tokens": 1272,
+            "tokens_per_round": 3.8338368580060425
+          },
+          {
+            "acceptance": 0.8357400722021661,
+            "accepted": 926,
+            "compared": 1113,
+            "config": "mtp:4+head",
+            "drafted": 1108,
+            "family": "code",
+            "graph_kernels": 176616,
+            "graph_rounds": 186,
+            "identical": 904,
+            "prompts": 8,
+            "rounds": 185,
+            "seconds": 1.133300221,
+            "tok_s": 978.5580020636032,
+            "tokens": 1109,
+            "tokens_per_round": 6.005405405405406
+          },
+          {
+            "acceptance": 0.20506329113924052,
+            "accepted": 567,
+            "compared": 1280,
+            "config": "mtp:4+head",
+            "drafted": 2765,
+            "family": "prose",
+            "graph_kernels": 669045,
+            "graph_rounds": 705,
+            "identical": 105,
+            "prompts": 8,
+            "rounds": 698,
+            "seconds": 3.784089084,
+            "tok_s": 336.1443062686629,
+            "tokens": 1272,
+            "tokens_per_round": 1.8123209169054442
+          },
+          {
+            "acceptance": 0.435656836461126,
+            "accepted": 1300,
+            "compared": 2048,
+            "config": "mtp:4+head",
+            "drafted": 2984,
+            "family": "thinking",
+            "graph_kernels": 702275,
+            "graph_rounds": 740,
+            "identical": 217,
+            "prompts": 8,
+            "rounds": 737,
+            "seconds": 4.054543788999999,
+            "tok_s": 503.13922013483534,
+            "tokens": 2040,
+            "tokens_per_round": 2.7639077340569878
+          },
+          {
+            "acceptance": 0.6490288010716678,
+            "accepted": 969,
+            "compared": 1280,
+            "config": "mtp:5+head",
+            "drafted": 1493,
+            "family": "math",
+            "graph_kernels": 296640,
+            "graph_rounds": 303,
+            "identical": 694,
+            "prompts": 8,
+            "rounds": 301,
+            "seconds": 1.8030284260000002,
+            "tok_s": 705.4797260306754,
+            "tokens": 1272,
+            "tokens_per_round": 4.219269102990033
+          },
+          {
+            "acceptance": 0.8568872987477638,
+            "accepted": 958,
+            "compared": 1113,
+            "config": "mtp:5+head",
+            "drafted": 1118,
+            "family": "code",
+            "graph_kernels": 155763,
+            "graph_rounds": 159,
+            "identical": 904,
+            "prompts": 8,
+            "rounds": 158,
+            "seconds": 1.0510423639999997,
+            "tok_s": 1055.1430065857937,
+            "tokens": 1109,
+            "tokens_per_round": 7.063291139240507
+          },
+          {
+            "acceptance": 0.16891891891891891,
+            "accepted": 575,
+            "compared": 1280,
+            "config": "mtp:5+head",
+            "drafted": 3404,
+            "family": "prose",
+            "graph_kernels": 682363,
+            "graph_rounds": 697,
+            "identical": 105,
+            "prompts": 8,
+            "rounds": 690,
+            "seconds": 4.046730914,
+            "tok_s": 314.3277937258963,
+            "tokens": 1272,
+            "tokens_per_round": 1.8333333333333333
+          },
+          {
+            "acceptance": 0.37915364953138314,
+            "accepted": 1335,
+            "compared": 2048,
+            "config": "mtp:5+head",
+            "drafted": 3521,
+            "family": "thinking",
+            "graph_kernels": 690207,
+            "graph_rounds": 705,
+            "identical": 217,
+            "prompts": 8,
+            "rounds": 702,
+            "seconds": 4.179105952,
+            "tok_s": 488.14268492611797,
+            "tokens": 2040,
+            "tokens_per_round": 2.9017094017094016
+          }
+        ],
+        "non_thinking": {
+          "acceptance": 0.5657237936772047,
+          "config": "mtp:3+head",
+          "drafter": "mtp",
+          "floor_tokens_per_round": 1.67896227005272,
+          "plain_tok_s": 329.0061977175393,
+          "speedup": 1.7200417832423993,
+          "tok_s": 565.9044070198777,
+          "tokens_per_round": 2.8799368088467614
+        },
+        "portable": {
+          "default": {
+            "acceptance": 0.5509833585476551,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.6753721850645704,
+            "plain_tok_s": 329.00297611712847,
+            "speedup": 1.715734199516947,
+            "tok_s": 564.4816578670146,
+            "tokens_per_round": 2.784419402253797
+          },
+          "non_thinking": {
+            "acceptance": 0.5657237936772047,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.67896227005272,
+            "plain_tok_s": 329.0061977175393,
+            "speedup": 1.7200417832423993,
+            "tok_s": 565.9044070198777,
+            "tokens_per_round": 2.8799368088467614
+          },
+          "thinking": {
+            "acceptance": 0.525176862255514,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.6071739262502815,
+            "plain_tok_s": 328.9417776944346,
+            "speedup": 1.6378178002535697,
+            "tok_s": 538.7466987549976,
+            "tokens_per_round": 2.6283870967741936
+          }
+        },
+        "proposal_rows": {
+          "mtp": 65536
+        },
+        "schema": 1,
+        "settings": "max context 4096, prefill chunk 1024, KV bf16, greedy, wait spin",
+        "skipped": [],
+        "thinking": {
+          "acceptance": 0.525176862255514,
+          "config": "mtp:3+head",
+          "drafter": "mtp",
+          "floor_tokens_per_round": 1.6071739262502815,
+          "plain_tok_s": 328.9417776944346,
+          "speedup": 1.6378178002535697,
+          "tok_s": 538.7466987549976,
+          "tokens_per_round": 2.6283870967741936
+        },
+        "tune_seconds": 115.229116816
+      },
+      "lab_board": "0x2B85",
+      "round_facts": {
+        "target": {
+          "bytes": 2254352896,
+          "params": 2316792960,
+          "expert_bytes": 14176747520,
+          "expert_params": 32212254720,
+          "experts": 256,
+          "experts_used": 8,
+          "linears": [
+            {
+              "format": "gguf:BF16",
+              "n": 128,
+              "k": 2048,
+              "count": 10,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:BF16",
+              "n": 512,
+              "k": 2048,
+              "count": 10,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:BF16",
+              "n": 2048,
+              "k": 2048,
+              "count": 1,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:BF16",
+              "n": 8192,
+              "k": 2048,
+              "count": 1,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:F32",
+              "n": 256,
+              "k": 2048,
+              "count": 40,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q6_K",
+              "n": 12288,
+              "k": 2048,
+              "count": 30,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 64,
+              "k": 2048,
+              "count": 30,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 256,
+              "k": 8192,
+              "count": 1,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 260,
+              "k": 8192,
+              "count": 80,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 512,
+              "k": 2048,
+              "count": 100,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 2048,
+              "k": 512,
+              "count": 40,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 2048,
+              "k": 4096,
+              "count": 40,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 8192,
+              "k": 256,
+              "count": 81,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 8192,
+              "k": 2048,
+              "count": 10,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ3_S",
+              "n": 512,
+              "k": 2048,
+              "count": 4096,
+              "head": false,
+              "expert": true
+            },
+            {
+              "format": "gguf:IQ3_S",
+              "n": 2048,
+              "k": 512,
+              "count": 6144,
+              "head": false,
+              "expert": true
+            },
+            {
+              "format": "gguf:IQ3_XXS",
+              "n": 512,
+              "k": 2048,
+              "count": 12288,
+              "head": false,
+              "expert": true
+            },
+            {
+              "format": "gguf:IQ4_XS",
+              "n": 512,
+              "k": 2048,
+              "count": 4096,
+              "head": false,
+              "expert": true
+            },
+            {
+              "format": "gguf:IQ4_XS",
+              "n": 2048,
+              "k": 512,
+              "count": 2048,
+              "head": false,
+              "expert": true
+            },
+            {
+              "format": "gguf:Q4_K",
+              "n": 2048,
+              "k": 512,
+              "count": 2048,
+              "head": false,
+              "expert": true
+            },
+            {
+              "format": "gguf:Q6_K",
+              "n": 248320,
+              "k": 2048,
+              "count": 1,
+              "head": true,
+              "expert": false
+            }
+          ]
+        },
+        "drafters": {
+          "mtp": {
+            "bytes": 33807360,
+            "params": 53318400,
+            "expert_bytes": 452984832,
+            "expert_params": 805306368,
+            "experts": 256,
+            "experts_used": 8,
+            "linears": [
+              {
+                "format": "gguf:BF16",
+                "n": 128,
+                "k": 2048,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:BF16",
+                "n": 512,
+                "k": 2048,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:F32",
+                "n": 256,
+                "k": 2048,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 256,
+                "k": 8192,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 260,
+                "k": 8192,
+                "count": 2,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 512,
+                "k": 2048,
+                "count": 4,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 2048,
+                "k": 512,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 2048,
+                "k": 4096,
+                "count": 2,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 8192,
+                "k": 256,
+                "count": 3,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 8192,
+                "k": 2048,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 512,
+                "k": 2048,
+                "count": 512,
+                "head": false,
+                "expert": true
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 2048,
+                "k": 512,
+                "count": 256,
+                "head": false,
+                "expert": true
+              }
+            ],
+            "head": {
+              "bytes": 417177600,
+              "params": 508559360,
+              "linears": [
+                {
+                  "format": "gguf:Q6_K",
                   "n": 248320,
                   "k": 2048,
                   "count": 1,

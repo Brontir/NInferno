@@ -283,7 +283,7 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   ranked draft head, from pairs measured for both file versions: `UD-IQ3_XXS` on the RTX 3090, 4090
   and 5090, and, for the new files, `UD-IQ2_XXS` on the RTX 4070 Ti SUPER and 5070 Ti. Other quants
   and GPUs take the nearest measured pair, priced for the card. On the new files it drafts 3 tokens
-  a round (5 on thinking prompts on the 5090); on the old files, 2. With several requests at once
+  a round; on the old files, 2. With several requests at once
   the start lowers the depth by the card's round costs. MTP is inside the model, so
   `--with-drafters` is not needed: it would only add the DFlash2 drafter (a 0.79 GB download), which
   `auto` does not choose for Qwen4 in this release (it loses on chat prompts,

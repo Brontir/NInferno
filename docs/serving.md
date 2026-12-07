@@ -368,7 +368,7 @@ Notes that often matter:
   model and GPU, which `ninferno-convert` attached to the model file. A GPU nobody tuned uses the
   portable `*` profile. Qwen4-35B-A3B: MTP with the ranked draft head, at depth 3 on unsloth's
   files of 2026-12-07 (depth 2 on the earlier ones), from pairs measured on the RTX 3090, 4090,
-  5090 and 4070 Ti SUPER, priced for other cards (#1438); its DFlash2 drafter
+  5090, 4070 Ti SUPER and 5070 Ti, priced for other cards (#1438); its DFlash2 drafter
   (`--with-drafters`) is not chosen in this release ([Qwen4](../README.md#qwen4-35b-a3b)).
 - **Speculation does not change answer quality.** The model verifies every drafted token, and
   drafts only make that faster. Greedy decoding keeps the longest draft prefix that matches the
