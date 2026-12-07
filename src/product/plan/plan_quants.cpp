@@ -987,9 +987,11 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
     // Speculation by default (#1437): under --spec auto, where the rule's largest decodes plainly
     // at the asked streams while a quantization of its tier drafts there, and the worth did not
     // pick (on a generation that decides, it weighs every row at its own choice, drafter and all),
-    // the pick is the largest of those that draft. Only where none drafts does the largest plain
-    // one stand. Neither a tier nor the target context is given up for a drafter (no shared pool,
-    // no shorter context each, no floor quality, no desktop reserve for it).
+    // the pick is the largest of those that draft. Only where none drafts, or the largest that
+    // does is more than kPlanDraftingBitsDrop bits per weight below (measured, both known), does
+    // the largest plain one stand (DECISIONS 112). Neither a tier nor the target context is given
+    // up for a drafter (no shared pool, no shorter context each, no floor quality, no desktop
+    // reserve for it).
     if (out.pick && !out.by_worth && inputs.ask.automatic &&
         !quant_row_drafts(out.rows[out.pick->index])) {
         std::vector<runtime::QuantFit> drafting = fits;
@@ -997,8 +999,11 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             if (!quant_row_drafts(out.rows[i])) { drafting[i].state = runtime::QuantFitState::No; }
         }
         const auto drafted = runtime::largest_fitting_quant(candidates, drafting, ask);
+        const double plain_bits = out.rows[out.pick->index].candidate.bits_per_weight;
+        const double draft_bits = drafted ? out.rows[drafted->index].candidate.bits_per_weight : 0;
         if (drafted && drafted->tier == out.pick->tier &&
-            drafted->target_context >= out.pick->target_context) {
+            drafted->target_context >= out.pick->target_context && plain_bits > 0 &&
+            draft_bits > 0 && plain_bits - draft_bits <= runtime::kPlanDraftingBitsDrop) {
             out.plain_largest_index = out.pick->index;
             out.pick                = drafted;
         }

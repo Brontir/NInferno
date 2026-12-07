@@ -37,6 +37,10 @@ inline constexpr std::uint32_t kPlanFloorContext   = 8192;
 // below kPlanLowQualityBits the pick is marked low quality.
 inline constexpr double kPlanQualityFloorBits = 3.5;
 inline constexpr double kPlanLowQualityBits   = 3.0;
+// Under --spec auto the pick trades at most this many bits per weight (measured: the weights'
+// bytes over the parameters) for a drafter: a quantization that drafts may replace the largest
+// that fits only without one when it is no further below it (#1437, DECISIONS 112).
+inline constexpr double kPlanDraftingBitsDrop = 1.0;
 
 struct QuantCandidate {
     std::string label;             // as --quant takes it

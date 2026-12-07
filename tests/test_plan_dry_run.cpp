@@ -1196,7 +1196,8 @@ void test_auto_quant_keeps_speculation() {
             inputs.subject_of = std::move(subject_of);
             return pr::plan_quants(facts, listing, inputs);
         };
-    bool moved_once = false;
+    bool moved_once  = false;
+    bool capped_once = false;
     for (const std::uint32_t streams : {1U, 4U}) {
         const std::string at = " at C" + std::to_string(streams);
         // Every quantization drafts: the rule's largest, unchanged.
@@ -1229,6 +1230,9 @@ void test_auto_quant_keeps_speculation() {
         check(drafts(chosen), "the moved pick drafts" + at);
         check(moved.pick->tier <= all.pick->tier, "no tier given up for a drafter" + at);
         check(rt::quant_ranks_above(largest.candidate, chosen.candidate), "a smaller one" + at);
+        check(largest.candidate.bits_per_weight - chosen.candidate.bits_per_weight <=
+                  rt::kPlanDraftingBitsDrop,
+              "at most a bit per weight given up for a drafter" + at);
         pr::DryRunInputs inputs;
         inputs.device                 = device;
         const pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = streams});
@@ -1240,6 +1244,28 @@ void test_auto_quant_keeps_speculation() {
                   moved.rule_params["quant"] == chosen.listing.quant,
               "the rule as data" + at + ": " + moved.rule_code);
         check(line.find("would decode plainly") != std::string::npos, "the rule line: " + line);
+        // Only quantizations more than kPlanDraftingBitsDrop bits per weight below the largest
+        // draft: the largest plain one stands (DECISIONS 112), the rule says it fits.
+        const auto far = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+            for (const pr::QuantRow& r : all.rows) {
+                if (r.listing.quant == l.quant) {
+                    return r.candidate.bits_per_weight > 0 &&
+                                   largest.candidate.bits_per_weight - r.candidate.bits_per_weight >
+                                       rt::kPlanDraftingBitsDrop
+                               ? &subj
+                               : nullptr;
+                }
+            }
+            return nullptr;
+        };
+        const pr::QuantPlan capped = plan_at(streams, "auto", far);
+        const bool far_drafts      = std::any_of(capped.rows.begin(), capped.rows.end(), drafts);
+        if (far_drafts) {
+            capped_once = true;
+            check(capped.pick && capped.pick->index == all.pick->index &&
+                      !capped.plain_largest_index && capped.rule_code != "largest_drafting",
+                  "more than a bit per weight below: the largest plain one stands" + at);
+        }
         // None drafts: the largest plain one stands.
         const pr::QuantPlan none =
             plan_at(streams, "auto", [](const pr::QuantListing&) { return nullptr; });
@@ -1251,6 +1277,7 @@ void test_auto_quant_keeps_speculation() {
               "an explicit --spec none keeps the largest" + at);
     }
     check(moved_once, "the pick moved at least once");
+    check(capped_once, "the bits cap held the largest at least once");
 }
 
 void test_speculation_order() {
