@@ -1938,6 +1938,8 @@ the depth does (Ada deeper, Blackwell shallower), and 4 cases switch speculation
 section's speed-up sits near 1.0 (L40 and L40S with an IQ3_M MoE target, an AD107 board with
 gpt-oss-20b, RTX 5060 with a Gemma 4 MTP target).
 
+**Re-read 2026-12-07 (#1452).** #1441 re-tuned the Qwen3.6 RTX 5070 Ti pair; the fit is now gb20x 0.157 (leave one card out: 0.155 .. 0.163; hold-out +3.5 % RTX 5090, +3.4 % RTX 5070 Ti; the plan's pick on the other card's pairs within 2.7 % of the measured best). The row and `fitted_holdouts.h` follow it.
+
 ## 78. Turing's column tiles priced by the launch they run (#524, 11.11, measured)
 
 **Decision.** On Turing (the generation row's `mmq_launch_law`, `core/generation.h`) ggml's matrix
