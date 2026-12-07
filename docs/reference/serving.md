@@ -386,8 +386,8 @@ The profile therefore bounds speculation under load, in its `load` table.
   class bounds it, and the note says so. A GPU
   without rates in the facts table, or an artifact whose facts cannot be read, runs its class's
   measured table where there is one, else speculates for one request only, and a note says why.
-  Volta is such a GPU for good: every Volta board is the GV100 chip, so no second card ever fits
-  it a rate. Its class tables were measured on the lab's Quadro GV100 (DECISIONS 111: Qwen3.8-27B,
+  Volta is such a GPU for good: every discrete Volta board is the GV100 chip, so no second card
+  ever fits it a rate. Its class tables were measured on the lab's Quadro GV100 (DECISIONS 111: Qwen3.8-27B,
   Qwen3.5-9B, Gemma 4 26B and 31B, Nemotron 3.5 Lightning, Qwen4-35B-A3B), and a Tesla V100 runs
   them too; a model with no gv100 table speculates for one request only. `ninferno-serve spec-load-exam` prints the lab's measured
   tables beside the priced ones.
