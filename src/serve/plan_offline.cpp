@@ -660,6 +660,9 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
                                           quants ? &*quants : nullptr);
     out.text = product::render_dry_plan_text(facts, source, planning.inputs, planned,
                                              quants ? &*quants : nullptr);
+    // The facts the plan stood on (tools/plan/bench_models.py records them for the bench-fits
+    // test).
+    out.json["source_facts"] = product::plan_facts_json(facts);
     out.fits = planned.plan.fits;
     if (!out.fits) { out.reason = planned.plan.reason; }
     if (served) {
