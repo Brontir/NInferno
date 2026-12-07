@@ -1355,6 +1355,11 @@ struct ResolvedRoute {
 };
 [[nodiscard]] ResolvedRoute resolve_route(Route asked, const Weight& weight, const CallLayout& call);
 
+// The A16 route a call another family cannot take runs (resolve_route's demotions): the register
+// MMA (on Volta the HMMA kernel where it takes the call), the scalar kernel only where that cannot
+// read x or the weight (x off 16 bytes, K off its step, a tile the build lacks for the codec).
+[[nodiscard]] Route a16_route(const Weight& weight, const CallLayout& call);
+
 // The activation a resolved route prepares for a call on `weight` (#308): the rule's
 // representation, its row length where it has one (W4a8Blocks), and its variant (GgmlQ8_1Mmq: the
 // weight's format, the scale/sum layout follows it; formats that share one are counted apart, so

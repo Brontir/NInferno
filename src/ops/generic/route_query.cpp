@@ -175,23 +175,19 @@ RouteDescription describe_resolved(const DescribedWeight& described, const Probl
                                    const ResolvedRoute& resolved_in, std::int32_t tokens,
                                    std::optional<std::size_t> workspace_free, bool with_kernel) {
     const Weight& w        = described.weight;
-    ResolvedRoute resolved = resolved_in;
+    const ResolvedRoute& resolved = resolved_in;
     // Volta's prefill band runs a tiled call as CUTLASS over a decoded FP16 copy of the weight
     // rows (run_route, launch_volta_cutlass) when the call has workspace that holds a chunk
     // (volta_cutlass_call_runs): the chunk that fits is the workspace it takes. A CUTLASS-only
-    // format (no tile of its own) without that room runs the scalar kernel and notes a demotion
-    // (volta_tiled_runs_scalar, the rule run_route asks): described as the scalar route.
+    // format (no tile of its own) without that room was demoted by resolve_route already
+    // (volta_tiled_refused, Demotion::VoltaCopy): described as the route it runs.
     std::optional<std::size_t> chunk_workspace;
     if (resolved.executed.family == Family::TiledMma) {
         try {
             const WeightCodec codec = codec_of(w);
             const bool swiglu       = problem.epilogue == Epilogue::SwiGlu;
-            if (volta_tiled_runs_scalar(codec, problem.n, problem.k, tokens, swiglu,
+            if (volta_cutlass_call_runs(codec, problem.n, problem.k, tokens, swiglu,
                                         workspace_free)) {
-                resolved.executed = Route{Family::Scalar, 0};
-                resolved.reason   = Demotion::VoltaCopy;
-            } else if (volta_cutlass_call_runs(codec, problem.n, problem.k, tokens, swiglu,
-                                               workspace_free)) {
                 chunk_workspace = volta_cutlass_chunk_bytes(problem.n, problem.k, tokens, swiglu,
                                                             *workspace_free);
             }

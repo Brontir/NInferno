@@ -67,10 +67,11 @@ bool volta_cutlass_runs(bool only, std::int32_t tokens);
 bool volta_cutlass_call_runs(WeightCodec codec, std::int32_t n, std::int32_t k, std::int32_t tokens,
                              bool swiglu, std::optional<std::size_t> workspace_free);
 
-// A TiledMma call of a CUTLASS-only format that volta_cutlass_call_runs refuses: run_route runs the
-// scalar kernel and notes a demotion (Demotion::VoltaCopy).
-bool volta_tiled_runs_scalar(WeightCodec codec, std::int32_t n, std::int32_t k, std::int32_t tokens,
-                             bool swiglu, std::optional<std::size_t> workspace_free);
+// A TiledMma call of a CUTLASS-only format that volta_cutlass_call_runs refuses: resolve_route
+// demotes it (Demotion::VoltaCopy) to the A16 register MMA, the scalar kernel only where that
+// cannot take the call either.
+bool volta_tiled_refused(WeightCodec codec, std::int32_t n, std::int32_t k, std::int32_t tokens,
+                         bool swiglu, std::optional<std::size_t> workspace_free);
 
 // GemmArgs::add_sums: outside the invariant and prefill profiles, whose calls keep one summation
 // order at every T (a call there may change width from one chunk or round to the next), a tensor-core
