@@ -2534,6 +2534,65 @@ void explains_the_state(const json& fixture) {
 
 } // namespace
 
+// Auto's steps settle on speculation first: where plain decode holds 32K and the drafters only
+// 16K, the step is 16K and every candidate is weighed there; a drafter faster there is served at
+// 16K, the explain naming both steps. Where plain decode wins the shorter step it keeps its own
+// longer one; where no drafter holds the floor, plain decode's step stands as before.
+void settles_the_step_on_speculation(const json& fixture) {
+    Bench b                 = nine_b(fixture, "RTX 4090");
+    b.model.drafters        = {{"mtp:4", "mtp", 1.9, 0, "measured"},
+                               {"dflash:7", "dflash", 2.5, 0, "measured"}};
+    b.model.default_drafter = 1;
+    // Each drafter's memory is 12,000 tokens of INT8 KV; the budget holds 33,000 tokens plainly.
+    const auto oracle_steps = [](double tokens, double drafter_tokens) -> ch::OwnContextFn {
+        return [tokens, drafter_tokens](const ch::Candidate& c) -> std::uint32_t {
+            const double held = tokens - (c.drafter != 0 ? drafter_tokens : 0.0);
+            return held > 0 ? static_cast<std::uint32_t>(held) : 0U;
+        };
+    };
+    const ch::Gates open{true, true};
+    const auto allowed = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    ch::Pins int8;
+    int8.kv = KvCacheStorage::Int8Group64;
+    ch::Task task;
+    task.contexts      = {32768, 16384, 8192};
+    const ch::Choice c = ch::choose(b.model, b.card, b.quants[0], allowed, int8, task,
+                                    oracle_steps(33000, 12000), open);
+    check(c.chosen && chosen(c).candidate.drafter == 2 && c.context == 16384 &&
+              c.shortened_from == 32768 &&
+              c.why.find("every stream holds 16384 tokens (shortened from 32768 for speculation") !=
+                  std::string::npos,
+          "plain decode holds 32K, the drafters 16K: DFlash at 16K, both steps named: " + c.why);
+    bool plain_weighed = false;
+    for (const ch::Alternative& a : ch::explain(c)) {
+        if (a.axis == ch::Axis::Drafter && a.value == "plain") {
+            plain_weighed = a.why_code == "lower_worth";
+        }
+    }
+    check(plain_weighed, "plain decode weighed at the drafters' step and losing on worth");
+    // Drafters slower than plain decode: plain decode wins the 16K step, so it keeps its own 32K.
+    Bench slow                     = b;
+    slow.model.drafters[0].speedup = 0.6;
+    slow.model.drafters[1].speedup = 0.6;
+    const ch::Choice kept = ch::choose(slow.model, slow.card, slow.quants[0], allowed, int8, task,
+                                       oracle_steps(33000, 12000), open);
+    check(kept.chosen && chosen(kept).candidate.drafter == 0 && kept.context == 32768 &&
+              kept.shortened_from == 0,
+          "plain decode wins the drafters' step: its own 32K, not shortened: " + kept.why);
+    // No drafter holds the 8K floor: plain decode's 32K, as before.
+    const ch::Choice none = ch::choose(b.model, b.card, b.quants[0], allowed, int8, task,
+                                       oracle_steps(33000, 26000), open);
+    check(none.chosen && chosen(none).candidate.drafter == 0 && none.context == 32768 &&
+              none.shortened_from == 0,
+          "no drafter holds the floor: plain decode at 32K: " + none.why);
+    // A drafter that holds the longest step: unchanged, no shortening.
+    const ch::Choice roomy = ch::choose(b.model, b.card, b.quants[0], allowed, int8, task,
+                                        oracle_steps(60000, 12000), open);
+    check(roomy.chosen && chosen(roomy).candidate.drafter == 2 && roomy.context == 32768 &&
+              roomy.shortened_from == 0,
+          "a drafter holds 32K: 32K, nothing shortened: " + roomy.why);
+}
+
 // The drafter is one more axis: its memory in the plan, its gain in the
 // decode. The fastest that holds the asked context wins where the worth decides; one the context
 // leaves out is explained with its gain; past its load table's streams it gains nothing; a pin
@@ -5018,6 +5077,7 @@ int main() {
     prices_attention_tiles();
     prices_r8_issue();
     weighs_the_drafters(fixture);
+    settles_the_step_on_speculation(fixture);
     drafter_order_does_not_decide(fixture);
     pool_kept_drafter_fits(fixture);
     load_bounds_the_gain(fixture);
