@@ -680,10 +680,12 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
         const std::string& weights = quants && quants->chosen
                                          ? quants->rows[*quants->chosen].listing.weights
                                          : model.weights;
-        out.json["start_drafters"] =
-            options.with_drafters ||
-            attaches_at(facts, at_chosen, options, label, planned,
-                        planning.subjects ? planning.subjects->alone(label, weights) : nullptr);
+        try {
+            out.json["start_drafters"] =
+                options.with_drafters ||
+                attaches_at(facts, at_chosen, options, label, planned,
+                            planning.subjects ? planning.subjects->alone(label, weights) : nullptr);
+        } catch (const std::exception&) {} // not planned: the start says why (drafters | ...)
     }
     // The free memory now (another process may hold some): would the pick start right now?
     if (table && free_now && quants && quants->pick) {
@@ -754,6 +756,7 @@ bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInp
         bare.subject               = alone;
         bare.subject_of            = nullptr;
         bare.drafter_bytes         = 0;
+        bare.proposal_drafter_bytes = 0; // a DFlash companion's share of the proposal head
         bare.drafter_state.reset();
         bare.drafter_geometry.reset();
         without = served_at(bare, product::plan_model(facts, bare));

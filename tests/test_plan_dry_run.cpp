@@ -1208,8 +1208,9 @@ void test_start_attaches_drafters() {
     pr::SpeculationReport plain;
     check(!pr::start_attaches_drafters(with, plain, &fresh), "a plain row attaches nothing");
 
-    // Control: Qwen4-35B-A3B on an RTX 4090, whose ad102 row requires only its MTP block: with
-    // or without the DFlash2 drafter the same row, so nothing is attached.
+    // Control: Qwen4-35B-A3B on an RTX 4090, whose profiles there need only its MTP block (the
+    // ad102 row, the lab's MTP pairs): with or without the DFlash2 drafter the same speculation,
+    // so nothing is attached.
     const auto big = pr::plan_device_of_board("RTX 4090", &error);
     check(big.has_value(), "the RTX 4090 board: " + error);
     if (!big) { return; }

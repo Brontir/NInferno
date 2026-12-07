@@ -654,9 +654,11 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
             }
         }
         out.notes.push_back("registry " + entry.id + "'s profile for " +
-                            measured->value("gpu_class", std::string()) +
-                            " needs the separate drafter(s) " + missing +
-                            ", not attached (--with-drafters attaches them)");
+                            measured->value("gpu_class", std::string()) + " needs the drafter(s) " +
+                            missing +
+                            ", not in this artifact (a hub model's start attaches a separate "
+                            "one with --with-drafters; ninferno-convert --attach-drafters "
+                            "attaches it to an artifact)");
     }
     if (published == nullptr) {
         if (measured == nullptr) {

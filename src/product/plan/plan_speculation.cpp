@@ -294,7 +294,9 @@ const SpeculationSubject& PlannedSubjects::of(const std::string& quant,
 
 const SpeculationSubject* PlannedSubjects::alone(const std::string& quant,
                                                  const std::string& weights) {
-    if (!model_.with_drafters || of(quant, weights).attached_drafters.empty()) { return nullptr; }
+    if (!model_.with_drafters || !model_.gguf || of(quant, weights).attached_drafters.empty()) {
+        return nullptr;
+    }
     if (conversion_of_ && !quant.empty() && conversion_of_(quant)) { return nullptr; }
     if (const auto it = alone_.find(quant); it != alone_.end()) { return &it->second; }
     PlannedTarget target = target_of(quant, weights);
@@ -368,9 +370,11 @@ bool start_attaches_drafters(const SpeculationSubject& subject, const Speculatio
     const auto label = [](const std::optional<SpeculationReport::ThinkingVariant>& variant) {
         return variant ? variant->label : std::string();
     };
-    return with.label != alone->label || with.per_request != alone->per_request ||
-           label(with.with_thinking) != label(alone->with_thinking) ||
-           label(with.without_thinking) != label(alone->without_thinking) ||
+    // Each request its own: either thinking flag's choice is served too (else only shown).
+    const bool variants =
+        with.per_request && (label(with.with_thinking) != label(alone->with_thinking) ||
+                             label(with.without_thinking) != label(alone->without_thinking));
+    return with.label != alone->label || with.per_request != alone->per_request || variants ||
            with.depths != alone->depths || with.load != alone->load;
 }
 
