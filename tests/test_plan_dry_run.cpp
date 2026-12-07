@@ -1263,11 +1263,12 @@ void test_auto_quant_keeps_speculation() {
             check(unmoved && unmoved->listing.quant == plain_q,
                   "cached without a move: the largest cached" + at);
         }
-        // The rows above the pick plain only by a placeholder bound (load basis none, 2:0): their
-        // speculation is unknown, not off, and the pick stays the largest (#1437).
+        // The rows above the pick plain only by a placeholder bound (load basis none, plain from
+        // one stream): their speculation is unknown, not off, and the pick stays the largest
+        // (#1437).
         if (subj.resolved) {
             pr::SpeculationSubject placeholder       = subj;
-            placeholder.resolved->profile.load       = {{.lanes = 2, .depth = 0}};
+            placeholder.resolved->profile.load       = {{.lanes = 1, .depth = 0}};
             placeholder.resolved->profile.load_basis = "none";
             const auto unknown_above =
                 [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
@@ -1275,9 +1276,9 @@ void test_auto_quant_keeps_speculation() {
                 return own != nullptr ? own : &placeholder;
             };
             const pr::QuantPlan held = plan_at(streams, "auto", unknown_above);
-            if (streams > 1 && held.pick) {
+            if (held.pick) {
                 check(pr::quant_row_plain_unknown(held.rows[all.pick->index]),
-                      "a placeholder 2:0 row is plain-unknown" + at);
+                      "a placeholder 1:0 row is plain-unknown" + at);
                 check(!held.plain_largest_index && held.rule_code != "largest_drafting",
                       "an unknown largest is not passed over" + at);
                 unknown_once = true;
@@ -1290,15 +1291,14 @@ void test_auto_quant_keeps_speculation() {
                 return own != nullptr ? own : &off;
             };
             const pr::QuantPlan known = plan_at(streams, "auto", off_above);
-            if (streams > 1 && known.pick &&
-                !pr::quant_row_plain_unknown(known.rows[all.pick->index])) {
+            if (known.pick && !pr::quant_row_plain_unknown(known.rows[all.pick->index])) {
                 check(known.plain_largest_index.has_value(),
-                      "a measured 2:0 largest is passed over" + at);
+                      "a measured 1:0 largest is passed over" + at);
             }
             // Speculation off at this load for every quantization: no forced drop.
             const pr::QuantPlan everyone =
                 plan_at(streams, "auto", [&](const pr::QuantListing&) { return &off; });
-            if (streams > 1 && everyone.pick) {
+            if (everyone.pick) {
                 check(!everyone.plain_largest_index && everyone.rule_code != "largest_drafting",
                       "off at this load everywhere: the largest stands" + at);
             }
