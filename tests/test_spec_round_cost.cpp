@@ -215,12 +215,17 @@ int main() {
         expect(rtx3060.generation == "ga10x" && rtx3060.known() && rtx3060.eta_cards == 2 &&
                    sp::card_rates_of_board(0x2204).known(),
                "Ampere: eta from its two lab cards");
-        // Blackwell's two lab cards (RTX 5070 Ti, RTX 5090: DECISIONS 56).
+        // Blackwell's two lab cards (RTX 5070 Ti, RTX 5090: DECISIONS 56). The eta is the header's
+        // row (fit_eta.py re-reads it when the registry changes; tests/test_round_cost_eta_fit.py
+        // pins it).
+        double gb20x_eta = 0;
+        for (const auto& row : sp::kSmallTEta)
+            if (row.generation == "gb20x") gb20x_eta = row.eta;
         const auto rtx5070ti = sp::card_rates_of_board(0x2C05);
         const auto rtx5090   = sp::card_rates_of_board(0x2B85);
         expect(rtx5070ti.generation == "gb20x" && rtx5070ti.known() && rtx5070ti.eta_cards == 2 &&
-                   rtx5090.known() &&
-                   near(rtx5090.kappa(), 1792e9 / (0.160 * 2048.0 * 170 * 2407e6), 1e-9),
+                   rtx5090.known() && gb20x_eta > 0 &&
+                   near(rtx5090.kappa(), 1792e9 / (gb20x_eta * 2048.0 * 170 * 2407e6), 1e-9),
                "Blackwell: eta from two lab cards, kappa " + std::to_string(rtx5090.kappa()));
         const auto from_key = sp::card_rates(card("ad104:60sm", "ad104", "sm89", 89, 60, 2610, 504));
         expect(near(from_key.kappa(), rtx4070ti.kappa(), 1e-9), "a GpuKey's rates as the board's");
