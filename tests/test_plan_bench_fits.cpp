@@ -118,8 +118,16 @@ struct Exception {
 };
 
 const std::vector<Exception> kKnownExceptions = {
-    // None: gpt-oss-20b's listing counted original/model.safetensors beside the served shards
-    // until list_quants took the top-level weights only, as the fetch does.
+    // gpt-oss-20b's listing counted original/model.safetensors beside the served shards until
+    // list_quants took the top-level weights only, as the fetch does: fits now.
+    {"NVIDIA GeForce RTX 2080 Ti", "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ2_XXS",
+     "--max-context 32768 --max-concurrency 1", "none",
+     "the idle card's context reserve (512 MiB) is ~0.4 GiB above the 2080 Ti's measured 0.09; "
+     "short 0.24 GiB (#1456)"},
+    {"NVIDIA GeForce RTX 4070 Ti", "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ2_XXS",
+     "--max-context 32768 --max-concurrency 8", "none",
+     "the idle card's context reserve (512 MiB) is ~0.4 GiB high on a headless card; "
+     "short 0.42 GiB (#1456)"},
 };
 
 const Exception* known_exception(const Setup& s) {
@@ -253,14 +261,13 @@ int main() {
         inputs.gpu             = gpu;
         inputs.options         = ninferno::serve::engine_options_of(serve);
         const std::string repo = words(s.recipe).front();
-        inputs.ask             = pr::SpeculationAsk{.automatic          = serve.speculation_from_profile,
-                                                    .given              = serve.speculative,
-                                                    .thinking           = serve.enable_thinking.value_or(true),
-                                                    .per_request        = serve.per_request_speculation,
-                                                    .per_request_from_profile =
-                                                        serve.speculation_from_profile &&
-                                                        !serve.per_request_given,
-                                                    .depth_from_profile = serve.draft_tokens_from_model};
+        inputs.ask             = pr::SpeculationAsk{
+                        .automatic                = serve.speculation_from_profile,
+                        .given                    = serve.speculative,
+                        .thinking                 = serve.enable_thinking.value_or(true),
+                        .per_request              = serve.per_request_speculation,
+                        .per_request_from_profile = serve.speculation_from_profile && !serve.per_request_given,
+                        .depth_from_profile       = serve.draft_tokens_from_model};
         const pr::SpeculationSubject subject = pr::planned_subject(
             pr::PlannedTarget{.repo          = repo,
                               .facts         = facts,
