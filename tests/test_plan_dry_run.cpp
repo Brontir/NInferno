@@ -1193,7 +1193,8 @@ void test_start_attaches_drafters() {
     if (alone == nullptr) { return; }
     const pr::SpeculationReport measured = plan_on(facts, *ti, &with);
     const pr::SpeculationReport fresh    = plan_on(facts, *ti, alone);
-    check(measured.label == "mtp:3+head" && measured.basis == "own",
+    // mtp:3+head where the conversion plans the proposal head (not planned here: mtp:3).
+    check(measured.label.rfind("mtp:3", 0) == 0 && measured.basis == "own",
           "with the drafters: the card's measured row: " + measured.label + " " + measured.basis);
     check(fresh.label != measured.label || fresh.load != measured.load,
           "without them another row: " + fresh.label + " " + fresh.basis);
