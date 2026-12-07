@@ -292,8 +292,9 @@ Speculation follows `--spec` (see the options table). One backend per Engine.
 - Qwen4-35B-A3B: its MTP block is part of the model, so MTP needs no separate download. The
   DFlash2 drafter (RadixArk/Qwen4-35B-A3B-Dflash2, `--with-drafters` for a GGUF) runs, but the
   default `--spec auto` does not choose it in this release: on chat prompts it loses to MTP
-  ([#1367](https://github.com/Brontir/NInferno/issues/1367)). `auto` runs MTP at depth 2 with the
-  ranked draft head.
+  ([#1367](https://github.com/Brontir/NInferno/issues/1367)). `auto` runs MTP with the ranked draft
+  head, at depth 3 on unsloth's files of 2026-12-07 and depth 2 on the earlier ones
+  ([#1438](https://github.com/Brontir/NInferno/issues/1438)).
 - DFlash2 needs an artifact with the companion weights; without them, selecting it reports a
   missing DFlash2 component. `groupwise-int` and `nvfp4` artifacts use the same Engine route,
   including CUDA Graph, concurrent requests, sampling penalties and prefix reuse.
