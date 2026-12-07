@@ -233,8 +233,9 @@ ModelSource resolve_model_source(const ServeOptions& options,
         drafters = hub_start_attaches_drafters(options, log);
     }
     if (drafters && !options.with_drafters && log) {
-        log("drafters | the choice drafts with a separate drafter: it will be attached (a separate "
-            "download)");
+        log("drafters | the speculation rests on a separate drafter (the choice drafts with it, "
+            "or this card's measured profile is reached only with it): it will be attached (a "
+            "separate download)");
     }
     acquire.fetch.log      = log;
     acquire.convert.recipe            = options.recipe;

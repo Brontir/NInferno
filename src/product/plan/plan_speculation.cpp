@@ -270,18 +270,33 @@ PlannedSubjects::PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, Conversi
     model_.with_drafters = !model_.repo.empty(); // a hub model's start attaches them, a local one's not
 }
 
-const SpeculationSubject& PlannedSubjects::of(const std::string& quant, const std::string& weights) {
-    if (const auto it = made_.find(quant); it != made_.end()) { return it->second; }
+PlannedTarget PlannedSubjects::target_of(const std::string& quant, const std::string& weights) const {
     PlannedTarget target = model_;
     target.weights       = weights;
     target.quant         = quant;
     if (mtp_of_ && !quant.empty()) {
         if (const auto mtp = mtp_of_(quant)) { target.facts.shape.builtin_mtp = *mtp; }
     }
+    return target;
+}
+
+const SpeculationSubject& PlannedSubjects::of(const std::string& quant, const std::string& weights) {
+    if (const auto it = made_.find(quant); it != made_.end()) { return it->second; }
     const std::optional<std::filesystem::path> converted =
         conversion_of_ && !quant.empty() ? conversion_of_(quant) : std::nullopt;
-    return made_.emplace(quant, hub_quant_subject(target, gpu_, converted, spec_profile_))
+    return made_
+        .emplace(quant, hub_quant_subject(target_of(quant, weights), gpu_, converted, spec_profile_))
         .first->second;
+}
+
+const SpeculationSubject* PlannedSubjects::alone(const std::string& quant,
+                                                 const std::string& weights) {
+    if (!model_.with_drafters || of(quant, weights).attached_drafters.empty()) { return nullptr; }
+    if (conversion_of_ && !quant.empty() && conversion_of_(quant)) { return nullptr; }
+    if (const auto it = alone_.find(quant); it != alone_.end()) { return &it->second; }
+    PlannedTarget target  = target_of(quant, weights);
+    target.with_drafters  = false;
+    return &alone_.emplace(quant, planned_subject(target, gpu_)).first->second;
 }
 
 std::function<const SpeculationSubject*(const QuantListing&)> PlannedSubjects::lookup() {
@@ -338,6 +353,22 @@ bool uses_attached_drafter(const SpeculationSubject& subject, const SpeculationR
                        [&](const spec::DrafterDecl& d) {
                            return served.contains(backend_of_drafter_kind(d.kind));
                        });
+}
+
+bool start_attaches_drafters(const SpeculationSubject& subject, const SpeculationReport& with,
+                             const SpeculationReport* alone) {
+    if (uses_attached_drafter(subject, with)) { return true; }
+    if (alone == nullptr || !with.engine.drafter.empty() ||
+        with.engine.backend == SpeculativeBackend::None) {
+        return false;
+    }
+    const auto label = [](const std::optional<SpeculationReport::ThinkingVariant>& variant) {
+        return variant ? variant->label : std::string();
+    };
+    return with.label != alone->label || with.per_request != alone->per_request ||
+           label(with.with_thinking) != label(alone->with_thinking) ||
+           label(with.without_thinking) != label(alone->without_thinking) ||
+           with.depths != alone->depths || with.load != alone->load;
 }
 
 ProposalHead planned_proposal_head(const runtime::PlanModelFacts& model,

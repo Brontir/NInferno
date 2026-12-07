@@ -426,9 +426,11 @@ the drafter (`converting ... again with its companion drafters`), once. The othe
 into their own file beside the model.
 
 - **Without the flag** (the default, and what the [local page](ui.md) does): the start fetches a
-  separate drafter only when the automatic choice drafts with it on this GPU, at the asked context
-  and requests. The log then says
-  `drafters | the choice drafts with a separate drafter: it will be attached (a separate download)`.
+  separate drafter only when the speculation rests on it on this GPU, at the asked context and
+  requests: the automatic choice drafts with it, or the profile measured for this card was tuned
+  with it attached, so a start without it would serve another (#1462). `--plan --no-load --json`
+  says which as `start_drafters`. The log then says
+  `drafters | the speculation rests on a separate drafter (...): it will be attached (a separate download)`.
   `--spec dflash` and `--spec dflash2` fetch their drafter too.
 - **With the flag:** every separate drafter of the model is fetched and converted, also one that
   `auto` will not run, and the start fails if one cannot be attached.

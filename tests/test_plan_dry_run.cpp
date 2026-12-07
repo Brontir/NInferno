@@ -1152,6 +1152,94 @@ void test_qwen4_speculation_subject() {
           "Gemma 4 plans none");
 }
 
+// A fresh start of a GGUF hub model attaches its separate drafters where its card's measured row
+// is reached only with them (#1462): the plan counts them attached (PlannedSubjects), the server
+// resolves that row once they are, and without them it reads the registry entry by the shape over
+// the built-in drafters. Qwen3.8-27B on an RTX 5070 Ti: the gb203:70sm row (mtp:3+head, tuned on
+// the artifact with DFlash2) requires DFlash2, so the start without it fell to the "*" row; its
+// served choice drafts with the built-in MTP, so the choice alone never asked for the drafter.
+void test_start_attaches_drafters() {
+    const auto plan_on = [](const pr::PlanSourceFacts& facts, const rt::PlanDeviceFacts& device,
+                            const pr::SpeculationSubject* subject) {
+        pr::DryRunInputs inputs;
+        inputs.device                 = device;
+        inputs.gpu                    = pr::gpu_key_of(device);
+        const pr::LaunchPlanOptions o = pr::launch_options({});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        inputs.subject                = subject;
+        return pr::plan_model(facts, inputs).speculation;
+    };
+    std::string error;
+    const auto ti = pr::plan_device_of_board("RTX 5070 Ti", &error);
+    check(ti.has_value(), "the RTX 5070 Ti board: " + error);
+    if (!ti) { return; }
+    const ninferno::spec::GpuKey gpu = pr::gpu_key_of(*ti);
+    check(!gpu.chain.empty() && gpu.chain.front() == "gb203:70sm", "the 5070 Ti's own class");
+    pr::PlanSourceFacts facts;
+    facts.model                   = qwen27b(11 * kGiB);
+    facts.shape.hidden_size       = 5120;
+    facts.shape.num_hidden_layers = 64;
+    facts.shape.vocab_size        = 248320;
+    facts.shape.builtin_mtp       = true;
+    facts.shape.active_params     = 27e9;
+    pr::PlannedSubjects subjects(
+        pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu,
+        {});
+    const pr::SpeculationSubject& with   = subjects.of("UD-IQ3_XXS", "");
+    const pr::SpeculationSubject* alone = subjects.alone("UD-IQ3_XXS", "");
+    check(!with.attached_drafters.empty() && alone != nullptr && alone->attached_drafters.empty(),
+          "the start without the drafters is another subject, none attached");
+    if (alone == nullptr) { return; }
+    const pr::SpeculationReport measured = plan_on(facts, *ti, &with);
+    const pr::SpeculationReport fresh    = plan_on(facts, *ti, alone);
+    check(measured.label == "mtp:3+head" && measured.basis == "own",
+          "with the drafters: the card's measured row: " + measured.label + " " + measured.basis);
+    check(fresh.label != measured.label || fresh.load != measured.load,
+          "without them another row: " + fresh.label + " " + fresh.basis);
+    check(!pr::uses_attached_drafter(with, measured),
+          "the measured row drafts with the built-in MTP: the choice alone attaches nothing");
+    check(pr::start_attaches_drafters(with, measured, &fresh),
+          "the start attaches them: the measured row is reached only with them");
+    check(!pr::start_attaches_drafters(with, measured, nullptr),
+          "a start with no other subject (a conversion with them here): nothing more");
+    // Never for plain decode: attaching a drafter for a row that decodes plainly would give up
+    // the speculation a start without it serves.
+    pr::SpeculationReport plain;
+    check(!pr::start_attaches_drafters(with, plain, &fresh), "a plain row attaches nothing");
+
+    // Control: Qwen4-35B-A3B on an RTX 4090, whose ad102 row requires only its MTP block: with
+    // or without the DFlash2 drafter the same row, so nothing is attached.
+    const auto big = pr::plan_device_of_board("RTX 4090", &error);
+    check(big.has_value(), "the RTX 4090 board: " + error);
+    if (!big) { return; }
+    pr::PlanSourceFacts moe;
+    moe.model                   = moe35b(15 * kGiB);
+    moe.model.model_type        = "qwen4_moe_text";
+    moe.shape.hidden_size       = 2048;
+    moe.shape.num_hidden_layers = 40;
+    moe.shape.vocab_size        = 248320;
+    moe.shape.builtin_mtp       = true;
+    moe.shape.active_params     = 3e9;
+    pr::PlannedSubjects moes(
+        pr::PlannedTarget{.repo = "unsloth/Qwen4-35B-A3B-GGUF", .facts = moe, .gguf = true},
+        pr::gpu_key_of(*big), {});
+    const pr::SpeculationSubject& moe_with  = moes.of("UD-Q4_K_XL", "");
+    const pr::SpeculationSubject* moe_alone = moes.alone("UD-Q4_K_XL", "");
+    check(moe_alone != nullptr, "Qwen4 has a separate drafter: another subject");
+    if (moe_alone == nullptr) { return; }
+    const pr::SpeculationReport moe_measured = plan_on(moe, *big, &moe_with);
+    const pr::SpeculationReport moe_fresh    = plan_on(moe, *big, moe_alone);
+    check(moe_measured.label == moe_fresh.label && moe_measured.load == moe_fresh.load &&
+              moe_measured.engine.backend == ninferno::SpeculativeBackend::Mtp,
+          "the same row either way: " + moe_measured.label + " / " + moe_fresh.label);
+    check(!pr::start_attaches_drafters(moe_with, moe_measured, &moe_fresh),
+          "no row needs the separate drafter: nothing attached");
+    // A local GGUF (no hub id) plans none attached: no other subject.
+    pr::PlannedSubjects local(pr::PlannedTarget{.facts = facts, .gguf = true}, gpu, {});
+    check(local.alone("UD-IQ3_XXS", "") == nullptr, "a local GGUF: no other subject");
+}
+
 // Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
 // largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
 // pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
@@ -3022,6 +3110,7 @@ int main() {
     test_auto_quant_keeps_speculation();
     test_auto_quant_unknown_and_worth();
     test_qwen4_speculation_subject();
+    test_start_attaches_drafters();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();
