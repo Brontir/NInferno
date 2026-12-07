@@ -148,7 +148,7 @@ automatically, and the startup log states each choice (`context | ...`, `capacit
 | `--kv-dtype auto\|bf16\|int8\|fp8\|nvfp4\|k8v4` | `auto` | KV-cache storage; `auto` is chosen for the model on your GPU ([configuration choice](maintainer/configuration-choice.md); the start logs it on a `choice \|` line) |
 | `--activations exact\|fast\|int8` | chosen (`fast`) | `exact` makes answers independent of load, but is slower; `int8` is for Qwen models (other families refuse it). Omitted, the configuration choice picks it (`fast` unless `exact` costs little) |
 | `--spec mtp\|dflash\|dflash2\|auto\|none` | `auto` | speculative decoding backend; keep `auto` unless you measured better ([below](#speculative-decoding)) |
-| `--with-drafters` | off: a GGUF hub model's separate drafter is fetched only when the automatic choice drafts with it on this GPU | always fetch and convert a GGUF model's separate drafters (DFlash, DFlash2), and fail the start if one cannot be attached; a model's own MTP block (Qwen4's, for one) needs no flag |
+| `--with-drafters` | off: a GGUF hub model's separate drafter is fetched only when the automatic choice drafts with it on this GPU | always fetch and convert a GGUF model's separate drafters (DFlash, DFlash2, the Gemma 4 assistant, Nemotron's MTP file), and fail the start if one cannot be attached; MTP layers inside the model (Qwen3.5 to Qwen4) need no flag ([separate drafters](#separate-drafters)) |
 | `--host-table auto\|device\|host` | `auto` | where a model's host table lives (today Qwen4's 11.5 GB engram table): `auto` keeps it in GPU memory when a 32K context still fits beside it, else in pinned system RAM the GPU reads over PCIe; when the RAM this machine can pin now is short of the table, `auto` keeps it on the GPU at a shorter context, or `--plan` says `host_ram_short` |
 | `--draft-tokens N` | profile's depth, else 3 (MTP) or 7 (DFlash) | draft depth, `1..15` |
 | `--vision` | off | accept image input (Qwen3.5, 3.6, 3.8, Gemma 4 26B-A4B and 31B) and video input (Qwen); a GGUF needs its `mmproj` file beside it |
@@ -361,6 +361,42 @@ Notes that often matter:
 - Internals, bounds, graphs and measured throughput under load:
   [reference](reference/serving.md#3-speculative-decoding).
 
+### Separate drafters
+
+A drafter is either part of the model's own weights or a separate download. `--with-drafters` is
+about the separate ones only, and only for a GGUF repository on the Hub: a Hub checkpoint
+(safetensors) gets its drafters without the flag, and a local file or folder gets none from the
+server (`ninferno-convert --with-drafters` adds them, [drafters](weight-conversion.md#drafters)).
+
+| Model | Drafter | Where it is | Download |
+|---|---|---|---|
+| Qwen3.5, Qwen3.6, Qwen3.8, Qwen4 | MTP | inside the model, when the file carries its MTP layers | none |
+| Qwen3.5-4B, Qwen3.5-9B | DFlash | separate | 1.27 GB, 2.58 GB |
+| Qwen3.6-27B, Qwen3.6-35B-A3B | DFlash | separate | 3.46 GB, 0.77 GB |
+| Qwen3.8-27B | DFlash2 | separate | 3.85 GB |
+| Qwen4-35B-A3B | DFlash2 | separate; `auto` does not choose it in 0.1.0-beta.2 | 0.79 GB |
+| Gemma 4 12B, 26B-A4B, 31B | the Gemma 4 assistant | separate | 0.85 GB, 0.84 GB, 0.94 GB |
+| gpt-oss-20b | DFlash | separate | 1.57 GB |
+| Muse Glimmer 30B | DFlash | a separate file of the model's GGUF repository | 1.63 GB |
+| Nemotron 3.5 Lightning 30B-A3B | MTP, as its own `mtp-*.gguf` file | separate | 1.16 GB |
+
+The sizes are the Hugging Face files at the revision the
+[drafter registry](../src/spec/data/drafter_registry.json) pins. A separate drafter is converted
+once and kept beside the model.
+
+- **Without the flag** (the default, and what the [local page](ui.md) does): the start fetches a
+  separate drafter only when the automatic choice drafts with it on this GPU, at the asked context
+  and requests. The log then says
+  `drafters | the choice drafts with a separate drafter: it will be attached (a separate download)`.
+  `--spec dflash` and `--spec dflash2` fetch their drafter too.
+- **With the flag:** every separate drafter of the model is fetched and converted, also one that
+  `auto` will not run, and the start fails if one cannot be attached.
+- **When you need it:** rarely. Use it to have every drafter on disk before you go offline
+  (`--prepare-only --with-drafters`; on a machine without a GPU, `--prepare-only` fetches drafters
+  only with the flag), or to make a missing drafter stop the start rather than run without it.
+  MTP inside the model never needs it. Qwen4 does not need it: it would only add the DFlash2
+  drafter, which `auto` does not run.
+
 ## Memory, context and concurrency
 
 - **Plan.** Without `--max-context`, the free GPU memory picks the first rung that fits of a
@@ -438,6 +474,51 @@ Notes that often matter:
   `vision_disabled`.
 
 Details and worked examples: [reference](reference/serving.md#13-execution-behavior).
+
+### Serving several users
+
+An example: 8 people use one RTX 5090 through the OpenAI API, from a Linux machine whose card drives
+no display.
+
+```bash
+ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters \
+  --max-concurrency 8 --max-context 32768 \
+  --host 0.0.0.0 --api-key-file ~/.ninferno-key
+```
+
+This is the measured busy-server setting: 1,624 tok/s over 8 short chats, against 1,356 with
+`--spec none` ([measured](performance/runs/rtx5090/qwen3.6-35b-a3b.md)).
+
+- **Context per request.** With `--max-context 32768` each of the 8 requests has 32,768 tokens of
+  its own (prompt, history and answer together): the plan holds 32,768 tokens x 8 contexts.
+  Without `--max-context`, each request may grow to the model's own 262,144 tokens, but all 8 share
+  one pool of 596,992 tokens: about 74K each when all 8 are long. When the pool runs short, the
+  request admitted last pauses and resumes later; its stream does not break. (Plan estimates for an
+  RTX 5090 under Linux with no display; the start decides and logs `plan | ...`.)
+- **How to choose it.** Take the longest conversation one user needs, and check that 8 of them fit
+  before you download anything:
+  `ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --max-concurrency 8 --max-context 32768 --plan --no-load`
+  (add `--plan-device "RTX 5090"` to plan for a card you do not have here). The `plan |` line says
+  `x 8 contexts` when every request has its own; a smaller number (`x 4.7 contexts`) means they
+  share.
+- **On a Windows desktop** (the card drives the display) the [desktop reserve](#memory-context-and-concurrency)
+  leaves less: the same command plans 32,768 tokens x 4.7 contexts, and `--max-context 16384` gives
+  8 contexts of 16,384 tokens.
+- **Speculation at 8 requests.** `--spec auto` keeps drafting under load, less deep: the load table
+  sets the depth by how many requests decode at once (`L:D`: from `L` requests, at most `D` tokens;
+  `D` = 0 is off). Two things can turn it off: a load table with a 0 at your load, and the pool rule
+  above (with an explicit `--max-context`, when the pool beside the drafter holds fewer full
+  contexts than `--max-concurrency` and plain decode holds more). `--plan --no-load` prints the
+  table for this example as `load 2:3,9:0, at 8 streams depth 3`: 7 tokens deep for one request,
+  3 from two, never off. Read what the start decided in its log:
+  - `speculation | ... | load L:D,...`: the table in force;
+  - `speculation | serves <config> (<selection>) | fallback <fallback> | <reason>`: what runs
+    (`plain` when nothing drafts);
+  - a warning `speculation | --spec auto (<drafter>) leaves the KV pool N of 8 full contexts ...; plain decode holds M ...`:
+    the pool rule turned it off. A shorter `--max-context` (or a lower `--max-concurrency`) keeps
+    the drafter.
+
+  `GET /v1/models` shows the same as `meta.speculation`.
 
 ## Authentication
 

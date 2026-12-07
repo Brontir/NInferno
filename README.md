@@ -13,7 +13,7 @@ NInferno is an inference server for a single NVIDIA GPU, from a GeForce RTX 20 o
 RTX 5090. It ships with settings measured on real cards of each generation: which quantization fits,
 which drafter to speculate with and how deep, which kernel runs each layer. You name a model on
 Hugging Face and it starts with those settings; the GUI shows what changes if you trade context,
-users or precision. On one stream, speculative decoding usually runs a model 1.2 to 2.5 times as fast as plain
+users or precision. On one stream, [speculative decoding](docs/README.md#words-used-here) usually runs a model 1.2 to 2.5 times as fast as plain
 decoding of the same weights (about 1.4 times on a typical page; on a V100 it can be no faster),
 depending on the model and the task ([measured](docs/performance/README.md)).
 
@@ -66,7 +66,7 @@ So you do not find out after the download:
   when the card has no room for it.
 - **One to eight concurrent requests**, fixed at startup. It is built for a person or a small team,
   not for serving hundreds of users.
-- **NVIDIA only**, on Linux and Windows (a native engine, or WSL 2). No AMD, Apple, Intel or CPU-only
+- **NVIDIA only**, on Linux and Windows (a native engine; WSL 2 works too, but Windows does not need it). No AMD, Apple, Intel or CPU-only
   backend. GTX 10 and GTX 16 cards are not supported: GTX 16 chips have no tensor cores, and the
   Linux installer asks before it installs for one.
 - **No `/v1/completions`, `/v1/embeddings` or LoRA adapters.** Raw-text completion (used by
@@ -160,6 +160,31 @@ are downloaded from Hugging Face only when you name one.
 ¹ Runs on generic kernels, not yet measured; the model's GGUF is the measured choice.
 ² FP16 range: values under 2⁻²⁴ round to zero.
 
+### Which model for what
+
+A place to start, by your card's memory. NInferno measures speed, not answer quality: each pick is
+the largest model of its kind measured on cards of that size, with its one-request speed
+(tok/s, `--spec auto`; click for the commands).
+
+| GPU memory | Chat: a MoE model, fast answers | Code: a dense model, all 27B weights at work on every token |
+|---|---|---|
+| 11-12 GB | Qwen3.5-9B `Q4_K_M`: [167](docs/performance/runs/rtx2080ti/qwen3.5-9b.md) (RTX 2080 Ti), [117](docs/performance/runs/rtx3060/qwen3.5-9b.md) (RTX 3060), [173](docs/performance/runs/rtx4070ti/qwen3.5-9b.md) (RTX 4070 Ti)¹ | Qwen3.8-27B `UD-IQ2_XXS`: [60.9](docs/performance/runs/rtx2080ti/qwen3.8-27b.md) (RTX 2080 Ti), [115](docs/performance/runs/rtx4070ti/qwen3.8-27b.md) (RTX 4070 Ti) |
+| 16 GB | Qwen4-35B-A3B `UD-IQ2_XXS`: [320](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md) (RTX 5070 Ti), [279](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md) (RTX 4070 Ti SUPER) | Qwen3.8-27B `UD-IQ3_XXS`: [139](docs/performance/runs/rtx5070ti/qwen3.8-27b.md) (RTX 5070 Ti), [57.5](docs/performance/runs/rtx4060ti/qwen3.8-27b.md) (RTX 4060 Ti) |
+| 24 GB | Qwen4-35B-A3B `UD-IQ3_XXS`: [335](docs/performance/runs/rtx4090/qwen4-35b-a3b.md) (RTX 4090), [251](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (RTX 3090) | Qwen3.8-27B `UD-Q4_K_XL`: [135](docs/performance/runs/rtx4090/qwen3.8-27b.md) (RTX 4090), [104](docs/performance/runs/rtx3090/qwen3.8-27b.md) (RTX 3090) |
+| 32 GB | Qwen4-35B-A3B `UD-IQ3_XXS`: [474](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (RTX 5090); `UD-Q4_K_M`: [113](docs/performance/runs/quadro-gv100/qwen4-35b-a3b.md) (Quadro GV100) | Qwen3.8-27B `UD-Q4_K_XL`: [216](docs/performance/runs/rtx5090/qwen3.8-27b.md) (RTX 5090), [61.7](docs/performance/runs/v100-32gb/qwen3.8-27b.md) (Tesla V100) |
+
+¹ A dense 9B model: no MoE model was measured on an 11-12 GB card.
+
+- **Both kinds chat and write code.** A dense model is slower; its drafters gain the most on code
+  and math, where the guesses are right most often (Qwen3.8-27B with DFlash2 on the RTX 4090: ×4.6
+  to ×5.5 on code and math against ×1.86 on prose,
+  [measured](docs/maintainer/decisions.md#50-speculation-gains-are-weighted-by-our-benchmark-task-mix-2610-2710)).
+- **Fewer bits fit a larger model on a small card** but cost some accuracy: on 11-16 GB the picks
+  are 2- and 3-bit files. The other way is a smaller model at 4 bits, as the 11-12 GB chat pick.
+- **Qwen4 also wants 32 GB of system RAM** for its engram table ([Qwen4](#qwen4-35b-a3b)).
+- **More models:** Gemma 4, gpt-oss, Nemotron 3.5 and Muse Glimmer are measured too; your GPU's
+  [page](docs/performance/README.md) lists every model measured on it.
+
 ### Qwen4-35B-A3B
 
 New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
@@ -214,9 +239,10 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   2 with the ranked draft head, from profiles measured on the RTX 3090, 4090 and 5090; other GPUs
   take a fallback profile measured on the RTX 4090. With several requests at once the depth drops to
   1 (from 2 requests on the 3090 and 5090, from 3 on the 4090). MTP is inside the model, so
-  `--with-drafters` is not needed: it only adds the DFlash2 drafter, which `auto` does not choose for
-  Qwen4 in this release (it loses on chat prompts,
-  [#1367](https://github.com/Brontir/NInferno/issues/1367)).
+  `--with-drafters` is not needed: it would only add the DFlash2 drafter (a 0.79 GB download), which
+  `auto` does not choose for Qwen4 in this release (it loses on chat prompts,
+  [#1367](https://github.com/Brontir/NInferno/issues/1367);
+  [separate drafters](docs/serving.md#separate-drafters)).
 - **Precision:** against llama.cpp on the same `UD-IQ3_XXS` file the KL divergence is 0.012 with the
   default int8 KV cache and 0.0123 with `--kv-dtype bf16`, fast or exact activations alike. So
   `--kv-dtype bf16` and `--activations exact` buy no measurable accuracy here; `exact` is for
@@ -295,11 +321,14 @@ newer (570 for a V100).
 
 **Windows:** download `NInferno-Setup.exe` from the newest
 [release](https://github.com/Brontir/NInferno/releases) and run it. It needs no administrator rights, installs the native engine, and adds NInferno to the Start
-menu. A newer release shows a notification and an **Update** button on the page; one click
+menu. You need no WSL for it. A newer release shows a notification and an **Update** button on the page; one click
 installs it. [Windows](docs/windows.md) has the details.
 
-**Linux** (or WSL 2): x86-64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and
-later); the installer refuses an older one. It needs `openssl`, and `curl` for its downloads
+**Linux:** x86-64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and
+later); the installer refuses an older one. The same installer also runs inside a WSL 2
+distribution of your own (Ubuntu 24.04 or newer), if you want the Linux commands on Windows; most
+Windows users want `NInferno-Setup.exe` instead ([native engine or WSL 2](docs/windows.md#native-engine-or-wsl-2)).
+It needs `openssl`, and `curl` for its downloads
 (Ubuntu and Debian: `sudo apt install curl openssl`; an offline install with `NINFERNO_MANIFEST` and
 `NINFERNO_ARCHIVE` downloads nothing).
 
@@ -371,8 +400,10 @@ ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
 ```
 
 `UD-Q4_K_M` is the quant measured for this model on 24 and 32 GB cards. `--with-drafters` always
-fetches its separate DFlash drafter, which its measured settings use; without the flag the drafter
-is fetched only when the automatic choice drafts with it on your GPU. [How to launch each model](docs/performance/launch.md)
+fetches its separate DFlash drafter (0.77 GB), which its measured settings use; without the flag the
+drafter is fetched only when the automatic choice drafts with it on your GPU. A model whose drafter
+is inside its own weights (MTP: Qwen3.5 to Qwen4) never needs the flag
+([separate drafters](docs/serving.md#separate-drafters)). [How to launch each model](docs/performance/launch.md)
 gives the measured command for each model and GPU; for Qwen4, see [above](#qwen4-35b-a3b).
 
 The server answers the OpenAI API (`/v1/chat/completions`, `/v1/responses`) and the Anthropic API
@@ -391,6 +422,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 - [Serving](docs/serving.md), [CLI](docs/cli.md) and [weight conversion](docs/weight-conversion.md)
   list every option; the [performance pages](docs/performance/README.md) show what fits and how
   fast it runs.
+- Several users on one card: [serving several users](docs/serving.md#serving-several-users) gives
+  the command, the context each request gets and how to see whether speculation stays on.
 - Something wrong? [Troubleshooting](docs/serving.md#troubleshooting).
 - An app in Docker (Open WebUI) or on another machine: [connect a chat client](docs/serving.md#connect-a-chat-client).
 
