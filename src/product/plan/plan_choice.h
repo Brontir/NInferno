@@ -151,6 +151,7 @@ void refuse_unrun_kv_at_start(const std::filesystem::path& artifact, KvCacheStor
 // or the model type is unread): a backend or depth its Engine family does not run
 // (spec::engine_support, which every family's validate_options is held to; Inkling 2 runs none).
 [[nodiscard]] std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask);
+
 // What a start refuses of the pins (inputs.pins: --activations, --kv-dtype) and of an explicit
 // --spec for this model: {code, words}, code "" when it runs them. Codes: spec_not_run,
 // activations_not_run, kv_not_run.

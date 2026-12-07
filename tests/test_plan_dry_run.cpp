@@ -2025,21 +2025,21 @@ void test_spec_not_run() {
               !pr::spec_refusal(gptoss, ask(SpeculativeBackend::Mtp, 3)).empty() &&
               !pr::spec_refusal(gptoss, ask(SpeculativeBackend::DFlash2, 3)).empty(),
           "gpt-oss runs DFlash only");
-    pr::SpeculationAsk deeper = ask(SpeculativeBackend::Mtp, 3);
+    pr::SpeculationAsk deeper         = ask(SpeculativeBackend::Mtp, 3);
     deeper.given.request_draft_tokens = {7};
     check(!pr::spec_refusal(qwen, deeper).empty(), "a per-request depth is judged too");
 
     // The plan: refused (fits false, refused_code spec_not_run), the row too, and no choice
     // (MTP 9 on Qwen: deeper than its Engine's 5).
     pr::DryRunInputs inputs;
-    inputs.device = card(24, 89);
-    inputs.gpu    = pr::gpu_key_of(inputs.device);
-    pr::LaunchPlanOptions o = pr::launch_options({.max_context = 32768, .spec = "mtp"});
-    o.ask.given.draft_tokens            = 9;
-    o.ask.depth_from_profile            = false;
-    o.options.speculative.draft_tokens  = 9;
-    inputs.options = o.options;
-    inputs.ask     = o.ask;
+    inputs.device                      = card(24, 89);
+    inputs.gpu                         = pr::gpu_key_of(inputs.device);
+    pr::LaunchPlanOptions o            = pr::launch_options({.max_context = 32768, .spec = "mtp"});
+    o.ask.given.draft_tokens           = 9;
+    o.ask.depth_from_profile           = false;
+    o.options.speculative.draft_tokens = 9;
+    inputs.options                     = o.options;
+    inputs.ask                         = o.ask;
     const std::vector<pr::QuantListing> listing = {
         {.quant = "Q4_K_M", .format = "gguf", .bytes = 9 * kGiB, .bits = 4}};
     const pr::QuantPlan plan = pr::plan_quants(qwen, listing, inputs);
@@ -2049,15 +2049,15 @@ void test_spec_not_run() {
           "--spec mtp --draft-tokens 9 on Qwen: refused, never planned as fitting");
     check(pr::spec_refusal(qwen, inputs.ask) == row.why_unsupported,
           "one refusal text for the plan and the row");
-    const auto refused_choice = pr::choose_at_weights(
-        pr::with_weights(qwen, 9 * kGiB, rt::WeightBasis::GgufTensors),
-        pr::inputs_for(inputs, listing.front()), inputs.pins, "Q4_K_M");
+    const auto refused_choice =
+        pr::choose_at_weights(pr::with_weights(qwen, 9 * kGiB, rt::WeightBasis::GgufTensors),
+                              pr::inputs_for(inputs, listing.front()), inputs.pins, "Q4_K_M");
     check(refused_choice && !refused_choice->choice.chosen &&
               refused_choice->choice.why_code == "spec_not_run",
           "no choice at a refused --spec, its code instead");
     inputs.ask.given.draft_tokens           = 3;
     inputs.options.speculative.draft_tokens = 3;
-    const pr::QuantPlan ok_plan = pr::plan_quants(qwen, listing, inputs);
+    const pr::QuantPlan ok_plan             = pr::plan_quants(qwen, listing, inputs);
     check(ok_plan.rows.front().unsupported_code != "spec_not_run" &&
               ok_plan.rows.front().planned.plan.refused_code != "spec_not_run",
           "--spec mtp --draft-tokens 3 on Qwen plans");

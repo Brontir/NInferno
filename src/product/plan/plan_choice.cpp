@@ -830,13 +830,14 @@ std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask
         if (support.runs(config)) { continue; }
         const bool runs_mode = support.runs({.mode = mode, .k = 1});
         if (!runs_mode) {
-            return "this model's Engine family does not run " + name +
-                   " speculation (--spec " + name + " is refused at start)";
+            return "this model's Engine family does not run " + name + " speculation (--spec " +
+                   name + " is refused at start)";
         }
         const std::int32_t deepest =
             mode == spec::Mode::Mtp ? support.mtp_depth : support.dflash_depth;
-        return name + ":" + std::to_string(k) + " is deeper than this model's Engine family runs (" +
-               name + " up to " + std::to_string(deepest) + " draft tokens)";
+        return name + ":" + std::to_string(k) +
+               " is deeper than this model's Engine family runs (" + name + " up to " +
+               std::to_string(deepest) + " draft tokens)";
     }
     return "";
 }
