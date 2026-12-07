@@ -20,6 +20,7 @@
 #include "gguf_writer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cctype>
 #include <filesystem>
@@ -135,26 +136,65 @@ void orphan_sidecars(const std::filesystem::path& dir) {
           "a present artifact keeps its sidecars");
     fs::remove(dir / a);
 
-    // A --consume-source conversion's journal resumes it: left alone.
-    touch(a + ".journal");
-    check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json") &&
-              there(a + ".journal"),
-          "a resumable conversion's files are kept");
-    fs::remove(dir / (a + ".journal"));
+    // A complete artifact split in parts keeps its parts and sidecars.
+    touch(a);
+    touch(a + ".part-0001");
+    check(remove_orphan_sidecars(dir / a).empty() && there(a + ".part-0001") &&
+              there(a + ".conversion.json"),
+          "a present artifact keeps its parts");
+    fs::remove(dir / a);
+    fs::remove(dir / (a + ".part-0001"));
 
-    // A writer creating it now holds its temporary locked: nothing is touched under it.
-    const std::string temporary = "." + a + ".Ab12Cd.tmp";
-    touch(temporary);
-    const int fd = ninferno::sys::open(dir / temporary, O_RDONLY | O_CLOEXEC);
-    check(fd >= 0 && ninferno::sys::lock(fd, true) == 0, "the temporary is locked");
-    check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json"),
-          "a live writer's output keeps its files");
-    if (fd >= 0) { ninferno::sys::close(fd); }
-    // Released (the writer died): the report and options are stale again; the temporary is the
-    // writer's own to sweep (ArtifactWriter::remove_stale_temporaries).
+    // A --consume-source conversion's journal or a named partial file resumes it: left alone.
+    for (const char* resumable : {".journal", ".partial"}) {
+        touch(a + resumable);
+        check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json") &&
+                  there(a + resumable),
+              std::string("a resumable conversion's files are kept (") + resumable + ")");
+        fs::remove(dir / (a + resumable));
+    }
+    // The inputs a --consume-source run records before its journal are never taken as stale.
+    touch(a + ".journal.inputs");
     removed = remove_orphan_sidecars(dir / a);
-    check(removed.size() == 2 && there(temporary),
-          "once released the sidecars go, the temporary stays");
+    check(removed.size() == 2 && there(a + ".journal.inputs"),
+          "a consume run's recorded inputs are kept");
+    fs::remove(dir / (a + ".journal.inputs"));
+
+    // A writer creating it (or a part of it) now holds its temporary locked: nothing is touched
+    // under it, however old the temporary.
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(2);
+    for (const std::string temporary :
+         {"." + a + ".Ab12Cd.tmp", "." + a + ".part-0001.Ef34Gh.tmp"}) {
+        touch(a + ".conversion.json");
+        touch(temporary);
+        fs::last_write_time(dir / temporary, old);
+        const int fd = ninferno::sys::open(dir / temporary, O_RDONLY | O_CLOEXEC);
+        check(fd >= 0 && ninferno::sys::lock(fd, true) == 0, "the temporary is locked");
+        check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json"),
+              "a live writer's output keeps its files (" + temporary + ")");
+        if (fd >= 0) { ninferno::sys::close(fd); }
+        // Released and old (the writer died): the report is stale again; the temporary is the
+        // writer's own to sweep (ArtifactWriter::remove_stale_temporaries).
+        removed = remove_orphan_sidecars(dir / a);
+        check(removed == std::vector<std::string>{a + ".conversion.json"} && there(temporary),
+              "once released the sidecars go, the temporary stays (" + temporary + ")");
+        fs::remove(dir / temporary);
+    }
+    // An unlocked temporary written within the hour (a writer on a file system without locks).
+    touch(a + ".conversion.json");
+    touch("." + a + ".Ij56Kl.tmp");
+    check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json"),
+          "a young unlocked temporary keeps the files");
+    fs::remove(dir / ("." + a + ".Ij56Kl.tmp"));
+
+    // A symlinked artifact whose target is not there now (a drive not mounted) is not gone.
+    std::error_code link_error;
+    fs::create_symlink(dir / "elsewhere" / a, dir / a, link_error);
+    if (!link_error) {
+        check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json"),
+              "a dangling symlink artifact keeps its sidecars");
+        fs::remove(dir / a);
+    }
     fs::remove_all(dir);
 }
 

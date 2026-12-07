@@ -813,7 +813,13 @@ void automatic_drafter_missing() {
     converting.decl.repo         = "z-lab/gpt-oss-20b-DFlash";
     converting.status            = "failed: conversion output already exists: /c/d.q8.ninferno";
     converting.conversion_output = "/c/d.q8.ninferno";
-    plan.drafters                = {fine, missing, disk, nowhere, odd, lacking, converting};
+    cv::PlannedDrafter full      = converting;
+    full.decl.name               = "dflash.bf16";
+    full.status                  = "failed: not enough disk space for /c/d.q8.ninferno";
+    cv::PlannedDrafter other     = converting;
+    other.decl.name              = "dflash.nvfp4";
+    other.status                 = "failed: unsupported tensor dtype F8_E5M2";
+    plan.drafters = {fine, missing, disk, nowhere, odd, lacking, converting, full, other};
 
     std::vector<std::string> lines;
     cv::AcquireOptions options;
@@ -834,8 +840,8 @@ void automatic_drafter_missing() {
     } catch (const std::exception& error) {
         expect(false, "the automatic choice's missing drafter threw", error.what());
     }
-    expect(lines.size() == 6, "one warning per drafter left out", std::to_string(lines.size()));
-    if (lines.size() == 6) {
+    expect(lines.size() == 8, "one warning per drafter left out", std::to_string(lines.size()));
+    if (lines.size() == 8) {
         const auto has = [&](const std::string& line, const std::string& part) {
             return line.find(part) != std::string::npos;
         };
@@ -858,10 +864,17 @@ void automatic_drafter_missing() {
                "a companion the artifact lacks is warned of too", lines[4]);
         expect(line_starts_warning(lines[5]) && has(lines[5], "drafter dflash.q8") &&
                    has(lines[5], "already exists") &&
-                   has(lines[5], "Its conversion to /c/d.q8.ninferno failed") &&
+                   has(lines[5], "Remove /c/d.q8.ninferno and the files beside it") &&
                    has(lines[5], "d.q8.ninferno.*") && has(lines[5], "convert it anew") &&
                    !has(lines[5], "hf download") && has(lines[5], "speculative decoding off"),
-               "a failed conversion's warning names the file, the cause and the cure", lines[5]);
+               "a file in a conversion's way: the warning names it, the cause and the cure",
+               lines[5]);
+        expect(has(lines[6], "Free disk space where /c/d.q8.ninferno is written") &&
+                   !has(lines[6], "Remove "),
+               "a conversion short of disk: free space, nothing to remove", lines[6]);
+        expect(has(lines[7], "F8_E5M2") && !has(lines[7], "Remove ") &&
+                   !has(lines[7], "Free disk space") && !has(lines[7], "convert it anew"),
+               "another conversion error: no removal advice", lines[7]);
     }
 
     // Required by the selected backend, not by the flag: the error says so and offers the ways

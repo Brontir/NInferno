@@ -334,8 +334,9 @@ struct FetchAdvice {
 // The model is served without drafters it attached nothing of. Under Attach (the automatic
 // choice drafts, the user gave no flag) this is a warning that says what it costs, and, when
 // `advice` is given (the drafter's fetch failed, so a download or a network cures it), how to get
-// the drafter, or, when `converting` names the file a failed conversion was writing, how to have
-// it converted anew; otherwise a plain line, as a checkpoint's drafters always were.
+// the drafter, or, when `converting` names the file a conversion failed to write for a file in
+// its way or a full disk, how to have it converted anew; otherwise a plain line, as a
+// checkpoint's drafters always were.
 void not_attached(const AcquireOptions& options, const std::string& what, std::string why,
                   bool plural, const FetchAdvice* advice = nullptr,
                   const std::string& converting = std::string()) {
@@ -355,14 +356,15 @@ void not_attached(const AcquireOptions& options, const std::string& what, std::s
         if (!advice->revision.empty()) { line += " --revision " + advice->revision; }
         if (!advice->gguf.empty()) { line += " --include \"" + advice->gguf + "*\""; }
         line += ".";
-    } else if (!converting.empty()) {
-        // A conversion error: what is in the way is that file or what lies beside it.
-        line += " Its conversion to " + converting +
-                " failed: free disk space if it ran short, remove that file and the files beside "
-                "it named " +
+    } else if (!converting.empty() && why.find("already exists") != std::string::npos) {
+        // A file in the way of the conversion: that file or what lies beside it.
+        line += " Remove " + converting + " and the files beside it named " +
                 fs::path(converting).filename().string() +
-                ".* if any are left, and start again to convert it anew (--with-drafters stops "
-                "the start on this error instead).";
+                ".*, then start again to convert it anew.";
+    } else if (!converting.empty() && (why.find("disk space") != std::string::npos ||
+                                       why.find("No space left") != std::string::npos)) {
+        line += " Free disk space where " + converting +
+                " is written, then start again to convert it anew.";
     }
     say(options, line);
 }

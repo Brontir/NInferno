@@ -449,7 +449,8 @@ void remove_artifact(const std::filesystem::path& artifact) {
 std::vector<std::string> remove_orphan_sidecars(const std::filesystem::path& artifact) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    if (fs::exists(artifact, ec) || ec) { return {}; }
+    // Gone, not merely unreadable: a symlink (to a drive not mounted now) counts as there.
+    if (fs::symlink_status(artifact, ec).type() != fs::file_type::not_found) { return {}; }
     const auto base = artifact.string();
     // A conversion that resumes from them (--consume-source's journal, a named partial file).
     for (const char* resumable : {".journal", ".partial"}) {
@@ -457,11 +458,12 @@ std::vector<std::string> remove_orphan_sidecars(const std::filesystem::path& art
     }
     const auto dir  = artifact.parent_path().empty() ? fs::path(".") : artifact.parent_path();
     const auto name = artifact.filename().string();
-    // Every file a conversion writes beside its artifact (convert, acquire, drafters, spec).
+    // Every file a conversion writes beside its artifact (convert, acquire, drafters, spec). Not
+    // .journal.inputs: a --consume-source run writes it before its journal, and a fresh run
+    // writes it anew.
     static constexpr const char* kSidecars[] = {
-        ".conversion.json",    ".options",           ".options-id",
-        ".snapshot-resources", ".revision",          ".source",
-        ".speculation.json",   ".spec_profile.json", ".journal.inputs"};
+        ".conversion.json", ".options", ".options-id",       ".snapshot-resources",
+        ".revision",        ".source",  ".speculation.json", ".spec_profile.json"};
     const auto part_of = [&](const std::string& file) { // <name>.part-<digits>, the split files
         const std::string prefix = name + ".part-";
         return file.size() > prefix.size() && file.starts_with(prefix) &&
@@ -473,10 +475,15 @@ std::vector<std::string> remove_orphan_sidecars(const std::filesystem::path& art
         std::error_code e;
         if (!entry.is_regular_file(e) || entry.is_symlink(e)) { continue; }
         const auto file = entry.path().filename().string();
-        // A writer creating this artifact now (its hidden ".<name>....tmp", locked while written)
-        // owns what is there: nothing is touched under it.
-        if (file.starts_with("." + name + ".") && file.ends_with(".tmp") && held(entry.path())) {
-            return {};
+        // A writer creating this artifact or a part of it now (its hidden ".<name>....tmp") owns
+        // what is there: nothing is touched under it. By conversion_in_progress's rule: locked,
+        // or written within the hour (a writer on a file system without locks).
+        if (file.starts_with("." + name + ".") && file.ends_with(".tmp")) {
+            const auto written = fs::last_write_time(entry.path(), e);
+            if (held(entry.path()) || e ||
+                fs::file_time_type::clock::now() - written < std::chrono::hours(1)) {
+                return {};
+            }
         }
         const bool sidecar = std::any_of(std::begin(kSidecars), std::end(kSidecars),
                                          [&](const char* s) { return file == name + s; });
