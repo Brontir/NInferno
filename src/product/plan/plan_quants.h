@@ -295,6 +295,9 @@ struct QuantPlan {
     // that decides and the measured quantization curve); `largest` is then the rule's own pick.
     bool by_worth = false;
     std::optional<std::size_t> largest_index;
+    // Under --spec auto, the rule's largest where it decodes plainly and a quantization of its tier
+    // that drafts at the asked streams was picked instead (#1437); nullopt otherwise.
+    std::optional<std::size_t> plain_largest_index;
     // What the worth weighed against the rule's largest, each at its own choice on the generation's
     // reference card (choice::Scored::decision_seconds, accuracy): the largest's time per request
     // over the pick's, and its KLD less the pick's (the trade lambda priced).

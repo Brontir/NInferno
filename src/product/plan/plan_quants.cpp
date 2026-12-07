@@ -861,6 +861,29 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         out.rows.push_back(std::move(row));
     }
     out.pick = runtime::largest_fitting_quant(candidates, fits, ask);
+    // Speculation by default (#1437): under --spec auto, where the rule's largest decodes plainly
+    // at the asked streams while a quantization of the same tier or a better one drafts there, the
+    // pick is the largest of those that draft. Only where none drafts does the largest plain one
+    // stand. A tier is never given up for a drafter (no shared pool, no stepped-down context, no
+    // floor quality, no desktop reserve for it).
+    if (out.pick && inputs.ask.automatic) {
+        const auto drafts = [&](const QuantRow& row) {
+            return row.candidate.supported &&
+                   row.planned.speculation.engine.backend != SpeculativeBackend::None &&
+                   row.planned.speculation.depth_at_concurrency > 0;
+        };
+        if (!drafts(out.rows[out.pick->index])) {
+            std::vector<runtime::QuantFit> drafting = fits;
+            for (std::size_t i = 0; i < drafting.size(); ++i) {
+                if (!drafts(out.rows[i])) { drafting[i].state = runtime::QuantFitState::No; }
+            }
+            const auto drafted = runtime::largest_fitting_quant(candidates, drafting, ask);
+            if (drafted && drafted->tier <= out.pick->tier) {
+                out.plain_largest_index = out.pick->index;
+                out.pick                = drafted;
+            }
+        }
+    }
     // Each row's accuracy authority (choice::quant_authority), kept for the plan JSON
     // (`quality_authority`, #618 step 11).
     const choice::ModelFacts quality_model = choice_model_of(shape);
@@ -1029,8 +1052,13 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
         const std::uint32_t context = row.launch_context != 0    ? row.launch_context
                                       : row.fit.own_context != 0 ? row.fit.own_context
                                                                  : row.fit.context;
-        mutable_plan.rule_code      = plan.by_worth ? "best_worth" : "largest_fits";
+        mutable_plan.rule_code      = plan.by_worth              ? "best_worth"
+                                      : plan.plain_largest_index ? "largest_drafting"
+                                                                 : "largest_fits";
         params["quant"]             = row.listing.quant;
+        if (plan.plain_largest_index) {
+            params["plain_largest"] = plan.rows[*plan.plain_largest_index].listing.quant;
+        }
         if (plan.by_worth && plan.largest_index) {
             params["largest"] = plan.rows[*plan.largest_index].listing.quant;
             if (plan.trade) {
@@ -1051,8 +1079,12 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
             row.listing.quant +
             (plan.by_worth && plan.largest_index
                  ? ": the best balance of speed and accuracy (the largest that fits is " +
-                       plan.rows[*plan.largest_index].listing.quant + trade_words(plan.trade) + ") on "
-                 : ": the largest that fits on ") +
+                       plan.rows[*plan.largest_index].listing.quant + trade_words(plan.trade) +
+                       ") on "
+             : plan.plain_largest_index ? ": the largest that fits with speculation (" +
+                                              plan.rows[*plan.plain_largest_index].listing.quant +
+                                              " fits only without it) on "
+                                        : ": the largest that fits on ") +
             where + " at " + context_words + " × " + stream_text;
         switch (k.tier) {
         case runtime::QuantPickTier::Own:

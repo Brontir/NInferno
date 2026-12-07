@@ -1009,7 +1009,7 @@ Object.assign(T.en, {
   quantTip:"The weights' format as the repository publishes it; ★ is the server's pick for the chosen context × requests on this card: the largest that fits, or where the lab's measurements decide, the best balance of speed and accuracy among those that fit; ✓ is downloaded",
   cardGb:"{gb} GB",cardThisGb:"this {gb} card",cardThis:"this card",
   ruleAt:"{ctx} × {n}",ruleAtAuto:"auto context (≈ {ctx}) × {n}",ruleAtAutoBare:"auto context × {n}",
-  rule_largest_fits:"{quant}, the largest that fits {card} at {at}",ruleQualityWithheld:"; its accuracy was not measured on these files, so speed is not traded for it",rule_best_worth:"{quant}, the best balance of speed and accuracy {card} at {at} (the largest that fits is {largest})",rule_none_fits:"Nothing fits {card} at {at}",ruleSmallest:"(not even {quant})",
+  rule_largest_fits:"{quant}, the largest that fits {card} at {at}",rule_largest_drafting:"{quant}, the largest that fits {card} at {at} with speculation ({plain} fits only without it)",ruleQualityWithheld:"; its accuracy was not measured on these files, so speed is not traded for it",rule_best_worth:"{quant}, the best balance of speed and accuracy {card} at {at} (the largest that fits is {largest})",rule_none_fits:"Nothing fits {card} at {at}",ruleSmallest:"(not even {quant})",
   rule_none_served:"The engine runs none of this repository's quantizations",
   tier_own:"each request has its own {ctx}",tier_own_stepped:"each request has its own {ctx}; {want} each fits no quantization",
   tier_shared:"{ctx} shared by {n}: no quantization gives each request its own {want}",
@@ -1055,7 +1055,7 @@ Object.assign(T.ru, {
   quantTip:"Формат весов, как его публикует репозиторий; ★ — выбор сервера для выбранных контекста × запросов на этой карте: самый большой из влезающих, а где решают замеры стендов — лучший баланс скорости и точности среди влезающих; ✓ — уже скачано",
   cardGb:"{gb} ГБ",cardThisGb:"эту карту на {gb}",cardThis:"эту карту",
   ruleAt:"{ctx} × {n}",ruleAtAuto:"авто-контексте (≈ {ctx}) × {n}",ruleAtAutoBare:"авто-контексте × {n}",
-  rule_largest_fits:"{quant} — самый большой квант, который влезает на {card} при {at}",ruleQualityWithheld:"; его точность не измерена на этих файлах, поэтому скорость на неё не меняется",rule_best_worth:"{quant} — лучший баланс скорости и точности на {card} при {at} (самый большой, что влезает, — {largest})",rule_none_fits:"Ничего не влезает на {card} при {at}",ruleSmallest:"(даже {quant})",
+  rule_largest_fits:"{quant} — самый большой квант, который влезает на {card} при {at}",rule_largest_drafting:"{quant} — самый большой квант, который влезает на {card} при {at} со спекуляцией ({plain} влезает только без неё)",ruleQualityWithheld:"; его точность не измерена на этих файлах, поэтому скорость на неё не меняется",rule_best_worth:"{quant} — лучший баланс скорости и точности на {card} при {at} (самый большой, что влезает, — {largest})",rule_none_fits:"Ничего не влезает на {card} при {at}",ruleSmallest:"(даже {quant})",
   rule_none_served:"Движок не запускает ни один квант этого репозитория",
   tier_own:"у каждого запроса свои {ctx}",tier_own_stepped:"у каждого запроса свои {ctx}; по {want} на каждый не влезает ни один квант",
   tier_shared:"{ctx} на всех {n}: ни один квант не даёт каждому запросу свои {want}",
@@ -1897,7 +1897,7 @@ const cardGbText = (gb, tr) => gb > 0 ? tr("cardGb", {gb}) : "";
 function ruleText(doc, ask, tr) {
   if (!doc) return "";
   const c = doc.rule_code || "", v = doc.rule_params || {};
-  if (!["largest_fits", "best_worth", "none_fits", "none_served"].includes(c)) return doc.rule || "";
+  if (!["largest_fits", "largest_drafting", "best_worth", "none_fits", "none_served"].includes(c)) return doc.rule || "";
   if (c === "none_served") return tr("rule_none_served");
   const n = v.concurrency || ask.par || 1, gb = cardGbOf(doc);
   const card = gb > 0 ? tr("cardThisGb", {gb: cardGbText(gb, tr)}) : tr("cardThis");
@@ -1916,7 +1916,8 @@ function ruleText(doc, ask, tr) {
   const words = RULE_TIERS.includes(tier) ? tr("tier_" + tier, {ctx, n, want, target}) : "";
   const quant = v.quant || pick.quant || doc.chosen || "";
   const head = c === "best_worth" ? tr("rule_best_worth", {quant, largest: v.largest || "", card, at})
-                                  : tr("rule_largest_fits", {quant, card, at});
+    : c === "largest_drafting" ? tr("rule_largest_drafting", {quant, plain: v.plain_largest || "", card, at})
+    : tr("rule_largest_fits", {quant, card, at});
   // #368: the rule's pick has no measured accuracy for its own files, so no trade was weighed.
   const withheld = c === "largest_fits" && v.quality_withheld === true ? tr("ruleQualityWithheld") : "";
   return head + (words ? ": " + words : "") + (c === "best_worth" ? tradeText(v, tr) : "") + withheld;

@@ -1152,6 +1152,107 @@ void test_qwen4_speculation_subject() {
           "Gemma 4 plans none");
 }
 
+// Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
+// largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
+// pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
+void test_auto_quant_keeps_speculation() {
+    pr::PlanSourceFacts facts;
+    facts.model                       = qwen27b(15 * kGiB);
+    facts.shape.hidden_size           = 5120;
+    facts.shape.num_hidden_layers     = 64;
+    facts.shape.vocab_size            = 248320;
+    facts.shape.builtin_mtp           = true;
+    facts.shape.active_params         = 27e9;
+    const rt::PlanDeviceFacts device  = card(24, 89);
+    const ninferno::spec::GpuKey gpu  = pr::gpu_key_of(device);
+    const pr::SpeculationSubject subj = pr::planned_subject(
+        pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu);
+    std::vector<pr::QuantListing> listing;
+    for (const auto& [label, gib, bits] :
+         std::vector<std::tuple<std::string, double, int>>{{"IQ3_XXS", 10.5, 3},
+                                                           {"Q4_K_M", 15.4, 4},
+                                                           {"Q5_K_M", 18.0, 5},
+                                                           {"Q6_K", 21.0, 6},
+                                                           {"Q8_0", 27.0, 8}}) {
+        listing.push_back({.quant  = label,
+                           .format = "gguf",
+                           .bytes  = static_cast<std::uint64_t>(gib * kGiB),
+                           .bits   = bits});
+    }
+    const auto drafts = [](const pr::QuantRow& row) {
+        return row.planned.speculation.engine.backend != ninferno::SpeculativeBackend::None &&
+               row.planned.speculation.depth_at_concurrency > 0;
+    };
+    const auto plan_at =
+        [&](std::uint32_t streams, const std::string& spec,
+            std::function<const pr::SpeculationSubject*(const pr::QuantListing&)> subject_of) {
+            pr::DryRunInputs inputs;
+            inputs.device = device;
+            inputs.gpu    = gpu;
+            const pr::LaunchPlanOptions o =
+                pr::launch_options({.max_concurrency = streams, .spec = spec});
+            inputs.options    = o.options;
+            inputs.ask        = o.ask;
+            inputs.subject_of = std::move(subject_of);
+            return pr::plan_quants(facts, listing, inputs);
+        };
+    bool moved_once = false;
+    for (const std::uint32_t streams : {1U, 4U}) {
+        const std::string at = " at C" + std::to_string(streams);
+        // Every quantization drafts: the rule's largest, unchanged.
+        const pr::QuantPlan all =
+            plan_at(streams, "auto", [&](const pr::QuantListing&) { return &subj; });
+        check(all.pick.has_value(), "a pick" + at);
+        if (!all.pick) { continue; }
+        const pr::QuantRow& largest = all.rows[all.pick->index];
+        if (!drafts(largest)) { continue; }
+        check(!all.plain_largest_index, "the largest drafts: no move" + at);
+        // The largest and everything above it decode plainly (no subject: no head); the ones
+        // below keep theirs. The pick moves to the largest that drafts, of the same tier.
+        const auto below = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+            for (const pr::QuantRow& r : all.rows) {
+                if (r.listing.quant == l.quant) {
+                    return rt::quant_ranks_above(largest.candidate, r.candidate) ? &subj : nullptr;
+                }
+            }
+            return nullptr;
+        };
+        pr::QuantPlan moved = plan_at(streams, "auto", below);
+        check(moved.pick.has_value(), "a pick after the move" + at);
+        if (!moved.pick) { continue; }
+        const pr::QuantRow& plain = moved.rows[all.pick->index];
+        check(!drafts(plain), "the largest decodes plainly without a subject" + at);
+        if (!moved.plain_largest_index) { continue; }
+        moved_once                 = true;
+        const pr::QuantRow& chosen = moved.rows[moved.pick->index];
+        check(*moved.plain_largest_index == all.pick->index, "the plain largest is named" + at);
+        check(drafts(chosen), "the moved pick drafts" + at);
+        check(moved.pick->tier <= all.pick->tier, "no tier given up for a drafter" + at);
+        check(rt::quant_ranks_above(largest.candidate, chosen.candidate), "a smaller one" + at);
+        pr::DryRunInputs inputs;
+        inputs.device                 = device;
+        const pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = streams});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        const std::string line        = pr::quant_rule_line(moved, inputs);
+        check(moved.rule_code == "largest_drafting" &&
+                  moved.rule_params["plain_largest"] == plain.listing.quant &&
+                  moved.rule_params["quant"] == chosen.listing.quant,
+              "the rule as data" + at + ": " + moved.rule_code);
+        check(line.find("fits only without it") != std::string::npos, "the rule line: " + line);
+        // None drafts: the largest plain one stands.
+        const pr::QuantPlan none =
+            plan_at(streams, "auto", [](const pr::QuantListing&) { return nullptr; });
+        check(none.pick && none.pick->index == all.pick->index && !none.plain_largest_index,
+              "none drafts: the largest stands" + at);
+        // An explicit --spec none: the largest, plainly, as asked.
+        const pr::QuantPlan asked = plan_at(streams, "none", below);
+        check(asked.pick && asked.pick->index == all.pick->index && !asked.plain_largest_index,
+              "an explicit --spec none keeps the largest" + at);
+    }
+    check(moved_once, "the pick moved at least once");
+}
+
 void test_speculation_order() {
     pr::PlanSourceFacts facts;
     facts.model                          = qwen27b(15 * kGiB);
@@ -2575,6 +2676,7 @@ int main() {
     test_device_facts();
     test_rule();
     test_speculation_order();
+    test_auto_quant_keeps_speculation();
     test_qwen4_speculation_subject();
     test_properties();
     test_rows_at_choice();
