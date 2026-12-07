@@ -3831,7 +3831,8 @@ Registry 327 -> 328.
 **Effect.** `ninferno-serve <repo> --quant Q --with-drafters --plan --json --no-load --plan-device
 "Quadro GV100"` (and "Tesla V100 PCIe 32GB", the same), context 8192, concurrency 8, master's
 registry against this one: the six tables above serve, load basis `measured`; plain decode starts
-at 5 streams (Qwen3.8, Qwen3.5-9B), 3 (Nemotron, Qwen4) or never (the Gemmas) instead of 2. The
+at 5 streams (Qwen3.8, Qwen3.5-9B), 3 (Nemotron, Qwen4) or never (the Gemmas) instead of 2 (the
+Gemmas: 5). The
 plan's speculation differs in nothing else but Nemotron's source (gv100 instead of ga102 standing
 in) and two floors (the Nemotron's above, Qwen4's group 1.7632 -> 1.7637). The converted Qwen3.8
 artifact itself (`--plan` on the .ninferno) serves 2:3,3:1,5:0 too. tests/test_plan_drafter_kinds.cpp
@@ -3840,7 +3841,7 @@ asserts the Qwen3.8 and Qwen3.5-9B tables on both boards.
 **Not changed.** The pool rule's price needs the joint verify's R_1 / R_C, which only the facts
 give, so on Volta a pool that leaves fewer whole contexts than C with the drafter still takes
 DECISIONS 80's literal branch (the MTP head holds by four fifths, another drafter gives way).
-Other models on Volta keep 2:0 until measured. A Qwen3.8 resolution with the proposal head (a
+A model with no gv100 table of its served mode keeps 2:0 on Volta until one is measured. A Qwen3.8 resolution with the proposal head (a
 group pair) does not take the table measured without it.
 
 **Not measured yet.** An end-to-end A/B of auto against master on the GV100 at C2 / C4 / C8.

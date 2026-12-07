@@ -389,7 +389,7 @@ The profile therefore bounds speculation under load, in its `load` table.
   Volta is such a GPU for good: every Volta board is the GV100 chip, so no second card ever fits
   it a rate. Its class tables were measured on the lab's Quadro GV100 (DECISIONS 111: Qwen3.8-27B,
   Qwen3.5-9B, Gemma 4 26B and 31B, Nemotron 3.5 Lightning, Qwen4-35B-A3B), and a Tesla V100 runs
-  them too; another model on Volta speculates for one request only. `ninferno-serve spec-load-exam` prints the lab's measured
+  them too; a model with no gv100 table speculates for one request only. `ninferno-serve spec-load-exam` prints the lab's measured
   tables beside the priced ones.
 - **Measuring.** `ninferno spec-tune <artifact> --load 2,4,8` measures a table, loading the model
   once per candidate bound. A concurrency it cannot decide leaves the table marked
