@@ -2302,8 +2302,9 @@ about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
    first the floor quality itself, then the chunk halves down to 128 (a narrower chunk takes less
    workspace and, on a model with sliding-window layers such as Gemma 4, a smaller StateImage per
    state: window + chunk - 1 rows per layer), the remaining cached states go (down to one without
-   a Host tier), then, with an automatic context, shorter contexts down to 1,024 tokens and no
-   shorter: a model that does not fit at 1,024 is refused, with what fits instead. A survival
+   a Host tier), then, with an automatic context, shorter contexts down to 1,024 tokens (the
+   model's own when shorter) and no shorter: a model that does not fit there is refused, and an
+   explicit `--max-context` below 1,024 still runs. A survival
    rung logs a warning and its label keeps its axis (`survival chunk`); a prompt longer than the
    context is refused with the usual HTTP 400.
 
