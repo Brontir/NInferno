@@ -7,6 +7,7 @@
 #include "core/paged_kv_storage.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 #include "product/speculation/speculation.h"
+#include "spec/engine_support.h"
 #include "spec/gpu_identity.h"
 #include "runtime/engine/quant_rule.h"
 
@@ -689,6 +690,12 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         out.choice.why_code = "activations_not_run";
         return out;
     }
+    // An explicit --spec the model's Engine family does not run: the start refuses it, likewise.
+    if (std::string why = spec_refusal(facts, inputs.ask); !why.empty()) {
+        out.choice.why      = std::move(why);
+        out.choice.why_code = "spec_not_run";
+        return out;
+    }
     // A KV codec pinned that the model does not take: the start refuses it, likewise.
     if (p.kv) {
         if (std::string why = kv_refusal(facts, *p.kv); !why.empty()) {
@@ -797,7 +804,47 @@ void refuse_unrun_kv_at_start(const std::filesystem::path& artifact, KvCacheStor
     if (!why.empty()) { throw std::invalid_argument(why); }
 }
 
+std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask) {
+    const SpeculativeOptions& given = ask.given;
+    if (ask.automatic || given.backend == SpeculativeBackend::None ||
+        facts.model.model_type.empty()) {
+        return "";
+    }
+    const spec::Mode mode = given.backend == SpeculativeBackend::Mtp       ? spec::Mode::Mtp
+                            : given.backend == SpeculativeBackend::DFlash  ? spec::Mode::DFlash
+                            : given.backend == SpeculativeBackend::DFlash2 ? spec::Mode::DFlash2
+                                                                           : spec::Mode::None;
+    if (mode == spec::Mode::None) { return ""; }
+    const spec::EngineSupport support = spec::engine_support(facts.model.model_type);
+    // The depth the profile gives (--spec without --draft-tokens) is one the family runs; an
+    // explicit one is checked as the Engine checks it, the per-request depths too.
+    std::vector<std::uint32_t> depths = given.request_draft_tokens;
+    depths.push_back(given.draft_tokens == 0 ? 1U : given.draft_tokens);
+    const std::string name = spec::mode_name(mode);
+    if (!support.any()) {
+        return "this model's Engine family runs no speculative decoding (--spec " + name +
+               " is refused at start; --spec auto or none)";
+    }
+    for (const std::uint32_t k : depths) {
+        const spec::SpecConfig config{.mode = mode, .k = static_cast<std::int32_t>(k)};
+        if (support.runs(config)) { continue; }
+        const bool runs_mode = support.runs({.mode = mode, .k = 1});
+        if (!runs_mode) {
+            return "this model's Engine family does not run " + name +
+                   " speculation (--spec " + name + " is refused at start)";
+        }
+        const std::int32_t deepest =
+            mode == spec::Mode::Mtp ? support.mtp_depth : support.dflash_depth;
+        return name + ":" + std::to_string(k) + " is deeper than this model's Engine family runs (" +
+               name + " up to " + std::to_string(deepest) + " draft tokens)";
+    }
+    return "";
+}
+
 PinRefusal pin_refusal(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
+    if (std::string why = spec_refusal(facts, inputs.ask); !why.empty()) {
+        return {"spec_not_run", std::move(why)};
+    }
     if (inputs.pins.activations) {
         if (std::string why = activation_refusal(facts, inputs.options.activations); !why.empty()) {
             return {"activations_not_run", std::move(why)};
