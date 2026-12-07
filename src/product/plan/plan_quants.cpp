@@ -718,6 +718,12 @@ RowRank rank_rows(const std::vector<RankedRow>& rows, double band) {
     });
 }
 
+bool quant_row_drafts(const QuantRow& row) {
+    return row.candidate.supported &&
+           row.planned.speculation.engine.backend != SpeculativeBackend::None &&
+           row.planned.speculation.depth_at_concurrency > 0;
+}
+
 QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
                       const DryRunInputs& inputs) {
     QuantPlan out;
@@ -862,26 +868,20 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
     }
     out.pick = runtime::largest_fitting_quant(candidates, fits, ask);
     // Speculation by default (#1437): under --spec auto, where the rule's largest decodes plainly
-    // at the asked streams while a quantization of the same tier or a better one drafts there, the
-    // pick is the largest of those that draft. Only where none drafts does the largest plain one
-    // stand. A tier is never given up for a drafter (no shared pool, no stepped-down context, no
+    // at the asked streams while a quantization of its tier drafts there, the pick is the largest
+    // of those that draft. Only where none drafts does the largest plain one stand. Neither a tier
+    // nor the target context is given up for a drafter (no shared pool, no shorter context each, no
     // floor quality, no desktop reserve for it).
-    if (out.pick && inputs.ask.automatic) {
-        const auto drafts = [&](const QuantRow& row) {
-            return row.candidate.supported &&
-                   row.planned.speculation.engine.backend != SpeculativeBackend::None &&
-                   row.planned.speculation.depth_at_concurrency > 0;
-        };
-        if (!drafts(out.rows[out.pick->index])) {
-            std::vector<runtime::QuantFit> drafting = fits;
-            for (std::size_t i = 0; i < drafting.size(); ++i) {
-                if (!drafts(out.rows[i])) { drafting[i].state = runtime::QuantFitState::No; }
-            }
-            const auto drafted = runtime::largest_fitting_quant(candidates, drafting, ask);
-            if (drafted && drafted->tier <= out.pick->tier) {
-                out.plain_largest_index = out.pick->index;
-                out.pick                = drafted;
-            }
+    if (out.pick && inputs.ask.automatic && !quant_row_drafts(out.rows[out.pick->index])) {
+        std::vector<runtime::QuantFit> drafting = fits;
+        for (std::size_t i = 0; i < drafting.size(); ++i) {
+            if (!quant_row_drafts(out.rows[i])) { drafting[i].state = runtime::QuantFitState::No; }
+        }
+        const auto drafted = runtime::largest_fitting_quant(candidates, drafting, ask);
+        if (drafted && drafted->tier == out.pick->tier &&
+            drafted->target_context >= out.pick->target_context) {
+            out.plain_largest_index = out.pick->index;
+            out.pick                = drafted;
         }
     }
     // Each row's accuracy authority (choice::quant_authority), kept for the plan JSON
@@ -956,6 +956,9 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
                 out.trade = QuantPlan::Trade{.time_ratio = l.decision_seconds / best_scored.decision_seconds,
                                              .kld_delta  = l.accuracy.kld - best_scored.accuracy.kld};
             }
+            // The worth took the plain largest back (at its own choice, which drafts at the
+            // context it was scored at): no longer passed over.
+            if (out.plain_largest_index == *best) { out.plain_largest_index.reset(); }
             out.largest_index = out.pick->index;
             out.pick->index   = *best;
             out.by_worth      = true;
@@ -1083,7 +1086,7 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
                        ") on "
              : plan.plain_largest_index ? ": the largest that fits with speculation (" +
                                               plan.rows[*plan.plain_largest_index].listing.quant +
-                                              " fits only without it) on "
+                                              " would decode plainly) on "
                                         : ": the largest that fits on ") +
             where + " at " + context_words + " × " + stream_text;
         switch (k.tier) {

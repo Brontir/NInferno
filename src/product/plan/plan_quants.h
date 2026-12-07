@@ -346,6 +346,11 @@ using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::
 [[nodiscard]] PlannedSpeculation plan_model(const PlanSourceFacts& facts,
                                             const DryRunInputs& inputs);
 
+// Whether a quantization's row drafts at the asked streams (its planned speculation serves a
+// drafter at a depth above zero there): what the automatic pick keeps under --spec auto (#1437)
+// and what a start's cached quantization is held to.
+[[nodiscard]] bool quant_row_drafts(const QuantRow& row);
+
 // The rule's line ("<quant>: the largest that fits on this <device> (<N> GB) at <ctx> x <C>
 // streams, ..."), and the line when nothing fits (what fits instead, from the smallest
 // quantization's plan); fills plan.rule_code and plan.rule_params with the same as data.

@@ -1239,7 +1239,7 @@ void test_auto_quant_keeps_speculation() {
                   moved.rule_params["plain_largest"] == plain.listing.quant &&
                   moved.rule_params["quant"] == chosen.listing.quant,
               "the rule as data" + at + ": " + moved.rule_code);
-        check(line.find("fits only without it") != std::string::npos, "the rule line: " + line);
+        check(line.find("would decode plainly") != std::string::npos, "the rule line: " + line);
         // None drafts: the largest plain one stands.
         const pr::QuantPlan none =
             plan_at(streams, "auto", [](const pr::QuantListing&) { return nullptr; });
