@@ -16,9 +16,10 @@ namespace ninferno::serve {
 
 // The startup lines: "plan | rung k of N: ..." (INFO), and a WARNING when the rung is below what
 // the options ask for (an asked --max-context whose pool stepped below every slot's context, a
-// survival rung, the class reserve not kept, a rung the warm-up moved down, or the class reserve
-// alone keeping the rung above out, where the INFO line says so instead of a shortfall and the
-// warning names the override), naming the shortfall in GiB and what would get more.
+// survival rung, the class reserve not kept, or the class reserve alone keeping the rung above
+// out, where the INFO line says so instead of a shortfall and the warning names the override),
+// naming the shortfall in GiB and what would get more. A rung the warm-up moved down is named in
+// that warning, or alone on a second INFO line (the declared ladder at work, not a fault).
 [[nodiscard]] std::vector<OperationalRecord> render_plan(const ninferno::MemorySummary& memory,
                                                          bool context_explicit,
                                                          std::uint32_t max_concurrency);

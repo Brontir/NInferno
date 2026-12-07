@@ -1016,6 +1016,14 @@ int main() {
                 warned[1].message.find("class reserve is not kept") != std::string::npos &&
                 warned[1].message.find("from rung 16 down to rung 17") != std::string::npos,
             "a survival rung, a soft reserve or a warm-up move does not warn");
+        // A warm-up move alone: the declared ladder at work, named on INFO, not a warning.
+        ninferno::MemorySummary warm = memory;
+        warm.plan.selected_rung      = 16;
+        const auto informed          = render_plan(warm, false, 1);
+        failures +=
+            check(informed.size() == 2 && informed[1].severity == OperationalSeverity::Info &&
+                      informed[1].message.find("from rung 16 down to rung 17") != std::string::npos,
+                  "a warm-up move alone is not one INFO line");
         // The rung above fits without the desktop reserve: the INFO line says so instead of a
         // shortfall, and a warning names the reserve and the override.
         ninferno::MemorySummary limited      = memory;

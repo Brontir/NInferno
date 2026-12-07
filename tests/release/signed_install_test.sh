@@ -280,6 +280,21 @@ rm -rf "$home/ninferno-0.1.0-linux-x86_64"
 expect "0.1.0 installs again after the race" 0 "${I[@]}" NINFERNO_MANIFEST="$d1/latest.json" \
   NINFERNO_ARCHIVE="$d1/ninferno-linux-x86_64.tar.gz" sh "$work/install.sh"
 serves "after the raced reinstall" 0.1.0
+# A download into a log (stderr not a terminal): no progress bar, one line at the end. A stand-in
+# curl records its arguments and copies the archive to its -o path.
+mkdir -p "$work/curlrec"
+cat > "$work/curlrec/curl" << EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$work/curl.args"
+while [ \$# -gt 1 ]; do [ "\$1" = -o ] && out=\$2; shift; done
+cp "$d1/ninferno-linux-x86_64.tar.gz" "\$out"
+EOF
+chmod +x "$work/curlrec/curl"
+expect "0.1.0 downloads into a log" 0 "${I[@]}" PATH="$work/curlrec:$PATH" \
+  NINFERNO_MANIFEST="$d1/latest.json" sh "$work/install.sh"
+said "Downloaded ninferno-linux-x86_64.tar.gz"
+grep -q -- "-sS" "$work/curl.args" && ! grep -q -- "--progress-bar" "$work/curl.args" ||
+  fail "a download into a log drew the progress bar: $(cat "$work/curl.args")"
 
 # The version order is update_check.cpp's (tests/test_update_check.cpp has the same cases).
 eval "$(sed -n '/^version_newer() {$/,/^}$/p' "$REPO/tools/release/ninferno-update")"
@@ -548,5 +563,11 @@ expect "ninferno-start --list on a Pascal card" 1 env FAKE_GPU="GeForce GTX 1080
 said "is not supported: compute capability 6.1 is older"
 expect "ninferno-start --list on a supported card" 0 "$start/bin/ninferno-start" --list
 said "Qwen3 32B"
+# --help prints the usage (before any GPU check), an unknown option says so.
+expect "ninferno-start --help" 0 env FAKE_GPU="$gtx16" "$start/bin/ninferno-start" --help
+said "Usage: ninferno-start"
+said "--multi"
+expect "ninferno-start --bogus" 1 "$start/bin/ninferno-start" --bogus
+said "unknown option --bogus"
 
 [ "$failures" = 0 ] && echo "signed install: ok" || { echo "$failures failure(s)"; exit 1; }

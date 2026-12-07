@@ -21,6 +21,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace ninferno::product {
 
@@ -358,6 +359,10 @@ std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& ar
     if (!resolved.found()) {
         default_for_builtin_drafter(artifact_components(artifact),
                                     proposal_head_drafters(artifact), resolved);
+        // The built-in drafter's default serves: the missing manifest changes nothing to say.
+        if (resolved.found() && !resolved.missing_manifest.empty()) {
+            std::erase(resolved.notes, resolved.missing_manifest);
+        }
     }
     price_resolved_load(artifact, gpu, resolved);
     return resolved;

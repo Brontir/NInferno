@@ -57,6 +57,11 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, Devi
     }
     // (planned class, the class a rejected profile of it moved to).
     std::vector<std::pair<std::uint32_t, std::uint32_t>> moved;
+    // The rejected profiles, told in one line after the loop (a line each flooded a Qwen4 start
+    // with twenty), the first named.
+    std::size_t mismatched = 0;
+    std::size_t split_off  = 0;
+    std::string first_mismatch;
     const auto topology_of = [&](std::uint32_t topology_class) -> DecodeGraphTopology* {
         for (DecodeGraphTopology& topology : family.topologies) {
             if (topology.topology_class == topology_class) { return &topology; }
@@ -93,14 +98,15 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, Devi
                 }
                 sibling->installed_profile.reset();
             }
-            std::fprintf(stderr,
-                         "warning: %s CUDA Graph profile %zu (batch %u, frontiers %u..%u) does "
-                         "not match its topology class %u; %s\n",
-                         label, i, profile.batch_size, profile.min_execution_frontier,
-                         profile.max_execution_frontier, planned,
-                         placed ? "it shares a split-off executable"
-                                : "it gets an executable of its own");
+            if (mismatched++ == 0) {
+                first_mismatch = "profile " + std::to_string(i) + ": batch " +
+                                 std::to_string(profile.batch_size) + ", frontiers " +
+                                 std::to_string(profile.min_execution_frontier) + ".." +
+                                 std::to_string(profile.max_execution_frontier) + ", class " +
+                                 std::to_string(planned);
+            }
             if (placed) { continue; }
+            ++split_off;
             moved.emplace_back(planned, next_class);
             profile.topology_class = next_class++;
         }
@@ -114,6 +120,14 @@ void instantiate_graph_family(DecodeGraphFamily& family, const char* label, Devi
             topology.executable.instantiate(profile.definition);
         } catch (const GraphMemoryError& error) { throw CapacityError(error.what()); }
         topology.installed_profile = i;
+    }
+    if (mismatched != 0) {
+        // Served correctly, at the cost of the split-off executables' memory and instantiation;
+        // the plan merged kernel routes CUDA cannot update across and should be fixed.
+        std::fprintf(stderr,
+                     "warning: %s CUDA Graph: %zu of %zu profiles do not match their planned "
+                     "topology class (first %s); %zu split-off executable(s) serve them\n",
+                     label, mismatched, family.profiles.size(), first_mismatch.c_str(), split_off);
     }
 
     const auto install_and_upload = [&](DecodeGraphTopology& topology, std::size_t profile_index) {

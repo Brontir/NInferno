@@ -707,6 +707,9 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
     ResolvedSpeculation out;
     std::optional<SpeculationManifest> manifest;
     std::string unread; // why there is no manifest to read, when a local tune does not serve either
+    // A missing manifest is only worth a note when nothing else resolves a profile (the registry
+    // entry of the artifact's shape usually does): otherwise the start is unchanged by it.
+    std::string missing;
     {
         std::string why;
         manifest = read_manifest(manifest_path(artifact), &why);
@@ -718,9 +721,10 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
         } else if (!manifest && !std::filesystem::exists(manifest_path(artifact))) {
             // A converted model without its drafters attached (or attached beside another path
             // to the same file, such as a symlink): nothing names its registry entry.
-            unread = "no " + manifest_path(artifact).filename().string() +
-                     " beside the artifact: ninferno-convert --attach-drafters --target-artifact "
-                     "<artifact> --model-id <repo> writes it from the registry";
+            missing = "no " + manifest_path(artifact).filename().string() +
+                      " beside the artifact and no registry profile for its shape, so no "
+                      "speculation profile: ninferno-convert --attach-drafters --target-artifact "
+                      "<artifact> --model-id <repo> writes one from the registry";
         } else if (!manifest) {
             unread = why;
         }
@@ -792,6 +796,10 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
             return out;
         }
         resolve_entry_profile(*entry, components, gpu, out);
+    }
+    if (!out.found() && !missing.empty()) {
+        out.notes.push_back(missing);
+        out.missing_manifest = std::move(missing);
     }
     return out;
 }
