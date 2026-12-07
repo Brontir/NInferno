@@ -209,8 +209,8 @@ def command(r, concurrency, context=False):
     flags = r.get("flags") or ""
     if r.get("spec") not in ("none", "", None) and not (r["spec"] == "mtp" and builtin_mtp(r["model"])):
         parts.append("--with-drafters")
-    if r.get("spec") in ("none", "", None):
-        parts.append("--spec none")
+    if r.get("spec") in ("none", "", None) and re.search(r"--spec\s", flags):
+        parts.append("--spec none")  # measured with --spec none; an auto row that served plain stays auto
     elif r["spec"] != "auto" and r.get("draft_tokens") and re.search(r"--spec\s", flags):
         parts.append(f"--spec {r['spec']} --draft-tokens {r['draft_tokens']}")
         if "--lm-head-draft" in flags:
@@ -292,7 +292,7 @@ def hint(text):
     return ' "' + text.replace('"', "'") + '"'
 
 
-def cell(settings, url):
+def cell(settings, url, notes=None):
     """A matrix cell: "one stream / all streams", each number its own link to the run with its own
     title (what it was measured with), the slash plain text and the concurrency of the latter a
     superscript: [58.9] / [140<sup>8</sup>]."""
@@ -306,7 +306,7 @@ def cell(settings, url):
         mode = "" if s[3] == "fast" else f", --activations {s[3]}"
         title = f"{name}: {fmt(rec['value'])} tok/s{users}, {quant(s[0])}, {spec}{mode}, measured {day(rec)}"
         number = fmt(rec["value"]) + (f"<sup>{rec['concurrency']}</sup>" if name == "all streams" else "")
-        parts.append(f"[{number}]({url}{hint(title)})")
+        parts.append(f"[{number}]({url}{hint(title)})" + (notes.mark(rec.get("note")) if notes else ""))
     return " / ".join(parts)
 
 
@@ -326,15 +326,16 @@ def matrix(gpus, models, speed, base, readme_only=False):
         f"[{label(models[m])}]({base}models/{m}.md{hint(models[m]['family'] + ', ' + models[m]['params'])})"
         for m in cols) + " |",
              "|---|" + "---:|" * len(cols)]
+    notes = Notes()  # a measured row's own note (bench.jsonl "note"), as a footnote under the table
     for g in sort_present(gpus, present_g):
         if not any((g, m) in speed for m in cols):
             continue
         info = gpus[g]
         row = [gpu_short(g, info, base).replace("[", "[**", 1).replace("](", "**](", 1)]
         for m in cols:
-            row.append(cell(speed[(g, m)], f"{base}runs/{g}/{m}.md") if (g, m) in speed else "")
+            row.append(cell(speed[(g, m)], f"{base}runs/{g}/{m}.md", notes) if (g, m) in speed else "")
         lines.append("| " + " | ".join(row) + " |")
-    return lines, cols
+    return lines + notes.lines(), cols
 
 
 def stamp(recs, base):
