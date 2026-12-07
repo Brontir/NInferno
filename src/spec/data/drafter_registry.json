@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 329,
+  "version": 330,
   "published": "2026-12-07",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -4154,6 +4154,82 @@
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4070 Ti SUPER, built-in corpus, context 8192, NVIDIA GeForce RTX 4070 Ti SUPER, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:18:48Z",
           "revision": "c3ed5d520e96"
+        },
+        {
+          "applies_to": [
+            "unsloth/Qwen3.8-27B-GGUF"
+          ],
+          "default": {
+            "acceptance": 0.6194291437155733,
+            "config": "dflash2:3",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.3596825823476317,
+            "plain_tok_s": 28.277143521948947,
+            "speedup": 2.10578850921896,
+            "tok_s": 59.545683902055444,
+            "tokens_per_round": 2.8481075697211153
+          },
+          "gpu": "NVIDIA GeForce RTX 3060",
+          "gpu_class": "ga106",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact, NVIDIA GeForce RTX 3060, built-in corpus",
+          "measured_at": "2026-12-07",
+          "non_thinking": {
+            "acceptance": 0.6652173913043479,
+            "config": "dflash2:3",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.3596979690376316,
+            "plain_tok_s": 28.278875671627873,
+            "speedup": 2.1152291680206305,
+            "tok_s": 59.81630265945627,
+            "tokens_per_round": 2.9821862348178136
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.6194291437155733,
+              "config": "dflash2:3",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.3596825823476317,
+              "plain_tok_s": 28.277143521948947,
+              "speedup": 2.10578850921896,
+              "tok_s": 59.545683902055444,
+              "tokens_per_round": 2.8481075697211153
+            },
+            "non_thinking": {
+              "acceptance": 0.6652173913043479,
+              "config": "dflash2:3",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.3596979690376316,
+              "plain_tok_s": 28.278875671627873,
+              "speedup": 2.1152291680206305,
+              "tok_s": 59.81630265945627,
+              "tokens_per_round": 2.9821862348178136
+            },
+            "thinking": {
+              "acceptance": 0.5465166594547815,
+              "config": "dflash2:3",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.3593905929607017,
+              "plain_tok_s": 28.244272948561953,
+              "speedup": 1.9413615025012274,
+              "tok_s": 54.832344168475004,
+              "tokens_per_round": 2.6338939197930142
+            }
+          },
+          "source": "spec-tune 2026-12-07T16:01:07Z (ninferno-spec-1, 746 s)",
+          "thinking": {
+            "acceptance": 0.5465166594547815,
+            "config": "dflash2:3",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.3593905929607017,
+            "plain_tok_s": 28.244272948561953,
+            "speedup": 1.9413615025012274,
+            "tok_s": 54.832344168475004,
+            "tokens_per_round": 2.6338939197930142
+          },
+          "requires": [
+            "dflash2"
+          ],
+          "revision": "5a1b040af77a"
         },
         {
           "applies_to": [],
