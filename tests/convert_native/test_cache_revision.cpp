@@ -20,6 +20,7 @@
 #include "gguf_writer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cctype>
 #include <filesystem>
@@ -82,6 +83,119 @@ void gguf_of(const std::filesystem::path& path, const std::string& architecture)
     std::ofstream(path, std::ios::binary)
         .write(reinterpret_cast<const char*>(bytes.data()),
                static_cast<std::streamsize>(bytes.size()));
+}
+
+// #1433: the sidecars of an artifact that is gone (a user or a disk clean-up removed the
+// .ninferno) are removed, exactly those of that one output, so the conversion runs again; a real
+// artifact, a resumable conversion or a live writer keeps them.
+void orphan_sidecars(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    using ninferno::convert::remove_orphan_sidecars;
+    fs::remove_all(dir);
+    fs::create_directories(dir / "target-resources");
+    const auto touch    = [&](const std::string& name) { std::ofstream(dir / name) << "x"; };
+    const auto there    = [&](const std::string& name) { return fs::exists(dir / name); };
+    const std::string a = "d.dflash_published.q8.ninferno";
+    const std::vector<std::string> sidecars = {
+        ".conversion.json", ".options",  ".options-id",       ".snapshot-resources",
+        ".revision",        ".source",   ".speculation.json", ".spec_profile.json",
+        ".part-0001",       ".part-0002"};
+    // The issue's state: no artifact, its report, options and the drafters' target-resources/.
+    for (const auto& s : sidecars) { touch(a + s); }
+    // Not its sidecars: another output's, a name that only starts like one, a user's file.
+    const std::vector<std::string> others = {"d.dflash_published.q8.ninferno2.options",
+                                             "e.ninferno.options",
+                                             "d.dflash_published.q8.ninferno.bak",
+                                             "d.dflash_published.q8.ninferno.part-x1",
+                                             "e.ninferno",
+                                             "target-resources/tokenizer.json"};
+    for (const auto& other : others) { touch(other); }
+    auto removed = remove_orphan_sidecars(dir / a);
+    check(removed.size() == sidecars.size(), "every sidecar of the missing artifact is removed (" +
+                                                 std::to_string(removed.size()) + ")");
+    check(std::none_of(sidecars.begin(), sidecars.end(),
+                       [&](const std::string& s) { return there(a + s); }),
+          "none of them is left");
+    check(std::all_of(others.begin(), others.end(), there),
+          "nothing else in the directory is touched");
+
+    // A partial set (a clean-up that took the artifact and its report): the rest goes too.
+    touch(a + ".options");
+    touch(a + ".revision");
+    removed = remove_orphan_sidecars(dir / a);
+    check(removed == std::vector<std::string>{a + ".options", a + ".revision"},
+          "a partial set of sidecars is removed");
+    check(remove_orphan_sidecars(dir / a).empty(), "and nothing is left to remove after");
+
+    // A complete artifact keeps everything: the conversion still refuses to write over it.
+    touch(a);
+    touch(a + ".conversion.json");
+    touch(a + ".options");
+    check(remove_orphan_sidecars(dir / a).empty() && there(a) && there(a + ".conversion.json") &&
+              there(a + ".options"),
+          "a present artifact keeps its sidecars");
+    fs::remove(dir / a);
+
+    // A complete artifact split in parts keeps its parts and sidecars.
+    touch(a);
+    touch(a + ".part-0001");
+    check(remove_orphan_sidecars(dir / a).empty() && there(a + ".part-0001") &&
+              there(a + ".conversion.json"),
+          "a present artifact keeps its parts");
+    fs::remove(dir / a);
+    fs::remove(dir / (a + ".part-0001"));
+
+    // A --consume-source conversion's journal or a named partial file resumes it: left alone.
+    for (const char* resumable : {".journal", ".partial"}) {
+        touch(a + resumable);
+        check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json") &&
+                  there(a + resumable),
+              std::string("a resumable conversion's files are kept (") + resumable + ")");
+        fs::remove(dir / (a + resumable));
+    }
+    // The inputs a --consume-source run records before its journal are never taken as stale.
+    touch(a + ".journal.inputs");
+    removed = remove_orphan_sidecars(dir / a);
+    check(removed.size() == 2 && there(a + ".journal.inputs"),
+          "a consume run's recorded inputs are kept");
+    fs::remove(dir / (a + ".journal.inputs"));
+
+    // A writer creating it (or a part of it) now holds its temporary locked: nothing is touched
+    // under it, however old the temporary.
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(2);
+    for (const std::string temporary :
+         {"." + a + ".Ab12Cd.tmp", "." + a + ".part-0001.Ef34Gh.tmp"}) {
+        touch(a + ".conversion.json");
+        touch(temporary);
+        fs::last_write_time(dir / temporary, old);
+        const int fd = ninferno::sys::open(dir / temporary, O_RDONLY | O_CLOEXEC);
+        check(fd >= 0 && ninferno::sys::lock(fd, true) == 0, "the temporary is locked");
+        check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json"),
+              "a live writer's output keeps its files (" + temporary + ")");
+        if (fd >= 0) { ninferno::sys::close(fd); }
+        // Released and old (the writer died): the report is stale again; the temporary is the
+        // writer's own to sweep (ArtifactWriter::remove_stale_temporaries).
+        removed = remove_orphan_sidecars(dir / a);
+        check(removed == std::vector<std::string>{a + ".conversion.json"} && there(temporary),
+              "once released the sidecars go, the temporary stays (" + temporary + ")");
+        fs::remove(dir / temporary);
+    }
+    // An unlocked temporary written within the hour (a writer on a file system without locks).
+    touch(a + ".conversion.json");
+    touch("." + a + ".Ij56Kl.tmp");
+    check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json"),
+          "a young unlocked temporary keeps the files");
+    fs::remove(dir / ("." + a + ".Ij56Kl.tmp"));
+
+    // A symlinked artifact whose target is not there now (a drive not mounted) is not gone.
+    std::error_code link_error;
+    fs::create_symlink(dir / "elsewhere" / a, dir / a, link_error);
+    if (!link_error) {
+        check(remove_orphan_sidecars(dir / a).empty() && there(a + ".conversion.json"),
+              "a dangling symlink artifact keeps its sidecars");
+        fs::remove(dir / a);
+    }
+    fs::remove_all(dir);
 }
 
 } // namespace
@@ -523,6 +637,8 @@ int main() {
         }
         fs::remove_all(root);
     }
+    orphan_sidecars(fs::temp_directory_path() /
+                    ("ninferno_orphan_sidecars_" + std::to_string(ninferno::sys::pid())));
     if (failures == 0) { std::cout << "cache revision: all checks passed\n"; }
     return failures == 0 ? 0 : 1;
 }

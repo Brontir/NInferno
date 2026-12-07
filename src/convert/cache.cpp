@@ -400,17 +400,23 @@ std::set<std::filesystem::path> manifest_drafter_files(const std::filesystem::pa
     return out;
 }
 
+namespace {
+
+// Whether another holder keeps `file` locked (a live writer's temporary, a held .convert.lock).
+bool held(const std::filesystem::path& file) {
+    const int fd = sys::open(file, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { return false; }
+    const bool busy = sys::lock(fd, false) != 0 && errno == EWOULDBLOCK;
+    sys::close(fd);
+    return busy;
+}
+
+} // namespace
+
 bool conversion_in_progress(const std::filesystem::path& directory) {
     namespace fs          = std::filesystem;
     constexpr auto kYoung = std::chrono::hours(1); // as ArtifactWriter::kStaleAge
     std::error_code ec;
-    const auto held = [&](const fs::path& file) {
-        const int fd = sys::open(file, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) { return false; }
-        const bool busy = sys::lock(fd, false) != 0 && errno == EWOULDBLOCK;
-        sys::close(fd);
-        return busy;
-    };
     for (auto it = fs::recursive_directory_iterator(directory, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         std::error_code e;
@@ -438,6 +444,58 @@ void remove_artifact(const std::filesystem::path& artifact) {
         const auto name = entry.path().filename().string();
         if (name == prefix || name.rfind(prefix + ".", 0) == 0) { fs::remove(entry.path(), ec); }
     }
+}
+
+std::vector<std::string> remove_orphan_sidecars(const std::filesystem::path& artifact) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    // Gone, not merely unreadable: a symlink (to a drive not mounted now) counts as there.
+    if (fs::symlink_status(artifact, ec).type() != fs::file_type::not_found) { return {}; }
+    const auto base = artifact.string();
+    // A conversion that resumes from them (--consume-source's journal, a named partial file).
+    for (const char* resumable : {".journal", ".partial"}) {
+        if (fs::exists(base + resumable, ec)) { return {}; }
+    }
+    const auto dir  = artifact.parent_path().empty() ? fs::path(".") : artifact.parent_path();
+    const auto name = artifact.filename().string();
+    // Every file a conversion writes beside its artifact (convert, acquire, drafters, spec). Not
+    // .journal.inputs: a --consume-source run writes it before its journal, and a fresh run
+    // writes it anew.
+    static constexpr const char* kSidecars[] = {
+        ".conversion.json", ".options", ".options-id",       ".snapshot-resources",
+        ".revision",        ".source",  ".speculation.json", ".spec_profile.json"};
+    const auto part_of = [&](const std::string& file) { // <name>.part-<digits>, the split files
+        const std::string prefix = name + ".part-";
+        return file.size() > prefix.size() && file.starts_with(prefix) &&
+               std::all_of(file.begin() + static_cast<std::ptrdiff_t>(prefix.size()), file.end(),
+                           [](char c) { return c >= '0' && c <= '9'; });
+    };
+    std::vector<fs::path> stale;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        std::error_code e;
+        if (!entry.is_regular_file(e) || entry.is_symlink(e)) { continue; }
+        const auto file = entry.path().filename().string();
+        // A writer creating this artifact or a part of it now (its hidden ".<name>....tmp") owns
+        // what is there: nothing is touched under it. By conversion_in_progress's rule: locked,
+        // or written within the hour (a writer on a file system without locks).
+        if (file.starts_with("." + name + ".") && file.ends_with(".tmp")) {
+            const auto written = fs::last_write_time(entry.path(), e);
+            if (held(entry.path()) || e ||
+                fs::file_time_type::clock::now() - written < std::chrono::hours(1)) {
+                return {};
+            }
+        }
+        const bool sidecar = std::any_of(std::begin(kSidecars), std::end(kSidecars),
+                                         [&](const char* s) { return file == name + s; });
+        if (sidecar || part_of(file)) { stale.push_back(entry.path()); }
+    }
+    std::vector<std::string> removed;
+    for (const auto& path : stale) {
+        std::error_code e;
+        if (fs::remove(path, e)) { removed.push_back(path.filename().string()); }
+    }
+    std::sort(removed.begin(), removed.end());
+    return removed;
 }
 
 namespace {
