@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 329,
+  "version": 330,
   "published": "2026-12-07",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -767,7 +767,7 @@
           "gpu": "Quadro GV100",
           "gpu_class": "gv100",
           "measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), Quadro GV100, built-in corpus",
-          "measured_at": "2026-10-28",
+          "measured_at": "2026-12-07",
           "non_thinking": {
             "acceptance": 0.6747776033490319,
             "config": "mtp:3",
@@ -824,15 +824,15 @@
           "load": [
             {
               "depth": 1,
-              "lanes": 2
+              "lanes": 3
             },
             {
-              "depth": 0,
+              "depth": 3,
               "lanes": 5
             }
           ],
-          "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-27T21:28:41Z",
-          "revision": "cb561f63bca4"
+          "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T05:32:29Z",
+          "revision": "90607768fcb6"
         },
         {
           "applies_to": [],
@@ -1680,7 +1680,7 @@
           "gpu": "Quadro GV100",
           "gpu_class": "gv100",
           "measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), Quadro GV100, built-in corpus",
-          "measured_at": "2026-10-28",
+          "measured_at": "2026-12-07",
           "non_thinking": {
             "acceptance": 0.6904699396166973,
             "config": "mtp:3",
@@ -1736,16 +1736,16 @@
           },
           "load": [
             {
-              "depth": 1,
-              "lanes": 3
+              "depth": 3,
+              "lanes": 2
             },
             {
-              "depth": 0,
-              "lanes": 5
+              "depth": 1,
+              "lanes": 3
             }
           ],
-          "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-27T23:07:47Z",
-          "revision": "05a73f6352a5"
+          "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T06:05:23Z",
+          "revision": "b07a11d70a4f"
         },
         {
           "applies_to": [],
@@ -4156,6 +4156,49 @@
           "revision": "c3ed5d520e96"
         },
         {
+          "gpu_class": "gv100",
+          "gpu": "Quadro GV100",
+          "applies_to": [],
+          "measured_on": "choices: the registry pair unsloth/Qwen3.8-27B-GGUF@4ca720788d1e01f1bff70c033e0d0028fd02e502 UD-Q4_K_S on gb203:70sm's, without its speeds (spec-tune 2026-10-25T15:41:49Z, max context 4096, prefill chunk 1024, KV bf16, greedy, wait spin); load measured here",
+          "measured_at": "2026-12-07",
+          "source": "the registry pair unsloth/Qwen3.8-27B-GGUF@4ca720788d1e01f1bff70c033e0d0028fd02e502 UD-Q4_K_S on gb203:70sm",
+          "floors_from": "the registry pair unsloth/Qwen3.8-27B-GGUF@4ca720788d1e01f1bff70c033e0d0028fd02e502 UD-Q4_K_S on gb203:70sm",
+          "requires": [
+            "mtp"
+          ],
+          "default": {
+            "config": "mtp:3",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.4175796177792073
+          },
+          "non_thinking": {
+            "config": "mtp:3",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.424880876300945
+          },
+          "thinking": {
+            "config": "mtp:5",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.706447130442093
+          },
+          "load": [
+            {
+              "depth": 3,
+              "lanes": 2
+            },
+            {
+              "depth": 1,
+              "lanes": 3
+            },
+            {
+              "depth": 0,
+              "lanes": 5
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T05:25:00Z",
+          "revision": "e7c80408f651"
+        },
+        {
           "applies_to": [],
           "default": {
             "acceptance": 0.5108021144564467,
@@ -4602,6 +4645,45 @@
           ],
           "load_measured_on": "Qwen4-35B-A3B UD-IQ3_XXS GGUF (unsloth) + RadixArk DFlash2 (q8), NVIDIA GeForce RTX 3090, built-in corpus, context 8192, spec-tune --load at spec/qwen4-profile 5d3b5286a (MTP with the ranked draft head) 2026-12-04, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-04T15:39:28Z",
           "revision": "b800dc9ab387"
+        },
+        {
+          "gpu_class": "gv100",
+          "gpu": "Quadro GV100",
+          "applies_to": [],
+          "measured_on": "choices: the * fallback's, without its speeds (fallback for unmeasured GPUs: the shallowest choices within 2% of the best measured on NVIDIA GeForce RTX 4090 (ad102), Qwen4-35B-A3B UD-IQ3_XXS GGUF (unsloth), its MTP block with the ranked draft head (65536 rows, #1364), NVIDIA GeForce RTX 4090, BF16 KV, context 4096, greedy, built-in corpus (8 prompts x 4 families), spec-tune 2026-12-04 at feat/qwen4-draft-head e302c9f3b, selected at spec/qwen4-profile 5d3b5286a. For every artifact of the model on ad102 (applies_to empty)); load measured here",
+          "measured_at": "2026-12-07",
+          "source": "spec-tune 2026-12-04T15:14:31Z (ninferno-spec-1, 325 s)",
+          "floors_from": "the * fallback",
+          "requires": [
+            "mtp"
+          ],
+          "default": {
+            "config": "mtp:2+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.473120996058931
+          },
+          "non_thinking": {
+            "config": "mtp:2+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.4739958302296787
+          },
+          "thinking": {
+            "config": "mtp:2+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.456507368139093
+          },
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            },
+            {
+              "depth": 0,
+              "lanes": 3
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen4-35B-A3B-GGUF --quant UD-Q4_K_M, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T06:36:17Z",
+          "revision": "864d1153c875"
         },
         {
           "gpu_class": "*",
@@ -6277,6 +6359,45 @@
             "mtp"
           ],
           "revision": "3f103bb9cca2"
+        },
+        {
+          "gpu_class": "gv100",
+          "gpu": "Quadro GV100",
+          "applies_to": [],
+          "measured_on": "choices: the registry pair unsloth/Qwen3.5-9B-GGUF@3885219b6810b007914f3a7950a8d1b469d598a5 Q4_K_M on gv100:80sm's, without its speeds (spec-tune 2026-10-28T14:19:35Z, max context 4096, prefill chunk 1024, KV bf16, greedy, wait spin); load measured here",
+          "measured_at": "2026-12-07",
+          "source": "the registry pair unsloth/Qwen3.5-9B-GGUF@3885219b6810b007914f3a7950a8d1b469d598a5 Q4_K_M on gv100:80sm",
+          "floors_from": "the registry pair unsloth/Qwen3.5-9B-GGUF@3885219b6810b007914f3a7950a8d1b469d598a5 Q4_K_M on gv100:80sm",
+          "requires": [
+            "dflash"
+          ],
+          "default": {
+            "config": "dflash:7",
+            "drafter": "dflash",
+            "floor_tokens_per_round": 1.9889550670881977
+          },
+          "non_thinking": {
+            "config": "dflash:7",
+            "drafter": "dflash",
+            "floor_tokens_per_round": 1.990092195067099
+          },
+          "thinking": {
+            "config": "dflash:7",
+            "drafter": "dflash",
+            "floor_tokens_per_round": 1.9674514969583419
+          },
+          "load": [
+            {
+              "depth": 3,
+              "lanes": 2
+            },
+            {
+              "depth": 0,
+              "lanes": 5
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T06:18:10Z",
+          "revision": "ce2d2dcc4ef8"
         },
         {
           "gpu_class": "*",
@@ -8699,6 +8820,42 @@
           ],
           "load_measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:04:18Z",
           "revision": "d1dc7fcb6164"
+        },
+        {
+          "gpu_class": "gv100",
+          "gpu": "Quadro GV100",
+          "applies_to": [],
+          "measured_on": "choices: the ga102 profile (NVIDIA GeForce RTX 3090)'s, without its speeds (unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus); load measured here",
+          "measured_at": "2026-12-07",
+          "source": "spec-tune 2026-12-03T11:03:24Z (ninferno-spec-1, 127 s)",
+          "floors_from": "the ga102 profile (NVIDIA GeForce RTX 3090)",
+          "default": {
+            "config": "mtp:2",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.7716434325948682
+          },
+          "non_thinking": {
+            "config": "mtp:2",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.7709667455172544
+          },
+          "thinking": {
+            "config": "mtp:3",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 2.113638707642438
+          },
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            },
+            {
+              "depth": 0,
+              "lanes": 3
+            }
+          ],
+          "load_measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T06:27:27Z",
+          "revision": "d43197b89280"
         }
       ],
       "evidence": "RTX 5090 (gb202) and RTX 4090 (ad102) 2026-09-28: the NemotronH MTP head (bartowski's mtp-*.gguf, converted by nemotron_h_mtp_published) drafting for the nemotron_h engine through a separate drafter artifact. mtp:2 on both GPUs: on the RTX 4090 K=2 is the fastest at C=1 (329.1 tok/s, K=3 327.8, K=4/5 lose); on the RTX 5090 K=3 decodes 1.5 % faster at C=1 (405.8 against 399.8, 0.25 % slower in an earlier run) but loses at C=4 (735.1 against 742.2 aggregate), so the choice stays K=2 (acceptance 66.2 %, 2.32 tokens per round). The Q4_0 head accepts about what the Q8_0 head does (RTX 4090, K=2: 67.8 % against 68.7 %) and runs 2 % faster (329.1 against 323.0 tok/s) at half the memory (0.77 against 1.46 GB), so the Q4_0 file is the one fetched. The watchdog floor is left at the default: on the earlier, 53-layer RTX 5090 target (below) a floor measured at C=1 (1.81 tokens per round) tripped requests at 58-66 % acceptance that then rode speculative batches as plain rows (C=2 516 against 585 tok/s). The gb202 target is unsloth's UD-Q4_K_XL converted with the trunk mapper that leaves out the MTP block the GGUF folds into block_count (nemotron_h_moe/2; before it the target had a 53rd, attention layer after the trunk, and a target of 53 layers now takes no drafter): 52 layers whose kinds equal the HF config's layers_block_type; greedy under --activations exact against llama.cpp on the same GGUF, 4 raw prompts x 64 tokens: two identical, two diverging at near-ties (prompt 2 at token 34: llama.cpp ' sky' over ' sun' by 0.090 nats, ninferno ' sun' over ' sky' by 0.11-0.14; prompt 3 at token 9: '9' / '6' within 0.0005 nats in llama.cpp, which picks either by device, 0.07-0.12 in ninferno); bartowski's Q4_0 on the RTX 4090 diverges from llama.cpp at near-ties as well (prompts 0, 1, 3 at gaps of 0.018-0.030 nats in llama.cpp; ninferno's top two there are the same pair, 0.23-0.25, 0.01-0.07 and 0.02-0.05 nats apart). Both repositories match by repository; the entry's geometry is the HF config's (52 layers). ninferno-serve with the table, C=1/2/4/8 aggregate tok/s (plain / --spec-load none / table): RTX 5090 UD-Q4_K_XL 312/401/402, 437/596/582, 640/737/758, 785/913/918; RTX 4090 Q4_0 239/330/326, 363/491/481, 537/644/637, 659/777/772"

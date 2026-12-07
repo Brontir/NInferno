@@ -812,9 +812,11 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         // at its storages and (--spec auto) its drafter (plan_at_choice), the probes of its own
         // context among them: as the plan of that quantization named shows it.
         std::optional<ServedChoice> served;
-        if (row.candidate.supported && (inputs.pins.activations || inputs.pins.kv)) {
-            // A pin the model does not run (--activations, --kv-dtype): the start refuses it; the
-            // row's plan says so (refused, not a fit at a setting that never runs).
+        if (row.candidate.supported &&
+            (inputs.pins.activations || inputs.pins.kv || !inputs.ask.automatic)) {
+            // A pin the model does not run (--activations, --kv-dtype, an explicit --spec): the
+            // start refuses it; the row's plan says so (refused, not a fit at a setting that never
+            // runs).
             const PlanSourceFacts facts = row_facts(shape, row);
             if (const PinRefusal refusal = pin_refusal(facts, inputs); !refusal.code.empty()) {
                 row.candidate.supported = false;

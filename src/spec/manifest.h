@@ -78,6 +78,9 @@ struct ResolvedSpeculation {
     // Drafter name -> artifact path (separate drafters) or "component:<name>" (inside the target).
     std::map<std::string, std::string> drafters;
     std::vector<std::string> notes; // why a source was passed over
+    // The note on a missing manifest, in `notes` only when nothing resolved a profile; a caller
+    // that resolves a default after all (the built-in drafter's) drops it from `notes`.
+    std::string missing_manifest;
     std::string fallback = "none";
     // Where the profile came from, as data: "own" (this GPU's class, or a local tune), "similar"
     // (another GPU's standing in), "generic" (the "*" profile), "builtin" (the built-in

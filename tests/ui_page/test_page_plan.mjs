@@ -350,7 +350,7 @@ eq(H.planRowState(H.planRowOf(doc, "Q4_K_M"), ask4, RU).ctxOut, "Авто → 48
 eq(H.planRowState(H.planRowOf(doc, "Q4_K_M"), ask4, EN).ctxOut, "Auto → 48K each", "EN own box");
 eq(H.planRowState(H.planRowOf(doc, "Q8_0"), ask4, RU).label, "Влезает, но рабочий стол может подтормаживать", "RU desktop label");
 eq(H.planRowState(H.planRowOf(doc, "UD-Q8_K_XL"), ask4, RU).warn, "По расчёту не влезает; запуск может не стартовать", "RU no warning");
-eq(H.planRowState(H.planRowOf(doc, "UD-IQ2_M"), ask4, EN).lowTip, "⚠ quality drops below 3 bits", "EN low quality");
+eq(H.planRowState(H.planRowOf(doc, "UD-IQ2_M"), ask4, EN).lowTip, "⚠︎ quality drops below 3 bits", "EN low quality");
 // The words that changed meaning: Auto is "each its own at least 32K", the streams do not promise own caches.
 ok(T.en.ctxAutoTip.includes("32K") && T.ru.ctxAutoTip.includes("32K"), "ctxAutoTip names the 32K target");
 ok(!/each takes its own cache/.test(T.en.parTip) && !/у каждого свой кеш/.test(T.ru.parTip) && !/у кожного свій кеш/.test(T.uk.parTip),
