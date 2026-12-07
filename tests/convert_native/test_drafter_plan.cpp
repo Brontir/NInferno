@@ -807,7 +807,13 @@ void automatic_drafter_missing() {
     cv::PlannedDrafter fine;
     fine.decl.name = "mtp";
     fine.status    = "embedded";
-    plan.drafters  = {fine, missing, disk, nowhere, odd, lacking};
+    // #1433: a conversion that failed names its file and how to have it converted anew.
+    cv::PlannedDrafter converting;
+    converting.decl.name         = "dflash.q8";
+    converting.decl.repo         = "z-lab/gpt-oss-20b-DFlash";
+    converting.status            = "failed: conversion output already exists: /c/d.q8.ninferno";
+    converting.conversion_output = "/c/d.q8.ninferno";
+    plan.drafters                = {fine, missing, disk, nowhere, odd, lacking, converting};
 
     std::vector<std::string> lines;
     cv::AcquireOptions options;
@@ -828,8 +834,8 @@ void automatic_drafter_missing() {
     } catch (const std::exception& error) {
         expect(false, "the automatic choice's missing drafter threw", error.what());
     }
-    expect(lines.size() == 5, "one warning per drafter left out", std::to_string(lines.size()));
-    if (lines.size() == 5) {
+    expect(lines.size() == 6, "one warning per drafter left out", std::to_string(lines.size()));
+    if (lines.size() == 6) {
         const auto has = [&](const std::string& line, const std::string& part) {
             return line.find(part) != std::string::npos;
         };
@@ -843,12 +849,19 @@ void automatic_drafter_missing() {
         expect(has(lines[1], "needs 3.1 GiB") && !has(lines[1], "hf download") &&
                    !has(lines[1], "REPO_ID"),
                "a full disk gets no download advice", lines[1]);
+        expect(!has(lines[1], "converted anew"), "nor conversion advice when none ran", lines[1]);
         expect(!has(lines[2], "hf download") && !has(lines[2], "REPO_ID"),
                "no repository: no download advice", lines[2]);
         expect(has(lines[3], "incompatible") && !has(lines[3], "hf download"),
                "an incompatible drafter gets no download advice", lines[3]);
         expect(has(lines[4], "drafter lacking") && has(lines[4], "not in the artifact"),
                "a companion the artifact lacks is warned of too", lines[4]);
+        expect(line_starts_warning(lines[5]) && has(lines[5], "drafter dflash.q8") &&
+                   has(lines[5], "already exists") &&
+                   has(lines[5], "Its conversion to /c/d.q8.ninferno failed") &&
+                   has(lines[5], "d.q8.ninferno.*") && has(lines[5], "convert it anew") &&
+                   !has(lines[5], "hf download") && has(lines[5], "speculative decoding off"),
+               "a failed conversion's warning names the file, the cause and the cure", lines[5]);
     }
 
     // Required by the selected backend, not by the flag: the error says so and offers the ways

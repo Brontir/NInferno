@@ -1874,6 +1874,15 @@ ConvertResult convert(const ConvertOptions& requested) {
     // pipeline.convert
     const auto output      = py_path_str(options.out.string());
     const auto report_path = output + ".conversion.json";
+    // Sidecars whose artifact is gone (deleted by hand, a disk clean-up) describe nothing: removed,
+    // so the conversion runs; a real artifact still refuses it (#1433).
+    if (const auto stale = remove_orphan_sidecars(options.out); !stale.empty()) {
+        std::string names;
+        for (const auto& name : stale) { names += (names.empty() ? "" : ", ") + name; }
+        log("removed " + std::to_string(stale.size()) + " leftover file" +
+            (stale.size() == 1 ? "" : "s") + " of " + output + ", which is no longer there (" +
+            names + "): converting it anew");
+    }
     if (std::filesystem::exists(output) || std::filesystem::exists(report_path)) {
         throw std::runtime_error("conversion output already exists: " + output + " or " +
                                  report_path);

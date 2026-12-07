@@ -334,9 +334,11 @@ struct FetchAdvice {
 // The model is served without drafters it attached nothing of. Under Attach (the automatic
 // choice drafts, the user gave no flag) this is a warning that says what it costs, and, when
 // `advice` is given (the drafter's fetch failed, so a download or a network cures it), how to get
-// the drafter; otherwise a plain line, as a checkpoint's drafters always were.
+// the drafter, or, when `converting` names the file a failed conversion was writing, how to have
+// it converted anew; otherwise a plain line, as a checkpoint's drafters always were.
 void not_attached(const AcquireOptions& options, const std::string& what, std::string why,
-                  bool plural, const FetchAdvice* advice = nullptr) {
+                  bool plural, const FetchAdvice* advice = nullptr,
+                  const std::string& converting = std::string()) {
     while (!why.empty() && (why.back() == '.' || why.back() == ' ')) { why.pop_back(); }
     if (options.drafters != Drafters::Attach) {
         say(options, what + ": " + why);
@@ -353,6 +355,14 @@ void not_attached(const AcquireOptions& options, const std::string& what, std::s
         if (!advice->revision.empty()) { line += " --revision " + advice->revision; }
         if (!advice->gguf.empty()) { line += " --include \"" + advice->gguf + "*\""; }
         line += ".";
+    } else if (!converting.empty()) {
+        // A conversion error: what is in the way is that file or what lies beside it.
+        line += " Its conversion to " + converting +
+                " failed: free disk space if it ran short, remove that file and the files beside "
+                "it named " +
+                fs::path(converting).filename().string() +
+                ".* if any are left, and start again to convert it anew (--with-drafters stops "
+                "the start on this error instead).";
     }
     say(options, line);
 }
@@ -390,7 +400,7 @@ void require_drafters(const DrafterPlan& plan, const AcquireOptions& options) {
         // conversion error or a drafter that does not fit the model is not.
         const FetchAdvice advice{d.decl.repo, d.decl.revision, d.decl.gguf};
         not_attached(options, "drafter " + d.decl.name, d.status, false,
-                     d.fetch_failed ? &advice : nullptr);
+                     d.fetch_failed ? &advice : nullptr, d.conversion_output);
     }
 }
 
