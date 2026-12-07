@@ -73,10 +73,22 @@ def readme_first(rows):
     return {(r.get("recipe"), (r.get("flags") or "").strip()) for r in best.values()}
 
 
+def gpu_name(rows, part):
+    """The one GPU name `part` selects: a name equal to it, else the only name containing it. "RTX 4070 Ti"
+    is in both "NVIDIA GeForce RTX 4070 Ti" and "... RTX 4070 Ti SUPER": that is ambiguous, not both."""
+    names = sorted({n for r in rows if part in (n := r.get("machine", {}).get("gpu_name") or "")})
+    if part in names:
+        return part
+    if len(names) > 1:
+        sys.exit(f"perf_refresh.py: {part!r} names several GPUs; pass one of: " + "; ".join(names))
+    return names[0] if names else None
+
+
 def plan(args):
     rows = [r for r in load(args.jsonl)
-            if r.get("metric") in SPEED and (r.get("engine") or "ninferno") == "ninferno"
-            and args.gpu in (r.get("machine", {}).get("gpu_name") or "")]
+            if r.get("metric") in SPEED and (r.get("engine") or "ninferno") == "ninferno"]
+    name = gpu_name(rows, args.gpu)
+    rows = [r for r in rows if name and r.get("machine", {}).get("gpu_name") == name]
     if not rows:
         sys.exit(f"perf_refresh.py: no speed rows for a GPU named like {args.gpu!r}")
     groups = OrderedDict()
@@ -173,7 +185,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("plan")
-    p.add_argument("--gpu", required=True, help="a part of nvidia-smi's GPU name, e.g. 'RTX 5090'")
+    p.add_argument("--gpu", required=True, help="nvidia-smi's GPU name or a part of it that names one GPU, e.g. 'RTX 5090'")
     p.add_argument("--jsonl", default=str(ROOT / "docs/performance/data/bench.jsonl"))
     p.add_argument("--serve", default="ninferno-serve")
     p.add_argument("--port", type=int, default=8080)
