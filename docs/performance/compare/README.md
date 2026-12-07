@@ -10,6 +10,8 @@
 
 7021 comparisons (one engine against NInferno in one measurement).
 
+Out of the box, NInferno drafting (its default) against engines without speculation (theirs): [every pair](out-of-the-box.md), the project README's first table.
+
 ## Summary
 
 Each cell: the median ratio over all comparisons of that measurement, the lowest and highest, and how many NInferno wins of all.
