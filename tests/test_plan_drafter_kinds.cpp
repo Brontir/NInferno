@@ -469,10 +469,11 @@ void test_pool_rule_lab_runs() {
 
 namespace {
 
-// #1330: the 27B's published gb203 profile drafts mtp:3+head by default and for non-thinking
-// requests, dflash2:7 for thinking ones. At the default thinking flag the drafter axis offers the
-// MTP too (subject_of_mode runs MTP's default where a choice is another drafter's), so the choice
-// can weigh it on a 16 GB card where DFlash2 does not fit.
+// #1330: the 27B's published ad103 profile (RTX 4070 Ti SUPER) drafts mtp:3+head by default and
+// for non-thinking requests, dflash2:7 for thinking ones. At the default thinking flag the drafter
+// axis offers the MTP too (subject_of_mode runs MTP's default where a choice is another drafter's),
+// so the choice can weigh it on a 16 GB card where DFlash2 does not fit. (The gb203:70sm profile
+// this case read first thinks with mtp:3+head since #1367's chat-like corpus: no longer mixed.)
 void test_mixed_published_profile_offers_each_drafter() {
     pr::PlanSourceFacts facts;
     facts.model.model_type        = "qwen3_5_text";
@@ -483,7 +484,7 @@ void test_mixed_published_profile_offers_each_drafter() {
     facts.shape.vocab_size        = 248320;
     facts.shape.builtin_mtp       = true;
     const spec::GpuKey gpu        = pr::gpu_key_of(pr::plan_device_of_stats(
-        "NVIDIA GeForce RTX 5070 Ti", 16ULL << 30, 12, 0, false, 0x2C05, 70));
+        "NVIDIA GeForce RTX 4070 Ti SUPER", 16ULL << 30, 8, 9, false, 0x2705, 66));
     const pr::SpeculationSubject subject =
         pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
                                               .facts         = facts,
@@ -493,13 +494,13 @@ void test_mixed_published_profile_offers_each_drafter() {
                                               .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
                             gpu);
     if (!subject.resolved) {
-        check(false, "the 27B resolves on the RTX 5070 Ti");
+        check(false, "the 27B resolves on the RTX 4070 Ti SUPER");
         return;
     }
     const spec::Profile& profile = subject.resolved->profile;
     const bool mixed             = spec::pick(profile, false).config.mode == spec::Mode::Mtp &&
                        spec::pick(profile, true).config.mode != spec::Mode::Mtp;
-    check(mixed, "the gb203 profile is mixed (MTP non-thinking, another drafter thinking): " +
+    check(mixed, "the ad103 profile is mixed (MTP non-thinking, another drafter thinking): " +
                      subject.resolved->source);
     const pr::SpeculationSubject mtp = pr::subject_of_mode(subject, spec::Mode::Mtp);
     check(mtp.resolved && spec::pick(mtp.resolved->profile, true).config.mode == spec::Mode::Mtp,
@@ -525,8 +526,11 @@ void test_mixed_published_profile_offers_each_drafter() {
 // the Engine runs the thinking default's configuration for every request, and the table judges it
 // on the thinking section and the answers. On the RTX 5090 (Qwen3.6-35B-A3B UD-Q4_K_M) depth 3 is
 // best from two streams (970.6 / 1355.1 / 1689.8 tok/s at C2 / C4 / C8 against 902.5 / 1209.7 /
-// 1384.4 at depth 7), and the table drafts it there; per request (each choice its own depth) the
-// profile's table drafts the thinking choice's 7 to six streams. On the RTX 3060 (Qwen3.5-9B
+// 1384.4 at depth 7). Since #1367 (the tune corpus's thinking section chat-like) the sibling pair
+// it resolves to thinks with dflash:3+head too, so every choice is one configuration and the
+// profile's table drafts depth 3 to eight streams either way; before it, the thinking choice was
+// dflash:7+head, the one table drafted 3 from two streams and per request the profile's table
+// drafted 7 to six. On the RTX 3060 (Qwen3.5-9B
 // Q4_K_M) the Engine's choices are all dflash:7, so the profile's table bounds it already:
 // depth 7 at C2, where the grid measured depth 3 12 % faster. That is the law's price of a 16-row
 // verify (R_1 / R_2 0.87 against 0.82 measured), not the table's rule: the analyzer's price of
@@ -573,7 +577,7 @@ void test_one_configuration_tables() {
     dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
     const std::vector<Case> cases = {
         {"5090", "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
-         "UD-Q4_K_M", moe, "2:3,9:0", "2:7,6:3,9:0", true},
+         "UD-Q4_K_M", moe, "2:3,9:0", "2:3,9:0", false},
         {"3060", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Q4_K_M",
          dense, "2:7,4:3,9:0", "2:7,4:3,9:0", false},
     };
