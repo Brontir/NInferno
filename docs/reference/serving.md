@@ -385,7 +385,11 @@ The profile therefore bounds speculation under load, in its `load` table.
   facts price nothing at two requests for any choice the server runs (a DFlash drafter's block), the table measured for this GPU
   class bounds it, and the note says so. A GPU
   without rates in the facts table, or an artifact whose facts cannot be read, runs its class's
-  measured table where there is one, else speculates for one request only, and a note says why. `ninferno-serve spec-load-exam` prints the lab's measured
+  measured table where there is one, else speculates for one request only, and a note says why.
+  Volta is such a GPU for good: every Volta board is the GV100 chip, so no second card ever fits
+  it a rate. Its class tables were measured on the lab's Quadro GV100 (DECISIONS 111: Qwen3.8-27B,
+  Qwen3.5-9B, Gemma 4 26B and 31B, Nemotron 3.5 Lightning, Qwen4-35B-A3B), and a Tesla V100 runs
+  them too; another model on Volta speculates for one request only. `ninferno-serve spec-load-exam` prints the lab's measured
   tables beside the priced ones.
 - **Measuring.** `ninferno spec-tune <artifact> --load 2,4,8` measures a table, loading the model
   once per candidate bound. A concurrency it cannot decide leaves the table marked
@@ -2484,7 +2488,8 @@ whole contexts than `--max-concurrency` and plain decode holds more, the rule ha
   derivation: the MTP head runs if it keeps four fifths of plain decode's contexts; otherwise plain
   decode runs. Today that is Volta cards and the GTX 16 boards (Turing without tensor cores), which
   have no round-cost row (their rounds are the median of the Turing lab cards' rounds, or the
-  one Turing card's profile, and stay unpriced), a lab card's own measured
+  one Turing card's profile, and stay unpriced; Volta's measured load tables, DECISIONS 111, bound
+  the depth but give no step price), a lab card's own measured
   record, whose load table is a literal with no step prices (the RTX 5070 Ti), and any head whose
   load table is a literal.
 

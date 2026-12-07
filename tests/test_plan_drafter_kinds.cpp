@@ -633,7 +633,75 @@ void test_one_configuration_tables() {
     }
 }
 
+namespace {
+
+// #1331: Volta's tables measured on the lab's Quadro GV100 (spec-tune --load 2,4,8, context 8192).
+// Every Volta board is the GV100 chip, so no second card ever gives the round facts a Volta rate
+// (spec::CardRates::known): the price cannot bound the load, and the class's measured table does
+// (measured_or_unpriced), on the Quadro and on a Tesla V100 alike. Without it the load was
+// unpriced, plain decode from two streams.
+void test_volta_measured_tables() {
+    const auto table = [](const pr::ServedSpeculation& s) {
+        std::string out;
+        for (const auto& bound : s.engine.load) {
+            out += (out.empty() ? "" : ",") + std::to_string(bound.lanes) + ":" +
+                   std::to_string(bound.draft_tokens);
+        }
+        return out;
+    };
+    pr::PlanSourceFacts q9;
+    q9.model.model_type        = "qwen3_5_text";
+    q9.model.architecture      = "qwen35";
+    q9.model.hidden            = 4096;
+    q9.shape.hidden_size       = 4096;
+    q9.shape.num_hidden_layers = 32;
+    q9.shape.vocab_size        = 248320;
+    q9.shape.builtin_mtp       = true;
+    q9.shape.base_models       = {"Qwen/Qwen3.5-9B"};
+    for (const char* board : {"Quadro GV100", "Tesla V100 PCIe 32GB"}) {
+        std::string error;
+        const auto device =
+            pr::plan_device_of_board(std::string(board) + ",linux,headless", &error);
+        check(device.has_value(), std::string(board) + ": " + error);
+        const spec::GpuKey gpu = device ? pr::gpu_key_of(*device) : spec::GpuKey{};
+
+        struct Case {
+            const char* what;
+            pr::SpeculationSubject subject;
+            std::string load;
+        };
+
+        const std::vector<Case> cases = {
+            // The MTP layers at the group's mtp:5+head: depth 3 at two streams, 1 at three and
+            // four, plain from five.
+            {"Qwen3.8-27B", qwen27b_on(board), "2:3,3:1,5:0"},
+            // The registry pair's dflash:7 (its GV100 tune published as the class's profile).
+            {"Qwen3.5-9B Q4_K_M",
+             pr::planned_subject(
+                 pr::PlannedTarget{.repo          = "unsloth/Qwen3.5-9B-GGUF",
+                                   .facts         = q9,
+                                   .gguf          = true,
+                                   .with_drafters = true,
+                                   .quant         = "Q4_K_M",
+                                   .commit        = "3885219b6810b007914f3a7950a8d1b469d598a5"},
+                 gpu),
+             "2:3,5:0"},
+        };
+        for (const Case& c : cases) {
+            const auto served = pr::served_speculation(c.subject, true, false);
+            check(served && served->load_basis == "measured" && table(*served) == c.load,
+                  std::string(board) + " " + c.what + ": the GV100's measured table " + c.load +
+                      ", served " +
+                      (served ? table(*served) + " (" + served->load_basis + ")"
+                              : std::string("nothing")));
+        }
+    }
+}
+
+} // namespace
+
 int main() {
+    test_volta_measured_tables();
     test_mixed_published_profile_offers_each_drafter();
     test_every_kind_carried();
     test_gain_note_names_where_the_price_is_held_from();

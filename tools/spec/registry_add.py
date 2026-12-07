@@ -3,7 +3,7 @@
     python tools/spec/registry_add.py MODEL_ID PUBLISHED.json [--registry PATH] [--requires a,b]
                                       [--fallback]
     python tools/spec/registry_add.py MODEL_ID LOAD.json --load [--registry PATH] [--requires a,b]
-                                      [--fallback] [--create]
+                                      [--fallback] [--create | --create-from CLASS]
 
 PUBLISHED.json is what `ninferno-gemma4 <artifact> spec-tune --publish FILE` or
 `ninferno spec-tune <artifact> --publish FILE` wrote: one profile for one GPU class (the chip, e.g.
@@ -40,7 +40,11 @@ sampled thinking prompts, yet a short greedy chat can still gain where it picks 
 RTX 3090: a ga102 table going plain from 3 lanes lost 8 % at C=4 to the borrowed ga100 table).
 --create makes the profile when the class has none: the "*" profile's
 choices (what serve --spec auto ran there, so what the bounds were measured with) for the file's
-applies_to.
+applies_to. --create-from CLASS (implies --create) takes them from that class's profile with the
+same requires instead, for a model with no "*" profile whose class borrowed the most similar
+measured one (Nemotron 3.5 on Volta ran the ga102 profile): the choices and their one-request
+measurements as that class published them, which is what served here and what the bounds were
+measured with.
 
 Every write stamps the registry (write_registry): a profile that is new or changed gets
 "measured_at" (today, UTC), every profile its "revision" (a hash of its content), and the registry,
@@ -448,6 +452,7 @@ def main() -> int:
     parser.add_argument("--fallback", action="store_true")
     parser.add_argument("--load", action="store_true")
     parser.add_argument("--create", action="store_true")
+    parser.add_argument("--create-from", default="")
     parser.add_argument("--restamp", action="store_true")
     parser.add_argument("--pair", type=Path)
     parser.add_argument("--manifest", type=Path)
@@ -503,20 +508,26 @@ def main() -> int:
         if args.requires:
             profile["requires"] = [r for r in args.requires.split(",") if r]
         profiles = entry.get("profiles", [])
-        if args.create and not any(
+        template = args.create_from or "*"
+        if (args.create or args.create_from) and not any(
                 p.get("gpu_class") == profile["gpu_class"] and
                 sorted(p.get("requires") or []) == sorted(profile.get("requires") or []) and
                 (not profile.get("applies_to") or
                  sorted(p.get("applies_to") or []) == sorted(profile["applies_to"]))
                 for p in profiles):
-            star = next((p for p in profiles if p.get("gpu_class") == "*" and
-                         sorted(p.get("requires") or []) == sorted(profile.get("requires") or [])), None)
+            # The template class's profile of the same requires, one for any repository first.
+            same = [p for p in profiles if p.get("gpu_class") == template and
+                    sorted(p.get("requires") or []) == sorted(profile.get("requires") or [])]
+            star = next((p for p in same if not p.get("applies_to")), same[0] if same else None)
             if star is None:
-                raise SystemExit(f"{args.model}: no * profile with requires {profile.get('requires') or []}")
+                raise SystemExit(f"{args.model}: no {template} profile with requires "
+                                 f"{profile.get('requires') or []}")
             made = json.loads(json.dumps(star))
+            whose = ("the * fallback's" if template == "*" else
+                     f"the {template} profile's, measured on {star.get('gpu', '?')}")
             made.update({"gpu_class": profile["gpu_class"], "gpu": profile.get("gpu", ""),
                          "applies_to": profile.get("applies_to") or [],
-                         "measured_on": "choices: the * fallback's (" + star.get("measured_on", "") +
+                         "measured_on": "choices: " + whose + " (" + star.get("measured_on", "") +
                                         "); load measured here"})
             entry["profiles"] = profiles = put(profiles, made)
         if profile.get("load_partial"):

@@ -151,6 +151,42 @@ class RegistryAdd(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_main(registry(), pub)
 
+    @staticmethod
+    def load_file(gpu_class: str = "gv100") -> dict:
+        return {"gpu_class": gpu_class, "gpu": "Quadro GV100", "applies_to": [], "load_partial": False,
+                "load": [{"lanes": 2, "depth": 1}, {"lanes": 3, "depth": 0}], "load_measured_on": "cells"}
+
+    def test_create_takes_the_star_choices(self):
+        star = {"gpu_class": "*", "applies_to": [], "measured_on": "5090", "default": choice("mtp:3")}
+        reg, _ = self.run_main(registry(star), self.load_file(), "--load", "--create")
+        (made,) = [p for p in reg["models"][0]["profiles"] if p["gpu_class"] == "gv100"]
+        self.assertEqual(made["default"]["config"], "mtp:3")
+        self.assertEqual(made["load"], self.load_file()["load"])
+        self.assertEqual(made["measured_on"], "choices: the * fallback's (5090); load measured here")
+
+    def test_create_from_a_class_takes_its_choices(self):
+        # A model with no "*" profile (Nemotron 3.5): the class that served the GPU (ga102) gives its
+        # published choices, their measurements kept; the repository-specific one only when no other.
+        ga102 = dict(published("mtp:2"), gpu_class="ga102", gpu="RTX 3090", applies_to=[])
+        ga102["default"]["tok_s"] = 300.0
+        ga102_repo = dict(published("mtp:5"), gpu_class="ga102", gpu="RTX 3090")
+        with self.assertRaises(SystemExit):  # no "*" profile to take them from
+            self.run_main(registry(ga102_repo, ga102), self.load_file(), "--load", "--create")
+        reg, _ = self.run_main(registry(ga102_repo, ga102), self.load_file(), "--load",
+                               "--create-from", "ga102")
+        (made,) = [p for p in reg["models"][0]["profiles"] if p["gpu_class"] == "gv100"]
+        self.assertEqual(made["default"]["config"], "mtp:2")
+        self.assertEqual(made["default"]["tok_s"], 300.0)
+        self.assertEqual((made["gpu"], made["applies_to"]), ("Quadro GV100", []))
+        self.assertEqual(made["measured_on"],
+                         "choices: the ga102 profile's, measured on RTX 3090 (t); load measured here")
+        self.assertEqual(made["load"], self.load_file()["load"])
+        # The template keeps its own profile; a class that has a profile is not created again.
+        self.assertEqual(sum(p["gpu_class"] == "ga102" for p in reg["models"][0]["profiles"]), 2)
+        with self.assertRaises(SystemExit):  # no template of these requires
+            self.run_main(registry(ga102), self.load_file(), "--load", "--create-from", "ga102",
+                          "--requires", "mtp")
+
 
 class Stamps(unittest.TestCase):
     def test_a_changed_profile_is_dated_and_the_version_bumped(self):
