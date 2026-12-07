@@ -140,7 +140,7 @@ are downloaded from Hugging Face only when you name one.
 | Family | Models | Speculative decoding | Input |
 |---|---|---|---|
 | Qwen4 | [Qwen4-35B-A3B](#qwen4-35b-a3b) (MoE) | MTP (DFlash2 loads, not chosen by `auto`) | text |
-| Qwen3.5 | Qwen3.5-0.8B, Qwen3.5-2B, Qwen3.5-4B, Qwen3.5-9B | MTP (not in unsloth's 0.8B and 2B GGUFs: they decode plainly) | text, image, video |
+| Qwen3.5 | Qwen3.5-0.8B, Qwen3.5-2B, Qwen3.5-4B, Qwen3.5-9B | MTP (unsloth's 0.8B and 2B GGUFs carry no MTP layers: no speculation) | text, image, video |
 | Qwen3.6 | Qwen3.6-27B, Qwen3.6-35B-A3B (MoE) | MTP, DFlash | text, image, video |
 | Qwen3.8 | Qwen3.8-27B | MTP, DFlash2 | text, image, video |
 | Gemma 4 | Gemma 4 12B, Gemma 4 26B-A4B (MoE), Gemma 4 31B | Gemma 4 assistant | text, image |
