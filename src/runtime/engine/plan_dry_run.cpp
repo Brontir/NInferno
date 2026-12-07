@@ -164,14 +164,6 @@ PlanLadderInputs plan_ladder_inputs(const PlanAxes& axes, std::uint32_t concurre
         // A class reserve beside the pool (a discrete fact: the driver model, the display, an
         // integrated GPU): the survival range then has its rungs without it.
         .class_reserve = margins.reserve > margins.base,
-        // The last-resort rung only without speculation: a drafter's plan that fits nothing
-        // longer is refused, and ninferno-serve's --spec auto tries the profile's fit fallback,
-        // shallower drafts and the MTP head, then plain decode, which hold more.
-        .last_resort_context =
-            !axes.speculation ? std::max(kAutomaticContextGrain,
-                                         (axes.round_tokens + 2U + kAutomaticContextGrain - 1U) /
-                                             kAutomaticContextGrain * kAutomaticContextGrain)
-                              : 0U,
     };
 }
 

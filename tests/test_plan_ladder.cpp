@@ -205,14 +205,12 @@ int ladder_shape() {
                           "without a Host tier the states step only in the survival range");
         failures += check(r.max_context % 64 == 0, "every context is whole pages");
     }
-    // Without speculation one last rung holds one prompt token and one decode round.
-    PlanLadderInputs plain                = automatic(262144, 4);
-    plain.last_resort_context             = 64;
-    const std::vector<PlanRung> with_last = rt::plan_ladder(plain);
-    failures += check(with_last.size() == ladder.size() + 1 &&
-                          with_last.back().step == PlanStep::LastResort &&
-                          with_last.back().max_context == 64,
-                      "the last-resort rung below the survival steps");
+    // No automatic context is shorter than 1024 tokens, with or without speculation (#1442).
+    for (const std::uint32_t lanes : {1U, 4U, 8U}) {
+        for (const PlanRung& r : rt::plan_ladder(automatic(262144, lanes))) {
+            failures += check(r.max_context >= 1024, "an automatic context holds 1024 tokens");
+        }
+    }
     // A Host tier lets the states go down to none, before the context: the floor quality has no
     // cached Device state.
     PlanLadderInputs host                   = automatic(262144, 1);
@@ -273,7 +271,6 @@ int bytes_never_grow() {
         ByteModel model;
         model.concurrency                      = lanes;
         PlanLadderInputs in                    = automatic(262144, lanes);
-        in.last_resort_context                 = 64;
         in.class_reserve                       = true;
         const std::vector<PlanRung> candidates = rt::plan_ladder(in);
         const std::vector<PlanRung> ladder     = pruned(candidates, model);
@@ -700,8 +697,7 @@ Fit ladder_fit(const Scenario& s) {
                 .concurrency     = s.lanes};
     PlanLadderInputs in    = automatic(s.context != 0 ? s.context : s.model.native, s.lanes);
     in.context_pinned      = s.context != 0;
-    in.states_minimum      = s.states_minimum;
-    in.last_resort_context = s.speculation ? 0 : 64;
+    in.states_minimum                  = s.states_minimum;
     in.class_reserve                   = s.reserve_gib > 0;
     const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(in), m);
     const rt::PlanMargins margins{.base      = 32 * kMiB,
