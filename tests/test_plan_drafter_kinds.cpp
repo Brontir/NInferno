@@ -581,12 +581,24 @@ void test_one_configuration_tables() {
     dense27.shape.vocab_size        = 248320;
     dense27.shape.builtin_mtp       = true;
     dense27.shape.base_models       = {"Qwen/Qwen3.8-27B"};
+    pr::PlanSourceFacts oss;
+    oss.model.model_type        = "moe_decoder";
+    oss.model.architecture      = "gpt-oss";
+    oss.model.hidden            = 2880;
+    oss.shape.hidden_size       = 2880;
+    oss.shape.num_hidden_layers = 24;
+    oss.shape.vocab_size        = 201088;
+    oss.shape.experts           = 32;
+    oss.shape.experts_per_token = 4;
+    oss.shape.base_models       = {"openai/gpt-oss-20b"};
 
     const std::vector<Case> cases = {
         {"5090", "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
          "UD-Q4_K_M", moe, "2:3,9:0", "2:3,9:0", false},
         {"3090", "unsloth/Qwen3.8-27B-GGUF", "4ca720788d1e01f1bff70c033e0d0028fd02e502",
          "UD-Q4_K_XL", dense27, "?", "?", true},
+        {"4090", "ggml-org/gpt-oss-20b-GGUF", "15dcfc7e7c608c6161507211ed43c5b590801b4b", "MXFP4",
+         oss, "?", "?", true},
         {"3060", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Q4_K_M",
          dense, "2:7,4:3,9:0", "2:7,4:3,9:0", false},
     };
