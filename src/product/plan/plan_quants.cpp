@@ -726,10 +726,12 @@ bool quant_row_drafts(const QuantRow& row) {
 
 bool quant_row_plain_unknown(const QuantRow& row) {
     const SpeculationReport& s = row.planned.speculation;
-    return row.candidate.supported && s.engine.backend != SpeculativeBackend::None &&
-           s.depth_at_concurrency == 0 &&
-           (s.load_basis.empty() || s.load_basis == "none" || s.load_basis == "literal" ||
-            s.basis == "preliminary");
+    if (!row.candidate.supported || quant_row_drafts(row)) { return false; }
+    // A preliminary resolution (a sibling's or the group's pair, this quantization unmeasured),
+    // whether it drafts at depth 0 or its choice is plain decode.
+    if (s.basis == "preliminary") { return true; }
+    // A drafter served at depth 0 by a placeholder load table (set_unpriced_load: basis none).
+    return s.engine.backend != SpeculativeBackend::None && s.load_basis == "none";
 }
 
 const QuantRow* cached_quant_to_keep(const QuantPlan& plan,

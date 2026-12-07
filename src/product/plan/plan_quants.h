@@ -355,10 +355,11 @@ using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::
 // and what a start's cached quantization is held to.
 [[nodiscard]] bool quant_row_drafts(const QuantRow& row);
 
-// Whether a row decodes plainly at the asked streams only by a bound nobody measured: a drafter
-// is served, but its depth there is 0 under a placeholder load table (basis none or literal) or a
-// preliminary profile's (a sibling's or the group's pair). Its speculation is unknown, not off: it
-// never moves the automatic pick to a smaller quantization (#1437).
+// Whether a row decodes plainly at the asked streams only by what nobody measured: a preliminary
+// resolution (a sibling's or the group's pair, this quantization unmeasured), drafting at depth 0
+// or choosing plain decode, or a drafter served at depth 0 under a placeholder load table (basis
+// none). Its speculation is unknown, not off: it never moves the automatic pick to a smaller
+// quantization (#1437).
 [[nodiscard]] bool quant_row_plain_unknown(const QuantRow& row);
 
 // The cached quantization a start without --quant keeps (other flags never download another file
