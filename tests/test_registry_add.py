@@ -151,6 +151,71 @@ class RegistryAdd(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_main(registry(), pub)
 
+    @staticmethod
+    def load_file(gpu_class: str = "gv100") -> dict:
+        return {"gpu_class": gpu_class, "gpu": "Quadro GV100", "applies_to": [], "load_partial": False,
+                "load": [{"lanes": 2, "depth": 1}, {"lanes": 3, "depth": 0}], "load_measured_on": "cells"}
+
+    def test_create_takes_the_star_choices(self):
+        star = {"gpu_class": "*", "applies_to": [], "measured_on": "5090", "default": choice("mtp:3")}
+        reg, _ = self.run_main(registry(star), self.load_file(), "--load", "--create")
+        (made,) = [p for p in reg["models"][0]["profiles"] if p["gpu_class"] == "gv100"]
+        self.assertEqual(made["default"], choice("mtp:3"))
+        self.assertEqual(made["load"], self.load_file()["load"])
+        self.assertEqual(made["measured_on"],
+                         "choices: the * fallback's, without its speeds (5090); load measured here")
+        self.assertEqual(made["floors_from"], "the * fallback")
+
+    def test_create_from_a_class_takes_its_choices_without_speeds(self):
+        # A model with no "*" profile (Nemotron 3.5): the class that served the GPU (ga102) gives its
+        # published choices, stripped to configuration, drafter and floor; the repository-specific
+        # profile only when no other.
+        ga102 = dict(published("mtp:2", "mtp:3"), gpu_class="ga102", gpu="RTX 3090", applies_to=[],
+                     source="spec-tune x")
+        for key in ("default", "non_thinking", "thinking"):
+            ga102[key] = dict(ga102[key], tok_s=300.0, plain_tok_s=200.0, speedup=1.5, acceptance=0.7)
+        ga102_repo = dict(published("mtp:5"), gpu_class="ga102", gpu="RTX 3090")
+        with self.assertRaises(SystemExit):  # no "*" profile to take them from
+            self.run_main(registry(ga102_repo, ga102), self.load_file(), "--load", "--create")
+        reg, _ = self.run_main(registry(ga102_repo, ga102), self.load_file(), "--load",
+                               "--create-from", "ga102")
+        (made,) = [p for p in reg["models"][0]["profiles"] if p["gpu_class"] == "gv100"]
+        for key in ("default", "non_thinking", "thinking"):
+            self.assertEqual(made[key], choice("mtp:2"))  # no tok_s, plain_tok_s, speedup, acceptance
+        self.assertNotIn("portable", made)
+        self.assertEqual((made["gpu"], made["applies_to"], made["source"]),
+                         ("Quadro GV100", [], "spec-tune x"))
+        self.assertEqual(made["measured_on"], "choices: the ga102 profile (RTX 3090)'s, without its "
+                                              "speeds (t); load measured here")
+        self.assertEqual(made["floors_from"], "the ga102 profile (RTX 3090)")
+        self.assertEqual(made["load"], self.load_file()["load"])
+        # The template keeps its own profile; a class that has a profile is not created again.
+        self.assertEqual(sum(p["gpu_class"] == "ga102" for p in reg["models"][0]["profiles"]), 2)
+        with self.assertRaises(SystemExit):  # no template of these requires
+            self.run_main(registry(ga102), self.load_file(), "--load", "--create-from", "ga102",
+                          "--requires", "mtp")
+
+    def test_create_from_a_pair(self):
+        # A class a registry pair serves (Qwen3.8-27B's sibling on the RTX 5070 Ti, Qwen3.5-9B's own
+        # GV100 tune): the pair's tune gives the choices, stripped alike.
+        tune = {"created": "2026-10-25T00:00:00Z", "settings": "s", "key": {"gpu": "gb203:70sm"},
+                "default": dict(choice("mtp:3"), tok_s=120.0), "thinking": dict(choice("mtp:5"), tok_s=1.0),
+                "non_thinking": dict(choice("mtp:3"), speedup=2.0)}
+        reg = registry()
+        reg["pairs"] = [{"target_repo": "org/m-GGUF@abc Q4", "tune": tune},
+                        {"target_repo": "org/m-GGUF@abc Q4", "tune": dict(tune, key={"gpu": "ad102:128sm"})}]
+        reg, _ = self.run_main(reg, self.load_file(), "--load", "--requires", "mtp", "--create-from",
+                               "pair:gb203:70sm", "--target", "org/m-GGUF@abc", "--quant", "Q4")
+        (made,) = [p for p in reg["models"][0]["profiles"] if p["gpu_class"] == "gv100"]
+        self.assertEqual((made["default"], made["thinking"], made["non_thinking"]),
+                         (choice("mtp:3"), choice("mtp:5"), choice("mtp:3")))
+        self.assertEqual(made["requires"], ["mtp"])
+        self.assertEqual(made["floors_from"], "the registry pair org/m-GGUF@abc Q4 on gb203:70sm")
+        self.assertEqual(made["load"], self.load_file()["load"])
+        with self.assertRaises(SystemExit):  # no such pair
+            self.run_main(reg, self.load_file(), "--load", "--create-from", "pair:tu102:68sm",
+                          "--target", "org/m-GGUF@abc", "--quant", "Q4")
+
 
 class Stamps(unittest.TestCase):
     def test_a_changed_profile_is_dated_and_the_version_bumped(self):

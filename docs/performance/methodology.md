@@ -17,7 +17,17 @@ The pages are generated from [`data/bench.jsonl`](data/bench.jsonl) by
   would size it: more concurrent slots leave less memory for a drafter, and `--spec auto` then
   decodes without speculation. The startup log's `speculation |` line is kept with the row.
 - **GPU.** One GPU at stock clocks and power limit; the driver, CUDA version and power limit are
-  recorded with every row (`machine`).
+  recorded with every row (`machine`). The rows record no operating system, but every driver
+  version they record has three parts, such as 615.71.09, as Linux drivers report it; Windows and
+  WSL 2 report a two-part version, such as 581.57. So the machines ran Linux, and no row is from
+  Windows or WSL 2.
+- **Release.** Each page's footer names the NInferno builds its rows were measured with:
+  `0.1.0-beta.1`, `0.1.0-beta.2` are those releases; `0.1.0-beta.2-rc` is the candidate build of
+  beta.2 before its tag; a commit hash (`d0846d74f`) is a build of `master` at that commit; `0.1.0`
+  marks rows measured in October 2026, before the betas were numbered. Some short-chat rows of
+  2026-12-03 carry no label (the run did not record its build); a footer lists only the labels
+  it finds, so they add none. A page that names only an
+  older release has not been measured again since.
 - **Sampling.** Greedy (temperature 0) for every number, so repeated runs generate the same tokens.
   Each workload starts with one untimed warm-up request.
 

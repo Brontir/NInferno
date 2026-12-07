@@ -141,6 +141,14 @@ void stamp_source(const std::filesystem::path& artifact, const std::string& stam
 [[nodiscard]] bool source_changed(const std::filesystem::path& artifact, const std::string& stamp);
 // Removes an artifact and its sidecars (<artifact>.conversion.json, .speculation.json, ...).
 void remove_artifact(const std::filesystem::path& artifact);
+// The sidecars a conversion leaves beside <artifact> (its report, the records of its options,
+// revision and source, its speculation manifest and profile, the parts of a split file) once the
+// artifact itself is gone: a disk clean-up or a user that removed `*.ninferno` leaves them, and
+// the next conversion to that path, refused over them, would never run (#1433). Removes exactly
+// those files of that one output, nothing else in the directory, and returns their names; none
+// while the artifact exists, a source-consuming conversion's journal or a named partial file may
+// resume it, or a live writer holds a temporary of it.
+std::vector<std::string> remove_orphan_sidecars(const std::filesystem::path& artifact);
 // Whether a conversion may be running (or resumable) anywhere under `directory`: a
 // `.convert.lock` another process holds (try-lock), a hidden `.<file>.XXXXXX.tmp` its writer holds
 // locked or written within the last hour (a writer without locks), or a `<file>.partial`. A

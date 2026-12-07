@@ -43,8 +43,8 @@ std::uint64_t vector_bytes(KvCacheStorage storage, std::uint64_t width, bool key
 
 // The widest round's logits columns the workspace estimate counts: the deepest draft depth, or an
 // MTP copy window (resolved: models::qwen3_5::detail::resolve_copy_window) deeper still, and the
-// anchor. Not the axes' round_tokens (plan_round_tokens), which a start's warm-up and the
-// ladder's floor read as the draft window + 1.
+// anchor. Not the axes' round_tokens (plan_round_tokens), which a start's warm-up reads as the
+// draft window + 1.
 std::uint64_t workspace_round_columns(const SpeculativeOptions& speculative) {
     std::uint32_t window = speculative.draft_tokens;
     for (const std::uint32_t k : speculative.request_draft_tokens) { window = std::max(window, k); }
@@ -122,8 +122,7 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     axes.states_minimum  = host_states_configured ? 0U : 1U;
     axes.prefill_chunk   = options.prefill_chunk;
     axes.chunk_automatic = options.prefill_chunk_automatic;
-    axes.class_reserve   = class_reserve;
-    axes.speculation     = options.speculative.backend != SpeculativeBackend::None;
+    axes.class_reserve      = class_reserve;
     axes.round_tokens       = plan_round_tokens(options.speculative);
     return axes;
 }
@@ -164,14 +163,6 @@ PlanLadderInputs plan_ladder_inputs(const PlanAxes& axes, std::uint32_t concurre
         // A class reserve beside the pool (a discrete fact: the driver model, the display, an
         // integrated GPU): the survival range then has its rungs without it.
         .class_reserve = margins.reserve > margins.base,
-        // The last-resort rung only without speculation: a drafter's plan that fits nothing
-        // longer is refused, and ninferno-serve's --spec auto tries the profile's fit fallback,
-        // shallower drafts and the MTP head, then plain decode, which hold more.
-        .last_resort_context =
-            !axes.speculation ? std::max(kAutomaticContextGrain,
-                                         (axes.round_tokens + 2U + kAutomaticContextGrain - 1U) /
-                                             kAutomaticContextGrain * kAutomaticContextGrain)
-                              : 0U,
     };
 }
 

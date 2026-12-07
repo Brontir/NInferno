@@ -1019,8 +1019,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             .cached_device_states = rung.cached_states,
             .prefill_chunk        = rung.prefill_chunk,
             // A survival rung keeps the axis it stepped ("survival chunk").
-            .step     = rung.survival && rung.step != PlanStep::Survival &&
-                            rung.step != PlanStep::LastResort
+            .step     = rung.survival && rung.step != PlanStep::Survival
                             ? "survival " + std::string(plan_step_name(rung.step))
                             : std::string(plan_step_name(rung.step)),
             .survival = rung.survival,
