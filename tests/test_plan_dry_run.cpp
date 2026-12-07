@@ -1990,6 +1990,7 @@ void test_kv_options() {
 // never shows it served. Inkling 2 runs none: the plan served dflash2:7 where the start refuses
 // "Inkling 2 runs no speculative backend".
 void test_spec_not_run() {
+    using ninferno::SpeculativeBackend;
     const auto ask = [](SpeculativeBackend backend, std::uint32_t k) {
         pr::SpeculationAsk a;
         a.automatic          = false;
