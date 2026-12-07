@@ -204,10 +204,12 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
 
 - **The local page's ★ and a start without `--quant` follow one rule**, not this table: the
   largest file that fits the context and requests you ask for on your kind of card, planned before
-  the download. On a 24 GB card, 0.1.0-beta.2 picks `UD-Q4_K_M` (a fresh install on an RTX 3090 started
-  it with 60,096 tokens of context; later builds plan Qwen4's working memory more exactly and pick
-  one step smaller, `UD-Q4_K_S` on a headless RTX 3090 by the plan, [#1386](https://github.com/Brontir/NInferno/issues/1386)). Both
-  quants work; choose by what you need, with `--quant` or the page's row:
+  the download. On a real 24 GB card the page and the start pick `UD-Q4_K_M`: an RTX 3090 with no
+  display started it with 57,536 tokens of context. A plan for a named board
+  (`--plan-device "RTX 3090"`) is conservative: it counts 0.3-0.9 GiB less free memory than the
+  real card has, so it may name a smaller quant
+  ([#1435](https://github.com/Brontir/NInferno/issues/1435)). Both quants work; choose by what you
+  need, with `--quant` or the page's row:
   - `UD-Q4_K_M`: more bits, so closer to the original model, but a much shorter context (see yours
     with `--quant UD-Q4_K_M --plan --no-load`; the start decides and logs `plan | ...`). With
     several requests `auto` drafts nothing for it: on the RTX 3090 from 4 requests at a 32K context
