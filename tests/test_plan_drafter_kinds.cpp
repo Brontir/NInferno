@@ -469,10 +469,11 @@ void test_pool_rule_lab_runs() {
 
 namespace {
 
-// #1330: the 27B's published gb203 profile drafts mtp:3+head by default and for non-thinking
-// requests, dflash2:7 for thinking ones. At the default thinking flag the drafter axis offers the
-// MTP too (subject_of_mode runs MTP's default where a choice is another drafter's), so the choice
-// can weigh it on a 16 GB card where DFlash2 does not fit.
+// #1330: the 27B's published ad103 profile (RTX 4070 Ti SUPER) drafts mtp:3+head by default and
+// for non-thinking requests, dflash2:7 for thinking ones. At the default thinking flag the drafter
+// axis offers the MTP too (subject_of_mode runs MTP's default where a choice is another drafter's),
+// so the choice can weigh it on a 16 GB card where DFlash2 does not fit. (The gb203:70sm profile
+// this case read first thinks with mtp:3+head since #1367's chat-like corpus: no longer mixed.)
 void test_mixed_published_profile_offers_each_drafter() {
     pr::PlanSourceFacts facts;
     facts.model.model_type        = "qwen3_5_text";
@@ -483,7 +484,7 @@ void test_mixed_published_profile_offers_each_drafter() {
     facts.shape.vocab_size        = 248320;
     facts.shape.builtin_mtp       = true;
     const spec::GpuKey gpu        = pr::gpu_key_of(pr::plan_device_of_stats(
-        "NVIDIA GeForce RTX 5070 Ti", 16ULL << 30, 12, 0, false, 0x2C05, 70));
+        "NVIDIA GeForce RTX 4070 Ti SUPER", 16ULL << 30, 8, 9, false, 0x2705, 66));
     const pr::SpeculationSubject subject =
         pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
                                               .facts         = facts,
@@ -493,13 +494,13 @@ void test_mixed_published_profile_offers_each_drafter() {
                                               .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
                             gpu);
     if (!subject.resolved) {
-        check(false, "the 27B resolves on the RTX 5070 Ti");
+        check(false, "the 27B resolves on the RTX 4070 Ti SUPER");
         return;
     }
     const spec::Profile& profile = subject.resolved->profile;
     const bool mixed             = spec::pick(profile, false).config.mode == spec::Mode::Mtp &&
                        spec::pick(profile, true).config.mode != spec::Mode::Mtp;
-    check(mixed, "the gb203 profile is mixed (MTP non-thinking, another drafter thinking): " +
+    check(mixed, "the ad103 profile is mixed (MTP non-thinking, another drafter thinking): " +
                      subject.resolved->source);
     const pr::SpeculationSubject mtp = pr::subject_of_mode(subject, spec::Mode::Mtp);
     check(mtp.resolved && spec::pick(mtp.resolved->profile, true).config.mode == spec::Mode::Mtp,
@@ -525,8 +526,11 @@ void test_mixed_published_profile_offers_each_drafter() {
 // the Engine runs the thinking default's configuration for every request, and the table judges it
 // on the thinking section and the answers. On the RTX 5090 (Qwen3.6-35B-A3B UD-Q4_K_M) depth 3 is
 // best from two streams (970.6 / 1355.1 / 1689.8 tok/s at C2 / C4 / C8 against 902.5 / 1209.7 /
-// 1384.4 at depth 7), and the table drafts it there; per request (each choice its own depth) the
-// profile's table drafts the thinking choice's 7 to six streams. On the RTX 3060 (Qwen3.5-9B
+// 1384.4 at depth 7). Since #1367 (the tune corpus's thinking section chat-like) the sibling pair
+// it resolves to thinks with dflash:3+head too, so every choice is one configuration and the
+// profile's table drafts depth 3 to eight streams either way; before it, the thinking choice was
+// dflash:7+head, the one table drafted 3 from two streams and per request the profile's table
+// drafted 7 to six. On the RTX 3060 (Qwen3.5-9B
 // Q4_K_M) the Engine's choices are all dflash:7, so the profile's table bounds it already:
 // depth 7 at C2, where the grid measured depth 3 12 % faster. That is the law's price of a 16-row
 // verify (R_1 / R_2 0.87 against 0.82 measured), not the table's rule: the analyzer's price of
@@ -573,7 +577,7 @@ void test_one_configuration_tables() {
     dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
     const std::vector<Case> cases = {
         {"5090", "unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c",
-         "UD-Q4_K_M", moe, "2:3,9:0", "2:7,6:3,9:0", true},
+         "UD-Q4_K_M", moe, "2:3,9:0", "2:3,9:0", false},
         {"3060", "unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5", "Q4_K_M",
          dense, "2:7,4:3,9:0", "2:7,4:3,9:0", false},
     };
@@ -633,7 +637,115 @@ void test_one_configuration_tables() {
     }
 }
 
+namespace {
+
+// #1331: Volta's tables measured on the lab's Quadro GV100 (spec-tune --load 2,4,8, context 8192).
+// Every Volta board is the GV100 chip, so no second card ever gives the round facts a Volta rate
+// (spec::CardRates::known): the price cannot bound the load, and the class's measured table does
+// (measured_or_unpriced), on the Quadro and on a Tesla V100 alike. Without it the load was
+// unpriced, plain decode from two streams.
+void test_volta_measured_tables() {
+    const auto table = [](const pr::ServedSpeculation& s) {
+        std::string out;
+        for (const auto& bound : s.engine.load) {
+            out += (out.empty() ? "" : ",") + std::to_string(bound.lanes) + ":" +
+                   std::to_string(bound.draft_tokens);
+        }
+        return out;
+    };
+    // A GGUF target's facts as the plan reads them for the registry (family, shape, lineage).
+    const auto facts = [](const char* model_type, const char* architecture, std::uint64_t hidden,
+                          std::uint64_t layers, std::uint64_t vocab, bool mtp, const char* base) {
+        pr::PlanSourceFacts f;
+        f.model.model_type        = model_type;
+        f.model.architecture      = architecture;
+        f.model.hidden            = hidden;
+        f.shape.hidden_size       = hidden;
+        f.shape.num_hidden_layers = layers;
+        f.shape.vocab_size        = vocab;
+        f.shape.builtin_mtp       = mtp;
+        f.shape.base_models       = {base};
+        return f;
+    };
+    const auto q9 = facts("qwen3_5_text", "qwen35", 4096, 32, 248320, true, "Qwen/Qwen3.5-9B");
+    const auto g26 =
+        facts("gemma4_text", "gemma4", 2816, 30, 262144, false, "google/gemma-4-26B-A4B-it");
+    const auto g31 =
+        facts("gemma4_text", "gemma4", 5376, 60, 262144, false, "google/gemma-4-31B-it");
+    const auto nem = facts("nemotron_h", "nemotron_h_moe", 2688, 52, 131072, false,
+                           "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16");
+    const auto qw4 =
+        facts("qwen4_moe_text", "qwen4moe", 2048, 40, 248320, true, "Qwen/Qwen4-35B-A3B");
+    for (const char* board : {"Quadro GV100", "Tesla V100 PCIe 32GB"}) {
+        std::string error;
+        const auto device =
+            pr::plan_device_of_board(std::string(board) + ",linux,headless", &error);
+        check(device.has_value(), std::string(board) + ": " + error);
+        const spec::GpuKey gpu = device ? pr::gpu_key_of(*device) : spec::GpuKey{};
+        // The lab's GGUF at the revision the GV100 measured.
+        const auto on = [&](const char* repo, const pr::PlanSourceFacts& f, const char* quant,
+                            const char* commit) {
+            return pr::planned_subject(pr::PlannedTarget{.repo          = repo,
+                                                         .facts         = f,
+                                                         .gguf          = true,
+                                                         .with_drafters = true,
+                                                         .quant         = quant,
+                                                         .commit        = commit},
+                                       gpu);
+        };
+
+        struct Case {
+            const char* what;
+            pr::SpeculationSubject subject;
+            std::string load;
+        };
+
+        const std::vector<Case> cases = {
+            // The sibling pair's MTP layers (no proposal head, as the GGUF's artifact serves them):
+            // depth 3 at two streams, 1 at three and four, plain from five.
+            {"Qwen3.8-27B", qwen27b_on(board), "2:3,3:1,5:0"},
+            // The registry pair's dflash:7 (its GV100 tune, the class's profile's template).
+            {"Qwen3.5-9B Q4_K_M",
+             on("unsloth/Qwen3.5-9B-GGUF", q9, "Q4_K_M",
+                "3885219b6810b007914f3a7950a8d1b469d598a5"),
+             "2:3,5:0"},
+            // Gemma 4's assistant at its sibling's depth: unbounded at two streams (26B), 1 at
+            // three and four, 3 again from five (26B), 1 from three on (31B).
+            {"Gemma 4 26B-A4B UD-Q4_K_XL",
+             on("unsloth/gemma-4-26B-A4B-it-GGUF", g26, "UD-Q4_K_XL",
+                "c099eb48e663fd284577b04978a94ffccb261841"),
+             "3:1,5:3"},
+            {"Gemma 4 31B UD-Q4_K_XL",
+             on("unsloth/gemma-4-31B-it-GGUF", g31, "UD-Q4_K_XL",
+                "c1ac76e99d5513b141e8adde7288b85c3f9c32ec"),
+             "2:3,3:1"},
+            // The Nemotron's MTP drafter on the ga102 choices: depth 1 at two streams, plain from
+            // three.
+            {"Nemotron 3.5 Lightning UD-Q4_K_XL",
+             on("unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF", nem, "UD-Q4_K_XL",
+                "f2d3fe3694501008786e81e5f20360cbf715496a"),
+             "2:1,3:0"},
+            // Qwen4's MTP block with its head: depth 1 at two streams, plain from three.
+            {"Qwen4-35B-A3B UD-Q4_K_M",
+             on("unsloth/Qwen4-35B-A3B-GGUF", qw4, "UD-Q4_K_M",
+                "85a51187d937d87d799be9a10fa30732ee31432c"),
+             "2:1,3:0"},
+        };
+        for (const Case& c : cases) {
+            const auto served = pr::served_speculation(c.subject, true, false);
+            check(served && served->load_basis == "measured" && table(*served) == c.load,
+                  std::string(board) + " " + c.what + ": the GV100's measured table " + c.load +
+                      ", served " +
+                      (served ? table(*served) + " (" + served->load_basis + ")"
+                              : std::string("nothing")));
+        }
+    }
+}
+
+} // namespace
+
 int main() {
+    test_volta_measured_tables();
     test_mixed_published_profile_offers_each_drafter();
     test_every_kind_carried();
     test_gain_note_names_where_the_price_is_held_from();

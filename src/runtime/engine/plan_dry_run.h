@@ -75,13 +75,12 @@ struct PlanAxes {
     std::uint32_t prefill_chunk  = 1024;
     bool chunk_automatic         = true;
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
-    bool speculation             = false;
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1
 };
 
 // The widest decode round a request asks for, the axes' round_tokens: the deepest launch window
-// (the draft depth and every per-request one) and its target token. A start's warm-up and the
-// ladder's floor read it; an MTP copy window is the family planner's (sequence_planning_inputs)
+// (the draft depth and every per-request one) and its target token. A start's warm-up reads it;
+// an MTP copy window is the family planner's (sequence_planning_inputs)
 // and not part of it.
 [[nodiscard]] std::uint32_t plan_round_tokens(const SpeculativeOptions& speculative) noexcept;
 

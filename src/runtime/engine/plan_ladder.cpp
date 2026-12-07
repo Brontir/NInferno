@@ -50,8 +50,6 @@ std::string_view plan_step_name(PlanStep step) noexcept {
         return "chunk";
     case PlanStep::Survival:
         return "survival";
-    case PlanStep::LastResort:
-        return "last_resort";
     }
     return "unknown";
 }
@@ -240,12 +238,6 @@ std::vector<PlanRung> plan_ladder(const PlanLadderInputs& in) {
         rung.max_context         = next;
         rung.kv_pages            = pool_at(next, false);
         rung.step                = PlanStep::Context;
-        push(rung);
-    }
-    if (in.last_resort_context != 0 && in.last_resort_context < rung.max_context) {
-        rung.max_context = in.last_resort_context;
-        rung.kv_pages    = pool_at(rung.max_context, false);
-        rung.step        = PlanStep::LastResort;
         push(rung);
     }
     return ladder;

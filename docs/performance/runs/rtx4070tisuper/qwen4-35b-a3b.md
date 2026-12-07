@@ -7,13 +7,13 @@
 One stream, 279 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ2_XXS --with-drafters
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ2_XXS
 ```
 
 8 concurrent chats, 694 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ2_XXS --with-drafters --max-concurrency 8
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ2_XXS --max-concurrency 8
 ```
 
 ## Every setting measured

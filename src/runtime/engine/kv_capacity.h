@@ -39,8 +39,7 @@ struct CapacityAdvice {
 // (core/paged_kv_cache.h, checked in kv_capacity.cpp): a context between two pages takes the next
 // page's memory.
 inline constexpr std::uint32_t kAutomaticContextGrain = 64;
-// The shortest survival context of the ladder (only its last-resort rung, without speculation, is
-// shorter).
+// The shortest survival context of the ladder: no automatic context is shorter (#1442).
 inline constexpr std::uint32_t kAutomaticContextMinimum = 1024;
 // The ladder's context steps end here (or at the model's own, when smaller); below it the rungs
 // are survival rungs, served with a warning.

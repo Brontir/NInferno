@@ -482,8 +482,7 @@ bool same_plan(const rt::DryRunPlan& a, const rt::DryRunPlan& b) {
     const auto axes = [](const rt::PlanAxes& x) {
         return std::tie(x.context_ceiling, x.context_automatic, x.concurrency, x.kv_automatic,
                         x.kv_explicit_tokens, x.headroom_bytes, x.states_pinned, x.states_minimum,
-                        x.prefill_chunk, x.chunk_automatic, x.class_reserve, x.speculation,
-                        x.round_tokens);
+                        x.prefill_chunk, x.chunk_automatic, x.class_reserve, x.round_tokens);
     };
     if (axes(a.axes) != axes(b.axes) || a.margins.base != b.margins.base ||
         a.margins.reserve != b.margins.reserve || a.margins.allowance != b.margins.allowance) {
@@ -2302,6 +2301,95 @@ void test_kv_options() {
     check(ok_plan.rows.front().candidate.supported, "a pinned INT8 on Qwen plans");
 }
 
+// An explicit --spec the model's Engine family does not run (spec::engine_support, which every
+// family's validate_options is held to): the plan refuses it as the start does (spec_not_run),
+// never shows it served. Inkling 2 runs none: the plan served dflash2:7 where the start refuses
+// "Inkling 2 runs no speculative backend".
+void test_spec_not_run() {
+    using ninferno::SpeculativeBackend;
+    const auto ask = [](SpeculativeBackend backend, std::uint32_t k) {
+        pr::SpeculationAsk a;
+        a.automatic          = false;
+        a.given.backend      = backend;
+        a.given.draft_tokens = k;
+        return a;
+    };
+    pr::PlanSourceFacts inkling;
+    inkling.model            = moe35b(16 * kGiB);
+    inkling.model.model_type = "inkling2_text";
+    for (const SpeculativeBackend b :
+         {SpeculativeBackend::Mtp, SpeculativeBackend::DFlash, SpeculativeBackend::DFlash2}) {
+        check(!pr::spec_refusal(inkling, ask(b, 3)).empty(), "Inkling 2 refuses every --spec");
+    }
+    check(pr::spec_refusal(inkling, ask(SpeculativeBackend::None, 0)).empty() &&
+              pr::spec_refusal(inkling, pr::SpeculationAsk{}).empty(),
+          "--spec none and auto are not refused");
+    pr::PlanSourceFacts qwen;
+    qwen.model = qwen27b(9 * kGiB);
+    check(pr::spec_refusal(qwen, ask(SpeculativeBackend::Mtp, 5)).empty() &&
+              !pr::spec_refusal(qwen, ask(SpeculativeBackend::Mtp, 6)).empty() &&
+              pr::spec_refusal(qwen, ask(SpeculativeBackend::DFlash2, 15)).empty() &&
+              pr::spec_refusal(qwen, ask(SpeculativeBackend::Mtp, 0)).empty(),
+          "Qwen: MTP up to 5, DFlash2 up to 15; the profile's depth (0) is not judged");
+    pr::PlanSourceFacts gemma;
+    gemma.model = gemma31b(18 * kGiB);
+    check(pr::spec_refusal(gemma, ask(SpeculativeBackend::Mtp, 9)).empty() &&
+              !pr::spec_refusal(gemma, ask(SpeculativeBackend::DFlash, 3)).empty(),
+          "Gemma 4 runs its MTP assistant, not DFlash");
+    pr::PlanSourceFacts gptoss;
+    gptoss.model = gptoss20b(12 * kGiB);
+    check(pr::spec_refusal(gptoss, ask(SpeculativeBackend::DFlash, 7)).empty() &&
+              !pr::spec_refusal(gptoss, ask(SpeculativeBackend::Mtp, 3)).empty() &&
+              !pr::spec_refusal(gptoss, ask(SpeculativeBackend::DFlash2, 3)).empty(),
+          "gpt-oss runs DFlash only");
+    // --lm-head-draft (the optimized proposal head): Qwen runs it, Gemma 4 and gpt-oss refuse it.
+    const auto with_head = [&](SpeculativeBackend backend, std::uint32_t k) {
+        pr::SpeculationAsk a  = ask(backend, k);
+        a.given.proposal_head = ninferno::ProposalHead::Optimized;
+        return a;
+    };
+    check(pr::spec_refusal(qwen, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
+              !pr::spec_refusal(gemma, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
+              !pr::spec_refusal(gptoss, with_head(SpeculativeBackend::DFlash, 7)).empty(),
+          "the proposal head is judged as the start judges it");
+    pr::SpeculationAsk deeper         = ask(SpeculativeBackend::Mtp, 3);
+    deeper.given.request_draft_tokens = {7};
+    check(!pr::spec_refusal(qwen, deeper).empty(), "a per-request depth is judged too");
+
+    // The plan: refused (fits false, refused_code spec_not_run), the row too, and no choice
+    // (MTP 9 on Qwen: deeper than its Engine's 5).
+    pr::DryRunInputs inputs;
+    inputs.device                      = card(24, 89);
+    inputs.gpu                         = pr::gpu_key_of(inputs.device);
+    pr::LaunchPlanOptions o            = pr::launch_options({.max_context = 32768, .spec = "mtp"});
+    o.ask.given.draft_tokens           = 9;
+    o.ask.depth_from_profile           = false;
+    o.options.speculative.draft_tokens = 9;
+    inputs.options                     = o.options;
+    inputs.ask                         = o.ask;
+    const std::vector<pr::QuantListing> listing = {
+        {.quant = "Q4_K_M", .format = "gguf", .bytes = 9 * kGiB, .bits = 4}};
+    const pr::QuantPlan plan = pr::plan_quants(qwen, listing, inputs);
+    const pr::QuantRow& row  = plan.rows.front();
+    check(!row.candidate.supported && row.unsupported_code == "spec_not_run" &&
+              row.planned.plan.refused_code == "spec_not_run" && !row.planned.plan.fits,
+          "--spec mtp --draft-tokens 9 on Qwen: refused, never planned as fitting");
+    check(pr::spec_refusal(qwen, inputs.ask) == row.why_unsupported,
+          "one refusal text for the plan and the row");
+    const auto refused_choice =
+        pr::choose_at_weights(pr::with_weights(qwen, 9 * kGiB, rt::WeightBasis::GgufTensors),
+                              pr::inputs_for(inputs, listing.front()), inputs.pins, "Q4_K_M");
+    check(refused_choice && !refused_choice->choice.chosen &&
+              refused_choice->choice.why_code == "spec_not_run",
+          "no choice at a refused --spec, its code instead");
+    inputs.ask.given.draft_tokens           = 3;
+    inputs.options.speculative.draft_tokens = 3;
+    const pr::QuantPlan ok_plan             = pr::plan_quants(qwen, listing, inputs);
+    check(ok_plan.rows.front().unsupported_code != "spec_not_run" &&
+              ok_plan.rows.front().planned.plan.refused_code != "spec_not_run",
+          "--spec mtp --draft-tokens 3 on Qwen plans");
+}
+
 // A row's bytes are its own tensor table where its header was read (product::plan_quants_read):
 // the chosen GGUF row's table is read when unknown and the table planned again with it, so the
 // bytes it shows are the ones its start uploads; a row with no table keeps its file size.
@@ -2903,6 +2991,7 @@ int main() {
     test_row_tensor_tables();
     test_cached_quants();
     test_kv_options();
+    test_spec_not_run();
     test_plan_now();
     test_moe_routes();
     test_speed_why_json();
