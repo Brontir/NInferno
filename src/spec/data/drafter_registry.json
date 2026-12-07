@@ -4159,9 +4159,13 @@
           "gpu_class": "gv100",
           "gpu": "Quadro GV100",
           "applies_to": [],
-          "measured_on": "choices: the registry pair of unsloth/Qwen3.8-27B-GGUF UD-Q4_K_S (RTX 5070 Ti, its MTP layers alone, 2026-10-25T15:41:49Z), which serves every quantization of that repository revision on the GV100 as a sibling, without its measured speeds; load measured here",
+          "measured_on": "choices: the registry pair unsloth/Qwen3.8-27B-GGUF@4ca720788d1e01f1bff70c033e0d0028fd02e502 UD-Q4_K_S on gb203:70sm's, without its speeds (spec-tune 2026-10-25T15:41:49Z, max context 4096, prefill chunk 1024, KV bf16, greedy, wait spin); load measured here",
           "measured_at": "2026-12-07",
-          "source": "registry pair unsloth/Qwen3.8-27B-GGUF@4ca720788d1e01f1bff70c033e0d0028fd02e502 UD-Q4_K_S",
+          "source": "the registry pair unsloth/Qwen3.8-27B-GGUF@4ca720788d1e01f1bff70c033e0d0028fd02e502 UD-Q4_K_S on gb203:70sm",
+          "floors_from": "the registry pair unsloth/Qwen3.8-27B-GGUF@4ca720788d1e01f1bff70c033e0d0028fd02e502 UD-Q4_K_S on gb203:70sm",
+          "requires": [
+            "mtp"
+          ],
           "default": {
             "config": "mtp:3",
             "drafter": "mtp",
@@ -4177,9 +4181,6 @@
             "drafter": "mtp",
             "floor_tokens_per_round": 1.706447130442093
           },
-          "requires": [
-            "mtp"
-          ],
           "load": [
             {
               "depth": 3,
@@ -4195,7 +4196,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T05:25:00Z",
-          "revision": "18356d4a942e"
+          "revision": "e7c80408f651"
         },
         {
           "applies_to": [],
@@ -4647,10 +4648,12 @@
         },
         {
           "gpu_class": "gv100",
+          "gpu": "Quadro GV100",
           "applies_to": [],
-          "measured_on": "choices: the * fallback's (fallback for unmeasured GPUs: the shallowest choices within 2% of the best measured on NVIDIA GeForce RTX 4090 (ad102), Qwen4-35B-A3B UD-IQ3_XXS GGUF (unsloth), its MTP block with the ranked draft head (65536 rows, #1364), NVIDIA GeForce RTX 4090, BF16 KV, context 4096, greedy, built-in corpus (8 prompts x 4 families), spec-tune 2026-12-04 at feat/qwen4-draft-head e302c9f3b, selected at spec/qwen4-profile 5d3b5286a. For every artifact of the model on ad102 (applies_to empty)); load measured here",
+          "measured_on": "choices: the * fallback's, without its speeds (fallback for unmeasured GPUs: the shallowest choices within 2% of the best measured on NVIDIA GeForce RTX 4090 (ad102), Qwen4-35B-A3B UD-IQ3_XXS GGUF (unsloth), its MTP block with the ranked draft head (65536 rows, #1364), NVIDIA GeForce RTX 4090, BF16 KV, context 4096, greedy, built-in corpus (8 prompts x 4 families), spec-tune 2026-12-04 at feat/qwen4-draft-head e302c9f3b, selected at spec/qwen4-profile 5d3b5286a. For every artifact of the model on ad102 (applies_to empty)); load measured here",
           "measured_at": "2026-12-07",
           "source": "spec-tune 2026-12-04T15:14:31Z (ninferno-spec-1, 325 s)",
+          "floors_from": "the * fallback",
           "requires": [
             "mtp"
           ],
@@ -4680,8 +4683,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen4-35B-A3B-GGUF --quant UD-Q4_K_M, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T06:36:17Z",
-          "gpu": "Quadro GV100",
-          "revision": "f911c450871d"
+          "revision": "864d1153c875"
         },
         {
           "gpu_class": "*",
@@ -6359,77 +6361,31 @@
           "revision": "3f103bb9cca2"
         },
         {
-          "applies_to": [],
-          "default": {
-            "acceptance": 0.47497842968075926,
-            "config": "dflash:7",
-            "drafter": "dflash",
-            "floor_tokens_per_round": 1.9889550670881977,
-            "plain_tok_s": 81.83750423374669,
-            "speedup": 1.7926287485214818,
-            "tok_s": 146.7042627966628,
-            "tokens_per_round": 4.274349442379182
-          },
-          "gpu": "Quadro GV100",
           "gpu_class": "gv100",
-          "measured_on": "unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M with the DFlash drafter, Quadro GV100, built-in corpus (the registry pair's GV100 tune, 2026-10-28)",
+          "gpu": "Quadro GV100",
+          "applies_to": [],
+          "measured_on": "choices: the registry pair unsloth/Qwen3.5-9B-GGUF@3885219b6810b007914f3a7950a8d1b469d598a5 Q4_K_M on gv100:80sm's, without its speeds (spec-tune 2026-10-28T14:19:35Z, max context 4096, prefill chunk 1024, KV bf16, greedy, wait spin); load measured here",
           "measured_at": "2026-12-07",
-          "non_thinking": {
-            "acceptance": 0.39994122832794593,
-            "config": "dflash:7",
-            "drafter": "dflash",
-            "floor_tokens_per_round": 1.990092195067099,
-            "plain_tok_s": 81.85688726728829,
-            "speedup": 1.7570617503722434,
-            "tok_s": 143.82760562188497,
-            "tokens_per_round": 3.7550607287449393
-          },
-          "portable": {
-            "default": {
-              "acceptance": 0.47497842968075926,
-              "config": "dflash:7",
-              "drafter": "dflash",
-              "floor_tokens_per_round": 1.9889550670881977,
-              "plain_tok_s": 81.83750423374669,
-              "speedup": 1.7926287485214818,
-              "tok_s": 146.7042627966628,
-              "tokens_per_round": 4.274349442379182
-            },
-            "non_thinking": {
-              "acceptance": 0.39994122832794593,
-              "config": "dflash:7",
-              "drafter": "dflash",
-              "floor_tokens_per_round": 1.990092195067099,
-              "plain_tok_s": 81.85688726728829,
-              "speedup": 1.7570617503722434,
-              "tok_s": 143.82760562188497,
-              "tokens_per_round": 3.7550607287449393
-            },
-            "thinking": {
-              "acceptance": 0.6820762368207623,
-              "config": "dflash:7",
-              "drafter": "dflash",
-              "floor_tokens_per_round": 1.9674514969583419,
-              "plain_tok_s": 81.47096288675253,
-              "speedup": 2.9044099552745952,
-              "tok_s": 236.62507567409114,
-              "tokens_per_round": 5.711484593837535
-            }
-          },
-          "source": "spec-tune 2026-10-28T14:19:35Z (ninferno-spec-1, 261 s)",
-          "thinking": {
-            "acceptance": 0.6820762368207623,
-            "config": "dflash:7",
-            "drafter": "dflash",
-            "floor_tokens_per_round": 1.9674514969583419,
-            "plain_tok_s": 81.47096288675253,
-            "speedup": 2.9044099552745952,
-            "tok_s": 236.62507567409114,
-            "tokens_per_round": 5.711484593837535
-          },
+          "source": "the registry pair unsloth/Qwen3.5-9B-GGUF@3885219b6810b007914f3a7950a8d1b469d598a5 Q4_K_M on gv100:80sm",
+          "floors_from": "the registry pair unsloth/Qwen3.5-9B-GGUF@3885219b6810b007914f3a7950a8d1b469d598a5 Q4_K_M on gv100:80sm",
           "requires": [
             "dflash"
           ],
+          "default": {
+            "config": "dflash:7",
+            "drafter": "dflash",
+            "floor_tokens_per_round": 1.9889550670881977
+          },
+          "non_thinking": {
+            "config": "dflash:7",
+            "drafter": "dflash",
+            "floor_tokens_per_round": 1.990092195067099
+          },
+          "thinking": {
+            "config": "dflash:7",
+            "drafter": "dflash",
+            "floor_tokens_per_round": 1.9674514969583419
+          },
           "load": [
             {
               "depth": 3,
@@ -6441,7 +6397,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T06:18:10Z",
-          "revision": "37f84efe6f1a"
+          "revision": "ce2d2dcc4ef8"
         },
         {
           "gpu_class": "*",
@@ -8866,73 +8822,27 @@
           "revision": "d1dc7fcb6164"
         },
         {
-          "applies_to": [],
-          "default": {
-            "acceptance": 0.7849073655671035,
-            "config": "mtp:2",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.7716434325948682,
-            "plain_tok_s": 230.55942960456667,
-            "speedup": 1.3775822359108227,
-            "tok_s": 317.6145745449829,
-            "tokens_per_round": 2.5648648648648646
-          },
-          "gpu": "Quadro GV100",
           "gpu_class": "gv100",
-          "measured_on": "choices: the ga102 profile's, measured on NVIDIA GeForce RTX 3090 (unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus); load measured here",
+          "gpu": "Quadro GV100",
+          "applies_to": [],
+          "measured_on": "choices: the ga102 profile (NVIDIA GeForce RTX 3090)'s, without its speeds (unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus); load measured here",
           "measured_at": "2026-12-07",
-          "non_thinking": {
-            "acceptance": 0.7404009514101257,
+          "source": "spec-tune 2026-12-03T11:03:24Z (ninferno-spec-1, 127 s)",
+          "floors_from": "the ga102 profile (NVIDIA GeForce RTX 3090)",
+          "default": {
             "config": "mtp:2",
             "drafter": "mtp",
-            "floor_tokens_per_round": 1.7709667455172544,
-            "plain_tok_s": 230.57507036158222,
-            "speedup": 1.3700254129037697,
-            "tok_s": 315.89370597744244,
-            "tokens_per_round": 2.4752877454299256
+            "floor_tokens_per_round": 1.7716434325948682
           },
-          "portable": {
-            "default": {
-              "acceptance": 0.7849073655671035,
-              "config": "mtp:2",
-              "drafter": "mtp",
-              "floor_tokens_per_round": 1.7716434325948682,
-              "plain_tok_s": 230.55942960456667,
-              "speedup": 1.3775822359108227,
-              "tok_s": 317.6145745449829,
-              "tokens_per_round": 2.5648648648648646
-            },
-            "non_thinking": {
-              "acceptance": 0.7404009514101257,
-              "config": "mtp:2",
-              "drafter": "mtp",
-              "floor_tokens_per_round": 1.7709667455172544,
-              "plain_tok_s": 230.57507036158222,
-              "speedup": 1.3700254129037697,
-              "tok_s": 315.89370597744244,
-              "tokens_per_round": 2.4752877454299256
-            },
-            "thinking": {
-              "acceptance": 0.8346727898966705,
-              "config": "mtp:3",
-              "drafter": "mtp",
-              "floor_tokens_per_round": 2.113638707642438,
-              "plain_tok_s": 230.26265787099882,
-              "speedup": 1.655506380733278,
-              "tok_s": 381.2012993500423,
-              "tokens_per_round": 3.4939965694682678
-            }
+          "non_thinking": {
+            "config": "mtp:2",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.7709667455172544
           },
-          "source": "spec-tune 2026-12-03T11:03:24Z (ninferno-spec-1, 127 s)",
           "thinking": {
-            "acceptance": 0.8346727898966705,
             "config": "mtp:3",
             "drafter": "mtp",
-            "floor_tokens_per_round": 2.113638707642438,
-            "plain_tok_s": 230.26265787099882,
-            "speedup": 1.655506380733278,
-            "tok_s": 381.2012993500423,
-            "tokens_per_round": 3.4939965694682678
+            "floor_tokens_per_round": 2.113638707642438
           },
           "load": [
             {
@@ -8945,7 +8855,7 @@
             }
           ],
           "load_measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T06:27:27Z",
-          "revision": "babc90282ba3"
+          "revision": "d43197b89280"
         }
       ],
       "evidence": "RTX 5090 (gb202) and RTX 4090 (ad102) 2026-09-28: the NemotronH MTP head (bartowski's mtp-*.gguf, converted by nemotron_h_mtp_published) drafting for the nemotron_h engine through a separate drafter artifact. mtp:2 on both GPUs: on the RTX 4090 K=2 is the fastest at C=1 (329.1 tok/s, K=3 327.8, K=4/5 lose); on the RTX 5090 K=3 decodes 1.5 % faster at C=1 (405.8 against 399.8, 0.25 % slower in an earlier run) but loses at C=4 (735.1 against 742.2 aggregate), so the choice stays K=2 (acceptance 66.2 %, 2.32 tokens per round). The Q4_0 head accepts about what the Q8_0 head does (RTX 4090, K=2: 67.8 % against 68.7 %) and runs 2 % faster (329.1 against 323.0 tok/s) at half the memory (0.77 against 1.46 GB), so the Q4_0 file is the one fetched. The watchdog floor is left at the default: on the earlier, 53-layer RTX 5090 target (below) a floor measured at C=1 (1.81 tokens per round) tripped requests at 58-66 % acceptance that then rode speculative batches as plain rows (C=2 516 against 585 tok/s). The gb202 target is unsloth's UD-Q4_K_XL converted with the trunk mapper that leaves out the MTP block the GGUF folds into block_count (nemotron_h_moe/2; before it the target had a 53rd, attention layer after the trunk, and a target of 53 layers now takes no drafter): 52 layers whose kinds equal the HF config's layers_block_type; greedy under --activations exact against llama.cpp on the same GGUF, 4 raw prompts x 64 tokens: two identical, two diverging at near-ties (prompt 2 at token 34: llama.cpp ' sky' over ' sun' by 0.090 nats, ninferno ' sun' over ' sky' by 0.11-0.14; prompt 3 at token 9: '9' / '6' within 0.0005 nats in llama.cpp, which picks either by device, 0.07-0.12 in ninferno); bartowski's Q4_0 on the RTX 4090 diverges from llama.cpp at near-ties as well (prompts 0, 1, 3 at gaps of 0.018-0.030 nats in llama.cpp; ninferno's top two there are the same pair, 0.23-0.25, 0.01-0.07 and 0.02-0.05 nats apart). Both repositories match by repository; the entry's geometry is the HF config's (52 layers). ninferno-serve with the table, C=1/2/4/8 aggregate tok/s (plain / --spec-load none / table): RTX 5090 UD-Q4_K_XL 312/401/402, 437/596/582, 640/737/758, 785/913/918; RTX 4090 Q4_0 239/330/326, 363/491/481, 537/644/637, 659/777/772"
