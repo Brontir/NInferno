@@ -220,6 +220,10 @@ namespace {
 // `config`: mode, depth and proposal head.
 void collect_floors(const Json& j, const SpecConfig& config, std::vector<double>& floors) {
     if (j.is_object()) {
+        // A profile whose floors are another record's copies ("floors_from": registry_add.py
+        // --create, #1331) measured none of its own: that record's are counted where they were
+        // measured, a pair's never, so the copy moves no ceiling or median.
+        if (j.contains("floors_from")) { return; }
         const auto label = j.find("config");
         const auto floor = j.find("floor_tokens_per_round");
         if (label != j.end() && label->is_string() && floor != j.end() && floor->is_number()) {

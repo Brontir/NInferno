@@ -24,8 +24,23 @@ Models download to `%USERPROFILE%\.cache\huggingface\hub`, the cache Hugging Fac
 
 ### Native engine or WSL 2
 
-A 0.1.0-beta.2 install gets the native engine: the release carries it, and WSL 2 is not used
-(unless `NINFERNO_FORCE_WSL=1`, below).
+**You do not need WSL.** `NInferno-Setup.exe` installs the native Windows engine, and nothing else
+is needed. WSL 2 comes in only in these cases:
+
+- **A release without the native engine**, or `NINFERNO_FORCE_WSL=1`: the installer then runs the
+  Linux engine in a WSL 2 distribution of its own, named `NInferno` (details below). You install no
+  distribution yourself. 0.1.0-beta.2 has the native engine.
+- **You want the Linux commands** (`ninferno-start`, `ninferno-update`) on Windows: run the
+  [Linux installer](../README.md#1-install) inside a WSL 2 distribution of your own. It needs
+  glibc 2.39 or newer: Ubuntu 24.04 or later. The Windows NVIDIA driver serves WSL 2; install no
+  Linux driver inside it.
+
+The published speeds were measured on Linux, not on Windows or in WSL 2. The rows record no
+operating system; that follows from their drivers: each has a three-part version, such as
+615.71.09, as a Linux driver reports it, where Windows and WSL 2 report two parts, such as 581.57. Expect less context on Windows and in
+WSL 2 when the card drives your display: the plan keeps a
+[desktop reserve](serving.md#memory-context-and-concurrency) for Windows.
+
 The release carries the native Windows engine (`ninferno-windows-x86_64.zip`): an engine per GPU
 generation behind one `ninferno-serve.exe`, which starts the one for the GPU a model runs on: RTX 20
 to 50 and their workstation cards, V100, A100, and H100/H200 and B200/B300 (these two built, not
