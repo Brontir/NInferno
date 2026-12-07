@@ -93,6 +93,21 @@
   ],
   "readme": true
  },
+ "inkling-2-mini": {
+  "name": "Inkling-2-Mini",
+  "hf": "thinkingmachines/Inkling-2-Mini",
+  "family": "Inkling 2 looped MoE",
+  "params": "26.4B total, 3.4B active",
+  "label": [
+   "Inkling 2",
+   "Mini"
+  ],
+  "readme": true,
+  "about": [
+   "Thinking Machines' looped hybrid: 24 layers, the middle twelve run three times with shared weights (48 layer visits a token), sliding and full attention with learned relative-position bias and no RoPE, 128 SITU experts x 8 a token. NInferno serves its text part with BF16 KV and no speculation yet.",
+   "Weights: unsloth's GGUF, `UD-IQ2_XXS` for 11-12 GB cards, `UD-IQ3_XXS` for 16 GB, `UD-Q4_K_M` for 24 GB and up."
+  ]
+ },
  "qwen3.6-27b": {
   "name": "Qwen3.6-27B",
   "hf": "Qwen/Qwen3.6-27B",
