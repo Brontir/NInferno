@@ -70,8 +70,8 @@ For a hub id:
   (`"RTX 4090,display,wddm"` plans a Windows desktop's card with its
   [desktop reserve](#memory-context-and-concurrency)); omitted, they follow this host (Windows and
   WSL 2: a display). An unknown name stops with `no board named '...'` and lists close names.
-  A named board's free memory is conservative: 0.3-0.9 GiB below what a real start finds on the
-  lab's cards ([#1435](https://github.com/Brontir/NInferno/issues/1435)), so a real start often
+  A named board's free memory is conservative: 0.3-0.9 GiB below what a real headless Linux start
+  finds on the lab's cards ([#1435](https://github.com/Brontir/NInferno/issues/1435)), so a real start often
   holds a longer context than the plan says.
 - `--recipe NAME` picks another conversion recipe. `--quant LABEL` picks a GGUF quantization.
   Without `--quant`, a GGUF repository is fetched at the largest quantization that fits the asked
