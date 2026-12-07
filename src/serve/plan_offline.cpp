@@ -752,10 +752,10 @@ bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInp
     std::optional<product::SpeculationReport> without;
     if (alone != nullptr && !product::uses_attached_drafter(*at.subject, with)) {
         // As the start without them plans: no separate drafter's weights beside the target.
-        product::DryRunInputs bare = at;
-        bare.subject               = alone;
-        bare.subject_of            = nullptr;
-        bare.drafter_bytes         = 0;
+        product::DryRunInputs bare  = at;
+        bare.subject                = alone;
+        bare.subject_of             = nullptr;
+        bare.drafter_bytes          = 0;
         bare.proposal_drafter_bytes = 0; // a DFlash companion's share of the proposal head
         bare.drafter_state.reset();
         bare.drafter_geometry.reset();
