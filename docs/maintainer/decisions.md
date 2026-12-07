@@ -3856,7 +3856,7 @@ resolution with the proposal head (a group pair) does not take the table measure
 
 **Not measured yet.** An end-to-end A/B of auto against master on the GV100 at C2 / C4 / C8.
 
-## 112. The automatic quantization keeps speculation, at most a bit per weight down (#1437, 07.12, plan matrix)
+## 113. The automatic quantization keeps speculation, at most a bit per weight down (#1437, 07.12, plan matrix)
 
 **Question.** With no `--quant` and `--spec auto` the quantization rule took the largest that fits
 whatever its decode: on an RTX 5090, Qwen3.6-35B-A3B landed on UD-Q6_K_XL decoding plainly (327

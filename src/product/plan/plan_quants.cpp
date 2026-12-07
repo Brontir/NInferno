@@ -1018,14 +1018,15 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             row.fit.own_context = capped_here ? best_context : std::max(row.fit.own_context, best_context);
         }
     }
-    // Speculation by default (#1437, DECISIONS 112): under --spec auto, where the rule's largest
+    // Speculation by default (#1437, DECISIONS 113): under --spec auto, where the rule's largest
     // decodes plainly at the asked streams while a quantization of its tier drafts there, and the
     // worth gave no verdict (on a generation that decides it weighs every row at its own choice,
     // drafter and all, and its verdict stands whichever row it kept), the pick is the largest of
     // those that draft. The largest plain one stands where none drafts; where the largest that
-    // does is more than kPlanDraftingBitsDrop bits per weight below (measured, both known); and
-    // where a row on the way down is plain only by an unmeasured bound (quant_row_plain_unknown:
-    // its speculation is unknown, not off). Neither a tier nor the target context is given up for
+    // does is more than kPlanDraftingBitsDrop bits per weight below (measured, both known, bits
+    // above Q8_0's counted as Q8_0's: kPlanDraftingBitsSaturation); and where a row on the way
+    // down is plain only by an unmeasured bound (quant_row_plain_unknown: its speculation is
+    // unknown, not off). Neither a tier nor the target context is given up for
     // a drafter (no shared pool, no shorter context each, no floor quality, no desktop reserve).
     if (out.pick && !out.by_worth && !out.worth_weighed && inputs.ask.automatic &&
         !quant_row_drafts(out.rows[out.pick->index])) {
@@ -1041,7 +1042,10 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         if (drafted && quant_row_drafts(out.rows[drafted->index]) &&
             drafted->tier == out.pick->tier &&
             drafted->target_context >= out.pick->target_context && plain_bits > 0 &&
-            draft_bits > 0 && plain_bits - draft_bits <= runtime::kPlanDraftingBitsDrop) {
+            draft_bits > 0 &&
+            std::min(plain_bits, runtime::kPlanDraftingBitsSaturation) -
+                    std::min(draft_bits, runtime::kPlanDraftingBitsSaturation) <=
+                runtime::kPlanDraftingBitsDrop) {
             out.plain_largest_index = out.pick->index;
             out.pick                = drafted;
         }

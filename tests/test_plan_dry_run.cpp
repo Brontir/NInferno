@@ -1306,7 +1306,7 @@ void test_auto_quant_keeps_speculation() {
             }
         }
         // Only quantizations more than kPlanDraftingBitsDrop bits per weight below the largest
-        // draft: the largest plain one stands (DECISIONS 112), the rule says it fits.
+        // draft: the largest plain one stands (DECISIONS 113), the rule says it fits.
         const auto far = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
             for (const pr::QuantRow& r : all.rows) {
                 if (r.listing.quant == l.quant) {
@@ -1401,20 +1401,21 @@ void test_auto_quant_unknown_and_worth() {
     placeholder.resolved->profile.load       = {{.lanes = 1, .depth = 0}};
     placeholder.resolved->profile.load_basis = "none";
     using Row = std::tuple<std::string, double, std::string>; // label, bits per weight, digest
-    const auto listing_of = [](const std::vector<Row>& rows) {
+    const auto listing_of = [](const std::vector<Row>& rows, double params = 27e9) {
         std::vector<pr::QuantListing> out;
         for (const auto& [label, bits, digest] : rows) {
             pr::QuantListing l{.quant  = label,
                                .format = "gguf",
-                               .bytes  = static_cast<std::uint64_t>(bits * 27e9 / 8),
-                               .bits   = label[1] - '0'};
+                               .bytes  = static_cast<std::uint64_t>(bits * params / 8),
+                               .bits   = label[label.find('Q') + 1] - '0'};
             l.weights = digest;
             out.push_back(l);
         }
         return out;
     };
     const auto plan_of = [&](const std::vector<pr::QuantListing>& listing, std::uint32_t context,
-                             std::map<std::string, const pr::SpeculationSubject*> subjects) {
+                             std::map<std::string, const pr::SpeculationSubject*> subjects,
+                             const pr::PlanSourceFacts* at = nullptr) {
         pr::DryRunInputs inputs;
         inputs.device = device;
         inputs.gpu    = gpu;
@@ -1426,8 +1427,28 @@ void test_auto_quant_unknown_and_worth() {
             const auto it = subjects.find(l.quant);
             return it == subjects.end() ? nullptr : it->second;
         };
-        return pr::plan_quants(facts, listing, inputs);
+        return pr::plan_quants(at != nullptr ? *at : facts, listing, inputs);
     };
+    // Bits above Q8_0's count as Q8_0's in the drop (kPlanDraftingBitsSaturation): a 9B-sized
+    // listing (the geometry the 27B's, the weights 9e9). UD-Q8_K_XL at 11.58 bits per weight
+    // (16-bit tensors kept) plain, Q8_0 at 8.50 drafting: the pick moves. Q8_0 plain, Q4_K_M
+    // at 4.90 drafting: 3.6 bits down, still capped.
+    {
+        pr::PlanSourceFacts nine   = facts;
+        nine.model.params          = 9e9;
+        nine.model.weight_elements = 0;
+        const auto saturated = listing_of({{"UD-Q8_K_XL", 11.58, ""}, {"Q8_0", 8.50, ""}}, 9e9);
+        const pr::QuantPlan moved_q8 = plan_of(saturated, 0, {{"Q8_0", &subj}}, &nine);
+        check(moved_q8.pick && moved_q8.plain_largest_index &&
+                  moved_q8.rows[moved_q8.pick->index].listing.quant == "Q8_0",
+              "UD-Q8_K_XL 11.58 -> Q8_0 8.50 moves (bits above 8.5 count as 8.5): " +
+                  moved_q8.rule_code);
+        const auto low              = listing_of({{"Q8_0", 8.50, ""}, {"Q4_K_M", 4.90, ""}}, 9e9);
+        const pr::QuantPlan held_q8 = plan_of(low, 0, {{"Q4_K_M", &subj}}, &nine);
+        check(held_q8.pick && !held_q8.plain_largest_index &&
+                  held_q8.rows[held_q8.pick->index].listing.quant == "Q8_0",
+              "Q8_0 -> Q4_K_M stays capped at a bit: " + held_q8.rule_code);
+    }
     // An unknown row between: Q6_K plain (no subject), Q5_K_L plain only by a placeholder bound,
     // Q5_K_M drafting 0.76 bits below Q6_K. Control: Q5_K_L plain too, and the pick moves.
     const auto fine = listing_of({{"Q6_K", 6.68, ""}, {"Q5_K_L", 6.30, ""}, {"Q5_K_M", 5.92, ""}});
