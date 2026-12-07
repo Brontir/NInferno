@@ -707,6 +707,10 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
     ResolvedSpeculation out;
     std::optional<SpeculationManifest> manifest;
     std::string unread; // why there is no manifest to read, when a local tune does not serve either
+    // A missing manifest is only worth a note when nothing else resolves a profile (the registry
+    // entry of the artifact's shape usually does): otherwise the start is unchanged by it.
+    bool missing                  = false;
+    const ModelEntry* shape_entry = nullptr; // the registry entry of the artifact's shape, if any
     {
         std::string why;
         manifest = read_manifest(manifest_path(artifact), &why);
@@ -718,9 +722,7 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
         } else if (!manifest && !std::filesystem::exists(manifest_path(artifact))) {
             // A converted model without its drafters attached (or attached beside another path
             // to the same file, such as a symlink): nothing names its registry entry.
-            unread = "no " + manifest_path(artifact).filename().string() +
-                     " beside the artifact: ninferno-convert --attach-drafters --target-artifact "
-                     "<artifact> --model-id <repo> writes it from the registry";
+            missing = true;
         } else if (!manifest) {
             unread = why;
         }
@@ -787,11 +789,26 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
         resolve_manifest_profile(*manifest, artifact, gpu, out);
     } else if (std::set<std::string> components;
                const auto* entry = entry_by_shape(artifact, components)) {
+        shape_entry = entry;
         if (resolve_entry_pair(*entry, components, artifact, gpu, out)) {
             attach_class_load(entry->profiles, gpu, {}, out);
             return out;
         }
         resolve_entry_profile(*entry, components, gpu, out);
+    }
+    if (!out.found() && missing) {
+        const std::string name = manifest_path(artifact).filename().string();
+        // The registry knows the model but measured no profile for this GPU: attaching its
+        // drafters would not add one (an untuned default or spec-tune answers that).
+        out.missing_manifest =
+            shape_entry != nullptr
+                ? "no " + name + " beside the artifact, and the registry entry " + shape_entry->id +
+                      " has no speculation profile for this GPU"
+                : "no " + name +
+                      " beside the artifact and no registry entry for its shape, so no "
+                      "speculation profile: ninferno-convert --attach-drafters --target-artifact "
+                      "<artifact> --model-id <repo> writes one from the registry";
+        out.notes.push_back(out.missing_manifest);
     }
     return out;
 }

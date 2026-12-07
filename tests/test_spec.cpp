@@ -1423,11 +1423,12 @@ int test_resolve() {
     // No manifest beside the artifact (a model converted without --attach-drafters, or attached
     // beside a symlink to it): nothing found, and the note says what writes one.
     auto r = resolve_speculation(artifact, "aaaa", rtx5090);
-    failures += check(!r.found() && r.notes.size() == 1 &&
-                          r.notes[0].rfind("no model.ninferno.speculation.json beside the artifact",
-                                           0) == 0 &&
-                          r.notes[0].find("--attach-drafters") != std::string::npos,
-                      "a missing manifest is not named in the notes");
+    failures += check(
+        !r.found() && r.notes.size() == 1 &&
+            r.notes[0].rfind("no model.ninferno.speculation.json beside the artifact", 0) == 0 &&
+            r.notes[0].find("--attach-drafters") != std::string::npos &&
+            r.missing_manifest == r.notes[0],
+        "a missing manifest is not named in the notes");
     write(manifest_path(artifact), manifest);
     r = resolve_speculation(artifact, "bbbb", rtx5090);
     failures += check(!r.found() && !r.notes.empty(), "a manifest of another artifact is ignored");
