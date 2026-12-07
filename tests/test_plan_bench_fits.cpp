@@ -261,13 +261,14 @@ int main() {
         inputs.gpu             = gpu;
         inputs.options         = ninferno::serve::engine_options_of(serve);
         const std::string repo = words(s.recipe).front();
-        inputs.ask             = pr::SpeculationAsk{
-                        .automatic                = serve.speculation_from_profile,
-                        .given                    = serve.speculative,
-                        .thinking                 = serve.enable_thinking.value_or(true),
-                        .per_request              = serve.per_request_speculation,
-                        .per_request_from_profile = serve.speculation_from_profile && !serve.per_request_given,
-                        .depth_from_profile       = serve.draft_tokens_from_model};
+        inputs.ask             = pr::SpeculationAsk{.automatic          = serve.speculation_from_profile,
+                                                    .given              = serve.speculative,
+                                                    .thinking           = serve.enable_thinking.value_or(true),
+                                                    .per_request        = serve.per_request_speculation,
+                                                    .per_request_from_profile =
+                                                        serve.speculation_from_profile &&
+                                                        !serve.per_request_given,
+                                                    .depth_from_profile = serve.draft_tokens_from_model};
         const pr::SpeculationSubject subject = pr::planned_subject(
             pr::PlannedTarget{.repo          = repo,
                               .facts         = facts,
