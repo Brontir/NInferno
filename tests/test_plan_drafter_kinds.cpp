@@ -649,21 +649,46 @@ void test_volta_measured_tables() {
         }
         return out;
     };
-    pr::PlanSourceFacts q9;
-    q9.model.model_type        = "qwen3_5_text";
-    q9.model.architecture      = "qwen35";
-    q9.model.hidden            = 4096;
-    q9.shape.hidden_size       = 4096;
-    q9.shape.num_hidden_layers = 32;
-    q9.shape.vocab_size        = 248320;
-    q9.shape.builtin_mtp       = true;
-    q9.shape.base_models       = {"Qwen/Qwen3.5-9B"};
+    // A GGUF target's facts as the plan reads them for the registry (family, shape, lineage).
+    const auto facts = [](const char* model_type, const char* architecture, std::uint64_t hidden,
+                          std::uint64_t layers, std::uint64_t vocab, bool mtp, const char* base) {
+        pr::PlanSourceFacts f;
+        f.model.model_type        = model_type;
+        f.model.architecture      = architecture;
+        f.model.hidden            = hidden;
+        f.shape.hidden_size       = hidden;
+        f.shape.num_hidden_layers = layers;
+        f.shape.vocab_size        = vocab;
+        f.shape.builtin_mtp       = mtp;
+        f.shape.base_models       = {base};
+        return f;
+    };
+    const auto q9 = facts("qwen3_5_text", "qwen35", 4096, 32, 248320, true, "Qwen/Qwen3.5-9B");
+    const auto g26 =
+        facts("gemma4_text", "gemma4", 2816, 30, 262144, false, "google/gemma-4-26B-A4B-it");
+    const auto g31 =
+        facts("gemma4_text", "gemma4", 5376, 60, 262144, false, "google/gemma-4-31B-it");
+    const auto nem = facts("nemotron_h", "nemotron_h_moe", 2688, 52, 131072, false,
+                           "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16");
+    const auto qw4 =
+        facts("qwen4_moe_text", "qwen4moe", 2048, 40, 248320, true, "Qwen/Qwen4-35B-A3B");
     for (const char* board : {"Quadro GV100", "Tesla V100 PCIe 32GB"}) {
         std::string error;
         const auto device =
             pr::plan_device_of_board(std::string(board) + ",linux,headless", &error);
         check(device.has_value(), std::string(board) + ": " + error);
         const spec::GpuKey gpu = device ? pr::gpu_key_of(*device) : spec::GpuKey{};
+        // The lab's GGUF at the revision the GV100 measured.
+        const auto on = [&](const char* repo, const pr::PlanSourceFacts& f, const char* quant,
+                            const char* commit) {
+            return pr::planned_subject(pr::PlannedTarget{.repo          = repo,
+                                                         .facts         = f,
+                                                         .gguf          = true,
+                                                         .with_drafters = true,
+                                                         .quant         = quant,
+                                                         .commit        = commit},
+                                       gpu);
+        };
 
         struct Case {
             const char* what;
@@ -675,17 +700,32 @@ void test_volta_measured_tables() {
             // The sibling pair's MTP layers (no proposal head, as the GGUF's artifact serves them):
             // depth 3 at two streams, 1 at three and four, plain from five.
             {"Qwen3.8-27B", qwen27b_on(board), "2:3,3:1,5:0"},
-            // The registry pair's dflash:7 (its GV100 tune published as the class's profile).
+            // The registry pair's dflash:7 (its GV100 tune, the class's profile's template).
             {"Qwen3.5-9B Q4_K_M",
-             pr::planned_subject(
-                 pr::PlannedTarget{.repo          = "unsloth/Qwen3.5-9B-GGUF",
-                                   .facts         = q9,
-                                   .gguf          = true,
-                                   .with_drafters = true,
-                                   .quant         = "Q4_K_M",
-                                   .commit        = "3885219b6810b007914f3a7950a8d1b469d598a5"},
-                 gpu),
+             on("unsloth/Qwen3.5-9B-GGUF", q9, "Q4_K_M",
+                "3885219b6810b007914f3a7950a8d1b469d598a5"),
              "2:3,5:0"},
+            // Gemma 4's assistant at its sibling's depth: unbounded at two streams (26B), 1 at
+            // three and four, 3 again from five (26B), 1 from three on (31B).
+            {"Gemma 4 26B-A4B UD-Q4_K_XL",
+             on("unsloth/gemma-4-26B-A4B-it-GGUF", g26, "UD-Q4_K_XL",
+                "c099eb48e663fd284577b04978a94ffccb261841"),
+             "3:1,5:3"},
+            {"Gemma 4 31B UD-Q4_K_XL",
+             on("unsloth/gemma-4-31B-it-GGUF", g31, "UD-Q4_K_XL",
+                "c1ac76e99d5513b141e8adde7288b85c3f9c32ec"),
+             "2:3,3:1"},
+            // The Nemotron's MTP drafter on the ga102 choices: depth 1 at two streams, plain from
+            // three.
+            {"Nemotron 3.5 Lightning UD-Q4_K_XL",
+             on("unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF", nem, "UD-Q4_K_XL",
+                "f2d3fe3694501008786e81e5f20360cbf715496a"),
+             "2:1,3:0"},
+            // Qwen4's MTP block with its head: depth 1 at two streams, plain from three.
+            {"Qwen4-35B-A3B UD-Q4_K_M",
+             on("unsloth/Qwen4-35B-A3B-GGUF", qw4, "UD-Q4_K_M",
+                "85a51187d937d87d799be9a10fa30732ee31432c"),
+             "2:1,3:0"},
         };
         for (const Case& c : cases) {
             const auto served = pr::served_speculation(c.subject, true, false);
