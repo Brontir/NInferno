@@ -134,6 +134,14 @@ struct PlanSourceFacts {
 // std::runtime_error when the file is no artifact.
 [[nodiscard]] PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact);
 
+// The facts an offline plan stands on as JSON and back: the fields of the plan's "source_facts"
+// (ninferno-dry-plan/1) and of tests/fixtures/plan/bench_models.json, which
+// tools/plan/bench_models.py writes from it. The model's memory facts and the shape the
+// speculation and the configuration choice read (base_model: the first of base_models);
+// host_table_bytes only when there is a host table. The other shape fields stay unset when read.
+[[nodiscard]] nlohmann::json plan_facts_json(const PlanSourceFacts& facts);
+[[nodiscard]] PlanSourceFacts plan_facts_of_json(const nlohmann::json& j);
+
 // Where a start places the artifact's host table (Qwen4's engram;
 // PlanModelFacts::host_table_bytes): options.host_table when given; under Auto, the dry run's
 // choice (runtime::dry_run_plan, DryRunPlan::host_table_placement) for options.artifact_path on
