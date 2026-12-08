@@ -97,6 +97,9 @@ struct LaunchRequest {
     long max_context_cap = 0;  // with an automatic context: its ceiling (--max-context-cap)
     int max_concurrency = 0;  // requests at once; 0: ninferno-serve's default
     std::string spec;      // "" or auto | none | mtp | dflash | dflash2
+    // A drafter the registry does not pin for the model (ninferno-serve --drafter
+    // REPO[@REV][:FILE]): a hub id only; "" none. /api/drafter-check checks it first.
+    std::string drafter;
     std::string precision; // "" or exact | balanced | compact (exact: --activations exact, BF16 KV)
     std::string activations; // "" (the choice's) or exact | fast | int8 (--activations)
     std::string kv_dtype;  // "" or bf16 | int8 | fp8 | nvfp4 | k8v4 (serve's --kv-dtype)
@@ -318,6 +321,11 @@ private:
     // smallest GGUF model, else config.json), with how far the engine runs it.
     nlohmann::json arch_json(const std::string& repo, const std::string& hub);
     nlohmann::json listing_of(const std::string& repo, const std::string& hub);
+    // /api/drafter-check: a drafter named for a hub model (convert::check_named_drafter: its
+    // config and tokenizer against the model's facts, never its weights): kind, where it runs,
+    // whether it fits and the plain reason when not.
+    nlohmann::json drafter_check_json(const std::string& repo, const std::string& hub,
+                                      const std::string& drafter);
     nlohmann::json local_json();
     // The converted hub models whose branch the hub now names at another commit (their download
     // removed or not): what each start of them would warn about (ninferno-serve keeps the

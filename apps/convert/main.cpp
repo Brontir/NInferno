@@ -224,6 +224,7 @@ int main(int argc, char** argv) {
     std::string model_id;
     std::filesystem::path target_artifact;
     std::map<std::string, std::filesystem::path> drafter_artifacts;
+    std::optional<ninferno::convert::NamedDrafter> named_drafter; // --drafter REPO
     bool components_given = false;
     bool arguments_read = false; // after this, an error is the conversion's, not the usage's
     try {
@@ -362,6 +363,13 @@ int main(int argc, char** argv) {
                 model_id = next();
             } else if (flag == "--target-artifact") {
                 target_artifact = next();
+            } else if (flag == "--drafter") {
+                named_drafter = ninferno::convert::parse_named_drafter(next());
+                if (!named_drafter) {
+                    throw std::runtime_error("--drafter names a drafter to fetch (REPO[@REV][:FILE]"
+                                             " or a checkpoint directory); a converted one is "
+                                             "--drafter-artifact NAME=PATH");
+                }
             } else if (flag == "--drafter-artifact") {
                 std::vector<std::pair<std::string, std::filesystem::path>> pair;
                 for (const auto& [name, path] : drafter_artifacts) {
@@ -441,6 +449,7 @@ int main(int argc, char** argv) {
         attach.log               = options.log;
         attach.repository        = std::filesystem::current_path();
         attach.drafter_artifacts = drafter_artifacts;
+        attach.named             = named_drafter;
         attach.conversion        = options;
         const auto print_plan    = [](const cv::DrafterPlan& plan) {
             std::printf("speculation: source %s%s%s\n", plan.source.c_str(),
@@ -525,6 +534,11 @@ int main(int argc, char** argv) {
             if (moved_ref) { acquire.moved_ref = *moved_ref; }
             acquire.model_id             = model_id;
             acquire.drafter_artifacts    = drafter_artifacts;
+            acquire.named_drafter        = named_drafter;
+            if (named_drafter && !with_drafters.has_value()) {
+                acquire.drafters    = cv::Drafters::Require;
+                acquire.required_by = "--drafter " + named_drafter->given;
+            }
             acquire.repository           = std::filesystem::current_path();
             acquire.base_tokenizer_files = base_tokenizer_files;
             acquire.fetch_only           = fetch_only;

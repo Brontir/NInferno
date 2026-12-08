@@ -465,6 +465,17 @@ LaunchSpec make_launch(const UiOptions& options, const LaunchRequest& request, c
     static const std::set<std::string> specs = {"", "auto", "none", "mtp", "dflash", "dflash2"};
     static const std::set<std::string> precisions = {"", "exact", "balanced", "compact"};
     if (!specs.count(request.spec)) { throw std::invalid_argument("bad spec: " + request.spec); }
+    if (!request.drafter.empty()) {
+        // A hub id only: a page never names a path on this machine.
+        const auto named = convert::parse_named_drafter(request.drafter);
+        if (!named || named->is_local()) {
+            throw std::invalid_argument("bad drafter (org/name[@revision][:FILE]): " +
+                                        request.drafter);
+        }
+        if (request.spec == "none") {
+            throw std::invalid_argument("a drafter is named, but speculation is off");
+        }
+    }
     if (!precisions.count(request.precision)) {
         throw std::invalid_argument("bad precision: " + request.precision);
     }
@@ -510,6 +521,11 @@ LaunchSpec make_launch(const UiOptions& options, const LaunchRequest& request, c
     if (!request.recipe.empty() && !is_word(request.recipe)) {
         throw std::invalid_argument("bad recipe: " + request.recipe);
     }
+    if (request.prepare_only && !request.drafter.empty()) {
+        // The conversion with the named drafter is the start's own (a content option).
+        spec.argv.push_back("--drafter");
+        spec.argv.push_back(request.drafter);
+    }
     if (request.prepare_only) {
         spec.argv.push_back("--prepare-only");
         if (request.refetch) { spec.argv.push_back("--refetch"); }
@@ -552,6 +568,10 @@ LaunchSpec make_launch(const UiOptions& options, const LaunchRequest& request, c
         // ninferno-serve's default too), named so that the command line says it.
         spec.argv.push_back("--spec");
         spec.argv.push_back(request.spec.empty() ? "auto" : request.spec);
+        if (!request.drafter.empty()) {
+            spec.argv.push_back("--drafter");
+            spec.argv.push_back(request.drafter);
+        }
         // A tune of this artifact (/api/tune writes one beside it) is a measurement of this
         // machine: it runs only when the start asks for it (spec_profile), never by itself, as
         // the server reads one only when named. Asked for, one that does not serve refuses the
@@ -1687,6 +1707,38 @@ std::string App::serve_hub_plan_refusal(const std::string& repo, const std::stri
     }
     if (!quant.empty()) { throw std::invalid_argument("no quant " + quant + " in " + repo); }
     return gguf && !other ? std::string() : "not a GGUF repository";
+}
+
+Json App::drafter_check_json(const std::string& repo, const std::string& hub,
+                             const std::string& drafter) {
+    const auto named = convert::parse_named_drafter(drafter);
+    if (!named || named->is_local()) {
+        throw std::invalid_argument("drafter must be org/name[@revision][:FILE]");
+    }
+    const Json list  = listing_of(repo, hub);
+    const auto facts = plan_facts(repo, list, hub);
+    if (!facts) {
+        throw std::runtime_error(repo + ": the model's shape could not be read (offline, or no "
+                                        "GGUF header or config.json)");
+    }
+    const bool gguf = std::any_of(list.begin(), list.end(), [](const Json& q) {
+        return q.is_object() && !q.value("drafter", false) &&
+               q.value("format", std::string()) == "gguf";
+    });
+    convert::FetchOptions fetch;
+    fetch.hub = hub;
+    if (!options_.hub_cache.empty()) { fetch.cache = options_.hub_cache; }
+    const product::PlannedTarget target{.repo = repo, .facts = *facts, .gguf = gguf};
+    const convert::PlannedDrafter d =
+        convert::check_named_drafter(product::drafter_target_of(target), *named, fetch);
+    Json out{{"drafter", drafter},
+             {"kind", d.decl.kind},
+             {"placement", d.decl.component.empty() ? "separate" : "component"},
+             {"commit", d.commit},
+             {"compatible", d.compatible},
+             {"checks", d.checks}};
+    if (!d.compatible) { out["reason"] = d.reason; }
+    return out;
 }
 
 std::string App::plan_key(const std::string& repo, const std::string& hub, int gpu,
@@ -3431,6 +3483,20 @@ void App::install(httplib::Server& server) {
             reply_error(res, 400, error.what());
         } catch (const std::exception& error) { reply_error(res, 502, error.what()); }
     });
+    // A drafter the registry does not pin, named for a hub model: repo, hub, drafter
+    // (org/name[@revision][:FILE]). Its config and tokenizer are read, never its weights.
+    server.Get("/api/drafter-check", [this](const httplib::Request& req, httplib::Response& res) {
+        const auto [repo, tag] = split_model_tag(req.get_param_value("repo"));
+        if (!convert::is_repository_spec(repo)) {
+            return reply_error(res, 400, "repo must be org/name");
+        }
+        const auto hub = req.get_param_value("hub") == "modelscope" ? "modelscope" : "huggingface";
+        try {
+            reply_json(res, drafter_check_json(repo, hub, req.get_param_value("drafter")));
+        } catch (const std::invalid_argument& error) {
+            reply_error(res, 400, error.what());
+        } catch (const std::exception& error) { reply_error(res, 502, error.what()); }
+    });
     server.Get("/api/arch", [this](const httplib::Request& req, httplib::Response& res) {
         const auto repo = req.get_param_value("repo");
         if (!convert::is_repository_spec(repo)) {
@@ -3460,6 +3526,7 @@ void App::install(httplib::Server& server) {
         out.max_context_cap = body.value("max_context_cap", 0L);
         out.max_concurrency = body.value("max_concurrency", 0);
         out.spec        = body.value("spec", std::string());
+        out.drafter         = body.value("drafter", std::string());
         out.precision   = body.value("precision", std::string());
         out.activations = body.value("activations", std::string());
         if (out.activations == "auto") { out.activations.clear(); }

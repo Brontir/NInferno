@@ -594,6 +594,17 @@ int main() {
         (void)parse({"ninferno-serve", "model.ninferno", "--drafter", "d.ninferno"});
     } catch (const std::invalid_argument&) { lone_drafter_refused = true; }
     failures += check(lone_drafter_refused, "--drafter without --spec was accepted");
+    // --drafter REPO names a drafter to check, fetch and attach: --spec auto prices it.
+    const ServeOptions named = parse(
+        {"ninferno-serve", "unsloth/Qwen3.5-9B-GGUF", "--drafter", "z-lab/Qwen3.5-9B-DFlash"});
+    failures += check(named.named_drafter == "z-lab/Qwen3.5-9B-DFlash" &&
+                          named.speculative.drafter.empty() && named.speculation_from_profile,
+                      "--drafter REPO did not name a drafter under --spec auto");
+    bool named_none_refused = false;
+    try {
+        (void)parse({"ninferno-serve", "org/m", "--spec", "none", "--drafter", "org/d"});
+    } catch (const std::invalid_argument&) { named_none_refused = true; }
+    failures += check(named_none_refused, "--drafter REPO with --spec none was accepted");
     const ServeOptions profiled = parse({"ninferno-serve", "model.ninferno", "--spec", "auto"});
     failures += check(profiled.speculation_from_profile && !profiled.per_request_speculation &&
                           profiled.speculative.backend == ninferno::SpeculativeBackend::None,

@@ -303,7 +303,7 @@ const T = {
     capShort:"One request with up to {ctx} tokens\nless than the model's own {native}: the weights leave no more room",
     ctxTip:"How long one conversation may grow: prompt, history and answer together",
     parTip:"How many requests the server answers at the same time\neach takes its own cache; the total speed grows slower than the count",
-    accel:"Generation speed-up",accelAuto:"Auto (recommended)",accelOff:"Off",accelManual:"Manual",accelTip:"A small drafter guesses tokens ahead and the model checks them in one step: the answer is the same, only faster. Auto runs what was measured fastest for this model and GPU",accelByTask:"by task",famCode:"code",famMath:"math",famProse:"prose",famThinking:"reasoning",accelWeighted:"weighted",passSampled:"at the model's temperature",passGreedy:"greedy",accelWeightedTip:"Mean gain over the task mix: code 25 %, math 20 %, prose 30 %, reasoning 25 %; sampled at the model's temperature",accelGoals:"What to expect",goalOne:"one request",goalLoad:"{n} requests at once",goalLong:"long context (~{depth})",goalOffBetter:"plain decoding is faster here",autoPlainNote:"Auto starts without speed-up here: {n} at once at ~{depth} of context measured faster without it (speed-up ×{k})",accelDrafters:"Drafters for this model",drKind:"drafter",drWhere:"where",drEngine:"NInferno",drPrecision:"drafter precision",drResult:"result",drYes:"runs",drNo:"not yet",drNoTip:"NInferno does not run this kind of drafter yet",drOwn:"model's own",drOfficial:"official",drCommunity:"community",drOurs:"★ measured by us",drOthers:"≈ others measured",drNone:"not measured",drInCkpt:"inside the model: nothing to download",drOnDownload:"converted when downloaded",precTitle:"Drafter precision",precText:"The drafter only proposes tokens and the model checks every one, so its precision changes speed, never the answer. A lower-precision drafter costs less per round and guesses nearly as often: gpt-oss-20b on an RTX 4090 at temperature 1: bf16 ×1.19, q8 ×1.29, q4 ×1.36. NInferno takes the precision measured fastest for the model; without a measurement, q4 beside a model of 8 bits or fewer and bf16 beside an exact one",manualPick:"run with",manualNote:"runs as chosen even where auto would turn it off",
+    accel:"Generation speed-up",accelAuto:"Auto (recommended)",accelOff:"Off",accelManual:"Manual",accelTip:"A small drafter guesses tokens ahead and the model checks them in one step: the answer is the same, only faster. Auto runs what was measured fastest for this model and GPU",accelByTask:"by task",famCode:"code",famMath:"math",famProse:"prose",famThinking:"reasoning",accelWeighted:"weighted",passSampled:"at the model's temperature",passGreedy:"greedy",accelWeightedTip:"Mean gain over the task mix: code 25 %, math 20 %, prose 30 %, reasoning 25 %; sampled at the model's temperature",accelGoals:"What to expect",goalOne:"one request",goalLoad:"{n} requests at once",goalLong:"long context (~{depth})",goalOffBetter:"plain decoding is faster here",autoPlainNote:"Auto starts without speed-up here: {n} at once at ~{depth} of context measured faster without it (speed-up ×{k})",accelDrafters:"Drafters for this model",drKind:"drafter",drWhere:"where",drEngine:"NInferno",drPrecision:"drafter precision",drResult:"result",drYes:"runs",drNo:"not yet",drNoTip:"NInferno does not run this kind of drafter yet",drOwn:"model's own",drOfficial:"official",drCommunity:"community",drOurs:"★ measured by us",drOthers:"≈ others measured",drNone:"not measured",drInCkpt:"inside the model: nothing to download",drOnDownload:"converted when downloaded",precTitle:"Drafter precision",precText:"The drafter only proposes tokens and the model checks every one, so its precision changes speed, never the answer. A lower-precision drafter costs less per round and guesses nearly as often: gpt-oss-20b on an RTX 4090 at temperature 1: bf16 ×1.19, q8 ×1.29, q4 ×1.36. NInferno takes the precision measured fastest for the model; without a measurement, q4 beside a model of 8 bits or fewer and bf16 beside an exact one",manualPick:"run with",manualNote:"runs as chosen even where auto would turn it off",accelOther:"another drafter",otherHint:"org/name of a drafter (DFlash, DFlash2, Gemma 4 assistant; a GGUF-only one: org/name:FILE)",otherCheck:"Check",otherFits:"fits: a {kind} drafter; not measured on this model, so Auto prices it at its kind's prior",otherRefused:"does not fit: {why}",otherNeedCheck:"check the drafter first",
     specTip:"A small drafter guesses several tokens ahead and the model checks them in one step: the same answer, faster\n×N is the gain measured on this GPU class",
     kvType:"KV cache",kvTip:"How the context cache is stored\nfewer bytes hold more context and more requests, at a small cost in accuracy on long texts",
     kv_bf16:"BF16: 2 bytes, exact",kv_int8:"INT8: half the memory, nearly exact",kv_fp8:"FP8: half the memory, RTX 40/50",
@@ -340,7 +340,7 @@ const T = {
     capShort:"Один запрос с контекстом до {ctx} токенов\nменьше, чем умеет модель ({native}): больше не даёт память после весов",
     ctxTip:"Насколько может вырасти один диалог: промпт, история и ответ вместе",
     parTip:"Сколько запросов сервер обслуживает одновременно\nу каждого свой кеш; суммарная скорость растёт медленнее числа запросов",
-    accel:"Ускорение генерации",accelAuto:"Авто (рекомендуем)",accelOff:"Выкл",accelManual:"Вручную",accelTip:"Маленький черновик угадывает токены вперёд, модель проверяет их за один шаг: ответ тот же, только быстрее. Авто запускает то, что замерено самым быстрым для этой модели и карты",accelByTask:"по задачам",famCode:"код",famMath:"математика",famProse:"проза",famThinking:"рассуждения",accelWeighted:"взвешенно",passSampled:"при температуре модели",passGreedy:"жадно",accelWeightedTip:"Средний выигрыш по смеси задач: код 25 %, математика 20 %, проза 30 %, рассуждения 25 %; при выборке с температурой модели",accelGoals:"Чего ждать",goalOne:"один запрос",goalLoad:"{n} запросов сразу",goalLong:"длинный контекст (~{depth})",goalOffBetter:"здесь быстрее без ускорения",autoPlainNote:"Авто запустит без ускорения: {n} сразу и ~{depth} контекста — без него замерено быстрее (ускорение ×{k})",accelDrafters:"Черновики для этой модели",drKind:"черновик",drWhere:"где",drEngine:"NInferno",drPrecision:"точность черновика",drResult:"результат",drYes:"работает",drNo:"пока нет",drNoTip:"NInferno пока не запускает черновики этого вида",drOwn:"своя у модели",drOfficial:"официальный",drCommunity:"сообщество",drOurs:"★ наш замер",drOthers:"≈ замеры других",drNone:"не замерено",drInCkpt:"внутри модели: качать нечего",drOnDownload:"конвертируется при скачивании",precTitle:"Точность черновика",precText:"Черновик только предлагает токены, а модель проверяет каждый, поэтому его точность меняет скорость, но не ответ. Черновик пониже точностью дешевле на раунд и угадывает почти так же: gpt-oss-20b на RTX 4090 при температуре 1 — bf16 ×1,19, q8 ×1,29, q4 ×1,36. NInferno берёт точность, замеренную самой быстрой для модели; без замера — q4 к модели в 8 бит и меньше и bf16 к точной",manualPick:"запускать с",manualNote:"работает как выбрано, даже там, где авто выключило бы ускорение",
+    accel:"Ускорение генерации",accelAuto:"Авто (рекомендуем)",accelOff:"Выкл",accelManual:"Вручную",accelTip:"Маленький черновик угадывает токены вперёд, модель проверяет их за один шаг: ответ тот же, только быстрее. Авто запускает то, что замерено самым быстрым для этой модели и карты",accelByTask:"по задачам",famCode:"код",famMath:"математика",famProse:"проза",famThinking:"рассуждения",accelWeighted:"взвешенно",passSampled:"при температуре модели",passGreedy:"жадно",accelWeightedTip:"Средний выигрыш по смеси задач: код 25 %, математика 20 %, проза 30 %, рассуждения 25 %; при выборке с температурой модели",accelGoals:"Чего ждать",goalOne:"один запрос",goalLoad:"{n} запросов сразу",goalLong:"длинный контекст (~{depth})",goalOffBetter:"здесь быстрее без ускорения",autoPlainNote:"Авто запустит без ускорения: {n} сразу и ~{depth} контекста — без него замерено быстрее (ускорение ×{k})",accelDrafters:"Черновики для этой модели",drKind:"черновик",drWhere:"где",drEngine:"NInferno",drPrecision:"точность черновика",drResult:"результат",drYes:"работает",drNo:"пока нет",drNoTip:"NInferno пока не запускает черновики этого вида",drOwn:"своя у модели",drOfficial:"официальный",drCommunity:"сообщество",drOurs:"★ наш замер",drOthers:"≈ замеры других",drNone:"не замерено",drInCkpt:"внутри модели: качать нечего",drOnDownload:"конвертируется при скачивании",precTitle:"Точность черновика",precText:"Черновик только предлагает токены, а модель проверяет каждый, поэтому его точность меняет скорость, но не ответ. Черновик пониже точностью дешевле на раунд и угадывает почти так же: gpt-oss-20b на RTX 4090 при температуре 1 — bf16 ×1,19, q8 ×1,29, q4 ×1,36. NInferno берёт точность, замеренную самой быстрой для модели; без замера — q4 к модели в 8 бит и меньше и bf16 к точной",manualPick:"запускать с",manualNote:"работает как выбрано, даже там, где авто выключило бы ускорение",accelOther:"другой черновик",otherHint:"org/name черновика (DFlash, DFlash2, ассистент Gemma 4; только GGUF: org/name:ФАЙЛ)",otherCheck:"Проверить",otherFits:"подходит: черновик {kind}; на этой модели не замерен, Авто считает его по оценке его вида",otherRefused:"не подходит: {why}",otherNeedCheck:"сначала проверьте черновик",
     specTip:"Маленькая модель-черновик угадывает несколько токенов вперёд, основная проверяет их за один шаг: ответ тот же, быстрее\n×N — выигрыш, измеренный на картах этого класса",
     kvType:"KV-кеш",kvTip:"Как хранится кеш контекста\nменьше байт — больше контекста и потоков, ценой небольшой точности на длинных текстах",
     kv_bf16:"BF16: 2 байта, без потерь",kv_int8:"INT8: вдвое меньше памяти, почти без потерь",kv_fp8:"FP8: вдвое меньше памяти, RTX 40/50",
@@ -1772,7 +1772,9 @@ function ctxNoteText(note, native, tr) {
 }
 // The speed-up mode as the plan's and the launch's spec: off is none, Auto is the server's own
 // choice (auto), a manual kind as it is.
-function planSpecOf(mode) { return mode === "off" ? "none" : mode || "auto"; }
+function planSpecOf(mode) { return mode === "off" ? "none" : mode === "other" ? "auto" : mode || "auto"; }
+// "Another drafter…": the repository typed and what /api/drafter-check said of it (null: not checked).
+let specDrafter = "", specDrafterCheck = null;
 const clampPar = n => Math.min(PLAN_MAX_PAR, Math.max(1, Math.round(n || 1)));
 // The /api/plan request of an ask {repo, hub, gpu, quant, ctx (0: auto), par, kv, spec, precision,
 // act (auto | exact | fast | int8: --activations)}.
@@ -2671,6 +2673,16 @@ function renderDetail() {
   const setMode = m => { specMode = m; renderDetail(); };
   el.querySelectorAll("[data-specmode]").forEach(b => { b.onclick = () => setMode(b.dataset.specmode); });
   const sm = $("specmanual"); if (sm) sm.onchange = () => { if (sm.value) setMode(sm.value); };
+  const sd = $("specdrafter"); if (sd) sd.oninput = () => { specDrafter = sd.value.trim(); specDrafterCheck = null; };
+  const sc = $("specdraftercheck");
+  if (sc) sc.onclick = async () => {
+    if (!selected || !specDrafter) return;
+    sc.disabled = true;
+    try {
+      specDrafterCheck = await api(`/api/drafter-check?repo=${encodeURIComponent(selected.repo)}&hub=${encodeURIComponent(selected.hubName || "huggingface")}&drafter=${encodeURIComponent(specDrafter)}`);
+    } catch (e) { specDrafterCheck = {compatible: false, error: e.message}; }
+    renderDetail();
+  };
   const dg = $("dgpu"); if (dg) dg.onchange = () => { gpu = +dg.value; refreshState(); loadRepo(); };
   renderBody();
 }
@@ -2982,14 +2994,15 @@ function accelBlock(sel) {
   const runnable = drafters.filter(d => d.engine === "yes" && KIND_SPEC[d.kind])
     .filter((d, i, all) => all.findIndex(x => KIND_SPEC[x.kind] === KIND_SPEC[d.kind]) === i);
   const manualKinds = runnable.map(d => KIND_SPEC[d.kind]);
-  if (!["auto", "off"].includes(specMode) && !manualKinds.includes(specMode)) specMode = "auto";
+  if (!["auto", "off", "other"].includes(specMode) && !manualKinds.includes(specMode)) specMode = "auto";
   let html = `<div class="accel"><div class="row"><b>${t("accel")}</b>${info(t("accelTip"))}
     <span class="seg">
       <button data-specmode="auto" class="${specMode === "auto" ? "primary" : ""}">${t("accelAuto")}</button>
       <button data-specmode="off" class="${specMode === "off" ? "primary" : ""}">${t("accelOff")}</button>
-      ${manualKinds.length ? `<select id="specmanual" class="${!["auto", "off"].includes(specMode) ? "primary" : ""}">
+      <select id="specmanual" class="${!["auto", "off"].includes(specMode) ? "primary" : ""}">
         <option value="">${t("accelManual")}…</option>
-        ${manualKinds.map(k => `<option value="${k}" ${specMode === k ? "selected" : ""}>${t("manualPick")} ${esc(KIND_LABEL[k] || k)}</option>`).join("")}</select>` : ""}
+        ${manualKinds.map(k => `<option value="${k}" ${specMode === k ? "selected" : ""}>${t("manualPick")} ${esc(KIND_LABEL[k] || k)}</option>`).join("")}
+        <option value="other" ${specMode === "other" ? "selected" : ""}>${t("accelOther")}…</option></select>
     </span></div>
     <div class="sub" id="planspec"></div>`;
   // One Auto line: the plan's resolved choice (#planspec), and the measured gain of that same
@@ -3005,6 +3018,11 @@ function accelBlock(sel) {
     }
     if (long) goals.push(`${fill(t("goalLong"), {depth: capLabel(long.tokens)})} ×${long.k.toFixed(2)}${long.k < 0.97 ? ` <span class="err">(${t("goalOffBetter")})</span>` : ""}`);
     if (goals.length) html += `<div class="sub">${t("accelGoals")}: ${goals.join(" · ")} <span class="muted">· ${esc(loadOf().gpu)}, ${esc(loadOf().run || "")}</span></div>`;
+  } else if (specMode === "other") {
+    const c = specDrafterCheck;
+    html += `<div class="row"><input id="specdrafter" class="mono" size="40" placeholder="${esc(t("otherHint"))}" value="${esc(specDrafter)}">
+      <button id="specdraftercheck">${t("otherCheck")}</button></div>
+      <div class="sub" id="specdrafterres">${c ? (c.compatible ? esc(fill(t("otherFits"), {kind: c.kind})) : `<span class="err">${esc(fill(t("otherRefused"), {why: c.reason || c.error || ""}))}</span>`) : ""}</div>`;
   } else if (!["auto", "off"].includes(specMode)) {
     html += `<div class="sub muted">${t("manualNote")}</div>`;
   }
@@ -3089,6 +3107,11 @@ function detailLaunchSettings() {
           kv: kvChosen ? kvType : "", spec: specMode,
           act: selected && actAsk(selected) !== "auto" ? actAsk(selected) : ""};
 }
+// The drafter "Another drafter…" launches with: only one the check found to fit.
+function specDrafterOf() {
+  if (!specDrafterCheck || !specDrafterCheck.compatible) throw new Error(t("otherNeedCheck"));
+  return specDrafter;
+}
 async function launch(model, quant, button, settings, keys) {
   if (button) { button.disabled = true; button.textContent = t("launching"); }
   const s = settings || detailLaunchSettings();
@@ -3096,7 +3119,7 @@ async function launch(model, quant, button, settings, keys) {
     const j = await api("/api/launch", {model, quant, gpu, max_context: s.ctx || 0,
       max_context_cap: s.ctx > 0 ? 0 : (s.cap || 0), max_concurrency: s.par,
       hub: selected && model === selected.repo ? selected.hubName : "", spec: planSpecOf(s.spec), kv_dtype: s.kv,
-      activations: s.act || ""});
+      activations: s.act || "", drafter: s.spec === "other" ? specDrafterOf() : ""});
     saveLaunch(keys || [], s);
     openLog(j.id, shortName(model)); refreshState(); setTimeout(refreshMine, 1500);
   } catch (e) {

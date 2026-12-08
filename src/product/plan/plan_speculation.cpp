@@ -123,10 +123,9 @@ spec::Geometry geometry_of(const PlanSourceFacts& facts) {
     return {facts.shape.hidden_size, facts.shape.num_hidden_layers, facts.shape.vocab_size};
 }
 
-// The target as the converter's drafter plan sees it (convert::describe_checkpoint and
-// describe_gguf_artifact): repository, lineage (the target's, then the base models its facts
-// name), engine, shape, built-in MTP and components.
-convert::DrafterTarget drafter_target(const PlannedTarget& target) {
+} // namespace
+
+convert::DrafterTarget drafter_target_of(const PlannedTarget& target) {
     const PlanSourceFacts& facts = target.facts;
     convert::DrafterTarget t;
     t.repo    = target.repo;
@@ -143,6 +142,8 @@ convert::DrafterTarget drafter_target(const PlannedTarget& target) {
     return t;
 }
 
+namespace {
+
 // The drafters the converter declares for a target (convert/acquire.cpp: a checkpoint's by default,
 // a GGUF's with --with-drafters): the manifest it writes, each drafter the target's engine runs
 // attached, a component one embedded in the artifact.
@@ -155,7 +156,8 @@ struct DeclaredDrafters {
 };
 
 DeclaredDrafters declared_drafters(const PlannedTarget& target) {
-    const convert::DrafterPlan plan = convert::plan_drafters(drafter_target(target));
+    convert::DrafterPlan plan = convert::plan_drafters(drafter_target_of(target));
+    if (target.named_drafter) { convert::add_named_drafter(plan, *target.named_drafter); }
     Json doc                        = plan.to_json();
     DeclaredDrafters out;
     for (std::size_t i = 0; i < plan.drafters.size() && i < doc["drafters"].size(); ++i) {

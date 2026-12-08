@@ -46,6 +46,9 @@ namespace ninferno::spec {
 
 struct ManifestDrafter {
     std::string name, kind, repo, revision, artifact, artifact_id, component, status;
+    // "named": the user named it (--drafter REPO), no registry pair measured it with this target;
+    // "" for a drafter the registry or a bundle declares.
+    std::string origin;
     [[nodiscard]] bool usable() const noexcept {
         return status == "embedded" || status == "converted" || status == "cached" ||
                status == "attached";
@@ -58,6 +61,9 @@ struct ManifestDrafter {
 struct SpeculationManifest {
     std::string target_artifact_id, repo, engine, vocab_fingerprint;
     std::string source, entry, matched_by, fallback;
+    // The registry model the target is a fine-tune of (convert::DrafterPlan::base_model): its
+    // drafters' acceptance on the target is not measured. "" for the model or a quantization of it.
+    std::string base_model;
     std::vector<ManifestDrafter> drafters;
     nlohmann::json profiles = nlohmann::json::array();
 

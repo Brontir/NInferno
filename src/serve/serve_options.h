@@ -57,6 +57,12 @@ struct ServeOptions {
     // --with-drafters: attach the drafters the registry names to a GGUF hub model too (fetched
     // and converted beside it); a checkpoint's are attached without it.
     bool with_drafters = false;
+    // --drafter REPO[@REV][:FILE] or a drafter checkpoint directory / GGUF file (not a converted
+    // DRAFTER.ninferno, which is speculative.drafter): a drafter the registry does not name for
+    // the model, checked against it before its weights are fetched (convert::check_named_drafter),
+    // then attached in place of the registry's of its kind; --spec auto prices it at its kind's
+    // group prior (its acceptance on this model not measured). A hub model only.
+    std::string named_drafter;
     // A hub model whose branch moved after it was converted and its download removed: false
     // keeps the converted weights after a notice (a terminal counts down first);
     // --accept-converted keeps them without one from now on; --refetch downloads the new commit,

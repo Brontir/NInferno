@@ -442,6 +442,26 @@ into their own file beside the model.
   MTP inside the model never needs it. Qwen4 does not need it: it would only add the DFlash2
   drafter, which `auto` does not run.
 
+**Another drafter.** `--drafter REPO[@REV]` names a drafter the registry does not pin for the model
+(a Hub repository; `REPO:FILE` for one published only as a GGUF file, e.g. an `mtp-*.gguf`; or a
+local drafter checkpoint folder). Its kind (DFlash, DFlash2, Gemma 4 assistant, MTP file) is read
+from its `config.json` or GGUF header, and it is checked against the model before its weights are
+downloaded: the same tokenizer, the hidden size and layers it reads from the model, an engine that
+runs that kind. One that does not fit is refused with the reason, e.g.
+`--drafter z-lab/gpt-oss-20b-DFlash does not fit unsloth/Qwen3.5-9B-GGUF: its tokenizer differs from the model's: speculation would never accept`.
+One that fits is converted as the registry's drafters are and takes the place of the registry's of
+its kind (a conversion of its own: the default one is kept). `--spec auto` prices it by its kind's
+measured group at a fine-tune's acceptance, since nobody measured it on this model: the log says so;
+a calibration with `ninferno-kit` measures it. `--plan --no-load --json` shows the check as
+`named_drafter`. On the [local page](ui.md): Generation speed-up, Manual…, another drafter.
+
+**Fine-tunes.** A fine-tune whose card (or GGUF metadata, or the card of the model a GGUF names)
+gives a registered model as its `base_model`, or that has its shape and vocabulary, gets that
+model's drafters. The plan and the log say
+`drafter of the base model Qwen/Qwen3.5-9B; acceptance on this fine-tune not measured`, and `auto`
+prices them at a fine-tune's acceptance. A GGUF quantization of the registered model itself (its
+GGUF names that model) is the same model, not a fine-tune.
+
 ## Memory, context and concurrency
 
 - **Plan.** Without `--max-context`, the free GPU memory picks the first rung that fits of a

@@ -872,6 +872,13 @@ std::string content_options_key(const AcquireOptions& options, std::string* desc
     for (const auto& [name, path] : options.drafter_artifacts) {
         add("--drafter-artifact " + name, content_identity(path), utf8_file_name(path));
     }
+    if (options.named_drafter) {
+        if (options.named_drafter->is_local()) {
+            simple("--drafter", options.named_drafter->local.generic_string());
+        } else {
+            simple("--drafter", options.named_drafter->source());
+        }
+    }
     if (!options.model_id.empty() && options.model_id != context.repo) {
         simple("--model-id", options.model_id);
     }
@@ -1249,6 +1256,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                         attach.log               = options.log;
                         attach.repository        = options.repository;
                         attach.drafter_artifacts = options.drafter_artifacts;
+                        attach.named             = options.named_drafter;
                         attach.conversion        = convert_options;
                         out.drafters = attach_drafters(plan_drafters(*target), *kept, attach);
                         require_drafters(*out.drafters, options);
@@ -1406,6 +1414,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
     attach.log                   = options.log;
     attach.repository            = options.repository;
     attach.drafter_artifacts     = options.drafter_artifacts;
+    attach.named                 = options.named_drafter;
     attach.conversion            = convert_options;
     // The MTP layers a model carries are part of it: kept unless the caller named the components
     // or asked for no drafters (as ninferno-convert does).

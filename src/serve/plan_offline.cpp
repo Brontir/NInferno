@@ -15,6 +15,7 @@
 #include "serve/generation_service.h"
 #include "spec/fingerprint.h"
 #include "spec/pairs.h"
+#include "spec/registry.h"
 #include "spec/gpu_identity.h"
 
 #include <algorithm>
@@ -178,6 +179,28 @@ std::optional<product::GgufTensorTable> hub_tensor_table(const std::string& spec
     return std::nullopt;
 }
 
+// A fine-tune's GGUF names the fine-tune as its base model, whose own model card names the model it
+// was tuned from: one more step of the lineage (convert::plan_drafters matches the registry by it),
+// taken only where the registry knows none of the bases named. Each step a model card's read;
+// none offline.
+void extend_lineage(std::vector<std::string>& bases, const convert::FetchOptions& fetch) {
+    const auto& registry = spec::Registry::builtin();
+    const auto known     = [&](const std::string& base) {
+        return registry.by_repo(base) != nullptr || registry.by_lineage(base) != nullptr;
+    };
+    if (bases.empty() || std::any_of(bases.begin(), bases.end(), known)) { return; }
+    const std::vector<std::string> named = bases;
+    for (const auto& base : named) {
+        try {
+            for (auto& next : convert::hub_base_models(base, fetch)) {
+                if (std::find(bases.begin(), bases.end(), next) == bases.end()) {
+                    bases.push_back(std::move(next));
+                }
+            }
+        } catch (const std::exception&) {}
+    }
+}
+
 // The hub spec at the commit the listing was read at (a moving branch may advance between the
 // listing and a header read: the tables are the listing's revision's).
 std::string pinned_spec(const ModelRead& model) {
@@ -265,6 +288,12 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
                 out.facts = product::with_host_table(
                     product::plan_facts_of_gguf(file, header->bytes), last_part_bytes(*header));
                 out.facts.shape.weights = out.weights;
+                // The GGUF's own base model first, else the model card's; a fine-tune's one step
+                // further (extend_lineage).
+                if (out.facts.shape.base_models.empty()) {
+                    out.facts.shape.base_models = base_models;
+                }
+                extend_lineage(out.facts.shape.base_models, fetch);
                 // A split model's head from the part that holds it (table and --quant alike).
                 product::complete_split_gguf_head(out.facts, spec, fetch, header->quant);
                 if (vision) {
@@ -307,6 +336,7 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
         // runs as its default recipe converts it).
         if (out.facts.model.mtp_bytes == 0) { out.facts.model.mtp_bytes = weights->mtp_bytes; }
         out.facts.shape.base_models = base_models;
+        extend_lineage(out.facts.shape.base_models, fetch);
         out.weights               = weights_of(*weights);
         // MTP layers are what the weights hold, declared or not: a part of their own
         // (model_mtp.safetensors), else what the weight index lists, as the converter finds them
@@ -398,11 +428,51 @@ product::ChoicePins pins_of(const ServeOptions& options) {
             .chunk       = options.prefill_chunk_explicit};
 }
 
+// --drafter REPO (ServeOptions::named_drafter) checked against a hub model read without its weights
+// (convert::check_named_drafter: the drafter's config and tokenizer, never its weights). nullopt
+// without one, for a model not on the hub, or a converted drafter file (the explicit --drafter).
+std::optional<convert::PlannedDrafter> named_check(const ServeOptions& options,
+                                                   const ModelRead& model) {
+    if (options.named_drafter.empty() || model.kind != "hub") { return std::nullopt; }
+    const auto named = convert::parse_named_drafter(options.named_drafter);
+    if (!named) { return std::nullopt; }
+    const product::PlannedTarget target{
+        .repo = model.repo, .facts = model.facts, .gguf = model.gguf, .commit = model.commit};
+    return convert::check_named_drafter(product::drafter_target_of(target), *named,
+                                        fetch_options());
+}
+
+// What the plan says of a named drafter: its kind, where it runs, whether it fits and why not,
+// and its provenance.
+Json named_json(const std::string& given, const convert::PlannedDrafter& d) {
+    Json out{{"given", given},
+             {"repo", d.decl.repo},
+             {"revision", d.decl.revision},
+             {"commit", d.commit},
+             {"kind", d.decl.kind},
+             {"name", d.decl.name},
+             {"placement", d.decl.component.empty() ? "separate" : "component"},
+             {"recipe", d.decl.recipe},
+             {"compatible", d.compatible},
+             {"checks", d.checks}};
+    if (!d.compatible) {
+        out["reason"] = d.reason;
+    } else {
+        out["provenance"] = "named with --drafter: its acceptance on this model is not measured; "
+                            "priced at its kind's group prior (a fine-tune's acceptance) until a "
+                            "calibration (ninferno-kit) measures it";
+    }
+    return out;
+}
+
 struct Planning {
     product::DryRunInputs inputs;
     std::optional<product::SpeculationSubject> subject;
     // A hub model's quantizations' subjects (inputs.subject_of), each made when first asked.
     std::shared_ptr<product::PlannedSubjects> subjects;
+    // --drafter REPO checked against the model (named_check), or why it could not be checked.
+    std::optional<convert::PlannedDrafter> named;
+    std::string named_error;
     // A Qwen GGUF table's other quantizations' output heads (convert::gguf_quants_head_bytes),
     // read beside the MTP reads; invalid when not asked.
     std::shared_future<std::map<std::string, std::uint64_t>> heads;
@@ -487,9 +557,16 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
             return it == read->end() ? std::nullopt : it->second;
         };
     }
+    try {
+        out.named = named_check(options, model);
+    } catch (const std::exception& error) { out.named_error = error.what(); }
     out.subjects = std::make_shared<product::PlannedSubjects>(
-        product::PlannedTarget{.repo = model.repo, .facts = model.facts, .gguf = model.gguf,
-                               .commit = model.commit},
+        product::PlannedTarget{.repo   = model.repo,
+                               .facts  = model.facts,
+                               .gguf   = model.gguf,
+                               .commit = model.commit,
+                               .named_drafter =
+                                   out.named && out.named->compatible ? out.named : std::nullopt},
         gpu, std::move(conversion_of), options.spec_profile, std::move(mtp_of));
     out.subject = out.subjects->of(quant_label_of(model), model.weights);
     // The separate drafters' weights and a DFlash drafter's state, uploaded beside the target
@@ -673,6 +750,28 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     if (served) {
         out.json["choice"] = product::choice_json(*served);
         out.text += product::choice_line(*served) + "\n";
+    }
+    // --drafter REPO: what the check found, before anything of it is downloaded.
+    if (!options.named_drafter.empty()) {
+        if (planning.named) {
+            out.json["named_drafter"] = named_json(options.named_drafter, *planning.named);
+            out.text += "drafter| --drafter " + options.named_drafter + ": " +
+                        (planning.named->compatible
+                             ? "a " + planning.named->decl.kind +
+                                   " drafter that fits; acceptance on this model not measured "
+                                   "(its kind's group prior; ninferno-kit calibrates it)"
+                             : "refused: " + planning.named->reason) +
+                        "\n";
+        } else {
+            const std::string why =
+                !planning.named_error.empty()
+                    ? planning.named_error
+                    : std::string("--drafter REPO attaches to a hub model only");
+            out.json["named_drafter"] =
+                Json{{"given", options.named_drafter}, {"compatible", false}, {"reason", why}};
+            out.text +=
+                "drafter| --drafter " + options.named_drafter + ": not checked (" + why + ")\n";
+        }
     }
     // Whether the start attaches the model's separate drafters (a download of their own) beside a
     // GGUF hub model, as largest_fitting_hub_quant and hub_start_attaches_drafters decide.
@@ -935,6 +1034,25 @@ largest_fitting_hub_quant(const ServeOptions& options,
     }
     if (log) { log("quant | " + plan.rule + " (an estimate; --quant LABEL takes another)"); }
     return choice_of(row, plan, options, planning, model.facts, log);
+}
+
+void check_named_drafter_before_download(const ServeOptions& options,
+                                         const std::function<void(const std::string&)>& log) {
+    if (options.named_drafter.empty()) { return; }
+    const ModelRead model = read_model(options);
+    const auto checked    = named_check(options, model);
+    if (!checked) { return; }
+    if (!checked->compatible) {
+        throw std::runtime_error("--drafter " + options.named_drafter + " does not fit " +
+                                 model.repo + ": " + checked->reason);
+    }
+    if (log) {
+        log("drafters | --drafter " + options.named_drafter + ": a " + checked->decl.kind +
+            " drafter that fits " + model.repo + " (" +
+            (checked->decl.component.empty() ? "a separate drafter" : "converted into the model") +
+            "); its acceptance on this model is not measured: --spec auto prices it at its "
+            "kind's group prior until a calibration (ninferno-kit) measures it");
+    }
 }
 
 bool hub_start_attaches_drafters(const ServeOptions& options,

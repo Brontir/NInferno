@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
@@ -1099,6 +1100,187 @@ void keeps_given_drafters() {
         "a start that gives the name again does not keep the old mapping");
 }
 
+// --drafter REPO: a drafter the registry does not pin. Its kind is read from its config's
+// architecture; it is checked against the target as a declared one is and refused with a plain
+// reason; one that fits is placed as its kind runs on the target's engine and replaces the
+// declared drafter of its kind (the registry's own, named by its repository, is kept).
+const spec::Registry& builtin() { return spec::Registry::builtin(); }
+
+cv::DrafterTarget qwen9b() {
+    cv::DrafterTarget t;
+    t.repo         = "unsloth/Qwen3.5-9B-GGUF";
+    t.engine       = "qwen3_5";
+    t.architecture = "Qwen3_5ForConditionalGeneration";
+    t.geometry = spec::Geometry{.hidden_size = 4096, .num_hidden_layers = 32, .vocab_size = 248320};
+    t.fingerprint = "v1:qwen";
+    t.gguf_source = true;
+    t.lineage     = {"Qwen/Qwen3.5-9B"};
+    return t;
+}
+
+Json dflash_config(std::uint64_t hidden, std::uint64_t vocab, std::uint64_t layers,
+                   const char* arch = "DFlashDraftModel") {
+    return Json{
+        {"architectures", {arch}},
+        {"hidden_size", hidden},
+        {"vocab_size", vocab},
+        {"num_target_layers", layers},
+        {"block_size", 16},
+        {"dflash_config", {{"target_layer_ids", {1, 8, 15, 22, 29}}, {"mask_token_id", 248070}}}};
+}
+
+void named_kind() {
+    const auto kind = [](const char* arch) {
+        return cv::named_drafter_kind(Json{{"architectures", {arch}}}, builtin());
+    };
+    expect(kind("DFlashDraftModel") == "dflash", "DFlash drafter kind", kind("DFlashDraftModel"));
+    expect(kind("DFlash2DraftModel") == "dflash2", "DFlash2 drafter kind");
+    expect(kind("Gemma4AssistantForCausalLM") == "gemma4_assistant", "Gemma 4 assistant kind");
+    expect(kind("NemotronHMtpForCausalLM") == "nemotron_h_mtp", "MTP file kind");
+    expect(kind("Eagle3DraftModel") == "eagle3", "a kind the registry knows, no engine runs");
+    expect(kind("Qwen3ForCausalLM").empty(), "a model is no drafter kind");
+}
+
+void named_parse() {
+    const auto hub = cv::parse_named_drafter("z-lab/Qwen3.5-9B-DFlash@5fc3b3d4");
+    expect(hub && hub->repo == "z-lab/Qwen3.5-9B-DFlash" && hub->revision == "5fc3b3d4" &&
+               hub->gguf.empty() && !hub->is_local(),
+           "--drafter REPO@REV");
+    const auto file = cv::parse_named_drafter("bartowski/Nemotron-GGUF:mtp-Q4_0");
+    expect(file && file->repo == "bartowski/Nemotron-GGUF" && file->gguf == "mtp-Q4_0",
+           "--drafter REPO:FILE names its GGUF file");
+    expect(!cv::parse_named_drafter("drafter.ninferno"),
+           "a converted file is the explicit --drafter");
+    bool threw = false;
+    try {
+        (void)cv::parse_named_drafter("not a repo");
+    } catch (const std::invalid_argument&) { threw = true; }
+    expect(threw, "--drafter of neither a path nor a hub id is refused");
+}
+
+void named_refusals() {
+    const auto t = qwen9b();
+    // Another family's DFlash drafter (gpt-oss-20b's): another tokenizer, refused by it first.
+    cv::PlannedDrafter other;
+    other.decl.repo = "z-lab/gpt-oss-20b-DFlash";
+    cv::check_named_drafter_config(t, dflash_config(2880, 201088, 24), "v1:gptoss", other,
+                                   builtin());
+    expect(!other.compatible && other.decl.kind == "dflash",
+           "another family's DFlash does not fit");
+    expect(other.reason == "its tokenizer differs from the model's: speculation would never accept",
+           "the plain reason names the tokenizer", other.reason);
+    // No tokenizer.json: the vocabulary size says the same.
+    cv::PlannedDrafter sized;
+    cv::check_named_drafter_config(t, dflash_config(4096, 201088, 32), "", sized, builtin());
+    expect(!sized.compatible && sized.reason.find("tokenizer differs") != std::string::npos,
+           "a vocabulary of another size is another tokenizer", sized.reason);
+    // The same tokenizer, another width: made for another model.
+    cv::PlannedDrafter wide;
+    cv::check_named_drafter_config(t, dflash_config(5120, 248320, 32), "v1:qwen", wide, builtin());
+    expect(!wide.compatible && wide.reason.find("another width") != std::string::npos,
+           "a drafter of another width", wide.reason);
+    // A kind the registry knows that no engine runs.
+    cv::PlannedDrafter eagle;
+    cv::check_named_drafter_config(
+        t, Json{{"architectures", {"Eagle3DraftModel"}}, {"vocab_size", 248320}}, "v1:qwen", eagle,
+        builtin());
+    expect(!eagle.compatible && eagle.reason == "the qwen3_5 engine runs no eagle3 drafter",
+           "an unsupported kind", eagle.reason);
+    // Not a drafter at all.
+    cv::PlannedDrafter model;
+    cv::check_named_drafter_config(t, Json{{"architectures", {"Qwen3ForCausalLM"}}}, "v1:qwen",
+                                   model, builtin());
+    expect(!model.compatible && model.reason.starts_with("it is not a drafter NInferno knows"),
+           "a model is not a drafter", model.reason);
+}
+
+void named_placement() {
+    const auto t = qwen9b();
+    cv::PlannedDrafter d;
+    d.decl.repo = "someone/Qwen3.5-9B-DFlash-ft";
+    d.commit    = "0123456789abcdef";
+    cv::check_named_drafter_config(t, dflash_config(4096, 248320, 32), "v1:qwen", d, builtin());
+    expect(d.compatible && d.named && d.decl.kind == "dflash" && d.decl.name == "dflash" &&
+               d.decl.component == "dflash",
+           "a Qwen target's DFlash drafter is a companion of its artifact",
+           d.reason + " " + d.decl.component);
+    // In the plan: the registry's DFlash (z-lab's) gives way to it; MTP stays.
+    auto plan      = cv::plan_drafters(t, builtin());
+    const auto has = [&](const cv::DrafterPlan& p, const std::string& repo) {
+        return std::any_of(p.drafters.begin(), p.drafters.end(),
+                           [&](const cv::PlannedDrafter& x) { return x.decl.repo == repo; });
+    };
+    expect(has(plan, "z-lab/Qwen3.5-9B-DFlash"), "the registry plans z-lab's DFlash for the 9B");
+    auto replaced = plan;
+    cv::add_named_drafter(replaced, d);
+    expect(!has(replaced, "z-lab/Qwen3.5-9B-DFlash") && has(replaced, d.decl.repo),
+           "the named drafter replaces the registry's of its kind");
+    const auto it = std::find_if(replaced.drafters.begin(), replaced.drafters.end(),
+                                 [](const cv::PlannedDrafter& x) { return x.named; });
+    expect(it != replaced.drafters.end() && it->decl.revision == d.commit,
+           "pinned at the commit it was checked at");
+    const Json manifest = replaced.to_json();
+    expect(std::any_of(manifest["drafters"].begin(), manifest["drafters"].end(),
+                       [](const Json& x) { return x.value("origin", std::string()) == "named"; }),
+           "the manifest says the drafter was named");
+    // The registry's own, named by its repository: kept as declared.
+    cv::PlannedDrafter pinned = d;
+    pinned.decl.repo          = "z-lab/Qwen3.5-9B-DFlash";
+    pinned.decl.revision      = "";
+    auto same                 = plan;
+    cv::add_named_drafter(same, pinned);
+    expect(has(same, "z-lab/Qwen3.5-9B-DFlash") &&
+               std::none_of(same.drafters.begin(), same.drafters.end(),
+                            [](const cv::PlannedDrafter& x) { return x.named; }),
+           "the registry's own drafter named stays the registry's");
+    // A dense target's block-mask DFlash drafter is a separate drafter, converted as published.
+    cv::DrafterTarget gptoss;
+    gptoss.repo         = "unsloth/gpt-oss-20b-GGUF";
+    gptoss.engine       = "dense";
+    gptoss.architecture = "GptOssForCausalLM";
+    gptoss.geometry =
+        spec::Geometry{.hidden_size = 2880, .num_hidden_layers = 24, .vocab_size = 201088};
+    cv::PlannedDrafter block;
+    auto config                                 = dflash_config(2880, 201088, 24);
+    config["dflash_config"]["target_layer_ids"] = {1, 5, 9, 13, 17};
+    config["dflash_config"]["mask_token_id"]    = 200000;
+    cv::check_named_drafter_config(gptoss, config, "", block, builtin());
+    expect(block.compatible && block.decl.component.empty() &&
+               block.decl.recipe == "dflash_published",
+           "a dense target's DFlash drafter is its own artifact", block.reason);
+}
+
+void base_model_of_fine_tunes() {
+    // A safetensors fine-tune whose card names the base: its drafters, a fine-tune's.
+    cv::DrafterTarget ft = qwen9b();
+    ft.repo              = "someone/Qwen3.5-9B-roleplay";
+    ft.gguf_source       = false;
+    const auto tuned     = cv::plan_drafters(ft, builtin());
+    expect(tuned.matched_by == "lineage" && tuned.base_model == "Qwen/Qwen3.5-9B",
+           "a fine-tune names its base model", tuned.base_model);
+    expect(tuned.to_json().value("base_model", std::string()) == "Qwen/Qwen3.5-9B",
+           "the manifest records the base model");
+    // A GGUF of the base itself (its GGUF names it): a quantization, not a fine-tune.
+    const auto quant = cv::plan_drafters(qwen9b(), builtin());
+    expect(quant.matched_by == "lineage" && quant.base_model.empty(),
+           "a quantization of the base model is no fine-tune", quant.base_model);
+    // A fine-tune's GGUF names the fine-tune, whose card names the base (two steps of lineage).
+    cv::DrafterTarget ft_gguf = qwen9b();
+    ft_gguf.repo              = "someone/Qwen3.5-9B-roleplay-GGUF";
+    ft_gguf.lineage           = {"someone/Qwen3.5-9B-roleplay", "Qwen/Qwen3.5-9B"};
+    const auto two            = cv::plan_drafters(ft_gguf, builtin());
+    expect(two.base_model == "Qwen/Qwen3.5-9B", "a fine-tune's GGUF, two steps of lineage",
+           two.base_model);
+    // Named by nothing, of the base's shape and vocabulary: a fine-tune by its shape.
+    cv::DrafterTarget shaped = qwen9b();
+    shaped.repo              = "someone/unknown-9B-GGUF";
+    shaped.lineage           = {};
+    const auto similar_plan  = cv::plan_drafters(shaped, builtin());
+    expect(similar_plan.matched_by == "similar" && similar_plan.base_model == "Qwen/Qwen3.5-9B",
+           "a model of the base's shape takes its drafters as a fine-tune's",
+           similar_plan.matched_by + " " + similar_plan.base_model);
+}
+
 } // namespace
 
 int main() {
@@ -1118,6 +1300,11 @@ int main() {
     automatic_drafter_missing();
     companion_failure_is_retried();
     decide_table();
+    named_kind();
+    named_parse();
+    named_refusals();
+    named_placement();
+    base_model_of_fine_tunes();
     if (failures == 0) { std::cout << "drafter plan: ok\n"; }
     return failures == 0 ? 0 : 1;
 }

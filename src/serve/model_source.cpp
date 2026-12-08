@@ -148,6 +148,8 @@ void check_fits(const ServeOptions& options, const convert::FetchPlan& fetch,
 
 std::string drafters_required_by(const ServeOptions& options) {
     if (options.with_drafters) { return "--with-drafters"; }
+    // A drafter the user named: it is what was asked for.
+    if (!options.named_drafter.empty()) { return "--drafter " + options.named_drafter; }
     // --spec dflash / dflash2 runs a separate drafter; one given with --drafter replaces the
     // published one, which then need not be fetched.
     const SpeculativeBackend backend = options.speculative.backend;
@@ -172,6 +174,13 @@ ModelSource resolve_model_source(const ServeOptions& options,
     ModelSource out;
     std::error_code error;
     if (fs::exists(name, error)) {
+        if (!options.named_drafter.empty()) {
+            throw std::runtime_error("--drafter " + options.named_drafter +
+                                     " attaches a drafter to a hub model; " + name +
+                                     " is a local path: convert the drafter with ninferno-convert "
+                                     "and run it with --spec dflash|dflash2|mtp --drafter "
+                                     "DRAFTER.ninferno");
+        }
         if (!options.recipe.empty() || !options.quant.empty()) {
             throw std::runtime_error("--recipe and --quant choose the conversion of a hub id; " +
                                      name + " is a local path (convert it with ninferno-convert "
@@ -215,6 +224,12 @@ ModelSource resolve_model_source(const ServeOptions& options,
     }
     convert::AcquireOptions acquire;
     acquire.fetch.quant = options.quant;
+    // --drafter REPO: checked against the model before anything is downloaded (a drafter of
+    // another tokenizer, width or family is refused here with the reason), then attached.
+    if (!options.named_drafter.empty()) {
+        check_named_drafter_before_download(options, log);
+        acquire.named_drafter = convert::parse_named_drafter(options.named_drafter);
+    }
     // A GGUF repository without --quant: the largest quantization that fits the asked context x
     // --max-concurrency on this GPU's class (serve/plan_offline.h), or a refusal before anything
     // is downloaded. Not for --prepare-only, which needs no GPU: it keeps the fetch's default.
@@ -222,7 +237,7 @@ ModelSource resolve_model_source(const ServeOptions& options,
     // one, as with --with-drafters. --prepare-only asks the same choice where a GPU can be read,
     // so the start with the same flags converts nothing more (#284); without one, only with
     // --with-drafters.
-    bool drafters = options.with_drafters;
+    bool drafters = options.with_drafters || acquire.named_drafter.has_value();
     if (options.quant.empty() && !options.prepare_only) {
         if (const auto choice = largest_fitting_hub_quant(options, log)) {
             acquire.fetch.quant = choice->quant;
@@ -249,6 +264,9 @@ ModelSource resolve_model_source(const ServeOptions& options,
     acquire.repository     = fs::current_path();
     acquire.log            = log;
     acquire.drafters       = hub_drafters(options, drafters);
+    if (!options.named_drafter.empty()) {
+        acquire.required_by = "--drafter " + options.named_drafter;
+    }
     acquire.keep_replaced = options.keep_replaced;
     // Also for the quantization chosen above: that choice is for an idle card of this class,
     // this check for the memory free now.
