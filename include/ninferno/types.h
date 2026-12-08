@@ -1775,6 +1775,11 @@ struct MemorySummary {
     // is the allowance less what the loop (or, when kept, the probe) left.
     bool kernel_warm_up_from_cache                = false;
     std::size_t kernel_warm_up_allowance_reserve_bytes = 0;
+    // What the plan reserved for the warm-up: the allowance, or the larger bytes a cold loop kept
+    // where the record let the start skip the loop (#1484); and whether the loop that ran was the
+    // process's first launch of kernels (a cold one, the one a record keeps).
+    std::size_t kernel_warm_up_reserve_bytes      = 0;
+    bool kernel_warm_up_cold                      = false;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
     std::string stack_limit_source;
