@@ -318,8 +318,12 @@ void place_named_drafter(DrafterPlan& plan, const AttachOptions& options) {
         throw std::runtime_error("--drafter " + named.given + " does not fit " + target + ": " +
                                  d.reason);
     }
+    d.same_as = !named.registry_drafter.empty() ? named.registry_drafter
+                                                : registry_equivalent(plan, d, &options.fetch);
     log_line(options.log, "drafter " + named.given + " (--drafter): a " + d.decl.kind +
-                              " drafter that fits " + target);
+                              " drafter that fits " + target +
+                              (d.same_as.empty() ? std::string()
+                                                 : ", the registry's " + d.same_as + " drafter"));
     add_named_drafter(plan, std::move(d));
 }
 
@@ -1028,6 +1032,50 @@ PlannedDrafter check_named_drafter(const DrafterTarget& target, const NamedDraft
     return d;
 }
 
+std::string drafter_weights_identity(const std::string& repo, const std::string& revision,
+                                     const std::string& gguf, const FetchOptions& fetch) {
+    try {
+        const auto listing = list_quants(HubRevision{repo, revision}.id(), fetch);
+        if (!gguf.empty()) {
+            return spec::weights_identity(listed_quant_for(listing.quants, gguf, repo).digests());
+        }
+        for (const auto& q : listing.quants) {
+            if (q.format == "safetensors") { return spec::weights_identity(q.digests()); }
+        }
+    } catch (const std::exception&) {}
+    return {};
+}
+
+std::string registry_equivalent(const DrafterPlan& plan, const PlannedDrafter& named,
+                                const FetchOptions* fetch) {
+    if (local_drafter(named) || named.decl.repo.empty()) { return {}; }
+    const HubRevision asked{named.decl.repo, named.decl.revision};
+    std::string named_weights; // read once, where a declared drafter of its kind needs it
+    for (const auto& d : plan.drafters) {
+        if (d.named || d.decl.repo.empty() || d.decl.kind != named.decl.kind ||
+            !spec::split_variant(d.decl.name).second.empty()) {
+            continue;
+        }
+        if (ascii_lower(d.decl.repo) == ascii_lower(named.decl.repo) &&
+            HubRevision{d.decl.repo, d.decl.revision}.same_as(asked) &&
+            ascii_lower(d.decl.gguf) == ascii_lower(named.decl.gguf)) {
+            return d.decl.name;
+        }
+        if (fetch == nullptr) { continue; }
+        if (named_weights.empty()) {
+            named_weights = drafter_weights_identity(
+                named.decl.repo, named.decl.revision.empty() ? named.commit : named.decl.revision,
+                named.decl.gguf, *fetch);
+            if (named_weights.empty()) { return {}; }
+        }
+        if (drafter_weights_identity(d.decl.repo, d.decl.revision, d.decl.gguf, *fetch) ==
+            named_weights) {
+            return d.decl.name;
+        }
+    }
+    return {};
+}
+
 void add_named_drafter(DrafterPlan& plan, PlannedDrafter named) {
     named.named        = true;
     const auto source  = HubRevision{named.decl.repo, named.decl.revision}.id();
@@ -1036,19 +1084,22 @@ void add_named_drafter(DrafterPlan& plan, PlannedDrafter named) {
         plan.notes.push_back("drafter " + source + " (--drafter) not taken: " + named.reason);
         return;
     }
-    // The registry's own drafter, named by its repository: kept as declared (its pin, its
-    // measurements).
-    for (const auto& d : plan.drafters) {
-        if (d.named || d.decl.repo.empty() ||
-            ascii_lower(d.decl.repo) != ascii_lower(named.decl.repo) ||
-            !HubRevision{d.decl.repo, d.decl.revision}.same_as(
-                HubRevision{named.decl.repo, named.decl.revision}) ||
-            ascii_lower(d.decl.gguf) != ascii_lower(named.decl.gguf)) {
-            continue;
+    // The registry's own drafter (its repository, or byte-identical weights): kept as declared
+    // (its pin, its measurements), and required as the named one would be.
+    const std::string same =
+        !named.same_as.empty() ? named.same_as : registry_equivalent(plan, named);
+    if (!same.empty()) {
+        for (auto& d : plan.drafters) {
+            if (d.decl.name != same) { continue; }
+            d.required = true;
+            plan.notes.push_back("drafter " + source + " (--drafter) is the registry's " +
+                                 d.decl.name + " drafter for this model" +
+                                 (ascii_lower(d.decl.repo) == ascii_lower(named.decl.repo)
+                                      ? std::string()
+                                      : " (byte-identical weights: " + d.decl.repo + ")") +
+                                 ": taken as declared, its measurements stand");
+            return;
         }
-        plan.notes.push_back("drafter " + source + " (--drafter) is the registry's " + d.decl.name +
-                             " drafter for this model: taken as declared");
-        return;
     }
     std::vector<std::string> replaced;
     std::erase_if(plan.drafters, [&](const PlannedDrafter& d) {
@@ -1062,6 +1113,7 @@ void add_named_drafter(DrafterPlan& plan, PlannedDrafter named) {
     });
     // Pinned at the commit it was checked at: the weights fetched are the ones checked.
     if (named.decl.revision.empty()) { named.decl.revision = named.commit; }
+    named.required   = true;
     std::string said = "drafter " + source + " (--drafter, " + named.decl.kind + ")";
     if (!replaced.empty()) {
         said += " in place of";

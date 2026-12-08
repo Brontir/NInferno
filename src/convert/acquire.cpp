@@ -391,7 +391,9 @@ void require_drafters(const DrafterPlan& plan, const AcquireOptions& options) {
               d.status.starts_with("not in the artifact"))) {
             continue;
         }
-        if (options.drafters == Drafters::Require) {
+        // --with-drafters requires every drafter; --drafter the one it names (or the registry's
+        // own it is), the others keeping the start's mode.
+        if (options.drafters == Drafters::Require || d.required) {
             const std::string text =
                 "drafter " + d.decl.name + " " + d.status + " (" + required_text(options) + ")";
             // A drafter the hub did not answer for is the transport's failure (exit 75, #1147).
@@ -872,7 +874,8 @@ std::string content_options_key(const AcquireOptions& options, std::string* desc
     for (const auto& [name, path] : options.drafter_artifacts) {
         add("--drafter-artifact " + name, content_identity(path), utf8_file_name(path));
     }
-    if (options.named_drafter) {
+    // The registry's own drafter named (registry_drafter) changes nothing the conversion writes.
+    if (options.named_drafter && options.named_drafter->registry_drafter.empty()) {
         if (options.named_drafter->is_local()) {
             simple("--drafter", options.named_drafter->local.generic_string());
         } else {
@@ -1261,7 +1264,9 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                         out.drafters = attach_drafters(plan_drafters(*target), *kept, attach);
                         require_drafters(*out.drafters, options);
                     } catch (const std::exception& error) {
-                        if (options.drafters == Drafters::Require) { throw; }
+                        if (options.drafters == Drafters::Require || options.named_drafter) {
+                            throw;
+                        }
                         not_attached(options, "drafters not attached", error.what(), true);
                     }
                 }
@@ -1452,7 +1457,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
         } catch (const std::exception& error) {
             // Asked for by name (--with-drafters): a drafter that cannot be attached is an error,
             // not a model served slower without it.
-            if (options.drafters == Drafters::Require) { throw; }
+            if (options.drafters == Drafters::Require || options.named_drafter) { throw; }
             not_attached(options, "drafters not attached", error.what(), true);
         }
     };
@@ -1485,7 +1490,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                 }
             }
         } catch (const std::exception& error) {
-            if (options.drafters == Drafters::Require) { throw; }
+            if (options.drafters == Drafters::Require || options.named_drafter) { throw; }
             not_attached(options, "companion drafters not planned", error.what(), true);
         }
         if (companions.empty()) { return; }
@@ -1500,7 +1505,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
         try {
             out.conversion = convert(with);
         } catch (const std::exception& error) {
-            if (options.drafters == Drafters::Require) { throw; }
+            if (options.drafters == Drafters::Require || options.named_drafter) { throw; }
             if (options.drafters == Drafters::Attach) {
                 // Said by attach_to_artifact, which finds them missing from the artifact.
                 for (auto d : fetched_companions) {
@@ -1611,7 +1616,9 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                             require_drafters(*out.drafters, options);
                         }
                     } catch (const std::exception& error) {
-                        if (options.drafters == Drafters::Require) { throw; }
+                        if (options.drafters == Drafters::Require || options.named_drafter) {
+                            throw;
+                        }
                         not_attached(options, "drafters not attached", error.what(), true);
                     }
                     record_options();

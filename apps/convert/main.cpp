@@ -2,6 +2,8 @@
 // dense and MoE decoders, Nemotron-H, drafters) into a .ninferno artifact, from a local
 // directory or file or one fetched from a hub; plans, attaches and relays out artifacts.
 
+#include "core/hub_revision.h"
+#include "core/ascii.h"
 #include "core/removed_environment.h"
 #include "convert/acquire.h"
 #include "convert/convert.h"
@@ -535,8 +537,25 @@ int main(int argc, char** argv) {
             acquire.model_id             = model_id;
             acquire.drafter_artifacts    = drafter_artifacts;
             acquire.named_drafter        = named_drafter;
-            if (named_drafter && !with_drafters.has_value()) {
-                acquire.drafters    = cv::Drafters::Require;
+            // Only the named drafter is required; the model's others are attached as by default.
+            // A registry drafter named by its repository is the default conversion's.
+            if (named_drafter && !named_drafter->is_local()) {
+                for (const auto& model : ninferno::spec::Registry::builtin().models()) {
+                    for (const auto& d : model.drafters) {
+                        if (!d.repo.empty() &&
+                            ninferno::ascii_lower(d.repo) ==
+                                ninferno::ascii_lower(named_drafter->repo) &&
+                            ninferno::HubRevision{d.repo, d.revision}.same_as(ninferno::HubRevision{
+                                named_drafter->repo, named_drafter->revision}) &&
+                            ninferno::ascii_lower(d.gguf) ==
+                                ninferno::ascii_lower(named_drafter->gguf)) {
+                            named_drafter->registry_drafter = d.name;
+                        }
+                    }
+                }
+            }
+            if (named_drafter) {
+                if (!with_drafters.has_value()) { acquire.drafters = cv::Drafters::Attach; }
                 acquire.required_by = "--drafter " + named_drafter->given;
             }
             acquire.repository           = std::filesystem::current_path();

@@ -442,16 +442,15 @@ std::optional<convert::PlannedDrafter> named_check(const ServeOptions& options,
                                         fetch_options());
 }
 
-// Whether a checked named drafter is the registry's own for the model (convert::add_named_drafter
-// keeps the declared one: its pin and measurements stand).
-bool registry_own(const ModelRead& model, const convert::PlannedDrafter& named) {
-    if (!named.compatible) { return false; }
+// The registry drafter of the model a checked named drafter is (convert::registry_equivalent: the
+// same repository, or byte-identical weights by their LFS digests); "" for another drafter.
+std::string registry_own(const ModelRead& model, const convert::PlannedDrafter& named) {
+    if (!named.compatible) { return {}; }
     const product::PlannedTarget target{
         .repo = model.repo, .facts = model.facts, .gguf = model.gguf, .commit = model.commit};
-    auto plan = convert::plan_drafters(product::drafter_target_of(target));
-    convert::add_named_drafter(plan, named);
-    return std::none_of(plan.drafters.begin(), plan.drafters.end(),
-                        [](const convert::PlannedDrafter& d) { return d.named; });
+    const auto plan  = convert::plan_drafters(product::drafter_target_of(target));
+    const auto fetch = fetch_options();
+    return convert::registry_equivalent(plan, named, &fetch);
 }
 
 // What the plan says of a named drafter: its kind, where it runs, whether it fits and why not,
@@ -575,8 +574,11 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
         };
     }
     try {
-        out.named             = named_check(options, model);
-        out.named_is_registry = out.named && registry_own(model, *out.named);
+        out.named = named_check(options, model);
+        if (out.named) {
+            out.named->same_as    = registry_own(model, *out.named);
+            out.named_is_registry = !out.named->same_as.empty();
+        }
     } catch (const std::exception& error) { out.named_error = error.what(); }
     out.subjects = std::make_shared<product::PlannedSubjects>(
         product::PlannedTarget{.repo   = model.repo,
@@ -1057,19 +1059,22 @@ largest_fitting_hub_quant(const ServeOptions& options,
     return choice_of(row, plan, options, planning, model.facts, log);
 }
 
-void check_named_drafter_before_download(const ServeOptions& options,
-                                         const std::function<void(const std::string&)>& log) {
-    if (options.named_drafter.empty()) { return; }
+std::string
+check_named_drafter_before_download(const ServeOptions& options,
+                                    const std::function<void(const std::string&)>& log) {
+    if (options.named_drafter.empty()) { return {}; }
     const ModelRead model = read_model(options);
     const auto checked    = named_check(options, model);
-    if (!checked) { return; }
+    if (!checked) { return {}; }
     if (!checked->compatible) {
         throw std::runtime_error("--drafter " + options.named_drafter + " does not fit " +
                                  model.repo + ": " + checked->reason);
     }
-    if (log && registry_own(model, *checked)) {
+    const std::string own = registry_own(model, *checked);
+    if (log && !own.empty()) {
         log("drafters | --drafter " + options.named_drafter + ": the registry's pinned " +
-            checked->decl.kind + " drafter for " + model.repo + ", taken as declared");
+            checked->decl.kind + " drafter for " + model.repo + " (" + own +
+            "), taken as declared: its measurements stand, the default conversion");
     } else if (log) {
         log("drafters | --drafter " + options.named_drafter + ": a " + checked->decl.kind +
             " drafter that fits " + model.repo + " (" +
@@ -1077,6 +1082,7 @@ void check_named_drafter_before_download(const ServeOptions& options,
             "); its acceptance on this model is not measured: --spec auto prices it at its "
             "kind's group prior until a calibration (ninferno-kit) measures it");
     }
+    return own;
 }
 
 bool hub_start_attaches_drafters(const ServeOptions& options,

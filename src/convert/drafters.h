@@ -91,6 +91,12 @@ struct PlannedDrafter {
     // registry or a bundle: no lab pair measured it with this target (its acceptance is its
     // kind's group prior until a calibration measures it).
     bool named = false;
+    // A start fails without it: the drafter the user named (--drafter), or the registry's own it
+    // turned out to be. Every other drafter keeps the start's mode (Drafters).
+    bool required = false;
+    // A named drafter that is a declared one (registry_equivalent): that drafter's name. The plan
+    // then keeps the declared drafter (its pin, its measurements) in place of a new one.
+    std::string same_as;
 };
 
 struct DrafterPlan {
@@ -169,6 +175,10 @@ struct NamedDrafter {
     std::string revision; // "" = the hub's default
     std::string gguf;     // GGUF file selector ("" = config.json)
     std::filesystem::path local;
+    // The registry drafter it is (registry_equivalent: the same repository, or byte-identical
+    // weights), once a caller found it: the conversion is then the default one (no content option),
+    // its drafter the registry's. "" unknown or another drafter.
+    std::string registry_drafter;
 
     [[nodiscard]] bool is_local() const noexcept { return !local.empty(); }
 
@@ -356,8 +366,23 @@ check_named_drafter(const DrafterTarget& target, const NamedDrafter& named,
                     const FetchOptions& fetch,
                     const spec::Registry& registry = spec::Registry::builtin());
 
-// Puts a checked named drafter into the plan: the declared drafter of the same repository (and
-// pinned revision, when the user gave one) is the registry's own, kept and noted; otherwise every
+// The identity of a hub drafter's weight files (spec::weights_identity of their LFS digests: the
+// safetensors weights, or the GGUF file `gguf` selects), from one listing; "" when it cannot be
+// read or a file has no digest.
+[[nodiscard]] std::string drafter_weights_identity(const std::string& repo,
+                                                   const std::string& revision,
+                                                   const std::string& gguf,
+                                                   const FetchOptions& fetch);
+
+// The declared drafter of `plan` a checked named drafter is (its name; "" for another drafter):
+// one of its kind from the same repository (at the pinned revision when the user named one), or,
+// with `fetch`, one whose weight files are byte-identical to it (drafter_weights_identity: the same
+// LFS digests, a re-upload under another name). A local drafter is never one.
+[[nodiscard]] std::string registry_equivalent(const DrafterPlan& plan, const PlannedDrafter& named,
+                                              const FetchOptions* fetch = nullptr);
+
+// Puts a checked named drafter into the plan: the declared drafter it is (named.same_as, else
+// registry_equivalent by repository) is kept as declared, required and noted; otherwise every
 // declared drafter of its kind (or of its name) is replaced by it, pinned at the commit it was
 // checked at. A drafter that does not fit is not added: a note says why. No network.
 void add_named_drafter(DrafterPlan& plan, PlannedDrafter named);

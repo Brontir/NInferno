@@ -452,7 +452,10 @@ runs that kind. One that does not fit is refused with the reason, e.g.
 One that fits is converted as the registry's drafters are and takes the place of the registry's of
 its kind (a conversion of its own: the default one is kept). `--spec auto` prices it by its kind's
 measured group at a fine-tune's acceptance, since nobody measured it on this model: the log says so;
-a calibration with `ninferno-kit` measures it. `--plan --no-load --json` shows the check as
+a calibration with `ninferno-kit` measures it. Naming the registry's own drafter, by its repository
+or as a copy with byte-identical weights (the same file hashes), is the default case: the default
+conversion and the registry's measurements. Only the named drafter is required: a start fails
+without it, while the model's other drafters are attached as without the flag. `--plan --no-load --json` shows the check as
 `named_drafter`. On the [local page](ui.md): Generation speed-up, Manual…, another drafter.
 
 **Fine-tunes.** A fine-tune whose card (or GGUF metadata, or the card of the model a GGUF names)
@@ -460,7 +463,9 @@ gives a registered model as its `base_model`, or that has its shape and vocabula
 model's drafters. The plan and the log say
 `drafter of the base model Qwen/Qwen3.5-9B; acceptance on this fine-tune not measured`, and `auto`
 prices them at a fine-tune's acceptance. A GGUF quantization of the registered model itself (its
-GGUF names that model) is the same model, not a fine-tune.
+GGUF names that model) is the same model, not a fine-tune. A fine-tune's GGUF whose metadata names
+the registered model itself as its base cannot be told from such a quantization: it gets no note,
+though `auto` still prices its unmeasured weights at the fine-tune's acceptance.
 
 ## Memory, context and concurrency
 

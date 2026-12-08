@@ -1217,8 +1217,8 @@ void named_placement() {
            "the named drafter replaces the registry's of its kind");
     const auto it = std::find_if(replaced.drafters.begin(), replaced.drafters.end(),
                                  [](const cv::PlannedDrafter& x) { return x.named; });
-    expect(it != replaced.drafters.end() && it->decl.revision == d.commit,
-           "pinned at the commit it was checked at");
+    expect(it != replaced.drafters.end() && it->decl.revision == d.commit && it->required,
+           "pinned at the commit it was checked at, and required");
     const Json manifest = replaced.to_json();
     expect(std::any_of(manifest["drafters"].begin(), manifest["drafters"].end(),
                        [](const Json& x) { return x.value("origin", std::string()) == "named"; }),
@@ -1233,6 +1233,27 @@ void named_placement() {
                std::none_of(same.drafters.begin(), same.drafters.end(),
                             [](const cv::PlannedDrafter& x) { return x.named; }),
            "the registry's own drafter named stays the registry's");
+    expect(std::any_of(same.drafters.begin(), same.drafters.end(),
+                       [](const cv::PlannedDrafter& x) {
+                           return x.decl.repo == "z-lab/Qwen3.5-9B-DFlash" && x.required;
+                       }) &&
+               std::none_of(
+                   same.drafters.begin(), same.drafters.end(),
+                   [](const cv::PlannedDrafter& x) { return x.required && x.decl.kind == "mtp"; }),
+           "only the named drafter is required, the others keep the start's mode");
+    expect(cv::registry_equivalent(plan, pinned) == "dflash",
+           "the registry's drafter by its repository");
+    // A re-upload of the same weights under another name (registry_equivalent by the LFS
+    // digests, found by the caller): the registry's drafter and its measurements.
+    cv::PlannedDrafter copy = d;
+    copy.decl.repo          = "someone/Qwen3.5-9B-DFlash-reupload";
+    copy.same_as            = "dflash";
+    auto copied             = plan;
+    cv::add_named_drafter(copied, copy);
+    expect(has(copied, "z-lab/Qwen3.5-9B-DFlash") && !has(copied, copy.decl.repo),
+           "byte-identical weights take the registry's drafter");
+    expect(cv::registry_equivalent(plan, d).empty(),
+           "another repository is another drafter without its digests");
     // A dense target's block-mask DFlash drafter is a separate drafter, converted as published.
     cv::DrafterTarget gptoss;
     gptoss.repo         = "unsloth/gpt-oss-20b-GGUF";

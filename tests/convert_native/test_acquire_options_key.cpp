@@ -7,6 +7,7 @@
 // (existing caches stay valid), options-<key> inside it otherwise.
 
 #include "convert/acquire.h"
+#include "convert/drafters.h"
 #include "convert/options_key.h"
 
 #include <chrono>
@@ -85,6 +86,13 @@ int main() {
         {"reuse", [](auto& o) { o.reuse = true; }},
         {"with drafters", [](auto& o) { o.drafters = cv::Drafters::Require; }},
         {"drafters attach", [](auto& o) { o.drafters = cv::Drafters::Attach; }},
+        // --drafter naming the registry's own drafter (by repository or byte-identical weights):
+        // the default conversion.
+        {"--drafter the registry's own",
+         [](auto& o) {
+             o.named_drafter = *cv::parse_named_drafter("z-lab/Qwen3.5-9B-DFlash");
+             o.named_drafter->registry_drafter = "dflash";
+         }},
         {"declared drafter quant",
          [](auto& o) {
              o.convert.drafter_quant          = "q8";
@@ -105,6 +113,8 @@ int main() {
     const std::vector<std::pair<std::string, Change>> content = {
         {"--vocab q8", [](auto& o) { o.convert.vocab = "q8"; }},
         {"--drafter-quant q8", [](auto& o) { o.convert.drafter_quant = "q8"; }},
+        {"--drafter another",
+         [](auto& o) { o.named_drafter = *cv::parse_named_drafter("someone/Qwen3.5-9B-DFlash"); }},
         {"--name", [](auto& o) { o.convert.name = "mine"; }},
         {"--resource template",
          [&](auto& o) {

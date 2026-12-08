@@ -148,8 +148,6 @@ void check_fits(const ServeOptions& options, const convert::FetchPlan& fetch,
 
 std::string drafters_required_by(const ServeOptions& options) {
     if (options.with_drafters) { return "--with-drafters"; }
-    // A drafter the user named: it is what was asked for.
-    if (!options.named_drafter.empty()) { return "--drafter " + options.named_drafter; }
     // --spec dflash / dflash2 runs a separate drafter; one given with --drafter replaces the
     // published one, which then need not be fetched.
     const SpeculativeBackend backend = options.speculative.backend;
@@ -226,9 +224,12 @@ ModelSource resolve_model_source(const ServeOptions& options,
     acquire.fetch.quant = options.quant;
     // --drafter REPO: checked against the model before anything is downloaded (a drafter of
     // another tokenizer, width or family is refused here with the reason), then attached.
+    // Only it is required (AcquireOptions::required_by below); the model's other drafters keep
+    // the start's mode. The registry's own (registry_drafter) is the default conversion.
     if (!options.named_drafter.empty()) {
-        check_named_drafter_before_download(options, log);
+        const std::string own = check_named_drafter_before_download(options, log);
         acquire.named_drafter = convert::parse_named_drafter(options.named_drafter);
+        if (acquire.named_drafter) { acquire.named_drafter->registry_drafter = own; }
     }
     // A GGUF repository without --quant: the largest quantization that fits the asked context x
     // --max-concurrency on this GPU's class (serve/plan_offline.h), or a refusal before anything
