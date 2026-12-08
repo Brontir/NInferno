@@ -128,11 +128,12 @@ turned off.
   `NINFERNO_UPDATE_CHECK=0` turns it off.
 - **Hugging Face.** Only for a model you name by its hub id (`org/name`), and for the local page:
   - At start the hub's API is asked which commit and files a branch (`main`) or tag names, and
-    for the model card (what the model is, its base model). The answers are kept for a day, so
-    most starts ask nothing; an older one is asked again with 3 s to answer, and the kept answer
-    is used (one log line) when the hub is slow or unreachable. A
-    branch moved on the hub is therefore noticed within a day; name the commit (`org/name@<sha>`)
-    to take a new one at once. `NINFERNO_HUB_REVISION_TTL=0` asks every time.
+    for the model card (what the model is, its base model). A branch's answers are kept for a day
+    and a commit's (`org/name@<sha>`, a pinned drafter) for good, so most starts ask nothing. An
+    older branch answer is asked again; a hub that does not connect and start answering within
+    3 s leaves the kept answer in use (one log line) and is not waited for again for an hour. A
+    plain start therefore notices a moved branch within a day; `--refetch` and the local page's
+    hourly check ask the hub directly. `NINFERNO_HUB_REVISION_TTL=0` keeps nothing.
   - Downloads are the model you named, plus, when its speculation rests on one, its separate
     drafter: the log names the drafter's repository, size and measured speed-up before it starts.
     `--drafter-download off` never downloads a drafter (a model's own MTP layers still draft). A
@@ -149,7 +150,9 @@ turned off.
   `--remote-media auto` (the default) does so only while the server listens on loopback
   (`127.0.0.1`, the default); a server bound beyond it (`--host 0.0.0.0`) takes inline `data:` media
   only, unless you pass `--remote-media on`. `--remote-media off` never fetches. The start log says
-  which (`remote media | ...`).
+  which (`remote media | ...`). `auto` sees only the server's own address: behind a reverse proxy
+  or a tunnel to a server on `127.0.0.1`, pass `--remote-media off`. The local page passes it to
+  the servers it starts when the page itself listens beyond loopback (`ninferno-ui --listen`).
 - **`ninferno-connect`** (sharing your server through a router) is an
   [experimental](docs/connect.md) opt-in tool, built from source only and not in the release
   package.

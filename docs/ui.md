@@ -60,9 +60,7 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
     model starts on the old one once more and the update ends, saying why; nothing is retried.
   - **Later:** ask again at the next new commit.
 
-  The hub is asked at most hourly per model, through the branch answer every start keeps for a
-  day ([hub ids](serving.md#start-the-server)), so in practice about once a day; never with
-  `--offline`. At start the page also lists the catalog's repositories on Hugging Face (their
+  The hub is asked directly, at most hourly per model, never with `--offline`. At start the page also lists the catalog's repositories on Hugging Face (their
   files, sizes and GGUF headers), unless `--offline`.
 - **Find:** Hugging Face search by downloads, likes, update or trend, with a mark for what
   NInferno runs (the converter's rule set, [weight conversion](weight-conversion.md): runs, a
@@ -100,7 +98,8 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
 - **Other machines:** a model the page starts listens on 127.0.0.1 only. To use it from your
   network, run the page with `--listen 0.0.0.0` (it then requires its access key, see Options) and
   call `http://HOST:8090/chat/ID/v1/chat/completions` (and `/v1/models`) with
-  `Authorization: Bearer KEY`, the page's key. Set `NINFERNO_API_KEY` for `ninferno-ui` as well to
+  `Authorization: Bearer KEY`, the page's key. A page listening beyond loopback starts its models
+  with `--remote-media off`: they take images and documents inline only, never by URL. Set `NINFERNO_API_KEY` for `ninferno-ui` as well to
   make the models themselves ask for a key. Only chat completions and the model list pass through
   the page. For the whole API on the LAN, start the model yourself:
   `ninferno-serve ... --max-concurrency N --host 0.0.0.0 --api-key-file FILE` (`--max-concurrency`

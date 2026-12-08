@@ -57,9 +57,12 @@ For a hub id:
   files, and its model card is read. Both answers are kept beside the cache
   (`<cache>/.ninferno-revisions/`, no token in them) for a day: a start within the day asks nothing. An older answer is asked again with 3 s to answer; a
   hub that is slow or unreachable leaves the kept answer in use, said in one log line
-  (`hub | ...: no answer in 3 s ...`). A first lookup, with nothing kept, waits as before. A branch
-  moved on the hub is therefore noticed within a day; name the commit (`org/name@<sha>`) to take it
-  at once, or set `NINFERNO_HUB_REVISION_TTL` (seconds; `0` keeps nothing and asks every time).
+  (`hub | ...: no answer in 3 s ...`; 3 s to connect and to start answering, then no wait for an
+  hour). A first lookup, with nothing kept, waits as before. A commit's answer (`org/name@<sha>`,
+  a drafter the registry pins) never changes and is kept for good. A plain start notices a moved
+  branch within a day; `--refetch` and the local page's check ask the hub directly. Name the
+  commit to take it at once, or set `NINFERNO_HUB_REVISION_TTL` (seconds; `0` keeps nothing and
+  asks every time).
 - The served model id is the hub id, without an `@revision`.
 - `--prepare-only` downloads and converts, then exits.
 - `--plan` prints the memory plan these options give on this GPU now (the plan ladder, every rung's
@@ -190,7 +193,7 @@ remove a repository that way): the converted model is inside it.
 | `--host-table auto\|device\|host` | `auto` | where a model's host table lives (today Qwen4's 11.5 GB engram table): `auto` keeps it in GPU memory when a 32K context still fits beside it, else in pinned system RAM the GPU reads over PCIe; when the RAM this machine can pin now is short of the table, `auto` keeps it on the GPU at a shorter context, or `--plan` says `host_ram_short` |
 | `--draft-tokens N` | profile's depth, else 3 (MTP) or 7 (DFlash) | draft depth, `1..15` |
 | `--vision` | off | accept image input (Qwen3.5, 3.6, 3.8, Gemma 4 26B-A4B and 31B) and video input (Qwen); a GGUF needs its `mmproj` file beside it |
-| `--remote-media auto\|on\|off` | `auto` | whether the server fetches the http(s) URLs a request names for images, videos and PDF documents (never private or loopback addresses): `auto` only while it listens on loopback, so a server bound beyond it takes inline `data:` media only; the start logs which (`remote media \| ...`), and a refused URL is a 400 `remote_media_disabled` |
+| `--remote-media auto\|on\|off` | `auto` | whether the server fetches the http(s) URLs a request names for images, videos and PDF documents (never private or loopback addresses): `auto` only while it listens on loopback, so a server bound beyond it takes inline `data:` media only; the start logs which (`remote media \| ...`), and a refused URL is a 400 `remote_media_disabled`. `auto` judges only this server's own `--host`: behind a reverse proxy or tunnel to a loopback server, pass `off` (the local page does when it listens beyond loopback) |
 | `--default-max-tokens N` | `8192` | output limit when the request gives none |
 | `--no-thinking` | the template's default | disable thinking by default |
 | `--default-thinking-budget N` | unset | cap on thinking tokens, where the chat template can end thinking (Qwen, Gemma 4; not gpt-oss) |
@@ -286,7 +289,9 @@ title, say) beside the answer.
   `/v1/models`, `/props` and `/metrics` included, needs it ([authentication](#authentication)).
 - Bound beyond loopback, the server no longer fetches image, video or PDF URLs that requests name
   (`--remote-media auto`, the default): clients send media inline (`data:` URIs), as Open WebUI
-  does. `--remote-media on` fetches them again (never from private or loopback addresses).
+  does. `--remote-media on` fetches them again (never from private or loopback addresses). `auto`
+  judges only the server's own `--host`: a server on `127.0.0.1` behind a proxy or tunnel still
+  fetches, so pass `--remote-media off` there (the recipes below do).
 
 #### How to reach it from other machines
 

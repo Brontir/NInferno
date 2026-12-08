@@ -52,8 +52,10 @@ searched.
 - A branch or tag's commit and files and its model card (the hub's API) are kept in
   `<cache>/.ninferno-revisions/`
   for a day (`NINFERNO_HUB_REVISION_TTL` seconds; `0` keeps none): a start within it asks nothing.
-  An older answer is asked again with 3 s to answer, and stays in use (one `hub | ...` line) when
-  the hub is slow or unreachable; a refusal (401, 404) is never covered by it.
+  An older answer is asked again with 3 s to connect and start answering, and stays in use (one
+  `hub | ...` line, then no wait for an hour) when the hub is slow or unreachable; a refusal
+  (401, 404) is never covered by it. A commit's answer is kept for good. `--refetch` and
+  ninferno-ui's moved-branch check ask the hub past a kept answer.
 - The served model id is the hub id.
 - `--prepare-only` fetches and converts, then exits (no GPU).
 - A GGUF hub model's separate drafters (a separate download: Gemma 4's assistant, a Qwen DFlash
@@ -1917,7 +1919,7 @@ contract.
 | `--api-key KEY` | required bearer or `x-api-key` value | unset |
 | `--api-key-file PATH` | the same key read from a file (one line) | unset; `NINFERNO_API_KEY` when neither is given |
 | `--cors` | permissive browser CORS headers | off |
-| `--remote-media auto\|on\|off` | whether http(s) media URLs in requests (images, videos, PDF documents) are fetched, never from private or loopback addresses; `auto` fetches only while `--host` is loopback. A URL not fetched is HTTP 400 `remote_media_disabled`; the start logs one `remote media \| ...` line | `auto` |
+| `--remote-media auto\|on\|off` | whether http(s) media URLs in requests (images, videos, PDF documents) are fetched, never from private or loopback addresses; `auto` fetches only while `--host` is loopback (it sees only that address: behind a proxy or tunnel to a loopback server, pass `off`; ninferno-ui does when it listens beyond loopback). A URL not fetched is HTTP 400 `remote_media_disabled`; the start logs one `remote media \| ...` line | `auto` |
 | `--max-request-mib N` | body-size limit before JSON parsing (a body nesting arrays and objects deeper than 128 levels is refused with HTTP 400) | `384` |
 | `--request-body-min-kib-per-sec N` | a request body must grow by at least N KiB/s over every 10 seconds, else the read stops with HTTP 408 `request_body_too_slow` and the connection closes; `0` off | `16` |
 | `--max-request-json-values N` | most JSON values (scalars, arrays, objects, object keys) a request body may hold; more is HTTP 400 `request_json_too_large`, stopped while the body is parsed. Each value costs about 100 bytes of memory whatever its text size, so this, not `--max-request-mib`, bounds the parse | `1000000` |
