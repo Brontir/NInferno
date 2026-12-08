@@ -125,11 +125,14 @@ struct FetchResult {
 // A branch or tag named on Hugging Face (main, a tag) is looked up through the hub's API to learn
 // its commit and files. The answer is kept under the hub cache (revision_cache_dir) and reused
 // for kRevisionTtlSeconds ($NINFERNO_HUB_REVISION_TTL seconds; 0 keeps none) without asking
-// again; an older one is asked again, given kRevisionTimeoutSeconds, and the kept answer stands
-// (one log line) when the hub does not answer in time or cannot be reached. A commit id is never
-// looked up again in one process; HF_HUB_OFFLINE=1 asks nothing.
-inline constexpr std::int64_t kRevisionTtlSeconds = 24 * 3600;
-inline constexpr long kRevisionTimeoutSeconds     = 3;
+// again; an older one is asked again with a quick wait (kRevisionTimeoutSeconds to connect and
+// to start answering), and the kept answer stands (one log line, then no wait for
+// kRevisionRetrySeconds) when the hub does not answer in time or cannot be reached. A commit's
+// listing never changes: kept for good once read. current_commit(..., fresh) asks the hub past
+// a kept answer (--refetch, the local page's moved-branch check). HF_HUB_OFFLINE=1 asks nothing.
+inline constexpr std::int64_t kRevisionTtlSeconds   = 24 * 3600;
+inline constexpr long kRevisionTimeoutSeconds       = 3;
+inline constexpr std::int64_t kRevisionRetrySeconds = 3600;
 inline constexpr const char* kRevisionSchema      = "ninferno-hub-revision/1";
 
 [[nodiscard]] inline std::filesystem::path revision_cache_dir(const std::filesystem::path& root) {
@@ -320,10 +323,11 @@ struct RepoListing {
     std::vector<RepoQuant> quants;
 };
 
-// The commit `spec`'s revision names on the hub now (one listing request); nullopt under
-// $HF_HUB_OFFLINE. Throws when the hub cannot be reached.
-[[nodiscard]] std::optional<std::string> current_commit(const std::string& spec,
-                                                        const FetchOptions& options);
+// The commit `spec`'s revision names on the hub; nullopt under $HF_HUB_OFFLINE. A branch's kept
+// answer (kRevisionTtlSeconds) is reused unless `fresh`, which asks the hub now (one listing
+// request) and keeps its answer. Throws when the hub cannot be reached and nothing stands in.
+[[nodiscard]] std::optional<std::string>
+current_commit(const std::string& spec, const FetchOptions& options, bool fresh = false);
 
 // The GGUF model `quant` names among `groups` (each model's split stem and its bytes), as the
 // fetch picks it: a width ("4bit") the largest model of that width; else the models whose stem

@@ -32,6 +32,7 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -186,9 +187,18 @@ std::size_t body_callback(char* data, std::size_t size, std::size_t count, void*
     return size * count;
 }
 
-// One request: GET (or HEAD), following redirects or not, given at most `timeout_seconds`.
+// A lookup that a kept answer stands behind: the hub must connect within this and send a byte
+// within as long again (a slow link that is moving still finishes, within the total).
+struct QuickWait {
+    long connect_seconds = 0; // 0: the usual request
+    long stall_seconds   = 0;
+    long total_seconds   = 0;
+};
+
+// One request: GET (or HEAD), following redirects or not, given at most `timeout_seconds`, or
+// `quick`'s limits.
 Response request_once(const std::string& url, const std::vector<std::string>& headers, bool head,
-                      bool follow, long timeout_seconds = 120) {
+                      bool follow, long timeout_seconds = 120, QuickWait quick = {}) {
     Easy easy;
     Response response;
     for (const auto& line : headers) { easy.header(line); }
@@ -199,7 +209,13 @@ Response request_once(const std::string& url, const std::vector<std::string>& he
     curl_easy_setopt(easy.handle, CURLOPT_WRITEFUNCTION, body_callback);
     curl_easy_setopt(easy.handle, CURLOPT_WRITEDATA, &response);
     curl_easy_setopt(easy.handle, CURLOPT_FOLLOWLOCATION, follow ? 1L : 0L);
-    curl_easy_setopt(easy.handle, CURLOPT_TIMEOUT, timeout_seconds);
+    curl_easy_setopt(easy.handle, CURLOPT_TIMEOUT,
+                     quick.connect_seconds > 0 ? quick.total_seconds : timeout_seconds);
+    if (quick.connect_seconds > 0) {
+        curl_easy_setopt(easy.handle, CURLOPT_CONNECTTIMEOUT, quick.connect_seconds);
+        curl_easy_setopt(easy.handle, CURLOPT_LOW_SPEED_LIMIT, 1L);
+        curl_easy_setopt(easy.handle, CURLOPT_LOW_SPEED_TIME, quick.stall_seconds);
+    }
     if (head) { curl_easy_setopt(easy.handle, CURLOPT_NOBODY, 1L); }
     response.code = curl_easy_perform(easy.handle);
     curl_easy_getinfo(easy.handle, CURLINFO_RESPONSE_CODE, &response.status);
@@ -710,7 +726,10 @@ struct Resolved {
 class Hub {
 public:
     virtual ~Hub()                                                            = default;
-    [[nodiscard]] virtual Listing list(const std::string& repo, const std::string& revision) = 0;
+    // `fresh`: a branch or tag is asked of the hub even when its answer is kept (--refetch, the
+    // local page's check for a moved branch); the answer is kept as any other.
+    [[nodiscard]] virtual Listing list(const std::string& repo, const std::string& revision,
+                                       bool fresh = false)                                   = 0;
     [[nodiscard]] virtual Resolved resolve(const std::string& repo, const std::string& commit,
                                            const RemoteFile& file)                           = 0;
     [[nodiscard]] virtual std::vector<std::string> credentials() const                       = 0;
@@ -741,6 +760,10 @@ std::int64_t revision_ttl_seconds() {
     return value;
 }
 
+constexpr QuickWait kQuickWait{.connect_seconds = kRevisionTimeoutSeconds,
+                               .stall_seconds   = kRevisionTimeoutSeconds,
+                               .total_seconds   = 60};
+
 std::int64_t unix_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::system_clock::now().time_since_epoch())
@@ -757,9 +780,11 @@ public:
         token_ = hub_token().value;
     }
 
-    Listing list(const std::string& repo, const std::string& revision) override {
+    Listing list(const std::string& repo, const std::string& revision,
+                 bool fresh = false) override {
         // A commit's files never change: its listing is asked once per process (#1400: a plan
-        // asked the same commit's 28 times). A branch or tag may move, so it is asked each time.
+        // asked the same commit's 28 times) and kept on disk for good (an immutable answer). A
+        // branch or tag may move: its answer is kept for revision_ttl_seconds() (list_ref).
         // The token is part of the key: another one may not see a private commit.
         const bool commit =
             revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
@@ -773,10 +798,21 @@ public:
             std::lock_guard lock(listed_mutex);
             if (const auto it = listed.find(key); it != listed.end()) { return it->second; }
         }
-        if (!commit && !revisions_.empty() && revision_ttl_seconds() > 0) {
-            return list_ref(repo, revision, key);
+        const bool keep     = !revisions_.empty() && revision_ttl_seconds() > 0;
+        const fs::path file = revisions_ / (sha256_hex(key).substr(0, 32) + ".json");
+        Listing out;
+        if (!keep) {
+            out = list_now(repo, revision);
+        } else if (commit) {
+            if (auto kept = read_kept(file, repo, revision)) {
+                out = std::move(kept->listing);
+            } else {
+                out = list_now(repo, revision);
+                write_kept(file, repo, revision, out, unix_now(), 0);
+            }
+        } else {
+            return list_ref(repo, revision, file, fresh);
         }
-        Listing out = list_now(repo, revision);
         if (commit) {
             std::lock_guard lock(listed_mutex);
             if (listed.size() >= 256) { listed.clear(); }
@@ -785,79 +821,108 @@ public:
         return out;
     }
 
-    // A branch or tag: its answer is kept on disk (revisions_/<sha256 of the key>.json, the key
-    // holding the endpoint, the repository, the revision and the token's sha256, never the token)
-    // and reused for revision_ttl_seconds() without asking the hub. Older, the hub is asked with
-    // kRevisionTimeoutSeconds to answer; one that does not answer in time or cannot be reached
-    // leaves the kept answer standing, said in one log line. Without a kept answer the hub is
-    // asked as always. A refusal (401, 404) is the hub's answer, never covered by a kept one.
-    Listing list_ref(const std::string& repo, const std::string& revision, const std::string& key) {
-        const fs::path file = revisions_ / (sha256_hex(key).substr(0, 32) + ".json");
-        std::optional<Listing> kept;
-        std::int64_t kept_at = 0;
+    struct Kept {
+        Listing listing;
+        std::int64_t fetched_at = 0; // when the hub gave it
+        std::int64_t retry_at   = 0; // a lookup that fell back on it: not asked again before
+    };
+
+    // A kept answer of `repo`@`revision` (its file names the key's sha256: endpoint, repository,
+    // revision and the token's sha256, never the token); nullopt when none or unreadable.
+    static std::optional<Kept> read_kept(const fs::path& file, const std::string& repo,
+                                         const std::string& revision) {
         try {
-            if (fs::exists(file)) {
-                std::ifstream in(file);
-                const auto document = Json::parse(in);
-                if (document.value("schema", std::string()) == kRevisionSchema &&
-                    document.value("repo", std::string()) == repo &&
-                    document.value("revision", std::string()) == revision) {
-                    Listing listing;
-                    listing.commit = document.at("commit").get<std::string>();
-                    for (const auto& f : document.at("files")) {
-                        listing.files.push_back(
-                            RemoteFile{.path     = f.at("path").get<std::string>(),
-                                       .size     = f.value("size", std::uint64_t{0}),
-                                       .sha256   = f.value("sha256", std::string()),
-                                       .git_sha1 = f.value("git_sha1", std::string())});
-                    }
-                    kept    = std::move(listing);
-                    kept_at = document.value("fetched_at", std::int64_t{0});
-                }
+            if (!fs::exists(file)) { return std::nullopt; }
+            std::ifstream in(file);
+            const auto document = Json::parse(in);
+            if (document.value("schema", std::string()) != kRevisionSchema ||
+                document.value("repo", std::string()) != repo ||
+                document.value("revision", std::string()) != revision) {
+                return std::nullopt;
             }
-        } catch (const std::exception&) { kept.reset(); } // unreadable: asked again
-        const std::int64_t age = unix_now() - kept_at;
-        if (kept && age >= 0 && age < revision_ttl_seconds()) { return *kept; }
-        // Older: asked again, the kept answer standing behind a short wait.
-        Listing out;
-        try {
-            out = list_now(repo, revision, kept ? kRevisionTimeoutSeconds : 0);
-        } catch (const HubTransportError& error) {
-            if (!kept) { throw; }
-            if (log_) {
-                log_("hub | " + repo + "@" + revision + ": no answer in " +
-                     std::to_string(kRevisionTimeoutSeconds) + " s (" + error.what() +
-                     "); using the commit it named " + std::to_string(age / 3600) + " h ago, " +
-                     kept->commit.substr(0, 12) + " (HF_HUB_OFFLINE=1 skips the lookup)");
+            Kept kept;
+            kept.listing.commit = document.at("commit").get<std::string>();
+            for (const auto& f : document.at("files")) {
+                kept.listing.files.push_back(
+                    RemoteFile{.path     = f.at("path").get<std::string>(),
+                               .size     = f.value("size", std::uint64_t{0}),
+                               .sha256   = f.value("sha256", std::string()),
+                               .git_sha1 = f.value("git_sha1", std::string())});
             }
-            return *kept;
-        }
+            kept.fetched_at = document.value("fetched_at", std::int64_t{0});
+            kept.retry_at   = document.value("retry_at", std::int64_t{0});
+            return kept;
+        } catch (const std::exception&) { return std::nullopt; } // asked again
+    }
+
+    static void write_kept(const fs::path& file, const std::string& repo,
+                           const std::string& revision, const Listing& listing,
+                           std::int64_t fetched_at, std::int64_t retry_at) {
         try {
             Json files = Json::array();
-            for (const auto& f : out.files) {
+            for (const auto& f : listing.files) {
                 files.push_back({{"path", f.path},
                                  {"size", f.size},
                                  {"sha256", f.sha256},
                                  {"git_sha1", f.git_sha1}});
             }
-            const Json document = {{"schema", kRevisionSchema}, {"repo", repo},
-                                   {"revision", revision},      {"commit", out.commit},
-                                   {"fetched_at", unix_now()},  {"files", files}};
-            fs::create_directories(revisions_);
+            const Json document = {{"schema", kRevisionSchema},
+                                   {"repo", repo},
+                                   {"revision", revision},
+                                   {"commit", listing.commit},
+                                   {"fetched_at", fetched_at},
+                                   {"retry_at", retry_at},
+                                   {"files", files}};
+            fs::create_directories(file.parent_path());
             write_file_atomic(file, document.dump());
         } catch (const std::exception&) {} // not kept: the next start asks again
+    }
+
+    // A branch or tag: its kept answer is reused for revision_ttl_seconds() without asking the
+    // hub. Older, the hub is asked with a quick wait (kRevisionTimeoutSeconds to connect and to
+    // start answering); one that does not, or cannot be reached, leaves the kept answer standing,
+    // said in one log line, and is not waited for again for kRevisionRetrySeconds. Without a kept
+    // answer, or `fresh`, the hub is asked as always. A refusal (401, 404) is the hub's answer,
+    // never covered by a kept one.
+    Listing list_ref(const std::string& repo, const std::string& revision, const fs::path& file,
+                     bool fresh) {
+        std::optional<Kept> kept = fresh ? std::nullopt : read_kept(file, repo, revision);
+        const std::int64_t now   = unix_now();
+        if (kept) {
+            const std::int64_t age = now - kept->fetched_at;
+            if ((age >= 0 && age < revision_ttl_seconds()) || now < kept->retry_at) {
+                return kept->listing;
+            }
+        }
+        Listing out;
+        try {
+            out = list_now(repo, revision, kept.has_value());
+        } catch (const HubTransportError& error) {
+            if (!kept) { throw; }
+            if (log_) {
+                log_("hub | " + repo + "@" + revision + ": no answer in " +
+                     std::to_string(kRevisionTimeoutSeconds) + " s (" + error.what() +
+                     "); using the commit it named " +
+                     std::to_string((now - kept->fetched_at) / 3600) + " h ago, " +
+                     kept->listing.commit.substr(0, 12) + ", and asking again in " +
+                     std::to_string(kRevisionRetrySeconds / 60) +
+                     " min (HF_HUB_OFFLINE=1 skips the lookup)");
+            }
+            write_kept(file, repo, revision, kept->listing, kept->fetched_at,
+                       now + kRevisionRetrySeconds);
+            return kept->listing;
+        }
+        write_kept(file, repo, revision, out, unix_now(), 0);
         return out;
     }
 
-    // `timeout_seconds`: one try given that long (a kept answer stands behind it); 0: the usual
+    // `quick`: one try with the quick wait (a kept answer stands behind it); otherwise the usual
     // request, retried while it fails transiently.
-    Listing list_now(const std::string& repo, const std::string& revision,
-                     long timeout_seconds = 0) {
+    Listing list_now(const std::string& repo, const std::string& revision, bool quick = false) {
         const auto url = endpoint_ + "/api/models/" + repo + "/revision/" + url_path(revision) +
                          "?blobs=true";
-        const auto response = timeout_seconds > 0
-                                  ? request_once(url, credentials(), false, true, timeout_seconds)
-                                  : request(url, credentials(), false, true);
+        const auto response = quick ? request_once(url, credentials(), false, true, 0, kQuickWait)
+                                    : request(url, credentials(), false, true);
         if (response.code != CURLE_OK || response.status != 200) {
             throw_hub_error(
                 "listing " + repo + "@" + revision, response,
@@ -979,7 +1044,8 @@ public:
         token_ = sys::env("MODELSCOPE_API_TOKEN");
     }
 
-    Listing list(const std::string& repo, const std::string& revision) override {
+    Listing list(const std::string& repo, const std::string& revision,
+                 bool /*fresh*/ = false) override {
         const auto url = endpoint_ + "/api/v1/models/" + repo + "/repo/files?Revision=" +
                          url_path(revision) + "&Recursive=true";
         const auto response = request(url, credentials(), false, true);
@@ -1928,12 +1994,12 @@ bool snapshot_holds_model(const fs::path& snapshot, const FetchOptions& options,
     return weights;
 }
 
-
-std::optional<std::string> current_commit(const std::string& spec, const FetchOptions& options) {
+std::optional<std::string> current_commit(const std::string& spec, const FetchOptions& options,
+                                          bool fresh) {
     if (hub_offline()) { return std::nullopt; }
     auto [repo, revision] = split_spec(spec, options);
     const auto hub        = make_hub(options, revision);
-    return hub->list(repo, revision).commit;
+    return hub->list(repo, revision, fresh).commit;
 }
 
 FetchResult fetch_model(const std::string& spec, const FetchOptions& options) {
@@ -2559,13 +2625,15 @@ std::optional<Json> fetch_model_card(const std::string& spec, const FetchOptions
     url.pop_back();
     const HuggingFace hub(endpoint);
     // A branch or tag's card is kept as its listing is (HuggingFace::list_ref): a day without
-    // asking, then 3 s for the hub to answer before the kept card stands. A commit's never moves,
-    // but is not kept here: a start names a branch.
+    // asking, then the quick wait before the kept card stands.
     const bool commit =
         revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
             return std::isxdigit(static_cast<unsigned char>(c));
         });
-    const std::int64_t ttl = commit ? 0 : revision_ttl_seconds();
+    // A commit's card never changes: kept for good once read.
+    const std::int64_t ttl = revision_ttl_seconds() <= 0 ? 0
+                             : commit                    ? std::numeric_limits<std::int64_t>::max()
+                                                         : revision_ttl_seconds();
     const auto token       = hub_token().value;
     const fs::path file =
         revision_cache_dir(options.cache.empty() ? default_hub_cache() : options.cache) /
@@ -2574,7 +2642,7 @@ std::optional<Json> fetch_model_card(const std::string& spec, const FetchOptions
              .substr(0, 32) +
          ".json");
     std::optional<Json> kept;
-    std::int64_t kept_at = 0;
+    std::int64_t kept_at = 0, retry_at = 0;
     if (ttl > 0) {
         try {
             if (fs::exists(file)) {
@@ -2583,23 +2651,35 @@ std::optional<Json> fetch_model_card(const std::string& spec, const FetchOptions
                 if (document.value("schema", std::string()) == kRevisionSchema &&
                     document.value("url", std::string()) == url &&
                     document.at("card").is_object()) {
-                    kept    = document.at("card");
-                    kept_at = document.value("fetched_at", std::int64_t{0});
+                    kept     = document.at("card");
+                    kept_at  = document.value("fetched_at", std::int64_t{0});
+                    retry_at = document.value("retry_at", std::int64_t{0});
                 }
             }
         } catch (const std::exception&) { kept.reset(); }
         const std::int64_t age = unix_now() - kept_at;
-        if (kept && age >= 0 && age < ttl) { return kept; }
+        if (kept && ((age >= 0 && age < ttl) || unix_now() < retry_at)) { return kept; }
     }
-    const auto response =
-        kept ? request_once(url, hub.credentials(), false, true, kRevisionTimeoutSeconds)
-             : request(url, hub.credentials(), false, true);
+    const auto keep_card = [&](const Json& card, std::int64_t fetched_at, std::int64_t retry) {
+        try {
+            const Json document = {{"schema", kRevisionSchema},
+                                   {"url", url},
+                                   {"fetched_at", fetched_at},
+                                   {"retry_at", retry},
+                                   {"card", card}};
+            fs::create_directories(file.parent_path());
+            write_file_atomic(file, document.dump());
+        } catch (const std::exception&) {} // not kept: the next start asks again
+    };
+    const auto response = kept ? request_once(url, hub.credentials(), false, true, 0, kQuickWait)
+                               : request(url, hub.credentials(), false, true);
     if (response.code != CURLE_OK || response.status != 200) {
         if (kept && transport_failure(response.code, response.status)) {
             log_line(options, "hub | " + repo + "@" + revision + "'s model card: no answer in " +
                                   std::to_string(kRevisionTimeoutSeconds) +
                                   " s; using the one kept since " +
                                   std::to_string((unix_now() - kept_at) / 3600) + " h ago");
+            keep_card(*kept, kept_at, unix_now() + kRevisionRetrySeconds);
             return kept;
         }
         throw_hub_error("reading " + repo + "'s model card", response, "");
@@ -2608,16 +2688,7 @@ std::optional<Json> fetch_model_card(const std::string& spec, const FetchOptions
     if (!parsed.is_object()) {
         throw std::runtime_error(repo + "'s model card is not a JSON object");
     }
-    if (ttl > 0) {
-        try {
-            const Json document = {{"schema", kRevisionSchema},
-                                   {"url", url},
-                                   {"fetched_at", unix_now()},
-                                   {"card", parsed}};
-            fs::create_directories(file.parent_path());
-            write_file_atomic(file, document.dump());
-        } catch (const std::exception&) {} // not kept: the next start asks again
-    }
+    if (ttl > 0) { keep_card(parsed, unix_now(), 0); }
     return parsed;
 }
 

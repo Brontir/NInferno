@@ -1076,7 +1076,10 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                 std::optional<std::string> now;
                 bool checked = false;
                 try {
-                    now = current_commit(spec, options.fetch);
+                    // --refetch asks the hub past its kept answer; a plain start takes the kept
+                    // one (a moved branch is noticed within kRevisionTtlSeconds).
+                    now =
+                        current_commit(spec, options.fetch, options.moved_ref == MovedRef::Refetch);
                     if (!now) {
                         // Asked for the new commit: no hub to download it from is an error.
                         if (options.moved_ref == MovedRef::Refetch) {

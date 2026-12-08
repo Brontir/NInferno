@@ -231,12 +231,59 @@ def main() -> int:
             case("a slow hub leaves the kept answer",
                  slow.returncode == 0 and took < 15 and "no answer in 3 s" in said
                  and "c0ffee012345" in said)
+            # Fallen back once: the next start does not wait again for an hour.
+            hub.repos["org/tiny"]["slow_listing"] = 20
+            reset()
+            started = time.monotonic()
+            calm = fetch("org/tiny", cache="cache-rev", env=kept_env, check=False)
+            took = time.monotonic() - started
+            hub.repos["org/tiny"]["slow_listing"] = 0
+            marked = json.loads(kept_files[0].read_text(encoding="utf-8"))
+            case("after a fallback the next start does not wait",
+                 calm.returncode == 0 and took < 2.5 and not listings()
+                 and marked.get("retry_at", 0) > time.time())
+            # The hour gone: asked again, and the answer renewed.
+            marked["retry_at"] = 0
+            kept_files[0].write_text(json.dumps(marked), encoding="utf-8")
             reset()
             renewed = fetch("org/tiny", cache="cache-rev", env=kept_env)
             after = json.loads(kept_files[0].read_text(encoding="utf-8"))
             case("an old answer asked again",
                  renewed.returncode == 0 and len(listings()) >= 1
-                 and after.get("fetched_at", 0) > document["fetched_at"])
+                 and after.get("fetched_at", 0) > document["fetched_at"]
+                 and after.get("retry_at", 1) == 0)
+        # A commit's listing never changes: kept for good, so a second start naming it asks nothing.
+        pinned_spec = "org/tiny@c0ffee0123456789abcdef0123456789abcdef01"
+        reset()
+        fetch(pinned_spec, cache="cache-rev", env=kept_env)
+        reset()
+        again_pinned = fetch(pinned_spec, cache="cache-rev", env=kept_env)
+        case("a commit's listing kept for good", again_pinned.returncode == 0 and not listings())
+        # A moved branch: a plain lookup takes the kept answer; a fresh one (--refetch, the local
+        # page's check) asks the hub, and keeps what it says.
+        if len(sys.argv) > 3:
+            probe = Path(sys.argv[3]).resolve()
+            probe_env = {k: v for k, v in os.environ.items() if k not in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")}
+            probe_env.update({"HF_ENDPOINT": base, **kept_env})
+
+            def commit_of(mode):
+                run = subprocess.run([str(probe), "org/tiny", mode, "0", str(work / "cache-rev")],
+                                     capture_output=True, text=True, env=probe_env)
+                return run.stdout.strip() if run.returncode == 0 else "error: " + run.stderr
+
+            moved = "f" * 40
+            hub.repos["org/tiny"]["history"] = {"c0ffee0123456789abcdef0123456789abcdef01"}
+            hub.repos["org/tiny"]["commit"] = moved
+            reset()
+            plain = commit_of("--commit")
+            plain_asked = len(listings())
+            fresh = commit_of("--commit-fresh")
+            fresh_asked = len(listings())
+            after_fresh = commit_of("--commit")
+            hub.repos["org/tiny"]["commit"] = "c0ffee0123456789abcdef0123456789abcdef01"
+            case("a fresh lookup asks past the kept answer",
+                 plain == "c0ffee0123456789abcdef0123456789abcdef01" and plain_asked == 0
+                 and fresh == moved and fresh_asked == 1 and after_fresh == moved)
 
         # 2a. A hub that answers 503 once per file is asked again.
         case("busy hub retried", fetch("org/busy", check=False).returncode == 0)
