@@ -217,9 +217,10 @@ def cross(rows):
                         if rp is None:
                             continue
                         # spec/pairs.cpp round_cost_estimate: the other card's measured excess
-                        # over its own R(facts) raises the estimate (only up, beyond 5 %).
+                        # over its own R(facts) raises the estimate (only up, beyond 5 %), unless
+                        # its rounds are a stale engine's (stale_rounds, DECISIONS 116).
                         qb = board(q["lab_board"]); qm = measured(q).get(c)
-                        if qm:
+                        if qm and not stale_rounds(q):
                             excess = qm / R(q["round_facts"], mode, k, kappa(qb, eta),
                                             head_rows(q, mode, through))
                             rp *= excess if excess > 1.05 else 1.0
@@ -234,6 +235,22 @@ def cross(rows):
           "\n|---|---|---|---|---|---|---|---|")
     for t in plans:
         print(f"| {t[0]} | {t[1]} | {t[2]} | {t[3]} | {t[4]:.2f} | {t[5]:.2f} | {t[6]} | {t[7]:.2f} |")
+
+
+def stale_rounds(pair):
+    """spec/pairs.cpp stale_rounds: the kernels a round launched fall somewhere as the depth grows
+    within one drafter mode and head (a stale engine's rounds, DECISIONS 116)."""
+    by = collections.defaultdict(lambda: [0, 0])
+    for m in pair["tune"]["measurements"]:
+        if m["config"] != "plain" and m.get("graph_kernels", 0) > 0 and m.get("graph_rounds", 0) > 0:
+            mode, k, through = config(m["config"])
+            a = by[(mode, through, k)]; a[0] += m["graph_kernels"]; a[1] += m["graph_rounds"]
+    last = None
+    for (mode, through, k), (kern, rounds) in sorted(by.items()):
+        if last and last[0] == (mode, through) and kern / rounds < last[1] - 0.5:
+            return True
+        last = ((mode, through), kern / rounds)
+    return False
 
 
 def fitted(r):

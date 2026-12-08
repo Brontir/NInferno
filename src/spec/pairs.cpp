@@ -296,7 +296,8 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
     const double one_step = plain_step_cost(facts, lab.kappa(), 1) + step_launch;
     for (std::int32_t streams = 2; one_step > 0 && streams <= kPricedStreams; ++streams) {
         p.plain_step_scale[streams] =
-            (plain_step_cost(facts, lab.kappa(), streams) + step_launch) / one_step;
+            (plain_step_cost(facts, lab.kappa(), streams, lab.generation) + step_launch) /
+            one_step;
     }
     std::vector<SpecConfig> configs;
     std::set<std::string> seen;
@@ -346,14 +347,14 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
                     // load_gain holds the bounds of a priced joint round (the verify's rows, the
                     // drafter's pass); where it prices one, both rounds below are priced.
                     if (!load_gain(facts, config, lab.kappa(), 1.0, streams, rows,
-                                   lab.launch_bytes(), section, lab.mma_tiles)) {
+                                   lab.launch_bytes(), section, lab.mma_tiles, lab.generation)) {
                         priced = false;
                         break;
                     }
                     one += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
-                                             section, 1, lab.mma_tiles);
+                                             section, 1, lab.mma_tiles, lab.generation);
                     joint += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
-                                               section, streams, lab.mma_tiles);
+                                               section, streams, lab.mma_tiles, lab.generation);
                 }
                 if (priced) { by_streams[streams] = one / joint; }
             }
@@ -666,19 +667,51 @@ std::string generation_name(std::string_view generation) {
 
 } // namespace
 
+// pairs.h.
+bool stale_rounds(const Profile& tune) {
+    std::map<std::tuple<Mode, bool, std::int32_t>, std::pair<double, double>> by; // kernels, rounds
+    for (const auto& m : tune.measurements) {
+        if (!m.config.enabled() || m.graph_kernels <= 0 || m.graph_rounds <= 0) { continue; }
+        auto& k = by[{m.config.mode, m.config.proposal_head, m.config.k}];
+        k.first += double(m.graph_kernels);
+        k.second += double(m.graph_rounds);
+    }
+    std::optional<std::pair<Mode, bool>> group; // the mode and head of the depth before
+    double before = 0;
+    for (const auto& [key, k] : by) { // by mode, head, then depth
+        const std::pair<Mode, bool> g{std::get<0>(key), std::get<1>(key)};
+        const double per_round = k.first / k.second;
+        if (group == g && per_round < before - 0.5) { return true; }
+        group  = g;
+        before = per_round;
+    }
+    return false;
+}
+
 RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gpu,
-                                      const ProposalRows* head_rows) {
+                                      const ProposalRows* head_rows, bool own) {
     RoundCostEstimate out;
     if (!pair.round_facts) { return out; }
     const CardRates card = card_rates(gpu);
     const CardRates home = card_rates_of_board(pair.lab_board);
-    if (!card.known() || !home.known()) { return out; }
-    std::string raised;
+    if (!card.known()) { return out; }
+    // A stale engine's measured rounds are the facts' exam, not their price (stale_rounds).
+    const bool stale = stale_rounds(pair.tune);
+    std::string raised, deep;
     const auto launches = round_launches(pair.tune);
     const auto measured_costs = round_costs(pair.tune);
     for (const auto& [label, measured] : measured_costs) {
         const auto config = SpecConfig::parse(label);
-        if (!config.enabled() || config.k > kPortableDepth) { continue; }
+        if (!config.enabled()) { continue; }
+        // Past kPortableDepth the facts do not price a round (its verify kernels change tiles):
+        // the lab card's own measurement stands there, on that card only.
+        if (config.k > kPortableDepth) {
+            if (own) {
+                out.cost[label] = measured;
+                deep += (deep.empty() ? "" : ", ") + label;
+            }
+            continue;
+        }
         // A start whose artifact serves this drafter through its proposal head drafts every round
         // through it (product model_draft_head), whatever the label: where the lab measured the
         // "+head" twin too, a label measured with the full head is not what the start runs. Its
@@ -698,10 +731,9 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
         // Launches priced on both cards or on neither (a lab card of a generation without a
         // launch time would leave them in the measured excess, counting them twice).
         const auto it = launches.find(label);
+        const bool both = card.launch_bytes() > 0 && (stale || home.launch_bytes() > 0);
         const std::vector<RoundLaunches> counted =
-            it != launches.end() && card.launch_bytes() > 0 && home.launch_bytes() > 0
-                ? it->second
-                : std::vector<RoundLaunches>{RoundLaunches{}};
+            it != launches.end() && both ? it->second : std::vector<RoundLaunches>{RoundLaunches{}};
         // Each section's round priced with its own counts, then averaged (round_launches).
         const auto priced = [&](double kappa, const ProposalRows& rows,
                                 double launch_bytes) -> std::optional<double> {
@@ -714,32 +746,49 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
             }
             return sum / static_cast<double>(counted.size());
         };
-        const auto here  = priced(card.kappa(), head_rows != nullptr ? *head_rows : lab,
-                                  card.launch_bytes());
-        const auto there = priced(home.kappa(), lab, home.launch_bytes());
-        if (!here || !there || *there <= 0) { continue; }
+        const auto here = priced(card.kappa(), head_rows != nullptr ? *head_rows : lab,
+                                 card.launch_bytes());
+        if (!here) { continue; }
         double cost = *here;
-        // What the bytes do not show, as the lab card measured it: scales the estimate up only.
-        if (const double excess = measured / *there; excess > 1 + kRoundCostAgreement) {
-            cost *= excess;
-            char pct[48];
-            std::snprintf(pct, sizeof pct, "%s +%.0f %%", label.c_str(), 100 * (excess - 1));
-            raised += (raised.empty() ? "" : ", ") + std::string(pct);
+        // What the bytes do not show, as the lab card measured it (Gemma 4's verify, Q8_0 targets,
+        // gpt-oss, Qwen4's MoE rounds of 07.12: +10-30 % at every depth): scales the estimate up
+        // only, and only where the lab's rounds are the engine's own (not stale_rounds: a stale
+        // engine's extra kernels are no cost of the round now; DECISIONS 116, #1471). Before, the
+        // 9B MTP pairs of 30.10 raised every card's price by their stale verify route: R 3-17 %
+        // over the stands' on gb20x and ga10x, the facts within +-4 % on six cards (RTX 5090
+        // mtp:3+head: 1.533 priced, 1.322 measured, 1.332 by the facts).
+        if (!stale && home.known()) {
+            if (const auto there = priced(home.kappa(), lab, home.launch_bytes());
+                there && *there > 0) {
+                if (const double excess = measured / *there; excess > 1 + kRoundCostAgreement) {
+                    cost *= excess;
+                    char pct[48];
+                    std::snprintf(pct, sizeof pct, "%s +%.0f %%", label.c_str(), 100 * (excess - 1));
+                    raised += (raised.empty() ? "" : ", ") + std::string(pct);
+                }
+            }
         }
         out.cost[label] = cost;
     }
-    out.known = !out.cost.empty();
-    if (out.known) {
-        char eta[96];
-        std::snprintf(eta, sizeof eta, "%s, eta %.3f%s", card.generation.c_str(), card.eta,
-                      card.eta_cards < 2 ? " from one lab card" : "");
-        out.note = "rounds priced from the weights' bytes and this card's rates (" +
-                   std::string(eta) + ")";
-        if (!raised.empty()) {
-            out.note += "; conservative where the lab card measured rounds dearer than their "
-                        "bytes: " +
-                        raised;
-        }
+    out.known = std::any_of(out.cost.begin(), out.cost.end(), [](const auto& c) {
+        return SpecConfig::parse(c.first).k <= kPortableDepth;
+    });
+    if (!out.known) {
+        out.cost.clear();
+        return out;
+    }
+    char eta[96];
+    std::snprintf(eta, sizeof eta, "%s, eta %.3f%s", card.generation.c_str(), card.eta,
+                  card.eta_cards < 2 ? " from one lab card" : "");
+    out.note =
+        "rounds priced from the weights' bytes and this card's rates (" + std::string(eta) + ")";
+    if (stale) { out.note += "; the lab's rounds a stale engine's (their kernels fall with depth): the facts alone"; }
+    if (!raised.empty()) {
+        out.note += "; conservative where the lab card measured rounds dearer than their bytes: " +
+                    raised;
+    }
+    if (!deep.empty()) {
+        out.note += "; past " + std::to_string(kPortableDepth) + " drafts its own measurement: " + deep;
     }
     return out;
 }
@@ -786,8 +835,10 @@ const MeasuredPair* own_lab_pair(const std::vector<const MeasuredPair*>& home, c
     return nullptr;
 }
 
-// Another card's: its tokens a round (the pair's, on any card), its rounds priced for this card by
-// the facts. A pair with facts is taken over another card's measurement without them even of this
+// A record priced for this card by the facts: its tokens a round (the pair's, on any card), its
+// rounds the facts' (round_cost_estimate). The card's own record first (`own_pair`, DECISIONS
+// 116: its every measured depth kept, past kPortableDepth at its measured rounds), then the
+// others'. A pair with facts is taken over another card's measurement without them even of this
 // generation: R is computed for this card either way, and a raw measurement of another card is the
 // very transfer the facts replace. This generation's records first (every one of them, a card's
 // second record too), then the others; within each the lab board nearest this card by its rates
@@ -798,6 +849,7 @@ const MeasuredPair* own_lab_pair(const std::vector<const MeasuredPair*>& home, c
 // estimate).
 std::optional<Profile> priced_by_facts_for(const std::vector<const MeasuredPair*>& current,
                                            std::string_view generation, const GpuKey& gpu,
+                                           const MeasuredPair* own_pair,
                                            const SelectOptions& options, std::string* note) {
     const CardRates here = card_rates(gpu);
     const auto distance  = [&](const MeasuredPair* pair) {
@@ -805,6 +857,8 @@ std::optional<Profile> priced_by_facts_for(const std::vector<const MeasuredPair*
     };
     std::vector<const MeasuredPair*> order = current;
     std::stable_sort(order.begin(), order.end(), [&](const MeasuredPair* a, const MeasuredPair* b) {
+        // The card's own record first (its tokens a round: DECISIONS 116).
+        if ((a == own_pair) != (b == own_pair)) { return a == own_pair; }
         const bool ha = a->generation == generation, hb = b->generation == generation;
         if (ha != hb) { return ha; }
         const double da = distance(a), db = distance(b);
@@ -812,8 +866,11 @@ std::optional<Profile> priced_by_facts_for(const std::vector<const MeasuredPair*
     });
     const ProposalRows* rows = options.proposal_rows ? &*options.proposal_rows : nullptr;
     for (const auto* pair : order) {
-        if (const auto estimate = round_cost_estimate(*pair, gpu, rows); estimate.known) {
-            Profile p = selected(*pair, false, options, {}, &estimate);
+        const bool own = pair == own_pair;
+        if (const auto estimate = round_cost_estimate(*pair, gpu, rows, own); estimate.known) {
+            // On its own card every measured depth stays (past kPortableDepth at its measured
+            // round, round_cost_estimate), as at home before.
+            Profile p = selected(*pair, own, options, {}, &estimate);
             price_joint(p, *pair, here, rows);
             p.load       = facts_load(p);
             p.load_basis = "facts";
@@ -1102,9 +1159,10 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.load_basis       = "facts";
 }
 
-// The steps in order: the card's own record (own_lab_pair), else another card's priced by the facts
-// (priced_by_facts_for), else this generation's lab cards (generation_median, or the one there is),
-// else a transfer from other generations (transferred).
+// The steps in order: a record priced by the facts on this card (priced_by_facts_for: the card's own
+// record first, DECISIONS 116), else this generation's lab cards (generation_median, or the one
+// there is: a card whose rates or whose own record's facts are unknown), else a transfer from other
+// generations (transferred).
 Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
                            std::string_view generation, const SelectOptions& options,
                            const GpuKey* gpu, std::string* note) {
@@ -1123,8 +1181,11 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
         return ordered.empty() ? Profile{} : not_current(*ordered.front());
     }
     const MeasuredPair* own_pair = gpu != nullptr ? own_lab_pair(home, *gpu) : nullptr;
-    if (gpu != nullptr && own_pair == nullptr) {
-        if (auto priced = priced_by_facts_for(current, generation, *gpu, options, note)) {
+    // A lab card prices its own record by the facts too (DECISIONS 116, #1471): its measured
+    // rounds are the facts' exam. An own record without facts keeps its measurement (another
+    // card's record would price it, but its tokens a round are this card's own).
+    if (gpu != nullptr && (own_pair == nullptr || own_pair->round_facts)) {
+        if (auto priced = priced_by_facts_for(current, generation, *gpu, own_pair, options, note)) {
             return std::move(*priced);
         }
     }
