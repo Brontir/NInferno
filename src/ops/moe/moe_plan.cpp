@@ -41,15 +41,6 @@ R8ScheduleInfo r8_schedule_info(int index) {
     return kR8Schedules.at(static_cast<std::size_t>(index));
 }
 
-int r8_per_slot_twin(int index) {
-    const R8ScheduleInfo s = r8_schedule_info(index);
-    for (int i = 0; i < r8_schedule_count(); ++i) {
-        const R8ScheduleInfo t = r8_schedule_info(i);
-        if (t.per_slot && t.warps == s.warps && t.rows == s.rows) { return i; }
-    }
-    return index;
-}
-
 bool r8_expert_format(QType format) {
     switch (format) {
     case QType::GGML_IQ2_XXS:

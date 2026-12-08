@@ -230,9 +230,6 @@ struct R8ScheduleInfo {
 };
 
 [[nodiscard]] int r8_schedule_count();
-// The per-slot schedule of the same warps and rows as job-grid schedule `index` (itself if it is
-// per-slot already).
-[[nodiscard]] int r8_per_slot_twin(int index);
 [[nodiscard]] R8ScheduleInfo r8_schedule_info(int index);
 
 // The grouped R8 route: the codebook i-quant experts (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S),
@@ -347,8 +344,8 @@ void moe_with_plan(const Tensor& x, const MoeWeights& weights, const MoeConfig& 
 // with 16-byte aligned planes, T <= r8_token_limit(bank) and, unless the router quantizes the
 // activation (gate/up of an unpadded x), an activation that fits a CTA's shared memory;
 // moe_with_plan refuses an R8 stage that is not.
-// `per_slot`: for a per-slot schedule (R8ScheduleInfo::per_slot), whose CTA quantizes one slot's
-// activation at any T.
+// `per_slot`: for a per-slot schedule (R8ScheduleInfo::per_slot), held to the generation's limit
+// (r8_token_limit()) instead of the bank's, its activation one slot wide.
 [[nodiscard]] bool r8_admits(const MoeWeights& weights, const Weight& bank, std::int32_t tokens,
                              bool per_slot = false);
 // Whether the bank's format keeps a per-block minimum, so that R8's and W4A8's int8 activation

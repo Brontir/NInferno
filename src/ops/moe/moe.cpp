@@ -822,7 +822,9 @@ bool moe_format_has_min(QType q) {
 }
 
 bool r8_admits(const MoeWeights& w, const Weight& bank, std::int32_t tokens, bool per_slot) {
-    const std::int32_t limit = r8_token_limit(bank);
+    // A per-slot grid runs the one-slot kernel at every T: the bank rules that narrow R8 (measured
+    // on the job grid's T-slot kernels) do not bind it; the generation's limit does.
+    const std::int32_t limit = per_slot ? r8_token_limit() : r8_token_limit(bank);
     if (!allows_a8(w.expert_policy) || tokens < 1 || tokens > limit || !r8_expert_supports(bank)) {
         return false;
     }
@@ -932,9 +934,6 @@ constexpr A8Route kFallbackA8Route{{}, -1};
 
 } // namespace
 
-// The R8 schedule a heuristic plan's down stage takes (heuristic_r8): w4r2 on the per-slot grid.
-constexpr int kR8DownPerSlot = 5;
-
 bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
     // Admitted at the bank's widest R8 call too, so the down's route (and a token's bytes) is the
     // same at every T up to the limit: a wide expert (K past the shared memory a CTA's quantized
@@ -950,32 +949,19 @@ namespace {
 MoePlan heuristic_r8(const MoeWeights& w, const Geometry& g, MoePlan p, std::int32_t tokens,
                      bool tuned = false) {
     const auto route = a8_default_route();
-    if (!route || !r8_admits(w, w.gate_up, tokens, true)) { return p; }
-    if (route->gate_up_at(tokens, w.gate_up) < 0) { return p; }
+    if (!route || !r8_admits(w, w.gate_up, tokens)) { return p; }
     const int gate_up = route->gate_up_at(tokens, w.gate_up);
-    if (!tuned && route->down >= 0 && w.down.qtype == QType::GGML_IQ3_XXS && g.inter >= 512 &&
-        g.inter < 1024 && p.down_schedule == streaming_schedule(g.inter)) {
+    if (gate_up < 0) { return p; }
+    if (!tuned && route->down >= 0 && w.down.qtype == QType::GGML_IQ3_XXS &&
+        streaming_schedule(g.inter) == 1 && p.down_schedule == 1) {
         p.down_schedule = route->down;
     }
     // Without tensor mma.sync (Volta's build) the down stage's register MMA runs on FP32 FMAs
     // while R8 reads the same bytes with integer dot products: a heuristic plan's down stage takes
     // R8 wherever the layer admits it (V100, gpt-oss-20b decode: the down's emulated MMA 142 us a
     // layer, the R8 gate/up, twice its bytes, 72 us). A table band keeps its measured down.
-    if (!tuned && down_r8_rule(w, tokens)) { return with_r8(p, gate_up, gate_up); }
-    // The down stage on per-slot R8 w4r2 at every A8 width (one route at every T, so a token's
-    // bytes do not depend on it), but a Q6_K bank (r8_q6k_narrow's unpack) and a bank R8 does not
-    // take at the gate/up's widest call. RTX 5070 Ti kernel dial (copies, H 2048, F 512, E 256,
-    // k 8, the per-slot gate/up held), the layer at T = 1 / 2 / 4 / 8 against the streaming 1 x 4
-    // down: IQ3_S 25.4 / 39.1 / 66.0 / 119.2 us against 28.2 / 43.9 / 74.4 / 129.8, IQ4_XS 25.5 /
-    // 38.0 / 63.8 / 114.1 against 27.1 / 41.9 / 70.8 / 123.6, Q5_K 30.2 / 48.2 / 83.4 / 142.1
-    // against 31.0 / 49.9 / 85.6 / 146.4; Q6_K 32.6 / 51.7 / 89.3 / 153.2 against 30.4 / 49.8 /
-    // 87.1 / 148.8. The job grid's R8 down lost 5..23 % at T = 8 on four cards (its T-slot kernel).
-    const std::int32_t widest = r8_token_limit(w.gate_up);
-    if (!tuned && w.down.qtype != QType::GGML_Q6_K && r8_admits(w, w.down, tokens, true) &&
-        r8_admits(w, w.down, widest, true)) {
-        return with_r8(p, gate_up, kR8DownPerSlot);
-    }
-    return with_r8(p, gate_up, -1);
+    const bool down = !tuned && down_r8_rule(w, tokens);
+    return with_r8(p, gate_up, down ? gate_up : -1);
 }
 
 } // namespace
@@ -1374,18 +1360,6 @@ constexpr NamedMoeAuthority kAuthorities[] = {
     {"decode", decode_authority},
 };
 
-// Every R8 stage of an answer on the per-slot grid (its twin, R8ScheduleInfo::per_slot): the same
-// bytes a slot, the one-slot kernel at every T, admitted wherever the job grid is. RTX 5070 Ti
-// kernel dial (kdial copies, H 2048, F 512, E 256, k 8; 1552 plans with an R8 stage against their
-// twins, five format pairs, T 1 / 2 / 4 / 8): median -2.2 %, none slower beyond +1.2 % (the
-// timer's noise), IQ2_S gate/up -1 / -2 / -7 / -19 % median and to -46 % at T = 8, Q4_K level
-// to -7 % (the job grid reads it at the DRAM floor already).
-MoePlan per_slot_r8(MoePlan p) {
-    if (p.gate_up_r8 >= 0) { p.gate_up_r8 = r8_per_slot_twin(p.gate_up_r8); }
-    if (p.down_r8 >= 0) { p.down_r8 = r8_per_slot_twin(p.down_r8); }
-    return p;
-}
-
 // The first answer of the list, with or without the tuner's place in it.
 MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32_t tokens,
                   bool prefill, bool with_tuner, bool want_evidence) {
@@ -1395,7 +1369,7 @@ MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32
     for (const NamedMoeAuthority& a : kAuthorities) {
         if (!with_tuner && a.name == "tuner") { continue; }
         if (auto answer = a.answer(call)) {
-            return {per_slot_r8(answer->plan), answer->label, std::move(answer->evidence)};
+            return {answer->plan, answer->label, std::move(answer->evidence)};
         }
     }
     fail("moe: no authority answered"); // the decode authority always answers

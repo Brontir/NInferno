@@ -329,9 +329,6 @@ inline constexpr auto kRegimeRules = std::to_array<RegimeRule>({
     // The register MMA's SwiGLU tiles take their latency variant from kRmmaLatencySwiGluBytes
     // (generic_gemm_internal.h) and then hold the DRAM bus themselves; below it R8 has SM cycles
     // to spare per DRAM byte. The edge is the register MMA's rule, not one placed for R8.
-    // Recorded since the default R8 grid is per slot (R8ScheduleInfo::per_slot): the measured
-    // loss was the job grid's T-slot kernel's; the one-slot kernel leads the register MMA by
-    // 22..28 % at T = 5..8 on the RTX 5070 Ti, the one board it narrowed.
     {"r8_frag_dram_bound",
      Regime::BankLimit,
      {},
@@ -348,12 +345,7 @@ inline constexpr auto kRegimeRules = std::to_array<RegimeRule>({
      "(frag IQ3_XXS) RTX 5070 Ti 104.9 -> 102.8 tok/s at eight tokens against four, RTX 4090 "
      "129.1 -> 134.0, 4060 Ti 45.2 -> 45.6; the narrowing side rests on the RTX 5070 Ti alone "
      "(the one board at or above the 4.5 line), the other three bound it from below",
-     "moe_bench Qwen3.6-35B's shape (H 2048, F 512, E 256, k 8), frag; end to end C8; retired "
-     "by the per-slot grid (perf/moe-small-t): RTX 5070 Ti, the gate/up per slot against the "
-     "register MMA at T = 5 / 6 / 7 / 8, the 4 x 1 down held: frag IQ3_XXS 75.9 / 87.1 / 97.2 / "
-     "105.1 us a layer against 104.3 / 118.8 / 132.8 / 139.3, frag IQ2_S 81.0 / 93.5 / 105.5 / "
-     "115.5 against 110.3 / 125.8 / 141.5 / 148.8 (kdial copies, 3 passes)",
-     Disposition::Recorded},
+     "moe_bench Qwen3.6-35B's shape (H 2048, F 512, E 256, k 8), frag; end to end C8"},
 
     // --- Measured cells ---
     // GA10x's Q3_K banks at five to eight tokens: R8 on the gate/up stage beats the register MMA

@@ -203,10 +203,9 @@ void check_answers() {
             expect(generation.generation == regime::kUnknownGeneration,
                    board + ": an unknown generation not answered by the unknown rule");
         }
-        // A frag IQ3_XXS / IQ2_S bank narrows where the board's DRAM bytes per SM cycle are not
-        // known (r8_frag_dram_bound, which narrowed the RTX 5070 Ti, is recorded since the
-        // per-slot R8 grid); every board with a roofline keeps the generation's.
-        const bool frag_iq_narrow = !b.roofline;
+        // A frag IQ3_XXS / IQ2_S bank narrows where the board has many DRAM bytes per SM cycle
+        // (RTX 5070 Ti: 5.2) or none known; the RTX 4090, 4060 Ti and 5090 keep the generation's.
+        const bool frag_iq_narrow = !b.roofline || std::string_view(b.name) == "RTX 5070 Ti";
         const int narrow          = std::min(4, b.wide);
         const bool ga10x          = b.major == 8 && b.minor == 6;
         // r8_q6k_narrow is measured against the tensor mma.sync register MMA: a build without it
@@ -220,7 +219,9 @@ void check_answers() {
             const char* rule; // the rule that sets it ("" where the generation's does)
         } cases[] = {
             {QType::GGML_IQ3_XXS, QuantLayout::GgmlFrag, frag_iq_narrow ? narrow : b.wide,
-             frag_iq_narrow && b.wide > 4 ? "r8_frag_no_roofline" : ""},
+             frag_iq_narrow && b.wide > 4
+                 ? (b.roofline ? "r8_frag_dram_bound" : "r8_frag_no_roofline")
+                 : ""},
             {QType::GGML_IQ2_S, QuantLayout::GgmlFrag, frag_iq_narrow ? narrow : b.wide, nullptr},
             {QType::GGML_Q4_0, QuantLayout::GgmlFrag, narrow,
              b.wide > 4 ? "r8_frag_q4_0_narrow" : ""},
