@@ -414,13 +414,20 @@ void check_attached_drafters(const DrafterPlan& plan, const AcquireOptions& opti
     require_drafters(plan, options);
 }
 
+ManifestState with_download_policy(ManifestState state, bool drafter_downloads) {
+    // A drafter an earlier start did not download (--drafter-download off) is fetched by one that
+    // may, as a failed one is; of a checkpoint's own declaration, as a failed one of it is too
+    // (only that download plans it again: without it the start says to fetch the model again).
+    if (state.download_skipped && drafter_downloads) {
+        state.failed        = true;
+        state.bundle_failed = state.bundle_failed || state.bundle_planned;
+    }
+    return state;
+}
+
 static ManifestState manifest_state(const AcquireOptions& options, const fs::path& artifact) {
     if (options.drafters == Drafters::Off) { return {}; }
-    auto state = read_manifest_state(artifact);
-    // A drafter an earlier start did not download (--drafter-download off) is fetched by one that
-    // may, as a failed one is.
-    if (state.download_skipped && options.drafter_downloads) { state.failed = true; }
-    return state;
+    return with_download_policy(read_manifest_state(artifact), options.drafter_downloads);
 }
 
 bool drafters_enabled(Drafters mode, bool gguf) {

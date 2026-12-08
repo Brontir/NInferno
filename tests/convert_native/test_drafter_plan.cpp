@@ -729,6 +729,32 @@ void retry_failed_drafter() {
                                             std::string(cv::kSkippedDownload) + R"("})");
         expect(state.download_skipped && !state.failed && !cv::drafters_incomplete(state),
                "a drafter skipped with downloads off");
+        const auto allowed = cv::with_download_policy(state, true);
+        expect(allowed.failed && !allowed.bundle_failed && cv::drafters_incomplete(allowed),
+               "a skipped drafter is fetched by a start that may download");
+    }
+    {
+        // A checkpoint's own declaration (ninferno_speculation.json) converted with downloads off,
+        // its download then removed: a start that may download treats the skipped drafter as a
+        // failed bundle drafter. --with-drafters fails saying to fetch the model again, the
+        // default warns; with downloads still off nothing is said.
+        const auto skipped = state_of(declaration, R"({"name": "dflash", "status": ")" +
+                                                       std::string(cv::kSkippedDownload) + R"("})");
+        const auto allowed = cv::with_download_policy(skipped, true);
+        expect(allowed.bundle_planned && allowed.bundle_failed && allowed.failed,
+               "a skipped bundle drafter is a failed bundle drafter once downloads are on");
+        const auto required =
+            cv::decide_drafters(cv::Drafters::Require, false, false, allowed, false);
+        expect(required.kind == cv::DrafterActionKind::Fail &&
+                   required.message.find("fetch the model again") != std::string::npos,
+               "--with-drafters over a skipped bundle drafter without its download did not fail");
+        expect(cv::decide_drafters(cv::Drafters::Default, false, false, allowed, false).kind ==
+                   cv::DrafterActionKind::Warn,
+               "the default over a skipped bundle drafter without its download did not warn");
+        expect(cv::decide_drafters(cv::Drafters::Default, false, false,
+                                   cv::with_download_policy(skipped, false), false)
+                       .kind == cv::DrafterActionKind::Nothing,
+               "downloads still off: a skipped bundle drafter said something");
     }
     {
         const auto state = state_of(declaration, R"({"name": "dflash", "status": "converted"})");
