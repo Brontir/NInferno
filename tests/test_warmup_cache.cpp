@@ -107,17 +107,23 @@ int main() {
     constexpr std::size_t allowance = 64 * kMiB;
     const auto first = rt::merge_warm_up_loop(std::nullopt, 128 * kMiB, 160, "decode graphs", true);
     check(first.loop_bytes == 128 * kMiB && !first.confirmed, "a cold loop writes a candidate");
-    check(!rt::warm_up_kept_reserve(first, allowance), "a candidate is not used");
+    check(!rt::warm_up_kept_reserve(first, allowance, true), "a candidate is not used");
     const auto second = rt::merge_warm_up_loop(first, 132 * kMiB, 160, "decode graphs", true);
     check(second.confirmed && second.loop_bytes == 132 * kMiB,
           "a second cold loop that agrees confirms it, at the larger");
-    check(rt::warm_up_kept_reserve(second, allowance) == 132 * kMiB,
+    check(rt::warm_up_kept_reserve(second, allowance, true) == 132 * kMiB,
           "a start skipping the loop reserves the cold loop's bytes over the allowance");
+    check(rt::warm_up_kept_reserve(second, allowance, false) == 132 * kMiB,
+          "a warm process with no warm loop recorded reserves the cold loop's bytes");
     const auto warm = rt::merge_warm_up_loop(second, 18 * kMiB, 160, "decode graphs", false);
     check(warm.confirmed && warm.loop_bytes == 132 * kMiB && warm.warm_loop_bytes == 18 * kMiB,
           "a warm loop records its bytes and leaves the cold measurement");
+    check(rt::warm_up_kept_reserve(warm, allowance, true) == 132 * kMiB,
+          "a cold process reserves the cold loop's bytes whatever a warm one measured");
+    check(rt::warm_up_kept_reserve(warm, allowance, false) == allowance,
+          "a warm process reserves the warm loop's bytes, at least the allowance");
     const auto warm_only = rt::merge_warm_up_loop(std::nullopt, 18 * kMiB, 160, "x", false);
-    check(!rt::warm_up_kept_reserve(warm_only, allowance),
+    check(!rt::warm_up_kept_reserve(warm_only, allowance, false),
           "a record of warm loops alone is not used for a cold start");
     const auto moved = rt::merge_warm_up_loop(second, 300 * kMiB, 160, "decode graphs", true);
     check(!moved.confirmed && moved.loop_bytes == 300 * kMiB,
@@ -126,7 +132,7 @@ int main() {
     check(!other_stack.confirmed, "another stack limit does not confirm");
     const auto small = rt::merge_warm_up_loop(
         rt::merge_warm_up_loop(std::nullopt, 20 * kMiB, 160, "x", true), 22 * kMiB, 160, "x", true);
-    check(rt::warm_up_kept_reserve(small, allowance) == allowance,
+    check(rt::warm_up_kept_reserve(small, allowance, true) == allowance,
           "a cold loop under the allowance reserves the allowance");
 
     ::setenv("NINFERNO_WARMUP_CACHE", "0", 1);

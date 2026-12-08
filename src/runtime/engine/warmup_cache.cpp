@@ -84,9 +84,11 @@ WarmUpRecord merge_warm_up_loop(const std::optional<WarmUpRecord>& kept, std::si
 }
 
 std::optional<std::size_t> warm_up_kept_reserve(const std::optional<WarmUpRecord>& kept,
-                                                std::size_t allowance) {
+                                                std::size_t allowance, bool cold) {
     if (!kept || !kept->confirmed || kept->loop_bytes == 0) { return std::nullopt; }
-    return std::max(allowance, kept->loop_bytes);
+    const std::size_t loop =
+        !cold && kept->warm_loop_bytes != 0 ? kept->warm_loop_bytes : kept->loop_bytes;
+    return std::max(allowance, loop);
 }
 
 void write_warm_up_record(std::string_view key_text, const WarmUpRecord& record) {

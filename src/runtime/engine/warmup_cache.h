@@ -21,7 +21,11 @@
 // are a difference of the device's free memory, which another process on the GPU can move while
 // the loop runs, so one cold loop writes a candidate only: the record is used once a second cold
 // loop with the same inputs measured the same (warm_up_records_agree), at the larger of the two;
-// one that does not agree is the new candidate.
+// one that does not agree is the new candidate. A warm process that skips the loop reserves the
+// warm loop's bytes where they were recorded: the code an earlier Engine loaded is out of its free
+// memory already, and the cold bytes would reserve it twice (RTX 4070 Ti SUPER,
+// Qwen3.6-35B-A3B IQ2_XXS with DFlash built again after plain decode's trial: rung 14 of 70
+// against the loop's rung 12).
 //
 // The key is the SHA-256 of a text naming every such input (warm_up_key_text in
 // model_instance.cpp); one file per key under cache_dir()/warm-up. NINFERNO_WARMUP_CACHE=0 (off,
@@ -55,11 +59,14 @@ struct WarmUpRecord {
                                               std::size_t loop_bytes, std::size_t stack_limit_bytes,
                                               std::string source, bool cold);
 
-// What a start that skips the loop reserves for the warm-up: the larger of `allowance` and the
-// confirmed cold loop's bytes; nullopt where the record cannot be used (none, no confirmed cold
-// measurement): the start runs the loop and reserves the allowance.
+// What a start that skips the loop reserves for the warm-up: the larger of `allowance` and what
+// the loop keeps in a process like this one: in a cold process the confirmed cold loop's bytes; in
+// a warm one (an earlier Engine of the process loaded kernels, whose code the loop would not load
+// again) a warm loop's where one was recorded, else the cold loop's. nullopt where the record
+// cannot be used (none, no confirmed cold measurement): the start runs the loop and reserves the
+// allowance.
 [[nodiscard]] std::optional<std::size_t>
-warm_up_kept_reserve(const std::optional<WarmUpRecord>& kept, std::size_t allowance);
+warm_up_kept_reserve(const std::optional<WarmUpRecord>& kept, std::size_t allowance, bool cold);
 
 // False when NINFERNO_WARMUP_CACHE says 0, off, no or false.
 [[nodiscard]] bool warm_up_cache_enabled();

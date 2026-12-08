@@ -917,6 +917,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // What a rung of the served ladder reserves for the warm-up beyond the allowance where its
     // record lets the start skip the loop: the cold loop's bytes (PlanRungCost::warm_up_bytes).
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint64_t> warm_up_bytes_at;
+    // Whether this process launched no kernel before (warmup_cache.h): read once, so the selection
+    // and the warm-up reserve the same.
+    const bool process_cold     = !g_kernels_launched.load();
     const auto warm_up_bytes_of = [&](const PlanRung& rung) -> std::uint64_t {
         if (!automatic_fit || !warm_up_cacheable) { return 0; }
         const auto [at, added] =
@@ -927,9 +930,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             base.prefill_chunk    = rung.prefill_chunk;
             const WarmUpInputs in = warm_up_inputs(base);
             if (!in.key_text.empty()) {
-                at->second =
-                    warm_up_kept_reserve(warm_up_record(in.key_text), kPlanWarmUpAllowanceBytes)
-                        .value_or(0);
+                at->second = warm_up_kept_reserve(warm_up_record(in.key_text),
+                                                  kPlanWarmUpAllowanceBytes, process_cold)
+                                 .value_or(0);
             }
         }
         return at->second;
@@ -1474,7 +1477,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         };
         {
             // Whether this process launched kernels before: the loop then runs warm.
-            warm_up.cold                      = !g_kernels_launched.load();
+            warm_up.cold                      = process_cold;
             const WarmUpInputs in             = warm_up_inputs(resolved);
             const std::uint32_t probe_context = in.probe_context;
             if (probe_context <= round_tokens + 1U) {
@@ -1491,7 +1494,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             // start with the same inputs (warmup_cache.h), read as the selection read it.
             const std::optional<WarmUpRecord> kept = warm_up_record(in.key_text);
             const std::optional<std::size_t> kept_reserve =
-                warm_up_kept_reserve(kept, kPlanWarmUpAllowanceBytes);
+                warm_up_kept_reserve(kept, kPlanWarmUpAllowanceBytes, process_cold);
             // The small probe is built either way. What the warm-up left in Device memory once the
             // probe is gone (the kernels' code, the stack's local memory, the graphs the driver
             // keeps), measured from before the probe, is what a record compares against the
