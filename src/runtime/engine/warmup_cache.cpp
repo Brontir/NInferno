@@ -72,6 +72,9 @@ WarmUpRecord merge_warm_up_loop(const std::optional<WarmUpRecord>& kept, std::si
         out.warm_loop_bytes = loop_bytes;
         return out;
     }
+    // A cold loop keeps at least what a warm one did (the warm process had loaded some of its code
+    // already): one below is a measurement another process moved, never kept.
+    if (out.warm_loop_bytes != 0 && loop_bytes < out.warm_loop_bytes) { return out; }
     const WarmUpRecord measured{.stack_limit_bytes  = stack_limit_bytes,
                                 .loop_bytes         = loop_bytes,
                                 .stack_limit_source = std::move(source)};

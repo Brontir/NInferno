@@ -118,6 +118,7 @@ struct KernelWarmUpResolution {
     // record names), and whether its process had launched no kernel before (warmup_cache.h).
     std::size_t reserve_bytes = 0;
     bool cold                 = false;
+    std::string key_text; // its record's key (warmup_cache.h; empty: none kept)
 };
 
 // One served model: whatever its family, one execution under the one Program.

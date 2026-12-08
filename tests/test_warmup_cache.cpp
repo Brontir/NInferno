@@ -122,6 +122,9 @@ int main() {
           "a cold process reserves the cold loop's bytes whatever a warm one measured");
     check(!rt::warm_up_kept_reserve(warm, allowance, false),
           "a warm process runs the loop whatever a warm loop measured");
+    const auto below = rt::merge_warm_up_loop(warm, 10 * kMiB, 160, "decode graphs", true);
+    check(below.loop_bytes == warm.loop_bytes && below.confirmed == warm.confirmed,
+          "a cold loop below a warm one's bytes is a moved measurement, not kept");
     const auto warm_only = rt::merge_warm_up_loop(std::nullopt, 18 * kMiB, 160, "x", false);
     check(!rt::warm_up_kept_reserve(warm_only, allowance, false),
           "a record of warm loops alone is not used for a cold start");

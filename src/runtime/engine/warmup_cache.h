@@ -10,10 +10,11 @@
 // what the loop keeps in a process that had loaded no kernel before (a cold one), the larger of
 // that and the declared allowance (64 MiB), from the selection on (PlanRungCost::warm_up_bytes):
 // the start that skips the loop serves the rung the loop would have left it (#1484: RTX 4070 Ti
-// SUPER, Qwen3.5-9B-MTP, a cold loop kept 128 MiB; one in a process whose earlier Engine had
-// loaded the code kept 18 MiB, and a record of that let later starts serve a rung the loop would
-// have moved down). The decode-graph probe still runs, and the plan is still checked on the
-// memory free then.
+// SUPER, Qwen3.5-9B-MTP: a cold loop left 112 MiB once its probe was gone, the bytes recorded and
+// reserved (the start log's "kept 128 MiB" adds the decode graphs); one in a process whose earlier
+// Engine had loaded the code left 18 MiB, and a record of that let later starts serve a rung the
+// loop would have moved down). The decode-graph probe still runs, and the plan is still checked on
+// the memory free then.
 //
 // Every completed loop writes the record. A loop in a warm process (an earlier Engine of this
 // process loaded kernels) records its bytes beside the cold measurement but never replaces it, and

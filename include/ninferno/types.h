@@ -1669,7 +1669,12 @@ struct PlanSummary {
     std::uint64_t free_bytes         = 0; // free after the weights, as the selection read it
     std::uint64_t base_margin_bytes  = 0;
     std::uint64_t reserve_bytes      = 0; // the class reserve (includes the base margin)
-    std::uint64_t allowance_bytes    = 0; // the kernel warm-up's declared allowance
+    // The kernel warm-up's allowance: the declared one, or the larger residency a cold loop kept
+    // where the record lets the start skip the loop.
+    std::uint64_t allowance_bytes = 0;
+    // The key of the warm-up record the selection read for the chosen rung (warmup_cache.h; empty
+    // where none is kept): the dry run and the start name the same.
+    std::string warm_up_key;
     // How much more free memory the top rung, and the rung above the chosen one, would need (0:
     // the chosen rung is the top).
     std::uint64_t top_shortfall_bytes  = 0;
@@ -1778,8 +1783,11 @@ struct MemorySummary {
     // What the plan reserved for the warm-up: the allowance, or the larger bytes a cold loop kept
     // where the record let the start skip the loop (#1484); and whether the loop that ran was the
     // process's first launch of kernels (a cold one, the one a record keeps).
-    std::size_t kernel_warm_up_reserve_bytes      = 0;
-    bool kernel_warm_up_cold                      = false;
+    std::size_t kernel_warm_up_reserve_bytes = 0;
+    bool kernel_warm_up_cold                 = false;
+    // The key of the record the warm-up read (the text the record's file is the SHA-256 of; empty
+    // where none is kept): PlanSummary::warm_up_key names the selection's.
+    std::string kernel_warm_up_key;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
     std::string stack_limit_source;
