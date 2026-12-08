@@ -821,9 +821,11 @@ bool moe_format_has_min(QType q) {
            q == QType::GGML_Q5_K;
 }
 
-bool r8_admits(const MoeWeights& w, const Weight& bank, std::int32_t tokens) {
-    if (!allows_a8(w.expert_policy) || tokens < 1 || tokens > r8_token_limit(bank) ||
-        !r8_expert_supports(bank)) {
+bool r8_admits(const MoeWeights& w, const Weight& bank, std::int32_t tokens, bool per_slot) {
+    // A per-slot grid runs the one-slot kernel at every T: the bank rules that narrow R8 (measured
+    // on the job grid's T-slot kernels) do not bind it; the generation's limit does.
+    const std::int32_t limit = per_slot ? r8_token_limit() : r8_token_limit(bank);
+    if (!allows_a8(w.expert_policy) || tokens < 1 || tokens > limit || !r8_expert_supports(bank)) {
         return false;
     }
     // The layer's own gate/up of an unpadded x: the router's CTAs quantize x into the workspace
@@ -835,7 +837,7 @@ bool r8_admits(const MoeWeights& w, const Weight& bank, std::int32_t tokens) {
     // T = 1, 21845 at T = 2, 10922 at T = 3 or 4, 5461 at T = 5..8 (with a min 39321, 19660, 9830,
     // 4915).
     std::int64_t slots = 1;
-    while (slots < tokens) { slots *= 2; }
+    while (!per_slot && slots < tokens) { slots *= 2; }
     const bool sums = moe_format_has_min(bank.qtype);
     return slots * (static_cast<std::int64_t>(bank.k) / 32) * (sums ? 40 : 36) <=
            kStaticSharedBytesPerBlock;
@@ -847,8 +849,9 @@ namespace {
 // Whether the plan's R8 stages may run at T on this layer (moe_with_plan's check); x is the Op's
 // activation (the gate/up stage reads it in 16-byte words; the down stage reads the workspace).
 bool r8_stages_admitted(const MoeWeights& w, const MoePlan& p, std::int32_t tokens) {
-    return (p.gate_up_r8 < 0 || r8_admits(w, w.gate_up, tokens)) &&
-           (p.down_r8 < 0 || r8_admits(w, w.down, tokens));
+    return (p.gate_up_r8 < 0 ||
+            r8_admits(w, w.gate_up, tokens, r8_schedule_info(p.gate_up_r8).per_slot)) &&
+           (p.down_r8 < 0 || r8_admits(w, w.down, tokens, r8_schedule_info(p.down_r8).per_slot));
 }
 
 // The default A8 route per GPU class, measured where it is listed (bench/ops/moe_bench.cu --a8 1
@@ -1497,6 +1500,17 @@ CombineArgs combine_args(const Workspace& ws, const Geometry& g, const MoeConfig
     return args;
 }
 
+// An R8 stage's CTA rows: the job list's capacity, or (a per-slot schedule) one row per
+// assignment, with the selection's ids and the plan's slot_of in `args` (GemmArgs::slot_ids).
+unsigned r8_slot_grid(GemmArgs& args, const Workspace& ws, const MoeConfig& c, int r8_schedule,
+                      std::int32_t assignments, std::int32_t jobs) {
+    if (!r8_schedule_info(r8_schedule).per_slot) { return static_cast<unsigned>(jobs); }
+    args.slot_ids    = static_cast<const int*>(ws.ids.data);
+    args.slot_column = static_cast<const int*>(ws.slot_of.data);
+    args.slot_top_k  = c.top_k;
+    return static_cast<unsigned>(assignments);
+}
+
 // The launch sequence.
 // FUSION-SITE: moe_select_plan
 // FUSION-SITE: moe_router_select_plan
@@ -1813,8 +1827,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             }
             args.r8_lanes  = r8_lanes(w.gate_up);
             const int rows = r8_schedule_info(p.gate_up_r8).rows_per_cta() * (32 / args.r8_lanes);
-            launch_r8_gemm(generic::codec_of(w.gate_up), is_frag(w.gate_up), first, p.gate_up_r8, t,
-                           args, dim3(blocks(g.inter, rows), static_cast<unsigned>(jobs)), stream);
+            const unsigned grid_y = r8_slot_grid(args, ws, c, p.gate_up_r8, a, jobs);
+            launch_r8_gemm(generic::codec_of(w.gate_up), is_frag(w.gate_up), first, p.gate_up_r8,
+                           args.slot_ids != nullptr ? 1 : t, args,
+                           dim3(blocks(g.inter, rows), grid_y), stream);
         } else {
             const auto s   = schedule_info(p.gate_up_schedule);
             args.sub_tiles = p.job_columns / s.tokens_per_cta();
@@ -1869,8 +1885,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 args.combine_tickets = run_tickets;
                 args.combine         = combine_args(ws, g, c, epilogue, out, t, false);
             }
-            launch_r8_gemm(generic::codec_of(w.down), is_frag(w.down), Stage::Down, p.down_r8, t,
-                           args, dim3(blocks(g.hidden, rows), static_cast<unsigned>(jobs)), stream);
+            const unsigned grid_y = r8_slot_grid(args, ws, c, p.down_r8, a, jobs);
+            launch_r8_gemm(generic::codec_of(w.down), is_frag(w.down), Stage::Down, p.down_r8,
+                           args.slot_ids != nullptr ? 1 : t, args,
+                           dim3(blocks(g.hidden, rows), grid_y), stream);
         } else {
             const auto s   = schedule_info(p.down_schedule);
             args.sub_tiles = p.job_columns / s.tokens_per_cta();

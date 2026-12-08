@@ -132,6 +132,12 @@ struct GemmArgs {
     const int* packed_token = nullptr; // GateUp: slot -> token; Down: none (the slot is the column)
     int sub_tiles           = 1;       // job width / columns of one CTA
     int r8_lanes            = 32;      // an R8 warp's lanes per row: 8, 16 or 32 (moe_r8.cuh)
+    // An R8 stage on a per-assignment grid (R8ScheduleInfo::per_slot): CTA row y is assignment y
+    // (token y / slot_top_k), its expert slot_ids[y] (the selection's ids) and its column
+    // slot_column[y] (the plan's slot_of); nullptr: the job list's grid.
+    const int* slot_ids    = nullptr;
+    const int* slot_column = nullptr;
+    int slot_top_k         = 1;
     // An R8 gate/up stage's activation quantized once per token (codes [T, x_ld], scales and sums
     // [T, x_ld / 32], quantize_x_task's layout: a row's blocks at r8_x_slot(block, x_ld / 32,
     // r8_lanes, x_group)); nullptr: every CTA quantizes its slots.
@@ -201,15 +207,25 @@ struct ScheduleInfo {
 [[nodiscard]] int schedule_count();
 [[nodiscard]] ScheduleInfo schedule_info(int index);
 
-// The grouped R8 kernel's schedules (moe_r8.cuh): (warps, rows per warp) of generic::R8Schedule.
+// The grouped R8 kernel's schedules (moe_r8.cuh): (warps, rows per warp) of generic::R8Schedule,
+// and the grid: 0 a CTA row per job (an expert and its slots, the kernel's slot count the call's
+// T rounded up to a power of two), 1 a CTA row per assignment (name suffix ".s"): one slot each,
+// the one-slot kernel at every T (llama.cpp's mul_mat_vec_q_moe: a warp per token and expert),
+// so an expert two tokens share is read twice (the second read mostly from L2) while the kernel
+// keeps the one-slot registers and occupancy. A slot's result is the same bytes either way.
 #define NINFERNO_MOE_R8_SCHEDULES(X)                                                               \
-    X(0, 4, 1)                                                                                     \
-    X(1, 4, 2)                                                                                     \
-    X(2, 8, 1)                                                                                     \
-    X(3, 2, 1)
+    X(0, 4, 1, 0)                                                                                  \
+    X(1, 4, 2, 0)                                                                                  \
+    X(2, 8, 1, 0)                                                                                  \
+    X(3, 2, 1, 0)                                                                                  \
+    X(4, 4, 1, 1)                                                                                  \
+    X(5, 4, 2, 1)                                                                                  \
+    X(6, 8, 1, 1)                                                                                  \
+    X(7, 2, 1, 1)
 
 struct R8ScheduleInfo {
     int warps, rows;
+    bool per_slot = false;
     [[nodiscard]] int rows_per_cta() const { return warps * rows; }
 };
 
@@ -328,7 +344,10 @@ void moe_with_plan(const Tensor& x, const MoeWeights& weights, const MoeConfig& 
 // with 16-byte aligned planes, T <= r8_token_limit(bank) and, unless the router quantizes the
 // activation (gate/up of an unpadded x), an activation that fits a CTA's shared memory;
 // moe_with_plan refuses an R8 stage that is not.
-[[nodiscard]] bool r8_admits(const MoeWeights& weights, const Weight& bank, std::int32_t tokens);
+// `per_slot`: for a per-slot schedule (R8ScheduleInfo::per_slot), held to the generation's limit
+// (r8_token_limit()) instead of the bank's, its activation one slot wide.
+[[nodiscard]] bool r8_admits(const MoeWeights& weights, const Weight& bank, std::int32_t tokens,
+                             bool per_slot = false);
 // Whether the bank's format keeps a per-block minimum, so that R8's and W4A8's int8 activation
 // carries each block's sum too (40 bytes a 32-value block instead of 36): r8_admits' shared-memory
 // bound and the stage price (moe_cost.h) read this one definition.

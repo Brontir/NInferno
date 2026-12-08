@@ -23,8 +23,8 @@ constexpr std::array<ScheduleInfo, 9> kSchedules{{
 #undef NINFERNO_MOE_INFO
 }};
 
-constexpr std::array<R8ScheduleInfo, 4> kR8Schedules{{
-#define NINFERNO_MOE_R8_INFO(I, W, R) {W, R},
+constexpr std::array<R8ScheduleInfo, 8> kR8Schedules{{
+#define NINFERNO_MOE_R8_INFO(I, W, R, S) {W, R, S != 0},
     NINFERNO_MOE_R8_SCHEDULES(NINFERNO_MOE_R8_INFO)
 #undef NINFERNO_MOE_R8_INFO
 }};
@@ -114,7 +114,8 @@ std::string schedule_name(int index) {
 
 std::string r8_schedule_name(int index) {
     const auto s = r8_schedule_info(index);
-    return "r8.w" + std::to_string(s.warps) + "r" + std::to_string(s.rows);
+    return "r8.w" + std::to_string(s.warps) + "r" + std::to_string(s.rows) +
+           (s.per_slot ? ".s" : "");
 }
 
 namespace {

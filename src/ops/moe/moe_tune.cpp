@@ -307,8 +307,10 @@ MoeTuneReport tune_moe(const MoeWeights& weights, const MoeConfig& config, std::
             const auto stages = [&](const Weight& bank) {
                 std::vector<Stage> out;
                 for (int s = 0; s < schedule_count(); ++s) { out.push_back({s, -1}); }
-                if (r8_admits(weights, bank, t)) {
-                    for (int s = 0; s < r8_schedule_count(); ++s) { out.push_back({0, s}); }
+                for (int s = 0; s < r8_schedule_count(); ++s) {
+                    if (r8_admits(weights, bank, t, r8_schedule_info(s).per_slot)) {
+                        out.push_back({0, s});
+                    }
                 }
                 return out;
             };

@@ -327,8 +327,10 @@ int main(int argc, char** argv) {
                 const auto candidates = [&](const Weight& bank) {
                     std::vector<Candidate> out;
                     for (int s = 0; s < moe::schedule_count(); ++s) out.push_back({s, -1});
-                    if (moe::r8_admits(w, bank, t)) {
-                        for (int s = 0; s < moe::r8_schedule_count(); ++s) out.push_back({0, s});
+                    for (int s = 0; s < moe::r8_schedule_count(); ++s) {
+                        if (moe::r8_admits(w, bank, t, moe::r8_schedule_info(s).per_slot)) {
+                            out.push_back({0, s});
+                        }
                     }
                     return out;
                 };

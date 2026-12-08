@@ -124,7 +124,10 @@ __device__ __forceinline__ void fused_combine_tail(const GemmArgs& a, int r0, in
     __syncthreads();
     int mine = 0;
     if (threadIdx.x == 0) {
-        mine = atomicAdd(a.combine_tickets + blockIdx.x, 1) + 1 == *a.job_total;
+        // Every CTA row of the grid counts in: the job list's live jobs, or (GemmArgs::slot_ids)
+        // the whole grid of assignments.
+        const int total = a.slot_ids != nullptr ? static_cast<int>(gridDim.y) : *a.job_total;
+        mine            = atomicAdd(a.combine_tickets + blockIdx.x, 1) + 1 == total;
         if (mine) {
             a.combine_tickets[blockIdx.x] = 0;
             __threadfence();
@@ -171,12 +174,15 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     pdl::wait_for_dependencies();
     if (threadIdx.x == 0) pdl::trigger_dependents();
     const int job = static_cast<int>(blockIdx.y);
-    if (job >= *a.job_total) return;
-    const int expert = a.job_expert[job];
-    const int col0   = a.job_begin[job];
+    // GemmArgs::slot_ids: one assignment per CTA row (the one-slot kernel), its expert and column
+    // from the selection and the plan; the grid holds exactly the call's assignments.
+    const bool per_slot = a.slot_ids != nullptr;
+    if (!per_slot && job >= *a.job_total) return;
+    const int expert = per_slot ? a.slot_ids[job] : a.job_expert[job];
+    const int col0   = per_slot ? a.slot_column[job] : a.job_begin[job];
     // At most NT slots: the launch takes NT >= T, and a job has at most T.
-    assert(a.job_count[job] <= NT);
-    const int count = min(NT, a.job_count[job]);
+    assert(per_slot ? NT == 1 : a.job_count[job] <= NT);
+    const int count = per_slot ? 1 : min(NT, a.job_count[job]);
 
     const int tid    = static_cast<int>(threadIdx.x);
     const int lane   = tid & 31;
@@ -239,7 +245,11 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     const auto* x = static_cast<const __nv_bfloat16*>(a.x);
     int src_token[NT];
 #pragma unroll
-    for (int n = 0; n < NT; ++n) src_token[n] = kPre && n < count ? a.packed_token[col0 + n] : 0;
+    for (int n = 0; n < NT; ++n) {
+        src_token[n] = !kPre || n >= count ? 0
+                       : per_slot          ? job / a.slot_top_k
+                                           : a.packed_token[col0 + n];
+    }
     for (int task = tid; !kPre && task < NT * blocks; task += S::kThreads) {
         const int n = task / blocks;
         const int b = task - n * blocks;
@@ -248,7 +258,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
         int qsum          = 0;
         if (n < count) {
             int src = col0 + n;
-            if constexpr (kFirst) src = a.packed_token[src];
+            if constexpr (kFirst) src = per_slot ? job / a.slot_top_k : a.packed_token[src];
             float v[32];
             generic::w4a8_load_block(x + static_cast<std::int64_t>(src) * a.ldx + b * 32, v);
             generic::w4a8_quantize_block(v, words, scale, qsum);
@@ -438,7 +448,7 @@ template <class C, Stage St>
 void launch_moe_r8_stage(int schedule, int tokens, const GemmArgs& args, dim3 grid,
                          cudaStream_t stream) {
     switch (schedule) {
-#define NINFERNO_MOE_R8_CASE(I, W, R)                                                              \
+#define NINFERNO_MOE_R8_CASE(I, W, R, S)                                                           \
     case I:                                                                                        \
         launch_moe_r8_schedule<C, generic::R8Schedule<W, R>, St>(tokens, args, grid, stream);      \
         return;
