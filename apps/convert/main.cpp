@@ -607,11 +607,14 @@ int main(int argc, char** argv) {
         }
         // A GGUF model carries no checkpoint to plan from: its drafters are planned for the
         // converted artifact.
-        const bool gguf_drafters =
-            with_drafters.value_or(false) && !cv::gguf_model_files(options.model).empty();
+        // A named drafter (--drafter) asks for the attachment as --with-drafters does, for itself
+        // alone: the model's other drafters only with --with-drafters.
+        const bool attaching     = with_drafters.value_or(false) || named_drafter.has_value();
+        attach.named_only        = named_drafter.has_value() && !with_drafters.value_or(false);
+        const bool gguf_drafters = attaching && !cv::gguf_model_files(options.model).empty();
         // A GGUF target carries no companion: --drafter-quant is its drafters'.
         if (gguf_drafters) { options.drafter_quant.clear(); }
-        if (with_drafters.value_or(false) && !gguf_drafters) {
+        if (attaching && !gguf_drafters) {
             drafters = cv::plan_checkpoint_drafters(options.model, model_id, components_given,
                                                     options, attach);
         }
@@ -651,6 +654,10 @@ int main(int argc, char** argv) {
                 const auto done =
                     cv::attach_drafters(cv::plan_drafters(std::move(target)), options.out, attach);
                 return print_plan(done) ? 1 : 0;
+            } catch (const cv::NamedDrafterError& error) {
+                // The drafter asked for by name: its failure is the run's.
+                std::fprintf(stderr, "ninferno-convert: error: %s\n", error.what());
+                return 1;
             } catch (const std::exception& error) {
                 std::printf("speculation: drafters not attached: %s\n", error.what());
                 return 0;

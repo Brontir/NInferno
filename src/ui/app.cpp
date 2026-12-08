@@ -676,8 +676,8 @@ App::App(UiOptions options, std::unique_ptr<GpuSource> gpus)
                     (void)refresh_catalog();
                     // Every six hours, or at once after a new Hugging Face token (a private
                     // feed answers only with one).
-                    for (int i = 0; i < 6 * 3600 * 10 && !stopping_ && !catalog_wake_.exchange(false);
-                         ++i) {
+                    for (int i = 0;
+                         i < 6 * 3600 * 10 && !stopping_ && !catalog_wake_.exchange(false); ++i) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     }
                 }
