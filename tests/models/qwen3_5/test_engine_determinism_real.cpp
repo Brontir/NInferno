@@ -1441,20 +1441,24 @@ void phase_modes(Probe& probe, Report& report) {
 // whose log-probability is noisy under any codec weigh what they are worth). Under exact every
 // error is 0 (B: the invariant routes). Under fast a cut moves bytes by design (a call under 17
 // tokens takes the speed routes; MMQ's stream-k follows the slice), so the contract is the fast
-// mode's accuracy: the mean error over the rows a remainder call computes, pooled over the widths,
-// must stay within kTailErrorRatio of the mean error over the same prefixes' first-chunk rows, with
-// kTailErrorFloor of slack for a model whose fast error is near zero. A remainder path that loses
-// its rows (a wrong tile, a tail left unwritten) takes the probability of the confident tokens
-// with it and moves that mean by tenths. The greedy chunks phase cannot hold fast to a gap bound:
-// at a token where the model weighs
-// ending its turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B on the
-// RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact, and a
-// fast scorer computes one side's own bytes, so it always takes that side (#1488). The tails phase
-// therefore scores every row of the remainder instead of one greedy trajectory.
+// mode's accuracy, pooled over the widths: the one-call run's mean error over the rows past the
+// boundary stays within kTailBodyRatio of its error over the first-chunk rows plus kTailBodyFloor
+// (the rows past it are other text, so the ratio leaves room: Qwen3.5-9B 2.9x on the RTX 3060),
+// and the cut run's error over those rows within kTailCutRatio of the one-call run's plus
+// kTailCutFloor (the cut alone: Qwen3.6-35B-A3B 0.98x, Qwen3.5-9B 0.69x). A remainder path that
+// loses its rows (a wrong tile, a tail left unwritten) takes the probability of the confident
+// tokens with it and moves those means by tenths. The greedy chunks phase cannot hold fast to a
+// gap bound: at a token where the model weighs ending its turn (<|im_end|> against text), fast's
+// documented noise (Qwen3.6-35B-A3B on the RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy
+// pick by up to 19 nats under exact, and a fast scorer computes one side's own bytes, so it always
+// takes that side (#1488). The tails phase therefore scores every row of the remainder instead of
+// one greedy trajectory.
 constexpr std::uint32_t kTailWidths[]     = {2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 33, 65};
 constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
-constexpr double kTailErrorRatio          = 3.0;
-constexpr double kTailErrorFloor          = 0.02; // probability a target
+constexpr double kTailBodyRatio           = 4.0;
+constexpr double kTailBodyFloor           = 0.05; // probability a target
+constexpr double kTailCutRatio            = 2.0;
+constexpr double kTailCutFloor            = 0.02;
 
 void phase_tails(Probe& probe, Report& report) {
     struct Case {
@@ -1572,21 +1576,29 @@ void phase_tails(Probe& probe, Report& report) {
         }
     }
     if (mode == ninferno::ActivationMode::Exact) { return; }
-    for (const auto& [name, s] : pooled) {
-        const double body  = s.body / std::max<std::size_t>(1, s.body_n);
-        const double tail  = s.tail / std::max<std::size_t>(1, s.tail_n);
-        const double bound = std::max(kTailErrorRatio * body, kTailErrorFloor);
-        const bool ok      = tail <= bound;
+    const auto mean   = [](double sum, std::size_t n) { return sum / std::max<std::size_t>(1, n); };
+    const Sums& one   = pooled["one call"];
+    const Sums& split = pooled["cut"];
+    const double one_body = mean(one.body, one.body_n);
+    const double one_tail = mean(one.tail, one.tail_n);
+    const double cut_tail = mean(split.tail, split.tail_n);
+    const auto verdict    = [&](const std::string& check, double error, double baseline,
+                             double bound) {
+        const bool ok = error <= bound;
         if (!ok) { ++report.bugs; }
         report.line({{"phase", "tails"},
-                     {"check", name + " pooled over the widths"},
-                     {"body_mean_error", body},
-                     {"tail_mean_error", tail},
-                     {"tail_targets", s.tail_n},
+                     {"check", check},
+                     {"mean_error", error},
+                     {"baseline", baseline},
                      {"bound", bound},
+                     {"tail_targets", one.tail_n},
                      {"result",
                       ok ? "within the fast mode's error" : "BUG: remainder rows lose accuracy"}});
-    }
+    };
+    verdict("one call: rows past the boundary against the first chunk's", one_tail, one_body,
+            kTailBodyRatio * one_body + kTailBodyFloor);
+    verdict("cut: remainder calls against the one-call rows", cut_tail, one_tail,
+            kTailCutRatio * one_tail + kTailCutFloor);
 }
 
 // speed (explicit only): decode throughput of C concurrent greedy requests (NINFERNO_DET_SPEED_C,
