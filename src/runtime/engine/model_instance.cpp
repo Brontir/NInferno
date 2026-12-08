@@ -863,8 +863,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         device.props.totalGlobalMem, paravirtual, with_display, device.props.integrated != 0);
     // The ladder's axes and margins (plan_dry_run.h): the seams the dry run without the weights
     // (ninferno-serve --plan --no-load) shares with a start.
-    const PlanAxes axes =
-        plan_axes(unfitted, context.native, host_states_configured, class_reserve);
+    const PlanAxes axes = plan_axes(unfitted, context.native, host_states_configured, class_reserve,
+                                    loaded.routed_experts, loaded.experts_per_token);
     if (axes.round_tokens != round_tokens || axes.kv_automatic != kv_automatic ||
         axes.states_pinned != configured_states || axes.states_minimum != states_minimum ||
         plan_margins(axes).allowance != (automatic_fit ? kPlanWarmUpAllowanceBytes : 0)) {

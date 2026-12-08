@@ -74,6 +74,8 @@ struct PlanAxes {
     std::uint32_t states_minimum = 1;           // 0 when a Host tier keeps StateImages
     std::uint32_t prefill_chunk  = 1024;
     bool chunk_automatic         = true;
+    // An automatic chunk's widest (plan_widest_chunk of the model's routed experts; 0: none).
+    std::uint32_t widest_chunk   = 0;
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1
 };
@@ -125,8 +127,11 @@ struct HostTierSpec {
                                                   std::uint32_t concurrency, bool integrated);
 
 // The axes of `options` (normalized: normalize_engine_options) for a model of `native_context`.
+// `experts`, `experts_per_token`: the model's routed experts and how many a token selects (0:
+// dense), for the widest automatic chunk (plan_ladder.h plan_widest_chunk).
 [[nodiscard]] PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
-                                 bool host_states_configured, std::uint64_t class_reserve);
+                                 bool host_states_configured, std::uint64_t class_reserve,
+                                 std::uint32_t experts = 0, std::uint32_t experts_per_token = 0);
 
 // The ladder inputs of a concurrency: `pins` false gives an advice ladder (every sizing axis
 // automatic but the chunk, which `chunk_pinned` keeps).

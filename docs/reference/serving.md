@@ -1937,7 +1937,7 @@ contract.
 | `--max-concurrency N` | maximum admitted requests; valid range `1..8` | `1` |
 | `--max-pending-requests N` | additional requests allowed to wait for admission | `16` |
 | `--pending-timeout-ms N` | maximum preparation-plus-admission wait | `600000` |
-| `--prefill-chunk N` | text-prefill chunk; omitted, an MoE on a GPU generation with lab constants (Ada) takes the configuration choice's widest chunk (2048 or 4096 where the prompt fills it: an MoE's prefill grows with the tokens each expert takes) | `1024` (halved down to 128 when needed; an explicit value is kept) |
+| `--prefill-chunk N` | text-prefill chunk; omitted, an MoE on a GPU generation with lab constants (Ada) takes the configuration choice's widest chunk (2048 or 4096 where the prompt fills it: an MoE's prefill grows with the tokens each expert takes) | `1024`; an MoE with `--max-concurrency 1` up to 4096 where the memory has room after the context ([automatic context selection](#automatic-context-selection)); halved down to 128 when needed; an explicit value is kept |
 | `--kv-lease-window N` | KV a request reserves past its prompt at admission, in output tokens (at least one speculative round); it extends the reservation as it decodes, releasing idle cached context when the pool is short. When a reservation still cannot grow, the request admitted last leaves its lane (recompute preemption, as in vLLM: the older requests keep running), its conversation cached like a cancelled one's, and queues again at the head to resume from its text once another request has finished, recomputing only what the cache lost; its stream does not break. Requests that cannot resume from their text (a media prompt, presence or frequency penalties, an output constraint; a thinking budget resumes where it was, never while its closing tokens are pending) wait instead, their KV kept and no request admitted meanwhile, while the others run and free pages; only when every running request waits does the one furthest into its answer end with its output limit. An agent client asking `max_tokens` 32000 no longer holds a whole context while it answers in a few hundred tokens. Where the pool does not bind it costs nothing measurable (RTX 4090, RTX 5090, A100: decode at 24K and C1/C4 within noise); `0` reserves the whole output budget | `4096` |
 | `--concurrent-prefill` | admit waiting requests while others prefill: the prefilling requests take chunks in turn (a later request's first token comes sooner, an earlier long prompt's later); output unchanged | off |
 | `--kv-dtype auto\|bf16\|int8\|fp8\|nvfp4\|k8v4` | KV-cache storage; see below. `auto`: the [configuration choice](#the-plan-without-the-weights) for the model on this GPU (the family's codec where the GPU generation has no lab constants) | `auto` |
@@ -2310,7 +2310,11 @@ model's own context (under an explicit `--kv-capacity`), C the concurrency, and 
 about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
 
 1. the top: N tokens for every slot, a pool of C whole contexts, two cached states per slot, the
-   configured chunk;
+   configured chunk; with one slot (C = 1) and `--prefill-chunk` omitted, an MoE's chunk starts
+   wider, where each routed expert takes 128 tokens of a chunk (at most 4096: Qwen3.6-35B-A3B
+   4096, Gemma 4 26B-A4B 2048), and halves down to the configured one before anything else gives
+   way (a wider chunk only makes an MoE's prefill faster; with more slots it would also pause the
+   other slots' decode longer; a dense model's prefill does not grow past 1024);
 2. the second cached state of each slot gives way, one at a time, down to one per slot;
 3. the pool steps down to one context;
 4. with a Host tier, the cached Device states step down to none (checkpoints are then captured to

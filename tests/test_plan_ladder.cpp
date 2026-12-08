@@ -573,6 +573,50 @@ int pins() {
     return failures;
 }
 
+// #1483: an automatic chunk's widest takes the top rung and halves down to the configured chunk
+// before any other axis steps; below it the ladder is the one without a widest, rung for rung.
+int widest_chunk() {
+    int failures                         = 0;
+    PlanLadderInputs wide                = automatic(262144, 1);
+    wide.widest_chunk                    = 4096;
+    const std::vector<PlanRung> widened  = rt::plan_ladder(wide);
+    const std::vector<PlanRung> standard = rt::plan_ladder(automatic(262144, 1));
+    failures += check(widened.size() == standard.size() + 2 && widened[0].prefill_chunk == 4096 &&
+                          widened[0].step == PlanStep::Top && widened[1].prefill_chunk == 2048 &&
+                          widened[1].step == PlanStep::Chunk && widened[2].prefill_chunk == 1024,
+                      "the widest chunk halves down to the configured one first");
+    for (std::size_t i = 0; i < 3; ++i) {
+        PlanRung top      = standard[0];
+        top.prefill_chunk = widened[i].prefill_chunk;
+        top.step          = widened[i].step;
+        failures += check(widened[i] == top, "the wide rungs keep every other axis at the top");
+    }
+    failures += check(std::equal(standard.begin() + 1, standard.end(), widened.begin() + 3),
+                      "below the configured chunk the ladder is unchanged");
+    for (std::size_t i = 1; i < widened.size(); ++i) {
+        failures += check(content_at_most(widened[i], widened[i - 1]),
+                          "the content grows at " + std::to_string(i));
+    }
+    // A pinned chunk takes no widest; a configured chunk as wide or wider keeps its own.
+    PlanLadderInputs pinned = wide;
+    pinned.chunk_pinned     = true;
+    failures += check(rt::plan_ladder(pinned).front().prefill_chunk == 1024,
+                      "a pinned chunk is not widened");
+    PlanLadderInputs moe = wide;
+    moe.prefill_chunk    = 4096;
+    failures += check(rt::plan_ladder(moe).front().prefill_chunk == 4096 &&
+                          rt::plan_ladder(moe)[1].prefill_chunk == 4096,
+                      "a configured chunk as wide as the widest steps nothing first");
+    // The widest of a model: a dense model keeps the floor quality's chunk; an MoE widens until
+    // each routed expert takes 128 tokens, at most 4096.
+    failures += check(rt::plan_widest_chunk(0, 0) == 1024, "a dense model is not widened");
+    failures += check(rt::plan_widest_chunk(32, 4) == 1024, "gpt-oss-20b: 1024 saturates");
+    failures += check(rt::plan_widest_chunk(128, 8) == 2048, "Gemma 4 26B-A4B: 2048");
+    failures += check(rt::plan_widest_chunk(256, 8) == 4096, "Qwen3.6-35B-A3B: 4096");
+    failures += check(rt::plan_widest_chunk(512, 10) == 4096, "Qwen3.5-397B: capped at 4096");
+    return failures;
+}
+
 // ---- Scenarios -----------------------------------------------------------------------------
 //
 // The rows of the plan-levels review (card x model x options; GiB, the review's numbers, ±15 %)
@@ -977,7 +1021,7 @@ int scenarios() {
 int main() {
     int failures = scaled_grid() + ladder_shape() + bytes_never_grow() + selection() +
                    warm_up_only_moves_down() + select_then_check_pass_zero() + pins() +
-                   content_monotone_in_free_memory() + scenarios();
+                   widest_chunk() + content_monotone_in_free_memory() + scenarios();
     if (failures == 0) { std::cout << "plan ladder OK\n"; }
     return failures == 0 ? 0 : 1;
 }

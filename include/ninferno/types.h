@@ -502,7 +502,9 @@ struct EngineOptions {
     // floor (runtime/engine/kv_capacity.h: 8192 tokens, or the model's own when smaller) with it
     // is sized again with half the chunk, then a quarter (not below 256): a narrower chunk takes
     // less workspace and, on a model with sliding-window layers, less StateImage per state. The
-    // first chunk that reaches the floor is kept, else the one with the longest context.
+    // first chunk that reaches the floor is kept, else the one with the longest context. At
+    // max_concurrency 1 the plan ladder's top rungs take an MoE's wider chunk first, up to 4096
+    // tokens (runtime/engine/plan_ladder.h plan_widest_chunk), where the memory has room.
     // Engine::options() reports the chunk chosen.
     bool prefill_chunk_automatic       = false;
     // Output tokens of KV a request reserves past its prompt at admission (0: its whole output

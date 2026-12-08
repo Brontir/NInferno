@@ -77,6 +77,17 @@ std::uint32_t plan_scaled(std::uint32_t x, std::uint32_t step) noexcept {
     return static_cast<std::uint32_t>((base * kSixteenthRoots[step % 16U]) >> 32U);
 }
 
+std::uint32_t plan_widest_chunk(std::uint32_t experts, std::uint32_t experts_per_token) noexcept {
+    std::uint32_t chunk = kPlanFloorQualityChunk;
+    if (experts == 0 || experts_per_token == 0) { return chunk; }
+    // Every expert's tokens: chunk x experts_per_token / experts >= the saturated count.
+    const std::uint64_t needed =
+        (std::uint64_t{kPlanSaturatedTokensPerExpert} * experts + experts_per_token - 1) /
+        experts_per_token;
+    while (chunk < needed && chunk < kPlanWidestAutomaticChunk) { chunk *= 2; }
+    return chunk;
+}
+
 std::vector<PlanRung> plan_ladder(const PlanLadderInputs& in) {
     if (in.context_ceiling == 0) { throw std::invalid_argument("the plan ladder needs a context"); }
     if (in.concurrency == 0) { throw std::invalid_argument("the plan ladder needs a concurrency"); }
@@ -152,12 +163,22 @@ std::vector<PlanRung> plan_ladder(const PlanLadderInputs& in) {
 
     // Every step lowers one axis and keeps the others, so the content (context, KV tokens,
     // cached states, chunk) never grows down the ladder, and more free memory never serves less.
+    // An automatic chunk starts at the widest (#1483) and halves down to the configured one before
+    // any other axis: the width is speed alone, worth less than the asked context, the pool, the
+    // cached states and the drafter.
+    const std::uint32_t widest =
+        in.chunk_pinned ? in.prefill_chunk : std::max(in.prefill_chunk, in.widest_chunk);
     PlanRung rung{.max_context   = ceiling,
                   .kv_pages      = pool_at(ceiling, true),
                   .cached_states = states_top,
-                  .prefill_chunk = in.prefill_chunk,
+                  .prefill_chunk = widest,
                   .step          = PlanStep::Top};
     push(rung);
+    for (std::uint32_t chunk = widest / 2; rung.prefill_chunk > in.prefill_chunk; chunk /= 2) {
+        rung.prefill_chunk = std::max(chunk, in.prefill_chunk);
+        rung.step          = PlanStep::Chunk;
+        push(rung);
+    }
     // The second cached state of each lane (an agent's turn closure beside its endpoint) gives way
     // before any KV, one at a time down to one per lane.
     while (rung.cached_states > states_per_lane) {

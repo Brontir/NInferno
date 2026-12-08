@@ -14,7 +14,10 @@
 // cached Device state per lane without a Host tier, none with one. From the top:
 //
 //   top       N tokens for every request, a pool of C whole contexts, the default cached Device
-//             states (two per lane), the configured prefill chunk;
+//             states (two per lane), the widest automatic prefill chunk (kPlanWidestAutomaticChunk;
+//             the configured one when pinned or wider);
+//   wide      an automatic chunk halves down to the configured one (#1483: the width is speed
+//             alone, the first thing given back);
 //   extra     the second cached state of each lane gives way, one at a time, down to one per lane
 //             (min(C, default));
 //   pool      the pool steps down by g from C contexts to one;
@@ -62,6 +65,21 @@ inline constexpr std::uint32_t kPlanSurvivalContext = 1024;
 // The floor quality's prefill chunk: narrower chunks are survival rungs (the class reserve given
 // up first). The configured chunk when it is narrower.
 inline constexpr std::uint32_t kPlanFloorQualityChunk = 1024;
+// The widest automatic prefill chunk (#1483): the top rungs prefill plan_widest_chunk tokens per
+// call and give the width back, halving down to the configured chunk, before anything the asked
+// context, the pool, the cached states or the drafter hold. An MoE's prefill grows with the tokens
+// each routed expert takes from a chunk until kPlanSaturatedTokensPerExpert (the choice's
+// kMoeChunkShare reaches 1.0 there); a dense model's prefill does not grow past the floor
+// quality's chunk (RTX 3060, Qwen3.5-9B and Gemma 4 12B: 512 to 4096 within 1 % at 512, 4K and
+// 32K tokens), so it keeps that chunk.
+inline constexpr std::uint32_t kPlanSaturatedTokensPerExpert = 128;
+inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
+
+// The widest automatic chunk of a model: the floor quality's for a dense model (experts 0), else
+// the narrowest power of two from it at which every routed expert takes
+// kPlanSaturatedTokensPerExpert tokens on average, at most kPlanWidestAutomaticChunk.
+[[nodiscard]] std::uint32_t plan_widest_chunk(std::uint32_t experts,
+                                              std::uint32_t experts_per_token) noexcept;
 // What the kernel warm-up takes for good after the selection's measurement besides the planned
 // graphs: kernel code loaded at first launch and the per-thread stack (6-40 MiB measured on an RTX
 // 5080; master kept 64 MiB for it in its refusal advice). Declared, not measured.
@@ -106,6 +124,9 @@ struct PlanLadderInputs {
     std::uint32_t states_minimum = 1; // 0 with a Host tier
     std::uint32_t prefill_chunk  = 1024;
     bool chunk_pinned            = false;
+    // An automatic chunk's widest (kPlanWidestAutomaticChunk): the top rung takes it, and it halves
+    // down to prefill_chunk before any other axis steps. 0 or not wider: prefill_chunk is the top.
+    std::uint32_t widest_chunk = 0;
     // A class reserve applies beside the pool (plan_class_reserve above the base margin: WDDM, a
     // GPU sharing the host's memory). The survival range then starts with the floor quality
     // without it; without one that rung would repeat the one above.
