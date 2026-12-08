@@ -442,21 +442,27 @@ into their own file beside the model.
   MTP inside the model never needs it. Qwen4 does not need it: it would only add the DFlash2
   drafter, which `auto` does not run.
 
-**Another drafter.** `--drafter REPO[@REV]` names a drafter the registry does not pin for the model
-(a Hub repository; `REPO:FILE` for one published only as a GGUF file, e.g. an `mtp-*.gguf`; or a
-local drafter checkpoint folder). Its kind (DFlash, DFlash2, Gemma 4 assistant, MTP file) is read
-from its `config.json` or GGUF header, and it is checked against the model before its weights are
-downloaded: the same tokenizer, the hidden size and layers it reads from the model, an engine that
-runs that kind. One that does not fit is refused with the reason, e.g.
+**Another drafter.** `--drafter REPO[@REV]` names a drafter the registry does not pin for the model:
+a Hub repository, `REPO:FILE` for one published only as a GGUF file (e.g. a NemotronH
+`mtp-*.gguf`), or a local drafter checkpoint folder or GGUF file. A path that exists is taken
+before a Hub id of the same spelling, so write a local folder as `./org/name` or as an absolute
+path. Its kind (DFlash, DFlash2, Gemma 4 assistant, or a NemotronH MTP file) is read from its
+`config.json` or GGUF header. It is checked against the model before its weights are downloaded:
+the same tokenizer, the hidden size and layers it reads from the model, an engine that runs that
+kind. One that does not fit is refused with the reason, e.g.
 `--drafter z-lab/gpt-oss-20b-DFlash does not fit unsloth/Qwen3.5-9B-GGUF: its tokenizer differs from the model's: speculation would never accept`.
 One that fits is converted as the registry's drafters are and takes the place of the registry's of
-its kind (a conversion of its own: the default one is kept). `--spec auto` prices it by its kind's
-measured group at a fine-tune's acceptance, since nobody measured it on this model: the log says so;
-a calibration with `ninferno-kit` measures it. Naming the registry's own drafter, by its repository
-or as a copy with byte-identical weights (the same file hashes), is the default case: the default
-conversion and the registry's measurements. Only the named drafter is required: a start fails
-without it, while the model's other drafters are attached as without the flag. `--plan --no-load --json` shows the check as
-`named_drafter`. On the [local page](ui.md): Generation speed-up, Manual…, another drafter.
+its kind, in a conversion of its own: the model's default conversion is not touched.
+`--spec auto` prices it by its kind's measured group at a fine-tune's acceptance, since nobody
+measured it on this model: the log says so, and a calibration with `ninferno-kit` measures it.
+Naming the registry's own drafter is the default case: the default conversion and the
+registry's measurements. That holds for its repository at the pinned commit, and for a copy with
+byte-identical weights and the same `config.json`. `ninferno-convert --fetch` cannot tell this
+before its download, so it always makes a conversion of its own.
+Only the named drafter is required: a start fails without it. The model's other separate drafters
+are attached as they would be without the flag. `--plan --no-load --json` shows the check as
+`named_drafter`. On the [local page](ui.md): Generation speed-up, Manual…, another drafter (Hub
+ids only).
 
 **Fine-tunes.** A fine-tune whose card (or GGUF metadata, or the card of the model a GGUF names)
 gives a registered model as its `base_model`, or that has its shape and vocabulary, gets that

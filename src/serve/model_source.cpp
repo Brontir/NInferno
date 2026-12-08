@@ -227,9 +227,12 @@ ModelSource resolve_model_source(const ServeOptions& options,
     // Only it is required (AcquireOptions::required_by below); the model's other drafters keep
     // the start's mode. The registry's own (registry_drafter) is the default conversion.
     if (!options.named_drafter.empty()) {
-        const std::string own = check_named_drafter_before_download(options, log);
-        acquire.named_drafter = convert::parse_named_drafter(options.named_drafter);
-        if (acquire.named_drafter) { acquire.named_drafter->registry_drafter = own; }
+        const NamedDrafterCheck checked = check_named_drafter_before_download(options, log);
+        acquire.named_drafter           = convert::parse_named_drafter(options.named_drafter);
+        if (acquire.named_drafter) {
+            acquire.named_drafter->registry_drafter = checked.registry_drafter;
+            acquire.named_drafter->commit           = checked.commit;
+        }
     }
     // A GGUF repository without --quant: the largest quantization that fits the asked context x
     // --max-concurrency on this GPU's class (serve/plan_offline.h), or a refusal before anything
@@ -238,7 +241,7 @@ ModelSource resolve_model_source(const ServeOptions& options,
     // one, as with --with-drafters. --prepare-only asks the same choice where a GPU can be read,
     // so the start with the same flags converts nothing more (#284); without one, only with
     // --with-drafters.
-    bool drafters = options.with_drafters || acquire.named_drafter.has_value();
+    bool drafters = options.with_drafters;
     if (options.quant.empty() && !options.prepare_only) {
         if (const auto choice = largest_fitting_hub_quant(options, log)) {
             acquire.fetch.quant = choice->quant;
@@ -264,7 +267,10 @@ ModelSource resolve_model_source(const ServeOptions& options,
     acquire.reuse          = true;
     acquire.repository     = fs::current_path();
     acquire.log            = log;
-    acquire.drafters       = hub_drafters(options, drafters);
+    // --drafter: the named drafter is attached whatever the choice; the model's other separate
+    // drafters as without it (all of them where the start attaches drafters, else none).
+    acquire.named_drafter_only = acquire.named_drafter.has_value() && !drafters;
+    acquire.drafters = hub_drafters(options, drafters || acquire.named_drafter.has_value());
     if (!options.named_drafter.empty()) {
         acquire.required_by = "--drafter " + options.named_drafter;
     }

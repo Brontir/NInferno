@@ -790,6 +790,19 @@ void test_named_and_fine_tune_provenance() {
         {"dflash_config", {{"target_layer_ids", {1, 8, 15, 22, 29}}, {"mask_token_id", 248070}}}};
     ninferno::convert::check_named_drafter_config(pr::drafter_target_of(gguf), config, "", named);
     check(named.compatible, "the named DFlash drafter fits the 9B (" + named.reason + ")");
+    // The target's tokenizer is compared, not only its vocabulary size: the same padded size and
+    // other tokens is refused before any download.
+    pr::PlannedTarget fingerprinted = gguf;
+    fingerprinted.vocab_fingerprint = "v1:target";
+    check(pr::drafter_target_of(fingerprinted).fingerprint == "v1:target",
+          "the planned target carries its tokenizer's fingerprint");
+    ninferno::convert::PlannedDrafter other_tokens;
+    ninferno::convert::check_named_drafter_config(pr::drafter_target_of(fingerprinted), config,
+                                                  "v1:drafter", other_tokens);
+    check(!other_tokens.compatible &&
+              other_tokens.reason.find("tokenizer differs") != std::string::npos,
+          "a drafter of the same vocabulary size and other tokens is refused (" +
+              other_tokens.reason + ")");
     gguf.named_drafter                = named;
     const pr::SpeculationSubject with = pr::planned_subject(gguf, gpu);
     check(std::any_of(with.attached_drafters.begin(), with.attached_drafters.end(),

@@ -436,10 +436,17 @@ std::optional<convert::PlannedDrafter> named_check(const ServeOptions& options,
     if (options.named_drafter.empty() || model.kind != "hub") { return std::nullopt; }
     const auto named = convert::parse_named_drafter(options.named_drafter);
     if (!named) { return std::nullopt; }
+    const convert::FetchOptions fetch = fetch_options();
+    // The tokenizer the conversion will carry: a drafter of the same vocabulary size and other
+    // tokens is refused here, before any download.
     const product::PlannedTarget target{
-        .repo = model.repo, .facts = model.facts, .gguf = model.gguf, .commit = model.commit};
-    return convert::check_named_drafter(product::drafter_target_of(target), *named,
-                                        fetch_options());
+        .repo              = model.repo,
+        .facts             = model.facts,
+        .gguf              = model.gguf,
+        .commit            = model.commit,
+        .vocab_fingerprint = convert::hub_vocab_fingerprint(
+            pinned_spec(model), model.quant, model.gguf, model.facts.shape.base_models, fetch)};
+    return convert::check_named_drafter(product::drafter_target_of(target), *named, fetch);
 }
 
 // The registry drafter of the model a checked named drafter is (convert::registry_equivalent: the
@@ -1059,7 +1066,7 @@ largest_fitting_hub_quant(const ServeOptions& options,
     return choice_of(row, plan, options, planning, model.facts, log);
 }
 
-std::string
+NamedDrafterCheck
 check_named_drafter_before_download(const ServeOptions& options,
                                     const std::function<void(const std::string&)>& log) {
     if (options.named_drafter.empty()) { return {}; }
@@ -1082,7 +1089,7 @@ check_named_drafter_before_download(const ServeOptions& options,
             "); its acceptance on this model is not measured: --spec auto prices it at its "
             "kind's group prior until a calibration (ninferno-kit) measures it");
     }
-    return own;
+    return {.registry_drafter = own, .commit = checked->commit};
 }
 
 bool hub_start_attaches_drafters(const ServeOptions& options,

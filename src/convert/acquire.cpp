@@ -1,4 +1,5 @@
 #include "convert/acquire.h"
+#include "core/hub_revision.h"
 
 #include "artifact/reader.h"
 
@@ -381,6 +382,12 @@ std::string required_text(const AcquireOptions& options) {
            "(or --spec mtp, where the model has MTP layers)";
 }
 
+// Whether an error is the named drafter's own (--drafter: NamedDrafterError): it fails the start
+// whatever the mode of the model's other drafters.
+bool named_failure(const std::exception& error) {
+    return dynamic_cast<const NamedDrafterError*>(&error) != nullptr;
+}
+
 // Every drafter planned for the model that failed to be fetched, converted or attached, or that
 // does not fit the target. Under --with-drafters (Require) that is an error. Under Attach (the
 // automatic choice drafts) it is a warning, and the model is served without the drafter.
@@ -396,6 +403,8 @@ void require_drafters(const DrafterPlan& plan, const AcquireOptions& options) {
         if (options.drafters == Drafters::Require || d.required) {
             const std::string text =
                 "drafter " + d.decl.name + " " + d.status + " (" + required_text(options) + ")";
+            // The named one under another mode: its own failure, which fails the start.
+            if (options.drafters != Drafters::Require) { throw NamedDrafterError(text); }
             // A drafter the hub did not answer for is the transport's failure (exit 75, #1147).
             if (d.fetch_transport) { throw HubTransportError(text); }
             throw std::runtime_error(text);
@@ -876,10 +885,15 @@ std::string content_options_key(const AcquireOptions& options, std::string* desc
     }
     // The registry's own drafter named (registry_drafter) changes nothing the conversion writes.
     if (options.named_drafter && options.named_drafter->registry_drafter.empty()) {
-        if (options.named_drafter->is_local()) {
-            simple("--drafter", options.named_drafter->local.generic_string());
+        // By content for a local drafter (as --drafter-artifact), by the commit it was checked at
+        // for a hub one (a moving or short revision is no conversion of its own).
+        const NamedDrafter& named = *options.named_drafter;
+        if (named.is_local()) {
+            add("--drafter", content_identity(named.local), utf8_file_name(named.local));
         } else {
-            simple("--drafter", options.named_drafter->source());
+            const std::string at = !named.commit.empty() ? named.commit : named.revision;
+            simple("--drafter", HubRevision{named.repo, at}.id() +
+                                    (named.gguf.empty() ? std::string() : ":" + named.gguf));
         }
     }
     if (!options.model_id.empty() && options.model_id != context.repo) {
@@ -1260,11 +1274,12 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                         attach.repository        = options.repository;
                         attach.drafter_artifacts = options.drafter_artifacts;
                         attach.named             = options.named_drafter;
+                        attach.named_only        = options.named_drafter_only;
                         attach.conversion        = convert_options;
                         out.drafters = attach_drafters(plan_drafters(*target), *kept, attach);
                         require_drafters(*out.drafters, options);
                     } catch (const std::exception& error) {
-                        if (options.drafters == Drafters::Require || options.named_drafter) {
+                        if (options.drafters == Drafters::Require || named_failure(error)) {
                             throw;
                         }
                         not_attached(options, "drafters not attached", error.what(), true);
@@ -1420,6 +1435,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
     attach.repository            = options.repository;
     attach.drafter_artifacts     = options.drafter_artifacts;
     attach.named                 = options.named_drafter;
+    attach.named_only            = options.named_drafter_only;
     attach.conversion            = convert_options;
     // The MTP layers a model carries are part of it: kept unless the caller named the components
     // or asked for no drafters (as ninferno-convert does).
@@ -1457,7 +1473,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
         } catch (const std::exception& error) {
             // Asked for by name (--with-drafters): a drafter that cannot be attached is an error,
             // not a model served slower without it.
-            if (options.drafters == Drafters::Require || options.named_drafter) { throw; }
+            if (options.drafters == Drafters::Require || named_failure(error)) { throw; }
             not_attached(options, "drafters not attached", error.what(), true);
         }
     };
@@ -1490,7 +1506,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                 }
             }
         } catch (const std::exception& error) {
-            if (options.drafters == Drafters::Require || options.named_drafter) { throw; }
+            if (options.drafters == Drafters::Require || named_failure(error)) { throw; }
             not_attached(options, "companion drafters not planned", error.what(), true);
         }
         if (companions.empty()) { return; }
@@ -1505,7 +1521,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
         try {
             out.conversion = convert(with);
         } catch (const std::exception& error) {
-            if (options.drafters == Drafters::Require || options.named_drafter) { throw; }
+            if (options.drafters == Drafters::Require || named_failure(error)) { throw; }
             if (options.drafters == Drafters::Attach) {
                 // Said by attach_to_artifact, which finds them missing from the artifact.
                 for (auto d : fetched_companions) {
@@ -1616,7 +1632,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                             require_drafters(*out.drafters, options);
                         }
                     } catch (const std::exception& error) {
-                        if (options.drafters == Drafters::Require || options.named_drafter) {
+                        if (options.drafters == Drafters::Require || named_failure(error)) {
                             throw;
                         }
                         not_attached(options, "drafters not attached", error.what(), true);

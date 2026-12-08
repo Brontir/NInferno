@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -179,11 +180,23 @@ struct NamedDrafter {
     // weights), once a caller found it: the conversion is then the default one (no content option),
     // its drafter the registry's. "" unknown or another drafter.
     std::string registry_drafter;
+    // The commit it was checked at before the conversion (ninferno-serve's check before the
+    // download, ninferno-convert's listing): it keys the conversion and is the commit fetched when
+    // no revision was named. "" unknown.
+    std::string commit;
 
     [[nodiscard]] bool is_local() const noexcept { return !local.empty(); }
 
     // repo@revision, or the local path: the manifest's "repo" of the drafter.
     [[nodiscard]] std::string source() const;
+};
+
+// Why a drafter the user named (--drafter) cannot be had: it does not fit, or it is not what was
+// checked before the download. A start fails with it whatever its mode for the model's other
+// drafters.
+class NamedDrafterError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
 };
 
 struct AttachOptions {
@@ -201,6 +214,10 @@ struct AttachOptions {
     // attached in place of the declared drafter of its kind (place_named_drafter); one that does
     // not fit the target throws with the plain reason.
     std::optional<NamedDrafter> named;
+    // With `named`: only it (or the registry's own it is) and the built-in MTP layers are planned;
+    // the model's other separate drafters are not asked for (the start's mode would not attach
+    // them).
+    bool named_only = false;
     std::function<void(const std::string&)> log;
 };
 
@@ -332,6 +349,15 @@ resolve_ranking(const std::string& name, const std::filesystem::path& repository
 // nullopt for a converted drafter file (*.ninferno: the explicit --drafter FILE). Throws
 // std::invalid_argument for text that is neither an existing path nor a hub id.
 [[nodiscard]] std::optional<NamedDrafter> parse_named_drafter(const std::string& text);
+// Where a local named drafter's conversion goes: under the hub cache (FetchOptions::cache, else
+// default_hub_cache()), ninferno-local-drafters/<name>-<hash of its absolute path>: never into the
+// user's folder.
+[[nodiscard]] std::filesystem::path local_drafter_home(const std::filesystem::path& local,
+                                                       const FetchOptions& fetch);
+
+// The same for a hub id alone, from its text (no file system is looked at: a page's request never
+// learns whether a path exists). Throws std::invalid_argument for anything else.
+[[nodiscard]] NamedDrafter parse_hub_drafter(const std::string& text);
 
 // The drafter kind (mtp, gemma4_assistant, dflash, dflash2, nemotron_h_mtp, ...) of a drafter
 // checkpoint's config.json (or a GGUF drafter's metadata mapped to one) by its architecture; ""
@@ -380,6 +406,15 @@ check_named_drafter(const DrafterTarget& target, const NamedDrafter& named,
 // LFS digests, a re-upload under another name). A local drafter is never one.
 [[nodiscard]] std::string registry_equivalent(const DrafterPlan& plan, const PlannedDrafter& named,
                                               const FetchOptions* fetch = nullptr);
+
+// The vocabulary fingerprint (spec::vocab_fingerprint) of a hub model before its weights are
+// downloaded, as its conversion will carry it: a checkpoint's tokenizer.json; a GGUF model's its
+// first base model's (`base_models`: what the conversion takes, AcquireOptions::
+// base_tokenizer_files), else the one rebuilt from quantization `quant`'s header. "" unreadable.
+[[nodiscard]] std::string hub_vocab_fingerprint(const std::string& spec, const std::string& quant,
+                                                bool gguf,
+                                                const std::vector<std::string>& base_models,
+                                                const FetchOptions& fetch);
 
 // Puts a checked named drafter into the plan: the declared drafter it is (named.same_as, else
 // registry_equivalent by repository) is kept as declared, required and noted; otherwise every

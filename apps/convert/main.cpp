@@ -2,8 +2,6 @@
 // dense and MoE decoders, Nemotron-H, drafters) into a .ninferno artifact, from a local
 // directory or file or one fetched from a hub; plans, attaches and relays out artifacts.
 
-#include "core/hub_revision.h"
-#include "core/ascii.h"
 #include "core/removed_environment.h"
 #include "convert/acquire.h"
 #include "convert/convert.h"
@@ -345,6 +343,10 @@ int main(int argc, char** argv) {
                 }
                 with_drafters = true;
             } else if (flag == "--no-drafters") {
+                if (named_drafter) {
+                    throw std::runtime_error("--drafter names a drafter to attach: not with "
+                                             "--no-drafters");
+                }
                 if (with_drafters == true) {
                     throw std::runtime_error("give one of --with-drafters and --no-drafters");
                 }
@@ -367,6 +369,10 @@ int main(int argc, char** argv) {
                 target_artifact = next();
             } else if (flag == "--drafter") {
                 named_drafter = ninferno::convert::parse_named_drafter(next());
+                if (with_drafters == false) {
+                    throw std::runtime_error("--drafter names a drafter to attach: not with "
+                                             "--no-drafters");
+                }
                 if (!named_drafter) {
                     throw std::runtime_error("--drafter names a drafter to fetch (REPO[@REV][:FILE]"
                                              " or a checkpoint directory); a converted one is "
@@ -538,24 +544,23 @@ int main(int argc, char** argv) {
             acquire.drafter_artifacts    = drafter_artifacts;
             acquire.named_drafter        = named_drafter;
             // Only the named drafter is required; the model's others are attached as by default.
-            // A registry drafter named by its repository is the default conversion's.
-            if (named_drafter && !named_drafter->is_local()) {
-                for (const auto& model : ninferno::spec::Registry::builtin().models()) {
-                    for (const auto& d : model.drafters) {
-                        if (!d.repo.empty() &&
-                            ninferno::ascii_lower(d.repo) ==
-                                ninferno::ascii_lower(named_drafter->repo) &&
-                            ninferno::HubRevision{d.repo, d.revision}.same_as(ninferno::HubRevision{
-                                named_drafter->repo, named_drafter->revision}) &&
-                            ninferno::ascii_lower(d.gguf) ==
-                                ninferno::ascii_lower(named_drafter->gguf)) {
-                            named_drafter->registry_drafter = d.name;
-                        }
+            // Keyed by the commit it is at now (NamedDrafter::commit; its conversion is its own:
+            // only a start, which plans the target before the download, can tell the registry's
+            // own drafter and keep the default conversion).
+            if (named_drafter && !named_drafter->is_local() && named_drafter->revision.empty()) {
+                try {
+                    if (const auto at = cv::current_commit(named_drafter->repo, fetch)) {
+                        named_drafter->commit = *at;
                     }
-                }
+                } catch (const std::exception&) {}
+                acquire.named_drafter = named_drafter;
             }
             if (named_drafter) {
-                if (!with_drafters.has_value()) { acquire.drafters = cv::Drafters::Attach; }
+                // Only it is required and attached; with --with-drafters every one.
+                if (!with_drafters.has_value()) {
+                    acquire.drafters           = cv::Drafters::Attach;
+                    acquire.named_drafter_only = true;
+                }
                 acquire.required_by = "--drafter " + named_drafter->given;
             }
             acquire.repository           = std::filesystem::current_path();

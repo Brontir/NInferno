@@ -1151,6 +1151,15 @@ void named_parse() {
            "--drafter REPO:FILE names its GGUF file");
     expect(!cv::parse_named_drafter("drafter.ninferno"),
            "a converted file is the explicit --drafter");
+    // The page's parser reads hub ids from their text, a path never (not even one that exists).
+    for (const char* path : {".", "./org/name", "/tmp", "C:/x"}) {
+        bool threw = false;
+        try {
+            (void)cv::parse_hub_drafter(path);
+        } catch (const std::invalid_argument&) { threw = true; }
+        expect(threw, std::string("a path is no hub drafter: ") + path);
+    }
+    expect(cv::parse_hub_drafter("org/name@abc:FILE").gguf == "FILE", "a hub id with its file");
     bool threw = false;
     try {
         (void)cv::parse_named_drafter("not a repo");
@@ -1227,6 +1236,7 @@ void named_placement() {
     cv::PlannedDrafter pinned = d;
     pinned.decl.repo          = "z-lab/Qwen3.5-9B-DFlash";
     pinned.decl.revision      = "";
+    pinned.commit             = "5fc3b3d474760f18c516db87d84c37edbfd3ede6"; // checked at the pin
     auto same                 = plan;
     cv::add_named_drafter(same, pinned);
     expect(has(same, "z-lab/Qwen3.5-9B-DFlash") &&
@@ -1254,6 +1264,32 @@ void named_placement() {
            "byte-identical weights take the registry's drafter");
     expect(cv::registry_equivalent(plan, d).empty(),
            "another repository is another drafter without its digests");
+    // The same repository is the registry's drafter only at its full pinned commit: a one-character
+    // revision, or another commit, is not.
+    cv::PlannedDrafter short_rev = pinned;
+    short_rev.commit.clear();
+    short_rev.decl.revision = "5";
+    expect(cv::registry_equivalent(plan, short_rev).empty(), "a one-character @REV is no pin");
+    cv::PlannedDrafter moved = pinned;
+    moved.commit             = "0000000000000000000000000000000000000000";
+    expect(cv::registry_equivalent(plan, moved).empty(), "another commit is another drafter");
+    // Taken for a registry drafter the plan does not have (a plan the start made otherwise):
+    // refused, never the default conversion of another drafter.
+    cv::PlannedDrafter ghost = copy;
+    ghost.same_as            = "assistant";
+    bool refused             = false;
+    try {
+        auto p = plan;
+        cv::add_named_drafter(p, ghost);
+    } catch (const cv::NamedDrafterError&) { refused = true; }
+    expect(refused, "a named drafter taken for a drafter the plan lacks is refused");
+    // A local drafter converts under the hub cache, never in the user's folder.
+    cv::FetchOptions fetch;
+    fetch.cache     = "/cache/hub";
+    const auto home = cv::local_drafter_home("/home/me/drafters/my-dflash", fetch);
+    expect(home.parent_path() == std::filesystem::path("/cache/hub/ninferno-local-drafters") &&
+               home.filename().string().starts_with("my-dflash-"),
+           "a local drafter's conversion home", home.string());
     // A dense target's block-mask DFlash drafter is a separate drafter, converted as published.
     cv::DrafterTarget gptoss;
     gptoss.repo         = "unsloth/gpt-oss-20b-GGUF";

@@ -60,6 +60,9 @@ struct PlannedTarget {
     // (convert::check_named_drafter): planned in place of the registry's of its kind
     // (convert::add_named_drafter); one that does not fit is not planned.
     std::optional<convert::PlannedDrafter> named_drafter;
+    // The vocabulary fingerprint its conversion will carry (convert::hub_vocab_fingerprint; ""
+    // unread): a drafter's tokenizer is compared with it, not only its vocabulary size.
+    std::string vocab_fingerprint;
 };
 
 // The target as the converter's drafter plan sees it (convert::describe_checkpoint and

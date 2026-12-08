@@ -466,12 +466,8 @@ LaunchSpec make_launch(const UiOptions& options, const LaunchRequest& request, c
     static const std::set<std::string> precisions = {"", "exact", "balanced", "compact"};
     if (!specs.count(request.spec)) { throw std::invalid_argument("bad spec: " + request.spec); }
     if (!request.drafter.empty()) {
-        // A hub id only: a page never names a path on this machine.
-        const auto named = convert::parse_named_drafter(request.drafter);
-        if (!named || named->is_local()) {
-            throw std::invalid_argument("bad drafter (org/name[@revision][:FILE]): " +
-                                        request.drafter);
-        }
+        // A hub id only, read from its text: a page never names, nor probes, a path here.
+        (void)convert::parse_hub_drafter(request.drafter);
         if (request.spec == "none") {
             throw std::invalid_argument("a drafter is named, but speculation is off");
         }
@@ -1711,12 +1707,10 @@ std::string App::serve_hub_plan_refusal(const std::string& repo, const std::stri
 
 Json App::drafter_check_json(const std::string& repo, const std::string& hub,
                              const std::string& drafter) {
-    const auto named = convert::parse_named_drafter(drafter);
-    if (!named || named->is_local()) {
-        throw std::invalid_argument("drafter must be org/name[@revision][:FILE]");
-    }
-    const Json list  = listing_of(repo, hub);
-    const auto facts = plan_facts(repo, list, hub);
+    // A hub id only, from its text: the endpoint never tells whether a path exists here.
+    const convert::NamedDrafter named = convert::parse_hub_drafter(drafter);
+    const Json list                   = listing_of(repo, hub);
+    const auto facts                  = plan_facts(repo, list, hub);
     if (!facts) {
         throw std::runtime_error(repo + ": the model's shape could not be read (offline, or no "
                                         "GGUF header or config.json)");
@@ -1728,9 +1722,22 @@ Json App::drafter_check_json(const std::string& repo, const std::string& hub,
     convert::FetchOptions fetch;
     fetch.hub = hub;
     if (!options_.hub_cache.empty()) { fetch.cache = options_.hub_cache; }
-    const product::PlannedTarget target{.repo = repo, .facts = *facts, .gguf = gguf};
+    // The tokenizer the conversion will carry, compared with the drafter's (not only its size).
+    std::string quant;
+    for (const auto& q : list) {
+        if (q.is_object() && !q.value("drafter", false) &&
+            q.value("format", std::string()) == "gguf") {
+            quant = q.value("quant", std::string());
+            break;
+        }
+    }
+    const product::PlannedTarget target{.repo              = repo,
+                                        .facts             = *facts,
+                                        .gguf              = gguf,
+                                        .vocab_fingerprint = convert::hub_vocab_fingerprint(
+                                            repo, quant, gguf, facts->shape.base_models, fetch)};
     const convert::PlannedDrafter d =
-        convert::check_named_drafter(product::drafter_target_of(target), *named, fetch);
+        convert::check_named_drafter(product::drafter_target_of(target), named, fetch);
     Json out{{"drafter", drafter},
              {"kind", d.decl.kind},
              {"placement", d.decl.component.empty() ? "separate" : "component"},

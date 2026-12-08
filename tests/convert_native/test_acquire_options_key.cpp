@@ -110,11 +110,23 @@ int main() {
     write_text(root / "other.jinja", "{{ messages }} OTHER");
     write_text(root / "ranking.json", "[1,2,3]");
     write_text(root / "source" / "a.bin", "aaaa");
+    write_text(root / "source2" / "a.bin", "bbbb");
     const std::vector<std::pair<std::string, Change>> content = {
         {"--vocab q8", [](auto& o) { o.convert.vocab = "q8"; }},
         {"--drafter-quant q8", [](auto& o) { o.convert.drafter_quant = "q8"; }},
         {"--drafter another",
          [](auto& o) { o.named_drafter = *cv::parse_named_drafter("someone/Qwen3.5-9B-DFlash"); }},
+        // By the commit it was checked at: another commit is another conversion.
+        {"--drafter another at a commit",
+         [](auto& o) {
+             o.named_drafter         = *cv::parse_named_drafter("someone/Qwen3.5-9B-DFlash");
+             o.named_drafter->commit = "1111111111111111111111111111111111111111";
+         }},
+        // A local drafter by its content.
+        {"--drafter local",
+         [&](auto& o) { o.named_drafter = *cv::parse_named_drafter((root / "source").string()); }},
+        {"--drafter local, other content",
+         [&](auto& o) { o.named_drafter = *cv::parse_named_drafter((root / "source2").string()); }},
         {"--name", [](auto& o) { o.convert.name = "mine"; }},
         {"--resource template",
          [&](auto& o) {

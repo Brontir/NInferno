@@ -2056,7 +2056,7 @@ function launchSettingsOf(saved) {
   // Under Auto, the planned own context the launch kept as the automatic context's ceiling.
   return {ctx, cap: ctx > 0 ? 0 : (s.cap > 0 ? Math.round(s.cap) : 0), par: clampPar(s.par),
           kv: typeof s.kv === "string" ? s.kv : "", spec: typeof s.spec === "string" && s.spec ? s.spec : "auto",
-          act: ACT_MODES.includes(s.act) ? s.act : ""};
+          act: ACT_MODES.includes(s.act) ? s.act : "", drafter: typeof s.drafter === "string" ? s.drafter : ""};
 }
 // Why a start right now does not fit, in words with its numbers (the now plan's code and params).
 function nowReasonText(n, tr) {
@@ -2330,7 +2330,7 @@ function setCtx(v, note) {
 let launchSaved = {};
 try { launchSaved = JSON.parse(localStorage.getItem("ninferno-launch-settings") || "{}") || {}; } catch (e) { launchSaved = {}; }
 function saveLaunch(keys, s) {
-  for (const k of keys) if (k) launchSaved[k] = {ctx: s.ctx, cap: s.cap || 0, par: s.par, kv: s.kv, spec: s.spec, act: s.act || ""};
+  for (const k of keys) if (k) launchSaved[k] = {ctx: s.ctx, cap: s.cap || 0, par: s.par, kv: s.kv, spec: s.spec, act: s.act || "", drafter: s.drafter || ""};
   try { localStorage.setItem("ninferno-launch-settings", JSON.stringify(launchSaved)); } catch (e) {}
 }
 const savedLaunchOf = m => launchSettingsOf(launchSaved[m.artifact] || (m.repo ? launchSaved[m.repo + ":" + (m.quant || "")] : null));
@@ -2340,6 +2340,7 @@ let specMode = "auto";
 function openRepo(repo, hub) {
   selected = {key:"h:" + repo, hub, repo, hubName, catalog: catalogFor(repo)};
   ctxNote = ""; ctxBad = false;
+  specDrafterCheck = null; // a drafter checked against another model says nothing of this one
   renderResults(); loadRepo();
 }
 const repoUrl = sel => sel.hubName === "modelscope" ? `https://modelscope.cn/models/${sel.repo}` : `https://huggingface.co/${sel.repo}`;
@@ -3105,7 +3106,8 @@ function detailLaunchSettings() {
   return {ctx: ctxValue > 0 ? planned : 0, cap: ctxValue > 0 ? 0 : planned,
           par: Math.min(Math.max(parallel, 1), MAX_PAR),
           kv: kvChosen ? kvType : "", spec: specMode,
-          act: selected && actAsk(selected) !== "auto" ? actAsk(selected) : ""};
+          act: selected && actAsk(selected) !== "auto" ? actAsk(selected) : "",
+          drafter: specMode === "other" && specDrafterCheck && specDrafterCheck.compatible ? specDrafter : ""};
 }
 // The drafter "Another drafter…" launches with: only one the check found to fit.
 function specDrafterOf() {
@@ -3119,7 +3121,7 @@ async function launch(model, quant, button, settings, keys) {
     const j = await api("/api/launch", {model, quant, gpu, max_context: s.ctx || 0,
       max_context_cap: s.ctx > 0 ? 0 : (s.cap || 0), max_concurrency: s.par,
       hub: selected && model === selected.repo ? selected.hubName : "", spec: planSpecOf(s.spec), kv_dtype: s.kv,
-      activations: s.act || "", drafter: s.spec === "other" ? specDrafterOf() : ""});
+      activations: s.act || "", drafter: s.spec === "other" ? (s.drafter || specDrafterOf()) : ""});
     saveLaunch(keys || [], s);
     openLog(j.id, shortName(model)); refreshState(); setTimeout(refreshMine, 1500);
   } catch (e) {
