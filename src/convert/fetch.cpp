@@ -2558,13 +2558,65 @@ std::optional<Json> fetch_model_card(const std::string& spec, const FetchOptions
     }
     url.pop_back();
     const HuggingFace hub(endpoint);
-    const auto response = request(url, hub.credentials(), false, true);
+    // A branch or tag's card is kept as its listing is (HuggingFace::list_ref): a day without
+    // asking, then 3 s for the hub to answer before the kept card stands. A commit's never moves,
+    // but is not kept here: a start names a branch.
+    const bool commit =
+        revision.size() == 40 && std::all_of(revision.begin(), revision.end(), [](char c) {
+            return std::isxdigit(static_cast<unsigned char>(c));
+        });
+    const std::int64_t ttl = commit ? 0 : revision_ttl_seconds();
+    const auto token       = hub_token().value;
+    const fs::path file =
+        revision_cache_dir(options.cache.empty() ? default_hub_cache() : options.cache) /
+        ("card-" +
+         sha256_hex(url + "\n" + (token.empty() ? std::string() : sha256_hex(token)))
+             .substr(0, 32) +
+         ".json");
+    std::optional<Json> kept;
+    std::int64_t kept_at = 0;
+    if (ttl > 0) {
+        try {
+            if (fs::exists(file)) {
+                std::ifstream in(file);
+                const auto document = Json::parse(in);
+                if (document.value("schema", std::string()) == kRevisionSchema &&
+                    document.value("url", std::string()) == url &&
+                    document.at("card").is_object()) {
+                    kept    = document.at("card");
+                    kept_at = document.value("fetched_at", std::int64_t{0});
+                }
+            }
+        } catch (const std::exception&) { kept.reset(); }
+        const std::int64_t age = unix_now() - kept_at;
+        if (kept && age >= 0 && age < ttl) { return kept; }
+    }
+    const auto response =
+        kept ? request_once(url, hub.credentials(), false, true, kRevisionTimeoutSeconds)
+             : request(url, hub.credentials(), false, true);
     if (response.code != CURLE_OK || response.status != 200) {
+        if (kept && transport_failure(response.code, response.status)) {
+            log_line(options, "hub | " + repo + "@" + revision + "'s model card: no answer in " +
+                                  std::to_string(kRevisionTimeoutSeconds) +
+                                  " s; using the one kept since " +
+                                  std::to_string((unix_now() - kept_at) / 3600) + " h ago");
+            return kept;
+        }
         throw_hub_error("reading " + repo + "'s model card", response, "");
     }
     auto parsed = Json::parse(response.body, nullptr, false);
     if (!parsed.is_object()) {
         throw std::runtime_error(repo + "'s model card is not a JSON object");
+    }
+    if (ttl > 0) {
+        try {
+            const Json document = {{"schema", kRevisionSchema},
+                                   {"url", url},
+                                   {"fetched_at", unix_now()},
+                                   {"card", parsed}};
+            fs::create_directories(file.parent_path());
+            write_file_atomic(file, document.dump());
+        } catch (const std::exception&) {} // not kept: the next start asks again
     }
     return parsed;
 }

@@ -201,7 +201,9 @@ def main() -> int:
         reset()
         first = fetch("org/tiny", cache="cache-rev", env=kept_env)
         first_listings = len(listings())
-        kept_files = sorted(revisions.glob("*.json")) if revisions.exists() else []
+        kept = sorted(revisions.glob("*.json")) if revisions.exists() else []
+        kept_files = [f for f in kept if not f.name.startswith("card-")]
+        kept_cards = [f for f in kept if f.name.startswith("card-")]
         reset()
         second = fetch("org/tiny", cache="cache-rev", env=kept_env)
         case("revision answer kept a day",
@@ -216,14 +218,18 @@ def main() -> int:
                  and fetch_server.TOKEN not in kept_files[0].read_text(encoding="utf-8"))
             document["fetched_at"] -= 2 * 86400
             kept_files[0].write_text(json.dumps(document), encoding="utf-8")
-            hub.repos["org/tiny"]["slow_listing"] = 8
+            for card in kept_cards:  # the model card read before a download, kept the same way
+                aged = json.loads(card.read_text(encoding="utf-8"))
+                aged["fetched_at"] -= 2 * 86400
+                card.write_text(json.dumps(aged), encoding="utf-8")
+            hub.repos["org/tiny"]["slow_listing"] = 20
             started = time.monotonic()
             slow = fetch("org/tiny", cache="cache-rev", env=kept_env, check=False)
             took = time.monotonic() - started
             hub.repos["org/tiny"]["slow_listing"] = 0
             said = slow.stdout + slow.stderr
             case("a slow hub leaves the kept answer",
-                 slow.returncode == 0 and took < 7.5 and "no answer in 3 s" in said
+                 slow.returncode == 0 and took < 15 and "no answer in 3 s" in said
                  and "c0ffee012345" in said)
             reset()
             renewed = fetch("org/tiny", cache="cache-rev", env=kept_env)
