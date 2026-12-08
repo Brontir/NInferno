@@ -800,6 +800,9 @@ struct Scored {
     // `pool_context` (OwnContext): its whole contexts (0: not such a drafter).
     std::uint32_t pool_contexts = 0;
     std::uint32_t pool_context  = 0;
+    // The prefill chunk the plan that admitted it runs, where narrower than the candidate's
+    // (OwnContext::chunk; 0: the candidate's): its speed and seconds are priced at it.
+    std::uint32_t served_chunk = 0;
     bool fits =
         false; // own_context, or a pool the rule keeps, holds the context the choice settled on
     Speed speed;                   // on the board (an estimate to show)
@@ -827,7 +830,10 @@ struct Scored {
 // 73: its pool of fewer whole contexts than streams priced against plain decode's over the mix,
 // plain decode at the same storages holding the context of its own), its whole contexts and the
 // context they are of (#1349). The choice admits such a drafter at that context: the pool rule,
-// which decides it after the choice as well, decides its fit, and the worth only ranks it.
+// which decides it after the choice as well, decides its fit, and the worth only ranks it. The
+// rung that admits it is priced, not refused (#1389, #1459): on a survival rung too, and with one
+// stream (no automatic pool: its context its own, `tokens`), its narrower prefill chunk in its
+// speed (`chunk`).
 struct OwnContext {
     OwnContext(std::uint32_t own = 0) noexcept
         : tokens(own) {} // NOLINT(google-explicit-constructor)
@@ -835,6 +841,9 @@ struct OwnContext {
     std::uint32_t tokens        = 0;
     std::uint32_t pool_contexts = 0; // 0: no pool the rule keeps
     std::uint32_t pool_context  = 0; // the context of each of those
+    // The prefill chunk the admitting plan runs (0: the candidate's own): score() prices the
+    // candidate at it where it is narrower (a rung below the floor quality halves the chunk).
+    std::uint32_t chunk = 0;
 
     [[nodiscard]] bool holds(std::uint32_t context) const noexcept {
         return tokens >= context || (pool_contexts > 0 && pool_context >= context);

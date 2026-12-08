@@ -2478,10 +2478,13 @@ whole contexts than `--max-concurrency` and plain decode holds more, the rule ha
 - **Priced**: where the head's gain and the plain step's price at every number of active streams
   come from the facts (its load table and the round-cost facts of the card's architecture), the
   MTP head runs if its pool decodes the benchmark's mix at least as fast as plain decode's. The mix
-  is DECISIONS 73's: 20 short requests (2048 + 512 tokens) from `--max-concurrency` clients, a pool
-  serving as many of them at once as its KV tokens hold (at least its whole contexts), and 6 long
-  requests at the asked context (DECISIONS 73's long prompt, at most 24,576 tokens, and the
-  answer: 25,088 tokens at 32K), held by KV tokens alike; the two are weighted 20 : 6. A joint
+  is DECISIONS 73's: 20 short requests (2048 + 512 tokens), a pool serving as many of them at once
+  as its KV tokens hold (at least its whole contexts), and 6 long requests at the asked context
+  (DECISIONS 73's long prompt, at most 24,576 tokens, and the answer: 25,088 tokens at 32K), held
+  by KV tokens alike; the two are weighted 20 : 6. It is sent at every load the server runs
+  (DECISIONS 114): from 1, 2, 4, ... clients below `--max-concurrency` and from `--max-concurrency`
+  clients, each load weighing the same. A pool on a survival rung is priced as any other; the
+  running drafter is priced the same way over its own pool. A joint
   verify of more than 8 rows is priced at the rows its tiles compute (16, 32 or 64; DECISIONS 81),
   up to 64 rows; on the RTX 4090 the price of the head is 1.11-1.12 of its measured speed at 4 and 8
   streams (0.55-0.67 before).

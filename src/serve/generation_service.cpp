@@ -645,8 +645,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // The configuration the Engine standing was built with, as the rule's steps build them.
         enum class Built { Drafter, Plain, Head } standing = Built::Drafter;
         std::uint32_t plain_tokens = 0;
-        bool plain_survival = false; // plain decode's plan on a survival rung
-        const auto plain_pool                              = [&]() -> product::PoolSize {
+        product::PoolSize plain_size; // plain decode's pool in its trial
+        const auto plain_pool = [&]() -> product::PoolSize {
             engine_.reset();
             engine_options.speculative = SpeculativeOptions{};
             mark_fit_fallback(engine_options.speculative, "pool_plain");
@@ -655,8 +655,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 engine_                              = new_engine();
                 const ninferno::MemorySummary memory = engine_->memory_summary();
                 plain_tokens                         = memory.kv_capacity;
-                plain_survival                       = memory.plan.chosen.survival;
-                return pool_size(memory);
+                plain_size                           = pool_size(memory);
+                return plain_size;
             } catch (const ninferno::CapacityError&) {
                 engine_.reset();
                 return product::PoolSize{};
@@ -705,30 +705,47 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // The drafter built again after plain decode's trial may land a rung lower than the one
         // the rule weighed (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M, DFlash weighed in 1 context
         // on a rung that was not a survival one, built again on survival rung 66 with about 0.02
-        // GiB less free memory: 0 cached states, chunk 512, C8 550 tok/s against plain decode's
-        // 641). A rebuild that
-        // falls to a survival rung beside plain decode's floor-quality one gives way, as the
-        // rule's own survival check does (pool_rule).
-        bool fell_to_survival = false;
+        // GiB less free memory). A rebuild whose pool holds fewer tokens than the one weighed is
+        // priced again by the same rule at the pool it got (#1389: a rung is priced, never a
+        // verdict by its name), against plain decode's trial pool; the head, weighed already, is
+        // not built again.
+        bool lost_again = false;
+        std::optional<product::PoolDecision> repriced;
         if (pool.keep == product::PoolKeep::Drafter && standing != Built::Drafter) {
             engine_.reset();
             served_speculation_        = drafted;
             engine_options.speculative = speculative;
             build();
-            standing         = Built::Drafter;
-            fell_to_survival = pool.plain != 0 && !plain_survival &&
-                               !drafting.plan.chosen.survival &&
-                               engine_->memory_summary().plan.chosen.survival;
+            standing                              = Built::Drafter;
+            const ninferno::MemorySummary rebuilt = engine_->memory_summary();
+            if (pool.plain != 0 && rebuilt.kv_capacity < drafting.kv_capacity) {
+                repriced = product::pool_rule(
+                    speculation_subject(), options_.per_request_speculation, pool_contexts(rebuilt),
+                    options_.max_concurrency, [&] { return plain_size; },
+                    [](product::ServedSpeculation&) -> std::optional<product::PoolSize> {
+                        return std::nullopt;
+                    },
+                    product::pool_running_mode(drafted), &drafted, pool_size(rebuilt));
+                lost_again = repriced->keep == product::PoolKeep::Plain;
+            }
         }
-        if (fell_to_survival) {
+        if (lost_again) {
             const ninferno::MemorySummary fallen = engine_->memory_summary();
-            const std::string reason =
+            std::string reason =
                 "--spec auto (" + drafted_label + ") built again after plain decode's trial " +
-                "fell to a survival rung (" + std::to_string(fallen.kv_capacity) + " tokens, " +
-                std::to_string(fallen.plan.chosen.cached_device_states) +
-                " cached states) beside plain decode's " + std::to_string(pool.plain) +
-                " full contexts in its trial (" + std::to_string(plain_tokens) +
-                "), so the server decodes plainly (an explicit --spec keeps the drafter)";
+                "holds a smaller pool (" + std::to_string(fallen.kv_capacity) + " tokens, " +
+                std::to_string(fallen.plan.chosen.cached_device_states) + " cached states" +
+                (fallen.plan.chosen.survival ? ", a survival rung" : "") +
+                ") beside plain decode's " + std::to_string(pool.plain) +
+                " full contexts in its trial (" + std::to_string(plain_tokens) + ")";
+            if (repriced->head_price) {
+                char price[32];
+                std::snprintf(price, sizeof price, "%.3f", *repriced->head_price);
+                reason += "; " + repriced->priced + "'s pool decodes the benchmark's mix at x" +
+                          std::string(price) + " of plain decode's";
+            }
+            if (!repriced->weighed.empty()) { reason += "; weighed " + repriced->weighed; }
+            reason += ", so the server decodes plainly (an explicit --spec keeps the drafter)";
             engine_.reset();
             engine_options.speculative = SpeculativeOptions{};
             mark_fit_fallback(engine_options.speculative, "pool_plain");
@@ -738,7 +755,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 speculation_plain_reason_ = reason;
             } catch (const ninferno::CapacityError&) {
                 // Plain decode no longer fits after this start's builds (#1352): the drafter on
-                // its survival rung serves rather than nothing.
+                // its smaller pool serves rather than nothing.
                 served_speculation_        = drafted;
                 engine_options.speculative = speculative;
                 build();

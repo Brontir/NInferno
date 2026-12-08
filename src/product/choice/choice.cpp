@@ -669,6 +669,7 @@ OwnContext held_of(const Scored& s) noexcept {
     OwnContext out(s.own_context);
     out.pool_contexts = s.pool_contexts;
     out.pool_context  = s.pool_context;
+    out.chunk         = s.served_chunk;
     return out;
 }
 
@@ -682,20 +683,27 @@ Scored score(const ModelFacts& model, const ModelFacts& reference_model, const C
     s.own_context         = held.tokens;
     s.pool_contexts       = held.pool_contexts;
     s.pool_context        = held.pool_context;
+    // Priced at the chunk the admitting plan runs where it is narrower (OwnContext::chunk): a
+    // drafter on a rung below the floor quality prefills in narrower chunks (#1389).
+    Candidate priced = c;
+    if (held.chunk > 0 && held.chunk < c.chunk) {
+        s.served_chunk = held.chunk;
+        priced.chunk   = held.chunk;
+    }
     if (c.drafter > 0 && c.drafter <= model.drafters.size()) {
         const DrafterOption& d = model.drafters[c.drafter - 1];
         for (std::uint32_t streams = 1; streams < task.concurrency; ++streams) {
             s.lighter_gains.push_back(d.measured_at(streams) ? d.speedup_at(streams) : 1.0);
         }
     }
-    s.speed       = speed_of(model, card, quant, c, task.concurrency, task.prompt + task.answer / 2.0,
-                             task.prompt);
+    s.speed        = speed_of(model, card, quant, priced, task.concurrency,
+                              task.prompt + task.answer / 2.0, task.prompt);
     s.accuracy    = accuracy_of(model, quant, c, card);
-    s.prefill_band = prefill_band_of(model, card, quant, c, s.speed.basis, task.prompt);
-    s.seconds     = request_seconds(model, card, quant, c, task);
+    s.prefill_band = prefill_band_of(model, card, quant, priced, s.speed.basis, task.prompt);
+    s.seconds      = request_seconds(model, card, quant, priced, task);
     if (ref) {
         s.decision_seconds =
-            request_seconds(reference_model, ref->card, quant, c, task, &s.decision_basis);
+            request_seconds(reference_model, ref->card, quant, priced, task, &s.decision_basis);
         s.worth = -std::log(s.decision_seconds) - task.accuracy_weight * s.accuracy.kld;
     }
     return s;

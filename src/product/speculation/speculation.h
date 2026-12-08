@@ -262,9 +262,17 @@ struct PoolSize {
     std::uint64_t tokens   = 0;
     std::uint32_t context  = 0;
     // The plan holds it only on a survival rung (plan_ladder.h: below the floor quality, served
-    // with a warning; fewer cached states and a narrower chunk than the rule prices).
+    // with a warning). Reported, never a verdict (#1389, #1459): the rule prices the rung by the
+    // requests its tokens hold, as any other; its narrower chunk is priced where the configuration
+    // choice weighs the candidate (choice::OwnContext::chunk).
     bool survival = false;
 };
+
+// The loads the pool rule prices a pool at (#1389): a server of `concurrency` streams runs every
+// load up to it, and the benchmark's runs measure the doubling ones (tools/bench/perf_matrix.py and
+// the oracle sweeps: C 1, 2, 4, 8); so 1, 2, 4, ... below `concurrency`, and `concurrency` itself.
+// Empty for 0.
+[[nodiscard]] std::vector<std::uint32_t> pool_loads(std::uint32_t concurrency);
 
 // The requests of `request` tokens a pool holds at once (#777): its KV tokens over the request's (a
 // request holds its pages, not a whole context), and never fewer than its whole contexts (a context
@@ -291,8 +299,10 @@ struct MixPart {
 // The MTP head's pool against plain decode's at the mix (pool_rule, #777). Priced: the head pays
 // where the mix's time on its pool is no longer than on plain decode's, ln T weighted over the
 // parts as DECISIONS 73 weighs them (each part's mix_steps, plain decode at a gain of 1, both
-// under the same step prices); `over_plain` is the head pool's speed over plain decode's at the
-// mix, exp of minus that weighted log ratio. Not priced (any part: a gain or a step price the facts
+// under the same step prices) and averaged over the loads the server runs (pool_loads, #1389: the
+// mix sent by that many clients, each load weighing the same); `over_plain` is the head pool's
+// speed over plain decode's, exp of minus that mean log ratio. Not priced (any part at any load: a
+// gain or a step price the facts
 // do not give, such as on a card whose generation has no round-cost row, Ampere today): the rule
 // before #777, a literal kept until the facts exist (basis Unknown, DECISIONS 80): the head pays
 // where it holds at least four fifths of the whole contexts plain decode does (or of every one
@@ -345,10 +355,13 @@ pool_head_gain(const spec::Profile& priced, const ServedSpeculation& head, std::
 // Qwen3.5-9B at 32K x 8: dflash K=7 leaves 4.7 of 8 contexts, which hold every short chat; forced,
 // 308.7 tok/s at C8 and 255.4 at C4 against plain decode's 278.6 and 192.6, which the rule served
 // when it weighed only an MTP). One context always fits a drafter, so a server of one request never
-// loses it. `plain_pool` is called only inside the rule's range, `head_pool` only when plain decode
-// holds more; each builds or plans its configuration as `fits` above does. `head_pool` sets the
-// head's `engine.load` to the table its build runs (a --spec-load table, bounds moved to captured
-// depths): the head is priced at the depths it runs (Codex on #791).
+// loses it. A pool on a survival rung is priced as any other: no literal gives it way (#1389: the
+// RTX 3060's Qwen3.8-27B dflash2:3 in 1 context, priced x1.237 and measured 20-29 % faster at C
+// 2-8, went plain on the rung alone). `plain_pool` is called only inside the rule's range,
+// `head_pool` only when plain decode holds more; each builds or plans its configuration as `fits`
+// above does. `head_pool` sets the head's `engine.load` to the table its build runs (a --spec-load
+// table, bounds moved to captured depths): the head is priced at the depths it runs (Codex on
+// #791).
 enum class PoolKeep { Drafter, Head, Plain };
 struct PoolDecision {
     PoolKeep keep = PoolKeep::Drafter;

@@ -788,41 +788,82 @@ int main() {
                     at_32k[1].head == 5 && at_32k[1].plain == 6 &&
                     std::abs(at_32k[1].weight - 6.0 / 26.0) < 1e-15,
                 "the mix's parts: both by KV tokens (chats 2560, long requests 25,088), 20 and 6");
-            // As many streams as plain decode, five turns of four: the head decodes plainly
-            // from three streams, so the waves take the same time, and a tie keeps it.
+            // The loads a server of C streams is priced at (#1389): 1, 2, 4, ... below C, and C.
+            failures += check(pr::pool_loads(8) == std::vector<std::uint32_t>{1, 2, 4, 8} &&
+                                  pr::pool_loads(6) == std::vector<std::uint32_t>{1, 2, 4, 6} &&
+                                  pr::pool_loads(2) == std::vector<std::uint32_t>{1, 2} &&
+                                  pr::pool_loads(1) == std::vector<std::uint32_t>{1} &&
+                                  pr::pool_loads(0).empty(),
+                              "the pool rule's loads: the doubling ones below C, and C");
+            // Each load weighs the same in ln: the head's speed over plain decode's is the
+            // geometric mean of the loads' (the parts' weighted within each load). At one stream
+            // the head decodes x2 (ratio 1 / 2), at two x1.2 on either pool (1 / 1.2), from three
+            // plainly (depth 0): a tie wherever both pools serve the load's streams.
+            // As many streams as plain decode at C = 4 (loads 1, 2, 4): kept, x(2 x 1.2 x 1)^(1/3).
             const auto same = rule(p, 3, 4, 5, 4);
-            failures += check(same.keep == pr::PoolKeep::Head && same.head && same.head_price &&
-                                  *same.head_price == 1.0,
-                              "the head holding every stream asked: kept at a tie");
-            // The issue's case: four of plain decode's five contexts at eight streams, which the
-            // four fifths kept, at contexts of one chat. Five turns of four streams decoding
-            // plainly (5 x 1.06) against four turns of five (4 x 1.08): plain decode.
+            failures +=
+                check(same.keep == pr::PoolKeep::Head && same.head && same.head_price &&
+                          std::abs(*same.head_price - std::pow(2.0 * 1.2, 1.0 / 3.0)) < 1e-12,
+                      "the head holding every stream asked: kept, its lighter loads won");
+            // The issue's case: four of plain decode's five contexts at eight streams, at contexts
+            // of one chat. At eight, five turns of four streams decoding plainly (5 x 1.06)
+            // against four turns of five (4 x 1.08), x4.32 / 5.3; at 1, 2 and 4 both serve every
+            // stream. Priced at C alone (#777) that was plain decode; over the loads the server
+            // runs, the head (#1389: the RTX 2080 Ti's dflash:7 at x0.967 at eight streams lost
+            // 36 % and 22 % at two and four).
             const auto fifths = rule(p, 3, 8, 5, 4);
             failures +=
-                check(fifths.keep == pr::PoolKeep::Plain && !fifths.head && fifths.head_price &&
-                          std::abs(*fifths.head_price - 4.32 / 5.3) < 1e-12,
-                      "four fifths of the contexts for no gain at four streams: plain");
-            // The same pools of 32K contexts (the review's case): the chats (51 and 64) take the
-            // eight streams on both, a tie; the long requests of 25,088 tokens run 5 on the head's
-            // 4 contexts against 6 on plain decode's 5, turns of 5 and 1 (1.08 + 1 / 2) against one
-            // of 6 (1.10): plain decode. Counted by whole contexts (4 against 5: turns of 4 and 2,
-            // 1.06 + 1.02 / 1.2 = 1.91, against 5 and 1, 2.08) the head would have been kept.
+                check(fifths.keep == pr::PoolKeep::Head && fifths.head && fifths.head_price &&
+                          std::abs(*fifths.head_price -
+                                   std::pow(2.0 * 1.2 * 4.32 / 5.3, 1.0 / 4.0)) < 1e-12,
+                      "four fifths of the contexts, won at the lighter loads: the head");
+            // The same pools with a head that gains nothing at any load: ties at 1, 2 and 4, and
+            // at eight 4.32 / 5.3, so plain decode at x(4.32 / 5.3)^(1/4).
+            {
+                const auto slower = pr::pool_head_price(
+                    8, pool(4, chat), pool(5, chat),
+                    [](std::uint32_t) { return std::optional<double>(1.0); },
+                    [](std::uint32_t c) { return std::optional<double>(1.0 + 0.02 * (c - 1)); });
+                failures += check(
+                    !slower.pays && slower.over_plain &&
+                        std::abs(*slower.over_plain - std::pow(4.32 / 5.3, 1.0 / 4.0)) < 1e-12,
+                    "a head that gains nothing in fewer contexts: plain");
+            }
+            // At four streams the six long requests run turns of 4 and 2 on either pool that holds
+            // four: 1.06 + 1.02 / 1.2 on the head's (its last turn of two drafts), 1.06 + 1.02 on
+            // plain decode's, the head's x(2.08 / 1.91) weighed 6 / 26.
+            const double long_at_four = std::pow((1.06 + 1.02) / (1.06 + 1.02 / 1.2), 6.0 / 26.0);
+            // The same pools of 32K contexts (the review's case): the chats (51 and 64) take every
+            // load's streams on both; the long requests of 25,088 tokens run 5 on the head's 4
+            // contexts against 6 on plain decode's 5, so at eight streams turns of 5 and 1 (1.08 +
+            // 1 / 2) against one of 6 (1.10), weighed 6 / 26 (counted by whole contexts, 4 against
+            // 5, the long part would have been turns of 4 and 2 against 5 and 1); at 1, 2 and 4
+            // both pools hold every long request asked. The head.
             const auto roomy = rule(p, 3, 8, 5, 4, 32768);
-            failures += check(roomy.keep == pr::PoolKeep::Plain && roomy.head_price &&
-                                  std::abs(*roomy.head_price -
-                                           std::pow(1.10 / (1.08 + 1.0 / 2.0), 6.0 / 26.0)) < 1e-12,
-                              "four of five 32K contexts: the long requests by pages, plain");
-            // At 64K contexts the same 4 and 5 hold 10 and 13 long requests: both serve the eight
-            // streams in either part, a tie, and the head is kept.
+            failures +=
+                check(roomy.keep == pr::PoolKeep::Head && roomy.head_price &&
+                          std::abs(*roomy.head_price -
+                                   std::pow(2.0 * 1.2 * long_at_four *
+                                                std::pow(1.10 / (1.08 + 1.0 / 2.0), 6.0 / 26.0),
+                                            1.0 / 4.0)) < 1e-12,
+                      "four of five 32K contexts: the long requests by pages, every load, x" +
+                          std::to_string(roomy.head_price.value_or(-1)) + " " + roomy.weighed);
+            // At 64K contexts the same 4 and 5 hold 10 and 13 long requests: both serve every
+            // load's streams in either part (one turn of six at eight, a tie), and the head wins
+            // its lighter loads.
             const auto wide = rule(p, 3, 8, 5, 4, 65536);
             failures +=
-                check(wide.keep == pr::PoolKeep::Head && wide.head_price && *wide.head_price == 1.0,
-                      "four of five 64K contexts: eight streams in both parts, a tie");
-            // One context of two: twenty answers one at a time at x2 (10 steps) against ten
-            // turns of two plain streams (10 x 1.02): the head, which four fifths refused.
+                check(wide.keep == pr::PoolKeep::Head && wide.head_price &&
+                          std::abs(*wide.head_price -
+                                   std::pow(2.0 * 1.2 * long_at_four, 1.0 / 4.0)) < 1e-12,
+                      "four of five 64K contexts: every stream in both parts, x" +
+                          std::to_string(wide.head_price.value_or(-1)) + " " + wide.weighed);
+            // One context of two (loads 1 and 2): at two, twenty answers one at a time at x2 (10
+            // steps) against ten turns of two plain streams (10 x 1.02); at one, x2: the head,
+            // which four fifths refused, at x(2 x 1.02)^(1/2).
             const auto alone = rule(p, 1, 2, 2, 1);
             failures += check(alone.keep == pr::PoolKeep::Head && alone.head_price &&
-                                  std::abs(*alone.head_price - 1.02) < 1e-12,
+                                  std::abs(*alone.head_price - std::sqrt(2.0 * 1.02)) < 1e-12,
                               "one stream at x2 against two plain: the head");
             // The same sizes with the MTP running itself (no head stands in): it stays.
             if (const auto mtp = pr::served_head_fallback(subject_of(p), false)) {
@@ -833,7 +874,7 @@ int main() {
                     },
                     sp::Mode::Mtp, &*mtp, pool(1, chat));
                 failures += check(kept.keep == pr::PoolKeep::Drafter && kept.head_price &&
-                                      std::abs(*kept.head_price - 1.02) < 1e-12,
+                                      std::abs(*kept.head_price - std::sqrt(2.0 * 1.02)) < 1e-12,
                                   "a running MTP at x2 in one context of two goes plain");
             }
             failures += check(rule(p, 3, 4, 5, std::nullopt).keep == pr::PoolKeep::Plain &&
@@ -903,8 +944,8 @@ int main() {
                 failures += check(unbounded.keep == pr::PoolKeep::Head && !unbounded.head_price &&
                                       unbounded.head && unbounded.head->engine.load.empty(),
                                   "the head priced at the table its build runs");
-                // The same head on a survival rung beside plain decode's floor-quality one gives
-                // way (#1337); beside plain decode on a survival rung too, it is priced as before.
+                // The same head on a survival rung is weighed as on any other (#1389: no literal
+                // gives it way beside plain decode's floor-quality rung), and the log names it.
                 const auto rung = [&](bool head_survival, bool plain_survival) {
                     return pr::pool_rule(
                         subject_of(p), false, 3, 8,
@@ -920,16 +961,17 @@ int main() {
                             return held;
                         });
                 };
-                const auto gives_way = rung(true, false);
-                const auto both      = rung(true, true);
-                failures += check(gives_way.keep == pr::PoolKeep::Plain && !gives_way.head &&
-                                      gives_way.weighed.find("survival rung: gives way") !=
-                                          std::string::npos &&
-                                      both.keep == pr::PoolKeep::Head &&
-                                      both.weighed.find("survival") == std::string::npos,
-                                  "a head on a survival rung: plain beside a floor-quality "
-                                  "plain decode, " +
-                                      gives_way.weighed + " / " + both.weighed);
+                const auto survival = rung(true, false);
+                const auto both     = rung(true, true);
+                const auto floor    = rung(false, false);
+                failures +=
+                    check(survival.keep == floor.keep && both.keep == floor.keep &&
+                              survival.head_price == floor.head_price &&
+                              survival.weighed.find("(a survival rung)") != std::string::npos &&
+                              survival.weighed.find("gives way") == std::string::npos &&
+                              floor.weighed.find("survival") == std::string::npos,
+                          "a head on a survival rung: weighed as on any rung, " + survival.weighed +
+                              " / " + floor.weighed);
             }
             // A separate drafter running (#1337: RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in
             // 4 of plain decode's 8 contexts; no head fits): its own pool is priced as the head's
@@ -967,8 +1009,9 @@ int main() {
                                   *pays.head_price > 1.0 && pays.priced == "dflash:7",
                               "a priced DFlash that pays over the mix: kept, " + pays.weighed);
                     // The same drafter on a survival rung beside plain decode's floor-quality
-                    // one: it gives way, priced or not (#1337: the rule prices contexts, not the
-                    // cached states and chunk that rung drops).
+                    // one: priced as on any rung, so kept (#1389: the RTX 3060's Qwen3.8-27B
+                    // dflash2:3, priced x1.237 on its survival rung, measured 20-29 % faster at
+                    // C 2-8 than the plain decode the literal served).
                     {
                         sp::Profile priced = d;
                         for (std::int32_t c = 2; c <= 8; ++c) {
@@ -983,10 +1026,12 @@ int main() {
                                 return std::nullopt;
                             },
                             drafted.menu.mode, &drafted, rung);
-                        failures +=
-                            check(survival.keep == pr::PoolKeep::Plain &&
-                                      survival.weighed.find("survival") != std::string::npos,
-                                  "a priced DFlash on a survival rung: plain, " + survival.weighed);
+                        failures += check(survival.keep == pr::PoolKeep::Drafter &&
+                                              survival.head_price == pays.head_price &&
+                                              survival.weighed.find("(a survival rung) pays") !=
+                                                  std::string::npos,
+                                          "a priced DFlash on a survival rung: kept as priced, " +
+                                              survival.weighed);
                     }
                     // x0.8 at two streams and more: plain decode.
                     const auto loses = by_drafter(d, 0.4);
@@ -1222,10 +1267,21 @@ int main() {
                 const pr::StreamPrice one = [](std::uint32_t) {
                     return std::optional<double>(1.0);
                 };
-                const Mix with_head = mix(streams, head_pool, rate_at(gain, step));
-                const Mix plainly   = mix(streams, plain_pool, rate_at(one, step));
+                // The mix sent by each load's clients (#1389: the doubling loads below the
+                // server's streams and its streams), the loads weighing the same in ln.
+                const auto over_loads = [&]() -> std::optional<double> {
+                    const std::vector<std::uint32_t> loads = pr::pool_loads(streams);
+                    double log_ratio                       = 0;
+                    for (const std::uint32_t load : loads) {
+                        const auto at = speed_over(mix(load, head_pool, rate_at(gain, step)),
+                                                   mix(load, plain_pool, rate_at(one, step)));
+                        if (!at) { return std::nullopt; }
+                        log_ratio += std::log(*at) / double(loads.size());
+                    }
+                    return std::exp(log_ratio);
+                };
                 (price.pays ? kept : refused) += 1;
-                if (const auto ratio = speed_over(with_head, plainly)) {
+                if (const auto ratio = over_loads()) {
                     if (price.pays && *ratio < 1 - 1e-12) { ++unsound; }
                     if (std::abs(*ratio - 1) > 1e-9 && price.pays != (*ratio > 1)) { ++wrong; }
                     if (!price.over_plain || std::abs(*price.over_plain - *ratio) > 1e-9) {

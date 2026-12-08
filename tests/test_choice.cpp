@@ -2971,6 +2971,68 @@ void pool_kept_drafter_fits(const json& fixture) {
           "a pool kept at 32K does not hold a 64K context");
 }
 
+// #1389 / #1459: the rung that admits a drafter is priced, not refused. One stream's plan (no
+// automatic pool) admits it at the asked context as its own, on a survival rung too, and the
+// choice prices it at the narrower prefill chunk that rung runs (OwnContext::chunk): its seconds
+// grow by that chunk's prefill, never shrink, and a record replays the same.
+void admitted_drafter_priced_at_its_chunk(const json& fixture) {
+    Bench b = nine_b(fixture, "RTX 4090");
+    const ch::Gates open{true, true};
+    const auto allowed      = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    b.model.drafters        = {ch::DrafterOption{"dflash:7", "dflash", 2.0, 2, "measured"}};
+    b.model.default_drafter = 1;
+    const auto room         = [](std::uint32_t chunk) -> ch::OwnContextFn {
+        return [chunk](const ch::Candidate& c) -> ch::OwnContext {
+            if (c.drafter == 0) { return 32768U; }
+            ch::OwnContext held(32768U); // one stream: the survival rung's context is its own
+            held.chunk = chunk;
+            return held;
+        };
+    };
+    ch::Task task;
+    task.contexts    = {32768};
+    task.concurrency = 1;
+    // The drafter at the storages the choice took (its first such candidate in enumeration order).
+    const auto drafter_of = [](const ch::Choice& c) -> const ch::Scored* {
+        const ch::Candidate& at = chosen(c).candidate;
+        for (const ch::Scored& s : c.scored) {
+            if (!s.variant && s.drafter == "dflash:7" && s.candidate.kv == at.kv &&
+                s.candidate.activations == at.activations && s.candidate.state == at.state &&
+                s.candidate.ring == at.ring && s.candidate.chunk == at.chunk) {
+                return &s;
+            }
+        }
+        return nullptr;
+    };
+    const ch::Choice wide =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, room(0), open);
+    const ch::Choice narrow =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, task, room(128), open);
+    const ch::Scored* at_wide   = wide.chosen ? drafter_of(wide) : nullptr;
+    const ch::Scored* at_narrow = narrow.chosen ? drafter_of(narrow) : nullptr;
+    check(at_wide && at_narrow && at_wide->served_chunk == 0 && at_narrow->served_chunk == 128 &&
+              at_narrow->candidate.chunk == at_wide->candidate.chunk &&
+              at_narrow->seconds > at_wide->seconds &&
+              at_narrow->decision_seconds > at_wide->decision_seconds &&
+              at_narrow->speed.decode_per_stream == at_wide->speed.decode_per_stream,
+          "a drafter admitted on a narrower chunk is priced at it (prefill only)");
+    // x2 a request at one stream: the prefill of a 128-token chunk does not undo that.
+    check(narrow.chosen && chosen(narrow).drafter == "dflash:7" && chosen(narrow).fits,
+          "the admitted drafter at x2 wins at its narrower chunk");
+    // A chunk no narrower than the candidate's prices nothing new.
+    const ch::Choice same = ch::choose(b.model, b.card, b.quants[0], allowed, {}, task,
+                                       room(at_wide ? at_wide->candidate.chunk : 0), open);
+    check(same.chosen && drafter_of(same) && drafter_of(same)->served_chunk == 0 && at_wide &&
+              drafter_of(same)->seconds == at_wide->seconds,
+          "the candidate's own chunk: priced as before");
+    const ch::ChoiceRecord record =
+        ch::record_choice(b.model, b.card, b.quants[0], allowed, {}, task, room(128), open);
+    const ch::Choice again = ch::replay_choice(nlohmann::ordered_json::parse(record.inputs.dump()));
+    check(ch::choice_summary(again) == ch::choice_summary(record.choice) && drafter_of(again) &&
+              drafter_of(again)->served_chunk == 128,
+          "a record keeps the admitting plan's chunk");
+}
+
 // The order a manifest lists its drafters in does not decide: two drafters of equal worth tie
 // and the same one wins whichever comes first (#304).
 void drafter_order_does_not_decide(const json& fixture) {
@@ -5020,6 +5082,7 @@ int main() {
     weighs_the_drafters(fixture);
     drafter_order_does_not_decide(fixture);
     pool_kept_drafter_fits(fixture);
+    admitted_drafter_priced_at_its_chunk(fixture);
     load_bounds_the_gain(fixture);
     lighter_load_breaks_the_drafter_tie(fixture);
     joint_price_scales_the_gain(fixture);

@@ -622,9 +622,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                         why += "; " + pool.priced + "'s pool decodes the benchmark's mix at x" +
                                std::string(price) + " of plain decode's";
                     }
-                    if (pool.weighed.find("survival rung") != std::string::npos) {
-                        why += "; the drafter's plan holds only a survival rung";
-                    }
+                    if (!pool.weighed.empty()) { why += "; weighed " + pool.weighed; }
                     step("pool_plain", plain, *plain_plan, why);
                     served.reset();
                     serve(plain, std::move(*plain_plan));

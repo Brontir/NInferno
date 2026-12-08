@@ -98,6 +98,8 @@ Json estimates_json(const choice::Scored& s, const EstimateContext& ctx) {
     // Why the speed is Transferred where a rule names it ("MoE route not queried", #766; "MoE route
     // not answered"; "MoE banks assumed", #784).
     if (!s.speed.why.empty()) { out["speed_why"] = std::string(s.speed.why); }
+    // The narrower chunk the admitting plan runs, at which it is priced (#1389).
+    if (s.served_chunk > 0) { out["served_chunk"] = s.served_chunk; }
     // The decision's own price: the request mix on the reference card (null without one), what it
     // rests on, and the width the resolution rule weighed it at (0: not weighed).
     const bool decided      = s.decision_seconds > 0;
@@ -605,9 +607,13 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     // A drafter that holds no context of its own where its candidate without it holds the asked
     // (explicit) one: planned again as the start plans it, --spec auto at its mode, the pool rule
     // pricing its pool of fewer whole contexts against plain decode's over the mix (DECISIONS 73).
-    // Where that plan serves the drafter on a fitting rung that is not a survival one, the pool
-    // rule kept it: the choice admits it at the asked context (#1349: RTX 4070, Qwen3.5-9B at
-    // 32K x 8, dflash:7 in 4 of 8 contexts, 180 tok/s a request against plain decode's 86).
+    // Where that plan serves the drafter on a fitting rung, the pool rule kept it: the choice
+    // admits it at the asked context (#1349: RTX 4070, Qwen3.5-9B at 32K x 8, dflash:7 in 4 of 8
+    // contexts, 180 tok/s a request against plain decode's 86), and its worth prices the chunk
+    // that rung runs. A survival rung is such a rung (#1389, #1459: RTX 4070 Ti, Qwen3.6-35B-A3B
+    // UD-IQ2_XXS at 32K x 1, dflash:3 started explicitly at 320 tok/s against the plain decode the
+    // choice kept at 215), and so is one stream's plan, which has no automatic pool: the context
+    // is its own.
     const auto pool_kept = [&](const choice::Candidate& c) -> choice::OwnContext {
         if (c.drafter == 0 || c.drafter > axis.served.size() || inputs.subject == nullptr ||
             !inputs.ask.automatic || inputs.options.max_context_automatic ||
@@ -629,14 +635,19 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         again.subject                    = &at_mode;
         const PlannedSpeculation planned = plan_model(facts, again);
         const runtime::DryRunRung* rung  = planned.plan.chosen();
-        const std::uint32_t contexts     = pool_whole_contexts(planned.plan, again.options);
         if (planned.speculation.engine.backend != backend || !planned.plan.fits ||
-            rung == nullptr || rung->rung.survival || contexts == 0) {
+            rung == nullptr || rung->rung.max_context < context) {
             return {};
         }
-        choice::OwnContext held;
+        const std::uint32_t contexts = pool_whole_contexts(planned.plan, again.options);
+        // One stream has no automatic pool: the rung's context is its own. Several without one
+        // (an explicit --kv-capacity) are not the pool rule's to keep.
+        const bool one = again.options.max_concurrency <= 1;
+        if (contexts == 0 && !one) { return {}; }
+        choice::OwnContext held(contexts == 0 ? rung->rung.max_context : 0);
         held.pool_contexts = contexts;
-        held.pool_context  = context;
+        held.pool_context  = contexts == 0 ? 0 : context;
+        held.chunk         = rung->rung.prefill_chunk;
         return held;
     };
     const auto own = [&](const choice::Candidate& c) -> choice::OwnContext {

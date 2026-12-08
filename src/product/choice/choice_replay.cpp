@@ -568,9 +568,10 @@ ChoiceRecord record_choice(const ModelFacts& model, const CardFacts& card, const
     const OwnContextFn recording = [&](const Candidate& c) {
         const OwnContext held = own_context ? own_context(c) : OwnContext{};
         own[candidate_key(c)] = held.tokens;
-        if (held.pool_contexts > 0) {
-            pool[candidate_key(c)] =
-                json{{"contexts", held.pool_contexts}, {"context", held.pool_context}};
+        if (held.pool_contexts > 0 || held.chunk > 0) {
+            json kept = {{"contexts", held.pool_contexts}, {"context", held.pool_context}};
+            if (held.chunk > 0) { kept["chunk"] = held.chunk; } // the admitting plan's (#1389)
+            pool[candidate_key(c)] = std::move(kept);
         }
         return held;
     };
@@ -625,11 +626,14 @@ Choice replay_choice(const json& inputs) {
             (*own)[k] = unsigned_of<std::uint32_t>(v);
         }
         // The pools the rule kept (#1349).
-        auto pool =
-            std::make_shared<std::map<std::string, std::pair<std::uint32_t, std::uint32_t>>>();
+        auto pool = std::make_shared<std::map<std::string, OwnContext>>();
         for (const auto& [k, v] : object_at(inputs, "pool").items()) {
-            (*pool)[k] = {unsigned_of<std::uint32_t>(v.at("contexts")),
-                          unsigned_of<std::uint32_t>(v.at("context"))};
+            OwnContext kept;
+            kept.pool_contexts = unsigned_of<std::uint32_t>(v.at("contexts"));
+            kept.pool_context  = unsigned_of<std::uint32_t>(v.at("context"));
+            // The admitting plan's chunk (#1389); a record before it has none.
+            if (v.contains("chunk")) { kept.chunk = unsigned_of<std::uint32_t>(v.at("chunk")); }
+            (*pool)[k] = kept;
         }
         const OwnContextFn own_context = [own, pool](const Candidate& c) -> OwnContext {
             const auto it = own->find(candidate_key(c));
@@ -639,8 +643,9 @@ Choice replay_choice(const json& inputs) {
             }
             OwnContext held(it->second);
             if (const auto kept = pool->find(candidate_key(c)); kept != pool->end()) {
-                held.pool_contexts = kept->second.first;
-                held.pool_context  = kept->second.second;
+                held.pool_contexts = kept->second.pool_contexts;
+                held.pool_context  = kept->second.pool_context;
+                held.chunk         = kept->second.chunk;
             }
             return held;
         };
