@@ -1436,15 +1436,17 @@ void phase_modes(Probe& probe, Report& report) {
 // One document, prefixes of 1024 + w tokens for w in kTailWidths (2..9: a remainder call of 1..8
 // rows after the 1024-token chunk; 16..18 across the 17-token prefill band; 33, 65 past it) and of
 // 4096 + {2, 3, 9}, each scored by CausalScoring Engines under exact and under the probe's
-// activations, as one call (chunk 8192) and cut at 1024 (and at 4096). Per target, the error is
-// |log p - exact's log p| of the document's own next token. Under exact every error is 0 (B: the
-// invariant routes). Under fast a cut moves bytes by design (a call under 17 tokens takes the speed
-// routes; MMQ's stream-k follows the slice), so the contract is the fast mode's accuracy: the mean
-// error over the rows a remainder call computes, pooled over the widths, must stay within
-// kTailErrorRatio of the mean error over the same documents' first 1024 rows (the chunk both runs
-// compute alike), with kTailErrorFloor nats of slack for a model whose fast error is near zero.
-// A remainder path that loses its rows (a wrong tile, a tail left unwritten) moves that mean by
-// nats. The greedy chunks phase cannot hold fast to a gap bound: at a token where the model weighs
+// activations, as one call and cut at 1024 (and at 4096) with the debug prefill cuts. Per target,
+// the error is |p - exact's p| of the document's own next token (a probability, so the rare tokens
+// whose log-probability is noisy under any codec weigh what they are worth). Under exact every
+// error is 0 (B: the invariant routes). Under fast a cut moves bytes by design (a call under 17
+// tokens takes the speed routes; MMQ's stream-k follows the slice), so the contract is the fast
+// mode's accuracy: the mean error over the rows a remainder call computes, pooled over the widths,
+// must stay within kTailErrorRatio of the mean error over the same prefixes' first-chunk rows, with
+// kTailErrorFloor of slack for a model whose fast error is near zero. A remainder path that loses
+// its rows (a wrong tile, a tail left unwritten) takes the probability of the confident tokens
+// with it and moves that mean by tenths. The greedy chunks phase cannot hold fast to a gap bound:
+// at a token where the model weighs
 // ending its turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B on the
 // RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact, and a
 // fast scorer computes one side's own bytes, so it always takes that side (#1488). The tails phase
@@ -1452,7 +1454,7 @@ void phase_modes(Probe& probe, Report& report) {
 constexpr std::uint32_t kTailWidths[]     = {2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 33, 65};
 constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
 constexpr double kTailErrorRatio          = 3.0;
-constexpr double kTailErrorFloor          = 0.05; // nats a target
+constexpr double kTailErrorFloor          = 0.02; // probability a target
 
 void phase_tails(Probe& probe, Report& report) {
     struct Case {
@@ -1466,15 +1468,18 @@ void phase_tails(Probe& probe, Report& report) {
     std::uint32_t longest = 0;
     for (const Case& c : cases) { longest = std::max(longest, c.base + c.width); }
 
-    const auto scorer_options = [&](ninferno::ActivationMode mode, std::uint32_t chunk) {
+    // One prefill call per prefix (chunk 8192), or a cut at `cut` (the debug prefill cuts end a
+    // call there, as a chunk boundary does).
+    const auto scorer_options = [&](ninferno::ActivationMode mode, std::uint32_t cut) {
         ninferno::EngineOptions options;
         options.artifact_path = probe.artifact;
         options.purpose       = ninferno::EnginePurpose::CausalScoring;
         options.activations   = mode;
         options.max_context   = std::max<std::uint32_t>(8192, longest + 64);
         options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(options.max_context);
-        options.prefill_chunk = chunk;
+        options.prefill_chunk = 8192;
         options.kv_cache      = generation_options(probe.artifact, 1, false).kv_cache;
+        if (cut != 0) { options.maintainer.debug_prefill_cuts = {cut}; }
         return options;
     };
     // Scores every case's prefix from target 1 under one Engine: [case][target - 1].
@@ -1492,16 +1497,16 @@ void phase_tails(Probe& probe, Report& report) {
     Tokens document;
     std::vector<std::vector<float>> exact;
     {
-        ninferno::Engine engine(scorer_options(ninferno::ActivationMode::Exact, 8192));
+        ninferno::Engine engine(scorer_options(ninferno::ActivationMode::Exact, 0));
         document = long_prompt(engine, longest);
         exact    = score_all(engine, document, cases);
     }
     const ninferno::ActivationMode mode = probe_activations();
-    // One call (chunk 8192) and the cut runs, each over its own cases.
+    // One call and the cut runs, each over its own cases.
     std::vector<std::vector<float>> whole;
     std::vector<std::vector<float>> cut(cases.size());
     {
-        ninferno::Engine engine(scorer_options(mode, 8192));
+        ninferno::Engine engine(scorer_options(mode, 0));
         whole = score_all(engine, document, cases);
     }
     for (const std::uint32_t base : {1024U, 4096U}) {
@@ -1530,7 +1535,8 @@ void phase_tails(Probe& probe, Report& report) {
     const auto add = [&](Sums& s, const std::vector<float>& got, const std::vector<float>& ref,
                          const Case& c) {
         for (std::size_t t = 1; t <= got.size(); ++t) {
-            const double e = std::abs(static_cast<double>(got[t - 1]) - ref[t - 1]);
+            const double e = std::abs(std::exp(static_cast<double>(got[t - 1])) -
+                                      std::exp(static_cast<double>(ref[t - 1])));
             if (t <= c.base) {
                 s.body += e;
                 ++s.body_n;
