@@ -262,7 +262,13 @@ would weigh a gain of 1 and lose to plain decode on memory alone: it is left out
 its own (`Choice::drafter_not_measured`, `why_code` `unmeasured`), and where it is the profile's own
 choice, that choice stands (#1330: one unmeasured DFlash2 no longer keeps a measured MTP from
 being weighed). A faster drafter the asked context leaves out is listed with its gain. `--spec` pins
-the axis.
+the axis. The axis's default (what stands where the worth does not decide it) is the profile's own
+drafter at one stream; at two streams or more it is the drafter whose price over the server's
+loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ... and C streams with
+every request held, each option at its own served table; DECISIONS 115, #1412), where every option
+is priced at every load. The worth then weighs plain decode against that default only: the other
+drafters lost over the loads (`why_code` `lower_over_loads`). The profile's own stays where an
+option is not priced and where none is strictly faster.
 
 Where the chosen configuration does not fit at the start (a DFlash drafter's workspace, a deeper
 round's graphs), the server, the CLI and the plan without the weights take one order
@@ -296,6 +302,7 @@ own context, decode and prefill speed, KLD, worth, and why it lost:
 | `tie_order` | the same in every respect; the listing's order |
 | `default` | a gate is closed: the family's default (or the default chunk, the profile's drafter) stands |
 | `unmeasured` | a drafter's gain is not measured on this card: the speculation profile's choice stands |
+| `lower_over_loads` | another drafter prices higher over the loads the server runs (1, 2, 4, ... and C streams, DECISIONS 115): the worth weighs plain decode against that one only |
 | `coupled` | a ring or state value: it follows the KV codec and the activations |
 
 A caller re-runs `choose` with another task (context, streams, request shape) to show what an input

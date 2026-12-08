@@ -270,6 +270,11 @@ struct ModelFacts {
     // drafters, 0 for plain).
     std::vector<DrafterOption> drafters;
     std::size_t default_drafter = 0;
+    // The default drafter is the one the load price ranks first among every drafter (product
+    // DrafterAxis, DECISIONS 115): the worth weighs plain decode against it, not the drafters
+    // among themselves (their gain at the task's streams alone, where the server runs every load
+    // up to them).
+    bool drafter_by_load = false;
     // Board estimates only: the synthetic generation reference uses the measured pair, without
     // either board callback or moe_route_unqueried (#930).
     // The kernels the MoE op runs a decode step's routed banks on at `rows` rows (#616 step 7): its
@@ -875,6 +880,9 @@ struct Choice {
     // Under drafter_by_worth, the drafters left out of the worth (their gain is not measured at
     // the task's streams: the profile's choice stands against them, #1330), by option index.
     std::vector<std::size_t> drafter_not_measured;
+    // Under ModelFacts::drafter_by_load, the drafters the load price ranked below the default, by
+    // option index: the worth does not weigh them (DECISIONS 115).
+    std::vector<std::size_t> drafter_by_load_out;
     // The speed estimate's resolution wherever a reference exists (#301; the chunk axis needs it
     // where the worth does not decide): the error of the best worth's estimate (resolution_of;
     // with typed_resolution closed, the reference card's generation's measured decode error,

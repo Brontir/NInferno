@@ -2677,10 +2677,19 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     const auto weighable              = [&](std::size_t d) {
         return d == 0 || model.drafters[d - 1].measured_at(streams);
     };
+    // Where the load price ranked the drafters (ModelFacts::drafter_by_load), the worth weighs
+    // plain decode against the default only: the others lost over the server's loads.
+    const auto ranked_out = [&](std::size_t d) {
+        return model.drafter_by_load && !pins.drafter && d != 0 && d != default_drafter;
+    };
     // ... and only where something besides the profile's own choice is left to weigh.
     bool other_weighable = false;
     for (std::size_t d = 0; d <= model.drafters.size(); ++d) {
-        other_weighable = other_weighable || (d != default_drafter && weighable(d));
+        other_weighable =
+            other_weighable || (d != default_drafter && weighable(d) && !ranked_out(d));
+    }
+    for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+        if (ranked_out(d)) { out.drafter_by_load_out.push_back(d); }
     }
     out.drafter_by_worth = out.by_worth && !pins.drafter && other_weighable &&
                            default_drafter <= model.drafters.size() && weighable(default_drafter);
@@ -2705,7 +2714,8 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     const auto eligible = [&](const Scored& s) {
         const bool chunk_ok   = out.chunk_by_speed || s.candidate.chunk == default_chunk;
         const bool drafter_ok = s.candidate.drafter == default_drafter ||
-                                (out.drafter_by_worth && weighable(s.candidate.drafter));
+                                (out.drafter_by_worth && weighable(s.candidate.drafter) &&
+                                 !ranked_out(s.candidate.drafter));
         return chunk_ok && drafter_ok &&
                (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv) &&
                (out.activations_by_worth || s.candidate.activations == default_activations);
@@ -3032,6 +3042,13 @@ std::vector<Alternative> explain(const Choice& choice) {
             } else if (coupled) {
                 alt.why_code = "coupled";
                 alt.why_not  = "follows the KV codec and the activations (pin it with its flag)";
+            } else if (axis == Axis::Drafter &&
+                       std::find(choice.drafter_by_load_out.begin(),
+                                 choice.drafter_by_load_out.end(),
+                                 s.candidate.drafter) != choice.drafter_by_load_out.end()) {
+                alt.why_code = "lower_over_loads";
+                alt.why_not  = "another drafter gains more over the loads the server runs (1, 2, "
+                               "4, ... streams up to the asked ones)";
             } else if (axis == Axis::Drafter &&
                        (!choice.drafter_by_worth ||
                         std::find(choice.drafter_not_measured.begin(),

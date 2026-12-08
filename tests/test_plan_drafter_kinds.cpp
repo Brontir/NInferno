@@ -350,9 +350,11 @@ void test_head_resolution() {
 
         // The head fallback's load table (fit_fallbacks' Head step, and the pool rule's head)
         // follows the profile that prices it (#777): where the facts price the card's rounds they
-        // derive it from the model's own MTP measurement (on the RTX 4090 2:3,5:2,9:0: depth 3's
-        // joint verify priced through 4 streams, depth 2's from 5, #795; on the RTX 3090 a table of
-        // its own, basis facts, #794); without that measurement it stays the built-in literal.
+        // derive it from the model's own MTP measurement (on the RTX 4090 2:3,5:2,6:3,7:2,9:0: each
+        // count runs the depth whose C x (k + 1) rows fill its 8-row tiles best, depth 3 through 4
+        // streams (16 rows) and at 6 (24), depth 2 at 5 (15 of 16) and 7 (21 of 24), #795,
+        // DECISIONS 115; on the RTX 3090 a table of its own, basis facts, #794); without that
+        // measurement it stays the built-in literal.
         const auto table = [](const pr::ServedSpeculation& head) {
             std::string out;
             for (const auto& bound : head.engine.load) {
@@ -367,7 +369,7 @@ void test_head_resolution() {
         const auto bare_head = pr::served_head_fallback(bare, false);
         check(head && bare_head && bare_head->load_basis == "none" &&
                   (std::string(board) == "4090"
-                       ? table(*head) == "2:3,5:2,9:0/facts"
+                       ? table(*head) == "2:3,5:2,6:3,7:2,9:0/facts"
                        : !head->engine.load.empty() && table(*head).ends_with("/facts")),
               std::string(board) +
                   ": the head fallback's table from the model's MTP measurement (" +
@@ -637,6 +639,63 @@ void test_one_configuration_tables() {
     }
 }
 
+// #1412, DECISIONS 115: the drafter axis's default is the drafter a server of C streams gains most
+// with over the loads it runs (load_price at 1, 2, 4, ... and C). RTX 3090, Qwen3.5-9B-MTP
+// Q4_K_M (the shipped registry's pair, priced on the GA102's rates): the profile's
+// dflash:7+head is the one-request choice, measured best there (330 tok/s against mtp:4's 312),
+// and 8-13 % behind mtp:3 at 2-8 streams (oracle, short chat, 32K x 8). At C = 8 the MTP option
+// prices above it over the loads and is the default; at one stream the profile's choice stands.
+void test_drafter_kind_over_loads() {
+    pr::PlanSourceFacts dense;
+    dense.model.model_type        = "qwen3_5_text";
+    dense.model.architecture      = "qwen35";
+    dense.model.hidden            = 4096;
+    dense.shape.hidden_size       = 4096;
+    dense.shape.num_hidden_layers = 32;
+    dense.shape.vocab_size        = 248320;
+    dense.shape.builtin_mtp       = true;
+    dense.shape.base_models       = {"Qwen/Qwen3.5-9B"};
+    std::string error;
+    const auto device = pr::plan_device_of_board("3090,linux,headless", &error);
+    check(device.has_value(), "3090: " + error);
+    const pr::SpeculationSubject subject =
+        pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.5-9B-MTP-GGUF",
+                                              .facts         = dense,
+                                              .gguf          = true,
+                                              .with_drafters = true,
+                                              .quant         = "Q4_K_M",
+                                              .commit = "9716a636ee4bddc3fed678220b7a33dd2a4160ae"},
+                            device ? pr::gpu_key_of(*device) : spec::GpuKey{});
+    pr::SpeculationAsk ask;
+    ask.per_request_from_profile = true;
+    const auto label_of          = [](const pr::DrafterAxis& axis, std::size_t option) {
+        return option == 0 || option > axis.options.size() ? std::string("plain")
+                                                                    : axis.options[option - 1].label;
+    };
+    const pr::DrafterAxis one  = pr::drafter_axis(subject, ask, 1);
+    const pr::DrafterAxis many = pr::drafter_axis(subject, ask, 8);
+    check(one.options.size() == 2 && many.options.size() == 2,
+          "3090 9B-MTP: the axis offers DFlash and MTP");
+    check(one.default_drafter == one.profile_drafter &&
+              label_of(one, one.default_drafter).rfind("dflash:", 0) == 0,
+          "3090 9B-MTP at one stream: the profile's " + label_of(one, one.profile_drafter) +
+              " stands (default " + label_of(one, one.default_drafter) + ")");
+    check(many.load_price.size() == many.options.size(),
+          "3090 9B-MTP: a load price beside each option");
+    bool priced = !many.load_price.empty();
+    for (const auto& price : many.load_price) { priced = priced && price.has_value(); }
+    check(priced, "3090 9B-MTP at C8: every option is priced over the loads");
+    check(label_of(many, many.profile_drafter).rfind("dflash:", 0) == 0 &&
+              label_of(many, many.default_drafter).rfind("mtp:", 0) == 0,
+          "3090 9B-MTP at C8: the default moves from " + label_of(many, many.profile_drafter) +
+              " to the MTP option (" + label_of(many, many.default_drafter) + ")");
+    if (priced && many.default_drafter != 0 && many.profile_drafter != 0) {
+        check(*many.load_price[many.default_drafter - 1] >
+                  *many.load_price[many.profile_drafter - 1],
+              "3090 9B-MTP at C8: the default prices above the profile's over the loads");
+    }
+}
+
 namespace {
 
 // #1331: Volta's tables measured on the lab's Quadro GV100 (spec-tune --load 2,4,8, context 8192).
@@ -752,6 +811,7 @@ int main() {
     test_head_resolution();
     test_pool_rule_lab_runs();
     test_one_configuration_tables();
+    test_drafter_kind_over_loads();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

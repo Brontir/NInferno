@@ -54,12 +54,28 @@ void with_prefill_routes(choice::ModelFacts& model, const runtime::PlanDeviceFac
 // those of the choice that start runs for the server's thinking flag (the profile's served choice
 // where the Engine cannot run its own: served_choices), and the streams from which its load
 // table decodes plainly.
+//
+// The default (the drafter the choice keeps where the worth does not decide the axis) is the one a
+// server of `concurrency` streams gains most with over the loads it runs (#1412, DECISIONS 115):
+// each option's load_price, its served table's depth and gain at each load, 1, 2, 4, ... and
+// `concurrency`, where every option is priced at every load (`by_load`: the worth then weighs plain
+// decode against that default only). The subject's own served choice (`profile_drafter`) stays
+// the default otherwise, at one stream (its one-request choice is the profile's measurement), and
+// where no option is strictly faster.
 struct DrafterAxis {
     std::vector<choice::DrafterOption> options;
     std::vector<ServedSpeculation> served;
-    std::size_t default_drafter = 0; // the subject's own served choice (0: plain)
+    std::size_t default_drafter = 0; // the default above (0: plain)
+    std::size_t profile_drafter = 0; // the subject's own served choice (0: plain)
+    // The default was ranked by the load price (every option priced, two streams or more): the
+    // worth weighs plain decode against it only (choice::ModelFacts::drafter_by_load).
+    bool by_load = false;
+    // Each option's load_price at `concurrency` (nullopt: not priced), beside `options`.
+    std::vector<std::optional<double>> load_price;
 };
-[[nodiscard]] DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask);
+
+[[nodiscard]] DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
+                                       std::uint32_t concurrency = 1);
 
 // One KV codec as a start of this model would take it (--kv-dtype): allowed or why not, from the
 // engine's own rules: the family's codecs (choice::allowed_axes; the ring decoders, Gemma 4 and
@@ -80,6 +96,11 @@ struct KvOption {
 struct ServedChoice {
     // The drafter axis's options (their gains, measured or not), beside `drafters`.
     std::vector<choice::DrafterOption> drafter_options;
+    // Each option's price over the server's loads (DrafterAxis::load_price), the profile's own
+    // option and the axis's default (1-based; 0: plain).
+    std::vector<std::optional<double>> drafter_load_price;
+    std::size_t profile_drafter = 0;
+    std::size_t default_drafter = 0;
     choice::QuantOption quant; // the quantization planned
     choice::Task task;
     choice::Choice choice;

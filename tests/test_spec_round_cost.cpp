@@ -1163,16 +1163,22 @@ int main() {
     // The load bounds of a pair priced for another card are derived from the round cost on that
     // card's rates, not from its multiprocessors: at C streams the depth (of those measured, up to
     // each choice's) that gains most over plain decode, its one-request gain times R_1 / R_C, plain
-    // where none gains, the shallowest of the choices' (one table serves them all), recorded where
-    // the depth falls (a table is clipped to its running minimum). From theory, not read back from
+    // where none gains, the shallowest of the choices' (one table serves them all), each count on
+    // its own and recorded where the depth changes (DECISIONS 115). From theory, not read back from
     // the product's tables: C x (k + 1) verify rows are priced at C = 2..kPricedStreams (8)
     // streams up to kVerifyColumnRows (64), past 8 rows at their tiles' rows (#795); a DFlash
     // choice is priced from 2 streams at its k + 1 columns a stream (DECISIONS 107; before it, its
     // block was not priced there and held the 9B's profile at plain from 2: 2:0, now 2:3,9:0, the
-    // test's own run of the price). Gemma's 2:3,5:2,9:0 is that computed result: a depth-3 round
-    // verifies 8, 12 and 16 rows at 2 to 4 streams (8, 16 and 16 of tiles) and gains there; at 5
-    // streams its 20 rows are 32 of tiles, and depth 2's 15 rows (16 of tiles) gain more; 9 streams
-    // are past the priced counts (plain). It is a computed result, not a measurement.
+    // test's own run of the price). Both tables below are that computed result (the test's own
+    // run), not a measurement: at each count the depth whose C x (k + 1) rows fill their 8-row
+    // tiles best. Gemma's 2:3,3:4,4:3,5:2,6:3,7:2,9:0: depth 3 verifies 8 rows at 2 streams and 16
+    // at 4, depth 4 15 rows (16 of tiles) at 3, depth 2 15 at 5 and 21 (24) at 7, depth 3 24 at 6;
+    // 9 streams are past the priced counts (plain). With the registry's kernel counts the RTX
+    // 4090-sized card prices depth 5's 24 rows at 4 streams above depth 3's 16
+    // (2:3,3:4,4:5,6:3,...): the greedy order held depth 3 there and hid that near tie. The 9B's
+    // 2:3,3:7,4:3,9:0: depth 7's 24 rows fill three tiles at 3 streams. Rows past 8 are priced
+    // below what they cost on the cards #1412 profiled (its second tile), so this 3:7 is the
+    // price's error showing, which the greedy order hid (DECISIONS 115).
     {
         const auto no_counts = [](sp::MeasuredPair pair) {
             for (auto& m : pair.tune.measurements) { m.graph_kernels = m.graph_rounds = 0; }
@@ -1182,17 +1188,25 @@ int main() {
             "unsloth/gemma-4-12b-it-GGUF@fc034cfff751157913579611efad8462ac1be606 Q4_K_M";
         const sp::GpuKey small = card("ad106:34sm", "ad106", "sm89", 89, 34, 2535, 288);
         const sp::GpuKey large = card("ad102:128sm", "ad102", "sm89", 89, 128, 2520, 1008);
-        for (const auto& [target, expected] :
-             {std::pair<std::string, const char*>{std::string(kQ9), "2:3,9:0"},
-              std::pair<std::string, const char*>{gemma, "2:3,5:2,9:0"}}) {
-            // With the registry's kernel counts (the launch term in both rounds) the tables are the
-            // same; without them the scale below is the round cost's own ratio.
+
+        struct Expected {
+            std::string target;
+            const char* expected;      // without kernel counts, on both cards
+            const char* counted_large; // with the registry's kernel counts on the large card
+        };
+
+        for (const auto& [target, expected, counted_large] :
+             {Expected{std::string(kQ9), "2:3,3:7,4:3,9:0", "2:3,3:7,4:3,9:0"},
+              Expected{gemma, "2:3,3:4,4:3,5:2,6:3,7:2,9:0", "2:3,3:4,4:5,6:3,7:2,9:0"}}) {
+            // With the registry's kernel counts (the launch term in both rounds); without them the
+            // scale below is the round cost's own ratio.
             const auto counted = pair_of(target, "ad104:60sm");
             for (const sp::GpuKey* rtx : {&small, &large}) {
                 const sp::Profile p = sp::profile_for_target({&counted}, "sm89", {}, rtx);
-                expect(sp::load_label(p.load) == expected, target.substr(0, 24) +
-                                                               " with kernel counts: load " +
-                                                               sp::load_label(p.load));
+                const std::string want = rtx == &large ? counted_large : expected;
+                expect(sp::load_label(p.load) == want, target.substr(0, 24) +
+                                                           " with kernel counts: load " +
+                                                           sp::load_label(p.load));
             }
             const auto lab = no_counts(counted);
             std::vector<sp::Profile> by_card;
@@ -1377,16 +1391,17 @@ int main() {
                "a choice indifferent to the depth does not decide: 3 (" +
                    sp::load_label(sp::facts_load(p)) + ")");
         // The overall default alone, depth 1 best at two streams (1.2012 x 0.95 against
-        // 2 x 0.55) and losing at three (x 0.5), while depth 3 would gain at three (2 x 0.6):
-        // the bound in force at two streams holds, so three streams decode plainly rather than
-        // run depth 1 at a loss under a table that cannot rise again. These R_1 / R_C are
-        // synthetic, chosen for the rule: R_1 / R_3 above R_1 / R_2 (a joint verify of three
-        // streams cheaper per round than of two) is not physical.
+        // 2 x 0.55) and losing at three (x 0.5), while depth 3 gains at three (2 x 0.6): each
+        // count ranks every priced depth (DECISIONS 115), so three streams run depth 3, not plain
+        // decode under the bound of two streams (the greedy order before it gave 2:1,3:0). Four
+        // streams are not priced: plain from there. These R_1 / R_C are synthetic, chosen for the
+        // rule: R_1 / R_3 above R_1 / R_2 (a joint verify of three streams cheaper per round than
+        // of two) is not physical.
         p.thinking                              = {};
         p.joint_scale[one.label()]              = {{2, 0.95}, {3, 0.5}};
         p.joint_scale[p.overall.config.label()] = {{2, 0.55}, {3, 0.6}};
-        expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
-               "each count within the bound before: plain from three (" +
+        expect(sp::load_label(sp::facts_load(p)) == "2:1,3:3,4:0",
+               "each count ranks every depth: 1 at two streams, 3 at three (" +
                    sp::load_label(sp::facts_load(p)) + ")");
     }
     // One configuration for every request (facts_load_one: no per-request choice): a thinking
@@ -1522,10 +1537,35 @@ int main() {
                "a fit fallback equal to the overall choice counts once: depth 1 (" +
                    sp::load_label(sp::facts_load(p)) + ")");
     }
-    // A table is clipped to its running minimum: a depth that rises again is not written.
-    expect(sp::load_label(sp::clipped_load({3, 3, 2, 0})) == "2:3,4:2,5:0", "falls are recorded");
-    expect(sp::load_label(sp::clipped_load({2, 2, 3, 2})) == "2:2", "a rise is clipped, no 4:2");
-    expect(sp::load_label(sp::clipped_load({2, 2, 2, 1, 3})) == "2:2,5:1", "2, 2, 2, 1, 3");
+    // A table writes a bound wherever the depth changes, up to the first plain count (a row
+    // turned plain does not resume: nothing after a 0 is written).
+    expect(sp::load_label(sp::banded_load({3, 3, 2, 0})) == "2:3,4:2,5:0", "falls are recorded");
+    expect(sp::load_label(sp::banded_load({2, 2, 3, 2})) == "2:2,4:3,5:2", "a rise is recorded");
+    expect(sp::load_label(sp::banded_load({2, 0, 3})) == "2:2,3:0", "nothing after a 0");
+    expect(sp::load_label(sp::banded_load({})) == "none", "no count: no table");
+    // A verify that fills its tiles at a higher count (#1412, DECISIONS 115): mtp:3 (x2 at one
+    // request) and its depth 2 (x1/0.55 = 1.818 on every section), R_1 / R_C at 2, 3, 4 streams
+    // 0.9, 0.8, 0.6 for depth 2 and 0.8, 0.75, 0.65 for depth 3. Depth 2 serves two streams
+    // (1.636 against 1.6), depth 3 three and four (1.5 against 1.455, 1.3 against 1.091); five
+    // are not priced. The greedy order held depth 2 from two streams on (2:2,5:0).
+    {
+        sp::Profile p;
+        p.overall.config      = sp::SpecConfig::parse("mtp:3");
+        p.overall.tok_s       = 2.0;
+        p.overall.plain_tok_s = 1.0;
+        sp::SpecConfig two    = p.overall.config;
+        two.k                 = 2;
+        for (const char* family : {"math", "code", "prose", "thinking"}) {
+            p.measurements.push_back({.family = family, .tokens = 100, .seconds = 1.0});
+            p.measurements.push_back(
+                {.config = two, .family = family, .tokens = 100, .seconds = 0.55});
+        }
+        p.joint_scale[two.label()]              = {{2, 0.9}, {3, 0.8}, {4, 0.6}};
+        p.joint_scale[p.overall.config.label()] = {{2, 0.8}, {3, 0.75}, {4, 0.65}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:2,3:3,5:0",
+               "a deeper depth serves a higher count again (" + sp::load_label(sp::facts_load(p)) +
+                   ")");
+    }
     // The card that measured a pair takes its own measurement, its tune keyed by class id or chip.
     {
         const auto rtx4070ti = card("ad104:60sm", "ad104", "sm89", 89, 60, 2610, 504);

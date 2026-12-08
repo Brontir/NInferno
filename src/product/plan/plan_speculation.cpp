@@ -65,11 +65,11 @@ std::vector<spec::LoadBound> bounds_of(const std::vector<SpeculationLoad>& load)
 // A step of `lanes` rows under the load bounds (Engine: the last bound at or below the lanes).
 std::int32_t depth_at(const SpeculativeOptions& engine, std::uint32_t lanes) {
     if (engine.backend == SpeculativeBackend::None) { return 0; }
-    std::int32_t depth = static_cast<std::int32_t>(engine.draft_tokens);
+    const auto own     = static_cast<std::int32_t>(engine.draft_tokens);
+    std::int32_t depth = own;
     for (const SpeculationLoad& bound : engine.load) {
-        if (lanes >= bound.lanes) {
-            depth = std::min(depth, static_cast<std::int32_t>(bound.draft_tokens));
-        }
+        if (bound.lanes > lanes) { break; }
+        depth = std::min(own, static_cast<std::int32_t>(bound.draft_tokens));
     }
     return depth;
 }

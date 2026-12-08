@@ -125,20 +125,21 @@ struct RoundCostEstimate {
 // that a user's spec-tune can be held to it (tools/kit/validate.py).
 [[nodiscard]] std::map<std::string, double> profile_round_costs(const Profile& profile);
 
-// A load table from the depth in force at 2, 3, ... streams: a bound is a ceiling, so the table is
-// clipped to its running minimum and a bound is written only where the depth falls. Depths
-// 3, 3, 2, 0 give 2:3,4:2,5:0; 2, 2, 3, 2 give 2:2 alone (the rise is clipped, no 4:2 follows).
-[[nodiscard]] std::vector<LoadBound> clipped_load(const std::vector<std::int32_t>& depths);
+// A load table from the depth in force at 2, 3, ... streams, as the Engine reads one (the last
+// bound at or below a step's rows): a bound wherever the depth changes, up to the first 0 (a row
+// turned plain does not resume). Depths 3, 3, 2, 0 give 2:3,4:2,5:0; 2, 2, 3, 2 give 2:2,4:3,5:2
+// (a deeper depth may serve a higher count: a verify that fills its tiles there, DECISIONS 115).
+[[nodiscard]] std::vector<LoadBound> banded_load(const std::vector<std::int32_t>& depths);
 
 // The load table of a profile priced for another card, from its joint verify's price
 // (Profile::joint_scale) and the gains of the choices the Engine runs (the served ones where the
-// profile has them; not the fit fallback, whose own profile derives its own table): at C = 2, 3,
-// ... streams the depth, within the bound at the count before, under which every such choice
-// (running min(depth, its own)) gains, its
-// one-request gain times R_1 / R_C above 1; among those the one whose sorted gains are greatest
-// least first (leximin, the shallower on a full tie), plain decode where none serves them all
-// (clipped_load writes it). An unpriced count runs plain decode, so the table ends at plain
-// decode by kPricedStreams + 1 streams at the latest.
+// profile has them; not the fit fallback, whose own profile derives its own table): at each count
+// C = 2, 3, ... streams on its own, the depth under which every such choice (running min(depth,
+// its own)) gains, its one-request gain times R_1 / R_C above 1; among those the one whose sorted
+// gains are greatest least first (leximin, the shallower on a full tie), plain decode where none
+// serves them all, and from there on (banded_load writes it). Each count ranks every priced depth
+// (DECISIONS 115), not only those at or below the count before's. An unpriced count runs plain
+// decode, so the table ends at plain decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);
 
 // facts_load where the Engine runs `runs` for every request (no per-request choice: product

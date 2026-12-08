@@ -883,10 +883,13 @@ ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& pri
         // measured to shallow the 35B's (r1297 grids); where it would deepen (the 9B-MTP GGUF's
         // GA106 and GB202 pairs, 2:3 -> 2:7), the closest grid (RTX 3060, 9B) measured depth 3
         // 12 % faster at C2 than depth 7 (DECISIONS 109).
+        // The depth each table runs at `streams` streams, as the Engine reads it: the last bound at
+        // or below them (a table may deepen again, DECISIONS 115), at most the primary's depth.
         const auto depth_at = [&](const std::vector<spec::LoadBound>& table, std::int32_t streams) {
             std::int32_t depth = primary.k;
             for (const spec::LoadBound& bound : table) {
-                if (bound.lanes <= streams) { depth = std::min(depth, bound.depth); }
+                if (bound.lanes > streams) { break; }
+                depth = std::min(primary.k, bound.depth);
             }
             return depth;
         };
@@ -895,7 +898,7 @@ ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& pri
             depths.push_back(std::min(depth_at(*one, streams), depth_at(profile.load, streams)));
             if (depths.back() == 0) { break; }
         }
-        out.load              = spec::clipped_load(depths);
+        out.load              = spec::banded_load(depths);
         out.one_configuration = true;
     }
     return out;
@@ -1192,6 +1195,19 @@ std::optional<double> plain_step_price(const spec::Profile& priced, std::uint32_
     const auto found = priced.plain_step_scale.find(static_cast<std::int32_t>(streams));
     if (found == priced.plain_step_scale.end()) { return std::nullopt; }
     return found->second;
+}
+
+std::optional<double> load_price(const spec::Profile& priced, const ServedSpeculation& served,
+                                 std::uint32_t concurrency) {
+    if (!served.drafts() || concurrency == 0) { return std::nullopt; }
+    // Both pools hold every request (as many contexts as streams): the price is the mix's at each
+    // load the server runs, the served table's depth and gain there against plain decode's.
+    const PoolSize full{.contexts = concurrency};
+    return pool_head_price(
+               concurrency, full, full,
+               [&](std::uint32_t streams) { return pool_head_gain(priced, served, streams); },
+               [&](std::uint32_t streams) { return plain_step_price(priced, streams); })
+        .over_plain;
 }
 
 void require_named_tune(const std::filesystem::path& artifact, int device,

@@ -929,6 +929,21 @@ int main() {
                                       !pr::pool_head_gain(p, stand_in, 1).has_value() &&
                                       !pr::pool_head_gain(p, stand_in, 2).has_value(),
                                   "a stand-in head table is no price at any count");
+                // The price over a server's loads (load_price, DECISIONS 115): every request held,
+                // so at one stream the mix's 20 short requests run one after another (time ratio
+                // 1 / g1) and at two streams in ten turns of two (1 / g2, the step prices the same
+                // on both sides): over the loads 1 and 2, exp of minus the mean log ratio,
+                // sqrt(g1 x g2). One stream: g1 alone. A stand-in table prices nothing.
+                if (served) {
+                    const auto g1 = pr::pool_head_gain(p, *served, 1);
+                    const auto g2 = pr::pool_head_gain(p, *served, 2);
+                    const auto c1 = pr::load_price(p, *served, 1);
+                    const auto c2 = pr::load_price(p, *served, 2);
+                    failures += check(g1 && g2 && c1 && c2 && std::abs(*c1 - *g1) < 1e-12 &&
+                                          std::abs(*c2 - std::sqrt(*g1 * *g2)) < 1e-12 &&
+                                          !pr::load_price(p, stand_in, 2).has_value(),
+                                      "the price over loads 1 and 2: sqrt(g1 x g2)");
+                }
             }
             // The head priced at the table its build runs (Codex on #791): a build that runs it
             // without bounds (--spec-load none) drafts three at four and five streams, whose joint

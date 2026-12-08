@@ -902,14 +902,13 @@ Profile transferred(const std::vector<const MeasuredPair*>& current, const GpuKe
 
 } // namespace
 
-std::vector<LoadBound> clipped_load(const std::vector<std::int32_t>& depths) {
+std::vector<LoadBound> banded_load(const std::vector<std::int32_t>& depths) {
     std::vector<LoadBound> out;
-    std::int32_t previous = std::numeric_limits<std::int32_t>::max();
     for (std::size_t i = 0; i < depths.size(); ++i) {
-        if (depths[i] < previous) {
+        if (out.empty() || depths[i] != out.back().depth) {
             out.push_back(LoadBound{.lanes = static_cast<std::int32_t>(i) + 2, .depth = depths[i]});
         }
-        previous = std::min(previous, depths[i]);
+        if (depths[i] == 0) { break; }
     }
     return out;
 }
@@ -952,11 +951,14 @@ bool prices_two_streams(const Profile& p) {
 // (a choice that runs its own depth under both of two bounds does not decide between them), which
 // with one choice is that choice's best depth. Plain decode where no depth serves them all. The
 // cost of serving every choice: one that loses, even slightly, at every depth makes the count
-// decode plainly for all of them, forgoing another choice's gain however large. The counts are
-// taken in order, each within the bound in force at the count before (a table never rises:
-// clipped_load), so a depth is run only at counts where it was shown to serve every choice. The
-// cost of that greedy order: a deeper depth that would gain at a higher count is never run there
-// once a shallower one was best at the count before.
+// decode plainly for all of them, forgoing another choice's gain however large. Each count ranks
+// every priced depth on its own (DECISIONS 115, #1412): the depth that serves a count best is the
+// one whose C x (depth + 1) rows fill the verify's tiles there, which need not fall as C grows (RTX
+// 3060, Qwen3.5-9B-MTP, forced: mtp:2 best at C2, mtp:3 8 % ahead of it at C4). The greedy order
+// before it (each count within the bound of the count before: a table never rose) ran depth 2 at
+// C4 there, and depth 2 at C8 on the RTX 4090's Gemma 4 26B where depth 3 was 6 % faster. The
+// table is cut at the first count where no depth serves them all (plain decode from there on: a
+// row turned plain does not resume, banded_load).
 // Past kPricedStreams streams (a plain step of more rows than the rounds were measured at), or
 // where a depth is not priced (a joint verify past kVerifyColumnRows rows, or a drafter's pass past
 // kPricedVerifyRows on a card without mma.sync tiles: load_gain), it is not run; plain decode from
@@ -999,11 +1001,11 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
     std::int32_t deepest = 0;
     for (const LoadEntry& e : entries) { deepest = std::max(deepest, e.choice->config.k); }
     std::vector<std::int32_t> depths; // from 2 streams on, up to the first plain
-    std::int32_t previous = deepest;
-    for (std::int32_t streams = 2; streams <= kPricedStreams + 1 && previous > 0; ++streams) {
+    for (std::int32_t streams = 2;
+         streams <= kPricedStreams + 1 && (depths.empty() || depths.back() > 0); ++streams) {
         std::int32_t depth = 0;
         std::vector<double> served; // the entries' gains at `depth`, ascending (empty: plain)
-        for (std::int32_t d = 1; d <= previous; ++d) {
+        for (std::int32_t d = 1; d <= deepest; ++d) {
             std::vector<double> gains;
             for (const LoadEntry& e : entries) {
                 const auto gain = gain_under(e, d, streams);
@@ -1022,9 +1024,8 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
             }
         }
         depths.push_back(depth);
-        previous = depth;
     }
-    return clipped_load(depths);
+    return banded_load(depths);
 }
 
 } // namespace

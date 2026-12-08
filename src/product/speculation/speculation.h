@@ -341,6 +341,17 @@ pool_head_gain(const spec::Profile& priced, const ServedSpeculation& head, std::
 [[nodiscard]] std::optional<double> plain_step_price(const spec::Profile& priced,
                                                      std::uint32_t streams);
 
+// A served drafter's price over the loads a server of `concurrency` streams runs (#1412,
+// DECISIONS 115): the pool rule's price (pool_head_price over pool_loads, DECISIONS 73's mix) with
+// both pools holding every request, so only the drafter's gain decides: at each load the depth
+// its served table runs there and that depth's one-request gain over every section times the
+// joint verify's R_1 / R_C (pool_head_gain from `priced`, the profile that measured its mode:
+// drafter_priced_profile), against plain decode's under the same plain step prices. Its speed
+// over plain decode's (HeadPrice::over_plain); nullopt where a load is not priced (an unpriced or
+// literal table, a gain nobody measured) or it does not draft.
+[[nodiscard]] std::optional<double>
+load_price(const spec::Profile& priced, const ServedSpeculation& served, std::uint32_t concurrency);
+
 // The pool rule (--spec auto with an automatic KV pool): when the served drafter leaves the pool
 // `with_drafter` whole contexts, fewer than `concurrency`, and plain decode holds more
 // (`plain_pool`'s contexts, 0 when plain decode does not fit), requests waiting for pages cost more

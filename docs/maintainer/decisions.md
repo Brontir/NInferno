@@ -4015,3 +4015,60 @@ drafter for another, 9 a quantization the pool's drafter moves out of the own ti
 conflict). The cells are listed in the pull request. Not measured on the stands: the oracle
 measures the evidence cells, the #1337 cell and one RedHatAI Qwen3.6-35B-A3B-NVFP4 C8 cell (dflash:7
 in one survival context) before this lands.
+
+## 115. Under load: each count ranks every depth, and the server's drafter is the one that gains most over its loads (#1412, epic E1, 08.12, oracle and plan matrix)
+
+**Question.** `--spec auto` with several requests (C > 1) ran the wrong depth or the wrong drafter in
+the oracle sweeps (short_chat_20req, forward and reversed pass, 32K x 8 unless noted):
+- **Kind.** RTX 3090, Qwen3.5-9B-MTP Q4_K_M: auto dflash:7+head 330 / 482 / 726 / 976 tok/s at
+  C1 / C2 / C4 / C8, mtp:3 303 / 554 / 791 / 1105 (auto right at C1, 8-13 % behind from C2). RTX
+  2080 Ti, Qwen3.5-4B-MTP Q4_K_M: auto dflash:7+head 336 / 501 / 675 / 841, mtp:3 - / 531 / 764 / 937.
+- **Depth held shallow by the table's order.** RTX 3060, Qwen3.5-9B-MTP: the table `2:2,9:0` ran
+  depth 2 at C4 where the price itself ranks depth 3 first and depth 3 measured 8 % faster. RTX
+  4090, Gemma 4 26B UD-Q4_K_XL (`2:3,5:2,9:0`): depth 2 at C8, 1041 against mtp:3's 1107.
+
+**Causes** (base b758d95a3, the pool law of DECISIONS 114):
+- `spec::load_over` took the counts in order, each within the bound of the count before (a table
+  never rose). The depth that serves a count best is the one whose C x (depth + 1) rows fill the
+  verify's tiles there, and that need not fall as C grows: once a shallower depth won a count, a
+  deeper one was never run at a higher count, though the price ranked it first there (DECISIONS
+  109 named two such misses, the RTX 4090's C8 and the RTX 4070 Ti SUPER's C4).
+- Nothing compared the drafters under load. The profile fixes the drafter at one request; the load
+  table bounds only its depth; the configuration choice's drafter axis weighs the drafters only
+  where the worth decides (a GPU generation with a reference card), else the profile's drafter
+  stands (`ga10x has no reference card`). Each drafter's joint verify is priced on the card
+  (`joint_scale` for every configuration it measured), so the price of the MTP option at C2 to C8
+  was there and never read.
+
+**Rule.**
+- **Each count on its own.** `load_over` ranks every priced depth at each count by the same
+  leximin over the choices it serves, and the table (`spec::banded_load`) writes a bound wherever
+  the depth changes. A row turned plain does not resume, so the table still ends at the first count
+  where no depth serves every choice. The Engine already reads a table by its last bound at or
+  below a step's rows and captures each bound's depth from its lanes on, so it runs a rising table
+  as written; `served_load` and the plan's `depth_at_concurrency` read it the same way.
+- **The drafter over the server's loads.** The drafter axis's default (what stands where the worth
+  does not decide) is, at two streams or more, the option with the highest `product::load_price`:
+  DECISIONS 114's price over `pool_loads(C)` (1, 2, 4, ... and C, each load weighing the same in ln,
+  DECISIONS 73's mix) with both pools holding every request, so only the gains decide: at each load
+  the depth the option's own served table runs there, that depth's one-request gain over every
+  section (the pool rule's basis) times R_1 / R_C. This holds where every option is priced at every
+  load; else the profile's own drafter stays, as it does where no option is strictly faster. Where
+  the worth decides the axis (a generation with a reference card) it weighs plain decode against
+  that default only: the worth prices a drafter at the asked streams alone, and two rules for one
+  axis would disagree (the RTX 5090's Qwen3.5-9B-MTP flipped to dflash:7+head by the worth at C8
+  while it priced lower over the loads). The others are listed `lower_over_loads`. At one
+  stream the profile's one-request choice stands: it is the measurement there, and the price over
+  every section would undo it (RTX 3090 9B-MTP: x2.21 for mtp:4+head against x2.18 for
+  dflash:7+head over every section, while dflash:7 measured 330 against 312).
+- The plan shows each option's price and the default (`choice.drafter_load_price`,
+  `drafter_default`, `drafter_default_by_load`).
+
+No constant is added: the loads, the mix and its weights are DECISIONS 114's and 73's, the gains and
+R_1 / R_C the price's own.
+
+**Not done here: a drafter per load band.** The Engine runs one drafter for the whole server (one
+`SpeculativeBackend`, its CUDA graphs and drafter state per request). Switching the drafter at a load
+bound needs both drafters resident and each request's drafter state kept for both (a DFlash drafter
+reads the target's features of every token it has not ingested), an Engine change. The rule ranks
+(kind, depth) per load band with one price; the server takes the kind whose bands win over its loads.
