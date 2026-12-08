@@ -34,6 +34,9 @@
 //   restart  B  with NINFERNO_DET_COMPARE the solo references of an earlier process must match.
 //   chunks   D  prompt lengths chunk*n + {-1..+2}, chunk 1024/4096/8192, MTP off and K=3, against
 //               an unchunked prefill.
+//   tails    B/D prefixes cut 2..65 tokens past a 1024 (and 4096) chunk, every target scored
+//               against exact: B under exact; under fast the remainder rows' mean error stays
+//               within the first chunk's (#1488).
 //   pollute  B/D after a 6000-token request: a one-token prompt, an endpoint hit with a short
 //               remainder (B, against a fresh Engine), a batch of one-token rows (D).
 //   fullpool    KV pool of max_context and one page less/more; a request runs to the context end
@@ -1429,6 +1432,154 @@ void phase_modes(Probe& probe, Report& report) {
     }
 }
 
+// tails: a prompt cut just past a chunk boundary, scored token by token against exact (#1488).
+// One document, prefixes of 1024 + w tokens for w in kTailWidths (2..9: a remainder call of 1..8
+// rows after the 1024-token chunk; 16..18 across the 17-token prefill band; 33, 65 past it) and of
+// 4096 + {2, 3, 9}, each scored by CausalScoring Engines under exact and under the probe's
+// activations, as one call (chunk 8192) and cut at 1024 (and at 4096). Per target, the error is
+// |log p - exact's log p| of the document's own next token. Under exact every error is 0 (B: the
+// invariant routes). Under fast a cut moves bytes by design (a call under 17 tokens takes the speed
+// routes; MMQ's stream-k follows the slice), so the contract is the fast mode's accuracy: the mean
+// error over the rows a remainder call computes, pooled over the widths, must stay within
+// kTailErrorRatio of the mean error over the same documents' first 1024 rows (the chunk both runs
+// compute alike), with kTailErrorFloor nats of slack for a model whose fast error is near zero.
+// A remainder path that loses its rows (a wrong tile, a tail left unwritten) moves that mean by
+// nats. The greedy chunks phase cannot hold fast to a gap bound: at a token where the model weighs
+// ending its turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B on the
+// RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact, and a
+// fast scorer computes one side's own bytes, so it always takes that side (#1488). The tails phase
+// therefore scores every row of the remainder instead of one greedy trajectory.
+constexpr std::uint32_t kTailWidths[] = {2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 33, 65};
+constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
+constexpr double kTailErrorRatio = 3.0;
+constexpr double kTailErrorFloor = 0.05; // nats a target
+
+void phase_tails(Probe& probe, Report& report) {
+    struct Case {
+        std::uint32_t base;  // the chunk the cut run takes: its first call's width
+        std::uint32_t width; // the remainder call's width
+    };
+    std::vector<Case> cases;
+    for (const std::uint32_t w : kTailWidths) { cases.push_back({1024, w}); }
+    for (const std::uint32_t w : kWideTailWidths) { cases.push_back({4096, w}); }
+    std::uint32_t longest = 0;
+    for (const Case& c : cases) { longest = std::max(longest, c.base + c.width); }
+
+    const auto scorer_options = [&](ninferno::ActivationMode mode, std::uint32_t chunk) {
+        ninferno::EngineOptions options;
+        options.artifact_path = probe.artifact;
+        options.purpose       = ninferno::EnginePurpose::CausalScoring;
+        options.activations   = mode;
+        options.max_context   = std::max<std::uint32_t>(8192, longest + 64);
+        options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(options.max_context);
+        options.prefill_chunk = chunk;
+        options.kv_cache      = generation_options(probe.artifact, 1, false).kv_cache;
+        return options;
+    };
+    // Scores every case's prefix from target 1 under one Engine: [case][target - 1].
+    const auto score_all = [&](ninferno::Engine& engine, const Tokens& document,
+                               const std::vector<Case>& subset) {
+        std::vector<std::vector<float>> out;
+        for (const Case& c : subset) {
+            const Tokens prefix(document.begin(),
+                                document.begin() + static_cast<std::ptrdiff_t>(c.base + c.width));
+            out.push_back(engine.score_tokens(prefix, 1));
+        }
+        return out;
+    };
+
+    Tokens document;
+    std::vector<std::vector<float>> exact;
+    {
+        ninferno::Engine engine(scorer_options(ninferno::ActivationMode::Exact, 8192));
+        document = long_prompt(engine, longest);
+        exact    = score_all(engine, document, cases);
+    }
+    const ninferno::ActivationMode mode = probe_activations();
+    // One call (chunk 8192) and the cut runs, each over its own cases.
+    std::vector<std::vector<float>> whole;
+    std::vector<std::vector<float>> cut(cases.size());
+    {
+        ninferno::Engine engine(scorer_options(mode, 8192));
+        whole = score_all(engine, document, cases);
+    }
+    for (const std::uint32_t base : {1024U, 4096U}) {
+        std::vector<Case> subset;
+        std::vector<std::size_t> index;
+        for (std::size_t i = 0; i < cases.size(); ++i) {
+            if (cases[i].base == base) {
+                subset.push_back(cases[i]);
+                index.push_back(i);
+            }
+        }
+        if (subset.empty()) { continue; }
+        ninferno::Engine engine(scorer_options(mode, base));
+        const auto scored = score_all(engine, document, subset);
+        for (std::size_t j = 0; j < subset.size(); ++j) { cut[index[j]] = scored[j]; }
+    }
+
+    // Targets 1..base are computed by the first call of the cut run (row t - 1 predicts target t);
+    // targets base + 1 .. base + width - 1 by its remainder call (its last row predicts no target
+    // of the prefix, so a width-w remainder scores w - 1 rows).
+    struct Sums {
+        double body = 0, tail = 0, tail_max = 0;
+        std::size_t body_n = 0, tail_n = 0;
+    };
+    const auto add = [&](Sums& s, const std::vector<float>& got, const std::vector<float>& ref,
+                         const Case& c) {
+        for (std::size_t t = 1; t <= got.size(); ++t) {
+            const double e = std::abs(static_cast<double>(got[t - 1]) - ref[t - 1]);
+            if (t <= c.base) {
+                s.body += e;
+                ++s.body_n;
+            } else {
+                s.tail += e;
+                ++s.tail_n;
+                s.tail_max = std::max(s.tail_max, e);
+            }
+        }
+    };
+    std::map<std::string, Sums> pooled;
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        const Case& c = cases[i];
+        const std::pair<std::string, const std::vector<float>*> runs[] = {{"one call", &whole[i]},
+                                                                          {"cut", &cut[i]}};
+        for (const auto& [name, got] : runs) {
+            Sums s;
+            add(s, *got, exact[i], c);
+            add(pooled[name], *got, exact[i], c);
+            const bool equal = *got == exact[i];
+            nlohmann::ordered_json line = {
+                {"phase", "tails"},
+                {"check", name + " " + std::to_string(c.base) + " + " + std::to_string(c.width)},
+                {"body_mean_error", s.body / std::max<std::size_t>(1, s.body_n)},
+                {"tail_mean_error", s.tail / std::max<std::size_t>(1, s.tail_n)},
+                {"tail_max_error", s.tail_max}};
+            if (mode == ninferno::ActivationMode::Exact) {
+                line["contract"] = "B";
+                line["result"]   = equal ? "identical" : "BUG: exact scores moved with the cut";
+                if (!equal) { ++report.bugs; }
+            }
+            report.line(std::move(line));
+        }
+    }
+    if (mode == ninferno::ActivationMode::Exact) { return; }
+    for (const auto& [name, s] : pooled) {
+        const double body  = s.body / std::max<std::size_t>(1, s.body_n);
+        const double tail  = s.tail / std::max<std::size_t>(1, s.tail_n);
+        const double bound = std::max(kTailErrorRatio * body, kTailErrorFloor);
+        const bool ok      = tail <= bound;
+        if (!ok) { ++report.bugs; }
+        report.line({{"phase", "tails"},
+                     {"check", name + " pooled over the widths"},
+                     {"body_mean_error", body},
+                     {"tail_mean_error", tail},
+                     {"tail_targets", s.tail_n},
+                     {"bound", bound},
+                     {"result", ok ? "within the fast mode's error" : "BUG: remainder rows lose accuracy"}});
+    }
+}
+
 // speed (explicit only): decode throughput of C concurrent greedy requests (NINFERNO_DET_SPEED_C,
 // default 1,2,4,8; NINFERNO_DET_SPEED_REPEATS, default 3; NINFERNO_DET_TOKENS per request), cache
 // off, prompts as in the batch phase. Wall time from submission to the last result, one warm batch
@@ -1813,6 +1964,7 @@ int main() {
         if (probe.on("specoff")) { phase_specoff(probe, report); }
         if (probe.on("twins")) { phase_twins(probe, report); }
         if (probe.on("chunks")) { phase_chunks(probe, report); }
+        if (probe.on("tails")) { phase_tails(probe, report); }
         if (probe.on("pollute")) { phase_pollute(probe, report); }
         if (probe.on("fullpool")) { phase_fullpool(probe, report); }
         if (probe.on("hosttier")) { phase_hosttier(probe, report); }
