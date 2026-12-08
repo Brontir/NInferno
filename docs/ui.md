@@ -20,15 +20,21 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
 
 1. Open **Find** and search for the model (for Qwen4: `Qwen4-35B-A3B`), then pick its repository
    on the left (unsloth's `-GGUF` repositories hold the quantizations measured here).
-2. The table on the right lists the repository's quantizations with their size and the context,
-   concurrency and speed each leaves on your GPU. **★** marks the largest quantization that fits
-   this card at the context and the number of parallel requests you ask for (✓: already
-   downloaded); one that does not fit says so. Set those two first: the pick follows them. For
-   Qwen4 on a 16 GB card, ★ marks `UD-IQ2_S` (0.1.0-beta.3's plan on an idle RTX 4070 Ti SUPER
-   under Linux: about 78K tokens of context at one request; `UD-IQ2_M` would keep about 31K). The
-   quant measured on 16 GB cards is `UD-IQ2_XXS`: about 137K by the same plan, 185K at a real
-   start, and the only one of them with a measured speculation pair. Choose it for the measured
-   speed, as the [README's table](../README.md#qwen4-35b-a3b) says, or keep ★ for two more bits.
+2. The table on the right lists the repository's quantizations: size, **On disk** (✓: already
+   downloaded), **Fits** at the context × requests you ask for (yes, tight, no), the quality loss
+   (the plan's KLD estimate, once that quantization is planned on its own), and the context and
+   speed each leaves on your GPU. **★** marks the largest quantization that fits this card at the
+   context and the number of parallel requests you ask for; the one selected at first is the one
+   already on disk, else the ★ one. Set those two first: the pick follows them. The rows come at
+   once from the page's own plan, marked as a first estimate, and `ninferno-serve`'s plan (tens of
+   seconds for a whole table) replaces it when it answers; every plan is kept for the session.
+   An image projector (`mmproj-*.gguf`) is one line under the table, not a row: the start
+   downloads it with the model when it needs it. For Qwen4 on a 16 GB card, ★ marks `UD-IQ2_S`
+   (0.1.0-beta.3's plan on an idle RTX 4070 Ti SUPER under Linux: about 78K tokens of context at
+   one request; `UD-IQ2_M` would keep about 31K). The quant measured on 16 GB cards is
+   `UD-IQ2_XXS`: about 137K by the same plan, 185K at a real start, and the only one of them with
+   a measured speculation pair. Choose it for the measured speed, as the
+   [README's table](../README.md#qwen4-35b-a3b) says, or keep ★ for two more bits.
 3. Leave the generation speed-up (speculation) on **Auto**, and **Activations** on Auto, then
    **Download**. **Downloads** shows the progress.
 4. The model then appears under **My models**: **Run** it. The first start converts it once; after
@@ -47,7 +53,13 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
 ## What the page does
 
 - **GPUs:** each card's memory, load, temperature and power, and the models running on it.
-- **My models:** the models downloaded or converted on this machine, ready to start. "Model from
+- **My models:** the models downloaded or converted on this machine, ready to start, with their
+  family (Qwen3.8, gpt-oss, Gemma 4: the name, not the engine's architecture id) and marks: the eye
+  takes images, ⚡ has a speed-up drafter (answers come faster, the text is the same). A model's
+  **original** is the downloaded source files kept beside the converted model: it runs without
+  them, and deleting them (per model, or **Delete originals…** for all) frees that space after a
+  confirmation naming the size and the file count; if an engine update needs a new conversion,
+  its start downloads them again. "Model from
   disk" starts a GGUF file or a Hugging Face checkpoint folder already on this machine (converted
   on the first start), after the converter's rule set says the engine runs it. A converted hub
   model whose branch has moved on the hub since (its download removed or still in the cache) is
@@ -60,14 +72,21 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
     model starts on the old one once more and the update ends, saying why; nothing is retried.
   - **Later:** ask again at the next new commit.
 
-  The hub is asked directly, at most hourly per model, never with `--offline`. At start the page also lists the catalog's repositories on Hugging Face (their
-  files, sizes and GGUF headers), unless `--offline`.
+  The hub is asked directly, at most hourly per model, never with `--offline`. At start the page
+  also lists the catalog's repositories on Hugging Face (their files, sizes and GGUF headers),
+  unless `--offline`.
 - **Find:** Hugging Face search by downloads, likes, update or trend, with a mark for what
   NInferno runs (the converter's rule set, [weight conversion](weight-conversion.md): runs, a
-  drafter, needs a token, or not supported with the reason); a line for the Hugging Face token
-  gated repositories need (shown by account; saved where `hf auth login` keeps it, and one that
-  login saved is used as it is; a token from `$HF_TOKEN` is changed there); each repository's quantizations with their size and the context, concurrency and
-  speed they leave on your GPU. The speeds are the engine's estimates from the card's and the
+  drafter, needs a token, or not supported with the reason). The list shows as soon as the hub
+  answers; the catalog's marks (★, "tested") follow when it is planned for the GPU, and that plan
+  is kept on disk (`<hub cache>/ninferno-ui/catalog-plan-*.json`, by GPU and version) so the next
+  start shows it at once. Open models need no token. A gated repository (its owner requires
+  accepting the license on Hugging Face and a read token, or the hub answered 401/403) shows what
+  it needs where it is picked: the license page, a field for a read token (saved where
+  `hf auth login` keeps it, and one that login saved is used as it is; a token from `$HF_TOKEN` is
+  changed there) and, where unsloth publishes an open copy, a button to open it. Each
+  repository's quantizations come with their size and the context, concurrency and speed they
+  leave on your GPU. The speeds are the engine's estimates from the card's and the
   model's facts ([Configuration choice](maintainer/configuration-choice.md)), not measurements.
   Under the pick, "Engine's choice" says which KV cache, activations and state a start would take
   when you leave them automatic, and "What another value would change" lists, for every other
@@ -82,15 +101,19 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
   plan on an RTX 4070 Ti SUPER); UD-IQ2_XXS, the quant measured there, gave 185K at a real start.
   Type a longer context and the pick moves down. Its speed-up is the model's
   own MTP block: nothing more to download.
-- **Downloads:** progress of every download and conversion.
+- **Downloads:** progress of every download and conversion, the download folder and the free
+  space there; with nothing running, the models downloaded last.
 - **Start:** a model with the measured speculation and its precision (exact output or the
   faster default), then a chat window on it, or its OpenAI-compatible address for other apps
   (`http://127.0.0.1:PORT/v1`, the port on the model's line in its GPU card).
 - **Activations** (under the pick, with the KV cache): the precision of the inputs the matrix
-  multiplies take. **Auto** is the engine's choice; **16-bit** (`--activations exact`) is the
-  closest to the original model and reads prompts slowest; **mixed (fast)**, the usual default,
-  takes 8 bits on wide calls (prompt reading, speculative checks) and 16 when generating; **8-bit
-  everywhere** is for Qwen models only.
+  multiplies take. **Auto** (recommended) is the engine's choice; **16-bit** (`--activations
+  exact`) is the closest to the original model and reads prompts slowest; **mixed (fast)**, the
+  usual default, takes 8 bits on wide calls (prompt reading, speculative checks) and 16 when
+  generating; **8-bit everywhere** is the fastest, slightly less accurate, for Qwen models only.
+  The KV cache's values say the same under the buttons: BF16 exact but the most memory, INT8 and
+  FP8 half the memory (about twice the context) with answers almost unchanged, NVFP4 a quarter
+  (long texts lose some accuracy), K8V4 about 40 % of BF16.
 - **Log:** the **Log** button on a model's line in its GPU card shows its start and serving log
   (the last 2,000 lines, kept in memory: there is no log file, on Linux or Windows, and it is gone
   when `ninferno-ui` exits). For a log file, start the model with `ninferno-serve` yourself and
@@ -99,19 +122,25 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
   network, run the page with `--listen 0.0.0.0` (it then requires its access key, see Options) and
   call `http://HOST:8090/chat/ID/v1/chat/completions` (and `/v1/models`) with
   `Authorization: Bearer KEY`, the page's key. A page listening beyond loopback starts its models
-  with `--remote-media off`: they take images and documents inline only, never by URL. Set `NINFERNO_API_KEY` for `ninferno-ui` as well to
-  make the models themselves ask for a key. Only chat completions and the model list pass through
+  with `--remote-media off`: they take images and documents inline only, never by URL. Set
+  `NINFERNO_API_KEY` for `ninferno-ui` as well to make the models themselves ask for a key. Only chat completions and the model list pass through
   the page. For the whole API on the LAN, start the model yourself:
   `ninferno-serve ... --max-concurrency N --host 0.0.0.0 --api-key-file FILE` (`--max-concurrency`
   is 1 unless set: without it, users wait in turn).
-- **Calibrate (⚙):** measures speculation for a converted model on the chosen GPU
-  (`ninferno-serve spec-tune`, about two minutes; a Gemma 4 model needs `ninferno-gemma4` from a
-  source build, and the page says so without it) and writes `<model>.ninferno.spec_profile.json` beside
-  it. A measurement of your machine is never used by itself: the page's Start does not use it,
-  and a start names it (`--spec-profile`) only when it asks for it (`POST /api/launch` with
-  `"spec_profile": true`). Asked for, a tune that does not serve on that GPU (made for another
-  artifact, GPU class or drafters) refuses the start: the UI answers with the reason, or, on a GPU
-  whose class it cannot name (a MIG slice), `ninferno-serve` refuses to start and its log says why.
+- **Calibrate speed-up…** (My models): measures how much the drafter speeds the converted model
+  up on the chosen GPU (`ninferno-serve spec-tune`, a 120 s measurement plus the model's loads:
+  about 2-4 minutes; a Gemma 4 model needs `ninferno-gemma4` from a source build, and the page
+  says so without it). A dialog says what it does, how long it takes and that the GPU is busy
+  meanwhile; nothing starts without a yes. The model's row then shows the step, the elapsed time
+  against the estimate, and **Stop** (the job ends; the calibration before it stays, as the new
+  one is written only at its end). It ends with the result ("speed-up ×1.70 → ×1.92, saved; used
+  by the next start") or the error. The result is `<model>.ninferno.spec_profile.json` beside the
+  model, and the page's next start of it names it (`POST /api/launch` with `"use_tune": true`)
+  where it serves on that GPU; one made for another artifact, GPU class or drafters is left out
+  and the start's log says why. A start through the API uses it only when it asks
+  (`"spec_profile": true`, which refuses the start where it does not serve, or `"use_tune"`).
+- **Polling:** the page asks for the GPUs' and the jobs' state every second while a job runs (a
+  start, a download, a calibration), every 5 seconds otherwise, and not at all in a hidden tab.
 
 ## Options
 

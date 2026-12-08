@@ -26,6 +26,7 @@ const NAMES = ["parseCtxText", "planTok", "ctxInput", "ctxNoteText", "planSpecOf
                "gateTexts", "decidedOnText", "decidedChunkText", "decidedText", "bandText", "answerText", "qualityText", "GATE_CODES", "GATE_OPENS", "QUALITY_AUTHORITIES", "GEN_LABELS", "PREFILL_WHY",
                "REASON_CODES", "UNSUPPORTED_CODES", "RULE_TIERS", "SPEC_BASES", "picksFirst", "firstStartOf"];
 NAMES.push("hostRamOf"); // #1373
+NAMES.push("modelFamily", "pollDelay", "splitProjectors", "defaultQuantOf", "gatedOf", "fitWordOf"); // owner's review 08.12
 const ctx = vm.createContext({});
 vm.runInContext(html.slice(from, to) + `\n;globalThis.H = {${NAMES.join(", ")}};`, ctx);
 const H = ctx.H;
@@ -738,6 +739,57 @@ for (const lang of ["en", "ru", "uk"]) {
     assert.ok(T.en.hostTableShort && T.ru.hostTableShort && T.uk.hostTableShort,
               "words for hostTableShort");
     ++checks;
+}
+
+// ---- the owner's review (08.12): families, polling, projectors, the default pick, gated ----
+{
+  // The family a person knows, not the engine's architecture id (qwen3_5 serves 3.5 to 3.8).
+  eq(H.modelFamily("Qwen3.8-27B Qwen3.8-27B-UD-Q4_K_XL.qwen3_5_gguf.ninferno", "qwen3_5"), "Qwen3.8", "Qwen3.8, not qwen3_5");
+  eq(H.modelFamily("Qwen3.5-9B-MTP", "qwen3_5"), "Qwen3.5", "Qwen3.5");
+  eq(H.modelFamily("Qwen3.6-35B-A3B", "qwen3_5moe"), "Qwen3.6", "Qwen3.6 MoE");
+  eq(H.modelFamily("gpt-oss-20b", "moedecoder"), "gpt-oss", "gpt-oss, not moedecoder");
+  eq(H.modelFamily("gemma-4-26B-A4B-it", "gemma4"), "Gemma 4", "Gemma 4");
+  eq(H.modelFamily("my-own-model", "mixtral"), "mixtral", "an unknown name keeps the architecture");
+  eq(H.modelFamily("", ""), "", "nothing known: empty");
+  // Polling: 1 s while a job runs, 5 s idle (a serving model is not a job), none hidden.
+  eq(H.pollDelay([], false, null), 5000, "idle: 5 s");
+  eq(H.pollDelay([{state: "ready"}], false, null), 5000, "a model that serves: 5 s");
+  eq(H.pollDelay([{state: "ready"}, {state: "running"}], false, null), 1000, "a download or a calibration: 1 s");
+  eq(H.pollDelay([{state: "starting"}], false, null), 1000, "a start: 1 s");
+  eq(H.pollDelay([], false, {job: 3, job_state: "running"}), 1000, "an update under way: 1 s");
+  eq(H.pollDelay([{state: "running"}], true, null), null, "a hidden tab: no polling");
+  // Projectors leave the rows: one line names the smallest.
+  const qs = [{quant: "Q4_K_M", size_gib: 5}, {quant: "mmproj-F32.gguf", drafter: true, size_gib: 1.7, files: ["mmproj-F32.gguf"]},
+              {quant: "mmproj-F16.gguf", drafter: true, size_gib: 0.9, files: ["mmproj-F16.gguf"]}, {quant: "Q8_0", size_gib: 9}];
+  const sp = H.splitProjectors(qs);
+  eq(sp.rows.map(x => x.quant), ["Q4_K_M", "Q8_0"], "the projectors are not rows");
+  eq([sp.projector.quant, sp.projectors], ["mmproj-F16.gguf", 2], "the line names the smallest projector");
+  eq(H.splitProjectors([{quant: "Q4_K_M"}]).projector, null, "no projector: no line");
+  // The default pick: on disk first, then the plan's ★, then the listing's; never the largest.
+  const rows = [{quant: "Q3", size_gib: 3}, {quant: "Q4", size_gib: 4, recommended: true}, {quant: "Q8", size_gib: 8}];
+  eq(H.defaultQuantOf(rows, x => x.quant === "Q3", x => x.quant === "Q4").quant, "Q3", "on disk first");
+  eq(H.defaultQuantOf(rows, x => x.quant !== "Q4", () => false).quant, "Q8", "the largest of those on disk");
+  eq(H.defaultQuantOf(rows, () => false, x => x.quant === "Q4").quant, "Q4", "else the plan's pick");
+  eq(H.defaultQuantOf(rows, () => false, () => false).quant, "Q4", "else the listing's recommended one");
+  eq(H.defaultQuantOf([{quant: "Q3"}, {quant: "Q8"}], () => false, () => false), null, "never merely the largest");
+  // Gated: the hub's word or a 401 / 403 answer.
+  ok(H.gatedOf({support: "token"}, ""), "the hub says gated");
+  ok(H.gatedOf(null, "HTTP 401 Unauthorized"), "a 401 answer");
+  ok(H.gatedOf({support: "full"}, "403: access to model google/x is restricted"), "a 403 answer");
+  ok(!H.gatedOf({support: "full"}, "HTTP 404"), "a missing repository is not gated");
+  eq([H.fitWordOf("full").word, H.fitWordOf("tight").word, H.fitWordOf("desk").word, H.fitWordOf("no").word, H.fitWordOf("unknown").word],
+     ["fitYes", "fitTight", "fitTight", "fitNo", "fitUnk"], "the fit column's words");
+  // Every new word in English and Russian, whole.
+  for (const k of ["familyCol", "legSpec", "specIcon", "tuneBtn", "tuneTitle", "tuneBody1", "tuneBody2", "tuneBody3", "tuneRunning",
+                   "tuneDoneFrom", "tuneDone", "tuneStopped", "tuneFailed", "origTip", "delOrigOne", "delOrigAll", "delOrigWhat",
+                   "delOrigGo", "hfOpen", "gatedHead", "gatedCopy", "colDisk", "colFits", "colQuality", "projLine", "dlFolder",
+                   "dlNone", "dlRecent", "kvx_auto", "kvx_bf16", "kvx_int8", "kvx_fp8", "kvx_nvfp4", "kvx_k8v4", "actx_auto",
+                   "actx_exact", "actx_fast", "actx_int8", "specChipTip", "fitYes", "fitTight", "fitNo"]) {
+    ok(typeof T.en[k] === "string" && typeof T.ru[k] === "string", "words for " + k);
+    ok(cyr(T.ru[k]) || /^[?✓]$/.test(T.ru[k]), "Russian words for " + k);
+  }
+  whole(EN("tuneDoneFrom", {a: "1.70", b: "1.92"}), "the calibration's result");
+  whole(RU("delOrigOne", {repo: "org/m", files: 3, gib: "16.4"}), "the originals' confirmation");
 }
 
 // Every gate code the server sends (choice.h ClosedGate) has words here.

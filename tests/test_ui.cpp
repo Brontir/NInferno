@@ -23,10 +23,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <thread>
@@ -337,6 +340,31 @@ void test_launch() {
         check(named(unasked).empty() && unasked.notes.size() == 1 &&
                   unasked.notes[0].find("\"spec_profile\": true") != std::string::npos,
               "a tune that would serve is not named by itself: a note says how a start asks");
+        // The page's starts (use_tune): the calibration the user asked for, where it serves on
+        // this GPU; one of another GPU class is left out with the reason, never a refusal.
+        {
+            LaunchRequest page = local;
+            page.use_tune      = true;
+            const auto used    = make_launch(options, page, &rtx5090);
+            check(same_path(named(used), ninferno::utf8_path(tune)) && used.notes.size() == 1 &&
+                      used.notes[0].find("is used for this start") != std::string::npos,
+                  "use_tune: a calibration that serves on this GPU is named");
+            GpuStat elsewhere = rtx5090;
+            elsewhere.sms     = 188;
+            const auto left   = make_launch(options, page, &elsewhere);
+            check(named(left).empty() && left.notes.size() == 1 &&
+                      left.notes[0].find("another") != std::string::npos,
+                  "use_tune: a calibration of another GPU class is left out, the log says why");
+            // A GPU whose class NVML does not name (a MIG slice: no SM count; none known): the
+            // server would refuse a tune of another class, so the page's start leaves it out.
+            GpuStat mig        = rtx5090;
+            mig.sms            = 0;
+            const auto sliced  = make_launch(options, page, &mig);
+            const auto unknown = make_launch(options, page, nullptr);
+            check(named(sliced).empty() && named(unknown).empty() && sliced.notes.size() == 1 &&
+                      sliced.notes[0].find("not known here") != std::string::npos,
+                  "use_tune: on a GPU whose class is not known here, the calibration is left out");
+        }
         local.spec_profile = true;
         const auto asked   = make_launch(options, local, &rtx5090);
         check(same_path(named(asked), ninferno::utf8_path(tune)) && asked.notes.empty(),
@@ -430,8 +458,9 @@ void test_launch() {
             options, {.artifact = ninferno::utf8_path(artifact), .engine = "qwen3_5", .gpu = 0});
         check(qwen.argv.size() >= 3 && same_path(qwen.argv[0], options.serve_binary.string()) &&
                   qwen.argv[1] == "spec-tune" && qwen.argv[2] == ninferno::utf8_path(artifact) &&
-                  qwen.kind == "tune",
-              "tune: ninferno-serve spec-tune");
+                  qwen.kind == "tune" && qwen.artifact == ninferno::utf8_path(artifact) &&
+                  qwen.model == "ninferno_ui_test.ninferno",
+              "tune: ninferno-serve spec-tune, the full artifact path kept for the page's row");
         // Gemma 4's tune needs ninferno-gemma4 beside ninferno-serve (a source build); without it
         // the request is refused with the reason, not started.
         try {
@@ -1938,6 +1967,155 @@ void test_hub_plan_via_serve() {
 }
 #endif
 
+#ifndef _WIN32
+// The first catalog's disk copy (the page's first draw, kept for the next session) serves only for
+// the catalog and token (or none) it was planned under: a new feed or a token change drops it, in
+// memory and on disk, so that /api/catalog never answers a plan of the old catalog or token.
+void test_first_catalog_disk() {
+    namespace fs = std::filesystem;
+    const TempDir scratch("ninferno_ui_first_catalog");
+    const auto& root   = scratch.path();
+    const auto feed_of = [](const std::string& id) {
+        return R"({"schema": 1, "gpus": [{"key": "RTX 4090", "match": ["RTX 4090"],
+            "memory_gib": 24, "bandwidth_gbs": 1008}], "models": [{"id": ")" +
+               id + R"(", "name": "Feed Model 9B", "params_b": 9, "sources": [{"repo":
+            "org/feed-9B-GGUF", "quant": "Q4_K_M", "format": "gguf", "bits": 4}]}]})";
+    };
+    std::mutex feed_mutex;
+    std::string feed = feed_of("feed-a");
+    httplib::Server origin;
+    origin.Get("/catalog.json", [&](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard lock(feed_mutex);
+        res.set_content(feed, "application/json");
+    });
+    const int origin_port = origin.bind_to_any_port("127.0.0.1");
+    std::thread origin_thread([&] { origin.listen_after_bind(); });
+    origin.wait_until_ready();
+
+    struct OneGpu final : GpuSource {
+        std::vector<GpuStat> snapshot() override {
+            GpuStat g;
+            g.index        = 0;
+            g.uuid         = "GPU-first-catalog";
+            g.name         = "NVIDIA GeForce RTX 4090";
+            g.memory_total = 24ULL << 30;
+            g.cc_major     = 8;
+            g.cc_minor     = 9;
+            return {g};
+        }
+
+        std::string error() const override { return {}; }
+    };
+
+    const char* names[] = {"HF_TOKEN_PATH", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"};
+    std::optional<std::string> saved[3];
+    for (int i = 0; i < 3; ++i) {
+        if (const char* v = std::getenv(names[i])) { saved[i] = v; }
+    }
+    ::setenv("HF_TOKEN_PATH", (root / "hf-token").string().c_str(), 1);
+    ::unsetenv("HF_TOKEN");
+    ::unsetenv("HUGGING_FACE_HUB_TOKEN");
+
+    UiOptions options; // online: the disk copy is kept; the feed is the only read (loopback)
+    options.serve_binary = "/bin/false";
+    options.hub_cache    = root / "hub";
+    options.version      = "ui-test"; // not a release: no update check
+    options.catalog_url  = "http://127.0.0.1:" + std::to_string(origin_port) + "/catalog.json";
+    const auto copies    = [&] {
+        std::vector<fs::path> out;
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(root / "hub" / "ninferno-ui", ec)) {
+            if (entry.path().filename().string().starts_with("catalog-plan-")) {
+                out.push_back(entry.path());
+            }
+        }
+        return out;
+    };
+    // One session: until `done` returns, with `ask` answering /api/catalog?gpu=0.
+    const auto session = [&](const std::function<void(App&, const std::function<nlohmann::json()>&,
+                                                      httplib::Client&)>& body) {
+        App app(options, std::make_unique<OneGpu>());
+        // The session's first feed read (its catalog thread) before any ask.
+        for (int i = 0; i < 1000 && app.catalog()->models().size() != 1; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        httplib::Server server;
+        app.install(server);
+        const int port = server.bind_to_any_port("127.0.0.1");
+        std::thread thread([&] { server.listen_after_bind(); });
+        server.wait_until_ready();
+        httplib::Client client("127.0.0.1", port);
+        const auto ask = [&] {
+            const auto res = client.Get("/api/catalog?gpu=0");
+            return res && res->status == 200 ? nlohmann::json::parse(res->body, nullptr, false)
+                                             : nlohmann::json();
+        };
+        body(app, ask, client);
+        server.stop();
+        thread.join();
+    };
+    const auto first_id = [](const nlohmann::json& doc) {
+        return doc.is_object() && doc.contains("models") && doc["models"].size() == 1
+                   ? doc["models"][0].value("id", std::string())
+                   : std::string();
+    };
+
+    session([&](App&, const auto& ask, httplib::Client&) {
+        const auto doc = ask();
+        check(first_id(doc) == "feed-a" && !doc.contains("from_disk") && copies().size() == 1,
+              "first catalog: planned for the feed and kept on disk");
+    });
+    session([&](App& app, const auto& ask, httplib::Client&) {
+        const auto kept = ask();
+        check(first_id(kept) == "feed-a" && kept.contains("from_disk"),
+              "first catalog: the next session's first ask answers from the disk copy");
+        {
+            std::lock_guard lock(feed_mutex);
+            feed = feed_of("feed-b");
+        }
+        check(app.refresh_catalog(), "first catalog: the new feed is read");
+        const auto fresh = ask();
+        check(first_id(fresh) == "feed-b" && !fresh.contains("from_disk"),
+              "first catalog: after a new feed, the old feed's disk copy is not served (" +
+                  first_id(fresh) + ")");
+    });
+    session([&](App&, const auto& ask, httplib::Client&) {
+        const auto kept = ask();
+        check(first_id(kept) == "feed-b" && kept.contains("from_disk"),
+              "first catalog: the disk copy of the new feed serves the next session");
+    });
+    // A token set since the copy was planned (none then): the copy is not served.
+    std::ofstream(root / "hf-token") << "hf_first_catalog_test";
+    session([&](App&, const auto& ask, httplib::Client& client) {
+        const auto doc = ask();
+        check(first_id(doc) == "feed-b" && !doc.contains("from_disk"),
+              "first catalog: a copy planned without a token is not served with one");
+        // The token removed here: what was planned under it goes, on disk too.
+        const auto set = client.Post("/api/hf", R"({"token": ""})", "application/json");
+        check(set && set->status == 200, "first catalog: the token is removed");
+        bool gone = true;
+        for (const auto& path : copies()) {
+            std::ifstream in(path);
+            gone = gone && std::string(std::istreambuf_iterator<char>(in), {}).find("token set") ==
+                               std::string::npos;
+        }
+        const auto after = ask();
+        check(gone && first_id(after) == "feed-b" && !after.contains("from_disk"),
+              "first catalog: a token change drops the copy planned under the old token");
+    });
+
+    for (int i = 0; i < 3; ++i) {
+        if (saved[i]) {
+            ::setenv(names[i], saved[i]->c_str(), 1);
+        } else {
+            ::unsetenv(names[i]);
+        }
+    }
+    origin.stop();
+    origin_thread.join();
+}
+#endif
+
 #ifdef _WIN32
 // The children of test_processes on Windows, as the /bin/sh lines print them on Linux: "prepare"
 // writes serve's lines and a download's progress and exits 3; "serve" runs until Ctrl+Break
@@ -1955,6 +2133,18 @@ int child(const std::string& mode) {
                      "  m-Q4_K_M.gguf: 42% (1.2 GB of 2.9 GB), 61 MB/s, about 1 min left"
                   << std::endl;
         return 3;
+    }
+    if (mode == "tune") {
+        std::cerr << "spec-tune plain           code      95.2 tok/s   1.00 tok/round  acc 0.000  "
+                     "identical 0/0"
+                  << std::endl;
+        std::cerr << "spec-tune dflash:7: engine refused: no drafter" << std::endl;
+        std::cerr << "spec-tune mtp:3           code     182.4 tok/s   2.10 tok/round  acc 0.700  "
+                     "identical 40/40"
+                  << std::endl;
+        std::cerr << "choice default      mtp:3           x1.920  182.4 tok/s  floor 1.10 tok/round"
+                  << std::endl;
+        return 0;
     }
     SetConsoleCtrlHandler(
         [](DWORD) -> BOOL {
@@ -2002,6 +2192,38 @@ void test_processes([[maybe_unused]] const std::string& self) {
     check(info.speculation == "registry x | default mtp:3", "serve's first speculation line noted");
     check(info.speculation_fallback == "fit fallback: x; running mtp:3",
           "serve's last speculation warning noted");
+    check(info.tune_steps == 0 && info.tune_speedup == 0, "a download is no calibration");
+
+    // A calibration (spec-tune) on its model's row: the measurement it finished last, how many,
+    // and the choice it saved.
+    {
+        LaunchSpec tune;
+        tune.kind = "tune";
+#ifdef _WIN32
+        tune.argv = {self, "--child", "tune"};
+#else
+        tune.argv = {"/bin/sh", "-c",
+                     "echo 'spec-tune plain           code      95.2 tok/s   1.00 tok/round  acc "
+                     "0.000  identical 0/0' >&2; echo 'spec-tune dflash:7: engine refused: no "
+                     "drafter' >&2; echo 'spec-tune mtp:3           code     182.4 tok/s   2.10 "
+                     "tok/round  acc 0.700  identical 40/40' >&2; echo 'choice default      mtp:3  "
+                     "         x1.920  182.4 tok/s  floor 1.10 tok/round' >&2"};
+#endif
+        const auto tid = pool.start(tune);
+        for (int i = 0; i < 100; ++i) {
+            check(pool.find(tid, info), "the calibration listed");
+            if (info.state == "failed" || info.state == "exited") { break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        check(info.state == "exited" && info.tune_steps == 3 &&
+                  info.tune_stage == "mtp:3 code 182.4 tok/s",
+              "a calibration's last measurement and its count noted");
+        check(info.tune_config == "mtp:3" && std::abs(info.tune_speedup - 1.92) < 1e-9,
+              "a calibration's saved choice noted");
+        const auto json = info.to_json();
+        check(json.value("tune_speedup", 0.0) > 1.9 && json.value("elapsed_s", -1.0) >= 0,
+              "the calibration's state reaches /api/state");
+    }
 
     LaunchSpec sleeper;
     sleeper.kind   = "serve";
@@ -2482,6 +2704,7 @@ int main(int argc, char** argv) {
     test_artifact_plan_via_serve();
     test_hub_transport_error_type();
     test_hub_plan_via_serve();
+    test_first_catalog_disk();
 #endif
     if (failures != 0) {
         std::cerr << failures << " ui check(s) failed" << std::endl;
