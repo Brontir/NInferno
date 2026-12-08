@@ -173,9 +173,9 @@ int main() {
     {
         // Every build leaves another pool: the weighing stops after two more.
         Fake f;
-        f.plain_plan    = fit(8);
-        f.head_plan     = fit(7);
-        f.head_built    = fit(6);
+        f.plain_plan        = fit(8);
+        f.head_plan         = fit(7);
+        f.head_built        = fit(6);
         Fake* p             = &f;
         std::uint32_t calls = 0;
         PoolSteps steps     = f.steps();
