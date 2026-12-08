@@ -133,7 +133,7 @@ struct FetchResult {
 inline constexpr std::int64_t kRevisionTtlSeconds   = 24 * 3600;
 inline constexpr long kRevisionTimeoutSeconds       = 3;
 inline constexpr std::int64_t kRevisionRetrySeconds = 3600;
-inline constexpr const char* kRevisionSchema      = "ninferno-hub-revision/1";
+inline constexpr const char* kRevisionSchema        = "ninferno-hub-revision/1";
 
 [[nodiscard]] inline std::filesystem::path revision_cache_dir(const std::filesystem::path& root) {
     return root / ".ninferno-revisions";
