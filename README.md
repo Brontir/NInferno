@@ -2,12 +2,13 @@
 
 **Fast LLM inference on the NVIDIA GPU you already own.**
 
-> **Public beta (0.1.0-beta.2, the newest release).** New in it: [Qwen4-35B-A3B](#qwen4-35b-a3b).
-> NInferno runs every day on the cards in our lab, but it is still a beta (the second, after
-> 0.1.0-beta.1; 0.1.0 itself is not released yet): expect rough edges on other cards and setups. If
-> something breaks or runs slower than the tables below say, please
+> **Public beta (0.1.0-beta.3, the newest release).** New in it: [Inkling-2-Mini](#inkling-2-mini)
+> with measured speeds, and [Qwen4-35B-A3B](#qwen4-35b-a3b) from the official FP8 checkpoint.
+> NInferno runs every day on the cards in our lab, but it is still a beta (the third, after
+> 0.1.0-beta.1 and beta.2; 0.1.0 itself is not released yet): expect rough edges on other cards and
+> setups. If something breaks or runs slower than the tables below say, please
 > [open an issue](https://github.com/Brontir/NInferno/issues) with `ninferno-serve --version` and
-> the startup log. [Release notes](https://github.com/Brontir/NInferno/releases/tag/v0.1.0-beta.2).
+> the startup log. [Release notes](https://github.com/Brontir/NInferno/releases/tag/v0.1.0-beta.3).
 
 NInferno is an inference server for a single NVIDIA GPU, from a GeForce RTX 20 or a V100 up to an
 RTX 5090. It ships with settings measured on real cards of each generation: which quantization fits,
@@ -211,14 +212,15 @@ The server and the local page listen on `127.0.0.1` only unless you pass `--host
 
 A place to start, by your card's memory. NInferno measures speed, not answer quality: each pick is
 a model measured on cards of that size, with its speed for one request at the default settings
-(tok/s, `--spec auto`; click for every setting measured and its command).
+(tok/s, `--spec auto`; for Qwen4 its `mtp ×3` setting on the 2026-12-07 files; click for every
+setting measured and its command).
 
 | GPU memory | Chat: a MoE model, fast answers | Code: a dense model, all its weights at work on every token² |
 |---|---|---|
 | 11-12 GB | Qwen3.5-9B `Q4_K_M`: [167](docs/performance/runs/rtx2080ti/qwen3.5-9b.md) (RTX 2080 Ti), [117](docs/performance/runs/rtx3060/qwen3.5-9b.md) (RTX 3060), [173](docs/performance/runs/rtx4070ti/qwen3.5-9b.md) (RTX 4070 Ti)¹ | Qwen3.8-27B `UD-IQ2_XXS`: [61.1](docs/performance/runs/rtx2080ti/qwen3.8-27b.md) (RTX 2080 Ti), [115](docs/performance/runs/rtx4070ti/qwen3.8-27b.md) (RTX 4070 Ti) |
-| 16 GB | Qwen4-35B-A3B `UD-IQ2_XXS`: [320](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md) (RTX 5070 Ti), [279](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md) (RTX 4070 Ti SUPER) | Qwen3.8-27B `UD-IQ3_XXS`: [130](docs/performance/runs/rtx5070ti/qwen3.8-27b.md) (RTX 5070 Ti), [57.5](docs/performance/runs/rtx4060ti/qwen3.8-27b.md) (RTX 4060 Ti) |
-| 24 GB | Qwen4-35B-A3B `UD-IQ3_XXS`: [335](docs/performance/runs/rtx4090/qwen4-35b-a3b.md) (RTX 4090), [251](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (RTX 3090) | Qwen3.8-27B `UD-Q4_K_XL`: [119](docs/performance/runs/rtx4090/qwen3.8-27b.md) (RTX 4090), [91.7](docs/performance/runs/rtx3090/qwen3.8-27b.md) (RTX 3090) |
-| 32 GB | Qwen4-35B-A3B `UD-IQ3_XXS`: [474](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (RTX 5090); `UD-Q4_K_M`: [113](docs/performance/runs/quadro-gv100/qwen4-35b-a3b.md) (Quadro GV100) | Qwen3.8-27B `UD-Q4_K_XL`: [216](docs/performance/runs/rtx5090/qwen3.8-27b.md) (RTX 5090), [61.7](docs/performance/runs/v100-32gb/qwen3.8-27b.md) (Tesla V100) |
+| 16 GB | Qwen4-35B-A3B `UD-IQ2_XXS`: [376](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md) (RTX 5070 Ti), [308](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md) (RTX 4070 Ti SUPER) | Qwen3.8-27B `UD-IQ3_XXS`: [130](docs/performance/runs/rtx5070ti/qwen3.8-27b.md) (RTX 5070 Ti), [57.5](docs/performance/runs/rtx4060ti/qwen3.8-27b.md) (RTX 4060 Ti) |
+| 24 GB | Qwen4-35B-A3B `UD-IQ3_XXS`: [377](docs/performance/runs/rtx4090/qwen4-35b-a3b.md) (RTX 4090), [279](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (RTX 3090) | Qwen3.8-27B `UD-Q4_K_XL`: [119](docs/performance/runs/rtx4090/qwen3.8-27b.md) (RTX 4090), [91.7](docs/performance/runs/rtx3090/qwen3.8-27b.md) (RTX 3090) |
+| 32 GB | Qwen4-35B-A3B `UD-IQ3_XXS`: [535](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (RTX 5090); `UD-Q4_K_M`: [113](docs/performance/runs/quadro-gv100/qwen4-35b-a3b.md) (Quadro GV100) | Qwen3.8-27B `UD-Q4_K_XL`: [216](docs/performance/runs/rtx5090/qwen3.8-27b.md) (RTX 5090), [61.7](docs/performance/runs/v100-32gb/qwen3.8-27b.md) (Tesla V100) |
 
 ¹ A dense 9B model: no MoE model was measured on an 11-12 GB card.
 
@@ -231,8 +233,8 @@ a model measured on cards of that size, with its speed for one request at the de
   [measured](docs/maintainer/decisions.md#50-speculation-gains-are-weighted-by-our-benchmark-task-mix-2610-2710)).
 - **Fewer bits fit a larger model on a small card** but cost some accuracy: on 11-16 GB the picks
   are 2- and 3-bit files. The other way is a smaller model at 4 bits, as the 11-12 GB chat pick.
-- **`auto` is not always the fastest.** On the RTX 4090, Qwen3.8-27B ran 135 tok/s with
-  `--spec dflash2 --draft-tokens 7` against 119 with `auto`; each linked page lists every setting.
+- **`auto` is not always the fastest for your workload:** each linked page lists every setting
+  measured (one request, several, decode after a long prompt), with the command for each.
 - **Qwen4 also wants 32 GB of system RAM** for its engram table ([Qwen4](#qwen4-35b-a3b)).
 - **More models:** Gemma 4, gpt-oss, Nemotron 3.5 and Muse Glimmer are measured too; your GPU's
   [page](docs/performance/README.md) lists every model measured on it.
@@ -309,8 +311,10 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   The GGUF quants from `UD-Q6_K` on and NInferno's own
   conversions of the FP8 checkpoint keep a 21.8 GB table: 48 GB of RAM or more
   ([weight conversion](docs/weight-conversion.md)).
-  In 0.1.0-beta.2 a start from the official `Qwen/Qwen4-35B-A3B-FP8` checkpoint converts but then
-  stops on its tokenizer ([#1391](https://github.com/Brontir/NInferno/issues/1391)); use the GGUF until the next update.
+  A start from the official `Qwen/Qwen4-35B-A3B-FP8` checkpoint converts it and answers since
+  0.1.0-beta.3 ([#1391](https://github.com/Brontir/NInferno/issues/1391),
+  [#1392](https://github.com/Brontir/NInferno/pull/1392)); its speed and quality are not measured
+  yet, so the GGUF quants above remain the measured choice.
 - **Speculation:** leave it at the default, `--spec auto`. It runs the model's own MTP block with the
   ranked draft head, from pairs measured for both file versions: `UD-IQ3_XXS` on the RTX 3090, 4090
   and 5090, and, for the new files, `UD-IQ2_XXS` on the RTX 4070 Ti SUPER and 5070 Ti. Other quants
@@ -345,22 +349,26 @@ context it got (`plan | ...`). Check your own
 card without loading anything: add `--plan --no-load` (and `--plan-device "RTX 4090"` for another
 card, [names](docs/serving.md#start-the-server)).
 
-Measured on short chats, tok/s over all requests, `--spec auto` (plain decoding in brackets);
-`UD-IQ3_XXS` on the 24-32 GB cards, `UD-IQ2_XXS` on the 16 GB cards, and `UD-Q4_K_M` (the 32 GB pick) on
-the RTX 5090 and 3090:
+Measured on short chats, tok/s over all requests, at the `mtp ×3` setting `auto` runs on the
+2026-12-07 files (plain decoding in brackets); `UD-IQ3_XXS` on the 24-32 GB cards, `UD-IQ2_XXS` on
+the 16 GB cards, and `UD-Q4_K_M` (the 32 GB pick) on the RTX 5090 and 3090. Each number links its run
+page, and the table is generated from the same data:
 
+<!-- perf-qwen4:begin -->
 | GPU | Quant | 1 request | 4 requests | 8 requests |
 |---|---|---:|---:|---:|
-| RTX 5090 | `UD-Q4_K_M` | 455 (314) | 997 (800) | 1,229 (1,048) |
-| RTX 5090 | `UD-IQ3_XXS` | 474 (334) | 1,017 (862) | 1,313 (1,099) |
-| RTX 4090 | `UD-IQ3_XXS` | 335 (216) | 726 (576) | 928 (760) |
-| RTX 3090 | `UD-IQ3_XXS` | 251 (170) | 489 (423) | 625 (512) |
-| RTX 3090 | `UD-Q4_K_M` | 243 (161) | 404³ (407) | 502³ (507) |
-| RTX 5070 Ti (16 GB) | `UD-IQ2_XXS` | 320 (241) | 657 (588) | 766 (697) |
-| RTX 4070 Ti SUPER (16 GB) | `UD-IQ2_XXS` | 279 (188) | 559 (466) | 694 (590) |
+| RTX 5090 | `UD-Q4_K_M` | [505](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (315) | [992](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (808) | [1,235](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (1,052) |
+| RTX 5090 | `UD-IQ3_XXS` | [535](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (334) | [1,039](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (868) | [1,328](docs/performance/runs/rtx5090/qwen4-35b-a3b.md) (1,102) |
+| RTX 4090 | `UD-IQ3_XXS` | [377](docs/performance/runs/rtx4090/qwen4-35b-a3b.md) (218) | [775](docs/performance/runs/rtx4090/qwen4-35b-a3b.md) (588) | [992](docs/performance/runs/rtx4090/qwen4-35b-a3b.md) (763) |
+| RTX 3090 | `UD-IQ3_XXS` | [279](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (177) | [528](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (425) | [646](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (516) |
+| RTX 3090 | `UD-Q4_K_M` | [273](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (167) | [503](docs/performance/runs/rtx3090/qwen4-35b-a3b.md) (417) | 511³ |
+| RTX 5070 Ti (16 GB) | `UD-IQ2_XXS` | [376](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md) (243) | [614](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md) (578) | [782](docs/performance/runs/rtx5070ti/qwen4-35b-a3b.md) (698) |
+| RTX 4070 Ti SUPER (16 GB) | `UD-IQ2_XXS` | [308](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md) (190) | [585](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md) (466) | [714](docs/performance/runs/rtx4070tisuper/qwen4-35b-a3b.md) (591) |
+<!-- perf-qwen4:end -->
 
-³ At 4 and 8 requests `auto` decodes plain on the RTX 3090 with `UD-Q4_K_M` (the pool rule,
-[#1389](https://github.com/Brontir/NInferno/issues/1389)), so both numbers are plain decoding.
+³ At 8 requests `auto` decodes plain on the RTX 3090 with `UD-Q4_K_M` (the pool rule,
+[#1389](https://github.com/Brontir/NInferno/issues/1389)): no `mtp ×3` row was measured there, so
+the number is plain decoding.
 
 For comparison, llama.cpp on the RTX 3090 with the same `UD-IQ3_XXS` file: 129 tok/s plain, 92-172
 with MTP.
@@ -464,12 +472,14 @@ It needs `openssl`, and `curl` for its downloads
 `NINFERNO_ARCHIVE` downloads nothing).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh
+curl -fsSL https://ninferno.brontir.com/releases/latest/download/install.sh | sh
 ```
 
 The installer checks your GPUs, then installs only what the release manifest names, and only with a
 valid signature of the release key it carries ([how releases are signed](tools/release/server/README.md#signing)).
-To read it before running it, download [`install.sh`](tools/release/install.sh) and run it with `sh`. It unpacks the release into
+The one-liner takes the newest release's own `install.sh` from the release server (the file its
+signed manifest lists with its SHA-256), not the development branch's copy.
+To read it before running it, download it from that address and run it with `sh`. It unpacks the release into
 `~/.local/share/ninferno` and links the commands into `~/.local/bin`; `NINFERNO_HOME` and
 `NINFERNO_BIN` change those (the commands directory is remembered: later updates, rollbacks and
 the uninstall use it without `NINFERNO_BIN` set again), `NINFERNO_UPDATE_URL` names another
@@ -500,7 +510,7 @@ build of your own is not installed this way. The commands it links:
 
 `ninferno-serve --version` prints the installed version.
 
-To remove it, run the installer with `--uninstall` (`curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh -s -- --uninstall`;
+To remove it, run the installer with `--uninstall` (`curl -fsSL https://ninferno.brontir.com/releases/latest/download/install.sh | sh -s -- --uninstall`;
 it asks first unless `--yes` is added). It removes the releases and the command links it made;
 downloaded and converted models (the Hugging Face cache, `~/.cache/ninferno/converted`) and the
 Hugging Face token stay. `--help` lists the options.
@@ -533,7 +543,9 @@ ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
 
 `UD-Q4_K_M` is the quant measured for this model on 24 and 32 GB cards. `--with-drafters` always
 fetches its separate DFlash drafter (0.77 GB), which its measured settings use; without the flag the
-drafter is fetched only when the automatic choice drafts with it on your GPU. Qwen's DFlash and
+drafter is fetched when the speculation on your GPU rests on it: the automatic choice drafts with it,
+or the setting measured for your card was tuned with it attached (the log names the drafter, its
+size and measured speed-up first). `--drafter-download off` never fetches one. Qwen's DFlash and
 DFlash2 drafters are built into the converted model, so a first start that attaches one converts
 the model a second time (`converting ... again with its companion drafters` in the log); later
 starts reuse it. A model whose drafter

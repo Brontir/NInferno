@@ -7,7 +7,8 @@ the [local page](ui.md) or serve one straight from its Hugging Face checkpoint.
 
 | Document | Purpose |
 |---|---|
-| [Release notes 0.1.0-beta.2](https://github.com/Brontir/NInferno/releases/tag/v0.1.0-beta.2) | **the newest release**: Qwen4-35B-A3B, faster speculation at several requests, how to update |
+| [Release notes 0.1.0-beta.3](release-notes/v0.1.0-beta.3.md) | **the newest release**: Inkling-2-Mini measured, Qwen4-35B-A3B from the official FP8 checkpoint, speculation under load on Turing and Volta, how to update |
+| [Release notes 0.1.0-beta.2](release-notes/v0.1.0-beta.2.md) | Qwen4-35B-A3B, faster speculation at several requests |
 | [Release notes 0.1.0-beta.1](release-notes/v0.1.0-beta.1.md) | the first public beta: what is in it, how to install, known limitations, how to report a problem |
 | [0.1.0: what to know](release-notes/v0.1.0.md) | not a release yet: the running notes of the 0.1.0 line (its betas and the 0.1.0 release to come), what changed and what to expect if you come from another server |
 | [Performance](performance/README.md) | measured prefill and decode speed for every GPU × model, with a page per GPU, per model and per GPU × model |

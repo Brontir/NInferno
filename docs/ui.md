@@ -24,10 +24,11 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
    concurrency and speed each leaves on your GPU. **★** marks the largest quantization that fits
    this card at the context and the number of parallel requests you ask for (✓: already
    downloaded); one that does not fit says so. Set those two first: the pick follows them. For
-   Qwen4 on a 16 GB card, ★ marks `UD-IQ2_M`, but its real start keeps only about 8K of context
-   with speculation on (the plan over-counts its room,
-   [#1386](https://github.com/Brontir/NInferno/issues/1386)): choose `UD-IQ2_XXS` there (about
-   185K), as the [README's table](../README.md#qwen4-35b-a3b) says.
+   Qwen4 on a 16 GB card, ★ marks `UD-IQ2_S` (0.1.0-beta.3's plan on an idle RTX 4070 Ti SUPER
+   under Linux: about 78K tokens of context at one request; `UD-IQ2_M` would keep about 31K). The
+   quant measured on 16 GB cards is `UD-IQ2_XXS`: about 137K by the same plan, 185K at a real
+   start, and the only one of them with a measured speculation pair. Choose it for the measured
+   speed, as the [README's table](../README.md#qwen4-35b-a3b) says, or keep ★ for two more bits.
 3. Leave the generation speed-up (speculation) on **Auto**, and **Activations** on Auto, then
    **Download**. **Downloads** shows the progress.
 4. The model then appears under **My models**: **Run** it. The first start converts it once; after
@@ -59,7 +60,10 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
     model starts on the old one once more and the update ends, saying why; nothing is retried.
   - **Later:** ask again at the next new commit.
 
-  The hub is asked at most hourly per model, never with `--offline`.
+  The hub is asked at most hourly per model, through the branch answer every start keeps for a
+  day ([hub ids](serving.md#start-the-server)), so in practice about once a day; never with
+  `--offline`. At start the page also lists the catalog's repositories on Hugging Face (their
+  files, sizes and GGUF headers), unless `--offline`.
 - **Find:** Hugging Face search by downloads, likes, update or trend, with a mark for what
   NInferno runs (the converter's rule set, [weight conversion](weight-conversion.md): runs, a
   drafter, needs a token, or not supported with the reason); a line for the Hugging Face token
@@ -76,8 +80,8 @@ Once it listens, it opens `http://localhost:8090` in the desktop's default brows
   The size column is the download (both files: UD-IQ2_XXS 23.4 GB, UD-IQ3_XXS 28.7 GB, UD-Q4_K_M
   35.2 GB); the fit and the pick count only what the card holds, and the pick line names the
   system RAM the table takes. The page picks the largest quantization that fits at the context
-  and streams you ask for. On a 16 GB card that is UD-IQ2_M, which in practice starts with only
-  about 8K of context (#1386); choose UD-IQ2_XXS, which a start on an RTX 4070 Ti SUPER gave 185K.
+  and streams you ask for. On a 16 GB card that is UD-IQ2_S (about 78K of context by 0.1.0-beta.3's
+  plan on an RTX 4070 Ti SUPER); UD-IQ2_XXS, the quant measured there, gave 185K at a real start.
   Type a longer context and the pick moves down. Its speed-up is the model's
   own MTP block: nothing more to download.
 - **Downloads:** progress of every download and conversion.
