@@ -104,6 +104,28 @@ struct DramCeiling {
 constexpr DramCeiling kDramCeiling[] = {
     {"70", 0.7608}, {"75", 0.9494}, {"86", 0.9518}, {"89", 0.9499}, {"120a", 0.9467}};
 
+// The share of a CTA's issue and DRAM latency that the other SMs' work does not hide, per
+// architecture and ggml_mmq width J (16: T 9-16 and below, 32: T 17-32 and above; #1474,
+// DECISIONS 118). A probe fact of one reference card of the architecture: the stream-k unit U of
+// ggml_mmq (one CTA an SM, one wave) less its resident tiles' bytes at the bus X, over the
+// analyzer's issue I and latency L of the same call, e = (U - X) / (I + L), the median over the
+// card's q4_K / q5_K / q6_K calls of the T 9-32 copies grid (route_tune; the probe to re-measure
+// it with is tools/bench/mmq_launch_microbench.cu's stream-k grid, and ncu's DRAM busy share
+// X / U is its cross-check: RTX 2080 Ti 44-56 %, RTX 5090 ~91 % at T 16). Reference cards:
+// Turing RTX 2080 Ti (no second card), Ampere RTX 3090, Ada RTX 4070 Ti, Blackwell RTX 5070 Ti.
+// Held-out siblings, the mmq price's mean error on their grids at T 9-16 / 17-32: RTX 3060
+// +4.5 / -2.6 %, RTX 4090 -1.2 / -1.1, RTX 4070 Ti SUPER -3.9 / -3.1, RTX 4060 Ti +2.9 / +3.8,
+// RTX 5090 +3.7 / +5.0 (the hypot it replaces: -7.6 / -8.9, -2.5 / +2.3, -4.9 / +2.7,
+// +1.3 / +9.2, +11.6 / +8.8). The same share prices the rmma rounds' activation reads
+// (price_rmma). No row: the SMs run in step (1).
+struct MmqExposed {
+    std::string_view arch;
+    double j16, j32;
+};
+
+constexpr MmqExposed kMmqExposed[] = {
+    {"75", 0.93, 0.95}, {"86", 0.69, 0.58}, {"89", 0.41, 0.23}, {"120a", 0.18, 0.31}};
+
 // The bits a weight value of a format takes (format_facts.h), its rmma latency-variant
 // threshold class and the formats the law prices.
 struct FormatRow {
@@ -427,6 +449,9 @@ bool latency_launched(const Card& c, Epilogue ep, int A, int B, int M, double n,
     return std::ceil(ctas / (var * c.sms)) <= std::ceil(ctas / (pla * c.sms));
 }
 
+int mmq_j(double T);
+double mmq_exposed(const Card& c, int j);
+
 double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
                   double T, double pitch, int M, int N, int A, int B, int C, bool issue,
                   double sets) {
@@ -451,6 +476,17 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     const double share =
         passes > 1 ? std::min(std::max((slots - cp) / std::max(ctas - cp, 1e-9), 0.0), 1.0) : 1.0;
     const double bcta  = n * pitch * (1.0 + (passes - 1.0) * (1.0 - share)) / ctas;
+    // What a CTA reads through the L2 a K trip (#1474): its whole weight tile (a pass after the
+    // first reads the tile the first pass brought in: bcta counts the DRAM's share only) and its
+    // pass's tokens' activations, the B operand each of its A warps on rows loads for itself
+    // (load_act: 2 B a value, T / passes tokens over the CTA's K), the bytes that grow with T
+    // inside a pass: CTAs x A x T x K x 2 B a launch.
+    const double act_trip = A * T / passes * (k / C) * 2.0 / trips;
+    const double l2_trip  = n * pitch / cp / trips + act_trip;
+    // The share of a CTA's loads the other SMs' work does not hide (kMmqExposed, the
+    // architecture's fact at the call's width): the activation's L2 reads sit in the warp's trip
+    // at that share.
+    const double exposed = mmq_exposed(c, mmq_j(T));
     // The cN epilogue (generic_gemm.cuh): two cluster.sync() and rank 0's reads of the C - 1
     // other ranks' partials, one rank after another (#pragma unroll 1), of `sets` weight sets.
     const double out = c.lat * sched(r, &StaticSchedule::outside_stall) / clk +
@@ -499,7 +535,14 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
                       issue ? cps * warps * tot / kPartitions / clk : 0.0,
                       emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0});
         const double sm_rate = cps * warps * b / c.p_sm;
-        return std::max({tau, issued, sm_rate});
+        // The L2 serves the round's SMs its bytes per SM clock over all SMs (l2bpc: every SM
+        // loading), shared by the SMs the round fills, up to one SM's load path (a warp-wide
+        // 32-bit load every l1cyc clocks).
+        const double smsu    = std::min(sms, nc / std::max(cps, 1.0));
+        const double l2_sm   = std::min(c.l2bpc * sms / std::max(smsu, 1.0), 128.0 / c.l1cyc);
+        const double l2_rate = cps * l2_trip / (l2_sm * clk);
+        const double act     = exposed * cps * act_trip / (l2_sm * clk);
+        return std::max({tau + act, issued, sm_rate, l2_rate});
     };
     // The die serves a weight row's visit as whole line transactions (lineprobe, #1291): the
     // round's CTA visits a row B x 4 x (a lane's load bytes) at a time (its B warps on K take
@@ -572,6 +615,12 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
 
 int mmq_j(double T) { return T <= 16 ? 16 : T <= 32 ? 32 : T <= 64 ? 64 : 128; }
 
+double mmq_exposed(const Card& c, int j) {
+    for (const MmqExposed& x : kMmqExposed)
+        if (x.arch == c.arch) return j <= 16 ? x.j16 : x.j32;
+    return 1.0;
+}
+
 bool mmq_takes(const Call& call) {
     return call.n % ggml_mmq::kRowMultiple == 0 && call.k % ggml_mmq::kKMultiple == 0;
 }
@@ -611,17 +660,23 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
     const double resident = launch.split ? ctas : std::min<double>(launch.tiles, std::floor(sms));
     const double weight_tiles =
         std::min(resident, std::ceil(nt * std::max(1.0, std::ceil(k / 256.0)) / launch.units));
-    const double l2_ns     = resident * (4096.0 * bits + j * 288.0) / (c.l2bpc * resident * clk);
-    const double load      = std::max(4096.0 * bits * weight_tiles / bus, l2_ns) + c.dramlat / clk;
-    // A tile's load and its MMAs overlap in part across the CTA's eight warps: a unit costs
-    // hypot(issue, load), the composition the vector kernels and the rmma rounds use (02.12). The
-    // form is a selection by measurement among the three compositions, not derived: the sum
-    // over-priced mmq 5-28 % against rmma at T 9-16; the full overlap (max) under-priced it on the
-    // large calls (the 248320 x 4096 head at T 16 picked mmq at 1.05-1.12x rmma's time on four
-    // dies). hypot: the T 9-16 exam of eight dies at or below the tables but GA106 (held), the
-    // head right on every die, the T 1-8 regret unchanged on every chip (a few picks move: GB206
-    // iq2xxs 28672 x 8192 at T 8 goes from rmma to mmq).
-    const double unit      = per * std::hypot(issue, load);
+    const double tile   = 4096.0 * bits;
+    const double l2_ns  = (tile + j * 288.0) / (c.l2bpc * clk);
+    const double bus_ns = std::max(tile * weight_tiles / bus, l2_ns);
+    const double lat    = c.dramlat / clk;
+    const double load   = bus_ns + lat;
+    // A unit is one barrier-split step of a CTA (mmq.cuh: load_tiles, __syncthreads, vec_dot,
+    // __syncthreads): inside the CTA its tile's load and its MMAs never overlap, so a CTA alone
+    // takes issue + latency + its tile at one SM's DRAM rate P and its activation at the SM's L2
+    // rate. A launch keeps one CTA a SM, and the resident CTAs' tiles share the bus: a unit takes
+    // at least their bytes at the bus (bus_ns), and of each CTA's issue and latency the share the
+    // other SMs' loads do not hide (#1474, ncu): on Turing the SMs run in step (the bus idles
+    // while they all compute: RTX 2080 Ti DRAM busy 44-56 %, the unit 6717 clocks against 6585
+    // serial), on GB20x the compute hides under the others' loads (RTX 5090 bus ~91 % busy).
+    // The share is the architecture's (kMmqExposed); a die without a row runs in step.
+    const double sm_ns     = issue + lat + tile / c.p_sm + j * 288.0 / (c.l2bpc * clk);
+    const double exposed   = mmq_exposed(c, j);
+    const double unit      = per * std::max(bus_ns + exposed * (issue + lat), sm_ns);
     const double epi_bytes = n * T * (4.0 * sets + 2.0 + (ep == Epilogue::AddResidual ? 2.0 : 0.0));
     const double epi =
         launch_ns(c, s, std::ceil(n / 1024.0) * T) + epi_bytes / (c.l2bpc * sms * clk);
@@ -633,6 +688,10 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
         note("waves", std::ceil(ctas / sms));
         note("unit: issue", issue);
         note("unit: load", load);
+        note("unit: bus", bus_ns);
+        note("unit: latency", lat);
+        note("unit: exposed share", exposed);
+        note("unit: lone CTA", sm_ns);
         note("units a wave", per);
         note("code outside the loop", out);
         note("stream-k fixup", fix);
@@ -665,9 +724,10 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     }
     const double rounds = std::ceil(ctas / slots);
     const double last   = ctas - (rounds - 1) * slots;
-    // A round's weights at the bus and its warps' activation L1 requests, one wavefront each on the
-    // SMs the round fills.
-    const auto dram = [&](double nc) { return nc * Wp * R * pitch / bus; };
+    // A round's weights at the die's DRAM ceiling (kDramCeiling, the rmma rounds' cap; #1474: at
+    // the nominal bus r8 was priced 5-20 % under its time on the bus-bound calls) and its warps'
+    // activation L1 requests, one wavefront each on the SMs the round fills.
+    const auto dram = [&](double nc) { return nc * Wp * R * pitch / (bus * c.ceil); };
     const auto l1   = [&](double nc) {
         return nc * Wp * trips * act * c.nr_wf / (std::min(nc, sms) * clk);
     };

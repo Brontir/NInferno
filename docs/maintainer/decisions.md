@@ -3941,3 +3941,71 @@ that drafts there (UD-IQ3_XXS) is below the quality floor, another tier.
 which may leave its drafter out (#1428); the rule then reads it as plain. #1416 / #1429 / #1389
 make speculation unknown on many large quantizations; fixed there, the largest drafts itself and
 this rule leaves it in place.
+
+## 118. The trunk's route prices at T 1-32: mmq's exposed share, rmma's L2 reads, r8 at the die's ceiling (#1474, 08.12, probe fact + exam)
+
+**Question.** The one-law speculation price (#1469, DECISIONS 117's step 2) reads the trunk's
+route times from the analyzer at every verify width, and those were off by generation: the
+Qwen3.5-9B Q4_K_M trunk at T 16 priced 22 % under its time on the RTX 2080 Ti, 12 % under on the
+RTX 3060, 8 % over on the RTX 5090; GB202's S(T)/S(1) rose too fast at T 1-8. The audit
+(few/rcref/an1474.md, ncu on the 2080 Ti and the 5090) found three prices behind it.
+
+**Rule** (`route_analyzer.cpp`).
+- **ggml_mmq unit.** Stream-k mmq runs one CTA a SM, its tile's load and its MMAs split by
+  barriers (never overlapped inside the CTA). A unit is the resident CTAs' tiles at the bus plus
+  the share e of each CTA's issue and DRAM latency that the other SMs' loads do not hide, at least
+  one CTA's own chain (issue + latency + its tile at one SM's DRAM rate P and its activation at
+  the SM's L2 rate): `max(X + e (I + L), I + L + tile / P + act / l2)`, replacing
+  `hypot(issue, load)`. e is a per-architecture probe fact (`kMmqExposed`, by J 16 / 32):
+  Turing 0.93 / 0.95, Ampere 0.69 / 0.58, Ada 0.41 / 0.23, Blackwell 0.18 / 0.31, each from one
+  reference card's mmq cells (2080 Ti, 3090, 4070 Ti, 5070 Ti: e = (U - X) / (I + L), the
+  median over the T 9-32 copies grid); the probe to re-measure it is the stream-k grid of
+  `tools/bench/mmq_launch_microbench.cu`, ncu's DRAM busy share X / U its cross-check (2080 Ti
+  44-56 %: the SMs run in step; 5090 ~91 %: compute hides under the others' loads). An
+  architecture without a row runs in step (e = 1).
+- **rmma rounds.** A warp's K trip is also bounded by the CTA's L2 reads: its whole weight tile
+  (a later pass reads it from the L2, so a multi-pass launch's DRAM share stays as it was) and its
+  pass's tokens' activations, loaded by each of its A warps on rows (CTAs x A x T x K x 2 B a
+  launch), at the L2's rate an SM (l2bpc over all SMs, shared by the SMs the round fills, at most
+  one SM's load path). The activation's reads sit in the trip at the same exposed share e. These
+  are the terms that grow with T inside one pass; before, an n4 schedule's price was flat in T
+  (GB202 q6k 4096 x 12288 n4.w1x8: 38.5 us at T 1-32, measured 49 / 62 / 80 / 100 us at
+  T 8 / 16 / 24 / 32).
+- **r8.** A round's weights at the die's DRAM ceiling (kDramCeiling), as the rmma rounds cap
+  them, not at the nominal bus (r8 priced 5-20 % under its time on the bus-bound calls, the T 1
+  end of GB20x's S(T) curve).
+
+**Effect** (WSL host binary on the copies grids: T 1-8 `cvk*`, T 9-32 `v32*` / `t32*`, `m9b*`;
+the trunk's nine calls a layer; analyzer price of its cheapest measured route against the measured
+best, % at T 1 / 2 / 4 / 8 / 16 / 24 / 32, before -> after):
+- RTX 2080 Ti -6.7 -7.0 -3.5 -7.6 -22.4 -24.8 -26.0 -> -2.4 -4.4 -3.5 -7.1 -0.2 -0.0 -1.7;
+- RTX 3060 -1.0 -0.8 +1.1 -1.4 -11.7 -15.7 -16.7 -> +2.7 -0.5 +1.3 +2.7 +1.1 -7.5 -8.8;
+- RTX 3090 -3.9 -4.9 -4.4 -7.7 -14.1 -11.5 -13.2 -> -0.6 -4.9 -4.4 -6.4 -1.4 -3.6 -5.4;
+- RTX 4090 -6.9 -5.3 -2.5 -4.5 -5.8 -0.2 -2.9 -> -2.5 -3.6 -2.4 -4.3 +0.6 -0.5 -1.5;
+- RTX 4070 Ti SUPER -4.8 -4.6 -1.2 -2.8 -3.7 +0.1 -0.8 -> -0.3 -2.8 -0.8 -2.0 -0.0 -5.3 -5.9;
+- RTX 4070 Ti -4.1 -1.9 +1.4 +1.2 -6.3 +4.3 +3.2 -> +0.5 +0.1 +1.6 +1.9 -2.6 -0.5 -1.4;
+- RTX 4060 Ti -3.3 -1.8 +0.5 +3.4 +0.5 +10.5 +9.0 -> +1.2 +0.5 +2.0 +3.6 +3.6 +4.7 +3.8;
+- RTX 5090 -9.2 -1.7 -1.9 -2.0 +8.2 +1.2 -0.6 -> -5.0 -1.4 -1.3 -0.7 +1.6 -1.2 -2.2;
+- RTX 5070 Ti -3.4 +2.9 +5.5 +7.9 +12.7 +6.0 +5.1 -> +0.7 +3.2 +6.4 +9.7 -0.5 +1.6 +1.1.
+The measured time of the analyzer's own trunk pick at T 32 against the best: 5090 19.1 -> 0.2 %,
+4090 21.0 -> 0.2 %, 5070 Ti 21.2 -> 4.6 %, 2080 Ti 6.5 -> 0.1 %, 3060 6.6 -> 0.0 %.
+mmq's price on the held-out siblings (T 9-16 / 17-32 mean): RTX 3060 -7.6 / -8.9 -> +4.5 / -2.6 %,
+RTX 5090 +11.6 / +8.8 -> +3.7 / +5.0 %, RTX 4090 -2.5 / +2.3 -> -1.2 / -1.1 %, RTX 4070 Ti SUPER
+-4.9 / +2.7 -> -3.9 / -3.1 %, RTX 4060 Ti +1.3 / +9.2 -> +2.9 / +3.8 %.
+Route regret of the analyzer's pick (mean over each grid's cells, T 1-8; T 9-16 / 17-32 weighted
+by the shipped verify steps), before -> after: T 1-8 5090 2.54 -> 2.64, 3090 2.78 -> 2.56, 4070 Ti
+2.01 -> 1.48, 4070 Ti SUPER 1.64 -> 1.25, 4090 2.78 -> 2.07, 4060 Ti 1.08 -> 0.70, 3060 2.47 ->
+2.11, 2080 Ti 2.78 -> 1.95, 5070 Ti 3.47 -> 3.59; T 9-16 / 17-32 GB202 6.00 / 12.44 -> 4.52 / 7.02,
+GB203 4.16 / 7.10 -> 3.78 / 5.09, AD102 6.69 / 8.69 -> 6.50 / 6.75, GA102 6.54 / 6.34 -> 5.27 /
+4.42, GA106 7.54 / 7.32 -> 3.67 / 4.50, AD104 6.03 / 5.68 -> 5.78 / 6.00, AD106 3.92 / 4.62 ->
+4.00 / 3.56, AD103 4.35 / 6.10 -> 4.92 / 5.09, TU102 4.67 / 9.54 -> 6.17 / 14.17, GV100 38.41 /
+17.57 -> 38.84 / 17.78.
+
+**Not changed, open.** TU102 at T 9-32 gets worse: its A > 1 rmma schedules (w2x2, w4x1) of
+BF16 and IQ1_M are still priced 50-70 % under their time, and with mmq and the n4 schedules now
+priced right they win the pick; the product does not ask the analyzer on Turing (kHeldChips,
+not in kVerifyChips), the exam does. e is a summary of how far the SMs run in step, not derived
+from the facts yet (the two-bound form with a per-SM rate failed the J 16 / J 32 check); the
+microbench run on one card of each architecture is still to do. The codebook formats' and
+large-K mmq calls (GB203 q6k 5120 x 17408, IQ3_S) price 20-30 % under at T 5-16. The r8 kernel
+changed after the T 1-8 grids (#1348, its pre-quantized activation at T >= 2).
