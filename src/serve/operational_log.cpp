@@ -541,10 +541,17 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                           product::format_pretty_count(memory.max_context), engine.max_concurrency,
                           fits);
         }
-        if (engine.prefill_chunk != service.options().prefill_chunk) {
+        if (engine.prefill_chunk < service.options().prefill_chunk) {
             logger_->info("prefill | chunk {} tokens (auto: the plan rung's; with {} no rung at "
                           "this context fits, and a narrower chunk takes less workspace and "
                           "StateImage)",
+                          product::format_pretty_count(engine.prefill_chunk),
+                          product::format_pretty_count(service.options().prefill_chunk));
+        } else if (engine.prefill_chunk > service.options().prefill_chunk) {
+            // #1483: an MoE at one stream, where the memory has room after the context.
+            logger_->info("prefill | chunk {} tokens (auto: the plan rung's; wider than {}: "
+                          "each routed expert takes more tokens of a call, and the memory has "
+                          "room after the context)",
                           product::format_pretty_count(engine.prefill_chunk),
                           product::format_pretty_count(service.options().prefill_chunk));
         }
