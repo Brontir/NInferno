@@ -67,6 +67,20 @@ SWEEPS = [
     ("l4070s", "0x2705", Q9, "q9b", "pr1471_l4070s.txt", "l4070s_"),
     ("l2080", "0x1E07", Q9, "q9b", "pr1471_l2080.txt", "l2080_lx_pr1471_"),
     ("l4070", "0x2782", Q4, "q4iq1", "pr1471q4_l4070.txt", "l4070_lx_pr1471q4_"),
+    # Step 2 of #1471, the joint verify past 8 rows (DECISIONS 117): the RC's DFlash sweeps (dflash:3,
+    # 5, 7 at C 1-4, 6, 8) and the branch sweeps of 08.12 (C 1, 2, 4, 8, or 1-4, 6, 8): the RTX 5090's
+    # and 5070 Ti's MTP (mtp:2, 3 and 5), the RTX 3090's and 4070 Ti SUPER's DFlash (dflash:3 and 7;
+    # the SUPER's dflash:1 too). No logs: the rates alone (the DFlash logs count drafts otherwise than
+    # k a round, so no E and no R_1 from them).
+    ("l5090", "0x2B85", Q9, "q9b_f1", "f1q9mtp_l5090.f1", None),
+    ("l5070", "0x2C05", Q9, "q9b_f1", "f1q9mtp_l5070.f1", None),
+    ("l5090", "0x2B85", Q9D, "q9d", "pr1471d_l5090.txt", None),
+    ("l5070", "0x2C05", Q9D, "q9d", "pr1471d_l5070.txt", None),
+    ("l3090", "0x2204", Q9D, "q9d", "pr1471d_l3090.txt", None),
+    ("l3090", "0x2204", Q9D, "q9d_f1", "f1q9d_l3090.f1", None),
+    ("l4090", "0x2684", Q9D, "q9d", "pr1471d_l4090.txt", None),
+    ("l4070s", "0x2705", Q9D, "q9d", "pr1471d_l4070s.txt", None),
+    ("l4070s", "0x2705", Q9D, "q9d_f1", "f1q9_l4070s.f1", None),
 ]
 # The automatic choice's cells (host, board, model, name, lx file): what `auto` ran at each C, its
 # load table, and the forced configurations beside it.
@@ -74,24 +88,30 @@ SWEEPS = [
 #   l2080 q9mtp:       RTX 2080 Ti, 32K, branch E1 auto mtp:3+head at C8 581, mtp:3 627;
 #   l2080 q9mtp_rc:    the same on the RC (the #1471 sweep: every depth 2..5 forced);
 #   lgv100 q9dflash:   Quadro GV100, 32K, RC auto dflash:7 at C8 307, plain 359;
-#   l4070 q4iq1c16:    RTX 4070 Ti, Qwen4 UD-IQ1_S 16K, branch E1 auto at C4 421, mtp:3 556.
+#   l4070 q4iq1c16:    RTX 4070 Ti, Qwen4 UD-IQ1_S 16K, branch E1 auto at C4 421, mtp:3 556;
+#   l2080 q9dflash16k_f1: RTX 2080 Ti, 16K, the 08.12 branch sweep (C 2, 4, 8; plain, dflash:3 and 7).
 LOAD_SWEEPS = [
     ("l2080", "0x1E07", Q9D, "q9dflash16k", "e1q9c16k_l2080.e1"),
     ("l2080", "0x1E07", Q9, "q9mtp", "e1turrc_l2080.e1"),
     ("l2080", "0x1E07", Q9, "q9mtp_rc", "pr1471_l2080.txt"),
     ("lgv100", "0x1DBA", Q9D, "q9dflash", "pr1471d_lgv100.txt"),
     ("l4070", "0x2782", Q4, "q4iq1c16", "e1q4c16_l4070.e1"),
+    ("l2080", "0x1E07", Q9D, "q9dflash16k_f1", "f1q9c16k_l2080.f1"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
 
 def parse_lx(path):
-    """lx.out: {config: {C: [tok/s of each pass]}}, and the build's SHA from its header."""
-    out, cfg, sha = {}, None, ""
+    """lx.out: {config: {C: [tok/s of each pass]}}, the build's SHA from its header, and whether its
+    forced configurations drafted with the proposal head (the header's "head 0/1"; None where the
+    header does not say: the sweeps before 08.12, MTP with it and DFlash without)."""
+    out, cfg, sha, head = {}, None, "", None
     for line in open(path, encoding="utf-8", errors="replace"):
         if line.startswith("# lx "):
             m = re.search(r"build_\w+?_([0-9a-f]{7,})_", line)
             sha = m.group(1) if m else ""
+            m = re.search(r" head ([01]) ", line)
+            head = bool(int(m.group(1))) if m else None
         m = re.match(r"== (\S+) ", line)
         if m:
             cfg = m.group(1)
@@ -99,7 +119,7 @@ def parse_lx(path):
         m = re.match(r"\s+C (\d+) ([\d.]+) ", line)
         if m and cfg:
             out.setdefault(cfg, {}).setdefault(m.group(1), []).append(float(m.group(2)))
-    return out, sha
+    return out, sha, head
 
 
 def auto_table(path):
@@ -151,13 +171,13 @@ def build(lxdir, logdirs):
     registry = json.loads((ROOT / "src/spec/data/drafter_registry.json").read_text(encoding="utf-8"))
     FIXTURES.mkdir(parents=True, exist_ok=True)
     for host, board, model, name, lx, prefix in SWEEPS:
-        speeds, sha = parse_lx(os.path.join(lxdir, lx))
+        speeds, sha, head = parse_lx(os.path.join(lxdir, lx))
         model = dict(model)
         if "weights" not in model:
             at = f'{model["repo"]}@{model["commit"]} {model["quant"]}'
             model["weights"] = next(p["target"] for p in registry["pairs"] if p["target_repo"] == at)
         logs = {}
-        for d in logdirs:
+        for d in logdirs if prefix else []:
             for f in sorted(glob.glob(os.path.join(d, prefix + "[0-9][0-9]_*.log"))):
                 m = re.match(r"(\d\d)_(.+)\.log$", os.path.basename(f)[len(prefix):])
                 cfg = m.group(2).replace("_", ":")
@@ -166,11 +186,13 @@ def build(lxdir, logdirs):
                 logs.setdefault(cfg, []).append(first_block(f))
         doc = {"host": host, "board": board, "build": sha, "bench": "short_chat_20req", "lx": lx,
                "model": model, "speeds": speeds, "logs": logs}
+        if head is not None:
+            doc["head"] = head
         out = FIXTURES / f"lx_{host}_{name}.json"
         out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         print(f"{out.relative_to(ROOT)}: {len(speeds)} configurations, {sum(map(len, logs.values()))} logs")
     for host, board, model, name, lx in LOAD_SWEEPS:
-        speeds, sha = parse_lx(os.path.join(lxdir, lx))
+        speeds, sha, _ = parse_lx(os.path.join(lxdir, lx))
         model = dict(model)
         if "weights" not in model:
             at = f'{model["repo"]}@{model["commit"]} {model["quant"]}'
@@ -224,7 +246,8 @@ def exam_row(doc):
             continue
         k = int(cfg.split(":")[1])
         g1 = tr[cfg][1] / plain[1]
-        row = {"label": cfg + "+head", "k": k, "gain": round(g1, 4),
+        head = doc.get("head", cfg.startswith("mtp:"))
+        row = {"label": cfg + ("+head" if head else ""), "k": k, "gain": round(g1, 4),
                "rate": {str(C): round(v, 3) for C, v in sorted(tr[cfg].items())},
                "r1_rc": {str(C): round((tr[cfg][C] / plain[C]) / g1, 4)
                          for C in sorted(tr[cfg]) if C > 1 and C in plain}}
@@ -235,6 +258,7 @@ def exam_row(doc):
             row["r1"] = round(E * d_plain / d_k, 4)
         configs[cfg] = row
     return {"host": doc["host"], "board": doc["board"], "build": doc["build"], "model": doc["model"],
+            "sweep": doc["lx"].split("_")[0],
             "plain_rate": {str(C): round(v, 3) for C, v in sorted(plain.items())}, "configs": configs}
 
 

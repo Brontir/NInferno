@@ -4213,3 +4213,55 @@ beside the forced configurations; a cell must not get slower than that, within 2
 x kSmallTEta): its sign differs by generation (Ampere rounds 3-18 % dearer than priced, Blackwell
 3-26 % cheaper past a tile edge), and the load tables keep the tile sawtooth. The section mix of E
 (the audit's item 4) and the DFlash drafter's price (item 5).
+
+## 117. The joint verify past 8 rows: the exam of every count and of what the load table runs; the one law waits for the analyzer's trunk prices (#1471 step 2, #1474, epic E1, 08.12)
+
+**Question.** DECISIONS 116 examined R_1 / R_C only where the joint verify is at most 8 rows and the
+depth pick only among those depths; past them the price is whole 8-token tiles x kSmallTEta and the
+load tables keep its sawtooth. The #1474 audit (an1474) proposed one law for every pass: the plain
+step of C rows, the verify of C (k + 1), the drafter's passes and the 1-row anchor all read one
+trunk time S(T), the routes the selector runs at T. Its exam (R_1 / R_C at T 9-32, 19 cells a card)
+met 8 % with S measured (2 / 0 / 0 cells out on the RTX 2080 Ti / 3060 / 5090) and missed it with
+the analyzer's own S (19 / 17 / 0).
+
+**Exam** (`tests/test_spec_joint_exam.cpp`, `tools/fits/round_cost/joint_exam.py`):
+- The sweeps past 8 rows join the fixtures: the RC's DFlash sweeps (`pr1471d_*`: RTX 5090, 5070 Ti,
+  3090, 4090, 4070 Ti SUPER; dflash:3 / 5 / 7 at C 1-4, 6, 8) and the 08.12 branch sweeps (`f1*`:
+  RTX 5090 and 5070 Ti MTP, RTX 3090 and 4070 Ti SUPER DFlash, RTX 2080 Ti DFlash 16K as a load
+  row), the tail of fewer streams corrected as before. A sweep's label carries the proposal head
+  as its header says (`head 0/1`; before 08.12 MTP with it, DFlash without); the test takes the
+  profile's configuration of that depth with or without the head, whichever it prices.
+- R_1 / R_C is examined at every count (past 8 rows too), the depth pick among every depth the
+  profile prices, and a new check: **what the load table runs at each count** (its bound there for
+  a choice as deep as the sweep's deepest priced depth, at most that depth) within 3 % of the
+  fastest the stand measured there, plain decode among them; on the load rows too.
+- On 8e4a6c64d: R_1 / R_C out of 8 % in 1 of 29 cells within 8 rows and 116 of 270 past them (max
+  33.6 % on the RTX 2080 Ti, 24-25 % on the 3090 and 4070 Ti SUPER, 19.5 % on the 5090); the table
+  runs 27 cells of 101 more than 3 % behind the stand's fastest, among them the RTX 5090
+  Qwen3.5-9B-MTP C4 (bound 4:5: mtp:5 7.9-9.9 % behind mtp:3) and the 4070 Ti SUPER Qwen3.5-9B
+  DFlash C2 / C4 / C8 (dflash:7 / 3 / 3: 4.9 / 4.5 / 3.8 % behind). These cells are listed in the
+  test's known list with their cause (the R_1 / R_C cells past 8 rows as one family a row); a
+  cell that closes, or a family none of whose cells fails, fails the test.
+
+**The one law with the analyzer's S** (prototype, not committed:
+`few/rcref/an1471/s2b/one_law_analyzer_S.patch`; the route time query asks route_query for the
+route the selector runs on the board, at the analyzer's price_ns of it, graph launches):
+- R_1 / R_C out of 8 % in 21 of 29 cells within 8 rows and 200 of 270 past them (the analyzer's
+  cheapest route for S instead: 22 / 29 and 227 / 270); table runs more than 3 % behind: 23 of 101
+  (18 with the cheapest). Worse than the tip on R_1 / R_C everywhere, on the table runs a little
+  better but the RTX 5090 MTP table falls to 2:2 (mtp:2 at every count, 7-10 % behind mtp:3).
+- Cause, measured on the grids (`cvk*`, `m9b*`, copies; the analyzer's trunk S(T) / S(1) against
+  the measured best): GB202 1.16 / 1.24 / 1.26 priced at T 2 / 4 / 8 against 1.04 / 1.05 / 1.10;
+  TU102 and GA106 within 2-4 % at T <= 8, and past 8 rows the audit's mmq unit (-22 % TU102, -12 %
+  GA106, +10 % GB202) and rmma past 8 rows. The plain step's ratio S(C) / S(1) and the verify's
+  S(C (k + 1)) / S(1) carry those errors straight into R_1 / R_C.
+- The selector's route is not knowable at plan time where the engine tunes on the device (the dense
+  tuner: q6k 4096 x 12288 at T 2 on the 2080 Ti runs rmma by its measurement, the selector query
+  answers ggml_vec, priced 1.8x), and the round facts name no epilogue (SwiGLU and residual adds
+  are asked as stores). The route tables carry no times to read instead (evidence_us is sparse:
+  none on GB202's trunk past 8 rows).
+- So the law is right in form (the audit's exam with measured S) and its S is #1474's: the
+  analyzer's mmq unit, rmma past 8 rows, and its T 1-8 curve on GB20x. Step 2 waits for that.
+
+**Rule.** No price change. The exam of every count and of what the load table runs is the gate any
+law past 8 rows passes; its open cells are the list a law must shrink.
