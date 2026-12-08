@@ -489,7 +489,11 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
         };
     }
     out.subjects = std::make_shared<product::PlannedSubjects>(
-        product::PlannedTarget{.repo = model.repo, .facts = model.facts, .gguf = model.gguf,
+        product::PlannedTarget{.repo  = model.repo,
+                               .facts = model.facts,
+                               .gguf  = model.gguf,
+                               .drafter_downloads =
+                                   options.drafter_download != DrafterDownload::Off,
                                .commit = model.commit},
         gpu, std::move(conversion_of), options.spec_profile, std::move(mtp_of));
     out.subject = out.subjects->of(quant_label_of(model), model.weights);

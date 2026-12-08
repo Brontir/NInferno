@@ -162,6 +162,8 @@ DeclaredDrafters declared_drafters(const PlannedTarget& target) {
         const convert::PlannedDrafter& d = plan.drafters[i];
         Json& item                       = doc["drafters"][i];
         if (!d.supported || !d.reason.empty()) { continue; }
+        // A drafter of a repository of its own is a download (--drafter-download off: none).
+        if (!target.drafter_downloads && d.decl.kind != "mtp" && !d.decl.repo.empty()) { continue; }
         if (d.decl.kind == "mtp") {
             if (target.facts.shape.builtin_mtp) { item["status"] = "embedded"; }
         } else if (!d.decl.component.empty()) {
@@ -255,7 +257,10 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
     if (!cached) { return planned_subject(target, gpu); }
     SpeculationSubject out = speculation_subject(*cached, gpu, spec_profile);
     try {
-        out.attached_drafters = declared_drafters(target).attached;
+        // The conversion carries its drafters already: nothing is downloaded for them.
+        PlannedTarget present     = target;
+        present.drafter_downloads = true;
+        out.attached_drafters     = declared_drafters(present).attached;
     } catch (const std::exception&) {} // the drafters not planned: none counted
     return out;
 }
@@ -267,7 +272,8 @@ PlannedSubjects::PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, Conversi
       conversion_of_(std::move(conversion_of)),
       spec_profile_(std::move(spec_profile)),
       mtp_of_(std::move(mtp_of)) {
-    model_.with_drafters = !model_.repo.empty(); // a hub model's start attaches them, a local one's not
+    // A hub model's start attaches them, a local one's not, nor one that downloads none.
+    model_.with_drafters = !model_.repo.empty() && model_.drafter_downloads;
 }
 
 PlannedTarget PlannedSubjects::target_of(const std::string& quant,
