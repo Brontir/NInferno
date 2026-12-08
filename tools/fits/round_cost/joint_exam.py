@@ -1,0 +1,216 @@
+"""The speculation price's exam against stand sweeps (#1471): what a round costs at one request
+and at C requests decoded together, measured on the stands, beside what the plan prices.
+
+    python joint_exam.py --build LXDIR LOGDIR [LOGDIR ...]   # fixtures from the sweeps and logs
+    python joint_exam.py                                     # the exam from the fixtures
+
+--build reads each sweep of SWEEPS (an lx.sh run: short_chat_20req at C = 1..8 streams, every
+configuration twice, forward and reversed; LXDIR/<lx>) and the server logs grabbed while it ran
+(LOGDIR/<prefix>NN_<config>.log, one per configuration run), and writes
+tests/fixtures/spec_load/lx_<host>_<model>.json: the aggregate tok/s of each configuration and C,
+and from the logs each run's first block (C = 1, the 16-token warm-ups split them) as tokens a
+round E = (accepted + rounds) / rounds and decode tok/s a request (token-weighted).
+
+Without --build it reads those fixtures and writes tests/fixtures/spec_load/joint_exam.json, the
+measured side of tests/test_spec_joint_exam.cpp:
+  - per configuration the one-request gain g1 (its rate over plain decode's at C = 1) and, where
+    the logs hold it, R_1 = E x plain decode's tok/s a request / the configuration's (a round's
+    seconds in plain decode steps);
+  - per C >= 2 the joint verify's R_1 / R_C = (g_C / g_1): the gain at C streams over the gain at
+    one;
+  - per C the rate a stream decodes at with exactly C streams (the depth pick's regret).
+The tail of fewer streams: C workers share 20 requests, so the last requests run on fewer streams
+(C3: 7, 7, 6; C8: 3, 3, 3, 3, 2, 2, 2, 2). The aggregate over-states a step's price at C3/C6/C8
+(RTX 3060 plain C8: 1.50 one-request steps from the aggregate, 1.29 at eight streams). The rate at
+exactly C streams r_C is solved from 20 / A_C = sum over the rounds of requests of 1 / r(streams
+in that round), the requests of equal length (512 tokens), the rounds of fewer streams at the
+smaller C's rates (true_rates).
+No GPU; the exam's numbers come from this script only, never typed by hand.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import statistics
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+FIXTURES = ROOT / "tests" / "fixtures" / "spec_load"
+REQUESTS = 20  # short_chat_20req
+
+Q9 = {"repo": "unsloth/Qwen3.5-9B-MTP-GGUF", "commit": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+      "quant": "Q4_K_M", "engine": "qwen3_5", "kinds": ["mtp"]}
+# The stand's revision of unsloth/Qwen4-35B-A3B-GGUF: refs/main 252c8a4e ("Fix script" over
+# 400b9113: the weights unchanged), UD-IQ1_S's two parts by their LFS digests (the hub's listing).
+Q4 = {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "commit": "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
+      "quant": "UD-IQ1_S", "engine": "qwen4", "kinds": ["mtp"],
+      "weights": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4,"
+                 "4356054864a5999aabbf931e13198f0c05bc3e9a65f95ab625caa412a2ce25ee"}
+# (host, its board's PCI product id, model, model's name in the fixture, lx file, log prefix)
+SWEEPS = [
+    ("l5090", "0x2B85", Q9, "q9b", "pr1471_l5090.txt", "l5090_"),
+    ("l5070", "0x2C05", Q9, "q9b", "pr1471_l5070.txt", "l5070_"),
+    ("l3090", "0x2204", Q9, "q9b", "pr1471_l3090.txt", "l3090_"),
+    ("l3060", "0x2504", Q9, "q9b", "pr1471_l3060.txt", "l3060_"),
+    ("l4070", "0x2782", Q9, "q9b", "pr1471_l4070.txt", "l4070_"),
+    ("l4070s", "0x2705", Q9, "q9b", "pr1471_l4070s.txt", "l4070s_"),
+    ("l2080", "0x1E07", Q9, "q9b", "pr1471_l2080.txt", "l2080_lx_pr1471_"),
+    ("l4070", "0x2782", Q4, "q4iq1", "pr1471q4_l4070.txt", "l4070_lx_pr1471q4_"),
+]
+LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
+
+
+def parse_lx(path):
+    """lx.out: {config: {C: [tok/s of each pass]}}, and the build's SHA from its header."""
+    out, cfg, sha = {}, None, ""
+    for line in open(path, encoding="utf-8", errors="replace"):
+        if line.startswith("# lx "):
+            m = re.search(r"build_\w+?_([0-9a-f]{7,})_", line)
+            sha = m.group(1) if m else ""
+        m = re.match(r"== (\S+) ", line)
+        if m:
+            cfg = m.group(1)
+            continue
+        m = re.match(r"\s+C (\d+) ([\d.]+) ", line)
+        if m and cfg:
+            out.setdefault(cfg, {}).setdefault(m.group(1), []).append(float(m.group(2)))
+    return out, sha
+
+
+def first_block(path):
+    """A server log's first block of requests (C = 1: the run's requests before the second
+    16-token warm-up): (tokens, decode tok/s a request, token-weighted; E; requests)."""
+    starts, done = [], {}
+    for line in open(path, encoding="utf-8", errors="replace"):
+        m = re.search(r"req#(\d+) started .*max output (\d+)", line)
+        if m:
+            starts.append((int(m.group(1)), int(m.group(2))))
+        m = LOG_DONE.search(line)
+        if m:
+            done[int(m.group(1))] = line
+    block, seen = [], 0
+    for r, mx in starts:
+        if mx == 16:
+            seen += 1
+            if seen > 1:
+                break
+            continue
+        if seen == 1 and r in done:
+            block.append(done[r])
+    tok = sec = acc = rounds = 0.0
+    for line in block:
+        m = LOG_DONE.search(line)
+        n, d = int(m.group(2)), float(m.group(3)) * (1000 if m.group(4) else 1)
+        tok += n
+        sec += n / d
+        k = re.search(r"(?:mtp|dflash) K=(\d+)|(?:mtp|dflash):(\d+)", line)
+        a = re.search(r"(?:mtp|dflash) accepted (\d+)/(\d+)", line)
+        if a and k:
+            kk = int(k.group(1) or k.group(2))
+            acc += int(a.group(1))
+            rounds += int(a.group(2)) / kk
+    return {"requests": len(block), "tokens": int(tok), "decode": tok / sec if sec else 0.0,
+            "E": (acc + rounds) / rounds if rounds else 1.0}
+
+
+def build(lxdir, logdirs):
+    registry = json.loads((ROOT / "src/spec/data/drafter_registry.json").read_text(encoding="utf-8"))
+    FIXTURES.mkdir(parents=True, exist_ok=True)
+    for host, board, model, name, lx, prefix in SWEEPS:
+        speeds, sha = parse_lx(os.path.join(lxdir, lx))
+        model = dict(model)
+        if "weights" not in model:
+            at = f'{model["repo"]}@{model["commit"]} {model["quant"]}'
+            model["weights"] = next(p["target"] for p in registry["pairs"] if p["target_repo"] == at)
+        logs = {}
+        for d in logdirs:
+            for f in sorted(glob.glob(os.path.join(d, prefix + "[0-9][0-9]_*.log"))):
+                m = re.match(r"(\d\d)_(.+)\.log$", os.path.basename(f)[len(prefix):])
+                cfg = m.group(2).replace("_", ":")
+                if cfg == "auto":
+                    continue
+                logs.setdefault(cfg, []).append(first_block(f))
+        doc = {"host": host, "board": board, "build": sha, "bench": "short_chat_20req", "lx": lx,
+               "model": model, "speeds": speeds, "logs": logs}
+        out = FIXTURES / f"lx_{host}_{name}.json"
+        out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        print(f"{out.relative_to(ROOT)}: {len(speeds)} configurations, {sum(map(len, logs.values()))} logs")
+
+
+def rounds_of(C):
+    """The streams of each round of requests when C workers share REQUESTS requests."""
+    n = [len(range(w, REQUESTS, C)) for w in range(C)]
+    return [sum(1 for x in n if x > j) for j in range(max(n))]
+
+
+def true_rates(agg):
+    """{C: aggregate tok/s} -> {C: a stream's rate at exactly C streams} (the tail corrected)."""
+    r = {}
+    for C in sorted(agg):
+        a = rounds_of(C)
+        if any(x != C and x not in r for x in a):
+            continue
+        tail = sum(1 / r[x] for x in a if x != C)
+        r[C] = a.count(C) / (REQUESTS / agg[C] - tail)
+    return r
+
+
+def exam_row(doc):
+    agg = {cfg: {int(C): statistics.mean(v) for C, v in by.items()} for cfg, by in doc["speeds"].items()
+           if cfg != "auto"}
+    tr = {cfg: true_rates(v) for cfg, v in agg.items()}
+    plain = tr["plain"]
+    logs = doc["logs"]
+    usable = lambda cfg: [b for b in logs.get(cfg, []) if b["requests"] >= 15]
+    d_plain = statistics.mean(b["decode"] for b in usable("plain")) if usable("plain") else None
+    configs = {}
+    for cfg in sorted(tr, key=lambda c: (c.split(":")[0], int(c.split(":")[1]) if ":" in c else 0)):
+        if cfg == "plain":
+            continue
+        k = int(cfg.split(":")[1])
+        g1 = tr[cfg][1] / plain[1]
+        row = {"label": cfg + "+head", "k": k, "gain": round(g1, 4),
+               "rate": {str(C): round(v, 3) for C, v in sorted(tr[cfg].items())},
+               "r1_rc": {str(C): round((tr[cfg][C] / plain[C]) / g1, 4)
+                         for C in sorted(tr[cfg]) if C > 1 and C in plain}}
+        if usable(cfg) and d_plain:
+            E = statistics.mean(b["E"] for b in usable(cfg))
+            d_k = statistics.mean(b["decode"] for b in usable(cfg))
+            row["E"] = round(E, 4)
+            row["r1"] = round(E * d_plain / d_k, 4)
+        configs[cfg] = row
+    return {"host": doc["host"], "board": doc["board"], "build": doc["build"], "model": doc["model"],
+            "plain_rate": {str(C): round(v, 3) for C, v in sorted(plain.items())}, "configs": configs}
+
+
+def exam():
+    rows = [exam_row(json.loads(p.read_text(encoding="utf-8")))
+            for p in sorted(FIXTURES.glob("lx_*.json"))]
+    out = FIXTURES / "joint_exam.json"
+    doc = {"note": "generated by tools/fits/round_cost/joint_exam.py from tests/fixtures/spec_load/lx_*.json; "
+                   "do not edit", "rows": rows}
+    out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    for r in rows:
+        print(f'{r["host"]:7s} {r["model"]["quant"]:9s} ' + "  ".join(
+            f'{c}: g1 {v["gain"]:.3f}' + (f' E {v["E"]:.2f} R1 {v["r1"]:.3f}' if "r1" in v else "")
+            for c, v in r["configs"].items()))
+    return 0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--build", nargs="+", metavar="DIR", help="LXDIR LOGDIR [LOGDIR ...]")
+    args = ap.parse_args(argv)
+    if args.build:
+        if len(args.build) < 2:
+            ap.error("--build takes the lx directory and one log directory or more")
+        build(args.build[0], args.build[1:])
+    return exam()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
