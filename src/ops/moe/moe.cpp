@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
 namespace ninferno::ops {
 namespace detail::moe {
@@ -1485,6 +1486,31 @@ CombineArgs combine_args(const Workspace& ws, const Geometry& g, const MoeConfig
     return args;
 }
 
+// NINFERNO_MOE_IDS_RECORD=<file>: every eager call of at most kIdsRecordTokens tokens appends its
+// selected experts, one line "T e0 e1 ... e(T*top_k-1)" (token-major, each token's top_k in
+// selection order), so a bench replays the routing of real calls (moe_bench --ids). Lab only: it
+// synchronizes the stream, and a call captured into a graph (serve's default; --no-cuda-graph
+// records) is skipped.
+constexpr std::int32_t kIdsRecordTokens = 32;
+
+void record_ids(const Tensor& ids, std::int32_t assignments, std::int32_t t, cudaStream_t stream) {
+    static const char* path = std::getenv("NINFERNO_MOE_IDS_RECORD");
+    if (path == nullptr || *path == 0 || t > kIdsRecordTokens) return;
+    cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+    CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+    if (capture != cudaStreamCaptureStatusNone) return;
+    std::vector<int> host(static_cast<std::size_t>(assignments));
+    CUDA_CHECK(cudaMemcpyAsync(host.data(), ids.data, host.size() * sizeof(int),
+                               cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
+    std::ofstream file(path, std::ios::app);
+    file << t;
+    for (const int e : host) file << ' ' << e;
+    file << '\n';
+}
+
 // The launch sequence.
 // FUSION-SITE: moe_select_plan
 // FUSION-SITE: moe_router_select_plan
@@ -1881,6 +1907,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         // After the join the stream's previous work is the shared branch's too: a plain launch.
         launch_combine(combine_args(ws, g, c, epilogue, out, t, pdl && branch == nullptr), stream);
     }
+    record_ids(ws.ids, a, t, stream);
 }
 
 } // namespace
