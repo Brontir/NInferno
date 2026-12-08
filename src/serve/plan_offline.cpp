@@ -514,6 +514,11 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
     return out;
 }
 
+bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInputs& at,
+                 const ServeOptions& options, const std::string& label,
+                 const product::PlannedSpeculation& planned,
+                 const product::SpeculationSubject* alone);
+
 } // namespace
 
 OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::uint64_t> weight_bytes) {
@@ -669,6 +674,19 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
         out.json["choice"] = product::choice_json(*served);
         out.text += product::choice_line(*served) + "\n";
     }
+    // Whether the start attaches the model's separate drafters (a download of their own) beside a
+    // GGUF hub model, as largest_fitting_hub_quant and hub_start_attaches_drafters decide.
+    if (model.kind == "hub" && model.gguf && at_chosen.subject != nullptr) {
+        const std::string& weights = quants && quants->chosen
+                                         ? quants->rows[*quants->chosen].listing.weights
+                                         : model.weights;
+        try {
+            out.json["start_drafters"] =
+                options.with_drafters ||
+                attaches_at(facts, at_chosen, options, label, planned,
+                            planning.subjects ? planning.subjects->alone(label, weights) : nullptr);
+        } catch (const std::exception&) {} // not planned: the start says why (drafters | ...)
+    }
     // The free memory now (another process may hold some): would the pick start right now?
     if (table && free_now && quants && quants->pick) {
         const product::QuantRow& row             = quants->rows[quants->pick->index];
@@ -714,18 +732,36 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
 
 namespace {
 
-// Whether a start at these weights serves a speculation drafting with a separate drafter of the
-// subject: the choice's drafter at these weights (product::choose_at_weights, the drafter
-// StartAxes serves), else the planned one.
+// Whether a start at these weights attaches the subject's separate drafters
+// (product::start_attaches_drafters): the speculation it serves (the choice's at these weights,
+// product::choose_at_weights, the drafter StartAxes serves; else the planned one) drafts with one,
+// or a start without them (`alone`, PlannedSubjects::alone) would serve another.
 bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInputs& at,
                  const ServeOptions& options, const std::string& label,
-                 const product::PlannedSpeculation& planned) {
+                 const product::PlannedSpeculation& planned,
+                 const product::SpeculationSubject* alone) {
     // A drafter file given (--drafter) drafts in place of the model's own.
     if (at.subject == nullptr || !options.speculative.drafter.empty()) { return false; }
-    const auto served = product::choose_at_weights(facts, at, pins_of(options), label);
-    const product::PlannedSpeculation chosen =
-        served ? product::plan_at_choice(facts, at, *served, pins_of(options), planned) : planned;
-    return product::uses_attached_drafter(*at.subject, chosen.speculation);
+    const auto served_at = [&](const product::DryRunInputs& in,
+                               const product::PlannedSpeculation& p) {
+        const auto served = product::choose_at_weights(facts, in, pins_of(options), label);
+        return (served ? product::plan_at_choice(facts, in, *served, pins_of(options), p) : p)
+            .speculation;
+    };
+    const product::SpeculationReport with = served_at(at, planned);
+    std::optional<product::SpeculationReport> without;
+    if (alone != nullptr && !product::uses_attached_drafter(*at.subject, with)) {
+        // As the start without them plans: no separate drafter's weights beside the target.
+        product::DryRunInputs bare  = at;
+        bare.subject                = alone;
+        bare.subject_of             = nullptr;
+        bare.drafter_bytes          = 0;
+        bare.proposal_drafter_bytes = 0; // a DFlash companion's share of the proposal head
+        bare.drafter_state.reset();
+        bare.drafter_geometry.reset();
+        without = served_at(bare, product::plan_model(facts, bare));
+    }
+    return product::start_attaches_drafters(*at.subject, with, without ? &*without : nullptr);
 }
 
 // What the fetch is told and the launch pins (HubQuantChoice), with the rule's log lines.
@@ -735,8 +771,10 @@ HubQuantChoice choice_of(const product::QuantRow& row, const product::QuantPlan&
                          const std::function<void(const std::string&)>& log) {
     HubQuantChoice out{.quant = row.listing.quant};
     const product::DryRunInputs at = product::inputs_for(planning.inputs, row.listing);
-    out.drafters = attaches_at(product::row_facts(facts, row), at,
-                               options, row.listing.quant, row.planned);
+    out.drafters                   = attaches_at(
+        product::row_facts(facts, row), at, options, row.listing.quant, row.planned,
+        planning.subjects ? planning.subjects->alone(row.listing.quant, row.listing.weights)
+                                            : nullptr);
     // An automatic context with several streams: the launch keeps the own context it was chosen
     // for (as ninferno-ui's does), never a pool the streams silently share.
     if (options.max_context == 0 && options.max_concurrency > 1 && row.launch_context != 0) {
@@ -913,7 +951,10 @@ bool hub_start_attaches_drafters(const ServeOptions& options,
         Planning planning       = planning_of(options, model, device, gpu);
         planning.inputs.subject = planning.subject ? &*planning.subject : nullptr;
         const product::PlannedSpeculation planned = product::plan_model(model.facts, planning.inputs);
-        return attaches_at(model.facts, planning.inputs, options, model.quant, planned);
+        return attaches_at(model.facts, planning.inputs, options, model.quant, planned,
+                           planning.subjects
+                               ? planning.subjects->alone(quant_label_of(model), model.weights)
+                               : nullptr);
     } catch (const std::exception& e) {
         if (log) { log(std::string("drafters | not planned before the download: ") + e.what()); }
         return false;
