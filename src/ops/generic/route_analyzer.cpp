@@ -126,6 +126,23 @@ struct MmqExposed {
 constexpr MmqExposed kMmqExposed[] = {
     {"75", 0.93, 0.95}, {"86", 0.69, 0.58}, {"89", 0.41, 0.23}, {"120a", 0.18, 0.31}};
 
+// Whether a later token pass of an rmma launch (blockIdx.y, T > 8 N) reads its weights from the L2
+// when its CTAs run beside the first pass's (price_rmma's share), per architecture; a probe fact
+// (#1474 round 2, DECISIONS 119), ncu dram__bytes_read of BF16 4096 x 12288 store with every CTA of
+// the launch resident: RTX 3060 (GA106) n1.w2x2 / n1.w4x1 at T 9 102 / 102 MB, n1.w4x1 at T 24 104
+// MB, the share law's 101 (Ampere reuses); RTX 2080 Ti (TU102) 160-178 / 111-117 MB at T 9, n1.w2x2
+// at T 24 269 MB with all 384 CTAs resident (Turing re-reads, most of each later pass from DRAM).
+// Held out: the RTX 2070 SUPER (TU104), by time over the T 9-32 copies grid of 486 shapes (route
+// regret T 9-16 / 17-32 5.81 / 9.42 -> 2.64 / 3.97 %, the picked route's price error median -9.8
+// -> -0.4 %). Not a full re-read: the w4x1 schedules share part of it (TU102 n1.w4x1 1.1x the
+// weights at T 9), priced +18 % (TU104 median) at two passes and more. No row: the share law.
+struct PassReuse {
+    std::string_view arch;
+    bool reuse;
+};
+
+constexpr PassReuse kPassReuse[] = {{"75", false}};
+
 // The bits a weight value of a format takes (format_facts.h), its rmma latency-variant
 // threshold class and the formats the law prices.
 struct FormatRow {
@@ -473,8 +490,13 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     const double nfull = std::floor(ctas / slots);
     const double tail  = ctas - nfull * slots;
     const double cp    = ctas / passes;
+    bool reuse         = true;
+    for (const PassReuse& x : kPassReuse)
+        if (x.arch == c.arch) reuse = x.reuse;
     const double share =
-        passes > 1 ? std::min(std::max((slots - cp) / std::max(ctas - cp, 1e-9), 0.0), 1.0) : 1.0;
+        passes > 1 && reuse ? std::min(std::max((slots - cp) / std::max(ctas - cp, 1e-9), 0.0), 1.0)
+        : passes > 1        ? 0.0
+                            : 1.0;
     const double bcta  = n * pitch * (1.0 + (passes - 1.0) * (1.0 - share)) / ctas;
     // What a CTA reads through the L2 a K trip (#1474): its whole weight tile (a pass after the
     // first reads the tile the first pass brought in: bcta counts the DRAM's share only) and its

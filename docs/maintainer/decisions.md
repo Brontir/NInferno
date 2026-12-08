@@ -4009,3 +4009,38 @@ from the facts yet (the two-bound form with a per-SM rate failed the J 16 / J 32
 microbench run on one card of each architecture is still to do. The codebook formats' and
 large-K mmq calls (GB203 q6k 5120 x 17408, IQ3_S) price 20-30 % under at T 5-16. The r8 kernel
 changed after the T 1-8 grids (#1348, its pre-quantized activation at T >= 2).
+
+## 119. Turing's later token passes re-read their weights from DRAM (#1474 round 2, 08.12, probe fact + held-out card)
+
+**Question.** After DECISIONS 118 the RTX 2080 Ti's route regret at T 9-32 got worse (4.67 / 9.54 ->
+6.17 / 14.17 %): the rmma n1 / n2 schedules with several token passes (blockIdx.y, T > 8 N) priced
+50-70 % under their time on BF16 and the codebook formats, and they won the pick once mmq and n4 were
+priced right. The share law prices a later pass whose CTAs run beside the first pass's as reading
+the weights from the L2.
+
+**Rule** (`route_analyzer.cpp`, `kPassReuse`). A per-architecture probe fact: whether co-resident
+later passes reuse the first pass's weight lines in the L2. Turing does not: a later pass reads its
+weights from DRAM (share 0); every other architecture keeps the share law.
+- ncu `dram__bytes_read`, BF16 4096 x 12288 store, every CTA of the launch resident: RTX 3060 (GA106)
+  n1.w2x2 / n1.w4x1 at T 9 102 / 102 MB and n1.w4x1 at T 24 104 MB, the share law's 101 MB to 2 %;
+  RTX 2080 Ti (TU102) 160-178 / 111-117 MB at T 9 and n1.w2x2 at T 24 269 MB with all 384 CTAs
+  resident (priced 101). The weight loads are `ld.global.cs` on both.
+- Held out: RTX 2070 SUPER (TU104, Vast), by time, route_tune T 9-32 copies grid of the TU102 grid's
+  486 shapes (same kit binary): route regret T 9-16 / 17-32 3.81 / 4.54 (before 118) -> 5.81 / 9.42
+  (118) -> 2.64 / 3.97 %, the picked route's price error median -21.4 -> -9.8 -> -0.4 %, every
+  route's median |error| 21.1 -> 18.5 -> 18.9 %.
+
+**Effect.** RTX 2080 Ti T 9-16 / 17-32 6.17 / 14.17 -> 5.44 / 8.28 % (before 118: 4.67 / 9.54);
+no other die moves (T 1-8 has one pass); the selector goldens and the decision atlas do not move
+(Turing's T > 8 picks are the tables', kHeldChips); the joint exam (one law) is unchanged.
+
+**Not changed, open.** Not a full re-read: the w4x1 schedules share part of it (TU102 n1.w4x1 1.1x
+the weights at T 9, 2.4x at T 24 against 3x), priced +18 % (TU104 median) at two passes and more; why
+Turing loses the reuse that GA106 keeps on the same `ld.global.cs` stream is not derived. The RTX 2080
+Ti's T 9-16 band stays 0.8 points above its value before 118: the activation term at Turing's
+exposed share (0.93) prices n4 +14-22 % while Turing's time grows 2-4 % within a pass (stepwise by
+8-token tile, hidden on BF16), and the iq1m m2 schedules (255 registers, spills) price -40 %. The
+codebook formats' mmq (IQ1_S / IQ2_* / IQ3_*) price 20-60 % under per unit on every die and the
+fixed part over (ncu RTX 5090 IQ3_S: 15 L1 sectors a request, 91 % L1 hits, the gathers' wavefronts
+about the SM's active cycles); left to a re-split of the mmq unit (DECISIONS 118's exposed share was
+fitted with the fixed part over-priced).
