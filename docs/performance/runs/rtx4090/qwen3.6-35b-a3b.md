@@ -25,7 +25,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×3 | auto (bf16/int8) | exact | 6,805 | 363 | 382 | – | 759 | 2026-12-07 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×3 | auto (int8) | fast | 17,510 | 423 | 440 | 905 | 1,154 | 2026-12-07 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (bf16) | exact | 6,777 | 399 | 401 | – | – | 2026-12-07 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 17,514 | 417 | 444 | 851 | 1,082 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 17,514 | 417 | 444 | 851 | – | 2026-12-07 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | exact | – | – | – | – | 742 | 2026-12-07 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 18,016 | 251 | 275 | 656 | 852 | 2026-12-07 |
 
@@ -122,7 +122,7 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-beta.2-rc, 0.1.0-beta.3.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
