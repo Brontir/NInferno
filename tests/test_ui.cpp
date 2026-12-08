@@ -25,9 +25,11 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <thread>
@@ -342,6 +344,15 @@ void test_launch() {
             check(named(left).empty() && left.notes.size() == 1 &&
                       left.notes[0].find("another") != std::string::npos,
                   "use_tune: a calibration of another GPU class is left out, the log says why");
+            // A GPU whose class NVML does not name (a MIG slice: no SM count; none known): the
+            // server would refuse a tune of another class, so the page's start leaves it out.
+            GpuStat mig        = rtx5090;
+            mig.sms            = 0;
+            const auto sliced  = make_launch(options, page, &mig);
+            const auto unknown = make_launch(options, page, nullptr);
+            check(named(sliced).empty() && named(unknown).empty() && sliced.notes.size() == 1 &&
+                      sliced.notes[0].find("not known here") != std::string::npos,
+                  "use_tune: on a GPU whose class is not known here, the calibration is left out");
         }
         local.spec_profile = true;
         const auto asked   = make_launch(options, local, &rtx5090);
@@ -1944,6 +1955,155 @@ void test_hub_plan_via_serve() {
 }
 #endif
 
+#ifndef _WIN32
+// The first catalog's disk copy (the page's first draw, kept for the next session) serves only for
+// the catalog and token (or none) it was planned under: a new feed or a token change drops it, in
+// memory and on disk, so that /api/catalog never answers a plan of the old catalog or token.
+void test_first_catalog_disk() {
+    namespace fs = std::filesystem;
+    const TempDir scratch("ninferno_ui_first_catalog");
+    const auto& root   = scratch.path();
+    const auto feed_of = [](const std::string& id) {
+        return R"({"schema": 1, "gpus": [{"key": "RTX 4090", "match": ["RTX 4090"],
+            "memory_gib": 24, "bandwidth_gbs": 1008}], "models": [{"id": ")" +
+               id + R"(", "name": "Feed Model 9B", "params_b": 9, "sources": [{"repo":
+            "org/feed-9B-GGUF", "quant": "Q4_K_M", "format": "gguf", "bits": 4}]}]})";
+    };
+    std::mutex feed_mutex;
+    std::string feed = feed_of("feed-a");
+    httplib::Server origin;
+    origin.Get("/catalog.json", [&](const httplib::Request&, httplib::Response& res) {
+        std::lock_guard lock(feed_mutex);
+        res.set_content(feed, "application/json");
+    });
+    const int origin_port = origin.bind_to_any_port("127.0.0.1");
+    std::thread origin_thread([&] { origin.listen_after_bind(); });
+    origin.wait_until_ready();
+
+    struct OneGpu final : GpuSource {
+        std::vector<GpuStat> snapshot() override {
+            GpuStat g;
+            g.index        = 0;
+            g.uuid         = "GPU-first-catalog";
+            g.name         = "NVIDIA GeForce RTX 4090";
+            g.memory_total = 24ULL << 30;
+            g.cc_major     = 8;
+            g.cc_minor     = 9;
+            return {g};
+        }
+
+        std::string error() const override { return {}; }
+    };
+
+    const char* names[] = {"HF_TOKEN_PATH", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"};
+    std::optional<std::string> saved[3];
+    for (int i = 0; i < 3; ++i) {
+        if (const char* v = std::getenv(names[i])) { saved[i] = v; }
+    }
+    ::setenv("HF_TOKEN_PATH", (root / "hf-token").string().c_str(), 1);
+    ::unsetenv("HF_TOKEN");
+    ::unsetenv("HUGGING_FACE_HUB_TOKEN");
+
+    UiOptions options; // online: the disk copy is kept; the feed is the only read (loopback)
+    options.serve_binary = "/bin/false";
+    options.hub_cache    = root / "hub";
+    options.version      = "ui-test"; // not a release: no update check
+    options.catalog_url  = "http://127.0.0.1:" + std::to_string(origin_port) + "/catalog.json";
+    const auto copies    = [&] {
+        std::vector<fs::path> out;
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(root / "hub" / "ninferno-ui", ec)) {
+            if (entry.path().filename().string().starts_with("catalog-plan-")) {
+                out.push_back(entry.path());
+            }
+        }
+        return out;
+    };
+    // One session: until `done` returns, with `ask` answering /api/catalog?gpu=0.
+    const auto session = [&](const std::function<void(App&, const std::function<nlohmann::json()>&,
+                                                      httplib::Client&)>& body) {
+        App app(options, std::make_unique<OneGpu>());
+        // The session's first feed read (its catalog thread) before any ask.
+        for (int i = 0; i < 1000 && app.catalog()->models().size() != 1; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        httplib::Server server;
+        app.install(server);
+        const int port = server.bind_to_any_port("127.0.0.1");
+        std::thread thread([&] { server.listen_after_bind(); });
+        server.wait_until_ready();
+        httplib::Client client("127.0.0.1", port);
+        const auto ask = [&] {
+            const auto res = client.Get("/api/catalog?gpu=0");
+            return res && res->status == 200 ? nlohmann::json::parse(res->body, nullptr, false)
+                                             : nlohmann::json();
+        };
+        body(app, ask, client);
+        server.stop();
+        thread.join();
+    };
+    const auto first_id = [](const nlohmann::json& doc) {
+        return doc.is_object() && doc.contains("models") && doc["models"].size() == 1
+                   ? doc["models"][0].value("id", std::string())
+                   : std::string();
+    };
+
+    session([&](App&, const auto& ask, httplib::Client&) {
+        const auto doc = ask();
+        check(first_id(doc) == "feed-a" && !doc.contains("from_disk") && copies().size() == 1,
+              "first catalog: planned for the feed and kept on disk");
+    });
+    session([&](App& app, const auto& ask, httplib::Client&) {
+        const auto kept = ask();
+        check(first_id(kept) == "feed-a" && kept.contains("from_disk"),
+              "first catalog: the next session's first ask answers from the disk copy");
+        {
+            std::lock_guard lock(feed_mutex);
+            feed = feed_of("feed-b");
+        }
+        check(app.refresh_catalog(), "first catalog: the new feed is read");
+        const auto fresh = ask();
+        check(first_id(fresh) == "feed-b" && !fresh.contains("from_disk"),
+              "first catalog: after a new feed, the old feed's disk copy is not served (" +
+                  first_id(fresh) + ")");
+    });
+    session([&](App&, const auto& ask, httplib::Client&) {
+        const auto kept = ask();
+        check(first_id(kept) == "feed-b" && kept.contains("from_disk"),
+              "first catalog: the disk copy of the new feed serves the next session");
+    });
+    // A token set since the copy was planned (none then): the copy is not served.
+    std::ofstream(root / "hf-token") << "hf_first_catalog_test";
+    session([&](App&, const auto& ask, httplib::Client& client) {
+        const auto doc = ask();
+        check(first_id(doc) == "feed-b" && !doc.contains("from_disk"),
+              "first catalog: a copy planned without a token is not served with one");
+        // The token removed here: what was planned under it goes, on disk too.
+        const auto set = client.Post("/api/hf", R"({"token": ""})", "application/json");
+        check(set && set->status == 200, "first catalog: the token is removed");
+        bool gone = true;
+        for (const auto& path : copies()) {
+            std::ifstream in(path);
+            gone = gone && std::string(std::istreambuf_iterator<char>(in), {}).find("token set") ==
+                               std::string::npos;
+        }
+        const auto after = ask();
+        check(gone && first_id(after) == "feed-b" && !after.contains("from_disk"),
+              "first catalog: a token change drops the copy planned under the old token");
+    });
+
+    for (int i = 0; i < 3; ++i) {
+        if (saved[i]) {
+            ::setenv(names[i], saved[i]->c_str(), 1);
+        } else {
+            ::unsetenv(names[i]);
+        }
+    }
+    origin.stop();
+    origin_thread.join();
+}
+#endif
+
 #ifdef _WIN32
 // The children of test_processes on Windows, as the /bin/sh lines print them on Linux: "prepare"
 // writes serve's lines and a download's progress and exits 3; "serve" runs until Ctrl+Break
@@ -2532,6 +2692,7 @@ int main(int argc, char** argv) {
     test_artifact_plan_via_serve();
     test_hub_transport_error_type();
     test_hub_plan_via_serve();
+    test_first_catalog_disk();
 #endif
     if (failures != 0) {
         std::cerr << failures << " ui check(s) failed" << std::endl;

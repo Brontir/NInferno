@@ -1184,6 +1184,7 @@ for (const [code, words] of Object.entries({
       projLine:"Image support: projector {file} ({gib}), downloaded with the model when needed",
       dlFolder:"Download folder: {path}",dlFree:"{free} free on that disk",dlNone:"No downloads running.",dlRecent:"Recently downloaded",
       prelim:"First estimate; the engine's own planner refines it… {s}",
+      prelimFailed:"Unconfirmed first estimate: the engine's own planner could not plan it",
       kvx_auto:"Auto (recommended): the engine picks the cache format for this model and card.",
       kvx_bf16:"BF16: exact, but takes the most memory: less context and fewer requests at once.",
       kvx_int8:"INT8: half the memory, about twice the context; answers almost unchanged.",
@@ -1230,6 +1231,7 @@ for (const [code, words] of Object.entries({
       projLine:"Картинки: проектор {file} ({gib}), скачивается вместе с моделью, когда нужен",
       dlFolder:"Папка загрузок: {path}",dlFree:"свободно на этом диске: {free}",dlNone:"Сейчас ничего не скачивается.",dlRecent:"Недавно скачанные",
       prelim:"Первая оценка; собственный планировщик движка уточняет её… {s}",
+      prelimFailed:"Первая оценка не подтверждена: собственный планировщик движка не смог посчитать",
       kvx_auto:"Авто (рекомендуем): движок сам выбирает формат кеша для этой модели и карты.",
       kvx_bf16:"BF16: без потерь, но занимает больше всего памяти: меньше контекста и одновременных запросов.",
       kvx_int8:"INT8: вдвое меньше памяти, примерно вдвое больше контекста; ответы почти не меняются.",
@@ -1778,11 +1780,34 @@ async function ensureCatalog() {
     // One request a query at a time (the list and the detail both ask for it).
     if (!catalogAsked[q]) {
       catalogAsked[q] = api(q).catch(() => have ? have.doc : {models:[]})
-        .then(doc => { catalogCache[g] = {query: q, doc}; return doc; }).finally(() => { delete catalogAsked[q]; });
+        .then(doc => { catalogCache[g] = {query: q, doc}; if (doc && doc.from_disk) recheckCatalog(g, q, 0); return doc; })
+        .finally(() => { delete catalogAsked[q]; });
     }
     return catalogAsked[q];
   }
   return have.doc;
+}
+// A catalog answered from an earlier session's disk copy ("from_disk") is replaced by this
+// session's own plan when the server has it: asked again every 15 s (for up to 10 minutes) while
+// the answer is still the disk copy, and drawn in when it is not.
+function recheckCatalog(g, q, n) {
+  if (n >= 40) return;
+  setTimeout(async () => {
+    const was = catalogCache[g];
+    if (!was || was.query !== q || !was.doc.from_disk) return;
+    let doc = null;
+    try { doc = await api(q); } catch (e) {}
+    const now = catalogCache[g];
+    if (!now || now.query !== q || !now.doc.from_disk) return;
+    if (!doc || doc.from_disk) { recheckCatalog(g, q, n + 1); return; }
+    catalogCache[g] = {query: q, doc};
+    if (g !== gpu) return;
+    if (found.hub.length) renderResults(found.error);
+    if (selected) {
+      const cat = catalogFor(selected.repo);
+      if (cat !== selected.catalog) { selected.catalog = cat; renderDetail(); }
+    }
+  }, 15000);
 }
 var catalogAsked = {};
 function catalogFor(repo) {
@@ -3136,6 +3161,8 @@ function renderBody() {
     const asked = {ctx: ctxValue > 0 ? ctxLabel(ctxValue) : t("ctxAutoWord"), par: parallel};
     if (stale) html += `<div class="note"><span class="sup spin">…</span> ${t("planning")}</div>`;
     else if (sel.plan && sel.plan.preliminary && !sel.planErr) html += `<div class="note"><span class="sup spin">…</span> ${esc(fill(t("prelim"), {s: ""}))}<span id="prelimsec"></span></div>`;
+    // serve's plan failed after the first estimate was drawn: that estimate stays, said unconfirmed.
+    else if (sel.planErr && sel.plan && sel.plan.preliminary) html += `<div class="note err">${esc(t("prelimFailed"))}: ${esc(sel.planErr)}</div>`;
     else if (sel.planErr) html += `<div class="note err">${esc(t("planFailed"))}: ${esc(sel.planErr)}</div>`;
     if (quantNote && !quantPicked) html += `<div class="note lowq">${esc(quantNote)}</div>`;
     if (q) {

@@ -29,6 +29,7 @@
 #include "core/clock.h"
 #include "core/host_memory.h"
 #include "core/parse.h"
+#include "core/sha256.h"
 #include "core/sys.h"
 #include "core/units.h"
 #include "ui/chat_ui.h"
@@ -397,6 +398,10 @@ std::pair<std::string, std::string> split_model_tag(const std::string& model) {
     return {model.substr(0, colon), model.substr(colon + 1)};
 }
 
+bool gpu_class_known(const GpuStat* gpu) {
+    return gpu != nullptr && gpu->cc_major > 0 && gpu->sms > 0;
+}
+
 std::string tune_refusal_on(const fs::path& tune, const std::string& artifact_id,
                             const GpuStat* gpu) {
     // The tune itself first: unreadable, another artifact, or a drafter replaced since.
@@ -405,7 +410,7 @@ std::string tune_refusal_on(const fs::path& tune, const std::string& artifact_id
     // and RTX PRO 6000, RTX 4090 and L40), so on a GPU unknown here or without the count (NVML
     // gave none, or a MIG slice) the class is not judged here: the server names its GPU's class
     // from CUDA and refuses to start with a named tune of another.
-    if (gpu == nullptr || gpu->cc_major <= 0 || gpu->sms <= 0) { return ""; }
+    if (!gpu_class_known(gpu)) { return ""; }
     const std::string chip = gpu_chip(gpu->pci_device_id, gpu->cc_major, gpu->cc_minor, gpu->sms);
     // The class the server keys a tune by (device_class's id(), its similarity chain's front).
     return spec::tune_refusal(tune, artifact_id, gpu_class_id(chip, gpu->sms));
@@ -578,10 +583,16 @@ LaunchSpec make_launch(const UiOptions& options, const LaunchRequest& request, c
             spec.argv.push_back(tune.string());
         } else if (by_path && fs::is_regular_file(tune, ec)) {
             // The page's starts (use_tune): the calibration the user asked for, where it serves
-            // on this GPU; one that does not is left out and the log says why, never a refusal.
+            // on this GPU; one that does not, or one on a GPU whose class is not judged here, is
+            // left out and the log says why, never a refusal.
             std::string why = "a start names it only when it asks for it (POST /api/launch with "
                               "\"spec_profile\": true or \"use_tune\": true)";
-            if (request.use_tune) {
+            if (request.use_tune && !gpu_class_known(gpu)) {
+                // Not judged here (no SM count: a MIG slice, a GPU unknown here), a tune made on
+                // another class would make the server refuse the start: this one is left out.
+                why = "the GPU's class is not known here (NVML gives no SM count: a MIG slice or "
+                      "an unknown GPU), and the server refuses a tune made on another class";
+            } else if (request.use_tune) {
                 try {
                     why = tune_refusal_on(tune, spec::artifact_id_hex(model), gpu);
                 } catch (const std::exception& e) {
@@ -655,16 +666,20 @@ App::App(UiOptions options, std::unique_ptr<GpuSource> gpus)
     : options_(std::move(options)), gpus_(std::move(gpus)) {
     catalog_        = std::make_shared<const Catalog>(Catalog::builtin());
     catalog_source_ = "built in";
+    catalog_digest_ = "built in"; // the engine version keys it
     if (!options_.catalog_url.empty()) {
         // The feed's last copy serves until the feed answers.
         std::error_code ec;
         const auto cached = hub_root() / "ninferno-ui" / "catalog.json";
         if (fs::is_regular_file(cached, ec)) {
             try {
-                std::ifstream in(cached);
+                std::ifstream in(cached, std::ios::binary);
+                const std::string text{std::istreambuf_iterator<char>(in),
+                                       std::istreambuf_iterator<char>()};
                 catalog_ =
-                    std::make_shared<const Catalog>(Catalog::parse(nlohmann::json::parse(in)));
+                    std::make_shared<const Catalog>(Catalog::parse(nlohmann::json::parse(text)));
                 catalog_source_ = options_.catalog_url + " (cached copy)";
+                catalog_digest_ = sha256_hex(text);
             } catch (const std::exception& error) {
                 std::cerr << "ninferno-ui: cached catalog " << cached
                           << " unreadable: " << error.what() << '\n';
@@ -675,9 +690,11 @@ App::App(UiOptions options, std::unique_ptr<GpuSource> gpus)
                 while (!stopping_) {
                     (void)refresh_catalog();
                     // Every six hours, or at once after a new Hugging Face token (a private
-                    // feed answers only with one).
+                    // feed answers only with one). First catalogs forgotten (another catalog or
+                    // token) are planned again here, at once.
                     for (int i = 0; i < 6 * 3600 * 10 && !stopping_ && !catalog_wake_.exchange(false);
                          ++i) {
+                        if (first_catalog_replan_.exchange(false)) { replan_first_catalogs(); }
                         std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     }
                 }
@@ -741,10 +758,16 @@ bool App::refresh_catalog() {
         try {
             write_file_atomic(dir / "catalog.json", text);
         } catch (const std::exception&) {} // the feed is used all the same
-        std::lock_guard lock(catalog_mutex_);
-        catalog_        = std::make_shared<const Catalog>(std::move(parsed));
-        catalog_source_ = options_.catalog_url + " (read " + utc_now_text() + ")";
-        first_catalogs_.clear(); // planned for the catalog before
+        const auto digest = sha256_hex(text);
+        bool changed      = false;
+        {
+            std::lock_guard lock(catalog_mutex_);
+            catalog_        = std::make_shared<const Catalog>(std::move(parsed));
+            catalog_source_ = options_.catalog_url + " (read " + utc_now_text() + ")";
+            changed         = digest != catalog_digest_;
+            catalog_digest_ = digest;
+        }
+        if (changed) { forget_first_catalogs(); } // planned for the catalog before
         return true;
     } catch (const std::exception& error) {
         std::cerr << "ninferno-ui: catalog feed " << options_.catalog_url << ": " << error.what()
@@ -842,7 +865,9 @@ void App::prefetch_listings() {
             if (stopping_) { return; }
             try {
                 const auto start = std::chrono::steady_clock::now();
-                keep_first_catalog(stat.index, catalog_json(stat.index, product::LaunchAsk{}));
+                const auto stamp = first_catalog_stamp();
+                keep_first_catalog(stat.index, catalog_json(stat.index, product::LaunchAsk{}),
+                                   stamp);
                 const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - start)
                                     .count();
@@ -2271,42 +2296,86 @@ fs::path App::first_catalog_path(int gpu) const {
     return hub_root() / "ninferno-ui" / ("catalog-plan-" + safe + ".json");
 }
 
-void App::keep_first_catalog(int gpu, const Json& doc) {
-    {
-        std::lock_guard lock(catalog_mutex_);
-        first_catalogs_[gpu] = doc;
-    }
+App::FirstCatalogStamp App::first_catalog_stamp() const {
+    // The token first: a token change saves it, then forgets (a newer generation).
+    const bool token = !convert::hub_token().value.empty();
+    std::lock_guard lock(catalog_mutex_);
+    return {first_catalog_generation_, options_.version + "\ncatalog " + catalog_digest_ +
+                                           "\ntoken " + (token ? "set" : "none")};
+}
+
+void App::keep_first_catalog(int gpu, const Json& doc, const FirstCatalogStamp& stamp) {
     // Kept for the next session's first draw (the plans take tens of seconds on a large catalog):
-    // by GPU and engine version; a later plan replaces it. Offline, nothing is read from the hub
+    // by GPU and the stamp's key; a later plan replaces it. Offline, nothing is read from the hub
     // and the plan is quick: none is kept.
     const fs::path path = options_.offline ? fs::path() : first_catalog_path(gpu);
+    // Under the lock: a plan of a forgotten catalog or token is never kept, in memory or on disk;
+    // nor one a closing UI cut short (catalog_json stops planning once stopping_ is set).
+    std::lock_guard lock(catalog_mutex_);
+    if (stamp.generation != first_catalog_generation_ || stopping_) { return; }
+    first_catalogs_[gpu] = doc;
     if (path.empty()) { return; }
     try {
         create_parent_directories(path);
         const Json kept = {{"schema", kFirstCatalogSchema},
-                           {"version", options_.version},
+                           {"key", stamp.key},
                            {"planned", utc_now_text()},
                            {"doc", doc}};
         write_file_atomic(path, kept.dump() + '\n');
     } catch (const std::exception&) {} // the next session plans it again
 }
 
+void App::forget_first_catalogs() {
+    std::vector<fs::path> paths;
+    if (!options_.offline) {
+        for (const auto& stat : gpus_->snapshot()) {
+            paths.push_back(first_catalog_path(stat.index));
+        }
+    }
+    {
+        std::lock_guard lock(catalog_mutex_);
+        ++first_catalog_generation_;
+        first_catalogs_.clear();
+        for (const auto& path : paths) {
+            std::error_code ec;
+            if (!path.empty()) { fs::remove(path, ec); }
+        }
+    }
+    first_catalog_replan_ = true;
+}
+
+void App::replan_first_catalogs() {
+    for (const auto& stat : gpus_->snapshot()) {
+        if (stopping_) { return; }
+        try {
+            const auto stamp = first_catalog_stamp();
+            keep_first_catalog(stat.index, catalog_json(stat.index, product::LaunchAsk{}), stamp);
+        } catch (const std::exception& error) {
+            std::cerr << "ninferno-ui: catalog for GPU " << stat.index << ": " << error.what()
+                      << std::endl;
+        }
+    }
+}
+
 Json App::first_catalog_json(int gpu) {
+    const auto stamp = first_catalog_stamp();
     {
         std::lock_guard lock(catalog_mutex_);
         if (const auto it = first_catalogs_.find(gpu); it != first_catalogs_.end()) {
             return it->second;
         }
     }
+    // The disk copy of an earlier session, planned for the same engine version, catalog and token
+    // (or none): one of another catalog or token is not served.
     const fs::path path = options_.offline ? fs::path() : first_catalog_path(gpu);
     if (const auto kept = read_cache_file(path, kFirstCatalogSchema, "doc");
-        kept && kept->value("version", std::string()) == options_.version) {
+        kept && kept->value("key", std::string()) == stamp.key) {
         Json doc         = (*kept)["doc"];
         doc["from_disk"] = kept->value("planned", std::string());
         return doc;
     }
     Json doc = catalog_json(gpu, product::LaunchAsk{});
-    keep_first_catalog(gpu, doc);
+    keep_first_catalog(gpu, doc, stamp);
     return doc;
 }
 
@@ -3816,10 +3885,7 @@ void App::install(httplib::Server& server) {
                 serve_free_at_.clear();
                 serve_replan_failed_at_.clear();
             }
-            {
-                std::lock_guard lock(catalog_mutex_);
-                first_catalogs_.clear();
-            }
+            forget_first_catalogs(); // planned under the old token, in memory and on disk
             catalog_wake_ = true;
             const auto now = convert::hub_token();
             reply_json(res, {{"token", !now.value.empty()}, {"source", now.source}});

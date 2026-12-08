@@ -141,6 +141,11 @@ struct LaunchRequest {
 [[nodiscard]] LaunchSpec make_launch(const UiOptions& options, const LaunchRequest& request,
                                      const GpuStat* gpu = nullptr);
 
+// Whether NVML says enough of `gpu` to name the class a tune is keyed by (its compute capability
+// and SM count; a MIG slice or a GPU unknown here does not). A page start (use_tune) on a GPU
+// whose class is not known here leaves the tune out: the server would refuse one of another class.
+[[nodiscard]] bool gpu_class_known(const GpuStat* gpu);
+
 // Why the tune at `tune` (of the artifact `artifact_id`) would not serve on `gpu`; empty: nothing
 // here refuses it. The GPU class the server keys a tune by ("gb202:170sm", spec::gpu_identity) from
 // the PCI id, the compute capability and the SM count. On an unknown GPU, or one without an SM
@@ -266,10 +271,26 @@ private:
     nlohmann::json state_json();
     nlohmann::json catalog_json(int gpu, const product::LaunchAsk& launch = {});
     // The catalog for GPU `gpu` at the page's first ask (auto context, one request): the one
-    // planned in this session, else the copy kept on disk from an earlier one (same GPU, engine
-    // version and catalog; "from_disk": true) while the prefetch plans it again, else planned now.
+    // planned in this session, else the copy kept on disk from an earlier one (same GPU and
+    // first_catalog_stamp's key: engine version, catalog, token or none; "from_disk": its time)
+    // while the prefetch plans it again, else planned now.
     nlohmann::json first_catalog_json(int gpu);
-    void keep_first_catalog(int gpu, const nlohmann::json& doc);
+
+    // What a first catalog is planned under: forget_first_catalogs' generation, and the disk
+    // copy's key (the engine version, the catalog's digest, whether a hub token is set).
+    struct FirstCatalogStamp {
+        std::uint64_t generation = 0;
+        std::string key;
+    };
+
+    [[nodiscard]] FirstCatalogStamp first_catalog_stamp() const;
+    // Keeps `doc`, planned under `stamp`, in memory and on disk; dropped when the catalogs were
+    // forgotten since (another catalog or token).
+    void keep_first_catalog(int gpu, const nlohmann::json& doc, const FirstCatalogStamp& stamp);
+    // Drops the first catalogs, in memory and on disk (another catalog or token), and has the
+    // catalog thread plan them again.
+    void forget_first_catalogs();
+    void replan_first_catalogs();
     [[nodiscard]] std::filesystem::path first_catalog_path(int gpu) const;
     nlohmann::json quants_json(const std::string& repo, int gpu,
                                const std::string& hub           = "huggingface",
@@ -478,9 +499,12 @@ private:
     std::map<std::string, ModelUpdate> updates_; // repo@ref -> its update (moved_mutex_)
     // first_catalog_json's documents planned in this session, by GPU index (catalog_mutex_).
     std::map<int, nlohmann::json> first_catalogs_;
+    std::uint64_t first_catalog_generation_ = 0;    // forget_first_catalogs' count (catalog_mutex_)
+    std::atomic<bool> first_catalog_replan_{false}; // forgotten: the catalog thread plans again
     mutable std::mutex catalog_mutex_;
     std::shared_ptr<const Catalog> catalog_;
     std::string catalog_source_; // "built in", or the feed and when it was read
+    std::string catalog_digest_; // "built in", or the SHA-256 of the feed's text (catalog_mutex_)
     std::atomic<bool> stopping_{false};
     std::atomic<bool> catalog_wake_{false}; // a new token: the catalog thread reads the feed again
     std::atomic<bool> restart_requested_{false};
