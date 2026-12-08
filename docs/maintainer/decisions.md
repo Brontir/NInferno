@@ -3941,3 +3941,77 @@ that drafts there (UD-IQ3_XXS) is below the quality floor, another tier.
 which may leave its drafter out (#1428); the rule then reads it as plain. #1416 / #1429 / #1389
 make speculation unknown on many large quantizations; fixed there, the largest drafts itself and
 this rule leaves it in place.
+
+## 114. Plain decode against a drafter at the same context: priced at every load, on any rung (#1389, #1459, 08.12, plan matrix; oracle pending)
+
+**Question.** With an explicit `--max-context`, `--spec auto` served plain decode where the oracle
+sweeps (master 8be6cb806, short_chat_20req, forward and reversed) measured a drafter that fits
+20-36 % faster: the RTX 4070 Ti with Qwen3.6-35B-A3B UD-IQ2_XXS at 32K x 1 (plain 215 tok/s,
+dflash:3 320) and 16K x 4 (C1/2/4 regret 35/24/17 %), the RTX 2080 Ti with Qwen3.5-9B Q4_K_M at
+16K and 32K x 8 (C2/4/8 regret 36/22/3 %), the RTX 3060 with Qwen3.8-27B UD-IQ2_XXS at 32K x 8
+(20/13.5/29 %).
+
+**Causes** (base 131965e06):
+- The pool rule priced the pool at C = `--max-concurrency` alone (`pool_head_price`). A server of
+  C streams runs every load up to C; at the lighter loads the drafter's pool holds every request
+  and its gain is all there (the 2080 Ti: x0.948-0.988 at eight streams, while two and four
+  streams lost 36 % and 22 %). The pool was already priced by the requests its tokens hold
+  (`pool_slots`, #777), not by whole contexts.
+- A literal gave a pool on a survival rung away beside plain decode's floor-quality rung, priced
+  or not (`pool_rule`, #1337): the 3060's dflash2:3 priced x1.237, the 4070 Ti's dflash:3+head
+  x1.250, both plain.
+- The configuration choice admitted a drafter of no own context only from an automatic pool on a
+  rung that is not a survival one (`pool_kept`, #1349): one stream has no automatic pool, and a
+  rung below the floor quality was refused by its name, so the drafter was `no_fit` ("does not
+  hold the asked context ... though it decodes x1.71 as fast").
+- The server's rebuild after plain decode's trial gave way where it fell to a survival rung
+  (#1337), a literal too.
+
+**Rule.** One comparison of plain decode and a drafter at the same asked context:
+- `pool_head_price` takes DECISIONS 73's mix at each load of `pool_loads(C)`: 1, 2, 4, ... below
+  C, and C (the doubling loads the benchmark and the oracle sweeps run), each load weighing the
+  same in ln; the price is the geometric mean of the loads'. A load the facts do not price leaves
+  the trade unpriced, as a part did before (DECISIONS 80's literal branch).
+- `pool_rule` prices a pool on a survival rung as any pool (the head's and the running drafter's).
+  The log names the rung.
+- The server prices a rebuild's smaller pool again by the same rule against plain decode's trial
+  pool.
+- The choice admits a drafter whose start plan at its mode (the pool rule included) serves it at
+  the asked context on any rung; at one stream the context is its own. The candidate is priced at
+  the prefill chunk that rung runs where it is narrower (`OwnContext::chunk`, `Scored::
+  served_chunk`): a survival rung's chunk (128 to 512) costs its prefill in the worth, it is not a
+  refusal. The replay record keeps the chunk in its `pool` entry.
+- The quantization rule (`plan_quants`) tiers its rows as before: a row's choice
+  (`choose_at_weights(..., row_tier)`) admits a drafter of no own context only on an automatic pool
+  above the floor quality. A drafter only a start admits (below the floor quality, one stream's
+  plan) does not move a row's tier; the row the rule chooses is then planned at the start's own
+  choice, so the plan shown and the start agree. Two forms were tried and refused on the matrix.
+  With the admission in the rows, Qwen3.6-35B-A3B on the RTX 4070 at 8K x 4 went from UD-IQ2_XXS
+  plain in four own contexts to UD-IQ2_M in one shared pool. With every pool-kept row put in plain
+  decode's tier, 172 cells moved, among them Qwen3.5-9B on the 5080 at 16K x 1 from Q8_0
+  dflash:7 (319 tok/s planned) to UD-Q8_K_XL dflash:7 on a survival rung (254).
+
+No constant is added: the loads are the benchmark's, the mix and its weights DECISIONS 73's, the
+chunk's price the choice's prefill model.
+
+**Not priced.** A survival rung's fewer cached states (prefix reuse is not in the mix), and in the
+pool rule its narrower chunk (priced in the choice's worth at C, not in the pool's price over the
+loads). The #1337 measurement (RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M, DFlash on survival rung 66 at
+32K x 8: C8 550 tok/s against plain decode's 643) is the case this leaves open: the rule now keeps
+the drafter there if its price over the loads pays. The oracle decides it. The mix's demand stays
+DECISIONS 73's (a chat of 2048 + 512 tokens, six long requests at the asked context), while the
+benchmark's chats are about 600 + 512 tokens: on the RTX 3060 with Qwen3.8-27B UD-IQ2_XXS at 8K x 8
+the drafter's 8,192-token pool holds 3 of the rule's chats and about 7 of the benchmark's (priced
+x0.771 at C8 alone, measured +25..41 % at C2-C8); whether the loads carry it is the start's
+price to read, and the demand itself is open.
+
+**Effect** (plan matrix, `--plan --no-load --json --plan-device <board>,headless,linux`, base
+131965e06 against this rule). The beta.3 sweep's 1,100 cells at the automatic context: 1,097
+unchanged; 3 `no_fit` cells of Qwen3.6-35B-A3B on the RTX 3060 (C4, C8) and gpt-oss-20b on the T4
+(C8) change their shared pool through the quantization rule's probes. The same jobs at
+`--max-context` 8K, 16K and 32K plus the evidence cells (3,313): 56 move from plain decode to a
+drafter, none to plain decode, 15 otherwise (4 the same configuration with an estimate now, 2 a
+drafter for another, 9 a quantization the pool's drafter moves out of the own tier, #1460's
+conflict). The cells are listed in the pull request. Not measured on the stands: the oracle
+measures the evidence cells, the #1337 cell and one RedHatAI Qwen3.6-35B-A3B-NVFP4 C8 cell (dflash:7
+in one survival context) before this lands.
