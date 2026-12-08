@@ -37,6 +37,9 @@ def blob(size, seed):
 
 def main() -> int:
     native = Path(sys.argv[1]).resolve()
+    # A branch's answer is asked of the hub every time here (these cases move branches between
+    # runs); 2c keeps it as a start does by default.
+    os.environ["NINFERNO_HUB_REVISION_TTL"] = "0"
     repository = Path(sys.argv[2] if len(sys.argv) > 2 else Path(__file__).resolve().parents[2])
     hub = fetch_server.Hub()
     weights = blob(20 * MIB + 12345, 1)
@@ -184,6 +187,50 @@ def main() -> int:
         reset()
         fetch("org/tiny")
         case("reuse", not any(r[0].startswith("/cdn/") for r in stats()["requests"]))
+
+        # 2c. A branch's answer (its commit and files) is kept beside the hub cache and reused for
+        # a day without asking the hub. An older one is asked again with 3 s to answer: a hub that
+        # does not answer in time leaves the kept answer standing, said in one line; one that
+        # answers renews it. The file keeps no token.
+        kept_env = {"NINFERNO_HUB_REVISION_TTL": ""}  # the default: a day
+        revisions = work / "cache-rev" / ".ninferno-revisions"
+
+        def listings():
+            return [r for r in stats()["requests"] if r[0].startswith("/api/models/org/tiny/")]
+
+        reset()
+        first = fetch("org/tiny", cache="cache-rev", env=kept_env)
+        first_listings = len(listings())
+        kept_files = sorted(revisions.glob("*.json")) if revisions.exists() else []
+        reset()
+        second = fetch("org/tiny", cache="cache-rev", env=kept_env)
+        case("revision answer kept a day",
+             first.returncode == 0 and second.returncode == 0 and first_listings >= 1
+             and len(kept_files) == 1 and not listings())
+        if kept_files:
+            document = json.loads(kept_files[0].read_text(encoding="utf-8"))
+            case("revision answer as listed",
+                 document.get("commit") == "c0ffee0123456789abcdef0123456789abcdef01"
+                 and document.get("revision") == "main"
+                 and {f["path"] for f in document.get("files", [])} >= {"config.json", "model.safetensors"}
+                 and fetch_server.TOKEN not in kept_files[0].read_text(encoding="utf-8"))
+            document["fetched_at"] -= 2 * 86400
+            kept_files[0].write_text(json.dumps(document), encoding="utf-8")
+            hub.repos["org/tiny"]["slow_listing"] = 8
+            started = time.monotonic()
+            slow = fetch("org/tiny", cache="cache-rev", env=kept_env, check=False)
+            took = time.monotonic() - started
+            hub.repos["org/tiny"]["slow_listing"] = 0
+            said = slow.stdout + slow.stderr
+            case("a slow hub leaves the kept answer",
+                 slow.returncode == 0 and took < 7.5 and "no answer in 3 s" in said
+                 and "c0ffee012345" in said)
+            reset()
+            renewed = fetch("org/tiny", cache="cache-rev", env=kept_env)
+            after = json.loads(kept_files[0].read_text(encoding="utf-8"))
+            case("an old answer asked again",
+                 renewed.returncode == 0 and len(listings()) >= 1
+                 and after.get("fetched_at", 0) > document["fetched_at"])
 
         # 2a. A hub that answers 503 once per file is asked again.
         case("busy hub retried", fetch("org/busy", check=False).returncode == 0)

@@ -122,6 +122,20 @@ struct FetchResult {
 // ~/.cache/huggingface/hub.
 [[nodiscard]] std::filesystem::path default_hub_cache();
 
+// A branch or tag named on Hugging Face (main, a tag) is looked up through the hub's API to learn
+// its commit and files. The answer is kept under the hub cache (revision_cache_dir) and reused
+// for kRevisionTtlSeconds ($NINFERNO_HUB_REVISION_TTL seconds; 0 keeps none) without asking
+// again; an older one is asked again, given kRevisionTimeoutSeconds, and the kept answer stands
+// (one log line) when the hub does not answer in time or cannot be reached. A commit id is never
+// looked up again in one process; HF_HUB_OFFLINE=1 asks nothing.
+inline constexpr std::int64_t kRevisionTtlSeconds = 24 * 3600;
+inline constexpr long kRevisionTimeoutSeconds     = 3;
+inline constexpr const char* kRevisionSchema      = "ninferno-hub-revision/1";
+
+[[nodiscard]] inline std::filesystem::path revision_cache_dir(const std::filesystem::path& root) {
+    return root / ".ninferno-revisions";
+}
+
 // The Hugging Face token the hub is asked with, as huggingface_hub finds it: $HF_TOKEN (or
 // $HUGGING_FACE_HUB_TOKEN), else the file `hf auth login` writes (hub_token_path()). `source`
 // names where it came from ("" with no token).

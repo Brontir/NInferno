@@ -3,6 +3,7 @@
 #include "convert/cache.h"
 
 #include "core/ascii.h"
+#include "core/cache_file.h"
 #include "core/hex.h"
 #include "core/quant_label.h"
 #include "core/sha256.h"
@@ -185,9 +186,9 @@ std::size_t body_callback(char* data, std::size_t size, std::size_t count, void*
     return size * count;
 }
 
-// One request: GET (or HEAD), following redirects or not.
+// One request: GET (or HEAD), following redirects or not, given at most `timeout_seconds`.
 Response request_once(const std::string& url, const std::vector<std::string>& headers, bool head,
-                      bool follow) {
+                      bool follow, long timeout_seconds = 120) {
     Easy easy;
     Response response;
     for (const auto& line : headers) { easy.header(line); }
@@ -198,7 +199,7 @@ Response request_once(const std::string& url, const std::vector<std::string>& he
     curl_easy_setopt(easy.handle, CURLOPT_WRITEFUNCTION, body_callback);
     curl_easy_setopt(easy.handle, CURLOPT_WRITEDATA, &response);
     curl_easy_setopt(easy.handle, CURLOPT_FOLLOWLOCATION, follow ? 1L : 0L);
-    curl_easy_setopt(easy.handle, CURLOPT_TIMEOUT, 120L);
+    curl_easy_setopt(easy.handle, CURLOPT_TIMEOUT, timeout_seconds);
     if (head) { curl_easy_setopt(easy.handle, CURLOPT_NOBODY, 1L); }
     response.code = curl_easy_perform(easy.handle);
     curl_easy_getinfo(easy.handle, CURLINFO_RESPONSE_CODE, &response.status);
@@ -724,9 +725,35 @@ public:
     throw std::runtime_error(text);
 }
 
+// How long a branch or tag's answer (its commit and files) is reused without asking the hub:
+// $NINFERNO_HUB_REVISION_TTL seconds, by default a day; 0 keeps nothing (every lookup asks the hub
+// and waits for it, as before answers were kept).
+std::int64_t revision_ttl_seconds() {
+    const std::string text = sys::env("NINFERNO_HUB_REVISION_TTL");
+    if (text.empty()) { return kRevisionTtlSeconds; }
+    std::int64_t value      = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc() || end != text.data() + text.size() || value < 0) {
+        throw std::runtime_error("NINFERNO_HUB_REVISION_TTL must be a whole number of seconds, "
+                                 "got '" +
+                                 text + "'");
+    }
+    return value;
+}
+
+std::int64_t unix_now() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
 class HuggingFace final : public Hub {
 public:
-    explicit HuggingFace(std::string endpoint) : endpoint_(std::move(endpoint)) {
+    // `revisions`: the directory a branch or tag's answers are kept in across processes (see
+    // list); empty: none kept. `log`: where a lookup that fell back on a kept answer says so.
+    explicit HuggingFace(std::string endpoint, fs::path revisions = {},
+                         std::function<void(const std::string&)> log = {})
+        : endpoint_(std::move(endpoint)), revisions_(std::move(revisions)), log_(std::move(log)) {
         token_ = hub_token().value;
     }
 
@@ -746,6 +773,9 @@ public:
             std::lock_guard lock(listed_mutex);
             if (const auto it = listed.find(key); it != listed.end()) { return it->second; }
         }
+        if (!commit && !revisions_.empty() && revision_ttl_seconds() > 0) {
+            return list_ref(repo, revision, key);
+        }
         Listing out = list_now(repo, revision);
         if (commit) {
             std::lock_guard lock(listed_mutex);
@@ -755,10 +785,79 @@ public:
         return out;
     }
 
-    Listing list_now(const std::string& repo, const std::string& revision) {
+    // A branch or tag: its answer is kept on disk (revisions_/<sha256 of the key>.json, the key
+    // holding the endpoint, the repository, the revision and the token's sha256, never the token)
+    // and reused for revision_ttl_seconds() without asking the hub. Older, the hub is asked with
+    // kRevisionTimeoutSeconds to answer; one that does not answer in time or cannot be reached
+    // leaves the kept answer standing, said in one log line. Without a kept answer the hub is
+    // asked as always. A refusal (401, 404) is the hub's answer, never covered by a kept one.
+    Listing list_ref(const std::string& repo, const std::string& revision, const std::string& key) {
+        const fs::path file = revisions_ / (sha256_hex(key).substr(0, 32) + ".json");
+        std::optional<Listing> kept;
+        std::int64_t kept_at = 0;
+        try {
+            if (fs::exists(file)) {
+                std::ifstream in(file);
+                const auto document = Json::parse(in);
+                if (document.value("schema", std::string()) == kRevisionSchema &&
+                    document.value("repo", std::string()) == repo &&
+                    document.value("revision", std::string()) == revision) {
+                    Listing listing;
+                    listing.commit = document.at("commit").get<std::string>();
+                    for (const auto& f : document.at("files")) {
+                        listing.files.push_back(
+                            RemoteFile{.path     = f.at("path").get<std::string>(),
+                                       .size     = f.value("size", std::uint64_t{0}),
+                                       .sha256   = f.value("sha256", std::string()),
+                                       .git_sha1 = f.value("git_sha1", std::string())});
+                    }
+                    kept    = std::move(listing);
+                    kept_at = document.value("fetched_at", std::int64_t{0});
+                }
+            }
+        } catch (const std::exception&) { kept.reset(); } // unreadable: asked again
+        const std::int64_t age = unix_now() - kept_at;
+        if (kept && age >= 0 && age < revision_ttl_seconds()) { return *kept; }
+        // Older: asked again, the kept answer standing behind a short wait.
+        Listing out;
+        try {
+            out = list_now(repo, revision, kept ? kRevisionTimeoutSeconds : 0);
+        } catch (const HubTransportError& error) {
+            if (!kept) { throw; }
+            if (log_) {
+                log_("hub | " + repo + "@" + revision + ": no answer in " +
+                     std::to_string(kRevisionTimeoutSeconds) + " s (" + error.what() +
+                     "); using the commit it named " + std::to_string(age / 3600) + " h ago, " +
+                     kept->commit.substr(0, 12) + " (HF_HUB_OFFLINE=1 skips the lookup)");
+            }
+            return *kept;
+        }
+        try {
+            Json files = Json::array();
+            for (const auto& f : out.files) {
+                files.push_back({{"path", f.path},
+                                 {"size", f.size},
+                                 {"sha256", f.sha256},
+                                 {"git_sha1", f.git_sha1}});
+            }
+            const Json document = {{"schema", kRevisionSchema}, {"repo", repo},
+                                   {"revision", revision},      {"commit", out.commit},
+                                   {"fetched_at", unix_now()},  {"files", files}};
+            fs::create_directories(revisions_);
+            write_file_atomic(file, document.dump());
+        } catch (const std::exception&) {} // not kept: the next start asks again
+        return out;
+    }
+
+    // `timeout_seconds`: one try given that long (a kept answer stands behind it); 0: the usual
+    // request, retried while it fails transiently.
+    Listing list_now(const std::string& repo, const std::string& revision,
+                     long timeout_seconds = 0) {
         const auto url = endpoint_ + "/api/models/" + repo + "/revision/" + url_path(revision) +
                          "?blobs=true";
-        const auto response = request(url, credentials(), false, true);
+        const auto response = timeout_seconds > 0
+                                  ? request_once(url, credentials(), false, true, timeout_seconds)
+                                  : request(url, credentials(), false, true);
         if (response.code != CURLE_OK || response.status != 200) {
             throw_hub_error(
                 "listing " + repo + "@" + revision, response,
@@ -869,6 +968,8 @@ private:
     }
 
     std::string endpoint_;
+    fs::path revisions_;
+    std::function<void(const std::string&)> log_;
     std::string token_;
 };
 
@@ -1533,8 +1634,9 @@ std::unique_ptr<Hub> make_hub(const FetchOptions& options, std::string& revision
     if (is_hugging_face_hub(options.hub)) {
         auto endpoint = options.endpoint.empty() ? sys::env("HF_ENDPOINT") : options.endpoint;
         if (revision.empty()) { revision = "main"; }
-        return std::make_unique<HuggingFace>(endpoint.empty() ? "https://huggingface.co"
-                                                              : endpoint);
+        const fs::path root = options.cache.empty() ? default_hub_cache() : options.cache;
+        return std::make_unique<HuggingFace>(endpoint.empty() ? "https://huggingface.co" : endpoint,
+                                             revision_cache_dir(root), options.log);
     }
     if (is_modelscope_hub(options.hub)) {
         auto endpoint =
