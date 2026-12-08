@@ -716,8 +716,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     if (served_speculation_ && served_speculation_->drafts() && options_.speculation_from_profile) {
         // The drafter's pool: the plan its gate stopped its build at (the rule applies), else the
         // built Engine's (the rule does not, or the warm-up moved the plan into its range).
-        const PoolFit drafting           = engine_ ? pool_fit(engine_->memory_summary()) : *gated;
-        const std::uint32_t with_drafter = drafting.contexts;
+        PoolFit drafting                = engine_ ? pool_fit(engine_->memory_summary()) : *gated;
+        const bool drafting_survival    = drafting.survival; // as first weighed
         const std::string drafted_label = product::speculation_label(engine_options.speculative);
         const SpeculativeOptions speculative    = engine_options.speculative;
         const product::ServedSpeculation drafted = *served_speculation_;
@@ -736,13 +736,19 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             } catch (const ninferno::CapacityError&) { return std::nullopt; }
             return pool_fit(engine_->memory_summary());
         };
+        // Each is planned once; the rule may weigh again (below) without planning again.
+        std::optional<std::optional<PoolFit>> plain_fit, head_fit;
+        std::optional<std::pair<SpeculativeOptions, product::ServedSpeculation>> head_settings;
         std::uint32_t plain_tokens = 0;
         bool plain_survival = false; // plain decode's plan on a survival rung
         const auto plain_pool      = [&]() -> product::PoolSize {
             engine_options.speculative = SpeculativeOptions{};
             mark_fit_fallback(engine_options.speculative, "pool_plain");
-            const std::optional<PoolFit> plain = probe();
-            standing                           = engine_ ? Built::Plain : Built::None;
+            if (!plain_fit) {
+                plain_fit = probe();
+                standing  = engine_ ? Built::Plain : Built::None;
+            }
+            const std::optional<PoolFit>& plain = *plain_fit;
             if (!plain) { return product::PoolSize{}; }
             plain_tokens   = plain->kv_tokens;
             plain_survival = plain->survival;
@@ -761,18 +767,25 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // decode's contexts (the RTX 3090 above).
         const auto head_pool =
             [&](product::ServedSpeculation& head) -> std::optional<product::PoolSize> {
-            auto served         = head;
-            served.fit_fallback = drafted_label + " leaves the KV pool " +
-                                  std::to_string(with_drafter) + " of " +
-                                  std::to_string(options_.max_concurrency) +
-                                  " full contexts beside its drafter";
-            engine_options.speculative =
-                product::with_given_settings(served.engine, options_.speculative);
-            mark_fit_fallback(engine_options.speculative, "pool_head");
-            served_speculation_ = std::move(served);
-            bound_load(engine_options.speculative);
-            const std::optional<PoolFit> fit = probe();
-            standing                         = engine_ ? Built::Head : Built::None;
+            if (!head_fit) {
+                auto served = head;
+                engine_options.speculative =
+                    product::with_given_settings(served.engine, options_.speculative);
+                mark_fit_fallback(engine_options.speculative, "pool_head");
+                served_speculation_ = std::move(served);
+                bound_load(engine_options.speculative);
+                head_fit = probe();
+                standing = engine_ ? Built::Head : Built::None;
+                // The settings its plan ran with (bounds moved to captured depths among them).
+                head_settings = {engine_options.speculative, *served_speculation_};
+            }
+            engine_options.speculative        = head_settings->first;
+            served_speculation_               = head_settings->second;
+            served_speculation_->fit_fallback = drafted_label + " leaves the KV pool " +
+                                                std::to_string(drafting.contexts) + " of " +
+                                                std::to_string(options_.max_concurrency) +
+                                                " full contexts beside its drafter";
+            const std::optional<PoolFit>& fit = *head_fit;
             if (!fit) { return std::nullopt; }
             // The table the build runs (--spec-load, bounds moved to captured depths): the pool
             // rule prices the head at those depths (Codex on #791).
@@ -782,33 +795,62 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // --spec auto with an automatic KV pool (product::pool_rule): requests waiting for pages
         // cost more than drafting saves (RTX 4090, gpt-oss-20b 4 x 129K: auto pool 262K of 516K
         // tokens, 34.9 tok/s aggregate; plain 506K, 239.4). An explicit --spec keeps its drafter.
-        const product::PoolDecision pool =
-            product::pool_rule(speculation_subject(), options_.per_request_speculation,
-                               with_drafter, options_.max_concurrency, plain_pool, head_pool,
-                               product::pool_running_mode(drafted), &drafted, drafting.pool);
-        // The drafter built again after plain decode's trial may land a rung lower than the one
-        // the rule weighed (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M, DFlash weighed in 1 context
+        const auto weigh = [&] {
+            return product::pool_rule(speculation_subject(), options_.per_request_speculation,
+                                      drafting.contexts, options_.max_concurrency, plain_pool,
+                                      head_pool, product::pool_running_mode(drafted), &drafted,
+                                      drafting.pool);
+        };
+        product::PoolDecision pool = weigh();
+        // What the rule keeps is built once, to serve. Its kernel warm-up may move the plan below
+        // the one weighed (RTX 4070 Ti SUPER, Qwen3.5-9B-MTP at 65536 x 8: a cold process's
+        // warm-up left 128 MiB beside its 64 MiB allowance, rung 10 weighed, rung 11 served,
+        // #1484): the rule weighs again with the pool the build left, and builds again only where
+        // that changes what it keeps (twice at most).
+        for (int weighed_again = 0;; ++weighed_again) {
+            const Built kept = pool.keep == product::PoolKeep::Drafter ? Built::Drafter
+                               : pool.keep == product::PoolKeep::Head  ? Built::Head
+                                                                       : Built::Plain;
+            // The kept configuration's settings (the head's: head_pool, the rule's last step,
+            // left them).
+            if (kept == Built::Drafter) {
+                served_speculation_        = drafted;
+                engine_options.speculative = speculative;
+            } else if (kept == Built::Plain) {
+                engine_options.speculative = SpeculativeOptions{};
+                mark_fit_fallback(engine_options.speculative, "pool_plain");
+            }
+            if (standing != kept) {
+                engine_.reset();
+                if (kept == Built::Plain) {
+                    engine_ = new_engine(Gate::None);
+                } else {
+                    build(Gate::None);
+                }
+                standing = kept;
+            }
+            if (weighed_again == 2) { break; }
+            const PoolFit built = pool_fit(engine_->memory_summary());
+            PoolFit& weighed    = kept == Built::Drafter ? drafting
+                                  : kept == Built::Head  ? **head_fit
+                                                         : **plain_fit;
+            if (built.pool.contexts == weighed.pool.contexts &&
+                built.pool.tokens == weighed.pool.tokens && built.survival == weighed.survival &&
+                built.contexts == weighed.contexts) {
+                break;
+            }
+            weighed = built;
+            pool    = weigh();
+        }
+        // The drafter built after plain decode's trial may land a rung lower than the one the rule
+        // weighed first (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M, DFlash weighed in 1 context
         // on a rung that was not a survival one, built again on survival rung 66 with about 0.02
         // GiB less free memory: 0 cached states, chunk 512, C8 550 tok/s against plain decode's
-        // 641). A rebuild that
-        // falls to a survival rung beside plain decode's floor-quality one gives way, as the
-        // rule's own survival check does (pool_rule).
-        bool fell_to_survival = false;
-        if (pool.keep == product::PoolKeep::Drafter && standing != Built::Drafter) {
-            engine_.reset();
-            served_speculation_        = drafted;
-            engine_options.speculative = speculative;
-            build(Gate::None);
-            standing         = Built::Drafter;
-            fell_to_survival = pool.plain != 0 && !plain_survival && !drafting.survival &&
-                               engine_->memory_summary().plan.chosen.survival;
-        }
-        // The head the rule keeps, built once to serve (head_pool left its settings).
-        if (pool.keep == product::PoolKeep::Head && standing != Built::Head) {
-            engine_.reset();
-            build(Gate::None);
-            standing = Built::Head;
-        }
+        // 641). A build that falls to a survival rung beside plain decode's floor-quality one
+        // gives way, as the rule's own survival check does (pool_rule).
+        const bool fell_to_survival = pool.keep == product::PoolKeep::Drafter && pool.plain != 0 &&
+                                      !plain_survival && !drafting_survival &&
+                                      engine_->memory_summary().plan.chosen.survival;
         if (fell_to_survival) {
             const ninferno::MemorySummary fallen = engine_->memory_summary();
             const std::string reason =
@@ -833,12 +875,13 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 build(Gate::None);
             }
         } else if (pool.keep == product::PoolKeep::Plain) {
-            speculation_plain_reason_ =
-                "--spec auto (" + drafted_label + ") leaves the KV pool " +
-                std::to_string(with_drafter) + " of " + std::to_string(options_.max_concurrency) +
-                " full contexts (" + std::to_string(drafting.kv_tokens) +
-                " tokens) beside its drafter; plain decode holds " + std::to_string(pool.plain) +
-                " (" + std::to_string(plain_tokens) + ")";
+            speculation_plain_reason_ = "--spec auto (" + drafted_label + ") leaves the KV pool " +
+                                        std::to_string(drafting.contexts) + " of " +
+                                        std::to_string(options_.max_concurrency) +
+                                        " full contexts (" + std::to_string(drafting.kv_tokens) +
+                                        " tokens) beside its drafter; plain decode holds " +
+                                        std::to_string(pool.plain) + " (" +
+                                        std::to_string(plain_tokens) + ")";
             if (pool.head_price) {
                 char price[32];
                 std::snprintf(price, sizeof price, "%.3f", *pool.head_price);
@@ -850,13 +893,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             speculation_plain_reason_ +=
                 ", so the server decodes plainly (an explicit --spec keeps the drafter)";
             served_speculation_.reset();
-            if (standing != Built::Plain) {
-                engine_.reset();
-                engine_options.speculative = SpeculativeOptions{};
-                mark_fit_fallback(engine_options.speculative, "pool_plain");
-                engine_ = new_engine(Gate::None);
-            }
         }
+        const std::uint32_t with_drafter = drafting.contexts;
         // What the rule weighed where it kept a drafter or the head, in the start log (#1337: a
         // kept drafter said nothing of the pool it was kept in).
         if (served_speculation_) {
