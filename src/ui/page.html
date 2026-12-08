@@ -1629,12 +1629,11 @@ function originalsOf(models) {
   return [...by.values()];
 }
 // A calibration of `m` (spec-tune, a process of kind "tune"): the newest one, unless dismissed.
-// Matched by the artifact's full path (two conversions of one file name, other cache revisions or
-// epochs, are listed apart); a process from an older server without it, by the file name.
+// Matched by the artifact's full path: two conversions of one file name (other cache revisions or
+// epochs) are listed apart.
 const tuneDismissed = new Set(), tuneBefore = {}, tuneStopping = new Set();
-const tuneIsOf = (p, m) => p.tune_artifact ? p.tune_artifact === m.artifact : p.model === m.name;
 function tuneOf(m) {
-  const all = (S.processes || []).filter(p => p.kind === "tune" && tuneIsOf(p, m) && !tuneDismissed.has(p.id));
+  const all = (S.processes || []).filter(p => p.kind === "tune" && p.tune_artifact === m.artifact && !tuneDismissed.has(p.id));
   return all.length ? all.reduce((a, b) => b.id > a.id ? b : a) : null;
 }
 const TUNE_BUDGET_S = 120, TUNE_EST_S = 180;  // spec-tune --budget-seconds 120, plus the loads
