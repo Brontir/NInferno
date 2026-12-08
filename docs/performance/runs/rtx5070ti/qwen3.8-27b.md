@@ -26,8 +26,6 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (int8) | fast | 2,063 | 119 | 130 | – | – | 2026-12-07 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16/int8) | exact | 501 | 106 | 97.5 | – | 204 | 2026-12-08 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8/k8v4) | fast | 2,078 | 141 | 140 | 273 | – | 2026-12-08 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×4 | auto (bf16) | exact | 500 | 115 | 99.9 | – | – | 2026-12-07 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×4 | auto (int8) | fast | 2,068 | 119 | 114 | – | – | 2026-12-07 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | off | auto (int8) | fast | 2,078 | 64.3 | 66.5 | 213 | 268 | 2026-12-07 |
 
 ## Against other engines
