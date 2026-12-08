@@ -577,10 +577,26 @@ LaunchSpec make_launch(const UiOptions& options, const LaunchRequest& request, c
             spec.argv.push_back("--spec-profile");
             spec.argv.push_back(tune.string());
         } else if (by_path && fs::is_regular_file(tune, ec)) {
-            spec.notes.push_back("the tune beside the model (" + tune.string() +
-                                 ") is not named: a start names it only when it asks for it "
-                                 "(POST /api/launch with \"spec_profile\": true; the page's Start "
-                                 "does not ask for it yet)");
+            // The page's starts (use_tune): the calibration the user asked for, where it serves
+            // on this GPU; one that does not is left out and the log says why, never a refusal.
+            std::string why = "a start names it only when it asks for it (POST /api/launch with "
+                              "\"spec_profile\": true or \"use_tune\": true)";
+            if (request.use_tune) {
+                try {
+                    why = tune_refusal_on(tune, spec::artifact_id_hex(model), gpu);
+                } catch (const std::exception& e) {
+                    why = std::string("the model's id is unreadable: ") + e.what();
+                }
+            }
+            if (request.use_tune && why.empty()) {
+                spec.argv.push_back("--spec-profile");
+                spec.argv.push_back(tune.string());
+                spec.notes.push_back("the calibration beside the model (" + tune.string() +
+                                     ") is used for this start");
+            } else {
+                spec.notes.push_back("the tune beside the model (" + tune.string() +
+                                     ") is not named: " + why);
+            }
         }
     }
     if (request.gpu >= 0) { bind_gpu(spec, request.gpu, gpu); }
@@ -728,6 +744,7 @@ bool App::refresh_catalog() {
         std::lock_guard lock(catalog_mutex_);
         catalog_        = std::make_shared<const Catalog>(std::move(parsed));
         catalog_source_ = options_.catalog_url + " (read " + utc_now_text() + ")";
+        first_catalogs_.clear(); // planned for the catalog before
         return true;
     } catch (const std::exception& error) {
         std::cerr << "ninferno-ui: catalog feed " << options_.catalog_url << ": " << error.what()
@@ -825,7 +842,7 @@ void App::prefetch_listings() {
             if (stopping_) { return; }
             try {
                 const auto start = std::chrono::steady_clock::now();
-                (void)catalog_json(stat.index, product::LaunchAsk{});
+                keep_first_catalog(stat.index, catalog_json(stat.index, product::LaunchAsk{}));
                 const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - start)
                                     .count();
@@ -2237,6 +2254,64 @@ Json App::catalog_json(int gpu, const product::LaunchAsk& launch) {
 
 namespace {
 
+constexpr std::string_view kFirstCatalogSchema = "ninferno-ui-first-catalog/1";
+
+} // namespace
+
+fs::path App::first_catalog_path(int gpu) const {
+    std::string id;
+    for (const auto& stat : gpus_->snapshot()) {
+        if (stat.index == gpu) {
+            id = stat.name + "-" + std::to_string(stat.memory_total) + "-" + stat.uuid;
+        }
+    }
+    if (id.empty()) { return {}; }
+    std::string safe;
+    for (const char c : id) { safe += std::isalnum(static_cast<unsigned char>(c)) != 0 ? c : '_'; }
+    return hub_root() / "ninferno-ui" / ("catalog-plan-" + safe + ".json");
+}
+
+void App::keep_first_catalog(int gpu, const Json& doc) {
+    {
+        std::lock_guard lock(catalog_mutex_);
+        first_catalogs_[gpu] = doc;
+    }
+    // Kept for the next session's first draw (the plans take tens of seconds on a large catalog):
+    // by GPU and engine version; a later plan replaces it. Offline, nothing is read from the hub
+    // and the plan is quick: none is kept.
+    const fs::path path = options_.offline ? fs::path() : first_catalog_path(gpu);
+    if (path.empty()) { return; }
+    try {
+        create_parent_directories(path);
+        const Json kept = {{"schema", kFirstCatalogSchema},
+                           {"version", options_.version},
+                           {"planned", utc_now_text()},
+                           {"doc", doc}};
+        write_file_atomic(path, kept.dump() + '\n');
+    } catch (const std::exception&) {} // the next session plans it again
+}
+
+Json App::first_catalog_json(int gpu) {
+    {
+        std::lock_guard lock(catalog_mutex_);
+        if (const auto it = first_catalogs_.find(gpu); it != first_catalogs_.end()) {
+            return it->second;
+        }
+    }
+    const fs::path path = options_.offline ? fs::path() : first_catalog_path(gpu);
+    if (const auto kept = read_cache_file(path, kFirstCatalogSchema, "doc");
+        kept && kept->value("version", std::string()) == options_.version) {
+        Json doc         = (*kept)["doc"];
+        doc["from_disk"] = kept->value("planned", std::string());
+        return doc;
+    }
+    Json doc = catalog_json(gpu, product::LaunchAsk{});
+    keep_first_catalog(gpu, doc);
+    return doc;
+}
+
+namespace {
+
 // The conversions in a hub commit's directories (not below them: one with options of its own
 // stays out), the newest epoch's first, one per file name (convert::hub_conversion_roots: an older
 // release's legacy copy of the same file is not another conversion).
@@ -2614,6 +2689,19 @@ std::uint64_t tree_bytes(const fs::path& dir) {
     return total;
 }
 
+std::uint64_t tree_files(const fs::path& dir) {
+    std::uint64_t count = 0;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) { return 0; }
+    for (auto it = fs::recursive_directory_iterator(
+             dir, fs::directory_options::skip_permission_denied, ec);
+         it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec) { break; }
+        if (it->is_regular_file(ec) && !it->is_symlink(ec)) { ++count; }
+    }
+    return count;
+}
+
 double gib2(std::uint64_t bytes) { return std::round(to_gib(bytes) * 100) / 100; }
 
 std::string iso_time(fs::file_time_type stamp) {
@@ -2645,6 +2733,16 @@ Json App::local_json() {
             }
         }
         const std::uint64_t original = repo_dir.empty() ? 0 : tree_bytes(repo_dir / "blobs");
+        // A calibration made here (spec-tune wrote it): what it measured, for the page's line.
+        Json tune = nullptr;
+        if (const auto profile = spec::read_profile(spec::default_profile_path(path))) {
+            tune = {{"speedup", std::round(profile->overall.speedup() * 1000) / 1000},
+                    {"config", profile->overall.config.label()},
+                    {"tok_s", std::round(profile->overall.tok_s * 10) / 10},
+                    {"plain_tok_s", std::round(profile->overall.plain_tok_s * 10) / 10},
+                    {"gpu", profile->key.gpu},
+                    {"created", profile->created}};
+        }
         out.push_back({{"repo", repo},
                        {"publisher", publisher},
                        {"title", title},
@@ -2659,10 +2757,14 @@ Json App::local_json() {
                        {"size_gib", gib2(fs::file_size(path, ec))},
                        {"modified", iso_time(fs::last_write_time(path, ec))},
                        {"original_gib", gib2(original)},
+                       // The downloaded files kept beside the conversion (the blobs a delete
+                       // removes), for the page's confirmation.
+                       {"original_files", repo_dir.empty() ? 0 : tree_files(repo_dir / "blobs")},
                        {"running", running.contains(path.string())},
                        // A tune made on this machine (spec-tune wrote it): a start names it only
                        // when it asks for it (spec_profile).
-                       {"own_profile", fs::exists(spec::default_profile_path(path), ec)}});
+                       {"own_profile", fs::exists(spec::default_profile_path(path), ec)},
+                       {"tune", tune}});
     };
     // Converted hub models: <cache>/models--org--name/ninferno/<commit>/*.ninferno, and the same
     // in each epoch's ninferno-r<N>/ (convert::hub_conversion_roots; an older release's legacy
@@ -3381,7 +3483,12 @@ void App::install(httplib::Server& server) {
     });
     server.Get("/api/catalog", [this](const httplib::Request& req, httplib::Response& res) {
         try {
-            reply_json(res, catalog_json(int_param(req, "gpu", 0), launch_ask_of(req)));
+            const int gpu  = int_param(req, "gpu", 0);
+            const auto ask = launch_ask_of(req);
+            // The page's first ask answers at once from what an earlier draw planned.
+            reply_json(res, launch_key(ask) == launch_key(product::LaunchAsk{})
+                                ? first_catalog_json(gpu)
+                                : catalog_json(gpu, ask));
         } catch (const std::invalid_argument& error) { reply_error(res, 400, error.what()); }
     });
     server.Get("/api/quants", [this](const httplib::Request& req, httplib::Response& res) {
@@ -3423,6 +3530,25 @@ void App::install(httplib::Server& server) {
             return reply_error(res, 400, "repo must be org/name");
         }
         const auto hub = req.get_param_value("hub") == "modelscope" ? "modelscope" : "huggingface";
+        // The page's first answer while ninferno-serve plans (its run takes tens of seconds on a
+        // whole table): this process's plan from what is read already (no tensor-table reads,
+        // as the catalog's: a second or two), marked preliminary; the same ask without fast=1
+        // follows it.
+        if (req.get_param_value("fast") == "1") {
+            try {
+                Json doc =
+                    plan_json_idle(repo, hub, int_param(req, "gpu", 0),
+                                   req.has_param("quant") ? req.get_param_value("quant") : tag,
+                                   launch_ask_of(req), false);
+                doc["preliminary"] = true;
+                doc["planner"]     = "ninferno-ui: preliminary, while ninferno-serve plans it (the "
+                                     "workspace and MoE routes are estimates)";
+                reply_json(res, doc);
+            } catch (const std::invalid_argument& error) {
+                reply_error(res, 400, error.what());
+            } catch (const std::exception& error) { reply_error(res, 502, error.what()); }
+            return;
+        }
         try {
             reply_json(res, plan_json(repo, hub, int_param(req, "gpu", 0),
                                       req.has_param("quant") ? req.get_param_value("quant") : tag,
@@ -3466,6 +3592,7 @@ void App::install(httplib::Server& server) {
         out.kv_dtype        = body.value("kv_dtype", std::string());
         out.hub             = body.value("hub", std::string());
         out.spec_profile    = body.value("spec_profile", false);
+        out.use_tune        = body.value("use_tune", false);
         return out;
     };
     // A launch the converter refused for scales below binary16's normal range, again as it was
@@ -3688,6 +3815,10 @@ void App::install(httplib::Server& server) {
                 plan_now_.clear();
                 serve_free_at_.clear();
                 serve_replan_failed_at_.clear();
+            }
+            {
+                std::lock_guard lock(catalog_mutex_);
+                first_catalogs_.clear();
             }
             catalog_wake_ = true;
             const auto now = convert::hub_token();

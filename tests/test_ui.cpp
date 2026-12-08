@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <filesystem>
@@ -326,6 +327,22 @@ void test_launch() {
         check(named(unasked).empty() && unasked.notes.size() == 1 &&
                   unasked.notes[0].find("\"spec_profile\": true") != std::string::npos,
               "a tune that would serve is not named by itself: a note says how a start asks");
+        // The page's starts (use_tune): the calibration the user asked for, where it serves on
+        // this GPU; one of another GPU class is left out with the reason, never a refusal.
+        {
+            LaunchRequest page = local;
+            page.use_tune      = true;
+            const auto used    = make_launch(options, page, &rtx5090);
+            check(same_path(named(used), ninferno::utf8_path(tune)) && used.notes.size() == 1 &&
+                      used.notes[0].find("is used for this start") != std::string::npos,
+                  "use_tune: a calibration that serves on this GPU is named");
+            GpuStat elsewhere = rtx5090;
+            elsewhere.sms     = 188;
+            const auto left   = make_launch(options, page, &elsewhere);
+            check(named(left).empty() && left.notes.size() == 1 &&
+                      left.notes[0].find("another") != std::string::npos,
+                  "use_tune: a calibration of another GPU class is left out, the log says why");
+        }
         local.spec_profile = true;
         const auto asked   = make_launch(options, local, &rtx5090);
         check(same_path(named(asked), ninferno::utf8_path(tune)) && asked.notes.empty(),
@@ -1945,6 +1962,18 @@ int child(const std::string& mode) {
                   << std::endl;
         return 3;
     }
+    if (mode == "tune") {
+        std::cerr << "spec-tune plain           code      95.2 tok/s   1.00 tok/round  acc 0.000  "
+                     "identical 0/0"
+                  << std::endl;
+        std::cerr << "spec-tune dflash:7: engine refused: no drafter" << std::endl;
+        std::cerr << "spec-tune mtp:3           code     182.4 tok/s   2.10 tok/round  acc 0.700  "
+                     "identical 40/40"
+                  << std::endl;
+        std::cerr << "choice default      mtp:3           x1.920  182.4 tok/s  floor 1.10 tok/round"
+                  << std::endl;
+        return 0;
+    }
     SetConsoleCtrlHandler(
         [](DWORD) -> BOOL {
             child_stop = true;
@@ -1991,6 +2020,38 @@ void test_processes([[maybe_unused]] const std::string& self) {
     check(info.speculation == "registry x | default mtp:3", "serve's first speculation line noted");
     check(info.speculation_fallback == "fit fallback: x; running mtp:3",
           "serve's last speculation warning noted");
+    check(info.tune_steps == 0 && info.tune_speedup == 0, "a download is no calibration");
+
+    // A calibration (spec-tune) on its model's row: the measurement it finished last, how many,
+    // and the choice it saved.
+    {
+        LaunchSpec tune;
+        tune.kind = "tune";
+#ifdef _WIN32
+        tune.argv = {self, "--child", "tune"};
+#else
+        tune.argv = {"/bin/sh", "-c",
+                     "echo 'spec-tune plain           code      95.2 tok/s   1.00 tok/round  acc "
+                     "0.000  identical 0/0' >&2; echo 'spec-tune dflash:7: engine refused: no "
+                     "drafter' >&2; echo 'spec-tune mtp:3           code     182.4 tok/s   2.10 "
+                     "tok/round  acc 0.700  identical 40/40' >&2; echo 'choice default      mtp:3  "
+                     "         x1.920  182.4 tok/s  floor 1.10 tok/round' >&2"};
+#endif
+        const auto tid = pool.start(tune);
+        for (int i = 0; i < 100; ++i) {
+            check(pool.find(tid, info), "the calibration listed");
+            if (info.state == "failed" || info.state == "exited") { break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        check(info.state == "exited" && info.tune_steps == 3 &&
+                  info.tune_stage == "mtp:3 code 182.4 tok/s",
+              "a calibration's last measurement and its count noted");
+        check(info.tune_config == "mtp:3" && std::abs(info.tune_speedup - 1.92) < 1e-9,
+              "a calibration's saved choice noted");
+        const auto json = info.to_json();
+        check(json.value("tune_speedup", 0.0) > 1.9 && json.value("elapsed_s", -1.0) >= 0,
+              "the calibration's state reaches /api/state");
+    }
 
     LaunchSpec sleeper;
     sleeper.kind   = "serve";

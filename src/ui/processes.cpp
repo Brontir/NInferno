@@ -104,6 +104,23 @@ void note_fact(ProcessInfo& info, const std::string& line) {
         info.percent       = std::stoi(match[2].str());
         info.progress      = match[2].str() + "% (" + match[3].str() + ")" + match[4].str();
     }
+    // spec-tune's measurements and its choice (apps/cli/spec_tune.cpp), for the page's row.
+    if (info.spec.kind == "tune") {
+        static const std::regex measured(R"((?:^|\s)spec-tune (\S+)\s+(\S+)\s+([\d.]+) tok/s)");
+        static const std::regex refused(R"((?:^|\s)spec-tune (\S+): engine refused)");
+        static const std::regex chose(R"((?:^|\s)choice default\s+(\S+)\s+x([\d.]+))");
+        std::smatch m;
+        if (std::regex_search(line, m, measured)) {
+            info.tune_stage = m[1].str() + " " + m[2].str() + " " + m[3].str() + " tok/s";
+            ++info.tune_steps;
+        } else if (std::regex_search(line, m, refused)) {
+            info.tune_stage = m[1].str() + " refused";
+            ++info.tune_steps;
+        } else if (std::regex_search(line, m, chose)) {
+            info.tune_config  = m[1].str();
+            info.tune_speedup = std::stod(m[2].str());
+        }
+    }
     for (const char* tag : {"cached artifact ", "converted artifact "}) {
         if (const auto at = line.find(tag); at != std::string::npos) {
             const auto begin = at + std::char_traits<char>::length(tag);
@@ -135,6 +152,21 @@ nlohmann::json ProcessInfo::to_json() const {
             {"percent", percent},
             {"progress", progress},
             {"progress_file", progress_file},
+            {"tune_stage", tune_stage},
+            {"tune_steps", tune_steps},
+            {"tune_config", tune_config},
+            {"tune_speedup", tune_speedup},
+            // Seconds since the start (to its end once ended): the page's elapsed time, by the
+            // server's clock.
+            {"elapsed_s",
+             [&] {
+                 const auto until = state == "exited" || state == "failed"
+                                        ? ended
+                                        : std::chrono::system_clock::now();
+                 return started.time_since_epoch().count() == 0
+                            ? 0.0
+                            : std::chrono::duration<double>(until - started).count();
+             }()},
             {"command", [&] {
                  std::string text;
                  for (const auto& arg : spec.argv) { text += (text.empty() ? "" : " ") + arg; }

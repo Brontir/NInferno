@@ -55,6 +55,12 @@ struct ProcessInfo {
     // left"), its share done (-1: none seen) and the file.
     int percent = -1;
     std::string progress, progress_file;
+    // A speculation tune under way (kind "tune", spec-tune's lines): the measurement it finished
+    // last ("mtp:3 code 182.4 tok/s"), how many so far, and at its end the choice it saved
+    // ("choice default mtp:3 x1.920": tune_config "mtp:3", tune_speedup 1.92; 0 before).
+    std::string tune_stage, tune_config;
+    int tune_steps      = 0;
+    double tune_speedup = 0;
 
     [[nodiscard]] nlohmann::json to_json() const;
 };

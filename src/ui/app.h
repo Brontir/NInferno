@@ -7,7 +7,9 @@
 //   GET  /api/catalog?gpu  recommended models with fit, speed and context for that GPU
 //   GET  /api/quants?repo&gpu   a hub repository's quantizations with sizes and fit (one listing)
 //   GET  /api/plan?repo&gpu&quant&ctx&par&kv&spec&act  the plan without the weights of one or every
-//                          quantization and the largest that fits (ninferno-dry-plan/1)
+//                          quantization and the largest that fits (ninferno-dry-plan/1); &fast=1:
+//                          this process's own plan at once ("preliminary": true), without
+//                          ninferno-serve's run (its workspace and MoE routes estimated)
 //   GET  /api/local        models already converted (hub cache, --models-dir): architecture,
 //                          size, quantization, what they take, the original kept beside them
 //   GET  /api/search?q     the catalog's models and Hugging Face's search for q
@@ -19,6 +21,8 @@
 //                          spec_profile?}
 //                          -> ninferno-serve (spec_profile: the tune beside the model, by request)
 //   POST /api/tune         {artifact, gpu}: spec-tune on that GPU writes a tune beside the model
+//                          (its progress: /api/state's process of kind "tune"; POST /api/stop ends
+//                          it, leaving the tune before it in place)
 //   POST /api/prepare      {model, quant?} -> download and convert only (--prepare-only)
 //   POST /api/stop         {id}
 //   POST /api/update       {action: install | restart}: install the newest release (the updater
@@ -105,6 +109,10 @@ struct LaunchRequest {
     // (--spec-profile). Never by itself: a measurement of this machine runs only when asked for,
     // and asked for, one that would not serve on the request's GPU refuses the start.
     bool spec_profile = false;
+    // The page's starts: name that tune when it is there and serves on the request's GPU, else
+    // start without it and say why in the log (a calibration the user asked for is used by the
+    // next start; one that does not serve here never refuses it). spec_profile wins.
+    bool use_tune     = false;
     bool prepare_only = false;
     // A prepare of a hub model whose branch moved after its conversion: download the new commit,
     // convert it and remove the old conversion (ninferno-serve --refetch).
@@ -257,6 +265,12 @@ private:
     void restart();
     nlohmann::json state_json();
     nlohmann::json catalog_json(int gpu, const product::LaunchAsk& launch = {});
+    // The catalog for GPU `gpu` at the page's first ask (auto context, one request): the one
+    // planned in this session, else the copy kept on disk from an earlier one (same GPU, engine
+    // version and catalog; "from_disk": true) while the prefetch plans it again, else planned now.
+    nlohmann::json first_catalog_json(int gpu);
+    void keep_first_catalog(int gpu, const nlohmann::json& doc);
+    [[nodiscard]] std::filesystem::path first_catalog_path(int gpu) const;
     nlohmann::json quants_json(const std::string& repo, int gpu,
                                const std::string& hub           = "huggingface",
                                const product::LaunchAsk& launch = {});
@@ -462,6 +476,8 @@ private:
     // repo@ref -> (when asked, the commit the hub names; "" when it could not be asked)
     std::map<std::string, std::pair<std::int64_t, std::string>> hub_commits_;
     std::map<std::string, ModelUpdate> updates_; // repo@ref -> its update (moved_mutex_)
+    // first_catalog_json's documents planned in this session, by GPU index (catalog_mutex_).
+    std::map<int, nlohmann::json> first_catalogs_;
     mutable std::mutex catalog_mutex_;
     std::shared_ptr<const Catalog> catalog_;
     std::string catalog_source_; // "built in", or the feed and when it was read
