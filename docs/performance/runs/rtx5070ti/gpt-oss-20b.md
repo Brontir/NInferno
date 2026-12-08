@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 284 tok/s:
+One stream, 288 tok/s:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 7
+ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters
 ```
 
-8 concurrent chats, 812 tok/s over all streams:
+8 concurrent chats, 863 tok/s over all streams:
 
 ```bash
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --max-concurrency 8
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×7 | auto (fp8) | fast | 12,489 | 219 | 284 | 590 | 812 | 2026-12-07 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×7 | auto (fp8) | fast | 12,564 | 243 | 288 | 590 | 863 | 2026-12-08 |
 | `ggml-org/gpt-oss-20b-GGUF` | off | auto (fp8) | fast | 12,819 | 250 | 267 | 510 | 657 | 2026-12-07 |
 | `openai/gpt-oss-20b` | dflash ×7 | auto (fp8) | fast | 10,390 | 194 | 253 | 559 | 712 | 2026-12-07 |
 | `openai/gpt-oss-20b` | off | auto (fp8) | fast | 10,647 | 184 | 193 | 429 | 578 | 2026-12-07 |
@@ -78,6 +78,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5070ti.md).
 Server flags of the measured settings:
 
 ```
+--max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 1 --spec none 

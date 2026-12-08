@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 684 tok/s:
+One stream, 685 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
 ```
 
-8 concurrent chats, 1,642 tok/s over all streams:
+8 concurrent chats, 1,647 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-concurrency 8
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×3 | auto (int8) | fast | 23,964 | 642 | 684 | 1,320 | 1,642 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×3 | auto (int8) | fast | 24,095 | 642 | 685 | 1,320 | 1,647 | 2026-12-08 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 23,991 | 621 | 655 | 1,181 | 1,352 | 2026-12-07 |
 | `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 24,386 | 374 | 394 | 1,055 | 1,355 | 2026-12-07 |
 

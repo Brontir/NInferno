@@ -8,8 +8,8 @@ Tokens per second, each column at its best setting: one stream, all streams (sup
 
 | GPU | Weights | One stream | All streams | Prefill 24K | Decode @24K | |
 |---|---|---:|---:|---:|---:|---|
-| [RTX&nbsp;5090](../gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF "unsloth/gemma-4-26B-A4B-it-GGUF") | 608 | 1,520<sup>8</sup> | 18,641 | 575 | [details](../runs/rtx5090/gemma-4-26b-a4b-it.md) |
-| [RTX&nbsp;5070&nbsp;Ti](../gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF "unsloth/gemma-4-26B-A4B-it-GGUF") | 407 | 922<sup>8</sup> | 7,927 | 382 | [details](../runs/rtx5070ti/gemma-4-26b-a4b-it.md) |
+| [RTX&nbsp;5090](../gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF "unsloth/gemma-4-26B-A4B-it-GGUF") | 608 | 1,532<sup>8</sup> | 18,687 | 575 | [details](../runs/rtx5090/gemma-4-26b-a4b-it.md) |
+| [RTX&nbsp;5070&nbsp;Ti](../gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF "unsloth/gemma-4-26B-A4B-it-GGUF") | 408 | 935<sup>8</sup> | 7,927 | 382 | [details](../runs/rtx5070ti/gemma-4-26b-a4b-it.md) |
 | [RTX&nbsp;4090](../gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF "unsloth/gemma-4-26B-A4B-it-GGUF") | 381 | 1,050<sup>8</sup> | 13,648 | 378 | [details](../runs/rtx4090/gemma-4-26b-a4b-it.md) |
 | [RTX&nbsp;4070&nbsp;Ti&nbsp;SUPER](../gpus/rtx4070tisuper.md "RTX 4070 Ti SUPER 16 GB (AD103, sm_89)") | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF "unsloth/gemma-4-26B-A4B-it-GGUF") | 310 | 791<sup>8</sup> | 7,200 | 286 | [details](../runs/rtx4070tisuper/gemma-4-26b-a4b-it.md) |
 | [RTX&nbsp;4070&nbsp;Ti](../gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | [`UD-IQ2_XXS`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF "unsloth/gemma-4-26B-A4B-it-GGUF") | 287 | 495<sup>8</sup> | 7,192 | 271 | [details](../runs/rtx4070ti/gemma-4-26b-a4b-it.md) |

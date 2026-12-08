@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 540 tok/s:
+One stream, 552 tok/s:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5
+ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters
 ```
 
-8 concurrent chats, 1,377 tok/s over all streams:
+8 concurrent chats, 1,587 tok/s over all streams:
 
 ```bash
-ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5 --max-concurrency 8
+ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (fp8) | fast | 25,785 | 418 | 540 | 1,172 | 1,377 | 2026-12-07 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (fp8) | fast | 25,814 | 427 | 552 | 1,172 | 1,587 | 2026-12-08 |
 | `ggml-org/gpt-oss-20b-GGUF` | off | auto (fp8) | fast | 26,456 | 426 | 452 | 915 | 1,205 | 2026-12-07 |
 | `openai/gpt-oss-20b` | dflash ×7 | auto (fp8) | fast | 21,103 | 356 | 461 | 1,062 | 1,307 | 2026-12-07 |
 | `openai/gpt-oss-20b` | off | auto (fp8) | fast | 21,734 | 327 | 343 | 790 | 1,078 | 2026-12-07 |
@@ -75,13 +75,13 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 5
+--max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 5 
 --max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 4 --spec none
---max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 5 
+--max-context 32768 --max-concurrency 8 
 --max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 8 --spec none
 ```

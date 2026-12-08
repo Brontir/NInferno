@@ -8,8 +8,8 @@ Tokens per second, each column at its best setting: one stream, all streams (sup
 
 | GPU | Weights | One stream | All streams | Prefill 24K | Decode @24K | |
 |---|---|---:|---:|---:|---:|---|
-| [RTX&nbsp;5090](../gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 216 | 609<sup>8</sup> | 4,270 | 225 | [details](../runs/rtx5090/qwen3.8-27b.md) |
-| [RTX&nbsp;5070&nbsp;Ti](../gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 140 | 273<sup>4</sup> | 2,078 | 141 | [details](../runs/rtx5070ti/qwen3.8-27b.md) |
+| [RTX&nbsp;5090](../gpus/rtx5090.md "RTX 5090 32 GB (GB202, sm_120)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 216 | 620<sup>8</sup> | 4,288 | 225 | [details](../runs/rtx5090/qwen3.8-27b.md) |
+| [RTX&nbsp;5070&nbsp;Ti](../gpus/rtx5070ti.md "RTX 5070 Ti 16 GB (GB203, sm_120)") | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 140 | 362<sup>8</sup> | 2,078 | 141 | [details](../runs/rtx5070ti/qwen3.8-27b.md) |
 | [RTX&nbsp;4090](../gpus/rtx4090.md "RTX 4090 24 GB (AD102, sm_89)") | [`UD-Q4_K_XL`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 121 | 413<sup>8</sup> | 3,358 | 135 | [details](../runs/rtx4090/qwen3.8-27b.md) |
 | [RTX&nbsp;4070&nbsp;Ti&nbsp;SUPER](../gpus/rtx4070tisuper.md "RTX 4070 Ti SUPER 16 GB (AD103, sm_89)") | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 109 | 304<sup>8</sup> | 1,853 | 105 | [details](../runs/rtx4070tisuper/qwen3.8-27b.md) |
 | [RTX&nbsp;4070&nbsp;Ti](../gpus/rtx4070ti.md "RTX 4070 Ti 12 GB (AD104, sm_89)") | [`UD-IQ2_XXS`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 114 | 246<sup>4</sup> | 1,690 | 118 | [details](../runs/rtx4070ti/qwen3.8-27b.md) |

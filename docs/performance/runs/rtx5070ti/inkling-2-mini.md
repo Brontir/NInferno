@@ -10,7 +10,7 @@ One stream, 108 tok/s:
 ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-IQ3_XXS
 ```
 
-8 concurrent chats, 304 tok/s over all streams:
+8 concurrent chats, 309 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-IQ3_XXS --max-concurrency 8
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `unsloth/Inkling-2-Mini-GGUF` UD-IQ3_XXS | off | auto (bf16) | fast | 1,399 | 83.2 | 108 | 304 | 2026-12-07 |
+| `unsloth/Inkling-2-Mini-GGUF` UD-IQ3_XXS | off | auto (bf16) | fast | 1,413 | 83.3 | 108 | 309 | 2026-12-08 |
 
 ## Measurement
 

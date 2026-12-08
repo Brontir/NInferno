@@ -7,10 +7,10 @@
 One stream, 608 tok/s:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 3
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 1,520 tok/s over all streams:
+8 concurrent chats, 1,532 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters --spec mtp --draft-tokens 5 --max-concurrency 8
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 18,641 | 575 | 608 | 1,185 | 1,482 | 2026-12-07 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 18,451 | 545 | 597 | 1,151 | 1,520 | 2026-12-07 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 18,687 | 575 | 608 | 1,185 | 1,482 | 2026-12-08 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 18,451 | 545 | 597 | 1,151 | 1,532 | 2026-12-08 |
 | `unsloth/gemma-4-26B-A4B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 18,395 | 323 | 343 | 810 | 1,091 | 2026-12-07 |
 
 ## Against other engines
@@ -106,7 +106,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
+--max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3

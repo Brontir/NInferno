@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 223 tok/s:
+One stream, 224 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 681 tok/s over all streams:
+8 concurrent chats, 683 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
@@ -24,7 +24,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto (fp8) | fast | 3,185 | 188 | 203 | 494 | 624 | 2026-12-07 |
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 3,153 | 193 | 202 | 517 | – | 2026-12-07 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 3,170 | 203 | 223 | 519 | 681 | 2026-12-07 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 3,203 | 204 | 224 | 519 | 683 | 2026-12-08 |
 | `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 3,158 | 73.2 | 77.1 | 246 | 372 | 2026-12-07 |
 
 ## Against other engines
