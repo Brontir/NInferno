@@ -300,8 +300,7 @@ iq2xs p1 store 4096x4096 speed T=2 ggml_vec ws=9216
 iq2xs p1 store 4096x4096 speed T=3 ggml_vec ws=13824
 iq2xs p1 store 4096x4096 speed T=4 ggml_vec ws=18432
 iq2xs p1 store 4096x4096 speed T=5..8 rmma.m1.n1.w1x8 ws=0
-iq2xs p1 store 4096x4096 speed T=9..16 rmma.m1.n1.w2x2 ws=0
-iq2xs p1 store 4096x4096 speed T=17..64 ggml_mmq ws=0
+iq2xs p1 store 4096x4096 speed T=9..64 ggml_mmq ws=0
 iq2xs p1 store 4096x4096 speed T=96 w4a8ws.128x64.p4 ws=491520
 iq2xs p1 store 4096x4096 speed T=128 w4a8ws.128x64.p4 ws=655360
 iq2xs p1 store 4096x4096 speed T=192 w4a8ws.128x64.p4 ws=983040
@@ -316,8 +315,7 @@ iq2xs p1 add 4096x4096 speed T=2 ggml_vec ws=9216
 iq2xs p1 add 4096x4096 speed T=3 ggml_vec ws=13824
 iq2xs p1 add 4096x4096 speed T=4 ggml_vec ws=18432
 iq2xs p1 add 4096x4096 speed T=5..8 rmma.m1.n1.w1x8 ws=0
-iq2xs p1 add 4096x4096 speed T=9..16 rmma.m1.n1.w2x2 ws=0
-iq2xs p1 add 4096x4096 speed T=17..64 ggml_mmq ws=0
+iq2xs p1 add 4096x4096 speed T=9..64 ggml_mmq ws=0
 iq2xs p1 add 4096x4096 speed T=96 w4a8ws.128x64.p4 ws=491520
 iq2xs p1 add 4096x4096 speed T=128 w4a8ws.128x64.p4 ws=655360
 iq2xs p1 add 4096x4096 speed T=192 w4a8ws.128x64.p4 ws=983040
@@ -393,8 +391,7 @@ iq2xs p1 store 6144x5120 speed T=2 ggml_vec ws=11520
 iq2xs p1 store 6144x5120 speed T=3 ggml_vec ws=17280
 iq2xs p1 store 6144x5120 speed T=4 ggml_vec ws=23040
 iq2xs p1 store 6144x5120 speed T=5..8 rmma.m1.n1.w1x8 ws=0
-iq2xs p1 store 6144x5120 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-iq2xs p1 store 6144x5120 speed T=17..2048 ggml_mmq ws=0
+iq2xs p1 store 6144x5120 speed T=9..2048 ggml_mmq ws=0
 iq2xs p1 store 6144x5120 prefill T=17..2048 ggml_mmq ws=0
 iq2xs p1 store 6144x5120 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 iq2xs p1 store 6144x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
@@ -403,8 +400,7 @@ iq2xs p1 add 6144x5120 speed T=2 ggml_vec ws=11520
 iq2xs p1 add 6144x5120 speed T=3 ggml_vec ws=17280
 iq2xs p1 add 6144x5120 speed T=4 ggml_vec ws=23040
 iq2xs p1 add 6144x5120 speed T=5..8 rmma.m1.n1.w1x8 ws=0
-iq2xs p1 add 6144x5120 speed T=9..16 rmma.m1.n2.w1x4 ws=0
-iq2xs p1 add 6144x5120 speed T=17..2048 ggml_mmq ws=0
+iq2xs p1 add 6144x5120 speed T=9..2048 ggml_mmq ws=0
 iq2xs p1 add 6144x5120 prefill T=17..2048 ggml_mmq ws=0
 iq2xs p1 add 6144x5120 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 iq2xs p1 add 6144x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
@@ -412,8 +408,8 @@ iq2xs p1 swiglu 3072x5120 speed T=1 r8.w4r1 ws=0
 iq2xs p1 swiglu 3072x5120 speed T=2 ggml_vec ws=11520
 iq2xs p1 swiglu 3072x5120 speed T=3 ggml_vec ws=17280
 iq2xs p1 swiglu 3072x5120 speed T=4 ggml_vec ws=23040
-iq2xs p1 swiglu 3072x5120 speed T=5..16 rmma.m1.n1.w1x8 ws=0
-iq2xs p1 swiglu 3072x5120 speed T=17..2048 ggml_mmq ws=0
+iq2xs p1 swiglu 3072x5120 speed T=5..12 rmma.m1.n1.w1x8 ws=0
+iq2xs p1 swiglu 3072x5120 speed T=16..2048 ggml_mmq ws=0
 iq2xs p1 swiglu 3072x5120 prefill T=17..2048 ggml_mmq ws=0
 iq2xs p1 swiglu 3072x5120 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 iq2xs p1 swiglu 3072x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
