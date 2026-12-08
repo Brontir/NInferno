@@ -10,10 +10,10 @@ One stream, 395 tok/s:
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 3
 ```
 
-8 concurrent chats, 983 tok/s over all streams:
+8 concurrent chats, 978 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8
+ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 3 --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16) | fast | 14,880 | 412 | 395 | 763 | 983 | 2026-12-04 |
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto (bf16) | fast | 15,850 | 271 | 281 | 629 | 778 | 2026-12-04 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16) | fast | 14,894 | 413 | 395 | 764 | 978 | 2026-12-07 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto (bf16) | fast | 15,881 | 281 | 291 | 631 | 779 | 2026-12-07 |
 
 ## Against other engines
 
@@ -70,7 +70,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -80,6 +80,6 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 4 --spec none
---max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 8 --spec none
 ```

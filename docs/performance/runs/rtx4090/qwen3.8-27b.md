@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 135 tok/s:
+One stream, 121 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash2 --draft-tokens 7
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash2 --draft-tokens 7 --activations exact
 ```
 
-8 concurrent chats, 419 tok/s over all streams:
+8 concurrent chats, 413 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec mtp --draft-tokens 3 --max-concurrency 8
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,13 +22,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (bf16) | exact | 882 | 122 | 112 | – | – | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (bf16/k8v4) | fast | 3,296 | 135 | 135 | 275 | – | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | exact | – | – | – | – | 291 | 2026-12-02 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16/int8) | fast | 3,329 | 121 | 115 | 301 | 419 | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | exact | – | – | – | – | 291 | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | – | – | – | 298 | 414 | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (bf16/int8) | fast | 3,345 | 50.1 | 52.5 | 164 | 258 | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (bf16) | exact | 890 | 124 | 121 | – | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (bf16/k8v4) | fast | 3,314 | 135 | 119 | 308 | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | exact | – | – | – | – | 293 | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (bf16/int8) | fast | 3,346 | 121 | 115 | 301 | 406 | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | exact | – | – | – | – | 291 | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | – | – | – | – | 413 | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (bf16/int8) | fast | 3,358 | 50.1 | 52.5 | 163 | 257 | 2026-12-07 |
 
 ## Against other engines
 
@@ -144,8 +144,8 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 
 | Weights | Mode | One stream tok/s | Prefill tok/s | Perplexity | KL from exact | Same top token | Measured |
 |---|---|---:|---:|---:|---:|---:|---|
-| UD-Q4_K_XL | exact | 112 | 882 | 4.2663 | reference |  | 2026-10-20 |
-| UD-Q4_K_XL | fast = int8 | 135 | 3,345 | 4.2675 | 0.00256 | 98.02 % | 2026-10-20 |
+| UD-Q4_K_XL | exact | 121 | 890 | 4.2663 | reference |  | 2026-10-20 |
+| UD-Q4_K_XL | fast = int8 | 119 | 3,358 | 4.2675 | 0.00256 | 98.02 % | 2026-10-20 |
 
 **fast = int8**: on these weights `fast` already runs 8-bit activations, so `int8` takes the same kernels and gives the same numbers.
 
@@ -153,17 +153,17 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 --activations exact
---max-context 32768 --max-concurrency 1 --spec dflash2 --draft-tokens 7
+--max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --activations exact --spec dflash2 --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec none
---max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec dflash2 --draft-tokens 7
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 

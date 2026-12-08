@@ -21,7 +21,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 ## Measurement
 
 - NVIDIA GeForce RTX 2080 Ti: driver 615.71.09, power limit 260 W.
-- NInferno 0f2804439.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
