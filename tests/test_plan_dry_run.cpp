@@ -364,6 +364,32 @@ void test_seams() {
         const rt::DryRunPlan d = rt::dry_run_plan(make(15 * kGiB), device, o);
         check(d.planned && d.axes.round_tokens == 4, "MTP with an explicit copy window plans");
     }
+    // #1483: an MoE at one stream starts at its widest automatic chunk (each of 256 experts takes
+    // 128 tokens of 4096 at 8 a token) and serves it where the memory has room after the context;
+    // at two streams, with --prefill-chunk, or a dense model, the top keeps the configured 1024.
+    {
+        rt::PlanModelFacts moe = moe35b(10 * kGiB);
+        moe.experts            = 256;
+        moe.experts_used       = 8;
+        const auto top_chunk   = [&](const rt::PlanModelFacts& m, const EngineOptions& o) {
+            const rt::DryRunPlan d = rt::dry_run_plan(m, device, o);
+            check(d.planned && !d.ladder.empty(), "the widest-chunk cases plan");
+            return d.ladder.empty() ? 0U : d.ladder.front().rung.prefill_chunk;
+        };
+        const rt::DryRunPlan wide = rt::dry_run_plan(moe, device, serve_like(32768, 1));
+        check(wide.planned && wide.axes.widest_chunk == 4096 && !wide.ladder.empty() &&
+                  wide.ladder.front().rung.prefill_chunk == 4096,
+              "an MoE at one stream starts at 4096");
+        check(wide.fits && wide.ladder[wide.rung].rung.prefill_chunk == 4096 &&
+                  wide.ladder[wide.rung].rung.max_context == 32768,
+              "a 24 GB card serves the asked context at 4096");
+        check(top_chunk(moe, serve_like(32768, 2)) == 1024, "two streams keep 1024");
+        EngineOptions pinned           = serve_like(32768, 1);
+        pinned.prefill_chunk_automatic = false;
+        check(top_chunk(moe, pinned) == 1024, "an explicit chunk is kept");
+        check(top_chunk(qwen27b(15 * kGiB), serve_like(32768, 1)) == 1024,
+              "a dense model keeps 1024");
+    }
 }
 
 // Every family the Engine serves (family_registry.cpp) has its storages in the one table the dry
