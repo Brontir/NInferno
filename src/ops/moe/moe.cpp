@@ -931,6 +931,9 @@ constexpr A8Route kFallbackA8Route{{}, -1};
 
 } // namespace
 
+// The R8 schedule a heuristic plan's down stage takes at one or two tokens (heuristic_r8): w4r1.
+constexpr int kR8DownSmallT = 0;
+
 bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
     // Admitted at the bank's widest R8 call too, so the down's route (and a token's bytes) is the
     // same at every T up to the limit: a wide expert (K past the shared memory a CTA's quantized
@@ -949,16 +952,25 @@ MoePlan heuristic_r8(const MoeWeights& w, const Geometry& g, MoePlan p, std::int
     if (!route || !r8_admits(w, w.gate_up, tokens)) { return p; }
     const int gate_up = route->gate_up_at(tokens, w.gate_up);
     if (gate_up < 0) { return p; }
-    if (!tuned && route->down >= 0 && w.down.qtype == QType::GGML_IQ3_XXS &&
-        streaming_schedule(g.inter) == 1 && p.down_schedule == 1) {
+    if (!tuned && route->down >= 0 && w.down.qtype == QType::GGML_IQ3_XXS && g.inter >= 512 &&
+        g.inter < 1024 && p.down_schedule == streaming_schedule(g.inter)) {
         p.down_schedule = route->down;
     }
     // Without tensor mma.sync (Volta's build) the down stage's register MMA runs on FP32 FMAs
     // while R8 reads the same bytes with integer dot products: a heuristic plan's down stage takes
     // R8 wherever the layer admits it (V100, gpt-oss-20b decode: the down's emulated MMA 142 us a
     // layer, the R8 gate/up, twice its bytes, 72 us). A table band keeps its measured down.
-    const bool down = !tuned && down_r8_rule(w, tokens);
-    return with_r8(p, gate_up, down ? gate_up : -1);
+    if (!tuned && down_r8_rule(w, tokens)) { return with_r8(p, gate_up, gate_up); }
+    // One or two tokens: the down stage on R8 w4r1 too (its combine fused, no combine launch),
+    // where the layer admits it but for a Q6_K bank, whose per-token 6-bit unpack loses to the
+    // register MMA's once-per-weight decode (r8_q6k_narrow). Kernel dial v1 (kdial, H 2048, F 512,
+    // E 256, k 8, the call's R8 gate/up held), R8 w4r1 against the 4 x 1 register-MMA down at T =
+    // 1 / 2: RTX 5090 -2..-13 / 0..-4 %, 5070 Ti -1..-6 / -1..-4 %, 4070 Ti -5 / -1..-3 %, RTX 3090
+    // -1..-5 / +1..+4 % (IQ3_S, IQ4_XS and Q5_K downs; Q6_K -2..+13 %, +4..+13 % at T = 2).
+    if (!tuned && tokens <= 2 && w.down.qtype != QType::GGML_Q6_K && r8_admits(w, w.down, tokens)) {
+        return with_r8(p, gate_up, kR8DownSmallT);
+    }
+    return with_r8(p, gate_up, -1);
 }
 
 } // namespace
