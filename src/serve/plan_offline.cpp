@@ -442,9 +442,21 @@ std::optional<convert::PlannedDrafter> named_check(const ServeOptions& options,
                                         fetch_options());
 }
 
+// Whether a checked named drafter is the registry's own for the model (convert::add_named_drafter
+// keeps the declared one: its pin and measurements stand).
+bool registry_own(const ModelRead& model, const convert::PlannedDrafter& named) {
+    if (!named.compatible) { return false; }
+    const product::PlannedTarget target{
+        .repo = model.repo, .facts = model.facts, .gguf = model.gguf, .commit = model.commit};
+    auto plan = convert::plan_drafters(product::drafter_target_of(target));
+    convert::add_named_drafter(plan, named);
+    return std::none_of(plan.drafters.begin(), plan.drafters.end(),
+                        [](const convert::PlannedDrafter& d) { return d.named; });
+}
+
 // What the plan says of a named drafter: its kind, where it runs, whether it fits and why not,
 // and its provenance.
-Json named_json(const std::string& given, const convert::PlannedDrafter& d) {
+Json named_json(const std::string& given, const convert::PlannedDrafter& d, bool own) {
     Json out{{"given", given},
              {"repo", d.decl.repo},
              {"revision", d.decl.revision},
@@ -457,6 +469,9 @@ Json named_json(const std::string& given, const convert::PlannedDrafter& d) {
              {"checks", d.checks}};
     if (!d.compatible) {
         out["reason"] = d.reason;
+    } else if (own) {
+        out["provenance"] = "the registry's pinned drafter for this model: taken as declared, its "
+                            "measurements stand";
     } else {
         out["provenance"] = "named with --drafter: its acceptance on this model is not measured; "
                             "priced at its kind's group prior (a fine-tune's acceptance) until a "
@@ -473,6 +488,8 @@ struct Planning {
     // --drafter REPO checked against the model (named_check), or why it could not be checked.
     std::optional<convert::PlannedDrafter> named;
     std::string named_error;
+    // The named drafter is the registry's own for the model (convert::add_named_drafter keeps it).
+    bool named_is_registry = false;
     // A Qwen GGUF table's other quantizations' output heads (convert::gguf_quants_head_bytes),
     // read beside the MTP reads; invalid when not asked.
     std::shared_future<std::map<std::string, std::uint64_t>> heads;
@@ -558,7 +575,8 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
         };
     }
     try {
-        out.named = named_check(options, model);
+        out.named             = named_check(options, model);
+        out.named_is_registry = out.named && registry_own(model, *out.named);
     } catch (const std::exception& error) { out.named_error = error.what(); }
     out.subjects = std::make_shared<product::PlannedSubjects>(
         product::PlannedTarget{.repo   = model.repo,
@@ -754,13 +772,16 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     // --drafter REPO: what the check found, before anything of it is downloaded.
     if (!options.named_drafter.empty()) {
         if (planning.named) {
-            out.json["named_drafter"] = named_json(options.named_drafter, *planning.named);
+            out.json["named_drafter"] =
+                named_json(options.named_drafter, *planning.named, planning.named_is_registry);
             out.text += "drafter| --drafter " + options.named_drafter + ": " +
-                        (planning.named->compatible
-                             ? "a " + planning.named->decl.kind +
+                        (!planning.named->compatible ? "refused: " + planning.named->reason
+                         : planning.named_is_registry
+                             ? "the registry's pinned " + planning.named->decl.kind +
+                                   " drafter for this model (measured)"
+                             : "a " + planning.named->decl.kind +
                                    " drafter that fits; acceptance on this model not measured "
-                                   "(its kind's group prior; ninferno-kit calibrates it)"
-                             : "refused: " + planning.named->reason) +
+                                   "(its kind's group prior; ninferno-kit calibrates it)") +
                         "\n";
         } else {
             const std::string why =
@@ -1046,7 +1067,10 @@ void check_named_drafter_before_download(const ServeOptions& options,
         throw std::runtime_error("--drafter " + options.named_drafter + " does not fit " +
                                  model.repo + ": " + checked->reason);
     }
-    if (log) {
+    if (log && registry_own(model, *checked)) {
+        log("drafters | --drafter " + options.named_drafter + ": the registry's pinned " +
+            checked->decl.kind + " drafter for " + model.repo + ", taken as declared");
+    } else if (log) {
         log("drafters | --drafter " + options.named_drafter + ": a " + checked->decl.kind +
             " drafter that fits " + model.repo + " (" +
             (checked->decl.component.empty() ? "a separate drafter" : "converted into the model") +
