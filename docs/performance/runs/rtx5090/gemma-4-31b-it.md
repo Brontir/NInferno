@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 223 tok/s:
+One stream, 224 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 670 tok/s over all streams:
+8 concurrent chats, 683 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto (fp8) | fast | 3,110 | 182 | 202 | 490 | 623 | 2026-12-02 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 3,117 | 192 | 202 | 515 | – | 2026-12-04 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 3,128 | 203 | 223 | 516 | 670 | 2026-12-04 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 3,113 | 73.2 | 77.1 | 246 | 370 | 2026-12-04 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto (fp8) | fast | 3,185 | 188 | 203 | 494 | 624 | 2026-12-07 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 3,153 | 193 | 202 | 517 | – | 2026-12-07 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 3,203 | 204 | 224 | 519 | 683 | 2026-12-08 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 3,158 | 73.2 | 77.1 | 246 | 372 | 2026-12-07 |
 
 ## Against other engines
 
@@ -69,7 +69,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5090: driver 615.71.09, power limit 575 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

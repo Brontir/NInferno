@@ -1132,7 +1132,9 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                 // A conversion that stopped half way left the output in place without its report
                 // (convert() renames it in first): removed, or every start would fail on it.
                 if (fs::exists(convert_options.out)) { remove_artifact(convert_options.out); }
-                const auto result = convert(convert_options);
+                d.conversion_output = fs::absolute(convert_options.out).string();
+                const auto result   = convert(convert_options);
+                d.conversion_output.clear();
                 log_line(options.log, "  wrote " + convert_options.out.string() + " in " +
                                           std::to_string(result.seconds).substr(0, 5) + " s");
                 d.status = "converted";

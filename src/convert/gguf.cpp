@@ -148,7 +148,8 @@ bool gguf_auxiliary_file(const std::string& file_name) {
     return name.find("mmproj") != std::string::npos || stem.starts_with("imatrix") ||
            stem.ends_with("imatrix") || name.find("mtp-only") != std::string::npos ||
            name.find("mtp_only") != std::string::npos || name.starts_with("mtp-") ||
-           name.starts_with("mtp_") || name.starts_with("dflash") || name.starts_with("eagle");
+           name.starts_with("mtp_") || name.starts_with("dflash") || name.starts_with("dspark") ||
+           name.starts_with("eagle");
 }
 
 namespace {

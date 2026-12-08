@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 137 tok/s:
+One stream, 135 tok/s:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash --draft-tokens 7
 ```
 
-8 concurrent chats, 489 tok/s over all streams:
+8 concurrent chats, 490 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
@@ -22,9 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×3 | auto (bf16) | fast | 3,478 | 128 | 122 | 308 | 489 | 2026-12-04 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto (bf16) | fast | 3,495 | 134 | 137 | 342 | 462 | 2026-12-02 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 3,568 | 57.5 | 58.5 | 212 | 331 | 2026-12-04 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×3 | auto (bf16) | fast | 3,474 | 125 | 122 | 308 | 490 | 2026-12-07 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×7 | auto (bf16) | fast | 3,478 | 134 | 135 | 338 | 459 | 2026-12-07 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 3,562 | 57.5 | 58.4 | 213 | 332 | 2026-12-07 |
 
 ## Against other engines
 
@@ -61,7 +61,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

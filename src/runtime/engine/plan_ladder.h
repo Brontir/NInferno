@@ -26,17 +26,17 @@
 //             reserve first the floor quality itself (the same content for less memory), then the
 //             chunk halves down to 128, the remaining cached states go (down to 1 without a Host
 //             tier), and with an automatic context the context steps on by g below F down to
-//             min(N, kPlanSurvivalContext), and, without speculation, one last rung at the
-//             shortest context that holds one prompt token and one decode round. A survival rung
-//             is served with a warning.
+//             min(N, kPlanSurvivalContext) and no shorter: an automatic context holds at least
+//             1024 tokens, with or without speculation (#1442). A survival rung is served with a
+//             warning.
 //
 // Every step lowers one axis and keeps the others, so the content (context, KV tokens, cached
 // states, chunk) never grows down the ladder: with the selection's first fit, more free memory
 // never selects less (the warm-up may move a rung down by what it kept, and never refuses what
 // less free memory served while the probe's lasting graph memory does not grow with the probed
 // rung's context; when it does, a refusal band of a few MiB can appear at the very bottom of the
-// ladder, a refusal and never an out-of-memory). An explicit option pins its axis: --max-context the context (also an
-// explicit --kv-capacity, which bounds one request), --kv-capacity the pool,
+// ladder, a refusal and never an out-of-memory). An explicit option pins its axis: --max-context
+// the context (also an explicit --kv-capacity, which bounds one request), --kv-capacity the pool,
 // --device-state-slots the states, --prefill-chunk the chunk; the ladder then steps only the
 // others (no context steps with the context pinned). Equal consecutive rungs are listed
 // once.
@@ -56,8 +56,8 @@ namespace ninferno::runtime {
 // The shortest context the context steps reach before the survival rungs (the model's own when
 // shorter): kAutomaticContextFloor.
 inline constexpr std::uint32_t kPlanContextFloor = 8192;
-// The shortest survival context the steps reach (master's automatic minimum, 1024 tokens); only
-// the last-resort rung of a plan without speculation is shorter.
+// The shortest survival context the steps reach (master's automatic minimum, 1024 tokens): no
+// automatic context is shorter (#1442).
 inline constexpr std::uint32_t kPlanSurvivalContext = 1024;
 // The floor quality's prefill chunk: narrower chunks are survival rungs (the class reserve given
 // up first). The configured chunk when it is narrower.
@@ -79,7 +79,6 @@ enum class PlanStep : std::uint8_t {
     Context,
     Chunk,
     Survival,
-    LastResort,
 };
 
 [[nodiscard]] std::string_view plan_step_name(PlanStep step) noexcept;
@@ -111,9 +110,6 @@ struct PlanLadderInputs {
     // GPU sharing the host's memory). The survival range then starts with the floor quality
     // without it; without one that rung would repeat the one above.
     bool class_reserve = false;
-    // The last-resort context (0: none, as with speculation): the shortest that holds one prompt
-    // token and one decode round, in whole pages.
-    std::uint32_t last_resort_context = 0;
 };
 
 // The pages one request's context takes, and the pool bounds of C of them.

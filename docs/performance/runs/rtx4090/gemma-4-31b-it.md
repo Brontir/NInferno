@@ -10,7 +10,7 @@ One stream, 132 tok/s:
 ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-4 concurrent chats, 322 tok/s over all streams:
+4 concurrent chats, 321 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 4
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto (fp8) | fast | 2,480 | 110 | 127 | – | 2026-12-02 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 2,481 | 113 | 122 | 319 | 2026-12-04 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 2,482 | 124 | 132 | 322 | 2026-12-04 |
-| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 2,479 | 43.6 | 45.9 | 150 | 2026-12-04 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×10 | auto (fp8) | fast | 2,492 | 114 | 126 | – | 2026-12-07 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×3 | auto (fp8) | fast | 2,495 | 113 | 123 | 319 | 2026-12-07 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | mtp ×5 | auto (fp8) | fast | 2,480 | 124 | 132 | 321 | 2026-12-07 |
+| `unsloth/gemma-4-31B-it-GGUF` UD-Q4_K_XL | off | auto (fp8) | fast | 2,496 | 43.7 | 46.0 | 151 | 2026-12-07 |
 
 ## Against other engines
 
@@ -52,7 +52,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4090: driver 615.71.09, power limit 450 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

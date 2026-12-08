@@ -718,6 +718,43 @@ RowRank rank_rows(const std::vector<RankedRow>& rows, double band) {
     });
 }
 
+bool quant_row_drafts(const QuantRow& row) {
+    return row.candidate.supported &&
+           row.planned.speculation.engine.backend != SpeculativeBackend::None &&
+           row.planned.speculation.depth_at_concurrency > 0;
+}
+
+bool quant_row_plain_unknown(const QuantRow& row) {
+    const SpeculationReport& s = row.planned.speculation;
+    if (!row.candidate.supported || quant_row_drafts(row)) { return false; }
+    // A preliminary resolution (a sibling's or the group's pair, this quantization unmeasured),
+    // whether it drafts at depth 0 or its choice is plain decode.
+    if (s.basis == "preliminary") { return true; }
+    // A drafter served at depth 0 by a placeholder load table (set_unpriced_load: basis none).
+    return s.engine.backend != SpeculativeBackend::None && s.load_basis == "none";
+}
+
+const QuantRow* cached_quant_to_keep(const QuantPlan& plan,
+                                     const std::function<bool(const std::string&)>& cached) {
+    const auto runs_here = [&](const QuantRow& r) {
+        return r.candidate.supported && cached(r.listing.quant) &&
+               (r.fit.state == runtime::QuantFitState::Own ||
+                r.fit.state == runtime::QuantFitState::Shared);
+    };
+    const bool drafting_first =
+        plan.plain_largest_index &&
+        std::any_of(plan.rows.begin(), plan.rows.end(),
+                    [&](const QuantRow& r) { return runs_here(r) && quant_row_drafts(r); });
+    const QuantRow* kept = nullptr;
+    for (const QuantRow& r : plan.rows) {
+        if (!runs_here(r) || (drafting_first && !quant_row_drafts(r))) { continue; }
+        if (kept == nullptr || runtime::quant_ranks_above(r.candidate, kept->candidate)) {
+            kept = &r;
+        }
+    }
+    return kept;
+}
+
 QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
                       const DryRunInputs& inputs) {
     QuantPlan out;
@@ -812,9 +849,11 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         // at its storages and (--spec auto) its drafter (plan_at_choice), the probes of its own
         // context among them: as the plan of that quantization named shows it.
         std::optional<ServedChoice> served;
-        if (row.candidate.supported && (inputs.pins.activations || inputs.pins.kv)) {
-            // A pin the model does not run (--activations, --kv-dtype): the start refuses it; the
-            // row's plan says so (refused, not a fit at a setting that never runs).
+        if (row.candidate.supported &&
+            (inputs.pins.activations || inputs.pins.kv || !inputs.ask.automatic)) {
+            // A pin the model does not run (--activations, --kv-dtype, an explicit --spec): the
+            // start refuses it; the row's plan says so (refused, not a fit at a setting that never
+            // runs).
             const PlanSourceFacts facts = row_facts(shape, row);
             if (const PinRefusal refusal = pin_refusal(facts, inputs); !refusal.code.empty()) {
                 row.candidate.supported = false;
@@ -922,6 +961,7 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             out.quality_estimates.push_back(out.rows[i].listing.quant);
         }
         out.quality_withheld                  = ranking.withheld;
+        out.worth_weighed                     = ranking.weighs && !ranking.withheld;
         const std::optional<std::size_t> best = ranking.row;
         const std::uint32_t best_context      = ranking.context;
         const choice::Scored best_scored      = ranking.scored;
@@ -978,6 +1018,38 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             row.fit.own_context = capped_here ? best_context : std::max(row.fit.own_context, best_context);
         }
     }
+    // Speculation by default (#1437, DECISIONS 113): under --spec auto, where the rule's largest
+    // decodes plainly at the asked streams while a quantization of its tier drafts there, and the
+    // worth gave no verdict (on a generation that decides it weighs every row at its own choice,
+    // drafter and all, and its verdict stands whichever row it kept), the pick is the largest of
+    // those that draft. The largest plain one stands where none drafts; where the largest that
+    // does is more than kPlanDraftingBitsDrop bits per weight below (measured, both known, bits
+    // above Q8_0's counted as Q8_0's: kPlanDraftingBitsSaturation); and where a row on the way
+    // down is plain only by an unmeasured bound (quant_row_plain_unknown: its speculation is
+    // unknown, not off). Neither a tier nor the target context is given up for
+    // a drafter (no shared pool, no shorter context each, no floor quality, no desktop reserve).
+    if (out.pick && !out.by_worth && !out.worth_weighed && inputs.ask.automatic &&
+        !quant_row_drafts(out.rows[out.pick->index])) {
+        std::vector<runtime::QuantFit> drafting = fits;
+        for (std::size_t i = 0; i < drafting.size(); ++i) {
+            if (!quant_row_drafts(out.rows[i]) && !quant_row_plain_unknown(out.rows[i])) {
+                drafting[i].state = runtime::QuantFitState::No;
+            }
+        }
+        const auto drafted      = runtime::largest_fitting_quant(candidates, drafting, ask);
+        const double plain_bits = out.rows[out.pick->index].candidate.bits_per_weight;
+        const double draft_bits = drafted ? out.rows[drafted->index].candidate.bits_per_weight : 0;
+        if (drafted && quant_row_drafts(out.rows[drafted->index]) &&
+            drafted->tier == out.pick->tier &&
+            drafted->target_context >= out.pick->target_context && plain_bits > 0 &&
+            draft_bits > 0 &&
+            std::min(plain_bits, runtime::kPlanDraftingBitsSaturation) -
+                    std::min(draft_bits, runtime::kPlanDraftingBitsSaturation) <=
+                runtime::kPlanDraftingBitsDrop) {
+            out.plain_largest_index = out.pick->index;
+            out.pick                = drafted;
+        }
+    }
     if (out.pick) {
         out.chosen                        = out.pick->index;
         out.rows[out.pick->index].largest = true;
@@ -1029,8 +1101,13 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
         const std::uint32_t context = row.launch_context != 0    ? row.launch_context
                                       : row.fit.own_context != 0 ? row.fit.own_context
                                                                  : row.fit.context;
-        mutable_plan.rule_code      = plan.by_worth ? "best_worth" : "largest_fits";
+        mutable_plan.rule_code      = plan.by_worth              ? "best_worth"
+                                      : plan.plain_largest_index ? "largest_drafting"
+                                                                 : "largest_fits";
         params["quant"]             = row.listing.quant;
+        if (plan.plain_largest_index) {
+            params["plain_largest"] = plan.rows[*plan.plain_largest_index].listing.quant;
+        }
         if (plan.by_worth && plan.largest_index) {
             params["largest"] = plan.rows[*plan.largest_index].listing.quant;
             if (plan.trade) {
@@ -1051,8 +1128,12 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
             row.listing.quant +
             (plan.by_worth && plan.largest_index
                  ? ": the best balance of speed and accuracy (the largest that fits is " +
-                       plan.rows[*plan.largest_index].listing.quant + trade_words(plan.trade) + ") on "
-                 : ": the largest that fits on ") +
+                       plan.rows[*plan.largest_index].listing.quant + trade_words(plan.trade) +
+                       ") on "
+             : plan.plain_largest_index ? ": the largest that fits with speculation (" +
+                                              plan.rows[*plan.plain_largest_index].listing.quant +
+                                              " would decode plainly) on "
+                                        : ": the largest that fits on ") +
             where + " at " + context_words + " × " + stream_text;
         switch (k.tier) {
         case runtime::QuantPickTier::Own:
@@ -1082,7 +1163,8 @@ std::string quant_rule_line(QuantPlan& plan, const DryRunInputs& inputs) {
         } else if (k.below_floor) {
             line += "; below 3.5 bits per weight: nothing larger fits";
         }
-        if (plan.quality_withheld) {
+        // The withheld trade was the plain largest's (the worth weighs before the drafting step).
+        if (plan.quality_withheld && !plan.plain_largest_index) {
             line += "; its accuracy was not measured on these files, so speed is not traded for it";
         }
         return line;

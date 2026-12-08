@@ -76,7 +76,8 @@ hub_quant_subject(const PlannedTarget& target, const spec::GpuKey& gpu,
 // The speculation subjects of a model not converted yet, one per quantization, as a start resolves
 // each (the lab's pairs are of weights, so every row resolves its own). A hub model's separate
 // drafters are planned as attached, an axis of the choice: a start attaches them when the choice
-// drafts with one (DECISIONS 45); a local GGUF's start attaches none, so none is planned.
+// drafts with one (DECISIONS 45) or when without them it would serve another speculation
+// (start_attaches_drafters); a local GGUF's start attaches none, so none is planned.
 // A quantization converted here with its drafters is planned from that conversion, which the start
 // serves (hub_quant_subject). The server's plan without weights and ninferno-ui's plan both plan
 // through it.
@@ -98,18 +99,29 @@ public:
     // The subject of quantization `quant` ("" for the model read without one) whose files are
     // `weights` (spec::weights_identity of the listing's digests).
     [[nodiscard]] const SpeculationSubject& of(const std::string& quant, const std::string& weights);
+    // The same quantization's subject as a start without the separate drafters resolves it (no
+    // manifest: the registry entry of its shape over its own components, the server's third
+    // source); nullptr where a start has no other: a model planned without drafters (a local
+    // GGUF), one that has no separate drafter, or a quantization converted here with them (the
+    // start serves that conversion).
+    [[nodiscard]] const SpeculationSubject* alone(const std::string& quant,
+                                                  const std::string& weights);
 
     // DryRunInputs::subject_of over these subjects (none for a drafter's row); valid while this
     // object lives.
     [[nodiscard]] std::function<const SpeculationSubject*(const QuantListing&)> lookup();
 
 private:
+    [[nodiscard]] PlannedTarget target_of(const std::string& quant,
+                                          const std::string& weights) const;
+
     PlannedTarget model_;
     spec::GpuKey gpu_;
     ConversionOf conversion_of_;
     std::filesystem::path spec_profile_;
     MtpOf mtp_of_;
     std::map<std::string, SpeculationSubject> made_;
+    std::map<std::string, SpeculationSubject> alone_;
 };
 
 // What was asked for: --spec auto (`automatic`), else the explicit settings (backend None: --spec
@@ -202,6 +214,17 @@ struct SpeculationReport {
 // whether a start attaches a GGUF hub model's separate drafter when --with-drafters does not.
 [[nodiscard]] bool uses_attached_drafter(const SpeculationSubject& subject,
                                          const SpeculationReport& report);
+
+// Whether a start of a GGUF hub model attaches its separate drafters when --with-drafters does
+// not ask: the speculation `with` (planned with them attached, as PlannedSubjects plans a hub
+// model and the server resolves once they are) drafts with one (uses_attached_drafter); or it
+// speculates and `alone` (the same plan over PlannedSubjects::alone, what a start without them
+// serves) is another speculation: the profile resolved with them (a row measured on the artifact
+// that carries them, a lab pair measured with them) is reached only when they are there (#1462).
+// `alone` nullptr: a start has no other.
+[[nodiscard]] bool start_attaches_drafters(const SpeculationSubject& subject,
+                                           const SpeculationReport& with,
+                                           const SpeculationReport* alone);
 
 // The plan of a model with the speculation a start ends on, and the report of how it got there.
 struct PlannedSpeculation {

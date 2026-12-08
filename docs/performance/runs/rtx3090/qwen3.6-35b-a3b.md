@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 325 tok/s:
+One stream, 349 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
 ```
 
-8 concurrent chats, 707 tok/s over all streams:
+8 concurrent chats, 767 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-concurrency 8
@@ -22,8 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 6,663 | 311 | 325 | 649 | 707 | 2026-12-04 |
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 6,773 | 203 | 217 | 514 | 623 | 2026-12-04 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×3 | auto (int8) | fast | 6,698 | 322 | 349 | 643 | 767 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 6,727 | 312 | 322 | 553 | 547 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | off | auto (int8) | fast | 6,806 | 214 | 230 | 528 | 630 | 2026-12-07 |
 
 ## Against other engines
 
@@ -106,16 +107,19 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
-- NInferno 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
 --max-context 32768 --max-concurrency 1 
+--max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
+--max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 7 
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8 --spec dflash --draft-tokens 7 
 --max-context 32768 --max-concurrency 8 --spec none
 ```

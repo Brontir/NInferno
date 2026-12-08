@@ -68,6 +68,9 @@ struct PlannedDrafter {
     bool fetch_failed =
         false;            // status is "failed" and the fetch was what failed (not a conversion)
     bool fetch_transport = false; // that fetch failed for want of the hub (a HubTransportError)
+    // Where its conversion was writing when it failed ("" when it failed before converting): the
+    // warning names the file and how to clear it.
+    std::string conversion_output;
     std::string artifact; // the converted drafter
     std::string artifact_id;
     std::string commit;

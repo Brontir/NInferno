@@ -158,6 +158,24 @@ def main() -> int:
                 errors.append(f"qwen3_5 tied={tied}: head and table share an object: {same}")
             else:
                 print(f"qwen3_5 tied={tied}: {'one object' if same else 'two objects'}", flush=True)
+        # #1433: an artifact deleted by hand, its sidecars left, is converted again; a complete
+        # one is still refused.
+        orphan = Path(tmp) / "tied-dense_bf16.ninferno"
+        if orphan.exists():
+            orphan.unlink()
+            Path(f"{orphan}.speculation.json").write_text("{}")
+            again = convert("tied", "qwen3", True, "dense_bf16")
+            if again is None or not Path(f"{orphan}.conversion.json").exists():
+                errors.append("an artifact deleted beside its sidecars was not converted again")
+            elif Path(f"{orphan}.speculation.json").exists():
+                errors.append("the deleted artifact's stale manifest was kept")
+            else:
+                print("orphan sidecars: converted again", flush=True)
+            refused = subprocess.run([str(native), f"--model={Path(tmp) / 'tied-src'}",
+                                      "--recipe=dense_bf16", "--quiet", f"--out={orphan}"],
+                                     cwd=repository, capture_output=True, text=True)
+            if refused.returncode == 0 or "already exists" not in refused.stderr:
+                errors.append(f"a complete artifact was written over: {refused.stderr.strip()[:200]}")
         granite = convert("granite", "granite", True, "dense_bf16")
         if granite is not None:
             table = object_of(granite[0], "text/token_embedding")

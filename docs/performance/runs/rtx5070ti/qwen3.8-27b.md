@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 139 tok/s:
+One stream, 140 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 3
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --spec mtp --draft-tokens 3
 ```
 
 8 concurrent chats, 362 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,11 +22,11 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (bf16) | exact | 499 | 111 | 116 | – | – | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (int8) | fast | 2,043 | 118 | 130 | – | – | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8) | exact | – | – | – | – | 203 | 2026-12-03 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8/k8v4) | fast | 2,050 | 140 | 139 | 274 | 362 | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | off | auto (int8) | fast | 2,060 | 64.1 | 66.2 | 202 | 266 | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (bf16) | exact | 500 | 116 | 115 | – | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (int8) | fast | 2,063 | 119 | 130 | – | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16/int8) | exact | 501 | 106 | 97.5 | – | 204 | 2026-12-08 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8/k8v4) | fast | 2,077 | 141 | 140 | 273 | 362 | 2026-12-08 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | off | auto (int8) | fast | 2,078 | 64.3 | 66.5 | 213 | 268 | 2026-12-07 |
 
 ## Against other engines
 
@@ -137,8 +137,8 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 
 | Weights | Mode | One stream tok/s | Prefill tok/s | Perplexity | KL from exact | Same top token | Measured |
 |---|---|---:|---:|---:|---:|---:|---|
-| UD-IQ3_XXS | exact | 116 | 499 | 4.4192 | reference |  | 2026-10-20 |
-| UD-IQ3_XXS | fast = int8 | 139 | 2,060 | 4.4188 | 0.00198 | 98.38 % | 2026-10-20 |
+| UD-IQ3_XXS | exact | 115 | 501 | 4.4192 | reference |  | 2026-10-20 |
+| UD-IQ3_XXS | fast = int8 | 140 | 2,078 | 4.4188 | 0.00198 | 98.38 % | 2026-10-20 |
 
 **fast = int8**: on these weights `fast` already runs 8-bit activations, so `int8` takes the same kernels and gives the same numbers.
 
@@ -146,19 +146,20 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 ## Measurement
 
 - NVIDIA GeForce RTX 5070 Ti: driver 615.71.09, power limit 300 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
 --max-context 32768 --max-concurrency 1 --activations exact
+--max-context 32768 --max-concurrency 1 --activations exact --spec dflash2 --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec dflash2 --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 4 --spec none
 --max-context 32768 --max-concurrency 8 
---max-context 32768 --max-concurrency 8 --activations exact
+--max-context 32768 --max-concurrency 8 --activations exact --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 8 --spec none
 ```

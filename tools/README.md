@@ -32,6 +32,7 @@ python3 -m tools.smoke.serve_contract --base-url http://127.0.0.1:8080 --model q
 | Compare an MoE decoder (gpt-oss, Qwen3-MoE) with Hugging Face transformers | [`moe_quality/`](#moe-quality-comparison) |
 | Measure the physical device-memory bandwidth ceiling | [`hbm_bandwidth_probe.cu`](#hbm-bandwidth-probe) |
 | Generate route and R8 decode tables from benchmark sweeps | [`route_as_table.py`, `moe_tune_to_table.py`, `route_table_merge.py`](#maintainer-tools), [`bench/r8_decode_table.py`](bench/README.md#r8-decode-table) |
+| Store the plan facts of every bench recipe for the offline plan test | `python3 tools/plan/bench_models.py --serve BUILD/apps/ninferno-serve [--all] [--check]` |
 | Maintain the drafter registry and speculation corpus | [`spec/`](#maintainer-tools) |
 | Generate or check documentation | [`docs/`](#maintainer-tools) |
 | Audit the source tree | [`audit/`, `check_file_modes.sh`, `specializations.sh`, `pdl_sass_audit.py`](#maintainer-tools) |

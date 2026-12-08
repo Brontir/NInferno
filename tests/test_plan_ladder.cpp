@@ -197,7 +197,7 @@ int ladder_shape() {
                       "with a class reserve the survival range starts at the floor quality");
     failures += check(ladder.back().max_context == 1024 && ladder.back().survival &&
                           ladder.back().prefill_chunk == 128 && ladder.back().cached_states == 1,
-                      "with speculation the survival steps end at 1024 tokens");
+                      "the survival steps end at 1024 tokens");
     for (const PlanRung& r : ladder) {
         failures += check(r.survival ? r.max_context <= 8192 : r.max_context >= 8192,
                           "survival means at or below the floor");
@@ -205,14 +205,19 @@ int ladder_shape() {
                           "without a Host tier the states step only in the survival range");
         failures += check(r.max_context % 64 == 0, "every context is whole pages");
     }
-    // Without speculation one last rung holds one prompt token and one decode round.
-    PlanLadderInputs plain                = automatic(262144, 4);
-    plain.last_resort_context             = 64;
-    const std::vector<PlanRung> with_last = rt::plan_ladder(plain);
-    failures += check(with_last.size() == ladder.size() + 1 &&
-                          with_last.back().step == PlanStep::LastResort &&
-                          with_last.back().max_context == 64,
-                      "the last-resort rung below the survival steps");
+    // No automatic context is shorter than 1024 tokens (#1442: a 64-token last rung made a plan
+    // fit that cannot answer a chat), nor than the model's own where that is shorter.
+    for (const std::uint32_t lanes : {1U, 4U, 8U}) {
+        for (const std::uint32_t native : {262144U, 4096U, 1024U, 512U}) {
+            const std::vector<PlanRung> all = rt::plan_ladder(automatic(native, lanes));
+            for (const PlanRung& r : all) {
+                failures += check(r.max_context >= std::min(native, 1024U),
+                                  "an automatic context holds min(N, 1024) tokens");
+            }
+            failures += check(all.back().max_context == std::min(native, 1024U),
+                              "the ladder ends at min(N, 1024): " + std::to_string(native));
+        }
+    }
     // A Host tier lets the states go down to none, before the context: the floor quality has no
     // cached Device state.
     PlanLadderInputs host                   = automatic(262144, 1);
@@ -273,7 +278,6 @@ int bytes_never_grow() {
         ByteModel model;
         model.concurrency                      = lanes;
         PlanLadderInputs in                    = automatic(262144, lanes);
-        in.last_resort_context                 = 64;
         in.class_reserve                       = true;
         const std::vector<PlanRung> candidates = rt::plan_ladder(in);
         const std::vector<PlanRung> ladder     = pruned(candidates, model);
@@ -698,11 +702,10 @@ Fit ladder_fit(const Scenario& s) {
                 .workspace_bytes = s.model.workspace_bytes,
                 .workspace_lane  = s.model.workspace_lane,
                 .concurrency     = s.lanes};
-    PlanLadderInputs in    = automatic(s.context != 0 ? s.context : s.model.native, s.lanes);
-    in.context_pinned      = s.context != 0;
-    in.states_minimum      = s.states_minimum;
-    in.last_resort_context = s.speculation ? 0 : 64;
-    in.class_reserve                   = s.reserve_gib > 0;
+    PlanLadderInputs in = automatic(s.context != 0 ? s.context : s.model.native, s.lanes);
+    in.context_pinned   = s.context != 0;
+    in.states_minimum   = s.states_minimum;
+    in.class_reserve    = s.reserve_gib > 0;
     const std::vector<PlanRung> ladder = pruned(rt::plan_ladder(in), m);
     const rt::PlanMargins margins{.base      = 32 * kMiB,
                                   .reserve   = static_cast<std::uint64_t>(s.reserve_gib * kGiB),
