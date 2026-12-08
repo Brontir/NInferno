@@ -92,7 +92,10 @@ int streaming_schedule(std::int32_t k) {
     // 1..32, the call's own gate/up held): 4 x 1 against 1 x 4 down over 120 cells of the RTX
     // 3090, 4070 Ti, 5070 Ti and 5090: 94 faster, -3.9 % mean, -13.5 % best; at T 8..32 -0.2..-12.5
     // % on the 3090, -0.4..-8 % on the 4070 Ti, -0.2..-13.5 % on the 5070 Ti, +1.2..-12.5 % on the
-    // 5090; slower mostly at T 1..2 (to +9.6 %), where heuristic_r8 puts the down on R8 instead.
+    // 5090; slower mostly at T 1..2 (to +9.6 %). One schedule at every decode width: an A8 call's
+    // token bytes must not depend on T (the default route's check in test_moe), so the down does
+    // not switch to R8 at one or two tokens where R8 w4r1 leads (-1..-13 % at T 1 on every card,
+    // but loses 5..23 % at T 8).
     if (k >= 1024) { return 0; } // 1 x 8 warps, 16 rows
     return 3;                    // 4 x 1
 }
