@@ -127,9 +127,10 @@ turned off.
   update is installed only when you ask (`ninferno-update`, or **Update** on Windows).
   `NINFERNO_UPDATE_CHECK=0` turns it off.
 - **Hugging Face.** Only for a model you name by its hub id (`org/name`), and for the local page:
-  - At start the hub's API is asked which commit and files a branch (`main`) or tag names. The
-    answer is kept for a day, so most starts ask nothing; an older one is asked again with 3 s to
-    answer, and the kept answer is used (one log line) when the hub is slow or unreachable. A
+  - At start the hub's API is asked which commit and files a branch (`main`) or tag names, and
+    for the model card (what the model is, its base model). The answers are kept for a day, so
+    most starts ask nothing; an older one is asked again with 3 s to answer, and the kept answer
+    is used (one log line) when the hub is slow or unreachable. A
     branch moved on the hub is therefore noticed within a day; name the commit (`org/name@<sha>`)
     to take a new one at once. `NINFERNO_HUB_REVISION_TTL=0` asks every time.
   - Downloads are the model you named, plus, when its speculation rests on one, its separate

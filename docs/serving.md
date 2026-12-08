@@ -54,8 +54,8 @@ For a hub id:
 - `$HF_TOKEN` authorizes gated and private models; it is sent only to Hugging Face. `HF_HUB_OFFLINE=1`
   uses the cache only.
 - A branch or tag (`main`, `@v2`) is looked up through the Hugging Face API to learn its commit and
-  files. The answer is kept beside the cache (`<cache>/.ninferno-revisions/`, no token in it) for
-  a day: a start within the day asks nothing. An older answer is asked again with 3 s to answer; a
+  files, and its model card is read. Both answers are kept beside the cache
+  (`<cache>/.ninferno-revisions/`, no token in them) for a day: a start within the day asks nothing. An older answer is asked again with 3 s to answer; a
   hub that is slow or unreachable leaves the kept answer in use, said in one log line
   (`hub | ...: no answer in 3 s ...`). A first lookup, with nothing kept, waits as before. A branch
   moved on the hub is therefore noticed within a day; name the commit (`org/name@<sha>`) to take it

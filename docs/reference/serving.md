@@ -49,7 +49,8 @@ searched.
 
 - `$HF_TOKEN` authorizes gated and private models; it is sent only to the hub.
 - `HF_HUB_OFFLINE=1` uses the cache only.
-- A branch or tag's commit and files (the hub's API) are kept in `<cache>/.ninferno-revisions/`
+- A branch or tag's commit and files and its model card (the hub's API) are kept in
+  `<cache>/.ninferno-revisions/`
   for a day (`NINFERNO_HUB_REVISION_TTL` seconds; `0` keeps none): a start within it asks nothing.
   An older answer is asked again with 3 s to answer, and stays in use (one `hub | ...` line) when
   the hub is slow or unreachable; a refusal (401, 404) is never covered by it.
