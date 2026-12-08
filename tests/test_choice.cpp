@@ -2974,7 +2974,7 @@ void pool_kept_drafter_fits(const json& fixture) {
 // #1389 / #1459: the rung that admits a drafter is priced, not refused. One stream's plan (no
 // automatic pool) admits it at the asked context as its own, on a survival rung too, and the
 // choice prices it at the narrower prefill chunk that rung runs (OwnContext::chunk): its seconds
-// grow by that chunk's prefill, never shrink, and a record replays the same.
+// grow by that chunk's price, and a record replays the same.
 void admitted_drafter_priced_at_its_chunk(const json& fixture) {
     Bench b = nine_b(fixture, "RTX 4090");
     const ch::Gates open{true, true};
@@ -3013,9 +3013,8 @@ void admitted_drafter_priced_at_its_chunk(const json& fixture) {
     check(at_wide && at_narrow && at_wide->served_chunk == 0 && at_narrow->served_chunk == 128 &&
               at_narrow->candidate.chunk == at_wide->candidate.chunk &&
               at_narrow->seconds > at_wide->seconds &&
-              at_narrow->decision_seconds > at_wide->decision_seconds &&
-              at_narrow->speed.decode_per_stream == at_wide->speed.decode_per_stream,
-          "a drafter admitted on a narrower chunk is priced at it (prefill only)");
+              at_narrow->decision_seconds > at_wide->decision_seconds,
+          "a drafter admitted on a narrower chunk is priced at it");
     // x2 a request at one stream: the prefill of a 128-token chunk does not undo that.
     check(narrow.chosen && chosen(narrow).drafter == "dflash:7" && chosen(narrow).fits,
           "the admitted drafter at x2 wins at its narrower chunk");

@@ -880,6 +880,24 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             row.planned = served_plan(own);
             row.fit     = runtime::quant_fit_of(
                 row.planned.plan, own_context_of(facts, own, row.planned, served_plan), ask);
+            // A drafter the choice admitted on a pool plain decode does not share (the pool rule
+            // kept it, or one stream's plan below the floor quality, DECISIONS 114) is the speed
+            // choice inside plain decode's tier: the choice admits it only where plain decode at
+            // the same storages holds the context of its own. The row keeps that tier.
+            if (served && inputs.ask.automatic && row.fit.state != runtime::QuantFitState::Own &&
+                row.planned.speculation.engine.backend != SpeculativeBackend::None) {
+                const PlanAt plain_plan = [&](const DryRunInputs& asked) {
+                    DryRunInputs at        = inputs_at_choice(asked, *served, inputs.pins);
+                    at.ask.automatic       = false;
+                    at.ask.given           = {};
+                    at.options.speculative = {};
+                    return plan_model(facts, at);
+                };
+                const PlannedSpeculation plain    = plain_plan(own);
+                const runtime::QuantFit plain_fit = runtime::quant_fit_of(
+                    plain.plan, own_context_of(facts, own, plain, plain_plan), ask);
+                if (plain_fit.state == runtime::QuantFitState::Own) { row.fit = plain_fit; }
+            }
             if (!ask.automatic) {
                 row.launch_context = ask.context;
             } else if (ask.concurrency > 1 && row.fit.state == runtime::QuantFitState::Own &&
