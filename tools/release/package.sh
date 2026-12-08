@@ -240,6 +240,11 @@ for arch in $ARCHS; do
   check_kernel_facts "$arch" "$build/apps/ninferno-serve" "${extra[0]#-DCMAKE_CUDA_COMPILER=}"
   if [ "$arch" = 86 ] || [ "$arch" = 120a ]; then check_selector_facts "$arch" "$build/apps/ninferno-serve"; fi
   install -m 0755 -s "$build/apps/ninferno-serve" "$STAGE/bin/ninferno-serve-sm$arch"
+  # The Volta engine compiles CUTLASS's sm_70 GEMM in (BSD-3-Clause: the notice goes with the binary).
+  if [ "$arch" = 70 ] && grep -q '^NINFERNO_VOLTA_CUTLASS:BOOL=ON$' "$build/CMakeCache.txt"; then
+    cutlass=$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_CUTLASS:[A-Z]*=//p' "$build/CMakeCache.txt")
+    install -D -m 0644 "${cutlass:-$build/_deps/cutlass-src}/LICENSE.txt" "$STAGE/share/licenses/cutlass/LICENSE.txt"
+  fi
   [ "${NINFERNO_PACKAGE_CLEAN:-0}" = 1 ] && rm -rf "$build"
   engines+="${engines:+, }{\"tag\": \"$arch\", \"arch\": ${arch//[!0-9]/}, \"specific\": $specific, \"ptx\": $ptx}"
   built+="${built:+ }$arch"
@@ -293,13 +298,38 @@ mkdir -p "$STAGE/share/licenses"
 cp -r "$FFMPEG/share/licenses/ffmpeg" "$STAGE/share/licenses/"
 python3 -B "$ROOT/tools/release/ffmpeg_check.py" "$STAGE/lib" > "$STAGE/share/licenses/ffmpeg/BUILD.txt" ||
   { echo "package.sh: the FFmpeg in lib/ is not the LGPL, decoders-only build a release may carry" >&2; exit 1; }
-# Their licenses, from the distribution's packages (Debian and Ubuntu: /usr/share/doc/<package>).
+# Their licenses, from the distribution's packages (Debian and Ubuntu: /usr/share/doc/<package>). The
+# package is looked up by the library's path in the system's library directories: a bare name also
+# matches the copies inside NVIDIA's tool bundles (Nsight), whose proprietary licence then shipped in
+# place of OpenSSL's, zstd's and libstdc++'s (beta.3). A bundled library without a licence stops the
+# package. FFmpeg's and pdfium's libraries carry their own (above).
+lib_package() { # lib_package NAME: the Debian package that installed the system's NAME, or nothing
+  local d p q package
+  for d in /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu /lib64 /usr/lib64; do
+    [ -e "$d/$1" ] || continue
+    for p in "$d/$1" "$(readlink -f "$d/$1")"; do
+      # merged /usr: dpkg may list the file under /lib or /usr/lib
+      for q in "$p" "${p#/usr}" "/usr$p"; do
+        package=$(dpkg -S "$q" 2> /dev/null | head -n 1 | cut -d: -f1) || true
+        [ -n "$package" ] && { echo "$package"; return 0; }
+      done
+    done
+  done
+}
+unlicensed=""
 for lib in "$STAGE"/lib/*.so*; do
-  package=$(dpkg -S "$(basename "$lib")" 2> /dev/null | head -n 1 | cut -d: -f1) || true
+  base=$(basename "$lib")
+  case $base in libav*|libsw*|libpostproc*|libpdfium*) continue ;; esac
+  [ -e "$FFMPEG/lib/$base" ] && continue
+  package=$(lib_package "$base")
   if [ -n "$package" ] && [ -f "/usr/share/doc/$package/copyright" ]; then
     install -D -m 0644 "/usr/share/doc/$package/copyright" "$STAGE/share/licenses/$package/copyright"
+  else
+    unlicensed="$unlicensed $base${package:+ ($package)}"
   fi
 done
+[ -z "$unlicensed" ] ||
+  { echo "package.sh: no licence found for the bundled libraries:$unlicensed" >&2; exit 1; }
 [ -f "$STAGE/share/ninferno/llama-ui/index.html" ] ||
   { echo "package.sh: the chat window (llama-ui) was not fetched at configure time" >&2; exit 1; }
 
