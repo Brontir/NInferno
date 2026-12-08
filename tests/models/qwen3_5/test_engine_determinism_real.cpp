@@ -1449,16 +1449,17 @@ void phase_modes(Probe& probe, Report& report) {
 // RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact, and a
 // fast scorer computes one side's own bytes, so it always takes that side (#1488). The tails phase
 // therefore scores every row of the remainder instead of one greedy trajectory.
-constexpr std::uint32_t kTailWidths[] = {2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 33, 65};
+constexpr std::uint32_t kTailWidths[]     = {2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 33, 65};
 constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
-constexpr double kTailErrorRatio = 3.0;
-constexpr double kTailErrorFloor = 0.05; // nats a target
+constexpr double kTailErrorRatio          = 3.0;
+constexpr double kTailErrorFloor          = 0.05; // nats a target
 
 void phase_tails(Probe& probe, Report& report) {
     struct Case {
         std::uint32_t base;  // the chunk the cut run takes: its first call's width
         std::uint32_t width; // the remainder call's width
     };
+
     std::vector<Case> cases;
     for (const std::uint32_t w : kTailWidths) { cases.push_back({1024, w}); }
     for (const std::uint32_t w : kWideTailWidths) { cases.push_back({4096, w}); }
@@ -1525,6 +1526,7 @@ void phase_tails(Probe& probe, Report& report) {
         double body = 0, tail = 0, tail_max = 0;
         std::size_t body_n = 0, tail_n = 0;
     };
+
     const auto add = [&](Sums& s, const std::vector<float>& got, const std::vector<float>& ref,
                          const Case& c) {
         for (std::size_t t = 1; t <= got.size(); ++t) {
@@ -1541,14 +1543,14 @@ void phase_tails(Probe& probe, Report& report) {
     };
     std::map<std::string, Sums> pooled;
     for (std::size_t i = 0; i < cases.size(); ++i) {
-        const Case& c = cases[i];
+        const Case& c                                                  = cases[i];
         const std::pair<std::string, const std::vector<float>*> runs[] = {{"one call", &whole[i]},
                                                                           {"cut", &cut[i]}};
         for (const auto& [name, got] : runs) {
             Sums s;
             add(s, *got, exact[i], c);
             add(pooled[name], *got, exact[i], c);
-            const bool equal = *got == exact[i];
+            const bool equal            = *got == exact[i];
             nlohmann::ordered_json line = {
                 {"phase", "tails"},
                 {"check", name + " " + std::to_string(c.base) + " + " + std::to_string(c.width)},
@@ -1576,7 +1578,8 @@ void phase_tails(Probe& probe, Report& report) {
                      {"tail_mean_error", tail},
                      {"tail_targets", s.tail_n},
                      {"bound", bound},
-                     {"result", ok ? "within the fast mode's error" : "BUG: remainder rows lose accuracy"}});
+                     {"result",
+                      ok ? "within the fast mode's error" : "BUG: remainder rows lose accuracy"}});
     }
 }
 
