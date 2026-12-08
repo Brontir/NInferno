@@ -54,6 +54,7 @@ struct Known {
     const char* key;
     const char* cause;
 };
+
 constexpr Known kKnown[] = {
     {"l5070 Q4_K_M mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
@@ -121,7 +122,8 @@ std::string pct(double a, double b) {
 } // namespace
 
 int main() {
-    std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/spec_load/joint_exam.json");
+    std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
+                     "/tests/fixtures/spec_load/joint_exam.json");
     const nlohmann::json exam = nlohmann::json::parse(in);
     const auto& registry      = sp::Registry::builtin();
     int r1_cells = 0, joint_cells = 0, pick_cells = 0;
@@ -130,22 +132,23 @@ int main() {
         const auto& model       = row.at("model");
         const std::string quant = model.at("quant");
         const std::string name  = host + " " + quant;
-        const auto pci = static_cast<std::uint32_t>(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
-        const sp::GpuKey gpu = key_of_board(pci);
+        const auto pci =
+            static_cast<std::uint32_t>(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
+        const sp::GpuKey gpu     = key_of_board(pci);
         const sp::CardRates card = sp::card_rates(gpu);
         expect(card.known(), name + ": the card's rates are known");
-        const std::string repo =
-            ninferno::HubRevision{model.at("repo"), model.at("commit")}.id();
-        const auto choice = sp::pair_choice(
-            registry.pairs(), model.at("weights").get<std::string>(), model.at("engine").get<std::string>(),
-            model.at("kinds").get<std::vector<std::string>>(), sp::label_bits(quant),
-            sp::gpu_generation(gpu), {}, {}, repo, &gpu);
+        const std::string repo = ninferno::HubRevision{model.at("repo"), model.at("commit")}.id();
+        const auto choice =
+            sp::pair_choice(registry.pairs(), model.at("weights").get<std::string>(),
+                            model.at("engine").get<std::string>(),
+                            model.at("kinds").get<std::vector<std::string>>(),
+                            sp::label_bits(quant), sp::gpu_generation(gpu), {}, {}, repo, &gpu);
         expect(choice.has_value() && choice->facts.has_value(), name + ": the registry prices it");
         if (!choice || !choice->facts) { continue; }
         sp::Profile profile = choice->profile;
         // The joint verify as a plan prices it: the resolved facts on the card's rates.
         sp::price_load(profile, *choice->facts, card, nullptr);
-        const bool own = choice->step == sp::PairStep::Own;
+        const bool own   = choice->step == sp::PairStep::Own;
         const auto costs = sp::profile_round_costs(profile);
         std::cout << name << ": " << choice->source << '\n';
         const auto gain = [&](const sp::SpecConfig& c) -> std::optional<double> {
@@ -170,7 +173,8 @@ int main() {
                 const auto priced  = costs.find(label);
                 const bool ok      = priced != costs.end() &&
                                 std::abs(priced->second / stand - 1) <= kRoundTolerance;
-                std::cout << " | R_1 " << (priced != costs.end() ? std::to_string(priced->second) : "-")
+                std::cout << " | R_1 "
+                          << (priced != costs.end() ? std::to_string(priced->second) : "-")
                           << " stand " << stand
                           << (priced != costs.end() ? " " + pct(priced->second, stand) : "");
                 check(ok, name + " " + label + " R_1",
@@ -180,7 +184,8 @@ int main() {
             if (!own) {
                 const double stand = m.at("gain");
                 expect(g && std::abs(*g / stand - 1) <= kSiblingGain,
-                       name + " " + label + ": a sibling's one-request gain within 15 % of the stand's" +
+                       name + " " + label +
+                           ": a sibling's one-request gain within 15 % of the stand's" +
                            (g ? " (" + pct(*g, stand) + ")" : " (not priced)"));
             }
             for (const auto& [c, stand] : m.at("r1_rc").items()) {
@@ -215,7 +220,8 @@ int main() {
                     best      = cfg;
                 }
                 const auto g = gain(config);
-                const auto s = streams == 1 ? std::optional<double>(1.0) : scale(config.label(), streams);
+                const auto s =
+                    streams == 1 ? std::optional<double>(1.0) : scale(config.label(), streams);
                 if (g && s && *g * *s > pick_price) {
                     pick_price = *g * *s;
                     pick       = cfg;
@@ -224,7 +230,8 @@ int main() {
             if (rate.size() < 2) { continue; }
             const double regret = 1 - rate.at(pick) / best_rate;
             char line[160];
-            std::snprintf(line, sizeof line, "   C%d: priced first %s, the stand's fastest %s: regret %.1f %%\n",
+            std::snprintf(line, sizeof line,
+                          "   C%d: priced first %s, the stand's fastest %s: regret %.1f %%\n",
                           streams, pick.c_str(), best.c_str(), 100 * regret);
             std::cout << line;
             check(regret <= kPickRegret, name + " C" + c + " pick",
@@ -241,11 +248,12 @@ int main() {
     // judged where the sweep forced no such configuration.
     int load_cells = 0;
     for (const auto& row : exam.at("load_rows")) {
-        const std::string host  = row.at("host");
-        const auto& model       = row.at("model");
-        const std::string name  = host + " " + model.at("repo").get<std::string>() + " " +
+        const std::string host = row.at("host");
+        const auto& model      = row.at("model");
+        const std::string name = host + " " + model.at("repo").get<std::string>() + " " +
                                  model.at("quant").get<std::string>();
-        const auto pci = static_cast<std::uint32_t>(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
+        const auto pci =
+            static_cast<std::uint32_t>(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
         const sp::GpuKey gpu = key_of_board(pci);
         // A card whose rates the facts do not know (Volta: no small-T eta) is priced by nothing
         // here; its start takes its class's measured table (product attach_class_load), which no
@@ -255,14 +263,17 @@ int main() {
             continue;
         }
         const auto choice = sp::pair_choice(
-            registry.pairs(), model.at("weights").get<std::string>(), model.at("engine").get<std::string>(),
-            model.at("kinds").get<std::vector<std::string>>(), sp::label_bits(model.at("quant").get<std::string>()),
-            sp::gpu_generation(gpu), {}, {},
+            registry.pairs(), model.at("weights").get<std::string>(),
+            model.at("engine").get<std::string>(),
+            model.at("kinds").get<std::vector<std::string>>(),
+            sp::label_bits(model.at("quant").get<std::string>()), sp::gpu_generation(gpu), {}, {},
             ninferno::HubRevision{model.at("repo"), model.at("commit")}.id(), &gpu);
         expect(choice.has_value(), name + ": the registry prices it");
         if (!choice) { continue; }
         sp::Profile profile = choice->profile;
-        if (choice->facts) { sp::price_load(profile, *choice->facts, sp::card_rates(gpu), nullptr); }
+        if (choice->facts) {
+            sp::price_load(profile, *choice->facts, sp::card_rates(gpu), nullptr);
+        }
         const auto old_table = sp::parse_load(row.at("auto_table").get<std::string>());
         // The depth a table runs at C streams (the last bound at or below C; one request: the
         // choice's own) and the configuration that is.
@@ -278,10 +289,13 @@ int main() {
         for (const auto& [c, rates] : row.at("rates").items()) {
             const int streams = std::stoi(c);
             if (!rates.contains("auto") || !row.at("auto_served").contains(c)) { continue; }
-            const auto old_choice = sp::SpecConfig::parse(row.at("auto_served").at(c).get<std::string>());
+            const auto old_choice =
+                sp::SpecConfig::parse(row.at("auto_served").at(c).get<std::string>());
             const auto new_choice = profile.overall.config;
-            const int old_depth   = old_choice.enabled() ? depth_at(old_table, streams, old_choice.k) : 0;
-            const int new_depth   = new_choice.enabled() ? depth_at(profile.load, streams, new_choice.k) : 0;
+            const int old_depth =
+                old_choice.enabled() ? depth_at(old_table, streams, old_choice.k) : 0;
+            const int new_depth =
+                new_choice.enabled() ? depth_at(profile.load, streams, new_choice.k) : 0;
             const auto label_of = [](sp::SpecConfig c, int depth) {
                 if (depth == 0) { return std::string("plain"); }
                 c.k = depth;
@@ -301,15 +315,16 @@ int main() {
                         new_rate ? std::to_string(*new_rate).c_str() : "(not forced in the sweep)");
             if (!new_rate) { continue; }
             check(*new_rate >= 0.98 * old_rate, name + " C" + c + " load",
-                  name + " C" + c + ": the priced table's " + new_run + " no slower than the sweep's " +
-                      old_run);
+                  name + " C" + c + ": the priced table's " + new_run +
+                      " no slower than the sweep's " + old_run);
             ++load_cells;
         }
     }
     expect(load_cells >= 10, "the automatic choice's cells judged: " + std::to_string(load_cells));
     expect(r1_cells >= 20 && joint_cells >= 10 && pick_cells >= 14,
            "the exam covers the stands' cells (" + std::to_string(r1_cells) + " R_1, " +
-               std::to_string(joint_cells) + " R_1 / R_C, " + std::to_string(pick_cells) + " picks)");
+               std::to_string(joint_cells) + " R_1 / R_C, " + std::to_string(pick_cells) +
+               " picks)");
     std::cout << "known cells open: " << known_open << " of " << std::size(kKnown) << '\n';
     std::cout << (failures == 0 ? "spec joint exam: ok\n" : "spec joint exam: FAILED\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

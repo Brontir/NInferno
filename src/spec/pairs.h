@@ -112,11 +112,11 @@ struct RoundCostRatios {
     bool known = false;
 };
 
-// A round's cost on a card from the pair's facts (round_cost on card_rates), by configuration label,
-// for the measured configurations of at most kPortableDepth drafts: R(k) in plain decode steps,
-// raised to the lab card's measured R(k) x R_facts(card) / R_facts(lab card) where the lab card
-// measured rounds more than kRoundCostAgreement dearer than their facts (a cost the bytes do not
-// show: Gemma 4's verify, Q8_0's; conservative, said in `note`), but never by a stale engine's
+// A round's cost on a card from the pair's facts (round_cost on card_rates), by configuration
+// label, for the measured configurations of at most kPortableDepth drafts: R(k) in plain decode
+// steps, raised to the lab card's measured R(k) x R_facts(card) / R_facts(lab card) where the lab
+// card measured rounds more than kRoundCostAgreement dearer than their facts (a cost the bytes do
+// not show: Gemma 4's verify, Q8_0's; conservative, said in `note`), but never by a stale engine's
 // rounds (their graph kernels falling with the depth, DECISIONS 116: the facts alone there, on the
 // lab card itself too); with `own` (the card is the pair's lab board), the configurations past
 // kPortableDepth at the lab card's own measurement. `known` false when the pair has no facts, the
@@ -126,6 +126,7 @@ struct RoundCostEstimate {
     bool known = false;
     std::string note; // how it was priced, for the choice's source
 };
+
 // `head_rows`: the draft head rows the card's artifact reads (nullptr: the lab artifact's,
 // pair.tune.proposal_rows for a "+head" configuration, the full head for any other: spec-tune
 // drafts those with the full head).
@@ -209,8 +210,9 @@ struct LoadExamRow {
 class Registry;
 [[nodiscard]] std::vector<LoadExamRow> load_exam(const Registry& registry);
 
-// The profile of a target from its pairs measured on the lab's cards (the same target and drafters),
-// the same whatever the order of `measured` (records ordered by GPU class id, then content):
+// The profile of a target from its pairs measured on the lab's cards (the same target and
+// drafters), the same whatever the order of `measured` (records ordered by GPU class id, then
+// content):
 //   1. With `gpu`, the card prices its rounds by the facts (round_cost_estimate) where they are
 //      known, a lab card its own record's too (its tokens a round, its rounds by the facts as that
 //      estimate raises them, past kPortableDepth its own measured ones: DECISIONS 116); `note`
@@ -220,7 +222,8 @@ class Registry;
 //      (the card's own among equals, else the first by GPU class id; tokens a round are the pair's
 //      on any card); where they chose alike (each default's configuration) and the median keeps
 //      that choice, every measured depth and their load bounds when equal (else one request at a
-//      time), else the portable depths. `note`: "rounds: the median of N lab cards of <generation>".
+//      time), else the portable depths. `note`: "rounds: the median of N lab cards of
+//      <generation>".
 //   3. One lab card of the generation: its measurement, the portable depths.
 //   4. None, and no facts: the median round cost per configuration of every lab card that
 //      measured the target (on the record that measured the most configurations), the portable

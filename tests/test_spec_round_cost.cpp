@@ -910,9 +910,9 @@ int main() {
                 const sp::ProposalRows rows =
                     chosen.proposal_head ? lab.tune.proposal_rows : sp::ProposalRows{};
                 const sp::RoundLaunches counted{.round = 500, .step = 311};
-                const auto with    = sp::load_gain(*lab.round_facts, chosen, rates.kappa(), 1.0, 2,
-                                                   rows, rates.launch_bytes(), counted, true,
-                                                   rates.generation);
+                const auto with =
+                    sp::load_gain(*lab.round_facts, chosen, rates.kappa(), 1.0, 2, rows,
+                                  rates.launch_bytes(), counted, true, rates.generation);
                 const auto without = sp::load_gain(*lab.round_facts, chosen, rates.kappa(), 1.0, 2,
                                                    rows, 0, {}, true, rates.generation);
                 const double scale = found->second.at(2);
@@ -1286,10 +1286,9 @@ int main() {
         for (const auto& [label, by_streams] : headed.joint_scale) {
             const sp::SpecConfig config = sp::SpecConfig::parse(label);
             if (config.mode != sp::Mode::Mtp || !by_streams.contains(2)) { continue; }
-            const auto at_head =
-                sp::load_gain(*qwen.round_facts, config, sp::card_rates(small).kappa(), 1.0, 2,
-                              *with_head.proposal_rows, 0, {}, true,
-                              sp::card_rates(small).generation);
+            const auto at_head = sp::load_gain(
+                *qwen.round_facts, config, sp::card_rates(small).kappa(), 1.0, 2,
+                *with_head.proposal_rows, 0, {}, true, sp::card_rates(small).generation);
             expect(at_head && std::abs(by_streams.at(2) - *at_head) < 1e-9,
                    "R_1 / R_2 of " + label + " with the asking card's head rows");
             const auto other = unheaded.joint_scale.find(label);
@@ -1604,11 +1603,10 @@ int main() {
         chip_keyed.tune.key.gpu = "ad104";
         for (const auto* p : {&pair_of(kQ9, "ad104:60sm"), static_cast<const sp::MeasuredPair*>(&chip_keyed)}) {
             std::string note;
-            const auto own = sp::profile_for_target({p}, "sm89", {}, &rtx4070ti, &note);
-            const bool deep = std::any_of(own.measurements.begin(), own.measurements.end(),
-                                          [](const sp::Measurement& m) {
-                                              return m.config.k > sp::kPortableDepth;
-                                          });
+            const auto own  = sp::profile_for_target({p}, "sm89", {}, &rtx4070ti, &note);
+            const bool deep = std::any_of(
+                own.measurements.begin(), own.measurements.end(),
+                [](const sp::Measurement& m) { return m.config.k > sp::kPortableDepth; });
             expect(note.find("rounds priced from the weights' bytes") != std::string::npos &&
                        note.find("past 7 drafts its own measurement") != std::string::npos && deep,
                    "the measuring card's own record (" + p->tune.key.gpu +
@@ -1813,9 +1811,9 @@ int main() {
             ++orders;
         } while (same && std::next_permutation(idx.begin(), idx.end()));
         expect(same && orders == 720, "all 720 orders of the records give the same plans");
-        // Two boards of one class (an RTX 4500 Ada's tune beside the 4070 Ti's, both ad104:60sm) are
-        // two cards, each finding its own record, priced by the facts on its own rates (DECISIONS
-        // 116: no median of the two).
+        // Two boards of one class (an RTX 4500 Ada's tune beside the 4070 Ti's, both ad104:60sm)
+        // are two cards, each finding its own record, priced by the facts on its own rates
+        // (DECISIONS 116: no median of the two).
         const std::vector<sp::MeasuredPair> boards = {tuned(mtp, 1.0, 1.0, 0x2782),
                                                       tuned(mtp, 1.0, 1.3, 0x27B1)};
         const auto rtx4500 = card("ad104:60sm", "ad104", "sm89", 89, 60, 2580, 432);

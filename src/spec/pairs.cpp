@@ -296,8 +296,7 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
     const double one_step = plain_step_cost(facts, lab.kappa(), 1) + step_launch;
     for (std::int32_t streams = 2; one_step > 0 && streams <= kPricedStreams; ++streams) {
         p.plain_step_scale[streams] =
-            (plain_step_cost(facts, lab.kappa(), streams, lab.generation) + step_launch) /
-            one_step;
+            (plain_step_cost(facts, lab.kappa(), streams, lab.generation) + step_launch) / one_step;
     }
     std::vector<SpecConfig> configs;
     std::set<std::string> seen;
@@ -746,8 +745,8 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
             }
             return sum / static_cast<double>(counted.size());
         };
-        const auto here = priced(card.kappa(), head_rows != nullptr ? *head_rows : lab,
-                                 card.launch_bytes());
+        const auto here =
+            priced(card.kappa(), head_rows != nullptr ? *head_rows : lab, card.launch_bytes());
         if (!here) { continue; }
         double cost = *here;
         // What the bytes do not show, as the lab card measured it (Gemma 4's verify, Q8_0 targets,
@@ -763,7 +762,8 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
                 if (const double excess = measured / *there; excess > 1 + kRoundCostAgreement) {
                     cost *= excess;
                     char pct[48];
-                    std::snprintf(pct, sizeof pct, "%s +%.0f %%", label.c_str(), 100 * (excess - 1));
+                    std::snprintf(pct, sizeof pct, "%s +%.0f %%", label.c_str(),
+                                  100 * (excess - 1));
                     raised += (raised.empty() ? "" : ", ") + std::string(pct);
                 }
             }
@@ -782,13 +782,17 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
                   card.eta_cards < 2 ? " from one lab card" : "");
     out.note =
         "rounds priced from the weights' bytes and this card's rates (" + std::string(eta) + ")";
-    if (stale) { out.note += "; the lab's rounds a stale engine's (their kernels fall with depth): the facts alone"; }
+    if (stale) {
+        out.note +=
+            "; the lab's rounds a stale engine's (their kernels fall with depth): the facts alone";
+    }
     if (!raised.empty()) {
-        out.note += "; conservative where the lab card measured rounds dearer than their bytes: " +
-                    raised;
+        out.note +=
+            "; conservative where the lab card measured rounds dearer than their bytes: " + raised;
     }
     if (!deep.empty()) {
-        out.note += "; past " + std::to_string(kPortableDepth) + " drafts its own measurement: " + deep;
+        out.note +=
+            "; past " + std::to_string(kPortableDepth) + " drafts its own measurement: " + deep;
     }
     return out;
 }
@@ -1159,8 +1163,8 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.load_basis       = "facts";
 }
 
-// The steps in order: a record priced by the facts on this card (priced_by_facts_for: the card's own
-// record first, DECISIONS 116), else this generation's lab cards (generation_median, or the one
+// The steps in order: a record priced by the facts on this card (priced_by_facts_for: the card's
+// own record first, DECISIONS 116), else this generation's lab cards (generation_median, or the one
 // there is: a card whose rates or whose own record's facts are unknown), else a transfer from other
 // generations (transferred).
 Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
@@ -1518,7 +1522,8 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
     if (any_commit) {
         for (const auto& [pair, p] : carried) {
             if (std::abs(pair->target_bits - query.target_bits) != nearest) { continue; }
-            const std::string at_commit = ascii_lower(HubRevision::parse(repo_revision_of(*pair)).revision);
+            const std::string at_commit =
+                ascii_lower(HubRevision::parse(repo_revision_of(*pair)).revision);
             if (commit.empty() || pair->tune.created > latest ||
                 (pair->tune.created == latest && at_commit < commit)) {
                 latest = pair->tune.created;
@@ -1630,21 +1635,21 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
             std::string note;
             auto profile = profile_for_target(pointers(siblings.cards), generation, served, gpu,
                                               &note);
-            return PairChoice{.profile = std::move(profile),
-                              .basis   = "preliminary",
-                              .source  = "registry sibling " + std::string(repo.substr(0, at)) +
-                                        " " + named + " (" + std::to_string(siblings.cards.size()) +
-                                        " lab card(s); this quantization not measured" +
-                                        (below ? std::string(", a lower-bit one: its gain a floor")
-                                               : std::string()) +
-                                        (elsewhere ? ", at the repository's commit " +
-                                                         HubRevision::parse(repo_revision_of(
-                                                                                siblings.cards.front()))
-                                                             .revision.substr(0, 8)
-                                                   : std::string()) +
-                                        ")" + priced(note),
-                              .step  = PairStep::Sibling,
-                              .facts = siblings.cards.front().round_facts};
+            return PairChoice{
+                .profile = std::move(profile),
+                .basis   = "preliminary",
+                .source =
+                    "registry sibling " + std::string(repo.substr(0, at)) + " " + named + " (" +
+                    std::to_string(siblings.cards.size()) +
+                    " lab card(s); this quantization not measured" +
+                    (below ? std::string(", a lower-bit one: its gain a floor") : std::string()) +
+                    (elsewhere ? ", at the repository's commit " +
+                                     HubRevision::parse(repo_revision_of(siblings.cards.front()))
+                                         .revision.substr(0, 8)
+                               : std::string()) +
+                    ")" + priced(note),
+                .step  = PairStep::Sibling,
+                .facts = siblings.cards.front().round_facts};
         }
     }
     // 3. Nobody measured it: the group of each kind it carries, the fastest overall.

@@ -446,24 +446,26 @@ int main() {
                "no sibling without the target's commit");
         // The target's own commit first; among other commits the one measured last.
         {
-            auto newer        = q8;
-            newer.target      = "sha:q8new";
-            newer.target_repo = "org/m-GGUF@beef Q8_0";
-            newer.tune.created = "2099-01-01T00:00:00Z";
-            auto older        = q8;
-            older.target      = "sha:q8old";
-            older.target_repo = "org/m-GGUF@dead Q8_0";
-            older.tune.created = "2000-01-01T00:00:00Z";
+            auto newer                                  = q8;
+            newer.target                                = "sha:q8new";
+            newer.target_repo                           = "org/m-GGUF@beef Q8_0";
+            newer.tune.created                          = "2099-01-01T00:00:00Z";
+            auto older                                  = q8;
+            older.target                                = "sha:q8old";
+            older.target_repo                           = "org/m-GGUF@dead Q8_0";
+            older.tune.created                          = "2000-01-01T00:00:00Z";
             const std::vector<sp::MeasuredPair> commits = {older, q4, newer};
             const auto at_own = sp::pair_choice(commits, "sha:q7", "qwen3_5", {"mtp"}, 7, "sm120",
                                                 {}, {}, "org/m-GGUF@c0ffee");
             const auto at_new = sp::pair_choice(commits, "sha:q7", "qwen3_5", {"mtp"}, 7, "sm120",
                                                 {}, {}, "org/m-GGUF@f00d");
-            expect(at_own && at_own->source.find("sibling org/m-GGUF Q4_K_M (") != std::string::npos &&
+            expect(at_own &&
+                       at_own->source.find("sibling org/m-GGUF Q4_K_M (") != std::string::npos &&
                        at_own->source.find("at the repository's commit") == std::string::npos,
                    "the target's own commit's sibling before a nearer one of another commit");
-            expect(at_new && at_new->source.find("sibling org/m-GGUF Q8_0 (1 lab card(s)") !=
-                                 std::string::npos &&
+            expect(at_new &&
+                       at_new->source.find("sibling org/m-GGUF Q8_0 (1 lab card(s)") !=
+                           std::string::npos &&
                        at_new->source.find("at the repository's commit beef") != std::string::npos,
                    "among other commits the one measured last: " +
                        (at_new ? at_new->source : std::string("none")));

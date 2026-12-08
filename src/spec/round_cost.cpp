@@ -108,14 +108,25 @@ product::choice::WeightClass weight_class_of_pass(const PassFacts& p) {
     bool k = false, q8 = false, iq4 = false;
     for (const auto& g : p.linears) {
         switch (class_of(g.format)) {
-        case SchedulingClass::KQuant: k = true; break;
-        case SchedulingClass::Q8: q8 = true; break;
-        case SchedulingClass::IQ4: iq4 = true; break;
-        case SchedulingClass::Other: return WeightClass::Other;
-        case SchedulingClass::Unquantized: break;
+        case SchedulingClass::KQuant:
+            k = true;
+            break;
+        case SchedulingClass::Q8:
+            q8 = true;
+            break;
+        case SchedulingClass::IQ4:
+            iq4 = true;
+            break;
+        case SchedulingClass::Other:
+            return WeightClass::Other;
+        case SchedulingClass::Unquantized:
+            break;
         }
     }
-    return iq4 ? WeightClass::IQ4 : k ? WeightClass::KQuant : q8 ? WeightClass::Q8 : WeightClass::Other;
+    return iq4  ? WeightClass::IQ4
+           : k  ? WeightClass::KQuant
+           : q8 ? WeightClass::Q8
+                : WeightClass::Other;
 }
 
 // The share of the DRAM rate `rows` rows' weight reads reach on `generation`'s routes of a weight
@@ -281,8 +292,9 @@ double plain_pass(const PassFacts& t, double kappa, std::int32_t streams,
                   std::string_view generation) {
     const double facts = pass_cost(t, 1, kappa, streams);
     if (streams < 2 || generation.empty()) { return facts; }
-    const auto weights  = weight_class_of_pass(t);
-    const double step   = rows_share(generation, weights, 1) / rows_share(generation, weights, streams);
+    const auto weights = weight_class_of_pass(t);
+    const double step =
+        rows_share(generation, weights, 1) / rows_share(generation, weights, streams);
     const double active = t.experts > 0 ? double(t.experts_used) / double(t.experts) : 1.0;
     const double shared = t.bytes * step + t.expert_bytes * moe_read_fraction(t, 1, streams) +
                           kappa * 2.0 * (t.params + t.expert_params * active);
@@ -356,8 +368,8 @@ double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t strea
 
 std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& config, double kappa,
                                 double speedup, std::int32_t streams, const ProposalRows& head_rows,
-                                double launch_bytes, const RoundLaunches& launches,
-                                bool mma_tiles, std::string_view generation) {
+                                double launch_bytes, const RoundLaunches& launches, bool mma_tiles,
+                                std::string_view generation) {
     if (streams < 1 || speedup <= 0) { return std::nullopt; }
     if (streams == 1) { return speedup; }
     // A drafter's joint pass past kPricedVerifyRows on a card without mma.sync tiles runs a route
