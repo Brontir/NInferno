@@ -113,15 +113,15 @@ int main() {
           "a second cold loop that agrees confirms it, at the larger");
     check(rt::warm_up_kept_reserve(second, allowance, true) == 132 * kMiB,
           "a start skipping the loop reserves the cold loop's bytes over the allowance");
-    check(rt::warm_up_kept_reserve(second, allowance, false) == 132 * kMiB,
-          "a warm process with no warm loop recorded reserves the cold loop's bytes");
+    check(!rt::warm_up_kept_reserve(second, allowance, false),
+          "a warm process runs the loop: the record is a cold process's");
     const auto warm = rt::merge_warm_up_loop(second, 18 * kMiB, 160, "decode graphs", false);
     check(warm.confirmed && warm.loop_bytes == 132 * kMiB && warm.warm_loop_bytes == 18 * kMiB,
           "a warm loop records its bytes and leaves the cold measurement");
     check(rt::warm_up_kept_reserve(warm, allowance, true) == 132 * kMiB,
           "a cold process reserves the cold loop's bytes whatever a warm one measured");
-    check(rt::warm_up_kept_reserve(warm, allowance, false) == allowance,
-          "a warm process reserves the warm loop's bytes, at least the allowance");
+    check(!rt::warm_up_kept_reserve(warm, allowance, false),
+          "a warm process runs the loop whatever a warm loop measured");
     const auto warm_only = rt::merge_warm_up_loop(std::nullopt, 18 * kMiB, 160, "x", false);
     check(!rt::warm_up_kept_reserve(warm_only, allowance, false),
           "a record of warm loops alone is not used for a cold start");
