@@ -79,6 +79,11 @@ struct DrafterAction {
 // The decision for a complete artifact, a pure function of the start's `mode`, whether the model
 // is a GGUF (with the download gone: what the manifest records, else what the artifact says),
 // whether its download is still there, the manifest, and whether the caller named the components.
+// `state` as a start that may download drafters (`drafter_downloads`) reads it: a drafter skipped
+// with --drafter-download off counts as failed (a bundle's as a failed bundle drafter); a start
+// that may not keeps it as it is.
+[[nodiscard]] ManifestState with_download_policy(ManifestState state, bool drafter_downloads);
+
 [[nodiscard]] DrafterAction decide_drafters(Drafters mode, bool gguf, bool download_present,
                                             const ManifestState& manifest, bool components_given);
 
@@ -96,11 +101,21 @@ struct AcquireOptions {
     // its chat_template.jinja resource, since a conversion needs one; that is a content option.
     std::filesystem::path chat_template;
     Drafters drafters     = Drafters::Default;
+    // False (ninferno-serve --drafter-download off): no separate drafter is downloaded
+    // (AttachOptions::download); the target's own MTP layers are kept as without it.
+    bool drafter_downloads = true;
     // Under Drafters::Require, what required them: "--with-drafters" (empty means that) or the
     // backend the user selected ("--spec dflash"). The error names it.
     std::string required_by;
     std::string model_id;             // the registry's id of the model (default: the repository)
     std::map<std::string, std::filesystem::path> drafter_artifacts;
+    // A drafter the user named (--drafter REPO[@REV]): attached in place of the registry's of its
+    // kind (AttachOptions::named). A content option: the conversion and its manifest are kept
+    // apart from the default one (a Qwen companion is converted into the target).
+    std::optional<NamedDrafter> named_drafter;
+    // With named_drafter: only it is attached (AttachOptions::named_only); the model's other
+    // separate drafters are left as `drafters` would leave them without it.
+    bool named_drafter_only = false;
     std::filesystem::path repository; // source tree for shortlist rankings
     bool base_tokenizer_files = true; // a GGUF without tokenizer files takes its base model's
     bool fetch_only           = false;

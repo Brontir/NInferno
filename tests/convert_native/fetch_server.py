@@ -149,6 +149,8 @@ def make_handler(hub: Hub):
                     return self.reply(404, b'{"error":"Repository not found"}', head=head)
                 if repo["gated"] and not self.authorized():
                     return self.reply(401, b'{"error":"Access to model is restricted"}', head=head)
+                if repo.get("slow_listing"):  # a hub slower to answer than the lookup waits
+                    time.sleep(repo["slow_listing"])
                 window = repo.get("rate_limit_window")
                 if window:  # a rate limit hit at the first listing, its window `window` seconds
                     with hub.lock:

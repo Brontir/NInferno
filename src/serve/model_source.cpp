@@ -172,6 +172,13 @@ ModelSource resolve_model_source(const ServeOptions& options,
     ModelSource out;
     std::error_code error;
     if (fs::exists(name, error)) {
+        if (!options.named_drafter.empty()) {
+            throw std::runtime_error("--drafter " + options.named_drafter +
+                                     " attaches a drafter to a hub model; " + name +
+                                     " is a local path: convert the drafter with ninferno-convert "
+                                     "and run it with --spec dflash|dflash2|mtp --drafter "
+                                     "DRAFTER.ninferno");
+        }
         if (!options.recipe.empty() || !options.quant.empty()) {
             throw std::runtime_error("--recipe and --quant choose the conversion of a hub id; " +
                                      name + " is a local path (convert it with ninferno-convert "
@@ -215,6 +222,18 @@ ModelSource resolve_model_source(const ServeOptions& options,
     }
     convert::AcquireOptions acquire;
     acquire.fetch.quant = options.quant;
+    // --drafter REPO: checked against the model before anything is downloaded (a drafter of
+    // another tokenizer, width or family is refused here with the reason), then attached.
+    // Only it is required (AcquireOptions::required_by below); the model's other drafters keep
+    // the start's mode. The registry's own (registry_drafter) is the default conversion.
+    if (!options.named_drafter.empty()) {
+        const NamedDrafterCheck checked = check_named_drafter_before_download(options, log);
+        acquire.named_drafter           = convert::parse_named_drafter(options.named_drafter);
+        if (acquire.named_drafter) {
+            acquire.named_drafter->registry_drafter = checked.registry_drafter;
+            acquire.named_drafter->commit           = checked.commit;
+        }
+    }
     // A GGUF repository without --quant: the largest quantization that fits the asked context x
     // --max-concurrency on this GPU's class (serve/plan_offline.h), or a refusal before anything
     // is downloaded. Not for --prepare-only, which needs no GPU: it keeps the fetch's default.
@@ -223,20 +242,28 @@ ModelSource resolve_model_source(const ServeOptions& options,
     // so the start with the same flags converts nothing more (#284); without one, only with
     // --with-drafters.
     bool drafters = options.with_drafters;
+    std::string drafter_note;
     if (options.quant.empty() && !options.prepare_only) {
         if (const auto choice = largest_fitting_hub_quant(options, log)) {
             acquire.fetch.quant = choice->quant;
             out.planned_context = choice->launch_context;
             drafters            = drafters || choice->drafters;
+            drafter_note        = choice->drafter_note;
         }
     } else if (!options.quant.empty() && !drafters) {
-        drafters = hub_start_attaches_drafters(options, log);
+        drafters = hub_start_attaches_drafters(options, log, &drafter_note);
     }
+    const bool downloads = options.drafter_download != DrafterDownload::Off;
     if (drafters && !options.with_drafters && log) {
-        log("drafters | the speculation rests on a separate drafter (the choice drafts with it, "
-            "or this card's measured profile is reached only with it): it will be attached (a "
-            "separate download)");
+        log(std::string("drafters | the speculation rests on a separate drafter (the choice drafts "
+                        "with it, or this card's measured profile is reached only with it") +
+            (drafter_note.empty() ? "" : ": " + drafter_note) +
+            (downloads ? "): it will be attached (a separate download; the next line names its "
+                         "repository and size; --drafter-download off skips it)"
+                       : "): not downloaded (--drafter-download off); the start serves what "
+                         "runs without it"));
     }
+    if (!downloads) { drafters = false; }
     acquire.fetch.log      = log;
     acquire.convert.recipe            = options.recipe;
     acquire.convert.round_tiny_scales = options.round_tiny_scales;
@@ -248,7 +275,16 @@ ModelSource resolve_model_source(const ServeOptions& options,
     acquire.reuse          = true;
     acquire.repository     = fs::current_path();
     acquire.log            = log;
-    acquire.drafters       = hub_drafters(options, drafters);
+    // --drafter: the named drafter is attached whatever the choice and fetched whatever
+    // --drafter-download says (it is asked for by name); the model's other separate drafters as
+    // without it (all of them where the start attaches drafters, else none; downloaded only as
+    // --drafter-download allows).
+    acquire.named_drafter_only = acquire.named_drafter.has_value() && !drafters;
+    acquire.drafters = hub_drafters(options, drafters || acquire.named_drafter.has_value());
+    acquire.drafter_downloads = downloads;
+    if (!options.named_drafter.empty()) {
+        acquire.required_by = "--drafter " + options.named_drafter;
+    }
     acquire.keep_replaced = options.keep_replaced;
     // Also for the quantization chosen above: that choice is for an idle card of this class,
     // this check for the memory free now.

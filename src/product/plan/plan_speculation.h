@@ -22,6 +22,7 @@
 //                   decode's contexts, else plain; product::pool_rule). Each step names
 //                   whether it fits; the first that does is what the start serves.
 
+#include "convert/drafters.h"
 #include "product/plan/plan_facts.h"
 #include "product/speculation/speculation.h"
 #include "runtime/engine/plan_dry_run.h"
@@ -48,6 +49,10 @@ struct PlannedTarget {
     PlanSourceFacts facts;
     bool gguf          = true;  // converted from a GGUF
     bool with_drafters = false; // --with-drafters (a GGUF's separate drafters are attached)
+    // False (ninferno-serve --drafter-download off): no drafter from a repository of its own is
+    // downloaded, so none is planned (a checkpoint's companion and separate drafters included); a
+    // conversion kept here with drafters still carries its own.
+    bool drafter_downloads = true;
     // The weights planned (spec::weights_identity of the listing's digests, "" unknown) and their
     // quantization label: the key of the lab's speculation pairs and the target's bit class.
     std::string weights;
@@ -55,7 +60,19 @@ struct PlannedTarget {
     // The commit the listing was read at ("" unknown): a sibling quantization's measurement counts
     // only from the same commit (spec::pair_choice).
     std::string commit;
+    // The drafter the user named (--drafter REPO), checked against the model once
+    // (convert::check_named_drafter): planned in place of the registry's of its kind
+    // (convert::add_named_drafter); one that does not fit is not planned.
+    std::optional<convert::PlannedDrafter> named_drafter;
+    // The vocabulary fingerprint its conversion will carry (convert::hub_vocab_fingerprint; ""
+    // unread): a drafter's tokenizer is compared with it, not only its vocabulary size.
+    std::string vocab_fingerprint;
 };
+
+// The target as the converter's drafter plan sees it (convert::describe_checkpoint and
+// describe_gguf_artifact): repository, lineage (the base models its facts name), engine, shape,
+// built-in MTP and components.
+[[nodiscard]] convert::DrafterTarget drafter_target_of(const PlannedTarget& target);
 
 // A hub quantization's subject: with `cached`, the conversion kept here that carries drafters
 // (convert::cached_conversion_with_drafters), resolved as the start resolves it (its manifest, its

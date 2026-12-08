@@ -23,6 +23,16 @@ inline constexpr std::uint32_t kDefaultRequestBodyMinKibPerSec = 16;
 inline constexpr std::size_t kDefaultResponseStoreRecords = 1024;
 inline constexpr std::size_t kDefaultResponseStoreBytes   = 256ULL << 20;
 
+// --remote-media: whether the server fetches the http(s) URLs a request names for its images,
+// videos and PDF documents. Auto: only while it listens on loopback (core/loopback.h), so a
+// server opened to the network never fetches what a client names unless the operator says so.
+enum class RemoteMedia : std::uint8_t { Auto, On, Off };
+
+// --drafter-download: whether a hub model's start may download a separate drafter (a repository
+// of its own: a DFlash drafter, a companion). Auto: when the speculation rests on one, as the
+// start decides it (serve/model_source.h); Off: never (the model's own MTP layers still draft).
+enum class DrafterDownload : std::uint8_t { Auto, Off };
+
 struct ServeOptions {
     bool help_requested    = false;
     bool version_requested = false;
@@ -57,6 +67,13 @@ struct ServeOptions {
     // --with-drafters: attach the drafters the registry names to a GGUF hub model too (fetched
     // and converted beside it); a checkpoint's are attached without it.
     bool with_drafters = false;
+    // --drafter REPO[@REV][:FILE] or a drafter checkpoint directory / GGUF file (not a converted
+    // DRAFTER.ninferno, which is speculative.drafter): a drafter the registry does not name for
+    // the model, checked against it before its weights are fetched (convert::check_named_drafter),
+    // then attached in place of the registry's of its kind; --spec auto prices it at its kind's
+    // group prior (its acceptance on this model not measured). A hub model only.
+    std::string named_drafter;
+    DrafterDownload drafter_download = DrafterDownload::Auto; // --drafter-download auto|off
     // A hub model whose branch moved after it was converted and its download removed: false
     // keeps the converted weights after a notice (a terminal counts down first);
     // --accept-converted keeps them without one from now on; --refetch downloads the new commit,
@@ -164,6 +181,7 @@ struct ServeOptions {
     std::filesystem::path spec_profile;
     ContextCacheOptions context_cache;
     bool enable_vision      = false;
+    RemoteMedia remote_media = RemoteMedia::Auto; // --remote-media auto|on|off
     bool use_cuda_graph     = true;
     bool allow_prefix_reuse = true;
     bool concurrent_prefill = false; // --concurrent-prefill
@@ -224,5 +242,14 @@ std::string serve_usage_text(const char* argv0);
 // The startup warning for a server reachable from the network without an API key; empty when
 // the bind is loopback (core/loopback.h) or a key is set.
 std::string open_bind_warning(std::string_view host, int port, bool auth_enabled);
+
+// Whether the server fetches media URLs named in requests: --remote-media on or off, else (auto)
+// only when it listens on loopback.
+[[nodiscard]] bool remote_media_enabled(const ServeOptions& options);
+// The one startup line that says whether media URLs are fetched, and why.
+[[nodiscard]] std::string remote_media_notice(const ServeOptions& options);
+// The error of a request that names a media URL while remote_media_enabled is false: what to send
+// instead and how the operator turns fetching on.
+[[nodiscard]] std::string remote_media_disabled_message(const ServeOptions& options);
 
 } // namespace ninferno::serve

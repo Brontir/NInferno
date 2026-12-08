@@ -183,6 +183,7 @@ SpeculationManifest manifest_from_json(const Json& doc) {
     m.entry              = json_text(doc, "entry");
     m.matched_by         = json_text(doc, "matched_by");
     m.fallback           = json_text(doc, "fallback");
+    m.base_model         = json_text(doc, "base_model");
     for (const auto& d : doc.value("drafters", Json::array())) {
         ManifestDrafter x;
         x.name        = json_text(d, "name");
@@ -193,6 +194,7 @@ SpeculationManifest manifest_from_json(const Json& doc) {
         x.artifact_id = json_text(d, "artifact_id");
         x.component   = json_text(d, "component");
         x.status      = json_text(d, "status");
+        x.origin      = json_text(d, "origin");
         m.drafters.push_back(std::move(x));
     }
     m.profiles = doc.value("profiles", Json::array());
@@ -430,6 +432,32 @@ std::map<std::string, std::string> attached_identities(const SpeculationManifest
     return out;
 }
 
+// What a choice from the lab's pairs leaves unmeasured of the drafters `manifest` attaches, said in
+// `notes` once each: a drafter the user named (--drafter) was measured with no target, and a
+// fine-tune's drafters (matched through its base model) on the base, not on it. Nothing for the
+// target's own measurement.
+void note_unmeasured(const SpeculationManifest& manifest, const PairChoice& choice,
+                     std::vector<std::string>& notes) {
+    if (choice.step == PairStep::Own) { return; }
+    const auto say = [&](std::string note) {
+        if (std::find(notes.begin(), notes.end(), note) == notes.end()) {
+            notes.push_back(std::move(note));
+        }
+    };
+    for (const auto& d : manifest.drafters) {
+        if (!d.usable() || d.origin != "named") { continue; }
+        say("drafter " + HubRevision{d.repo, d.revision}.id() + " (" + d.kind +
+            ", named with --drafter): its acceptance on this model is not measured; priced at its "
+            "kind's group prior (a fine-tune's acceptance) until a calibration measures it "
+            "(ninferno-kit)");
+    }
+    if (!manifest.base_model.empty() && choice.step == PairStep::Group) {
+        say("drafter of the base model " + manifest.base_model +
+            "; acceptance on this fine-tune not measured (its group's prior at a fine-tune's "
+            "acceptance)");
+    }
+}
+
 // The table spec-tune --load measured for `out`'s profile on this GPU's own class, into
 // out.class_load (ResolvedSpeculation::class_load).
 void attach_class_load(const Json& profiles, const GpuKey& gpu, std::string_view repo,
@@ -499,6 +527,7 @@ void resolve_other_kinds(const SpeculationManifest& manifest, const std::filesys
                                           attached_identities(manifest), repo, &gpu);
                 choice) {
                 attach_drafters(manifest, choice->profile, alone);
+                note_unmeasured(manifest, *choice, out.notes);
                 std::string origin;
                 alone.floor_sources = manifest_profiles(manifest, label, origin);
                 alone.source        = std::move(choice->source);
@@ -552,6 +581,7 @@ bool resolve_pair_profile(const SpeculationManifest& manifest,
                               attached_identities(manifest), hub_repo_of_artifact(artifact), &gpu);
     if (!choice) { return false; }
     attach_drafters(manifest, choice->profile, out);
+    note_unmeasured(manifest, *choice, out.notes);
     // The model's own floors bound a fallback the pair does not cover (the head fallback).
     std::string origin;
     out.floor_sources = manifest_profiles(manifest, artifact, origin);
@@ -868,6 +898,7 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
             if (manifest) {
                 out.fallback = manifest->fallback.empty() ? "none" : manifest->fallback;
                 attach_drafters(*manifest, choice->profile, out);
+                note_unmeasured(*manifest, *choice, out.notes);
                 std::string origin;
                 out.floor_sources = manifest_profiles(*manifest, label, origin);
             } else {

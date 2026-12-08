@@ -12,6 +12,8 @@
 #include "spec/profile.h"
 #include "spec/registry.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -318,6 +320,42 @@ pr::SpeculationSubject qwen27b_on(const char* board) {
                                                  .quant         = "UD-Q4_K_M",
                                                  .commit        = kQwen27bCommit},
                                device ? pr::gpu_key_of(*device) : spec::GpuKey{});
+}
+
+// --drafter-download off: no drafter of a repository of its own is planned, neither the GGUF's
+// DFlash2 drafter nor the checkpoint's companion, so neither its weights nor its speculation are
+// counted; the model's own MTP layers still are. A quantization converted here with its drafters
+// keeps them (they are on disk): PlannedSubjects' conversion, checked through `alone`.
+void test_drafter_downloads_off() {
+    const spec::GpuKey gpu = pr::gpu_key_of(
+        pr::plan_device_of_stats("NVIDIA GeForce RTX 4090", 24ULL << 30, 8, 9, false, 0x2684, 128));
+    for (const bool gguf : {true, false}) {
+        pr::PlannedTarget target{.repo  = gguf ? "unsloth/Qwen3.8-27B-GGUF" : "Qwen/Qwen3.8-27B",
+                                 .facts = qwen27b_facts(),
+                                 .gguf  = gguf,
+                                 .with_drafters = true,
+                                 .quant         = gguf ? "UD-Q4_K_M" : "",
+                                 .commit        = kQwen27bCommit};
+        const std::string what   = gguf ? "the GGUF" : "the checkpoint";
+        const auto with          = pr::planned_subject(target, gpu);
+        target.drafter_downloads = false;
+        const auto without       = pr::planned_subject(target, gpu);
+        check(!with.attached_drafters.empty() && with.components.contains("dflash2"),
+              what + ": its DFlash2 drafter is planned when it may be downloaded");
+        check(without.attached_drafters.empty() && !without.components.contains("dflash2"),
+              what + ": a drafter planned with downloads off");
+        check(without.components.contains("mtp"),
+              what + ": its MTP layers dropped with downloads off");
+    }
+    pr::PlannedSubjects subjects(pr::PlannedTarget{.repo              = "unsloth/Qwen3.8-27B-GGUF",
+                                                   .facts             = qwen27b_facts(),
+                                                   .gguf              = true,
+                                                   .drafter_downloads = false,
+                                                   .commit            = kQwen27bCommit},
+                                 gpu, {});
+    check(subjects.of("UD-Q4_K_M", "").attached_drafters.empty() &&
+              subjects.alone("UD-Q4_K_M", "") == nullptr,
+          "a hub GGUF's subjects plan its separate drafter with downloads off");
 }
 
 // The head's own resolution (#777): a server that drafts with DFlash2 (subject_of_mode) keeps the
@@ -742,6 +780,111 @@ void test_volta_measured_tables() {
     }
 }
 
+// The plan names where a drafter's evidence comes from when nobody measured it on the target: a
+// drafter named with --drafter (convert::add_named_drafter) and a fine-tune's base-model drafters
+// (convert::DrafterPlan::base_model) are priced at their group's fine-tune prior, and the plan says
+// so; a GGUF quantization of the base model itself is no fine-tune.
+void test_named_and_fine_tune_provenance() {
+    pr::PlanSourceFacts facts;
+    facts.model.model_type        = "qwen3_5_text";
+    facts.model.architecture      = "qwen35";
+    facts.model.hidden            = 4096;
+    facts.shape.hidden_size       = 4096;
+    facts.shape.num_hidden_layers = 32;
+    facts.shape.vocab_size        = 248320;
+    facts.shape.builtin_mtp       = true;
+    facts.shape.base_models       = {"Qwen/Qwen3.5-9B"};
+    const spec::GpuKey gpu        = pr::gpu_key_of(
+        pr::plan_device_of_stats("NVIDIA GeForce RTX 4090", 24ULL << 30, 8, 9, false, 0x2684, 128));
+    const auto has_note = [](const pr::SpeculationSubject& s, const std::string& part) {
+        return s.resolved &&
+               std::any_of(s.resolved->notes.begin(), s.resolved->notes.end(),
+                           [&](const std::string& n) { return n.find(part) != std::string::npos; });
+    };
+    const auto notes_of = [](const pr::SpeculationSubject& s) {
+        std::string out;
+        if (s.resolved) {
+            for (const auto& n : s.resolved->notes) { out += "\n  " + n; }
+        }
+        return out;
+    };
+    // A named DFlash drafter for a GGUF of the 9B (the shipped registry pins z-lab's).
+    pr::PlannedTarget gguf{.repo          = "someone/Qwen3.5-9B-GGUF",
+                           .facts         = facts,
+                           .gguf          = true,
+                           .with_drafters = true,
+                           .quant         = "Q4_K_M"};
+    ninferno::convert::PlannedDrafter named;
+    named.decl.repo = "someone/Qwen3.5-9B-DFlash-ft";
+    named.commit    = "0123456789abcdef0123";
+    const nlohmann::json config{
+        {"architectures", {"DFlashDraftModel"}},
+        {"hidden_size", 4096},
+        {"vocab_size", 248320},
+        {"num_target_layers", 32},
+        {"block_size", 16},
+        {"dflash_config", {{"target_layer_ids", {1, 8, 15, 22, 29}}, {"mask_token_id", 248070}}}};
+    ninferno::convert::check_named_drafter_config(pr::drafter_target_of(gguf), config, "", named);
+    check(named.compatible, "the named DFlash drafter fits the 9B (" + named.reason + ")");
+    // The target's tokenizer is compared, not only its vocabulary size: the same padded size and
+    // other tokens is refused before any download.
+    pr::PlannedTarget fingerprinted = gguf;
+    fingerprinted.vocab_fingerprint = "v1:target";
+    check(pr::drafter_target_of(fingerprinted).fingerprint == "v1:target",
+          "the planned target carries its tokenizer's fingerprint");
+    ninferno::convert::PlannedDrafter other_tokens;
+    ninferno::convert::check_named_drafter_config(pr::drafter_target_of(fingerprinted), config,
+                                                  "v1:drafter", other_tokens);
+    check(!other_tokens.compatible &&
+              other_tokens.reason.find("tokenizer differs") != std::string::npos,
+          "a drafter of the same vocabulary size and other tokens is refused (" +
+              other_tokens.reason + ")");
+    gguf.named_drafter                = named;
+    const pr::SpeculationSubject with = pr::planned_subject(gguf, gpu);
+    check(std::any_of(with.attached_drafters.begin(), with.attached_drafters.end(),
+                      [&](const spec::DrafterDecl& d) { return d.repo == named.decl.repo; }) &&
+              std::none_of(
+                  with.attached_drafters.begin(), with.attached_drafters.end(),
+                  [](const spec::DrafterDecl& d) { return d.repo == "z-lab/Qwen3.5-9B-DFlash"; }),
+          "the plan attaches the named drafter in place of the registry's");
+    check(has_note(with, "named with --drafter): its acceptance on this model is not measured"),
+          "the plan says the named drafter is not measured on this model:" + notes_of(with));
+    // --drafter-download off keeps the model's other drafters off the plan, never the named one.
+    pr::PlannedTarget offline                  = gguf;
+    offline.drafter_downloads                  = false;
+    const pr::SpeculationSubject named_offline = pr::planned_subject(offline, gpu);
+    check(std::any_of(named_offline.attached_drafters.begin(),
+                      named_offline.attached_drafters.end(),
+                      [&](const spec::DrafterDecl& d) { return d.repo == named.decl.repo; }),
+          "a named drafter is planned under --drafter-download off");
+
+    // A safetensors fine-tune whose card names the base model.
+    facts.model.model_type = "qwen3_5_text";
+    const pr::SpeculationSubject tuned =
+        pr::planned_subject(pr::PlannedTarget{.repo          = "someone/Qwen3.5-9B-roleplay",
+                                              .facts         = facts,
+                                              .gguf          = false,
+                                              .with_drafters = true},
+                            gpu);
+    check(has_note(tuned, "drafter of the base model Qwen/Qwen3.5-9B; acceptance on this "
+                          "fine-tune not measured"),
+          "the plan names the base model's drafter of a fine-tune:" + notes_of(tuned));
+    check(
+        std::any_of(tuned.attached_drafters.begin(), tuned.attached_drafters.end(),
+                    [](const spec::DrafterDecl& d) { return d.repo == "z-lab/Qwen3.5-9B-DFlash"; }),
+        "a fine-tune is offered its base model's DFlash drafter");
+    // A GGUF quantization of the base itself: the same model, no fine-tune.
+    const pr::SpeculationSubject quant =
+        pr::planned_subject(pr::PlannedTarget{.repo          = "bartowski/Qwen3.5-9B-GGUF",
+                                              .facts         = facts,
+                                              .gguf          = true,
+                                              .with_drafters = true,
+                                              .quant         = "Q4_K_M"},
+                            gpu);
+    check(!has_note(quant, "drafter of the base model"),
+          "a quantization of the base model is no fine-tune:" + notes_of(quant));
+}
+
 } // namespace
 
 int main() {
@@ -752,6 +895,8 @@ int main() {
     test_head_resolution();
     test_pool_rule_lab_runs();
     test_one_configuration_tables();
+    test_named_and_fine_tune_provenance();
+    test_drafter_downloads_off();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

@@ -229,7 +229,9 @@ std::size_t curl_write(char* data, std::size_t size, std::size_t count, void* op
 }
 
 std::vector<std::uint8_t> fetch_url(std::string url, const Policy& policy) {
-    if (!policy.allow_remote) { throw std::invalid_argument("remote media URLs are disabled"); }
+    if (!policy.allow_remote) {
+        throw std::invalid_argument("remote media URLs are disabled here: send the media inline");
+    }
     static std::once_flag init;
     std::call_once(init, [] {
         if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {

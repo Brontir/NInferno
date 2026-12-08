@@ -504,6 +504,7 @@ int main(int argc, char** argv) {
             !warning.empty()) {
             logger->warn("{}", warning);
         }
+        logger->info("{}", ninferno::serve::remote_media_notice(options));
         // A newer release, said once in the log; off the serving path (a dead network costs
         // nothing but this thread's few seconds).
         std::thread([logger] {

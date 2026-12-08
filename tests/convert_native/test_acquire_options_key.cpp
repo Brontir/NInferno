@@ -7,6 +7,7 @@
 // (existing caches stay valid), options-<key> inside it otherwise.
 
 #include "convert/acquire.h"
+#include "convert/drafters.h"
 #include "convert/options_key.h"
 
 #include <chrono>
@@ -74,6 +75,18 @@ int main() {
     check(cv::conversion_directory(root / "c0ffee", "") == root / "c0ffee",
           "the default conversion stays where existing caches keep it");
 
+    // A local --drafter rewritten in place (its path the same): another conversion.
+    {
+        write_text(root / "local_drafter" / "model.safetensors", "first");
+        cv::AcquireOptions options;
+        options.named_drafter   = *cv::parse_named_drafter((root / "local_drafter").string());
+        const std::string first = cv::content_options_key(options);
+        write_text(root / "local_drafter" / "model.safetensors", "second");
+        const std::string rewritten = cv::content_options_key(options);
+        check(!first.empty() && first != rewritten,
+              "a local drafter rewritten in place changes the key");
+    }
+
     // Options that are not content do not move the entry.
     const std::vector<std::pair<std::string, Change>> neutral = {
         {"recipe", [](auto& o) { o.convert.recipe = "dense_bf16"; }},
@@ -85,6 +98,13 @@ int main() {
         {"reuse", [](auto& o) { o.reuse = true; }},
         {"with drafters", [](auto& o) { o.drafters = cv::Drafters::Require; }},
         {"drafters attach", [](auto& o) { o.drafters = cv::Drafters::Attach; }},
+        // --drafter naming the registry's own drafter (by repository or byte-identical weights):
+        // the default conversion.
+        {"--drafter the registry's own",
+         [](auto& o) {
+             o.named_drafter = *cv::parse_named_drafter("z-lab/Qwen3.5-9B-DFlash");
+             o.named_drafter->registry_drafter = "dflash";
+         }},
         {"declared drafter quant",
          [](auto& o) {
              o.convert.drafter_quant          = "q8";
@@ -102,9 +122,23 @@ int main() {
     write_text(root / "other.jinja", "{{ messages }} OTHER");
     write_text(root / "ranking.json", "[1,2,3]");
     write_text(root / "source" / "a.bin", "aaaa");
+    write_text(root / "source2" / "a.bin", "bbbb");
     const std::vector<std::pair<std::string, Change>> content = {
         {"--vocab q8", [](auto& o) { o.convert.vocab = "q8"; }},
         {"--drafter-quant q8", [](auto& o) { o.convert.drafter_quant = "q8"; }},
+        {"--drafter another",
+         [](auto& o) { o.named_drafter = *cv::parse_named_drafter("someone/Qwen3.5-9B-DFlash"); }},
+        // By the commit it was checked at: another commit is another conversion.
+        {"--drafter another at a commit",
+         [](auto& o) {
+             o.named_drafter         = *cv::parse_named_drafter("someone/Qwen3.5-9B-DFlash");
+             o.named_drafter->commit = "1111111111111111111111111111111111111111";
+         }},
+        // A local drafter by its content.
+        {"--drafter local",
+         [&](auto& o) { o.named_drafter = *cv::parse_named_drafter((root / "source").string()); }},
+        {"--drafter local, other content",
+         [&](auto& o) { o.named_drafter = *cv::parse_named_drafter((root / "source2").string()); }},
         {"--name", [](auto& o) { o.convert.name = "mine"; }},
         {"--resource template",
          [&](auto& o) {

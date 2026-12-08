@@ -3,7 +3,9 @@
 
 Three levels, each one deeper than the last:
   README.md                                the summary line against other engines and the GPU x model table
-                                           (single stream / all streams), between the perf markers
+                                           (single stream / all streams), between the perf markers;
+                                           the Qwen4 section's speed table (QWEN4_ROWS), between
+                                           the perf-qwen4 markers
   docs/performance/README.md               the same table for every model measured
   docs/performance/gpus/<gpu>.md           level 2: every model on one GPU, its best setting
   docs/performance/models/<model>.md       level 2: one model on every GPU, its best setting
@@ -55,7 +57,15 @@ DATA = ROOT / "docs" / "performance" / "data"
 OUT = ROOT / "docs" / "performance"
 README = ROOT / "README.md"
 MARKERS = {"perf": ("<!-- perf:begin -->", "<!-- perf:end -->"),
-           "summary": ("<!-- perf-summary:begin -->", "<!-- perf-summary:end -->")}
+           "summary": ("<!-- perf-summary:begin -->", "<!-- perf-summary:end -->"),
+           "qwen4": ("<!-- perf-qwen4:begin -->", "<!-- perf-qwen4:end -->")}
+# The README's Qwen4 table: (GPU, quantization) in its order, each at the setting `auto` runs on
+# the 2026-12-07 files (mtp x3) with plain decoding beside it, one short chat to eight at once.
+QWEN4_MODEL = "qwen4-35b-a3b"
+QWEN4_ROWS = (("rtx5090", "UD-Q4_K_M"), ("rtx5090", "UD-IQ3_XXS"), ("rtx4090", "UD-IQ3_XXS"),
+              ("rtx3090", "UD-IQ3_XXS"), ("rtx3090", "UD-Q4_K_M"), ("rtx5070ti", "UD-IQ2_XXS"),
+              ("rtx4070tisuper", "UD-IQ2_XXS"))
+QWEN4_SPEC = "mtp ×3"
 REQUIRED = ("machine", "model", "recipe", "metric", "value", "date")
 SPEED = ("prefill", "decode", "decode_aggregate")
 QUALITY = ("perplexity", "kld", "acceptance", "greedy_match")
@@ -346,6 +356,38 @@ def stamp(recs, base):
     return f"<sub>Measured {when}{ver} · [methodology]({base}methodology.md)</sub>"
 
 
+def qwen4_table(gpus, speed):
+    """The README's Qwen4 speed table: per QWEN4_ROWS row, the QWEN4_SPEC setting's short-chat
+    throughput at 1, 4 and 8 requests (a link to the run page), plain decoding in brackets; a
+    cell with no QWEN4_SPEC row shows plain decoding alone, marked ³ (the README says why)."""
+    lines = ["| GPU | Quant | 1 request | 4 requests | 8 requests |", "|---|---|---:|---:|---:|"]
+    for g, q in QWEN4_ROWS:
+        settings = speed.get((g, QWEN4_MODEL), {})
+
+        def at(spec):
+            for s, cells in settings.items():
+                if s[1] == spec and quant(s[0]) == q and s[2] == "auto" and s[3] == "fast":
+                    return cells
+            return {}
+
+        drafted, plain = at(QWEN4_SPEC), at("off")
+        url = f"docs/performance/runs/{g}/{QWEN4_MODEL}.md"
+        cells = []
+        for c in (1, 4, 8):
+            d, p = drafted.get(("chat", c)), plain.get(("chat", c))
+            if d is not None:
+                cells.append(f"[{fmt(d['value'])}]({url})" + (f" ({fmt(p['value'])})" if p else ""))
+            elif p is not None:
+                cells.append(f"{fmt(p['value'])}³")
+            else:
+                cells.append("–")
+        info = gpus[g]
+        memory = f" ({info['vram_gb']:.0f} GB)" if info.get("vram_gb", 0) <= 16 else ""
+        lines.append(f"| {info['name'].replace('NVIDIA ', '').replace('GeForce ', '')}{memory} | `{q}` | "
+                     + " | ".join(cells) + " |")
+    return lines
+
+
 def readme_blocks(gpus, models, speed, groups):
     table, _ = matrix(gpus, models, speed, "docs/performance/", readme_only=True)
     recs = [r for s in speed.values() for c in s.values() for r in c.values()]
@@ -353,7 +395,8 @@ def readme_blocks(gpus, models, speed, groups):
             "streams. Click a GPU, model or number for details "
             "([all GPUs and models](docs/performance/README.md)).", "",
             *table, "", stamp(recs, "docs/performance/")]
-    return {"perf": perf, "summary": perf_compare.readme_line(groups, "docs/performance/")}
+    return {"perf": perf, "summary": perf_compare.readme_line(groups, "docs/performance/"),
+            "qwen4": qwen4_table(gpus, speed)}
 
 
 def page_index(gpus, models, speed, groups):

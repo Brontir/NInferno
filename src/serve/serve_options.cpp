@@ -1,4 +1,5 @@
 #include "serve/serve_options.h"
+#include "core/ascii.h"
 #include "core/loopback.h"
 #include "core/command_line.h"
 #include "product/activation_options.h"
@@ -36,6 +37,7 @@ std::string serve_usage_text(const char* argv0) {
            " <model.ninferno | checkpoint-dir | model.gguf | org/name[@revision]> "
            "[--recipe NAME] [--quant LABEL] [--prepare-only] [--plan [--json] [--no-load "
            "[--plan-device NAME] [--plan-idle [--plan-free-now BYTES]]]] [--with-drafters] "
+           "[--drafter-download auto|off] "
            "[--accept-converted | --refetch "
            "[--keep-replaced]] [--round-tiny-scales] "
            "[--host H] [--port N] [--api-key KEY | --api-key-file PATH] "
@@ -61,14 +63,15 @@ std::string serve_usage_text(const char* argv0) {
            "[--activations exact|fast|int8] [--rope-yarn-factor F] [--host-table auto|device|host] "
            "[--spec none|mtp|dflash|dflash2 --draft-tokens N] "
            "[--ngram-draft-tokens N [--ngram-min-match M]] "
-           "[--drafter DRAFTER.ninferno] [--draft-width block|drafts] "
+           "[--drafter DRAFTER.ninferno|REPO[@REV][:FILE]|DIR] [--draft-width block|drafts] "
            "[--spec auto [--spec-select fixed|thinking]] [--spec-load LANES:DEPTH,...|none] "
            "[--spec-profile TUNE.json] "
            "[--spec-shared-floor F] "
            "[--default-max-tokens N] [--default-thinking-budget N] [--no-answer-room] "
            "[--repetition-stop N] "
            "[--repetition-thinking stop|conclude] "
-           "[--vision] [--no-cuda-graph] [--no-prefix-reuse] [--concurrent-prefill] "
+           "[--vision] [--remote-media auto|on|off] [--no-cuda-graph] [--no-prefix-reuse] "
+           "[--concurrent-prefill] "
            "[--chat-template FILE] [--lm-head-draft] [--no-thinking] [--preserve-thinking] "
            "[--no-preserve-thinking] "
            "[--no-auto-system-shared-prefix] [--trust-cache-hints] [--cache-keep-tokens N] "
@@ -107,9 +110,19 @@ std::string serve_usage_text(const char* argv0) {
            "       Without --quant a GGUF hub repository is fetched at the largest\n"
            "       quantization that fits --max-context x --max-concurrency on this GPU (an\n"
            "       idle card of its class), and refused before the download when none does.\n"
-           "       A GGUF hub model's separate drafters (a separate download) are attached\n"
-           "       when the choice drafts with one on this GPU; --with-drafters always\n"
-           "       attaches them. A checkpoint's are attached without it.\n"
+           "       A GGUF hub model's separate drafter (a download of its own) is attached\n"
+           "       when the speculation on this GPU rests on it: the choice drafts with it,\n"
+           "       or the profile measured for this card was tuned with it attached (the log\n"
+           "       names its repository, its size and the measured speed-up first);\n"
+           "       --with-drafters always attaches them. A checkpoint's are attached without\n"
+           "       it. --drafter-download off never downloads a separate drafter (the model's\n"
+           "       own MTP layers still draft); not with --with-drafters, nor with --spec\n"
+           "       dflash/dflash2 without a --drafter file.\n"
+           "       A branch's commit, files and model card are kept for a day (a commit's for\n"
+           "       good), so a start within it asks the hub nothing; an older answer gets 3 s\n"
+           "       and stays in use if the hub is slow or unreachable\n"
+           "       ($NINFERNO_HUB_REVISION_TTL seconds, 0 keeps none). A plain start so notices\n"
+           "       a moved branch within a day; --refetch asks the hub at once.\n"
            "       A hub model whose branch moved after it was converted and its download\n"
            "       removed is served from its converted weights, after a notice (and a 10 s\n"
            "       count-down on a terminal): --accept-converted keeps them without the notice\n"
@@ -144,6 +157,12 @@ std::string serve_usage_text(const char* argv0) {
            "       --health-stall-ms (default 60000; 0 off): /health is 503 while the engine has "
            "work and makes no progress that long\n"
            "       --vision enables media and loads the fixed Vision GPU allocations\n"
+           "       --remote-media auto|on|off: whether the server fetches the http(s) URLs a\n"
+           "         request names for images, videos and PDF documents (never private or\n"
+           "         loopback addresses); auto (the default) fetches only while the server\n"
+           "         listens on loopback, so one bound beyond it takes inline data: media only.\n"
+           "         auto sees only this server's own --host: behind a reverse proxy or a\n"
+           "         tunnel to a loopback server, pass --remote-media off\n"
            "       --max-context-cap N keeps the context automatic (the free memory picks the "
            "rung, a busy card steps down) but at most N tokens; not with --max-context. A GGUF "
            "repository fetched without --quant for several slots sets it to the context each "
@@ -532,7 +551,14 @@ ServeOptions parse_serve_options(int argc, char** argv) {
                 throw std::invalid_argument("--ngram-min-match must be at least 1");
             }
         } else if (arg == "--drafter") {
-            options.speculative.drafter = require_value("--drafter");
+            // A converted drafter file runs under an explicit --spec; anything else names a
+            // drafter to check, fetch and attach (ServeOptions::named_drafter).
+            const std::string value = require_value("--drafter");
+            if (value.size() >= 9 && ascii_lower(value.substr(value.size() - 9)) == ".ninferno") {
+                options.speculative.drafter = value;
+            } else {
+                options.named_drafter = value;
+            }
         } else if (arg == "--draft-width") {
             options.speculative.draft_width =
                 product::parse_draft_width(require_value("--draft-width"));
@@ -635,6 +661,26 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             options.plan_free_now = parse_u64(require_value("--plan-free-now"), "plan-free-now");
         } else if (arg == "--with-drafters") {
             options.with_drafters = true;
+        } else if (arg == "--drafter-download") {
+            const std::string value = require_value("--drafter-download");
+            if (value == "auto") {
+                options.drafter_download = DrafterDownload::Auto;
+            } else if (value == "off") {
+                options.drafter_download = DrafterDownload::Off;
+            } else {
+                throw std::invalid_argument("--drafter-download must be auto or off");
+            }
+        } else if (arg == "--remote-media") {
+            const std::string value = require_value("--remote-media");
+            if (value == "auto") {
+                options.remote_media = RemoteMedia::Auto;
+            } else if (value == "on") {
+                options.remote_media = RemoteMedia::On;
+            } else if (value == "off") {
+                options.remote_media = RemoteMedia::Off;
+            } else {
+                throw std::invalid_argument("--remote-media must be auto, on or off");
+            }
         } else if (arg == "--accept-converted") {
             options.accept_converted = true;
         } else if (arg == "--refetch") {
@@ -683,6 +729,20 @@ ServeOptions parse_serve_options(int argc, char** argv) {
         throw std::invalid_argument("--accept-converted keeps the converted weights, --refetch "
                                     "replaces them: name one");
     }
+    if (options.drafter_download == DrafterDownload::Off) {
+        if (options.with_drafters) {
+            throw std::invalid_argument("--with-drafters downloads every separate drafter, "
+                                        "--drafter-download off none: name one");
+        }
+        const SpeculativeBackend backend = options.speculative.backend;
+        if ((backend == SpeculativeBackend::DFlash || backend == SpeculativeBackend::DFlash2) &&
+            options.speculative.drafter.empty()) {
+            throw std::invalid_argument(
+                std::string("--spec ") + product::speculative_backend_name(backend) +
+                " runs a separate drafter, which --drafter-download off does not download: give "
+                "its file with --drafter, or leave --drafter-download auto");
+        }
+    }
     if (options.plan_no_load && !options.plan_only) {
         throw std::invalid_argument("--no-load plans without the weights: it needs --plan");
     }
@@ -721,6 +781,11 @@ ServeOptions parse_serve_options(int argc, char** argv) {
         options.speculative.proposal_head == ProposalHead::Full) {
         options.speculation_from_profile = true;
         options.speculation_by_default   = true;
+    }
+    if (!options.named_drafter.empty() && spec_given &&
+        options.speculative.backend == SpeculativeBackend::None) {
+        throw std::invalid_argument("--drafter " + options.named_drafter +
+                                    " names a drafter to speculate with: not with --spec none");
     }
     if (options.speculation_load && !options.speculation_from_profile &&
         options.speculative.backend == SpeculativeBackend::None) {
@@ -786,6 +851,49 @@ std::string open_bind_warning(std::string_view host, int port, bool auth_enabled
     return "no API key on " + std::string(host) + ":" + std::to_string(port) +
            ": anyone who can reach this address can use the server; pass --api-key-file (or "
            "$NINFERNO_API_KEY), or bind 127.0.0.1";
+}
+
+bool remote_media_enabled(const ServeOptions& options) {
+    switch (options.remote_media) {
+    case RemoteMedia::On:
+        return true;
+    case RemoteMedia::Off:
+        return false;
+    case RemoteMedia::Auto:
+        break;
+    }
+    return is_loopback_host(options.host);
+}
+
+std::string remote_media_notice(const ServeOptions& options) {
+    const bool on    = remote_media_enabled(options);
+    std::string line = std::string("remote media | ") +
+                       (on ? "media URLs in requests are fetched (images, videos, PDF documents; "
+                             "never private or loopback addresses)"
+                           : "media URLs in requests are not fetched (inline data: media is "
+                             "accepted)") +
+                       ": ";
+    switch (options.remote_media) {
+    case RemoteMedia::On:
+        return line + "--remote-media on";
+    case RemoteMedia::Off:
+        return line + "--remote-media off";
+    case RemoteMedia::Auto:
+        break;
+    }
+    return line +
+           (on ? "--remote-media auto, and the server listens on loopback (" + options.host + ")"
+               : "--remote-media auto, and the server listens beyond loopback (" + options.host +
+                     "); --remote-media on fetches them");
+}
+
+std::string remote_media_disabled_message(const ServeOptions& options) {
+    return "this server does not fetch media URLs (" +
+           std::string(options.remote_media == RemoteMedia::Off
+                           ? "--remote-media off"
+                           : "--remote-media auto, and it listens beyond loopback") +
+           "): send the image or document inline as a data: URI, or start the server with "
+           "--remote-media on";
 }
 
 std::string resolve_public_model_id(const ServeOptions& options,

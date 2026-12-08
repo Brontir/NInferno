@@ -179,8 +179,10 @@ std::string numerical_failure_context(const ninferno::LoadSummary& load) {
 }
 
 ninferno::OwnedMedia acquire_media(const ContentPart& part, Clock::time_point deadline,
-                                 const std::function<bool()>& is_cancelled,
-                                 std::size_t& remaining_bytes) {
+                                   const std::function<bool()>& is_cancelled,
+                                   std::size_t& remaining_bytes, const ServeOptions& options) {
+    require_remote_media_allowed(part, options);
+    const bool allow_remote = remote_media_enabled(options);
     if (remaining_bytes == 0) {
         throw_media_error(ninferno::product::media_acquire::Error(
             ninferno::product::media_acquire::ErrorKind::BudgetExceeded,
@@ -188,6 +190,7 @@ ninferno::OwnedMedia acquire_media(const ContentPart& part, Clock::time_point de
     }
     ninferno::product::media_acquire::Policy policy;
     policy.max_bytes    = std::min(policy.max_bytes, remaining_bytes);
+    policy.allow_remote = allow_remote;
     policy.deadline     = deadline;
     policy.is_cancelled = is_cancelled;
     std::vector<std::uint8_t> source_bytes;
@@ -398,6 +401,21 @@ PoolFit pool_fit(const ninferno::PlanSummary& plan, const ninferno::EngineOption
     memory.kv_capacity           = plan.chosen.kv_tokens;
     memory.plan                  = plan;
     return pool_fit(memory);
+}
+
+void require_remote_media_allowed(const ContentPart& part, const ServeOptions& options) {
+    if (part.source.kind != ninferno::product::media_acquire::SourceKind::Url ||
+        remote_media_enabled(options)) {
+        return;
+    }
+    // Refused before anything is asked of the network, saying what to send instead and how the
+    // operator turns fetching on.
+    ApiError error;
+    error.status  = 400;
+    error.param   = "messages";
+    error.code    = "remote_media_disabled";
+    error.message = remote_media_disabled_message(options);
+    throw ApiException(std::move(error));
 }
 
 ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
@@ -1045,7 +1063,7 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
         ninferno::PromptInput input =
             to_prompt_input(request, semantics, [&](const ContentPart& part) {
                 return acquire_media(part, prepared.lifetime->deadline, is_cancelled,
-                                     remaining_media_bytes);
+                                     remaining_media_bytes, options_);
             });
         prepared.discard_tool_calls = input.options.tool_calls_discarded;
         std::vector<PromptCacheMarker> protocol_markers = std::move(input.context_cache.markers);
@@ -1298,7 +1316,7 @@ int GenerationService::count_prompt_tokens(const GenerationRequest& request,
             std::min(options_.max_request_bytes, ninferno::kMaximumPromptMediaBytes);
         ninferno::PromptInput input =
             to_prompt_input(request, semantics, [&](const ContentPart& part) {
-                return acquire_media(part, deadline, is_cancelled, remaining_media_bytes);
+                return acquire_media(part, deadline, is_cancelled, remaining_media_bytes, options_);
             });
         check_preparation_control(deadline, is_cancelled);
         const PreparationControl control{
