@@ -1445,9 +1445,10 @@ void phase_modes(Probe& probe, Report& report) {
 // boundary stays within kTailBodyRatio of its error over the first-chunk rows plus kTailBodyFloor
 // (the rows past it are other text, so the ratio leaves room: Qwen3.5-9B 2.9x on the RTX 3060),
 // and the cut run's error over those rows within kTailCutRatio of the one-call run's plus
-// kTailCutFloor (the cut alone: Qwen3.6-35B-A3B 0.98x, Qwen3.5-9B 0.69x). A remainder path that
-// loses its rows (a wrong tile, a tail left unwritten) takes the probability of the confident
-// tokens with it and moves those means by tenths. The greedy chunks phase cannot hold fast to a
+// kTailCutFloor (the cut alone: Qwen3.6-35B-A3B 0.97x, Qwen3.5-9B 0.69x). A remainder path that
+// loses its rows takes the probability of the confident tokens with it: remainder calls under 17
+// tokens that skip their MoE (a sabotage run, 35B-A3B) raise the cut's error to 0.155 against a
+// bound of 0.102. The greedy chunks phase cannot hold fast to a
 // gap bound: at a token where the model weighs ending its turn (<|im_end|> against text), fast's
 // documented noise (Qwen3.6-35B-A3B on the RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy
 // pick by up to 19 nats under exact, and a fast scorer computes one side's own bytes, so it always
@@ -1457,7 +1458,7 @@ constexpr std::uint32_t kTailWidths[]     = {2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18,
 constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
 constexpr double kTailBodyRatio           = 4.0;
 constexpr double kTailBodyFloor           = 0.05; // probability a target
-constexpr double kTailCutRatio            = 2.0;
+constexpr double kTailCutRatio            = 1.5;
 constexpr double kTailCutFloor            = 0.02;
 
 void phase_tails(Probe& probe, Report& report) {
