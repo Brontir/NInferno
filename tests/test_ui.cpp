@@ -262,6 +262,17 @@ void test_launch() {
                                            "--spec",
                                            "mtp"};
     check(spec.argv == want, "launch argv");
+    {
+        // A page opened to the network starts its servers without media URL fetching.
+        UiOptions open       = options;
+        open.access.listen   = "0.0.0.0";
+        const auto open_argv = make_launch(open, request).argv;
+        const auto at        = std::find(open_argv.begin(), open_argv.end(), "--remote-media");
+        check(at != open_argv.end() && at + 1 != open_argv.end() && *(at + 1) == "off" &&
+                  std::find(spec.argv.begin(), spec.argv.end(), "--remote-media") ==
+                      spec.argv.end(),
+              "a page listening beyond loopback launches --remote-media off, a local one not");
+    }
     check(spec.env.at("CUDA_VISIBLE_DEVICES") == "1" &&
               spec.env.at("CUDA_DEVICE_ORDER") == "PCI_BUS_ID",
           "GPU binding by PCI order");

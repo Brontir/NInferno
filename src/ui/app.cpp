@@ -522,6 +522,12 @@ LaunchSpec make_launch(const UiOptions& options, const LaunchRequest& request, c
     } else {
         spec.argv.insert(spec.argv.end(),
                          {"--host", "127.0.0.1", "--port", std::to_string(request.port)});
+        // ninferno-serve judges --remote-media auto by its own bind, loopback here. A page that
+        // listens beyond loopback relays other machines' requests to it, so it fetches none of
+        // their media URLs.
+        if (!is_loopback_host(options.access.listen)) {
+            spec.argv.insert(spec.argv.end(), {"--remote-media", "off"});
+        }
         if (request.max_concurrency > 0) {
             spec.argv.push_back("--max-concurrency");
             spec.argv.push_back(std::to_string(request.max_concurrency));
@@ -2297,7 +2303,9 @@ Json App::moved_json() {
                     try {
                         convert::FetchOptions fetch;
                         fetch.cache = root;
-                        hub_commit  = convert::current_commit(key, fetch).value_or("");
+                        // Asked past the kept answer: this check, hourly at most, is what notices
+                        // a moved branch for the page.
+                        hub_commit = convert::current_commit(key, fetch, true).value_or("");
                     } catch (const std::exception&) {} // unchecked: nothing to say
                     hub_commits_[key] = {now, hub_commit};
                 }
