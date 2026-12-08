@@ -4076,3 +4076,43 @@ R_1 / R_C the price's own.
 bound needs both drafters resident and each request's drafter state kept for both (a DFlash drafter
 reads the target's features of every token it has not ingested), an Engine change. The rule ranks
 (kind, depth) per load band with one price; the server takes the kind whose bands win over its loads.
+
+**Exam (oracle sweeps, computed plans).** For each oracle cell, the plan (`--plan --no-load --json
+--plan-device <board>,headless,linux` at the cell's context and streams) gives the drafter and the
+depth it runs at C, read from the forced run of that configuration at C; regret against the best
+configuration measured at C. 173 (cell, C) pairs both plans map (24 run a configuration the sweep
+did not force): median 0.83 % -> 0.72 %, mean 6.71 % -> 6.47 %, the worst tenth 33.5 % both (it is
+plain decode against a drafter, DECISIONS 114's cells, not moved here). 21 (cell, C) move, none to
+a worse measured configuration: the RTX 3090 9B-MTP C4 9.4 -> 0 % (C2 / C8 9.2 / 9.7 -> 8.3 / 8.8 %:
+mtp:2 where mtp:3 is best), the RTX 3060 9B-MTP and RTX 5090 9B-MTP C4 7.7 / 7.8 -> 0 %, the RTX 4090
+Gemma 4 26B C8 6.1 -> 1.7 %, Gemma 4 31B 16K x 4 C4 9.8 -> 0 %, the RTX 2080 Ti Qwen3.5-4B-MTP from
+dflash:7+head to MTP (C2 / C4 at the best, C8 6 %). The kind switch costs its one-request regret
+at C1: the RTX 2080 Ti 4B-MTP 4.4 %, the RTX 3090 9B-MTP about 5 % (mtp:4 312 against dflash:7
+330; mtp:5 not forced there).
+
+**Plan matrix** (beta.3's 1,100 automatic-context jobs and the 3,313 explicit-context ones, base
+b758d95a3): no cell moves between plain decode and a drafter. Automatic: 989 the same, 102 another
+table (the depth at the asked streams the same in 92, deeper in 10), 1 another drafter (AxionML
+Qwen3.5-9B-NVFP4 on the RTX 4070 Ti SUPER at C8, mtp:2 -> dflash:7 by worth and the load price), 5
+another quantization or context. Explicit: 2,992 the same, 316 another table (36 deeper at the asked
+streams), 1 another drafter (the same NVFP4 cell at 32K), 4 another quantization. Rising tables:
+34 -> 142 (automatic), 96 -> 417 (explicit).
+
+**Where the price, not this rule, errs** (oracle against the plan's price; this rule leaves them):
+- One-request gains: mtp:3 on the RTX 5090 9B-MTP priced x1.96 against x2.15 measured, so mtp:2
+  stays first at C2 and C8 (7.4 %); Qwen4-35B-A3B UD-IQ1_S mtp:2+head priced x1.22 against x1.62
+  (RTX 4070 Ti) and x1.43 (RTX 3060): its table turns plain from 3 streams (the start's 2:3,3:0;
+  measured C4 auto 420 against mtp:3's 552), while R_1 / R_C there is priced 10 % above measured.
+- R_1 / R_C past 8 rows: deep MTP on Gemma 4 31B (depth 5 priced 13-26 % below measured at C2-C8),
+  dflash:7 at C8 on Ada and Blackwell (22-26 % below), mtp:2 at C8 on GA102 / GA106 (10-11 %
+  above). Ranking each count on its own exposes them where the greedy order hid them: a depth that
+  wins one odd count alone (2:3,3:7,4:3 on the Qwen3.5-9B DFlash tables of Turing; the h3090 grid
+  measured depth 3 best at C3) is that price showing. Such a bound also captures the deeper
+  window's graphs for every batch up to its lanes: four Turing cells (RTX 2070 SUPER and 2080 Ti,
+  Qwen3.5-4B / 9B at 32K) plan one quantization lower for it.
+- A cut inside the server's streams: the RTX 2080 Ti Qwen3.5-9B at 8-32K x 8 runs the artifact's
+  2:3,7:0 at C8 at 353-358 tok/s, below plain decode's 412 and dflash:3's 430; rows turned plain
+  in a speculative server run slower than a plain server. Not priced; this rule does not move it.
+
+**Not measured yet.** The evidence cells at C1 / C2 / C4 / C8 on the stands (predictions in the
+pull request), and one odd count (C3) on a table that rises there.
