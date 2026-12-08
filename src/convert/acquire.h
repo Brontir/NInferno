@@ -96,6 +96,9 @@ struct AcquireOptions {
     // its chat_template.jinja resource, since a conversion needs one; that is a content option.
     std::filesystem::path chat_template;
     Drafters drafters     = Drafters::Default;
+    // False (ninferno-serve --drafter-download off): no separate drafter is downloaded
+    // (AttachOptions::download); the target's own MTP layers are kept as without it.
+    bool drafter_downloads = true;
     // Under Drafters::Require, what required them: "--with-drafters" (empty means that) or the
     // backend the user selected ("--spec dflash"). The error names it.
     std::string required_by;

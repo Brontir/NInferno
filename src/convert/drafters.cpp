@@ -53,6 +53,17 @@ void log_line(const std::function<void(const std::string&)>& log, const std::str
     if (log) { log(line); }
 }
 
+// "0.79 GB", or "0.40 GB of 0.79 GB" when part of it is already here (decimal GB, as the hub
+// shows sizes).
+std::string download_size_text(std::uint64_t missing, std::uint64_t total) {
+    const auto gb = [](std::uint64_t bytes) {
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(2) << static_cast<double>(bytes) / 1e9 << " GB";
+        return out.str();
+    };
+    return total > missing ? gb(missing) + " of " + gb(total) : gb(missing);
+}
+
 constexpr const char* kDspineNotRun =
     "a DSpine drafter (code bridge, docs/maintainer/dspine.md) is not run by the engine yet";
 constexpr const char* kUnvalidated =
@@ -144,7 +155,24 @@ FetchOptions drafter_fetch(const PlannedDrafter& d, const AttachOptions& options
     fetch.include.clear();
     fetch.quant    = d.decl.gguf;
     fetch.revision = d.decl.revision;
+    // Before any byte of it moves, the log names the drafter, its repository and what it costs.
+    fetch.before_download = [inner = options.fetch.before_download, log = options.log,
+                             name = d.decl.name](const FetchPlan& plan) {
+        if (plan.missing_bytes != 0) {
+            log_line(log, "drafter " + name + ": downloading " + plan.repo + " (" +
+                              download_size_text(plan.missing_bytes, plan.total_bytes) + ")");
+        }
+        if (inner) { inner(plan); }
+    };
     return fetch;
+}
+
+// A drafter not fetched because downloads are off: recorded, and said once.
+bool skip_download(PlannedDrafter& d, const AttachOptions& options) {
+    if (options.download) { return false; }
+    d.status = std::string(kSkippedDownload);
+    log_line(options.log, "drafter " + d.decl.name + " (" + d.decl.repo + "): " + d.status);
+    return true;
 }
 
 // A GGUF drafter's metadata as the checkpoint config llama.cpp converted it from, and its
@@ -831,6 +859,7 @@ std::vector<std::pair<std::string, fs::path>> fetch_companions(DrafterPlan& plan
     std::vector<std::pair<std::string, fs::path>> out;
     for (auto& d : plan.drafters) {
         if (d.decl.kind == "mtp" || d.decl.component.empty() || !d.supported) { continue; }
+        if (skip_download(d, options)) { continue; }
         bool fetching = true;
         try {
             check_remote(plan.target, d, options);
@@ -1021,6 +1050,7 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                 d.status = "failed: no repository declared";
                 continue;
             }
+            if (skip_download(d, options)) { continue; }
             fetching = true;
             check_remote(plan.target, d, options);
             if (!d.compatible) {
@@ -1394,6 +1424,7 @@ ManifestState read_manifest_state(const fs::path& artifact) {
                 state.bundle_failed = state.bundle_planned;
             }
             if (status.starts_with("not in the artifact")) { state.missing_companion = true; }
+            if (status == kSkippedDownload) { state.download_skipped = true; }
         }
         state.parsed = true;
     } catch (const std::exception&) {}

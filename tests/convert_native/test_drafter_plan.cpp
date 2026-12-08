@@ -723,6 +723,14 @@ void retry_failed_drafter() {
         expect(cv::drafters_incomplete(state), "a failed bundle drafter: attaching is to do");
     }
     {
+        // Not downloaded (--drafter-download off): complete as it is, so a start that keeps
+        // downloads off does not plan it again; acquire_model has one that may download retry it.
+        const auto state = state_of("", R"({"name": "dflash", "status": ")" +
+                                            std::string(cv::kSkippedDownload) + R"("})");
+        expect(state.download_skipped && !state.failed && !cv::drafters_incomplete(state),
+               "a drafter skipped with downloads off");
+    }
+    {
         const auto state = state_of(declaration, R"({"name": "dflash", "status": "converted"})");
         expect(state.bundle_planned && !state.bundle_failed && !cv::drafters_incomplete(state),
                "a bundle's plan with nothing failed");

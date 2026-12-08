@@ -414,6 +414,15 @@ void check_attached_drafters(const DrafterPlan& plan, const AcquireOptions& opti
     require_drafters(plan, options);
 }
 
+static ManifestState manifest_state(const AcquireOptions& options, const fs::path& artifact) {
+    if (options.drafters == Drafters::Off) { return {}; }
+    auto state = read_manifest_state(artifact);
+    // A drafter an earlier start did not download (--drafter-download off) is fetched by one that
+    // may, as a failed one is.
+    if (state.download_skipped && options.drafter_downloads) { state.failed = true; }
+    return state;
+}
+
 bool drafters_enabled(Drafters mode, bool gguf) {
     return mode == Drafters::Default ? !gguf : mode != Drafters::Off;
 }
@@ -1211,8 +1220,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                 // be made again without that download: kept as it is, and a drafter of it that
                 // failed fails --with-drafters.
                 refresh_drafters(options, *kept);
-                const auto state = options.drafters == Drafters::Off ? ManifestState()
-                                                                     : read_manifest_state(*kept);
+                const auto state = manifest_state(options, *kept);
                 auto action = decide_drafters(options.drafters, state.gguf_source, false, state,
                                               options.components_given);
                 std::optional<DrafterTarget> target;
@@ -1250,6 +1258,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                         attach.repository        = options.repository;
                         attach.drafter_artifacts = options.drafter_artifacts;
                         attach.conversion        = convert_options;
+                        attach.download          = options.drafter_downloads;
                         out.drafters = attach_drafters(plan_drafters(*target), *kept, attach);
                         require_drafters(*out.drafters, options);
                     } catch (const std::exception& error) {
@@ -1407,6 +1416,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
     attach.repository            = options.repository;
     attach.drafter_artifacts     = options.drafter_artifacts;
     attach.conversion            = convert_options;
+    attach.download              = options.drafter_downloads;
     // The MTP layers a model carries are part of it: kept unless the caller named the components
     // or asked for no drafters (as ninferno-convert does).
     if (!options.components_given && options.drafters != Drafters::Off) {
@@ -1544,11 +1554,9 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
         }
         if (complete(out.artifact, false)) {
             refresh_drafters(options, out.artifact);
-            const auto action = decide_drafters(options.drafters, gguf, true,
-                                                options.drafters == Drafters::Off
-                                                    ? ManifestState()
-                                                    : read_manifest_state(out.artifact),
-                                                options.components_given);
+            const auto action =
+                decide_drafters(options.drafters, gguf, true, manifest_state(options, out.artifact),
+                                options.components_given);
             if (action.kind == DrafterActionKind::Attach ||
                 action.kind == DrafterActionKind::CompanionsThenAttach) {
                 // A GGUF's, converted before its drafters could be attached, or one failed: its
