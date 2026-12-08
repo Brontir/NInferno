@@ -176,12 +176,13 @@ int main() {
         f.plain_plan    = fit(8);
         f.head_plan     = fit(7);
         f.head_built    = fit(6);
-        Fake* p         = &f;
-        PoolSteps steps = f.steps();
-        steps.serve     = [p](PoolBuilt, bool build) {
+        Fake* p             = &f;
+        std::uint32_t calls = 0;
+        PoolSteps steps     = f.steps();
+        // Alternates, starting off the plan: never the pool weighed.
+        steps.serve = [p, &calls](PoolBuilt, bool build) {
             if (build) { ++p->builds; }
-            static std::uint32_t moved = 0;
-            return fit(7, (++moved % 2) == 0); // alternates: never the pool weighed
+            return fit(7, (++calls % 2) == 1);
         };
         const PoolOutcome out = serve::weigh_and_build(fit(4), PoolBuilt::None, steps);
         check(out.reweighed == 2 && f.weighs == 3, "at most two weighings again");
