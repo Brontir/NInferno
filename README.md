@@ -115,13 +115,45 @@ on your own card. If something does not hold up, please open an issue.
 
 ### Network access
 
-There is no telemetry. A release build checks in the background, at start, whether a newer
-release exists (the answer is kept for a day, so the network is asked at most once a day): two small requests to `ninferno.brontir.com` (the manifest and its signature), carrying only the
-product name and version in the user agent. On Windows the tray launcher and the server check separately, so a start there can make
-two such pairs. The check itself installs nothing: the server only logs a notice. An update is
-installed only when you ask for it: `ninferno-update` on Linux, the notification or the page's
-**Update** button on Windows. `NINFERNO_UPDATE_CHECK=0` turns the check off. Models
-are downloaded from Hugging Face only when you name one.
+There is no telemetry. Everything NInferno sends or downloads is on this list, and each item can be
+turned off.
+
+- **Update check.** A release build asks `ninferno.brontir.com` at start whether a newer release
+  exists: two small requests (the manifest and its signature), at most once a day (the answer is
+  kept). They carry only `ninferno/<version>` as the user agent. As with any website, the server
+  sees your IP address; its access log records the address, the file asked for and the user agent.
+  On Windows the tray launcher and the server check separately. The check installs nothing; an
+  update is installed only when you ask (`ninferno-update`, or **Update** on Windows).
+  `NINFERNO_UPDATE_CHECK=0` turns it off.
+- **Hugging Face.** Only for a model you name by its hub id (`org/name`), and for the local page:
+  - At start the hub's API is asked which commit and files a branch (`main`) or tag names. The
+    answer is kept for a day, so most starts ask nothing; an older one is asked again with 3 s to
+    answer, and the kept answer is used (one log line) when the hub is slow or unreachable. A
+    branch moved on the hub is therefore noticed within a day; name the commit (`org/name@<sha>`)
+    to take a new one at once. `NINFERNO_HUB_REVISION_TTL=0` asks every time.
+  - Downloads are the model you named, plus, when its speculation rests on one, its separate
+    drafter: the log names the drafter's repository, size and measured speed-up before it starts.
+    `--drafter-download off` never downloads a drafter (a model's own MTP layers still draft). A
+    GGUF model without tokenizer files also takes them from the base model it names.
+  - [`ninferno-ui`](docs/ui.md) lists the catalog's repositories (file names and sizes, the GGUF
+    headers) at start and asks at most hourly whether a model's branch moved; its Find page
+    searches the hub when you use it. `ninferno-ui --offline` asks nothing.
+  - `HF_HUB_OFFLINE=1` makes every tool use the local cache only.
+- **Your Hugging Face token** is optional: only gated or private repositories need one. It is sent
+  only to Hugging Face (and `HF_ENDPOINT` when you set one), never to a file host it redirects to or
+  anywhere else, and never written to a log.
+- **Image, video and PDF URLs in requests.** A client may name media by URL instead of sending it
+  inline; the server then fetches it (never from private or loopback addresses, at most 256 MiB).
+  `--remote-media auto` (the default) does so only while the server listens on loopback
+  (`127.0.0.1`, the default); a server bound beyond it (`--host 0.0.0.0`) takes inline `data:` media
+  only, unless you pass `--remote-media on`. `--remote-media off` never fetches. The start log says
+  which (`remote media | ...`).
+- **`ninferno-connect`** (sharing your server through a router) is an
+  [experimental](docs/connect.md) opt-in tool, built from source only and not in the release
+  package.
+
+The server and the local page listen on `127.0.0.1` only unless you pass `--host`; see
+[beyond your machine](docs/serving.md#beyond-your-machine) to reach them from another one.
 
 ## Contents
 

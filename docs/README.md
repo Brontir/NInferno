@@ -17,7 +17,6 @@ the [local page](ui.md) or serve one straight from its Hugging Face checkpoint.
 | [Methodology](performance/methodology.md) | how the performance numbers are measured and how to reproduce them |
 | [HTTP serving](serving.md) | start a server, the main options, endpoints and examples, speculation, memory, authentication |
 | [Serving reference](reference/serving.md) | every request field, compatibility rule, state, log line and error code |
-| [Serving a router from behind NAT](connect.md) | ninferno-connect: the worker dials the router, which sends its requests back over that connection |
 | [CLI](cli.md) | text, chat history, image and video input, sampling, speculative decoding, runtime options |
 | [Weight conversion](weight-conversion.md) | official recipes per architecture, custom formats and sources, drafters, artifact output |
 | [Perplexity](perplexity.md) | fixed-corpus and custom-text causal perplexity, comparison rules and reports |
@@ -89,6 +88,7 @@ reference; the others own narrower contracts:
 | [Kernel proposals](maintainer/kernel-proposals.md) | the register of proposed kernels: regime, counted law, the prediction frozen before the build, the A/B and the decision |
 | [Engine architecture](maintainer/engine-architecture.md) | model/config/weight ownership, loading-to-execution flow, requests, scheduling, transactions and graphs |
 | [Making a release](maintainer/release.md) | the pinned build machine (Ubuntu 24.04, CUDA 13.4.92 and 12.8.93), the checklist from the tag to the release server and the GitHub release |
+| [Serving a router from behind NAT](connect.md) | experimental, built from source only, not in the release: `ninferno-connect` dials a router of your own (not published), which sends its requests back over that connection |
 | [Branches, tags and builds](maintainer/branches.md) | `master` for development and nightly builds, `main` for the released code, version labels (beta, rc), fixing a release |
 | [Build system](maintainer/build-system.md) | CMake targets, source ownership, CUDA compilation boundaries, presets and developer configuration |
 | [Artifact container](maintainer/artifact-container.md) | the `.ninferno` directory, objects, logical bindings, uses, resources and file framing |
