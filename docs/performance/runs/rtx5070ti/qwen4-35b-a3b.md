@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 320 tok/s:
+One stream, 376 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ2_XXS --spec mtp --draft-tokens 3
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ2_XXS
 ```
 
-8 concurrent chats, 766 tok/s over all streams:
+8 concurrent chats, 782 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --quant UD-IQ2_XXS --max-concurrency 8
@@ -22,24 +22,24 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 8,150 | 241 | 247 | – | – | 2026-12-04 |
-| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ2_XXS | mtp ×3 | auto (int8) | fast | 7,894 | 344 | 320 | 525 | 766 | 2026-12-04 |
-| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ2_XXS | off | auto (int8) | fast | 8,242 | 235 | 241 | 588 | 697 | 2026-12-04 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8) | fast | 8,209 | 241 | 248 | – | – | 2026-12-07 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ2_XXS | mtp ×3 | auto (int8) | fast | 7,954 | 421 | 376 | 614 | 782 | 2026-12-08 |
+| `unsloth/Qwen4-35B-A3B-GGUF` UD-IQ2_XXS | off | auto (int8) | fast | 8,294 | 236 | 243 | 578 | 698 | 2026-12-07 |
 
 ## Measurement
 
 - NVIDIA GeForce RTX 5070 Ti: driver 615.71.09, power limit 300 W.
-- NInferno 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
+--max-context 32768 --max-concurrency 1
 --max-context 32768 --max-concurrency 1 --spec dflash2 --draft-tokens 7
---max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 4 --spec none
---max-context 32768 --max-concurrency 8 
+--max-context 32768 --max-concurrency 8
 --max-context 32768 --max-concurrency 8 --spec none
 ```

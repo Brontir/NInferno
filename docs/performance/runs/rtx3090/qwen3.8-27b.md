@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 104 tok/s:
+One stream, 105 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash2 --draft-tokens 7
 ```
 
-8 concurrent chats, 304 tok/s over all streams:
+8 concurrent chats, 307 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec mtp --draft-tokens 3 --max-concurrency 8
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (int8) | fast | 1,567 | 108 | 104 | 217 | – | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | 1,585 | 107 | 93.9 | 207 | 304 | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | 1,589 | 113 | 91.7 | 206 | 281 | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | fast | 1,597 | 45.5 | 45.9 | 137 | 203 | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (int8) | fast | 1,580 | 108 | 105 | 225 | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | 1,597 | 108 | 94.2 | 209 | 307 | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | 1,599 | 113 | 91.8 | 207 | 283 | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | fast | 1,601 | 45.5 | 46.0 | 136 | 202 | 2026-12-07 |
 
 ## Against other engines
 
@@ -138,7 +138,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

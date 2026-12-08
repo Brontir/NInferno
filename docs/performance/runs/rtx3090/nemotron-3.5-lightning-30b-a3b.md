@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 309 tok/s:
+One stream, 310 tok/s:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 3
 ```
 
-8 concurrent chats, 682 tok/s over all streams:
+8 concurrent chats, 681 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8
@@ -22,9 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16) | fast | 6,090 | 330 | 309 | 552 | 682 | 2026-12-04 |
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×4 | auto (bf16) | fast | 6,154 | 287 | 285 | – | – | 2026-12-03 |
-| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto (bf16) | fast | 6,485 | 226 | 235 | 481 | 575 | 2026-12-04 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16) | fast | 6,160 | 333 | 310 | 552 | 681 | 2026-12-07 |
+| `unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF` UD-IQ3_XXS | off | auto (bf16) | fast | 6,534 | 233 | 243 | 483 | 575 | 2026-12-07 |
 
 ## Against other engines
 
@@ -71,13 +70,12 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3

@@ -7,10 +7,10 @@
 One stream, 408 tok/s:
 
 ```bash
-ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --spec mtp --draft-tokens 3
+ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters
 ```
 
-8 concurrent chats, 934 tok/s over all streams:
+8 concurrent chats, 935 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8
@@ -22,9 +22,9 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×3 | auto (fp8) | fast | 7,846 | 384 | 408 | 734 | 934 | 2026-12-04 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×4 | auto (fp8) | fast | 7,869 | 332 | 359 | 685 | 899 | 2026-12-02 |
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto (fp8) | fast | 7,865 | 230 | 247 | 562 | 646 | 2026-12-04 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×3 | auto (fp8) | fast | 7,917 | 382 | 408 | 734 | 935 | 2026-12-08 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | mtp ×4 | auto (fp8) | fast | 7,907 | 324 | 359 | 685 | 904 | 2026-12-07 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ3_XXS | off | auto (fp8) | fast | 7,927 | 230 | 247 | 561 | 645 | 2026-12-07 |
 
 ## Against other engines
 
@@ -80,13 +80,13 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5070ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5070 Ti: driver 615.71.09, power limit 300 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
+--max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 4
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3

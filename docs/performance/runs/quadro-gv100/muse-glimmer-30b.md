@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 59.2 tok/s:
+One stream, 57.7 tok/s:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 151 tok/s over all streams:
+8 concurrent chats, 152 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
+ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×3 | auto (bf16) | fast | 844 | 60.0 | 59.2 | 107 | 151 | 2026-12-05 |
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 841 | 32.1 | 35.0 | 107 | 151 | 2026-12-05 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | dflash ×3 | auto (bf16) | fast | 765 | 61.0 | 57.7 | 105 | 146 | 2026-12-07 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-Q4_K_XL | off | auto (bf16) | fast | 840 | 32.1 | 34.8 | 106 | 152 | 2026-12-07 |
 
 ## Against other engines
 
@@ -47,7 +47,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/quadro-gv100.md).
 ## Measurement
 
 - Quadro GV100: driver 580.178.04, CUDA 13.0, power limit 250 W.
-- NInferno 0.1.0-beta.2.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

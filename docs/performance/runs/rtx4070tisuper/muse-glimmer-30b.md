@@ -4,7 +4,7 @@
 
 ## Best launch
 
-One stream, 90.7 tok/s:
+One stream, 90.8 tok/s:
 
 ```bash
 ninferno-serve unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters
@@ -22,13 +22,13 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×3 | auto (bf16) | fast | 1,812 | 91.5 | 90.7 | – | 2026-12-07 |
+| `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | dflash ×3 | auto (bf16) | fast | 1,815 | 91.6 | 90.8 | – | 2026-12-07 |
 | `unsloth/Muse-Glimmer-30B-GGUF` UD-IQ3_XXS | off | auto (fp8) | fast | – | – | – | 225 | 2026-12-07 |
 
 ## Measurement
 
 - NVIDIA GeForce RTX 4070 Ti SUPER: driver 615.71.09, power limit 285 W.
-- NInferno 0f2804439.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

@@ -369,8 +369,9 @@ Notes that often matter:
 
 - `--spec auto` is the default, and the setting to keep. It runs the speculation tuned for your
   model and GPU, which `ninferno-convert` attached to the model file. A GPU nobody tuned uses the
-  portable `*` profile. Qwen4-35B-A3B: MTP at depth 2 with the ranked draft head, measured on the
-  RTX 3090, 4090 and 5090, the RTX 4090's profile elsewhere; its DFlash2 drafter
+  portable `*` profile. Qwen4-35B-A3B: MTP with the ranked draft head, at depth 3 on unsloth's
+  files of 2026-12-07 (depth 2 on the earlier ones), from pairs measured on the RTX 3090, 4090,
+  5090, 4070 Ti SUPER and 5070 Ti, priced for other cards (#1438); its DFlash2 drafter
   (`--with-drafters`) is not chosen in this release ([Qwen4](../README.md#qwen4-35b-a3b)).
 - **Speculation does not change answer quality.** The model verifies every drafted token, and
   drafts only make that faster. Greedy decoding keeps the longest draft prefix that matches the
@@ -425,9 +426,11 @@ the drafter (`converting ... again with its companion drafters`), once. The othe
 into their own file beside the model.
 
 - **Without the flag** (the default, and what the [local page](ui.md) does): the start fetches a
-  separate drafter only when the automatic choice drafts with it on this GPU, at the asked context
-  and requests. The log then says
-  `drafters | the choice drafts with a separate drafter: it will be attached (a separate download)`.
+  separate drafter only when the speculation rests on it on this GPU, at the asked context and
+  requests: the automatic choice drafts with it, or the profile measured for this card was tuned
+  with it attached, so a start without it would serve another (#1462). `--plan --no-load --json`
+  says which as `start_drafters`. The log then says
+  `drafters | the speculation rests on a separate drafter (...): it will be attached (a separate download)`.
   `--spec dflash` and `--spec dflash2` fetch their drafter too.
 - **With the flag:** every separate drafter of the model is fetched and converted, also one that
   `auto` will not run, and the start fails if one cannot be attached.
