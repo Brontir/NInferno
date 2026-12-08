@@ -7,7 +7,7 @@ Each model on this GPU, tokens per second, each column at its best setting: one 
 | Model | Weights | One stream | All streams | Prefill 24K | Decode @24K | |
 |---|---|---:|---:|---:|---:|---|
 | [Qwen4-35B-A3B](../models/qwen4-35b-a3b.md) | [`UD-IQ2_XXS`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF "unsloth/Qwen4-35B-A3B-GGUF") | 376 | 780<sup>8</sup> | 8,294 | 421 | [details](../runs/rtx5070ti/qwen4-35b-a3b.md) |
-| [Qwen3.8-27B](../models/qwen3.8-27b.md) | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 139 | 273<sup>4</sup> | 2,078 | 141 | [details](../runs/rtx5070ti/qwen3.8-27b.md) |
+| [Qwen3.8-27B](../models/qwen3.8-27b.md) | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF "unsloth/Qwen3.8-27B-GGUF") | 140 | 273<sup>4</sup> | 2,078 | 141 | [details](../runs/rtx5070ti/qwen3.8-27b.md) |
 | [Qwen3.6-35B-A3B](../models/qwen3.6-35b-a3b.md) | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF "unsloth/Qwen3.6-35B-A3B-GGUF") | 449 | 932<sup>8</sup> | 9,808 | 410 | [details](../runs/rtx5070ti/qwen3.6-35b-a3b.md) |
 | [Gemma&nbsp;4&nbsp;26B-A4B](../models/gemma-4-26b-a4b-it.md) | [`UD-IQ3_XXS`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF "unsloth/gemma-4-26B-A4B-it-GGUF") | 407 | 922<sup>8</sup> | 7,927 | 382 | [details](../runs/rtx5070ti/gemma-4-26b-a4b-it.md) |
 | [gpt-oss-20b](../models/gpt-oss-20b.md) | [`original`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF "ggml-org/gpt-oss-20b-GGUF") | 284 | 812<sup>8</sup> | 12,819 | 250 | [details](../runs/rtx5070ti/gpt-oss-20b.md) |
@@ -16,4 +16,4 @@ Each model on this GPU, tokens per second, each column at its best setting: one 
 
 Weights from [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), [`unsloth/Qwen3.8-27B-GGUF`](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF), [`unsloth/Qwen3.6-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF), [`unsloth/gemma-4-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF), [`ggml-org/gpt-oss-20b-GGUF`](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF), [`openai/gpt-oss-20b`](https://huggingface.co/openai/gpt-oss-20b), [`unsloth/Muse-Glimmer-30B-GGUF`](https://huggingface.co/unsloth/Muse-Glimmer-30B-GGUF), [`unsloth/Inkling-2-Mini-GGUF`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF).
 
-<sub>Measured 2026-12-07 · NInferno 0.1.0-beta.3 · NVIDIA GeForce RTX 5070 Ti, driver 615.71.09, 300 W · [methodology](../methodology.md)</sub>
+<sub>Measured 2026-12-07 to 2026-12-08 · NInferno 0.1.0-beta.3 · NVIDIA GeForce RTX 5070 Ti, driver 615.71.09, 300 W · [methodology](../methodology.md)</sub>

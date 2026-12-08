@@ -4,10 +4,10 @@
 
 ## Best launch
 
-One stream, 139 tok/s:
+One stream, 140 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --spec mtp --draft-tokens 3
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS
 ```
 
 4 concurrent chats, 273 tok/s over all streams:
@@ -24,8 +24,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (bf16) | exact | 500 | 116 | 115 | – | – | 2026-12-07 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | dflash2 ×7 | auto (int8) | fast | 2,063 | 119 | 130 | – | – | 2026-12-07 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8) | exact | – | – | – | – | 204 | 2026-12-07 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8/k8v4) | fast | 2,054 | 141 | 139 | 273 | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (bf16/int8) | exact | 501 | 106 | 97.5 | – | 204 | 2026-12-08 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×3 | auto (int8/k8v4) | fast | 2,078 | 141 | 140 | 273 | – | 2026-12-08 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×4 | auto (bf16) | exact | 500 | 115 | 99.9 | – | – | 2026-12-07 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | mtp ×4 | auto (int8) | fast | 2,068 | 119 | 114 | – | – | 2026-12-07 |
 | `unsloth/Qwen3.8-27B-GGUF` UD-IQ3_XXS | off | auto (int8) | fast | 2,078 | 64.3 | 66.5 | 213 | 268 | 2026-12-07 |
@@ -139,8 +139,8 @@ What each `--activations` mode gives: its speed (the fastest setting measured in
 
 | Weights | Mode | One stream tok/s | Prefill tok/s | Perplexity | KL from exact | Same top token | Measured |
 |---|---|---:|---:|---:|---:|---:|---|
-| UD-IQ3_XXS | exact | 115 | 500 | 4.4192 | reference |  | 2026-10-20 |
-| UD-IQ3_XXS | fast = int8 | 139 | 2,078 | 4.4188 | 0.00198 | 98.38 % | 2026-10-20 |
+| UD-IQ3_XXS | exact | 115 | 501 | 4.4192 | reference |  | 2026-10-20 |
+| UD-IQ3_XXS | fast = int8 | 140 | 2,078 | 4.4188 | 0.00198 | 98.38 % | 2026-10-20 |
 
 **fast = int8**: on these weights `fast` already runs 8-bit activations, so `int8` takes the same kernels and gives the same numbers.
 
@@ -158,7 +158,6 @@ Server flags of the measured settings:
 --max-context 32768 --max-concurrency 1 --activations exact
 --max-context 32768 --max-concurrency 1 --activations exact --spec dflash2 --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec dflash2 --draft-tokens 7
---max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 4 --spec none

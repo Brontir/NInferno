@@ -4,7 +4,7 @@
 
 ## Best launch
 
-One stream, 125 tok/s:
+One stream, 127 tok/s:
 
 ```bash
 ninferno-serve unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ2_XXS
@@ -16,7 +16,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | Measured |
 |---|---|---|---|---:|---:|---:|---|
-| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ2_XXS | off | auto (bf16) | fast | 2,157 | 87.2 | 125 | 2026-12-07 |
+| `unsloth/gemma-4-26B-A4B-it-GGUF` UD-IQ2_XXS | off | auto (bf16) | fast | 2,194 | 93.6 | 127 | 2026-12-08 |
 
 ## Measurement
 
