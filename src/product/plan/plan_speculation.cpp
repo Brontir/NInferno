@@ -123,10 +123,9 @@ spec::Geometry geometry_of(const PlanSourceFacts& facts) {
     return {facts.shape.hidden_size, facts.shape.num_hidden_layers, facts.shape.vocab_size};
 }
 
-// The target as the converter's drafter plan sees it (convert::describe_checkpoint and
-// describe_gguf_artifact): repository, lineage (the target's, then the base models its facts
-// name), engine, shape, built-in MTP and components.
-convert::DrafterTarget drafter_target(const PlannedTarget& target) {
+} // namespace
+
+convert::DrafterTarget drafter_target_of(const PlannedTarget& target) {
     const PlanSourceFacts& facts = target.facts;
     convert::DrafterTarget t;
     t.repo    = target.repo;
@@ -140,8 +139,11 @@ convert::DrafterTarget drafter_target(const PlannedTarget& target) {
     t.gguf_source = target.gguf;
     // A conversion by this build records its mapping's version (never a stale target).
     t.gguf_mapper = target.gguf ? "planned" : "";
+    t.fingerprint = target.vocab_fingerprint;
     return t;
 }
+
+namespace {
 
 // The drafters the converter declares for a target (convert/acquire.cpp: a checkpoint's by default,
 // a GGUF's with --with-drafters): the manifest it writes, each drafter the target's engine runs
@@ -155,15 +157,20 @@ struct DeclaredDrafters {
 };
 
 DeclaredDrafters declared_drafters(const PlannedTarget& target) {
-    const convert::DrafterPlan plan = convert::plan_drafters(drafter_target(target));
+    convert::DrafterPlan plan = convert::plan_drafters(drafter_target_of(target));
+    if (target.named_drafter) { convert::add_named_drafter(plan, *target.named_drafter); }
     Json doc                        = plan.to_json();
     DeclaredDrafters out;
     for (std::size_t i = 0; i < plan.drafters.size() && i < doc["drafters"].size(); ++i) {
         const convert::PlannedDrafter& d = plan.drafters[i];
         Json& item                       = doc["drafters"][i];
         if (!d.supported || !d.reason.empty()) { continue; }
-        // A drafter of a repository of its own is a download (--drafter-download off: none).
-        if (!target.drafter_downloads && d.decl.kind != "mtp" && !d.decl.repo.empty()) { continue; }
+        // A drafter of a repository of its own is a download (--drafter-download off: none), but
+        // the one named with --drafter (or the registry's own it is), which is asked for by name.
+        if (!target.drafter_downloads && d.decl.kind != "mtp" && !d.decl.repo.empty() && !d.named &&
+            !d.required) {
+            continue;
+        }
         if (d.decl.kind == "mtp") {
             if (target.facts.shape.builtin_mtp) { item["status"] = "embedded"; }
         } else if (!d.decl.component.empty()) {
@@ -272,8 +279,10 @@ PlannedSubjects::PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, Conversi
       conversion_of_(std::move(conversion_of)),
       spec_profile_(std::move(spec_profile)),
       mtp_of_(std::move(mtp_of)) {
-    // A hub model's start attaches them, a local one's not, nor one that downloads none.
-    model_.with_drafters = !model_.repo.empty() && model_.drafter_downloads;
+    // A hub model's start attaches them, a local one's not, nor one that downloads none (a
+    // drafter named with --drafter is downloaded all the same: declared_drafters keeps it alone).
+    model_.with_drafters =
+        !model_.repo.empty() && (model_.drafter_downloads || model_.named_drafter.has_value());
 }
 
 PlannedTarget PlannedSubjects::target_of(const std::string& quant,

@@ -109,6 +109,13 @@ struct AcquireOptions {
     std::string required_by;
     std::string model_id;             // the registry's id of the model (default: the repository)
     std::map<std::string, std::filesystem::path> drafter_artifacts;
+    // A drafter the user named (--drafter REPO[@REV]): attached in place of the registry's of its
+    // kind (AttachOptions::named). A content option: the conversion and its manifest are kept
+    // apart from the default one (a Qwen companion is converted into the target).
+    std::optional<NamedDrafter> named_drafter;
+    // With named_drafter: only it is attached (AttachOptions::named_only); the model's other
+    // separate drafters are left as `drafters` would leave them without it.
+    bool named_drafter_only = false;
     std::filesystem::path repository; // source tree for shortlist rankings
     bool base_tokenizer_files = true; // a GGUF without tokenizer files takes its base model's
     bool fetch_only           = false;

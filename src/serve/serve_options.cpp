@@ -1,4 +1,5 @@
 #include "serve/serve_options.h"
+#include "core/ascii.h"
 #include "core/loopback.h"
 #include "core/command_line.h"
 #include "product/activation_options.h"
@@ -62,7 +63,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--activations exact|fast|int8] [--rope-yarn-factor F] [--host-table auto|device|host] "
            "[--spec none|mtp|dflash|dflash2 --draft-tokens N] "
            "[--ngram-draft-tokens N [--ngram-min-match M]] "
-           "[--drafter DRAFTER.ninferno] [--draft-width block|drafts] "
+           "[--drafter DRAFTER.ninferno|REPO[@REV][:FILE]|DIR] [--draft-width block|drafts] "
            "[--spec auto [--spec-select fixed|thinking]] [--spec-load LANES:DEPTH,...|none] "
            "[--spec-profile TUNE.json] "
            "[--spec-shared-floor F] "
@@ -550,7 +551,14 @@ ServeOptions parse_serve_options(int argc, char** argv) {
                 throw std::invalid_argument("--ngram-min-match must be at least 1");
             }
         } else if (arg == "--drafter") {
-            options.speculative.drafter = require_value("--drafter");
+            // A converted drafter file runs under an explicit --spec; anything else names a
+            // drafter to check, fetch and attach (ServeOptions::named_drafter).
+            const std::string value = require_value("--drafter");
+            if (value.size() >= 9 && ascii_lower(value.substr(value.size() - 9)) == ".ninferno") {
+                options.speculative.drafter = value;
+            } else {
+                options.named_drafter = value;
+            }
         } else if (arg == "--draft-width") {
             options.speculative.draft_width =
                 product::parse_draft_width(require_value("--draft-width"));
@@ -773,6 +781,11 @@ ServeOptions parse_serve_options(int argc, char** argv) {
         options.speculative.proposal_head == ProposalHead::Full) {
         options.speculation_from_profile = true;
         options.speculation_by_default   = true;
+    }
+    if (!options.named_drafter.empty() && spec_given &&
+        options.speculative.backend == SpeculativeBackend::None) {
+        throw std::invalid_argument("--drafter " + options.named_drafter +
+                                    " names a drafter to speculate with: not with --spec none");
     }
     if (options.speculation_load && !options.speculation_from_profile &&
         options.speculative.backend == SpeculativeBackend::None) {

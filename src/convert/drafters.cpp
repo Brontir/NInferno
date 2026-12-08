@@ -2,6 +2,7 @@
 
 #include "core/ascii.h"
 #include "core/hex.h"
+#include "core/hub_revision.h"
 #include "convert/files.h"
 #include "convert/options_key.h"
 #include "core/cache_file.h"
@@ -169,7 +170,9 @@ FetchOptions drafter_fetch(const PlannedDrafter& d, const AttachOptions& options
 
 // A drafter not fetched because downloads are off: recorded, and said once.
 bool skip_download(PlannedDrafter& d, const AttachOptions& options) {
-    if (options.download) { return false; }
+    // A drafter named with --drafter (or the registry's own it is) is asked for by name: fetched
+    // whatever --drafter-download says.
+    if (options.download || d.named || d.required) { return false; }
     d.status = std::string(kSkippedDownload);
     log_line(options.log, "drafter " + d.decl.name + " (" + d.decl.repo + "): " + d.status);
     return true;
@@ -230,12 +233,42 @@ bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Jso
     return true;
 }
 
-// Fetches a drafter's config.json (and tokenizer.json when it has one) and checks it. A GGUF-only
-// drafter has neither: its metadata stands for the checkpoint config (and the tokenizer rebuilt
-// from it) llama.cpp converted it from, read from the file's first bytes.
-void check_remote(const DrafterTarget& target, PlannedDrafter& d, const AttachOptions& options) {
-    Json config;
-    std::string fingerprint;
+// A named drafter given as a local checkpoint directory or GGUF file (NamedDrafter::local): its
+// absolute path, which a hub id never is.
+std::optional<fs::path> local_drafter(const PlannedDrafter& d) {
+    if (!d.named || d.decl.repo.empty()) { return std::nullopt; }
+    const fs::path path(d.decl.repo);
+    if (!path.is_absolute()) { return std::nullopt; }
+    return path;
+}
+
+// A drafter's config.json (and tokenizer.json's fingerprint when it has one), never its weights:
+// a hub repository's two small files, a GGUF drafter's metadata read as the checkpoint config
+// llama.cpp converted it from (the file's first bytes), a local checkpoint's or GGUF's own.
+void read_drafter_config(PlannedDrafter& d, const AttachOptions& options, Json& config,
+                         std::string& fingerprint) {
+    if (const auto local = local_drafter(d)) {
+        if (fs::is_directory(*local)) {
+            if (!fs::exists(*local / "config.json")) {
+                throw std::runtime_error(local->string() + " has no config.json: not a drafter "
+                                                           "checkpoint");
+            }
+            config = Json::parse(read_file(*local / "config.json"));
+            if (fs::exists(*local / "tokenizer.json")) {
+                fingerprint = spec::vocab_fingerprint_file(*local / "tokenizer.json").value;
+            }
+        } else {
+            const Checkpoint gguf(*local);
+            config = Json::parse(gguf.config().dump());
+            if (const auto it = gguf.rebuilt_resources().find("tokenizer.json");
+                it != gguf.rebuilt_resources().end()) {
+                fingerprint = spec::vocab_fingerprint_text(it->second).value;
+            }
+        }
+        d.checks.clear();
+        d.checks.push_back("note local drafter " + local->string());
+        return;
+    }
     if (!d.decl.gguf.empty()) {
         std::string file;
         if (!gguf_head_config(d, options, config, fingerprint, d.commit, file)) {
@@ -251,23 +284,114 @@ void check_remote(const DrafterTarget& target, PlannedDrafter& d, const AttachOp
         }
         d.checks.clear();
         d.checks.push_back("note GGUF " + file + ": its metadata stands in for config.json");
-    } else {
-        auto fetch     = options.fetch;
-        fetch.include  = {"config.json", "tokenizer.json"};
-        fetch.quant.clear();
-        fetch.revision = d.decl.revision;
-        const auto small = fetch_model(d.decl.repo, fetch);
-        d.commit         = small.commit;
-        config           = Json::parse(read_file(small.snapshot / "config.json"));
-        if (fs::exists(small.snapshot / "tokenizer.json")) {
-            fingerprint = spec::vocab_fingerprint_file(small.snapshot / "tokenizer.json").value;
-        }
-        d.checks.clear();
+        return;
     }
-    check_drafter(target, config, fingerprint, d);
+    auto fetch    = options.fetch;
+    fetch.include = {"config.json", "tokenizer.json"};
+    fetch.quant.clear();
+    fetch.revision   = d.decl.revision;
+    const auto small = fetch_model(d.decl.repo, fetch);
+    d.commit         = small.commit;
+    if (!fs::exists(small.snapshot / "config.json")) {
+        throw std::runtime_error(d.decl.repo +
+                                 " has no config.json: a repository that publishes "
+                                 "its drafter only as a GGUF file is named with the "
+                                 "file, " +
+                                 d.decl.repo + ":FILE");
+    }
+    config = Json::parse(read_file(small.snapshot / "config.json"));
+    if (fs::exists(small.snapshot / "tokenizer.json")) {
+        fingerprint = spec::vocab_fingerprint_file(small.snapshot / "tokenizer.json").value;
+    }
+    d.checks.clear();
+}
+
+// Fetches a drafter's config.json (and tokenizer.json when it has one) and checks it. A GGUF-only
+// drafter has neither: its metadata stands for the checkpoint config (and the tokenizer rebuilt
+// from it) llama.cpp converted it from, read from the file's first bytes.
+void check_remote(const DrafterTarget& target, PlannedDrafter& d, const AttachOptions& options) {
+    Json config;
+    std::string fingerprint;
+    read_drafter_config(d, options, config, fingerprint);
+    if (d.named) {
+        check_named_drafter_config(target, config, fingerprint, d);
+    } else {
+        check_drafter(target, config, fingerprint, d);
+    }
+}
+
+// A drafter's weights: a hub repository's checkpoint or GGUF file, or a local one as it lies.
+FetchResult fetch_drafter(const PlannedDrafter& d, const AttachOptions& options) {
+    if (const auto local = local_drafter(d)) {
+        FetchResult out;
+        out.model    = *local;
+        out.snapshot = fs::is_directory(*local) ? *local : local->parent_path();
+        out.repo     = local->string();
+        return out;
+    }
+    return fetch_model(d.decl.repo, drafter_fetch(d, options));
+}
+
+// The drafter the user named (AttachOptions::named), checked and put into the plan once (a plan
+// that took it already says so: DrafterPlan::named_drafter). One that does not fit throws: the
+// user asked for it, and a start without it would not be what was asked.
+void place_named_drafter(DrafterPlan& plan, const AttachOptions& options) {
+    if (!options.named) { return; }
+    const NamedDrafter& named = *options.named;
+    if (plan.named_drafter.empty()) {
+        const std::string target =
+            plan.target.repo.empty() ? std::string("the model") : plan.target.repo;
+        if (!plan.stale_target.empty()) {
+            throw NamedDrafterError("--drafter " + named.given + ": " + plan.stale_target);
+        }
+        PlannedDrafter d = check_named_drafter(plan.target, named, options.fetch);
+        if (!d.compatible) {
+            throw NamedDrafterError("--drafter " + named.given + " does not fit " + target + ": " +
+                                    d.reason);
+        }
+        d.same_as = registry_equivalent(plan, d, &options.fetch);
+        // Taken for the registry's own before the download (no conversion of its own): it must
+        // be that drafter of this plan still, or the default conversion would hold another.
+        if (!named.registry_drafter.empty() && d.same_as != named.registry_drafter) {
+            throw NamedDrafterError("--drafter " + named.given + " was taken for the registry's " +
+                                    named.registry_drafter + " drafter of " + target +
+                                    " before the download, and the converted model's plan says "
+                                    "otherwise; start again");
+        }
+        log_line(
+            options.log,
+            "drafter " + named.given + " (--drafter): a " + d.decl.kind + " drafter that fits " +
+                target +
+                (d.same_as.empty() ? std::string() : ", the registry's " + d.same_as + " drafter"));
+        add_named_drafter(plan, std::move(d));
+    }
+    // Only it: the model's other separate drafters are left as the start's mode leaves them.
+    if (options.named_only) {
+        std::erase_if(plan.drafters,
+                      [](const PlannedDrafter& d) { return !d.required && d.decl.kind != "mtp"; });
+    }
 }
 
 } // namespace
+
+// Where a local drafter's conversion goes: beside the hub cache (never into the user's folder),
+// in a directory of its own per path.
+fs::path local_drafter_home(const fs::path& local, const FetchOptions& fetch) {
+    const fs::path root = fetch.cache.empty() ? default_hub_cache() : fs::path(fetch.cache);
+    // By its path and its content: a drafter rewritten in place is converted again.
+    const std::string id =
+        sha256_hex(fs::absolute(local).generic_string() + "|" + content_identity(local))
+            .substr(0, 12);
+    return root / "ninferno-local-drafters" / (local.filename().string() + "-" + id);
+}
+
+fs::path companion_source(const PlannedDrafter& d, const FetchResult& fetched) {
+    // A GGUF drafter is its file (gguf_model_files skips an auxiliary DFlash GGUF in a folder and
+    // may take another model beside it), whether the hub's or a local one.
+    std::error_code ec;
+    if (!d.decl.gguf.empty() || fs::is_regular_file(fetched.model, ec)) { return fetched.model; }
+    return fetched.snapshot;
+}
 
 std::vector<std::string> readme_base_models(const fs::path& readme) {
     std::vector<std::string> out;
@@ -320,6 +444,7 @@ nlohmann::json DrafterPlan::to_json() const {
         if (!d.artifact.empty()) { item["artifact"] = d.artifact; }
         if (!d.artifact_id.empty()) { item["artifact_id"] = d.artifact_id; }
         if (!d.commit.empty()) { item["commit"] = d.commit; }
+        if (d.named) { item["origin"] = "named"; }
         drafters_json.push_back(std::move(item));
     }
     return Json{{"schema", 1},
@@ -338,6 +463,8 @@ nlohmann::json DrafterPlan::to_json() const {
                 {"source", source},
                 {"entry", entry},
                 {"matched_by", matched_by},
+                {"base_model", base_model},
+                {"named_drafter", named_drafter},
                 {"drafters", drafters_json},
                 {"profiles", profiles},
                 {"fallback", target.engine == "gemma4" ? "ngram" : "none"},
@@ -489,6 +616,7 @@ DrafterPlan plan_drafters(DrafterTarget target, const spec::Registry& registry) 
         plan.matched_by = "declaration";
     } else {
         const spec::ModelEntry* found = t.repo.empty() ? nullptr : registry.by_repo(t.repo);
+        std::string matched_base; // the lineage entry `found` was matched through
         if (found) {
             plan.matched_by = "repo";
         } else {
@@ -497,6 +625,7 @@ DrafterPlan plan_drafters(DrafterTarget target, const spec::Registry& registry) 
                 if (!found) { found = registry.by_lineage(base); }
                 if (found) {
                     plan.matched_by = "lineage";
+                    matched_base    = base;
                     plan.notes.push_back("matched through the declared base model " + base);
                     break;
                 }
@@ -509,6 +638,7 @@ DrafterPlan plan_drafters(DrafterTarget target, const spec::Registry& registry) 
                                  geometry_label(t.geometry) + ": not taken");
             found = nullptr;
             plan.matched_by.clear();
+            matched_base.clear();
         }
         // No repository or lineage names it: the nearest registered model by what it is. Of
         // another shape, only its choices for the MTP layers carry over (Registry::nearest).
@@ -529,6 +659,29 @@ DrafterPlan plan_drafters(DrafterTarget target, const spec::Registry& registry) 
                              : "no registry entry names this model: it has the engine, vocabulary "
                                "and geometry of " +
                                    found->id + ", whose drafters and profiles it takes");
+            }
+        }
+        // A fine-tune of the entry's model (DrafterPlan::base_model): not a repository it lists,
+        // matched through a base model it declares, unless it is a GGUF whose own base model is
+        // the one matched (a quantization of that model: its weights, quantized), or by its shape
+        // and vocabulary (all of the entry's drafters, not only its MTP layers' choices).
+        if (found) {
+            const bool listed =
+                std::any_of(found->repos.begin(), found->repos.end(), [&](const std::string& r) {
+                    return !t.repo.empty() && ascii_lower(r) == ascii_lower(t.repo);
+                });
+            if (!listed && plan.matched_by == "lineage") {
+                const bool quantization =
+                    t.gguf_source && !t.lineage.empty() &&
+                    ascii_lower(t.lineage.front()) == ascii_lower(matched_base);
+                if (!quantization) { plan.base_model = matched_base; }
+            } else if (!listed && plan.matched_by == "similar" && !mtp_only) {
+                plan.base_model = found->lineage.empty() ? found->id : found->lineage.front();
+            }
+            if (!plan.base_model.empty()) {
+                plan.notes.push_back("a fine-tune of " + plan.base_model +
+                                     ": its drafters were "
+                                     "measured on that model, their acceptance on this one is not");
             }
         }
         if (found) {
@@ -808,6 +961,298 @@ void check_drafter(const DrafterTarget& target, const Json& config,
     d.compatible = ok && d.supported;
 }
 
+std::string NamedDrafter::source() const {
+    if (is_local()) { return local.string(); }
+    return HubRevision{repo, revision}.id() + (gguf.empty() ? std::string() : ":" + gguf);
+}
+
+std::optional<NamedDrafter> parse_named_drafter(const std::string& text) {
+    if (text.empty()) { throw std::invalid_argument("--drafter needs a value"); }
+    if (ascii_lower(text).ends_with(".ninferno")) { return std::nullopt; }
+    NamedDrafter out;
+    out.given = text;
+    std::error_code ec;
+    if (fs::exists(text, ec)) {
+        const fs::path path = fs::absolute(text);
+        const bool gguf_file =
+            fs::is_regular_file(path, ec) && ascii_lower(path.extension().string()) == ".gguf";
+        if (!fs::is_directory(path, ec) && !gguf_file) {
+            throw std::invalid_argument("--drafter " + text +
+                                        ": a drafter checkpoint directory, a "
+                                        "GGUF drafter file, a converted DRAFTER.ninferno or a hub "
+                                        "id org/name[@revision][:FILE]");
+        }
+        out.local = path;
+        return out;
+    }
+    return parse_hub_drafter(text);
+}
+
+NamedDrafter parse_hub_drafter(const std::string& text) {
+    NamedDrafter out;
+    out.given        = text;
+    std::string spec = text;
+    if (const auto colon = spec.rfind(':'); colon != std::string::npos) {
+        out.gguf = spec.substr(colon + 1);
+        spec.resize(colon);
+        if (out.gguf.empty()) {
+            throw std::invalid_argument("--drafter " + text + ": an empty GGUF file selector");
+        }
+    }
+    if (!is_repository_spec(spec)) {
+        throw std::invalid_argument("--drafter " + text +
+                                    " is neither a path nor a hub id "
+                                    "org/name[@revision][:FILE]");
+    }
+    const auto revision = HubRevision::parse(spec);
+    out.repo            = revision.repo;
+    out.revision        = revision.revision;
+    return out;
+}
+
+std::string named_drafter_kind(const Json& config, const spec::Registry& registry) {
+    return registry.kind_for_architecture(first_architecture(config)).value_or("");
+}
+
+std::string named_drafter_refusal(const PlannedDrafter& d, const DrafterTarget& target) {
+    if (d.compatible) { return {}; }
+    if (!d.stale_target.empty()) { return d.stale_target; }
+    std::vector<std::string> failed;
+    for (const auto& check : d.checks) {
+        if (check.starts_with("FAIL ")) { failed.push_back(check.substr(5)); }
+    }
+    const auto first = [&](std::initializer_list<const char*> parts) -> std::optional<std::string> {
+        for (const auto& f : failed) {
+            for (const char* part : parts) {
+                if (f.find(part) != std::string::npos) { return f; }
+            }
+        }
+        return std::nullopt;
+    };
+    if (const auto f = first({"is not a known drafter"})) {
+        return "it is not a drafter NInferno knows (" + *f + ")";
+    }
+    if (first({"vocabulary fingerprint", "vocab size", "no vocab_size", "mask_token_id"})) {
+        return "its tokenizer differs from the model's: speculation would never accept";
+    }
+    if (const auto f = first({"engine runs no", "DSpine", "not validated", "not supported"})) {
+        return *f;
+    }
+    if (const auto f = first({"hidden_size"})) {
+        return "it was made for a model of another width (" + *f + ")";
+    }
+    if (const auto f = first({"num_target_layers", "target_layer_ids", "num_hidden_layers"})) {
+        return "it reads layers of another model (" + *f + "; the model has " +
+               std::to_string(target.geometry.num_hidden_layers) + ")";
+    }
+    if (!failed.empty()) { return failed.front(); }
+    return d.reason.empty() ? std::string("it does not fit the model") : d.reason;
+}
+
+void check_named_drafter_config(const DrafterTarget& target, const Json& config,
+                                const std::string& fingerprint, PlannedDrafter& d,
+                                const spec::Registry& registry) {
+    d.named     = true;
+    d.taps_only = true; // no registry entry vouches for its layer count: its taps are checked
+    d.decl.kind.clear();
+    check_drafter(target, config, fingerprint, d, registry);
+    const std::string kind = d.decl.kind;
+    if (!kind.empty()) {
+        // The name the profiles of its kind draft with (the registry's drafters of that kind).
+        d.decl.name = kind == "gemma4_assistant" ? "assistant"
+                      : kind == "nemotron_h_mtp" ? "mtp"
+                                                 : kind;
+        d.decl.component.clear();
+        d.decl.recipe.clear();
+        const bool qwen = target.engine == "qwen3_5" || target.engine == "qwen4";
+        if (qwen && (kind == "dflash" || kind == "dflash2")) {
+            // A Qwen target runs its DFlash drafters inside its artifact (a companion, converted
+            // in with the target), as the registry's are.
+            d.decl.component = kind;
+        } else {
+            spec::apply_kind_rule(d.decl, registry.kinds());
+            // A block-mask DFlash drafter of a model the dense engine runs (gpt-oss's, Muse
+            // Glimmer's) is converted as published; a Gemma 4 target's by its kind's recipe.
+            if (kind == "dflash" && target.engine == "dense") {
+                d.decl.recipe = "dflash_published";
+            }
+        }
+        d.checks.push_back(std::string("note named drafter: ") +
+                           (d.decl.component.empty()
+                                ? "a separate drafter, recipe " +
+                                      (d.decl.recipe.empty() ? std::string("?") : d.decl.recipe)
+                                : "a component of the target (" + d.decl.component + ")"));
+    }
+    if (!d.compatible) { d.reason = named_drafter_refusal(d, target); }
+}
+
+PlannedDrafter check_named_drafter(const DrafterTarget& target, const NamedDrafter& named,
+                                   const FetchOptions& fetch, const spec::Registry& registry) {
+    PlannedDrafter d;
+    d.named     = true;
+    d.decl.repo = named.is_local() ? named.local.string() : named.repo;
+    // The commit it was resolved or checked at before (NamedDrafter::commit), else the revision
+    // named: a branch or tag that moves is never fetched again under the same key.
+    d.decl.revision = !named.commit.empty() ? named.commit : named.revision;
+    d.decl.gguf     = named.gguf;
+    AttachOptions options;
+    options.fetch = fetch;
+    Json config;
+    std::string fingerprint;
+    read_drafter_config(d, options, config, fingerprint);
+    check_named_drafter_config(target, config, fingerprint, d, registry);
+    return d;
+}
+
+std::string drafter_weights_identity(const std::string& repo, const std::string& revision,
+                                     const std::string& gguf, const FetchOptions& fetch) {
+    try {
+        const auto listing = list_quants(HubRevision{repo, revision}.id(), fetch);
+        if (!gguf.empty()) {
+            return spec::weights_identity(listed_quant_for(listing.quants, gguf, repo).digests());
+        }
+        for (const auto& q : listing.quants) {
+            if (q.format == "safetensors") { return spec::weights_identity(q.digests()); }
+        }
+    } catch (const std::exception&) {}
+    return {};
+}
+
+std::string hub_vocab_fingerprint(const std::string& spec, const std::string& quant, bool gguf,
+                                  const std::vector<std::string>& base_models,
+                                  const FetchOptions& fetch) {
+    const auto own_tokenizer = [&](const std::string& at) -> std::string {
+        auto small    = fetch;
+        small.include = {"config.json", "tokenizer.json"};
+        small.quant.clear();
+        const auto fetched = fetch_model(at, small);
+        if (!fs::exists(fetched.snapshot / "tokenizer.json")) { return {}; }
+        return spec::vocab_fingerprint_file(fetched.snapshot / "tokenizer.json").value;
+    };
+    try {
+        if (!gguf) { return own_tokenizer(spec); }
+        if (!base_models.empty()) {
+            if (auto base = own_tokenizer(base_models.front()); !base.empty()) { return base; }
+        }
+        auto at  = fetch;
+        at.quant = quant;
+        GgufHead head;
+        std::optional<GgufFile> parsed;
+        for (std::uint64_t want = 16ULL << 20; !parsed; want *= 4) {
+            head = fetch_gguf_head(spec, at, want);
+            try {
+                parsed = parse_gguf_head(reinterpret_cast<const std::byte*>(head.bytes.data()),
+                                         head.bytes.size(), head.size, head.path);
+            } catch (const GgufTruncated&) {
+                if (head.bytes.size() >= head.size || want >= (256ULL << 20)) { throw; }
+            }
+        }
+        const auto rebuilt = gguf_frontend_resources(*parsed);
+        if (const auto it = rebuilt.files.find("tokenizer.json"); it != rebuilt.files.end()) {
+            return spec::vocab_fingerprint_text(it->second).value;
+        }
+    } catch (const std::exception&) {}
+    return {};
+}
+
+std::string registry_equivalent(const DrafterPlan& plan, const PlannedDrafter& named,
+                                const FetchOptions* fetch) {
+    if (local_drafter(named) || named.decl.repo.empty()) { return {}; }
+    // The commit the named drafter is: the one it was checked at, else the revision named. A
+    // declared drafter of the same repository is the same drafter only at its full pinned commit
+    // (a short or moving revision is no proof).
+    const std::string at = ascii_lower(!named.commit.empty() ? named.commit : named.decl.revision);
+    std::string named_weights; // read once, where a declared drafter of its kind needs it
+    std::optional<Json> named_config;
+    for (const auto& d : plan.drafters) {
+        if (d.named || d.decl.repo.empty() || d.decl.kind != named.decl.kind ||
+            !spec::split_variant(d.decl.name).second.empty()) {
+            continue;
+        }
+        const std::string pinned = ascii_lower(d.decl.revision);
+        if (ascii_lower(d.decl.repo) == ascii_lower(named.decl.repo) && !pinned.empty() &&
+            pinned == at && ascii_lower(d.decl.gguf) == ascii_lower(named.decl.gguf)) {
+            return d.decl.name;
+        }
+        if (fetch == nullptr) { continue; }
+        const std::string named_at = !named.commit.empty() ? named.commit : named.decl.revision;
+        if (named_weights.empty()) {
+            named_weights =
+                drafter_weights_identity(named.decl.repo, named_at, named.decl.gguf, *fetch);
+            if (named_weights.empty()) { return {}; }
+        }
+        if (drafter_weights_identity(d.decl.repo, d.decl.revision, d.decl.gguf, *fetch) !=
+            named_weights) {
+            continue;
+        }
+        // The same weights under another configuration (other taps, block size or mask token)
+        // draft otherwise: the same drafter only with the same config.json too. A GGUF file holds
+        // its configuration in the bytes compared.
+        if (!named.decl.gguf.empty()) { return d.decl.name; }
+        try {
+            if (!named_config) {
+                named_config = fetch_config(HubRevision{named.decl.repo, named_at}.id(), *fetch);
+            }
+            if (fetch_config(HubRevision{d.decl.repo, d.decl.revision}.id(), *fetch) ==
+                *named_config) {
+                return d.decl.name;
+            }
+        } catch (const std::exception&) {}
+    }
+    return {};
+}
+
+void add_named_drafter(DrafterPlan& plan, PlannedDrafter named) {
+    named.named        = true;
+    const auto source  = HubRevision{named.decl.repo, named.decl.revision}.id();
+    plan.named_drafter = source;
+    if (!named.compatible) {
+        plan.notes.push_back("drafter " + source + " (--drafter) not taken: " + named.reason);
+        return;
+    }
+    // The registry's own drafter (its repository, or byte-identical weights): kept as declared
+    // (its pin, its measurements), and required as the named one would be.
+    const std::string same =
+        !named.same_as.empty() ? named.same_as : registry_equivalent(plan, named);
+    if (!same.empty()) {
+        for (auto& d : plan.drafters) {
+            if (d.decl.name != same) { continue; }
+            d.required = true;
+            plan.notes.push_back("drafter " + source + " (--drafter) is the registry's " +
+                                 d.decl.name + " drafter for this model" +
+                                 (ascii_lower(d.decl.repo) == ascii_lower(named.decl.repo)
+                                      ? std::string()
+                                      : " (byte-identical weights: " + d.decl.repo + ")") +
+                                 ": taken as declared, its measurements stand");
+            return;
+        }
+        throw NamedDrafterError("drafter " + source + " (--drafter) was taken for the registry's " +
+                                same + " drafter, which this model's plan does not have");
+    }
+    std::vector<std::string> replaced;
+    std::erase_if(plan.drafters, [&](const PlannedDrafter& d) {
+        const bool same = d.decl.kind == named.decl.kind ||
+                          spec::split_variant(d.decl.name).first == named.decl.name;
+        if (same && spec::split_variant(d.decl.name).second.empty()) {
+            replaced.push_back(d.decl.name +
+                               (d.decl.repo.empty() ? std::string() : " (" + d.decl.repo + ")"));
+        }
+        return same;
+    });
+    // Pinned at the commit it was checked at: the weights fetched are the ones checked.
+    if (named.decl.revision.empty()) { named.decl.revision = named.commit; }
+    named.required   = true;
+    std::string said = "drafter " + source + " (--drafter, " + named.decl.kind + ")";
+    if (!replaced.empty()) {
+        said += " in place of";
+        for (std::size_t i = 0; i < replaced.size(); ++i) {
+            said += (i == 0 ? " " : ", ") + replaced[i];
+        }
+    }
+    plan.notes.push_back(said + ": its acceptance on this model is not measured");
+    plan.drafters.push_back(std::move(named));
+}
+
 std::optional<fs::path> resolve_ranking(const std::string& name, const fs::path& repository) {
     if (name.empty()) { return std::nullopt; }
     // The given source tree (the working directory for ninferno-convert), then the rankings
@@ -856,6 +1301,7 @@ std::string ranking_label(const std::string& name, const fs::path& path) {
 
 std::vector<std::pair<std::string, fs::path>> fetch_companions(DrafterPlan& plan,
                                                                const AttachOptions& options) {
+    place_named_drafter(plan, options);
     std::vector<std::pair<std::string, fs::path>> out;
     for (auto& d : plan.drafters) {
         if (d.decl.kind == "mtp" || d.decl.component.empty() || !d.supported) { continue; }
@@ -871,18 +1317,16 @@ std::vector<std::pair<std::string, fs::path>> fetch_companions(DrafterPlan& plan
             // The drafter's own fetch: its GGUF file where the registry names one. A dflash GGUF
             // is an auxiliary file to a plain fetch (#100), so without the file named the
             // snapshot held "no model" (#418).
-            const auto fetch = drafter_fetch(d, options);
             log_line(options.log, "companion drafter " + d.decl.repo + " -> component " +
                                       d.decl.component);
-            const auto fetched = fetch_model(d.decl.repo, fetch);
+            const auto fetched = fetch_drafter(d, options);
             fetching           = false;
             d.commit           = fetched.commit;
             d.status           = "fetched";
             // A GGUF drafter is its file: its snapshot directory holds no model to a directory
             // read (gguf_model_files skips the dflash GGUF there, and the config came out
             // empty). A separate drafter converts from fetched.model the same way.
-            out.emplace_back(d.decl.component,
-                             d.decl.gguf.empty() ? fetched.snapshot : fetched.model);
+            out.emplace_back(d.decl.component, companion_source(d, fetched));
         } catch (const std::exception& error) {
             d.status       = std::string("failed: ") + error.what();
             d.fetch_failed = fetching;
@@ -953,6 +1397,7 @@ std::string refused_id(const fs::path& target_artifact, const std::string& name)
 
 DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                             const AttachOptions& options) {
+    place_named_drafter(plan, options);
     const auto components = artifact_components(target_artifact);
     // A given drafter the model declares nowhere (no bundle, no registry entry yet, e.g. the
     // NemotronH MTP sidecar converted by hand): attached under its given name, its kind read from
@@ -1058,13 +1503,14 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                 log_line(options.log, "drafter " + d.decl.repo + " rejected: " + d.reason);
                 continue;
             }
-            const auto fetch = drafter_fetch(d, options);
             log_line(options.log, "drafter " + d.decl.name + ": " + d.decl.repo +
                                       (d.decl.revision.empty() ? "" : "@" + d.decl.revision.substr(0, 12)));
-            const auto fetched = fetch_model(d.decl.repo, fetch);
+            const auto fetched    = fetch_drafter(d, options);
             fetching           = false;
             d.commit           = fetched.commit;
-            const auto dir     = conversion_home(fetched);
+            const auto local_path = local_drafter(d);
+            const auto dir        = local_path ? local_drafter_home(*local_path, options.fetch)
+                                               : conversion_home(fetched);
             fs::create_directories(dir);
             ConvertOptions convert_options;
             convert_options.model         = fetched.model;
@@ -1111,8 +1557,9 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                 }
             }
             // A GGUF-only drafter by its file (its repository holds other models too).
-            const std::string stem = d.decl.gguf.empty() ? repo_name(d.decl.repo)
-                                                         : fetched.model.stem().string();
+            const std::string stem = local_path            ? local_path->stem().string()
+                                     : d.decl.gguf.empty() ? repo_name(d.decl.repo)
+                                                           : fetched.model.stem().string();
             // Named by what it holds: --drafter-quant replaces the declared quantization.
             const std::string quant =
                 convert_options.drafter_quant.empty() ? "" : "." + convert_options.drafter_quant;

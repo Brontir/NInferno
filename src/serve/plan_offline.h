@@ -69,6 +69,22 @@ largest_fitting_hub_quant(const ServeOptions& options,
 // else the thinking variant of that label), or that none was measured here.
 [[nodiscard]] std::string drafter_gain_note(const product::SpeculationReport& with);
 
+// --drafter REPO (ServeOptions::named_drafter) before anything is downloaded: the drafter's
+// config and tokenizer checked against the hub model's facts and tokenizer (read as the plan reads
+// them). Throws std::runtime_error with the plain reason when it does not fit ("its tokenizer
+// differs from the model's: speculation would never accept"); logs its kind when it does. Says
+// which registry drafter it is (the same repository at its pinned commit, or byte-identical
+// weights and config: convert::registry_equivalent; "" another) and the commit it was checked at.
+// Empty without one.
+struct NamedDrafterCheck {
+    std::string registry_drafter;
+    std::string commit;
+};
+
+NamedDrafterCheck
+check_named_drafter_before_download(const ServeOptions& options,
+                                    const std::function<void(const std::string&)>& log);
+
 // The axes a start leaves to the engine (--kv-dtype auto, no --activations, no --state-dtype, no
 // --sliding-kv-dtype), chosen for the artifact at `options.artifact_path` on this GPU by the
 // configuration choice (product/plan/plan_choice.h). Its line goes to `log`. nullopt: every axis

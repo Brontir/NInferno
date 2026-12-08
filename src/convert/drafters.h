@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -87,6 +88,16 @@ struct PlannedDrafter {
     bool taps_only = false;
     // DrafterPlan::stale_target, carried by each drafter for check_drafter.
     std::string stale_target;
+    // Named by the user (--drafter REPO[@REV] or a local checkpoint: NamedDrafter), not by the
+    // registry or a bundle: no lab pair measured it with this target (its acceptance is its
+    // kind's group prior until a calibration measures it).
+    bool named = false;
+    // A start fails without it: the drafter the user named (--drafter), or the registry's own it
+    // turned out to be. Every other drafter keeps the start's mode (Drafters).
+    bool required = false;
+    // A named drafter that is a declared one (registry_equivalent): that drafter's name. The plan
+    // then keeps the declared drafter (its pin, its measurements) in place of a new one.
+    std::string same_as;
 };
 
 struct DrafterPlan {
@@ -94,6 +105,14 @@ struct DrafterPlan {
     std::string source;     // bundle | registry | builtin | none
     std::string entry;      // registry model id
     std::string matched_by; // declaration | repo | lineage | similar | "" (Registry::nearest)
+    // The registry model's repository the target is a fine-tune of: a target the entry does not
+    // list, matched through a base model it declares (a GGUF that names the entry's model itself is
+    // a quantization of it, not a fine-tune) or by its shape and vocabulary. Its drafters were
+    // measured on that model, not on this one: their acceptance here is not measured. "" for the
+    // model itself, a quantization of it, or no entry.
+    std::string base_model;
+    // The drafter the user named that the plan took (NamedDrafter::source; "" none).
+    std::string named_drafter;
     std::vector<PlannedDrafter> drafters;
     nlohmann::json profiles = nlohmann::json::array();
     std::vector<std::string> notes;
@@ -145,6 +164,41 @@ void check_drafter(const DrafterTarget& target, const nlohmann::json& config,
                    const std::string& drafter_fingerprint, PlannedDrafter& drafter,
                    const spec::Registry& registry = spec::Registry::builtin());
 
+// A drafter the user names that is not the registry's (ninferno-serve / ninferno-convert
+// --drafter): a hub repository "org/name[@revision][:FILE]" (FILE: a GGUF drafter's file selector,
+// for a repository that publishes it only as a GGUF beside other files, as --quant takes it) or a
+// local checkpoint directory (config.json beside safetensors weights) or GGUF file. A converted
+// drafter (DRAFTER.ninferno) is not one: --drafter keeps running that file under an explicit
+// --spec.
+struct NamedDrafter {
+    std::string given;    // as the user wrote it
+    std::string repo;     // hub id ("" for a local one)
+    std::string revision; // "" = the hub's default
+    std::string gguf;     // GGUF file selector ("" = config.json)
+    std::filesystem::path local;
+    // The registry drafter it is (registry_equivalent: the same repository, or byte-identical
+    // weights), once a caller found it: the conversion is then the default one (no content option),
+    // its drafter the registry's. "" unknown or another drafter.
+    std::string registry_drafter;
+    // The commit it was checked at before the conversion (ninferno-serve's check before the
+    // download, ninferno-convert's listing): it keys the conversion and is the commit fetched when
+    // no revision was named. "" unknown.
+    std::string commit;
+
+    [[nodiscard]] bool is_local() const noexcept { return !local.empty(); }
+
+    // repo@revision, or the local path: the manifest's "repo" of the drafter.
+    [[nodiscard]] std::string source() const;
+};
+
+// Why a drafter the user named (--drafter) cannot be had: it does not fit, or it is not what was
+// checked before the download. A start fails with it whatever its mode for the model's other
+// drafters.
+class NamedDrafterError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 struct AttachOptions {
     FetchOptions fetch;
     std::filesystem::path repository; // source tree (shortlist rankings)
@@ -156,12 +210,25 @@ struct AttachOptions {
     // --drafter-quant (else the registry's "quant"), --threads, --max-file-bytes,
     // --round-tiny-scales and --maintainer-quantize.
     ConvertOptions conversion;
+    // A drafter the user named (--drafter REPO[@REV]): checked before its weights are fetched and
+    // attached in place of the declared drafter of its kind (place_named_drafter); one that does
+    // not fit the target throws with the plain reason.
+    std::optional<NamedDrafter> named;
+    // With `named`: only it (or the registry's own it is) and the built-in MTP layers are planned;
+    // the model's other separate drafters are not asked for (the start's mode would not attach
+    // them).
+    bool named_only = false;
     // False (ninferno-serve --drafter-download off): no drafter is downloaded from its own
     // repository; each one that would be is recorded as kSkippedDownload (a given file and the
     // target's own MTP layers still attach).
     bool download = true;
     std::function<void(const std::string&)> log;
 };
+
+// What a companion drafter (a component of the target) is converted from: its GGUF file (a hub
+// drafter's selected file, or a local GGUF named with --drafter), else its checkpoint folder.
+[[nodiscard]] std::filesystem::path companion_source(const PlannedDrafter& d,
+                                                     const FetchResult& fetched);
 
 // The status of a drafter not downloaded because downloads were off (AttachOptions::download).
 inline constexpr std::string_view kSkippedDownload =
@@ -293,6 +360,82 @@ resolve_ranking(const std::string& name, const std::filesystem::path& repository
 // unit whose shapes miss its tiles. Empty for another mode. A projection it does not quantize (an
 // encoded source, an alias, a DFlash feature projection) keeps its published format.
 [[nodiscard]] std::vector<QType> drafter_quant_formats(std::string_view mode);
+
+// nullopt for a converted drafter file (*.ninferno: the explicit --drafter FILE). Throws
+// std::invalid_argument for text that is neither an existing path nor a hub id.
+[[nodiscard]] std::optional<NamedDrafter> parse_named_drafter(const std::string& text);
+// Where a local named drafter's conversion goes: under the hub cache (FetchOptions::cache, else
+// default_hub_cache()), ninferno-local-drafters/<name>-<hash of its absolute path and content>:
+// never into the user's folder, and another directory once it is rewritten in place.
+[[nodiscard]] std::filesystem::path local_drafter_home(const std::filesystem::path& local,
+                                                       const FetchOptions& fetch);
+
+// The same for a hub id alone, from its text (no file system is looked at: a page's request never
+// learns whether a path exists). Throws std::invalid_argument for anything else.
+[[nodiscard]] NamedDrafter parse_hub_drafter(const std::string& text);
+
+// The drafter kind (mtp, gemma4_assistant, dflash, dflash2, nemotron_h_mtp, ...) of a drafter
+// checkpoint's config.json (or a GGUF drafter's metadata mapped to one) by its architecture; ""
+// when the architecture is no drafter the registry knows.
+[[nodiscard]] std::string
+named_drafter_kind(const nlohmann::json& config,
+                   const spec::Registry& registry = spec::Registry::builtin());
+
+// Checks a named drafter's config (and its tokenizer fingerprint, "" when it has no tokenizer.json)
+// against the target as check_drafter does, then places it: its kind, the name the profiles of
+// that kind draft with ("dflash", "dflash2", "assistant", "mtp"), a component of the target where
+// its engine runs that kind only inside the artifact (a Qwen 3.5 / Qwen4 DFlash / DFlash2
+// companion), else a separate drafter with its kind's recipe (block-mask DFlash: dflash_published).
+// `d.reason` is the plain reason it does not fit (named_drafter_refusal), the checks keep the
+// detail. No network.
+void check_named_drafter_config(const DrafterTarget& target, const nlohmann::json& config,
+                                const std::string& fingerprint, PlannedDrafter& d,
+                                const spec::Registry& registry = spec::Registry::builtin());
+
+// The plain reason a checked drafter does not fit, from its checks, for a user who named it:
+// "its tokenizer differs from the model's: speculation would never accept", "it is not a drafter
+// NInferno knows (...)", "the qwen3_5 engine runs no eagle3 drafter", "it was made for a model of
+// another width (...)", ... "" for a compatible drafter.
+[[nodiscard]] std::string named_drafter_refusal(const PlannedDrafter& d,
+                                                const DrafterTarget& target);
+
+// Reads a named drafter's config.json and tokenizer.json (a hub repository's two small files, a
+// GGUF drafter's header: never its weights) and checks it (check_named_drafter_config). Throws
+// when the files cannot be had (offline without them, no config.json and no GGUF file named).
+[[nodiscard]] PlannedDrafter
+check_named_drafter(const DrafterTarget& target, const NamedDrafter& named,
+                    const FetchOptions& fetch,
+                    const spec::Registry& registry = spec::Registry::builtin());
+
+// The identity of a hub drafter's weight files (spec::weights_identity of their LFS digests: the
+// safetensors weights, or the GGUF file `gguf` selects), from one listing; "" when it cannot be
+// read or a file has no digest.
+[[nodiscard]] std::string drafter_weights_identity(const std::string& repo,
+                                                   const std::string& revision,
+                                                   const std::string& gguf,
+                                                   const FetchOptions& fetch);
+
+// The declared drafter of `plan` a checked named drafter is (its name; "" for another drafter):
+// one of its kind from the same repository (at the pinned revision when the user named one), or,
+// with `fetch`, one whose weight files are byte-identical to it (drafter_weights_identity: the same
+// LFS digests, a re-upload under another name). A local drafter is never one.
+[[nodiscard]] std::string registry_equivalent(const DrafterPlan& plan, const PlannedDrafter& named,
+                                              const FetchOptions* fetch = nullptr);
+
+// The vocabulary fingerprint (spec::vocab_fingerprint) of a hub model before its weights are
+// downloaded, as its conversion will carry it: a checkpoint's tokenizer.json; a GGUF model's its
+// first base model's (`base_models`: what the conversion takes, AcquireOptions::
+// base_tokenizer_files), else the one rebuilt from quantization `quant`'s header. "" unreadable.
+[[nodiscard]] std::string hub_vocab_fingerprint(const std::string& spec, const std::string& quant,
+                                                bool gguf,
+                                                const std::vector<std::string>& base_models,
+                                                const FetchOptions& fetch);
+
+// Puts a checked named drafter into the plan: the declared drafter it is (named.same_as, else
+// registry_equivalent by repository) is kept as declared, required and noted; otherwise every
+// declared drafter of its kind (or of its name) is replaced by it, pinned at the commit it was
+// checked at. A drafter that does not fit is not added: a note says why. No network.
+void add_named_drafter(DrafterPlan& plan, PlannedDrafter named);
 
 // The base_model entries of a README's YAML front matter (a string or a "- item" list): a
 // checkpoint's lineage, as describe_checkpoint reads it.

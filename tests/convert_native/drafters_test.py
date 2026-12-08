@@ -308,6 +308,34 @@ def main() -> int:
              result.returncode != 0 and "--drafter-quant applies to drafters" in result.stderr
              and not (work / "refused.ninferno").exists(), result.stderr[-500:])
 
+        # 9. --drafter on a local target (no --with-drafters): the named drafter alone is checked,
+        #    converted under the cache (never into its own folder) and attached; one of another
+        #    tokenizer is refused before the conversion.
+        before = sorted(p.name for p in assistant.iterdir())
+        out = work / "named.ninferno"
+        result = subprocess.run([str(native), *registry_flag, "--model", str(target), "--model-id", "org/gemma-tiny",
+                                 "--recipe", "gemma4_26b_a4b_nvfp4", "--out", str(out),
+                                 "--cache", str(work / "c9"), "--drafter", str(assistant)],
+                                cwd=repository, capture_output=True, text=True, env=environment)
+        manifest = Path(str(out) + ".speculation.json")
+        m = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
+        named = [d for d in m.get("drafters", []) if d.get("origin") == "named"]
+        case("--drafter on a local target attaches it alone",
+             result.returncode == 0 and len(named) == 1 and named[0].get("kind") == "gemma4_assistant"
+             and named[0].get("status") in ("converted", "cached")
+             and "ninferno-local-drafters" in named[0].get("artifact", "")
+             and not any(d.get("repo") == "lab/gemma-tiny-DFlash" for d in m.get("drafters", []))
+             and sorted(p.name for p in assistant.iterdir()) == before,
+             result.stdout[-800:] + result.stderr[-500:] + json.dumps(m)[:600])
+        refused_out = work / "named-refused.ninferno"
+        result = subprocess.run([str(native), *registry_flag, "--model", str(target), "--model-id", "org/gemma-tiny",
+                                 "--recipe", "gemma4_26b_a4b_nvfp4", "--out", str(refused_out),
+                                 "--cache", str(work / "c9"), "--drafter", str(foreign)],
+                                cwd=repository, capture_output=True, text=True, env=environment)
+        case("--drafter of another tokenizer refused on a local target",
+             result.returncode != 0 and "tokenizer differs" in result.stderr
+             and not refused_out.exists(), result.stdout[-500:] + result.stderr[-500:])
+
         server.shutdown()
     for error in errors:
         print(error, file=sys.stderr)

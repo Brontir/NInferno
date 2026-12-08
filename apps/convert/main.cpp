@@ -224,6 +224,7 @@ int main(int argc, char** argv) {
     std::string model_id;
     std::filesystem::path target_artifact;
     std::map<std::string, std::filesystem::path> drafter_artifacts;
+    std::optional<ninferno::convert::NamedDrafter> named_drafter; // --drafter REPO
     bool components_given = false;
     bool arguments_read = false; // after this, an error is the conversion's, not the usage's
     try {
@@ -342,6 +343,10 @@ int main(int argc, char** argv) {
                 }
                 with_drafters = true;
             } else if (flag == "--no-drafters") {
+                if (named_drafter) {
+                    throw std::runtime_error("--drafter names a drafter to attach: not with "
+                                             "--no-drafters");
+                }
                 if (with_drafters == true) {
                     throw std::runtime_error("give one of --with-drafters and --no-drafters");
                 }
@@ -362,6 +367,17 @@ int main(int argc, char** argv) {
                 model_id = next();
             } else if (flag == "--target-artifact") {
                 target_artifact = next();
+            } else if (flag == "--drafter") {
+                named_drafter = ninferno::convert::parse_named_drafter(next());
+                if (with_drafters == false) {
+                    throw std::runtime_error("--drafter names a drafter to attach: not with "
+                                             "--no-drafters");
+                }
+                if (!named_drafter) {
+                    throw std::runtime_error("--drafter names a drafter to fetch (REPO[@REV][:FILE]"
+                                             " or a checkpoint directory); a converted one is "
+                                             "--drafter-artifact NAME=PATH");
+                }
             } else if (flag == "--drafter-artifact") {
                 std::vector<std::pair<std::string, std::filesystem::path>> pair;
                 for (const auto& [name, path] : drafter_artifacts) {
@@ -441,6 +457,7 @@ int main(int argc, char** argv) {
         attach.log               = options.log;
         attach.repository        = std::filesystem::current_path();
         attach.drafter_artifacts = drafter_artifacts;
+        attach.named             = named_drafter;
         attach.conversion        = options;
         const auto print_plan    = [](const cv::DrafterPlan& plan) {
             std::printf("speculation: source %s%s%s\n", plan.source.c_str(),
@@ -525,6 +542,32 @@ int main(int argc, char** argv) {
             if (moved_ref) { acquire.moved_ref = *moved_ref; }
             acquire.model_id             = model_id;
             acquire.drafter_artifacts    = drafter_artifacts;
+            acquire.named_drafter        = named_drafter;
+            // Only the named drafter is required; the model's others are attached as by default.
+            // Keyed by the commit it is at now (NamedDrafter::commit; its conversion is its own:
+            // only a start, which plans the target before the download, can tell the registry's
+            // own drafter and keep the default conversion).
+            // A branch or tag named (@main) is resolved too: the key and the fetch take its commit.
+            if (named_drafter && !named_drafter->is_local()) {
+                try {
+                    const std::string spec =
+                        named_drafter->revision.empty()
+                            ? named_drafter->repo
+                            : named_drafter->repo + "@" + named_drafter->revision;
+                    if (const auto at = cv::current_commit(spec, fetch)) {
+                        named_drafter->commit = *at;
+                    }
+                } catch (const std::exception&) {}
+                acquire.named_drafter = named_drafter;
+            }
+            if (named_drafter) {
+                // Only it is required and attached; with --with-drafters every one.
+                if (!with_drafters.has_value()) {
+                    acquire.drafters           = cv::Drafters::Attach;
+                    acquire.named_drafter_only = true;
+                }
+                acquire.required_by = "--drafter " + named_drafter->given;
+            }
             acquire.repository           = std::filesystem::current_path();
             acquire.base_tokenizer_files = base_tokenizer_files;
             acquire.fetch_only           = fetch_only;
@@ -564,11 +607,14 @@ int main(int argc, char** argv) {
         }
         // A GGUF model carries no checkpoint to plan from: its drafters are planned for the
         // converted artifact.
-        const bool gguf_drafters =
-            with_drafters.value_or(false) && !cv::gguf_model_files(options.model).empty();
+        // A named drafter (--drafter) asks for the attachment as --with-drafters does, for itself
+        // alone: the model's other drafters only with --with-drafters.
+        const bool attaching     = with_drafters.value_or(false) || named_drafter.has_value();
+        attach.named_only        = named_drafter.has_value() && !with_drafters.value_or(false);
+        const bool gguf_drafters = attaching && !cv::gguf_model_files(options.model).empty();
         // A GGUF target carries no companion: --drafter-quant is its drafters'.
         if (gguf_drafters) { options.drafter_quant.clear(); }
-        if (with_drafters.value_or(false) && !gguf_drafters) {
+        if (attaching && !gguf_drafters) {
             drafters = cv::plan_checkpoint_drafters(options.model, model_id, components_given,
                                                     options, attach);
         }
@@ -608,6 +654,10 @@ int main(int argc, char** argv) {
                 const auto done =
                     cv::attach_drafters(cv::plan_drafters(std::move(target)), options.out, attach);
                 return print_plan(done) ? 1 : 0;
+            } catch (const cv::NamedDrafterError& error) {
+                // The drafter asked for by name: its failure is the run's.
+                std::fprintf(stderr, "ninferno-convert: error: %s\n", error.what());
+                return 1;
             } catch (const std::exception& error) {
                 std::printf("speculation: drafters not attached: %s\n", error.what());
                 return 0;
