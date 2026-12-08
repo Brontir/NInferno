@@ -46,6 +46,19 @@ def key(r):
             r.get("concurrency"), r.get("prompt_set"), r.get("metric"))
 
 
+def left_to_default(r):
+    """A row whose flags name no --spec and whose server chose the speculation it ran."""
+    served = r.get("served_speculation") or {}
+    return ("--spec" not in shlex.split(r.get("flags") or "") and bool(served.get("config"))
+            and served.get("selection") != "explicit")
+
+
+def setting(r):
+    """key() without the speculation labels (spec, draft_tokens)."""
+    k = key(r)
+    return k[:3] + k[5:]
+
+
 def server_flags(r, default_spec=False):
     flags = shlex.split(r.get("flags") or "")
     spec = r.get("spec") or "none"
@@ -169,9 +182,12 @@ def merge(args):
     old = load(args.jsonl)
     new = [r for r in load(args.new) if r.get("metric") in SPEED]
     fresh = {key(r): r for r in new}
+    # a row left to the default is one setting whatever its server ran: a re-measure planned from the
+    # unmerged file (planned labels) replaces the row an earlier merge relabelled (#1465)
+    fresh_default = {setting(r) for r in new if left_to_default(r)}
     kept, replaced = [], 0
     for r in old:
-        if r.get("metric") in SPEED and key(r) in fresh:
+        if r.get("metric") in SPEED and (key(r) in fresh or (left_to_default(r) and setting(r) in fresh_default)):
             replaced += 1
             continue
         kept.append(r)
