@@ -177,24 +177,11 @@ std::string numerical_failure_context(const ninferno::LoadSummary& load) {
     throw ApiException(std::move(error));
 }
 
-// A media URL the server does not fetch (--remote-media): refused before anything is asked of
-// the network, with what to send instead and how the operator turns fetching on.
-[[noreturn]] void throw_remote_media_disabled(const ServeOptions& options) {
-    ApiError error;
-    error.status  = 400;
-    error.param   = "messages";
-    error.code    = "remote_media_disabled";
-    error.message = remote_media_disabled_message(options);
-    throw ApiException(std::move(error));
-}
-
 ninferno::OwnedMedia acquire_media(const ContentPart& part, Clock::time_point deadline,
                                    const std::function<bool()>& is_cancelled,
                                    std::size_t& remaining_bytes, const ServeOptions& options) {
+    require_remote_media_allowed(part, options);
     const bool allow_remote = remote_media_enabled(options);
-    if (part.source.kind == ninferno::product::media_acquire::SourceKind::Url && !allow_remote) {
-        throw_remote_media_disabled(options);
-    }
     if (remaining_bytes == 0) {
         throw_media_error(ninferno::product::media_acquire::Error(
             ninferno::product::media_acquire::ErrorKind::BudgetExceeded,
@@ -393,6 +380,21 @@ product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
             .tokens   = memory.kv_capacity,
             .context  = static_cast<std::uint32_t>(memory.max_context),
             .survival = memory.plan.chosen.survival};
+}
+
+void require_remote_media_allowed(const ContentPart& part, const ServeOptions& options) {
+    if (part.source.kind != ninferno::product::media_acquire::SourceKind::Url ||
+        remote_media_enabled(options)) {
+        return;
+    }
+    // Refused before anything is asked of the network, saying what to send instead and how the
+    // operator turns fetching on.
+    ApiError error;
+    error.status  = 400;
+    error.param   = "messages";
+    error.code    = "remote_media_disabled";
+    error.message = remote_media_disabled_message(options);
+    throw ApiException(std::move(error));
 }
 
 ninferno::EngineOptions engine_options_of(const ServeOptions& options) {

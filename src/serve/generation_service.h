@@ -216,6 +216,12 @@ struct PreparedRequest {
 // plan without the weights (serve/plan_offline.h) both build from.
 [[nodiscard]] ninferno::EngineOptions engine_options_of(const ServeOptions& options);
 
+// The --remote-media gate every acquired media part passes (images, videos, PDF documents): a
+// part named by an http(s) URL on a server that does not fetch them (remote_media_enabled false)
+// is an ApiException, HTTP 400 remote_media_disabled, before anything is asked of the network;
+// inline data passes.
+void require_remote_media_allowed(const ContentPart& part, const ServeOptions& options);
+
 // The --plan dry run of a server's options: the plan ladder of the Engine it would build first
 // (with the speculation --spec auto chooses, or as asked) and the rung the free memory picks now.
 struct ServePlan {
