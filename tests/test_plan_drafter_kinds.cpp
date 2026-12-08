@@ -387,17 +387,24 @@ void test_head_resolution() {
               base->source.find("unsloth/Qwen3.8-27B-GGUF") != std::string::npos,
           "the base model's sibling pair answers for its MTP (" +
               (base ? base->source : std::string("none")) + ")");
-    // Another revision of the repository: no sibling (another commit may hold other weights); a
-    // group of other models at most, which the head's own resolution does not take.
+    // Another revision of the repository is the same model (DECISIONS 116): the siblings measured
+    // at its other commit answer, said so.
     const auto other_commit =
         at("unsloth/Qwen3.8-27B-GGUF@0000000000000000000000000000000000000000", {"mtp"});
-    check(!other_commit || other_commit->step == spec::PairStep::Group,
-          "another revision: no sibling, a group at most");
-    // A fine-tune's repository is not the base model's: never its sibling.
+    check(other_commit && other_commit->step == spec::PairStep::Sibling &&
+              other_commit->source.find("unsloth/Qwen3.8-27B-GGUF") != std::string::npos &&
+              other_commit->source.find("at the repository's commit") != std::string::npos,
+          "another revision: the repository's siblings, said so (" +
+              (other_commit ? other_commit->source : std::string("none")) + ")");
+    // A fine-tune's repository is not the base model's: never its sibling (its own repository's
+    // measurements at most).
     const auto fine_tune =
         at("mradermacher/Qwen3.8-27B-Uncensored-GGUF@" + kQwen27bCommit, {"mtp"});
-    check(!fine_tune || fine_tune->step == spec::PairStep::Group,
-          "a fine-tune's pair is no sibling of the base model");
+    check(!fine_tune || fine_tune->step == spec::PairStep::Group ||
+              (fine_tune->step == spec::PairStep::Sibling &&
+               fine_tune->source.find("unsloth/Qwen3.8-27B-GGUF") == std::string::npos),
+          "a fine-tune's pair is no sibling of the base model (" +
+              (fine_tune ? fine_tune->source : std::string("none")) + ")");
     // A kind no pair drafts with: nothing.
     check(!at("unsloth/Qwen3.8-27B-GGUF@" + kQwen27bCommit, {"eagle"}), "no pair: nothing");
 }

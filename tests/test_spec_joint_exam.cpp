@@ -23,6 +23,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -63,6 +64,10 @@ constexpr Known kKnown[] = {
     {"l2080 Q4_K_M C1 pick",
      "the tokens a round of the lab's section mix rise slower with depth than the chat's (the "
      "audit's item 4): mtp:3 priced first, mtp:4 4 % faster"},
+    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C8 load",
+     "the joint verify of 24-32 rows (8 x (k + 1)) priced as whole 8-token tiles x the small-T "
+     "eta: on Turing those rounds are dearer than priced, so mtp:2 (24 rows) runs at C8 where the "
+     "sweep's table ran mtp:3 (571 against 583 tok/s): step 2 of #1471, the numerator past 8 rows"},
 };
 int known_open = 0;
 
@@ -228,6 +233,80 @@ int main() {
             ++pick_cells;
         }
     }
+    // The automatic choice's cells (load_rows): at each C of a sweep the configuration the priced
+    // load table runs (its depth at C, at most the choice's own; 0 plain rows) is no slower than
+    // what the sweep's build ran there (its own table, logged), within 2 %. A cell the new table
+    // runs as the old one keeps the old rate (plain rows in a speculative server are not a plain
+    // server's); one it runs otherwise is the forced configuration's rate in the sweep, or not
+    // judged where the sweep forced no such configuration.
+    int load_cells = 0;
+    for (const auto& row : exam.at("load_rows")) {
+        const std::string host  = row.at("host");
+        const auto& model       = row.at("model");
+        const std::string name  = host + " " + model.at("repo").get<std::string>() + " " +
+                                 model.at("quant").get<std::string>();
+        const auto pci = static_cast<std::uint32_t>(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
+        const sp::GpuKey gpu = key_of_board(pci);
+        // A card whose rates the facts do not know (Volta: no small-T eta) is priced by nothing
+        // here; its start takes its class's measured table (product attach_class_load), which no
+        // price moves.
+        if (!sp::card_rates(gpu).known()) {
+            std::cout << name << ": no rates for this card, its class's measured table answers\n";
+            continue;
+        }
+        const auto choice = sp::pair_choice(
+            registry.pairs(), model.at("weights").get<std::string>(), model.at("engine").get<std::string>(),
+            model.at("kinds").get<std::vector<std::string>>(), sp::label_bits(model.at("quant").get<std::string>()),
+            sp::gpu_generation(gpu), {}, {},
+            ninferno::HubRevision{model.at("repo"), model.at("commit")}.id(), &gpu);
+        expect(choice.has_value(), name + ": the registry prices it");
+        if (!choice) { continue; }
+        sp::Profile profile = choice->profile;
+        if (choice->facts) { sp::price_load(profile, *choice->facts, sp::card_rates(gpu), nullptr); }
+        const auto old_table = sp::parse_load(row.at("auto_table").get<std::string>());
+        // The depth a table runs at C streams (the last bound at or below C; one request: the
+        // choice's own) and the configuration that is.
+        const auto depth_at = [](const std::vector<sp::LoadBound>& table, int streams, int own) {
+            int depth = own;
+            for (const auto& b : table) {
+                if (streams >= 2 && b.lanes <= streams) { depth = b.depth; }
+            }
+            return std::min(depth, own);
+        };
+        std::cout << name << ": table " << sp::load_label(profile.load) << " (the sweep's "
+                  << row.at("auto_table").get<std::string>() << ")\n";
+        for (const auto& [c, rates] : row.at("rates").items()) {
+            const int streams = std::stoi(c);
+            if (!rates.contains("auto") || !row.at("auto_served").contains(c)) { continue; }
+            const auto old_choice = sp::SpecConfig::parse(row.at("auto_served").at(c).get<std::string>());
+            const auto new_choice = profile.overall.config;
+            const int old_depth   = old_choice.enabled() ? depth_at(old_table, streams, old_choice.k) : 0;
+            const int new_depth   = new_choice.enabled() ? depth_at(profile.load, streams, new_choice.k) : 0;
+            const auto label_of = [](sp::SpecConfig c, int depth) {
+                if (depth == 0) { return std::string("plain"); }
+                c.k = depth;
+                return std::string(sp::mode_name(c.mode)) + ":" + std::to_string(depth);
+            };
+            const std::string old_run = label_of(old_choice, old_depth);
+            const std::string new_run = label_of(new_choice, new_depth);
+            const double old_rate     = rates.at("auto");
+            std::optional<double> new_rate;
+            if (new_run == old_run && old_choice.mode == new_choice.mode) {
+                new_rate = old_rate;
+            } else if (rates.contains(new_run)) {
+                new_rate = rates.at(new_run).get<double>();
+            }
+            std::printf("   C%d: the sweep ran %s at %.1f, the price runs %s at %s\n", streams,
+                        old_run.c_str(), old_rate, new_run.c_str(),
+                        new_rate ? std::to_string(*new_rate).c_str() : "(not forced in the sweep)");
+            if (!new_rate) { continue; }
+            check(*new_rate >= 0.98 * old_rate, name + " C" + c + " load",
+                  name + " C" + c + ": the priced table's " + new_run + " no slower than the sweep's " +
+                      old_run);
+            ++load_cells;
+        }
+    }
+    expect(load_cells >= 10, "the automatic choice's cells judged: " + std::to_string(load_cells));
     expect(r1_cells >= 20 && joint_cells >= 10 && pick_cells >= 14,
            "the exam covers the stands' cells (" + std::to_string(r1_cells) + " R_1, " +
                std::to_string(joint_cells) + " R_1 / R_C, " + std::to_string(pick_cells) + " picks)");

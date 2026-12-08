@@ -28,6 +28,9 @@ class JointExamFixture(unittest.TestCase):
         rows = [joint_exam.exam_row(json.loads(p.read_text(encoding="utf-8")))
                 for p in sorted(FIXTURES.glob("lx_*.json"))]
         self.assertEqual(committed["rows"], json.loads(json.dumps(rows)))
+        load_rows = [joint_exam.load_row(json.loads(p.read_text(encoding="utf-8")))
+                     for p in sorted(FIXTURES.glob("load_*.json"))]
+        self.assertEqual(committed["load_rows"], json.loads(json.dumps(load_rows)))
 
     def test_tail_rounds(self) -> None:
         self.assertEqual(joint_exam.rounds_of(3), [3, 3, 3, 3, 3, 3, 2])

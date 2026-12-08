@@ -11,6 +11,10 @@ tests/fixtures/spec_load/lx_<host>_<model>.json: the aggregate tok/s of each con
 and from the logs each run's first block (C = 1, the 16-token warm-ups split them) as tokens a
 round E = (accepted + rounds) / rounds and decode tok/s a request (token-weighted).
 
+It also writes tests/fixtures/spec_load/load_<host>_<model>.json from LOAD_SWEEPS: sweeps of the
+automatic choice (`auto`, with the load table its server logged) beside forced configurations at
+C streams, the cells a price change must not make slower than the table the sweep's build ran.
+
 Without --build it reads those fixtures and writes tests/fixtures/spec_load/joint_exam.json, the
 measured side of tests/test_spec_joint_exam.cpp:
   - per configuration the one-request gain g1 (its rate over plain decode's at C = 1) and, where
@@ -50,6 +54,9 @@ Q4 = {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "commit": "252c8a4e6592fd0e6e9a603f0
       "quant": "UD-IQ1_S", "engine": "qwen4", "kinds": ["mtp"],
       "weights": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4,"
                  "4356054864a5999aabbf931e13198f0c05bc3e9a65f95ab625caa412a2ce25ee"}
+# Qwen3.5-9B Q4_K_M with z-lab's DFlash drafter (the registry's pairs of its revision).
+Q9D = {"repo": "unsloth/Qwen3.5-9B-GGUF", "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
+       "quant": "Q4_K_M", "engine": "qwen3_5", "kinds": ["dflash"]}
 # (host, its board's PCI product id, model, model's name in the fixture, lx file, log prefix)
 SWEEPS = [
     ("l5090", "0x2B85", Q9, "q9b", "pr1471_l5090.txt", "l5090_"),
@@ -60,6 +67,20 @@ SWEEPS = [
     ("l4070s", "0x2705", Q9, "q9b", "pr1471_l4070s.txt", "l4070s_"),
     ("l2080", "0x1E07", Q9, "q9b", "pr1471_l2080.txt", "l2080_lx_pr1471_"),
     ("l4070", "0x2782", Q4, "q4iq1", "pr1471q4_l4070.txt", "l4070_lx_pr1471q4_"),
+]
+# The automatic choice's cells (host, board, model, name, lx file): what `auto` ran at each C, its
+# load table, and the forced configurations beside it.
+#   l2080 q9dflash16k: RTX 2080 Ti, 16K, branch E1 auto dflash:7 at C8 348 tok/s, dflash:3 422, plain 407;
+#   l2080 q9mtp:       RTX 2080 Ti, 32K, branch E1 auto mtp:3+head at C8 581, mtp:3 627;
+#   l2080 q9mtp_rc:    the same on the RC (the #1471 sweep: every depth 2..5 forced);
+#   lgv100 q9dflash:   Quadro GV100, 32K, RC auto dflash:7 at C8 307, plain 359;
+#   l4070 q4iq1c16:    RTX 4070 Ti, Qwen4 UD-IQ1_S 16K, branch E1 auto at C4 421, mtp:3 556.
+LOAD_SWEEPS = [
+    ("l2080", "0x1E07", Q9D, "q9dflash16k", "e1q9c16k_l2080.e1"),
+    ("l2080", "0x1E07", Q9, "q9mtp", "e1turrc_l2080.e1"),
+    ("l2080", "0x1E07", Q9, "q9mtp_rc", "pr1471_l2080.txt"),
+    ("lgv100", "0x1DBA", Q9D, "q9dflash", "pr1471d_lgv100.txt"),
+    ("l4070", "0x2782", Q4, "q4iq1c16", "e1q4c16_l4070.e1"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
@@ -79,6 +100,15 @@ def parse_lx(path):
         if m and cfg:
             out.setdefault(cfg, {}).setdefault(m.group(1), []).append(float(m.group(2)))
     return out, sha
+
+
+def auto_table(path):
+    """The load table the sweep's `auto` server logged ("load bounds 2:3,3:7,4:3,7:0"); "" none."""
+    for line in open(path, encoding="utf-8", errors="replace"):
+        m = re.search(r"load bounds (\S+) ", line)
+        if m:
+            return m.group(1)
+    return ""
 
 
 def first_block(path):
@@ -139,6 +169,27 @@ def build(lxdir, logdirs):
         out = FIXTURES / f"lx_{host}_{name}.json"
         out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         print(f"{out.relative_to(ROOT)}: {len(speeds)} configurations, {sum(map(len, logs.values()))} logs")
+    for host, board, model, name, lx in LOAD_SWEEPS:
+        speeds, sha = parse_lx(os.path.join(lxdir, lx))
+        model = dict(model)
+        if "weights" not in model:
+            at = f'{model["repo"]}@{model["commit"]} {model["quant"]}'
+            model["weights"] = next(p["target"] for p in registry["pairs"] if p["target_repo"] == at)
+        served = {}  # what `auto` reported it served at each C (its choice's label)
+        cfg = None
+        for line in open(os.path.join(lxdir, lx), encoding="utf-8", errors="replace"):
+            m = re.match(r"== (\S+) ", line)
+            if m:
+                cfg = m.group(1)
+            m = re.match(r"\s+C (\d+) [\d.]+ (\S+)", line)
+            if m and cfg == "auto":
+                served[m.group(1)] = m.group(2)
+        doc = {"host": host, "board": board, "build": sha, "lx": lx, "model": model,
+               "auto_table": auto_table(os.path.join(lxdir, lx)), "auto_served": served,
+               "speeds": speeds}
+        out = FIXTURES / f"load_{host}_{name}.json"
+        out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        print(f"{out.relative_to(ROOT)}: {len(speeds)} configurations, auto table {doc['auto_table']}")
 
 
 def rounds_of(C):
@@ -187,12 +238,25 @@ def exam_row(doc):
             "plain_rate": {str(C): round(v, 3) for C, v in sorted(plain.items())}, "configs": configs}
 
 
+def load_row(doc):
+    """The mean tok/s of each configuration at each C (`auto` beside the forced ones): the cells
+    compare configurations on one sweep, whose tail every configuration shares."""
+    rates = {}
+    for cfg, by in doc["speeds"].items():
+        for C, v in by.items():
+            rates.setdefault(C, {})[cfg] = round(statistics.mean(v), 3)
+    return {"host": doc["host"], "board": doc["board"], "build": doc["build"], "model": doc["model"],
+            "auto_table": doc["auto_table"], "auto_served": doc["auto_served"], "rates": rates}
+
+
 def exam():
     rows = [exam_row(json.loads(p.read_text(encoding="utf-8")))
             for p in sorted(FIXTURES.glob("lx_*.json"))]
+    load_rows = [load_row(json.loads(p.read_text(encoding="utf-8")))
+                 for p in sorted(FIXTURES.glob("load_*.json"))]
     out = FIXTURES / "joint_exam.json"
-    doc = {"note": "generated by tools/fits/round_cost/joint_exam.py from tests/fixtures/spec_load/lx_*.json; "
-                   "do not edit", "rows": rows}
+    doc = {"note": "generated by tools/fits/round_cost/joint_exam.py from tests/fixtures/spec_load/lx_*.json "
+                   "and load_*.json; do not edit", "rows": rows, "load_rows": load_rows}
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     for r in rows:
         print(f'{r["host"]:7s} {r["model"]["quant"]:9s} ' + "  ".join(
