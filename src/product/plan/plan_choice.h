@@ -67,8 +67,9 @@ struct DrafterAxis {
     std::vector<ServedSpeculation> served;
     std::size_t default_drafter = 0; // the default above (0: plain)
     std::size_t profile_drafter = 0; // the subject's own served choice (0: plain)
-    // The default was ranked by the load price (every option priced, two streams or more): the
-    // worth weighs plain decode against it only (choice::ModelFacts::drafter_by_load).
+    // The default was ranked by the load price (every option priced, two streams or more): where
+    // the worth decides, it decides plain decode against drafting, and the load price among the
+    // drafters that beat plain decode (choice::ModelFacts::drafter_load_price).
     bool by_load = false;
     // Each option's load_price at `concurrency` (nullopt: not priced), beside `options`.
     std::vector<std::optional<double>> load_price;

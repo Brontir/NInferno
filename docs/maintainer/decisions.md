@@ -4054,10 +4054,14 @@ the oracle sweeps (short_chat_20req, forward and reversed pass, 32K x 8 unless n
   the depth the option's own served table runs there, that depth's one-request gain over every
   section (the pool rule's basis) times R_1 / R_C. This holds where every option is priced at every
   load; else the profile's own drafter stays, as it does where no option is strictly faster. Where
-  the worth decides the axis (a generation with a reference card) it weighs plain decode against
-  that default only: the worth prices a drafter at the asked streams alone, and two rules for one
-  axis would disagree (the RTX 5090's Qwen3.5-9B-MTP flipped to dflash:7+head by the worth at C8
-  while it priced lower over the loads). The others are listed `lower_over_loads`. At one
+  the worth decides the axis (a generation with a reference card) it decides plain decode against
+  drafting, its memory and context priced, and among the drafters that beat plain decode by worth
+  the load price decides: the worth prices a drafter at the asked streams alone, and two rules for
+  one choice of drafter would disagree (the RTX 5090's Qwen3.5-9B-MTP flipped to dflash:7+head by
+  the worth at C8 while it priced lower over the loads). A first form let the worth weigh plain
+  decode against the load price's first drafter only: AxionML Qwen3.5-9B-NVFP4 on the RTX 4070,
+  5070 Ti and 5080 then decoded plainly where the worth kept mtp:2 (its DFlash lost to plain
+  decode on memory). The others are listed `lower_over_loads`. At one
   stream the profile's one-request choice stands: it is the measurement there, and the price over
   every section would undo it (RTX 3090 9B-MTP: x2.21 for mtp:4+head against x2.18 for
   dflash:7+head over every section, while dflash:7 measured 330 against 312).

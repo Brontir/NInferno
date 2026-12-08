@@ -2567,6 +2567,33 @@ void weighs_the_drafters(const json& fixture) {
         }
     }
     check(lost == 2, "plain and MTP explained beside DFlash");
+    // Each drafter's price over the server's loads (DECISIONS 115): the worth decides plain decode
+    // against drafting, and among the drafters that beat plain decode the load price decides. Both
+    // beat plain here; MTP prices higher over the loads, so MTP, DFlash said lower over the loads.
+    // At two streams plain decode beats both by worth: the load price brings no drafter back.
+    {
+        Bench loads                    = b;
+        loads.model.drafter_load_price = {2.0, 1.5};
+        const ch::Choice by_load = ch::choose(loads.model, loads.card, loads.quants[0], allowed, {},
+                                              task, oracle_with(40e9), open);
+        check(by_load.chosen && chosen(by_load).candidate.drafter == 1 &&
+                  by_load.drafter_by_load_out == std::vector<std::size_t>{2},
+              "both drafters beat plain decode: the load price's first, MTP");
+        bool said = false;
+        for (const ch::Alternative& a : ch::explain(by_load)) {
+            if (a.axis == ch::Axis::Drafter && a.value == "dflash:7") {
+                said = a.why_code == "lower_over_loads";
+            }
+        }
+        check(said, "DFlash explained: lower over the loads");
+        ch::Task pair_task       = task;
+        pair_task.concurrency    = 2;
+        const ch::Choice plainly = ch::choose(loads.model, loads.card, loads.quants[0], allowed, {},
+                                              pair_task, oracle_with(40e9), open);
+        check(plainly.chosen && chosen(plainly).candidate.drafter == 0 &&
+                  plainly.drafter_by_load_out.empty(),
+              "plain decode beats both by worth: the load price brings no drafter back");
+    }
     // The largest quantization's weights leave room for MTP's 0.2 GB but not DFlash's 2.4 GB at 32K:
     // MTP, and DFlash explained with its gain.
     std::size_t largest = 0;

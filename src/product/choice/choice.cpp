@@ -2677,19 +2677,10 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     const auto weighable              = [&](std::size_t d) {
         return d == 0 || model.drafters[d - 1].measured_at(streams);
     };
-    // Where the load price ranked the drafters (ModelFacts::drafter_by_load), the worth weighs
-    // plain decode against the default only: the others lost over the server's loads.
-    const auto ranked_out = [&](std::size_t d) {
-        return model.drafter_by_load && !pins.drafter && d != 0 && d != default_drafter;
-    };
     // ... and only where something besides the profile's own choice is left to weigh.
     bool other_weighable = false;
     for (std::size_t d = 0; d <= model.drafters.size(); ++d) {
-        other_weighable =
-            other_weighable || (d != default_drafter && weighable(d) && !ranked_out(d));
-    }
-    for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
-        if (ranked_out(d)) { out.drafter_by_load_out.push_back(d); }
+        other_weighable = other_weighable || (d != default_drafter && weighable(d));
     }
     out.drafter_by_worth = out.by_worth && !pins.drafter && other_weighable &&
                            default_drafter <= model.drafters.size() && weighable(default_drafter);
@@ -2714,8 +2705,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     const auto eligible = [&](const Scored& s) {
         const bool chunk_ok   = out.chunk_by_speed || s.candidate.chunk == default_chunk;
         const bool drafter_ok = s.candidate.drafter == default_drafter ||
-                                (out.drafter_by_worth && weighable(s.candidate.drafter) &&
-                                 !ranked_out(s.candidate.drafter));
+                                (out.drafter_by_worth && weighable(s.candidate.drafter));
         return chunk_ok && drafter_ok &&
                (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv) &&
                (out.activations_by_worth || s.candidate.activations == default_activations);
@@ -2750,6 +2740,39 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             if (!eligible(s) || !held_of(s).holds(context)) { continue; }
             holding.push_back(i);
             if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
+        }
+        // Among the drafters that beat plain decode here by worth (its memory priced), the one
+        // the load price ranks first (ModelFacts::drafter_load_price, DECISIONS 115): the worth
+        // prices a drafter at the task's streams alone, the server runs every load up to them.
+        if (chosen && out.drafter_by_worth && out.scored[*chosen].candidate.drafter != 0 &&
+            model.drafter_load_price.size() == model.drafters.size()) {
+            std::optional<std::size_t> plain_best;
+            std::vector<std::optional<std::size_t>> best_of(model.drafters.size() + 1);
+            for (const std::size_t i : holding) {
+                auto& best = best_of[out.scored[i].candidate.drafter];
+                if (!best || better(out.scored[i], i, out.scored[*best], *best)) { best = i; }
+            }
+            plain_best       = best_of[0];
+            std::size_t pick = out.scored[*chosen].candidate.drafter;
+            for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+                const bool beats_plain =
+                    best_of[d] && (!plain_best || better(out.scored[*best_of[d]], *best_of[d],
+                                                         out.scored[*plain_best], *plain_best));
+                if (beats_plain &&
+                    model.drafter_load_price[d - 1] > model.drafter_load_price[pick - 1]) {
+                    pick = d;
+                }
+            }
+            for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+                if (d != pick && best_of[d]) { out.drafter_by_load_out.push_back(d); }
+            }
+            if (pick != out.scored[*chosen].candidate.drafter) {
+                chosen = best_of[pick];
+                std::erase_if(holding, [&](std::size_t i) {
+                    const std::size_t d = out.scored[i].candidate.drafter;
+                    return d != 0 && d != pick;
+                });
+            }
         }
         if (chosen) {
             const std::size_t best = *chosen;

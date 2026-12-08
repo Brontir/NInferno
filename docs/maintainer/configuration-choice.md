@@ -266,9 +266,10 @@ the axis. The axis's default (what stands where the worth does not decide it) is
 drafter at one stream; at two streams or more it is the drafter whose price over the server's
 loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ... and C streams with
 every request held, each option at its own served table; DECISIONS 115, #1412), where every option
-is priced at every load. The worth then weighs plain decode against that default only: the other
-drafters lost over the loads (`why_code` `lower_over_loads`). The profile's own stays where an
-option is not priced and where none is strictly faster.
+is priced at every load. Where the worth decides the axis, it decides plain decode against
+drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
+decides (`why_code` `lower_over_loads` for the others). The profile's own stays where an option is
+not priced and where none is strictly faster.
 
 Where the chosen configuration does not fit at the start (a DFlash drafter's workspace, a deeper
 round's graphs), the server, the CLI and the plan without the weights take one order
@@ -302,7 +303,7 @@ own context, decode and prefill speed, KLD, worth, and why it lost:
 | `tie_order` | the same in every respect; the listing's order |
 | `default` | a gate is closed: the family's default (or the default chunk, the profile's drafter) stands |
 | `unmeasured` | a drafter's gain is not measured on this card: the speculation profile's choice stands |
-| `lower_over_loads` | another drafter prices higher over the loads the server runs (1, 2, 4, ... and C streams, DECISIONS 115): the worth weighs plain decode against that one only |
+| `lower_over_loads` | it beats plain decode by worth, and another drafter that does prices higher over the loads the server runs (1, 2, 4, ... and C streams, DECISIONS 115) |
 | `coupled` | a ring or state value: it follows the KV codec and the activations |
 
 A caller re-runs `choose` with another task (context, streams, request shape) to show what an input

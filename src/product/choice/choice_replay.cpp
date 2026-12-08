@@ -326,7 +326,7 @@ json model_json(const ModelFacts& m) {
         {"recurrent_state_elements", m.recurrent_state_elements},
         {"drafters", std::move(drafters)},
         {"default_drafter", m.default_drafter},
-        {"drafter_by_load", m.drafter_by_load},
+        {"drafter_load_price", m.drafter_load_price},
         {"moe_route_unqueried", m.moe_route_unqueried},
     };
 }
@@ -402,7 +402,9 @@ ModelFacts model_of(const json& j) {
     }
     read(m.default_drafter, j.at("default_drafter"));
     // Records before DECISIONS 115 carry none: the drafters were weighed among themselves.
-    if (j.contains("drafter_by_load")) { read(m.drafter_by_load, j.at("drafter_by_load")); }
+    if (j.contains("drafter_load_price")) {
+        read(m.drafter_load_price, j.at("drafter_load_price"));
+    }
     read(m.moe_route_unqueried, j.at("moe_route_unqueried"));
     m.prefill_routes = prefill_fn(j.at("prefill_routes"));
     m.moe_routes     = moe_fn(j.at("moe_routes"));

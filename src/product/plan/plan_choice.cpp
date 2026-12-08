@@ -619,7 +619,9 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     }
     model.drafters       = axis.options;
     model.default_drafter = axis.default_drafter;
-    model.drafter_by_load  = axis.by_load;
+    if (axis.by_load) {
+        for (const auto& price : axis.load_price) { model.drafter_load_price.push_back(*price); }
+    }
     const EngineOptions& o = inputs.options;
     if (pins.kv) { p.kv = o.kv_cache; }
     if (pins.activations) { p.activations = o.activations; }
