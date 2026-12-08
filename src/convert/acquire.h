@@ -79,6 +79,11 @@ struct DrafterAction {
 // The decision for a complete artifact, a pure function of the start's `mode`, whether the model
 // is a GGUF (with the download gone: what the manifest records, else what the artifact says),
 // whether its download is still there, the manifest, and whether the caller named the components.
+// `state` as a start that may download drafters (`drafter_downloads`) reads it: a drafter skipped
+// with --drafter-download off counts as failed (a bundle's as a failed bundle drafter); a start
+// that may not keeps it as it is.
+[[nodiscard]] ManifestState with_download_policy(ManifestState state, bool drafter_downloads);
+
 [[nodiscard]] DrafterAction decide_drafters(Drafters mode, bool gguf, bool download_present,
                                             const ManifestState& manifest, bool components_given);
 
@@ -96,6 +101,9 @@ struct AcquireOptions {
     // its chat_template.jinja resource, since a conversion needs one; that is a content option.
     std::filesystem::path chat_template;
     Drafters drafters     = Drafters::Default;
+    // False (ninferno-serve --drafter-download off): no separate drafter is downloaded
+    // (AttachOptions::download); the target's own MTP layers are kept as without it.
+    bool drafter_downloads = true;
     // Under Drafters::Require, what required them: "--with-drafters" (empty means that) or the
     // backend the user selected ("--spec dflash"). The error names it.
     std::string required_by;

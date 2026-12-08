@@ -9,7 +9,8 @@
 // stderr, exit 1. With QUANT --list, prints list_quants(SPEC) instead: [{"quant", "format",
 // "bytes", "mtp_bytes", "drafter", "files"}]. With QUANT --holds or --holds-vision (BYTES the
 // quantization, CACHE a snapshot directory), prints whether snapshot_holds_model() finds the model
-// there (with its Vision projector).
+// there (with its Vision projector). With QUANT --commit or --commit-fresh (BYTES ignored), prints
+// current_commit(SPEC): the kept answer of a branch, or (fresh) the hub's own.
 #include "convert/fetch.h"
 
 #include <nlohmann/json.hpp>
@@ -61,6 +62,12 @@ int main(int argc, char** argv) {
                 argv[1], options, quants, std::stoull(argv[3]), hidden, vocab, tied, &ties);
             for (const auto& q : ties) { out[q + "#tied"] = true; }
             std::printf("%s\n", out.dump().c_str());
+            return 0;
+        }
+        if (std::string(argv[2]) == "--commit" || std::string(argv[2]) == "--commit-fresh") {
+            const auto commit = ninferno::convert::current_commit(
+                argv[1], options, std::string(argv[2]) == "--commit-fresh");
+            std::printf("%s\n", commit.value_or("").c_str());
             return 0;
         }
         if (std::string(argv[2]) == "--holds" || std::string(argv[2]) == "--holds-vision") {

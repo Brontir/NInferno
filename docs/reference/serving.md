@@ -47,13 +47,24 @@ published; `--recipe NAME`, or `--quant LABEL` for a GGUF, names another) into
 declares are converted with it. Later starts reuse the result. Nothing else on the machine is
 searched.
 
-- `$HF_TOKEN` authorizes gated and private models.
+- `$HF_TOKEN` authorizes gated and private models; it is sent only to the hub.
 - `HF_HUB_OFFLINE=1` uses the cache only.
+- A branch or tag's commit and files and its model card (the hub's API) are kept in
+  `<cache>/.ninferno-revisions/`
+  for a day (`NINFERNO_HUB_REVISION_TTL` seconds; `0` keeps none): a start within it asks nothing.
+  An older answer is asked again with 3 s to connect and start answering, and stays in use (one
+  `hub | ...` line, then no wait for an hour) when the hub is slow or unreachable; a refusal
+  (401, 404) is never covered by it. A commit's answer is kept for good. `--refetch` and
+  ninferno-ui's moved-branch check ask the hub past a kept answer.
 - The served model id is the hub id.
 - `--prepare-only` fetches and converts, then exits (no GPU).
 - A GGUF hub model's separate drafters (a separate download: Gemma 4's assistant, a Qwen DFlash
-  drafter) are an axis of the configuration choice: a start attaches them when the choice on this
-  GPU drafts with one (the plan before the download), and not otherwise. `--with-drafters` always
+  drafter) are an axis of the configuration choice: a start attaches them when the speculation on
+  this GPU rests on one (the plan before the download): the choice drafts with it, or the profile
+  measured for this card was tuned with it attached (#1462); not otherwise. The `drafters | ...`
+  line names that speculation and its measured speed-up, and the attach logs the drafter's
+  repository and size before the download. `--drafter-download off` downloads none (a checkpoint's
+  included), recorded in the manifest so that a later start that may download fetches it. `--with-drafters` always
   attaches them, and so does `--spec dflash` or `dflash2`; both require every drafter: one that
   cannot be fetched, converted or attached (offline with no copy in the cache, say) stops the
   start. When only the choice drafts, such a drafter is a `WARN` line instead. It names the
@@ -929,6 +940,10 @@ request may carry only one of them.
 
 - Malformed protocol values return field-specific HTTP 400 errors.
 - Invalid media sources, bytes, or decoded content use `invalid_media`.
+- A media URL on a server that does not fetch them (`--remote-media off`, or `auto` with the server
+  listening beyond loopback) is a 400 `remote_media_disabled`, before anything is asked of the
+  network; the message says to send the media inline as a `data:` URI or start with
+  `--remote-media on`.
 - A media URL that is itself wrong (a host that does not exist, an HTTP 4xx answer, a redirect
   without a location or past the limit) is a 400 `invalid_media_url`. A remote server that cannot be
   reached or answers 5xx is a 502 `media_fetch_failed`. A fetch that runs out of time is a 504
@@ -1889,7 +1904,8 @@ contract.
 | `--plan-device NAME` | with `--plan --no-load`: plan for a named board of the PCI-ID table (`"RTX 4090"`, `0x2684`, then `,headless`/`,display`, `,linux`/`,wddm`) instead of the CUDA device | the CUDA device |
 | `--plan-idle` | with `--plan --no-load`: plan the idle card, and put what a start right now would get at the free memory beside it (`now`); ninferno-ui plans a model converted here this way. The exit code then says whether the idle card fits (0) or not (2); `now.fits_now` says whether a start right now would | the free memory now |
 | `--plan-free-now BYTES` | with `--plan --no-load --plan-idle`: the card's free memory as the caller reads it (NVML), for `now` where serve cannot read it itself: a card too busy to open a context still names its board. ninferno-ui passes it. Refused without `--plan-idle` or with `--plan-device` | none (serve's own reading) |
-| `--with-drafters` | always attach the drafters of a GGUF hub model (a separate download), and fail the start when one cannot be had | attached when the choice drafts with one |
+| `--with-drafters` | always attach the drafters of a GGUF hub model (a separate download), and fail the start when one cannot be had | attached when the speculation rests on one |
+| `--drafter-download auto\|off` | `off`: never download a separate drafter (the model's own MTP layers still draft); refused with `--with-drafters` or `--spec dflash`/`dflash2` without `--drafter` | `auto` |
 | `--model-id ID` | override the public OpenAI model alias | the artifact's `metadata.name`, else its file name; a Hugging Face id when serving one |
 | `--chat-template FILE` | local Jinja chat template | the artifact's |
 | `--device N\|pci:BUSID\|GPU-UUID` | the GPU: N counts GPUs in PCI bus order, as nvidia-smi does (0 first); `pci:0000:01:00.0` or `GPU-<uuid>` (`nvidia-smi -L`) names one board. | `0` |
@@ -1903,6 +1919,7 @@ contract.
 | `--api-key KEY` | required bearer or `x-api-key` value | unset |
 | `--api-key-file PATH` | the same key read from a file (one line) | unset; `NINFERNO_API_KEY` when neither is given |
 | `--cors` | permissive browser CORS headers | off |
+| `--remote-media auto\|on\|off` | whether http(s) media URLs in requests (images, videos, PDF documents) are fetched, never from private or loopback addresses; `auto` fetches only while `--host` is loopback (it sees only that address: behind a proxy or tunnel to a loopback server, pass `off`; ninferno-ui does when it listens beyond loopback). A URL not fetched is HTTP 400 `remote_media_disabled`; the start logs one `remote media \| ...` line | `auto` |
 | `--max-request-mib N` | body-size limit before JSON parsing (a body nesting arrays and objects deeper than 128 levels is refused with HTTP 400) | `384` |
 | `--request-body-min-kib-per-sec N` | a request body must grow by at least N KiB/s over every 10 seconds, else the read stops with HTTP 408 `request_body_too_slow` and the connection closes; `0` off | `16` |
 | `--max-request-json-values N` | most JSON values (scalars, arrays, objects, object keys) a request body may hold; more is HTTP 400 `request_json_too_large`, stopped while the body is parsed. Each value costs about 100 bytes of memory whatever its text size, so this, not `--max-request-mib`, bounds the parse | `1000000` |
@@ -2829,6 +2846,7 @@ Compatible prefixes are reused for both text and multimodal histories unless the
 |---|---|---|
 | 400 | `vision_disabled` | media or media token count without `--vision` |
 | 400 | `invalid_media`, `invalid_media_url` | bad media bytes/content; bad media URL |
+| 400 | `remote_media_disabled` | a media URL on a server that does not fetch them (`--remote-media`) |
 | 400 | `invalid_prompt` | failure in the normalized prompt contract |
 | 400 | `context_length_exceeded` | expanded prompt beyond `--max-context` |
 | 400 | `media_budget_exceeded` | media preprocessing resource rejection |

@@ -414,6 +414,22 @@ void check_attached_drafters(const DrafterPlan& plan, const AcquireOptions& opti
     require_drafters(plan, options);
 }
 
+ManifestState with_download_policy(ManifestState state, bool drafter_downloads) {
+    // A drafter an earlier start did not download (--drafter-download off) is fetched by one that
+    // may, as a failed one is; of a checkpoint's own declaration, as a failed one of it is too
+    // (only that download plans it again: without it the start says to fetch the model again).
+    if (state.download_skipped && drafter_downloads) {
+        state.failed        = true;
+        state.bundle_failed = state.bundle_failed || state.bundle_planned;
+    }
+    return state;
+}
+
+static ManifestState manifest_state(const AcquireOptions& options, const fs::path& artifact) {
+    if (options.drafters == Drafters::Off) { return {}; }
+    return with_download_policy(read_manifest_state(artifact), options.drafter_downloads);
+}
+
 bool drafters_enabled(Drafters mode, bool gguf) {
     return mode == Drafters::Default ? !gguf : mode != Drafters::Off;
 }
@@ -1067,7 +1083,10 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                 std::optional<std::string> now;
                 bool checked = false;
                 try {
-                    now = current_commit(spec, options.fetch);
+                    // --refetch asks the hub past its kept answer; a plain start takes the kept
+                    // one (a moved branch is noticed within kRevisionTtlSeconds).
+                    now =
+                        current_commit(spec, options.fetch, options.moved_ref == MovedRef::Refetch);
                     if (!now) {
                         // Asked for the new commit: no hub to download it from is an error.
                         if (options.moved_ref == MovedRef::Refetch) {
@@ -1211,8 +1230,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                 // be made again without that download: kept as it is, and a drafter of it that
                 // failed fails --with-drafters.
                 refresh_drafters(options, *kept);
-                const auto state = options.drafters == Drafters::Off ? ManifestState()
-                                                                     : read_manifest_state(*kept);
+                const auto state = manifest_state(options, *kept);
                 auto action = decide_drafters(options.drafters, state.gguf_source, false, state,
                                               options.components_given);
                 std::optional<DrafterTarget> target;
@@ -1250,6 +1268,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                         attach.repository        = options.repository;
                         attach.drafter_artifacts = options.drafter_artifacts;
                         attach.conversion        = convert_options;
+                        attach.download          = options.drafter_downloads;
                         out.drafters = attach_drafters(plan_drafters(*target), *kept, attach);
                         require_drafters(*out.drafters, options);
                     } catch (const std::exception& error) {
@@ -1407,6 +1426,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
     attach.repository            = options.repository;
     attach.drafter_artifacts     = options.drafter_artifacts;
     attach.conversion            = convert_options;
+    attach.download              = options.drafter_downloads;
     // The MTP layers a model carries are part of it: kept unless the caller named the components
     // or asked for no drafters (as ninferno-convert does).
     if (!options.components_given && options.drafters != Drafters::Off) {
@@ -1544,11 +1564,9 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
         }
         if (complete(out.artifact, false)) {
             refresh_drafters(options, out.artifact);
-            const auto action = decide_drafters(options.drafters, gguf, true,
-                                                options.drafters == Drafters::Off
-                                                    ? ManifestState()
-                                                    : read_manifest_state(out.artifact),
-                                                options.components_given);
+            const auto action =
+                decide_drafters(options.drafters, gguf, true, manifest_state(options, out.artifact),
+                                options.components_given);
             if (action.kind == DrafterActionKind::Attach ||
                 action.kind == DrafterActionKind::CompanionsThenAttach) {
                 // A GGUF's, converted before its drafters could be attached, or one failed: its

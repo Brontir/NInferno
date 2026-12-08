@@ -48,6 +48,10 @@ struct PlannedTarget {
     PlanSourceFacts facts;
     bool gguf          = true;  // converted from a GGUF
     bool with_drafters = false; // --with-drafters (a GGUF's separate drafters are attached)
+    // False (ninferno-serve --drafter-download off): no drafter from a repository of its own is
+    // downloaded, so none is planned (a checkpoint's companion and separate drafters included); a
+    // conversion kept here with drafters still carries its own.
+    bool drafter_downloads = true;
     // The weights planned (spec::weights_identity of the listing's digests, "" unknown) and their
     // quantization label: the key of the lab's speculation pairs and the target's bit class.
     std::string weights;
