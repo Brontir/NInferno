@@ -218,6 +218,10 @@ struct AttachOptions {
     // the model's other separate drafters are not asked for (the start's mode would not attach
     // them).
     bool named_only = false;
+    // False (ninferno-serve --drafter-download off): no drafter is downloaded from its own
+    // repository; each one that would be is recorded as kSkippedDownload (a given file and the
+    // target's own MTP layers still attach).
+    bool download = true;
     std::function<void(const std::string&)> log;
 };
 
@@ -225,6 +229,10 @@ struct AttachOptions {
 // drafter's selected file, or a local GGUF named with --drafter), else its checkpoint folder.
 [[nodiscard]] std::filesystem::path companion_source(const PlannedDrafter& d,
                                                      const FetchResult& fetched);
+
+// The status of a drafter not downloaded because downloads were off (AttachOptions::download).
+inline constexpr std::string_view kSkippedDownload =
+    "skipped: not downloaded (--drafter-download off)";
 
 // Companion drafters (Qwen DFlash/DFlash2) of the plan, fetched and checked so the target's
 // conversion can include them: (component, snapshot directory).
@@ -265,6 +273,8 @@ struct ManifestState {
     // The plan is the checkpoint's own declaration (ninferno_speculation.json), which cannot be
     // made again without that download.
     bool bundle_planned = false;
+    // A drafter recorded as kSkippedDownload: a start that may download plans it again.
+    bool download_skipped = false;
     // bundle_planned and a drafter of it failed, or its file changed since attach (the refresh
     // keeps a file that no longer passes the checks out)
     bool bundle_failed = false;

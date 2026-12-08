@@ -242,20 +242,28 @@ ModelSource resolve_model_source(const ServeOptions& options,
     // so the start with the same flags converts nothing more (#284); without one, only with
     // --with-drafters.
     bool drafters = options.with_drafters;
+    std::string drafter_note;
     if (options.quant.empty() && !options.prepare_only) {
         if (const auto choice = largest_fitting_hub_quant(options, log)) {
             acquire.fetch.quant = choice->quant;
             out.planned_context = choice->launch_context;
             drafters            = drafters || choice->drafters;
+            drafter_note        = choice->drafter_note;
         }
     } else if (!options.quant.empty() && !drafters) {
-        drafters = hub_start_attaches_drafters(options, log);
+        drafters = hub_start_attaches_drafters(options, log, &drafter_note);
     }
+    const bool downloads = options.drafter_download != DrafterDownload::Off;
     if (drafters && !options.with_drafters && log) {
-        log("drafters | the speculation rests on a separate drafter (the choice drafts with it, "
-            "or this card's measured profile is reached only with it): it will be attached (a "
-            "separate download)");
+        log(std::string("drafters | the speculation rests on a separate drafter (the choice drafts "
+                        "with it, or this card's measured profile is reached only with it") +
+            (drafter_note.empty() ? "" : ": " + drafter_note) +
+            (downloads ? "): it will be attached (a separate download; the next line names its "
+                         "repository and size; --drafter-download off skips it)"
+                       : "): not downloaded (--drafter-download off); the start serves what "
+                         "runs without it"));
     }
+    if (!downloads) { drafters = false; }
     acquire.fetch.log      = log;
     acquire.convert.recipe            = options.recipe;
     acquire.convert.round_tiny_scales = options.round_tiny_scales;
@@ -267,10 +275,13 @@ ModelSource resolve_model_source(const ServeOptions& options,
     acquire.reuse          = true;
     acquire.repository     = fs::current_path();
     acquire.log            = log;
-    // --drafter: the named drafter is attached whatever the choice; the model's other separate
-    // drafters as without it (all of them where the start attaches drafters, else none).
+    // --drafter: the named drafter is attached whatever the choice and fetched whatever
+    // --drafter-download says (it is asked for by name); the model's other separate drafters as
+    // without it (all of them where the start attaches drafters, else none; downloaded only as
+    // --drafter-download allows).
     acquire.named_drafter_only = acquire.named_drafter.has_value() && !drafters;
     acquire.drafters = hub_drafters(options, drafters || acquire.named_drafter.has_value());
+    acquire.drafter_downloads = downloads;
     if (!options.named_drafter.empty()) {
         acquire.required_by = "--drafter " + options.named_drafter;
     }

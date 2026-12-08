@@ -322,6 +322,42 @@ pr::SpeculationSubject qwen27b_on(const char* board) {
                                device ? pr::gpu_key_of(*device) : spec::GpuKey{});
 }
 
+// --drafter-download off: no drafter of a repository of its own is planned, neither the GGUF's
+// DFlash2 drafter nor the checkpoint's companion, so neither its weights nor its speculation are
+// counted; the model's own MTP layers still are. A quantization converted here with its drafters
+// keeps them (they are on disk): PlannedSubjects' conversion, checked through `alone`.
+void test_drafter_downloads_off() {
+    const spec::GpuKey gpu = pr::gpu_key_of(
+        pr::plan_device_of_stats("NVIDIA GeForce RTX 4090", 24ULL << 30, 8, 9, false, 0x2684, 128));
+    for (const bool gguf : {true, false}) {
+        pr::PlannedTarget target{.repo  = gguf ? "unsloth/Qwen3.8-27B-GGUF" : "Qwen/Qwen3.8-27B",
+                                 .facts = qwen27b_facts(),
+                                 .gguf  = gguf,
+                                 .with_drafters = true,
+                                 .quant         = gguf ? "UD-Q4_K_M" : "",
+                                 .commit        = kQwen27bCommit};
+        const std::string what   = gguf ? "the GGUF" : "the checkpoint";
+        const auto with          = pr::planned_subject(target, gpu);
+        target.drafter_downloads = false;
+        const auto without       = pr::planned_subject(target, gpu);
+        check(!with.attached_drafters.empty() && with.components.contains("dflash2"),
+              what + ": its DFlash2 drafter is planned when it may be downloaded");
+        check(without.attached_drafters.empty() && !without.components.contains("dflash2"),
+              what + ": a drafter planned with downloads off");
+        check(without.components.contains("mtp"),
+              what + ": its MTP layers dropped with downloads off");
+    }
+    pr::PlannedSubjects subjects(pr::PlannedTarget{.repo              = "unsloth/Qwen3.8-27B-GGUF",
+                                                   .facts             = qwen27b_facts(),
+                                                   .gguf              = true,
+                                                   .drafter_downloads = false,
+                                                   .commit            = kQwen27bCommit},
+                                 gpu, {});
+    check(subjects.of("UD-Q4_K_M", "").attached_drafters.empty() &&
+              subjects.alone("UD-Q4_K_M", "") == nullptr,
+          "a hub GGUF's subjects plan its separate drafter with downloads off");
+}
+
 // The head's own resolution (#777): a server that drafts with DFlash2 (subject_of_mode) keeps the
 // kinds it does not draft with, so the model's MTP head is priced from this model's own lab
 // measurement of it (head_priced_profile); the lab's pairs answer by the target's own weights or a
@@ -813,6 +849,14 @@ void test_named_and_fine_tune_provenance() {
           "the plan attaches the named drafter in place of the registry's");
     check(has_note(with, "named with --drafter): its acceptance on this model is not measured"),
           "the plan says the named drafter is not measured on this model:" + notes_of(with));
+    // --drafter-download off keeps the model's other drafters off the plan, never the named one.
+    pr::PlannedTarget offline                  = gguf;
+    offline.drafter_downloads                  = false;
+    const pr::SpeculationSubject named_offline = pr::planned_subject(offline, gpu);
+    check(std::any_of(named_offline.attached_drafters.begin(),
+                      named_offline.attached_drafters.end(),
+                      [&](const spec::DrafterDecl& d) { return d.repo == named.decl.repo; }),
+          "a named drafter is planned under --drafter-download off");
 
     // A safetensors fine-tune whose card names the base model.
     facts.model.model_type = "qwen3_5_text";
@@ -852,6 +896,7 @@ int main() {
     test_pool_rule_lab_runs();
     test_one_configuration_tables();
     test_named_and_fine_tune_provenance();
+    test_drafter_downloads_off();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

@@ -1149,6 +1149,85 @@ int main() {
                   "--spec auto / none name no drafter");
     }
 
+    // --remote-media: auto fetches media URLs only while the server listens on loopback; on and
+    // off decide whatever the bind. The start line and the refusal say which and how to change it.
+    {
+        const auto at = [](const char* host, const char* mode) {
+            std::vector<std::string> args{"ninferno-serve", "m.ninferno", "--host", host};
+            if (mode != nullptr) {
+                args.emplace_back("--remote-media");
+                args.emplace_back(mode);
+            }
+            return parse(args);
+        };
+        failures += check(at("127.0.0.1", nullptr).remote_media == RemoteMedia::Auto,
+                          "--remote-media defaults to auto");
+        failures += check(remote_media_enabled(at("127.0.0.1", nullptr)) &&
+                              remote_media_enabled(at("::1", nullptr)) &&
+                              remote_media_enabled(at("localhost", "auto")),
+                          "auto on loopback fetches media URLs");
+        failures += check(!remote_media_enabled(at("0.0.0.0", nullptr)) &&
+                              !remote_media_enabled(at("192.168.1.10", "auto")),
+                          "auto beyond loopback fetched media URLs");
+        failures += check(remote_media_enabled(at("0.0.0.0", "on")) &&
+                              !remote_media_enabled(at("127.0.0.1", "off")),
+                          "--remote-media on / off ignored");
+        const std::string open_notice = remote_media_notice(at("0.0.0.0", nullptr));
+        failures +=
+            check(open_notice.starts_with("remote media | media URLs in requests are not "
+                                          "fetched") &&
+                      open_notice.find("listens beyond loopback (0.0.0.0)") != std::string::npos &&
+                      open_notice.find("--remote-media on fetches them") != std::string::npos,
+                  "the start line beyond loopback does not say why or how");
+        failures +=
+            check(remote_media_notice(at("127.0.0.1", nullptr)).find("are fetched") !=
+                          std::string::npos &&
+                      remote_media_notice(at("0.0.0.0", "on")).ends_with("--remote-media on"),
+                  "the start line on loopback / with on is wrong");
+        const std::string refusal = remote_media_disabled_message(at("0.0.0.0", nullptr));
+        failures += check(refusal.find("data: URI") != std::string::npos &&
+                              refusal.find("--remote-media on") != std::string::npos,
+                          "a refused media URL does not say how to send or enable it");
+        failures += check(
+            remote_media_disabled_message(at("0.0.0.0", "off")).find("(--remote-media off)") !=
+                std::string::npos,
+            "a refusal under off does not name the flag");
+        bool refused = false;
+        try {
+            (void)at("127.0.0.1", "maybe");
+        } catch (const std::invalid_argument&) { refused = true; }
+        failures += check(refused, "--remote-media maybe accepted");
+    }
+
+    // --drafter-download off: no separate drafter is downloaded; refused beside a flag that needs
+    // one.
+    {
+        failures += check(parse({"ninferno-serve", "org/m-GGUF"}).drafter_download ==
+                                  DrafterDownload::Auto &&
+                              parse({"ninferno-serve", "org/m-GGUF", "--drafter-download", "off"})
+                                      .drafter_download == DrafterDownload::Off,
+                          "--drafter-download auto / off not parsed");
+        const auto refused = [&](std::vector<std::string> args) {
+            try {
+                (void)parse(std::move(args));
+            } catch (const std::invalid_argument&) { return true; }
+            return false;
+        };
+        failures += check(refused({"ninferno-serve", "org/m-GGUF", "--drafter-download", "off",
+                                   "--with-drafters"}),
+                          "--drafter-download off with --with-drafters accepted");
+        failures += check(refused({"ninferno-serve", "org/m-GGUF", "--drafter-download", "off",
+                                   "--spec", "dflash2"}),
+                          "--drafter-download off with --spec dflash2 accepted");
+        failures += check(!refused({"ninferno-serve", "org/m-GGUF", "--drafter-download", "off",
+                                    "--spec", "dflash", "--drafter", "d.ninferno"}) &&
+                              !refused({"ninferno-serve", "org/m-GGUF", "--drafter-download", "off",
+                                        "--spec", "mtp"}),
+                          "--drafter-download off refused a drafter it needs no download for");
+        failures += check(refused({"ninferno-serve", "org/m-GGUF", "--drafter-download", "on"}),
+                          "--drafter-download on accepted");
+    }
+
     if (failures == 0) { std::cout << "ok\n"; }
     return failures == 0 ? 0 : 1;
 }

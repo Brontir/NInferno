@@ -30,12 +30,11 @@ nightly development builds. Each has its own place:
 - `main` only moves at a release, and only forward: once the tag is pushed,
   `git push origin v<VERSION>^{commit}:refs/heads/main`. Nobody commits to it directly.
 - It is meant to be the GitHub default branch, so the README a visitor reads matches the release
-  they can download. Until `main` exists, `master` is the default and the README's install one-liner
-  reads `install.sh` from `master` (it installs only what the signed release manifest names, so it
-  installs the newest release either way).
+  they can download. Until then `master` is the default. The README's install one-liner reads the
+  newest release's own `install.sh` from the release server (`releases/latest/download/install.sh`,
+  the file the signed manifest lists), so it never depends on which branch is the default.
 - Making it so, once, at the first release: push `main` (above), then
-  `gh repo edit Brontir/NInferno --default-branch main`, and point the one-liner in README.md,
-  `tools/release/install.sh`'s header and the release notes at `.../NInferno/main/tools/release/install.sh`.
+  `gh repo edit Brontir/NInferno --default-branch main`.
 
 ## Versions and labels
 

@@ -86,7 +86,7 @@ done
 ## Downloads
 
 - Windows: `NInferno-Setup.exe` below installs the native Windows engine. Where a card has no native engine, or with `NINFERNO_FORCE_WSL=1`, it runs the Linux engine in a WSL 2 distribution of its own (`ninferno-wsl-rootfs.tar.gz`).
-- Linux: `curl -fsSL https://raw.githubusercontent.com/Brontir/NInferno/master/tools/release/install.sh | sh` (see the README).
+- Linux: `curl -fsSL https://ninferno.brontir.com/releases/latest/download/install.sh | sh` (see the README).
 - Served from the release server only:
 MD
   for f in "${server_only[@]}"; do

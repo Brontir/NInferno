@@ -7,6 +7,7 @@
 // server builds (engine_options_of) and the speculation it would resolve.
 
 #include "product/plan/plan_choice.h"
+#include "product/plan/plan_speculation.h"
 #include "serve/serve_options.h"
 
 #include <nlohmann/json.hpp>
@@ -46,6 +47,9 @@ struct HubQuantChoice {
     // The choice at it drafts with a separate drafter of the model (DECISIONS 45): the
     // start attaches the GGUF model's drafters (a separate download), as --with-drafters does.
     bool drafters = false;
+    // With `drafters`: the speculation that rests on the drafter and what it was measured to gain
+    // on this card ("dflash2:7, 1.31x plain decode as measured"), for the start's log line.
+    std::string drafter_note;
 };
 
 [[nodiscard]] std::optional<HubQuantChoice>
@@ -57,7 +61,13 @@ largest_fitting_hub_quant(const ServeOptions& options,
 // weights on this GPU, as largest_fitting_hub_quant's HubQuantChoice::drafters). False when it
 // cannot be planned (logged).
 [[nodiscard]] bool hub_start_attaches_drafters(const ServeOptions& options,
-                                               const std::function<void(const std::string&)>& log);
+                                               const std::function<void(const std::string&)>& log,
+                                               std::string* note = nullptr);
+
+// What a start that attaches a separate drafter says it is worth: the served speculation's label
+// and the gain over plain decode its profile measured for this card (SpeculationReport::gains,
+// else the thinking variant of that label), or that none was measured here.
+[[nodiscard]] std::string drafter_gain_note(const product::SpeculationReport& with);
 
 // --drafter REPO (ServeOptions::named_drafter) before anything is downloaded: the drafter's
 // config and tokenizer checked against the hub model's facts and tokenizer (read as the plan reads
