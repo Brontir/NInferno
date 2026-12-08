@@ -1423,16 +1423,23 @@ struct Siblings {
 // drafts (its quantization noise is larger), so its profile bounds the target's from below
 // (#1315: Gemma 4 31B UD-Q4_K_XL, whose Q3_K_S sibling was measured, took its group's fine-tune
 // gain of 1.45 at one request where it measures 2.83).
+// `any_commit`: the repository's quantizations measured at another commit (the model is the
+// repository's, a commit only its files: DECISIONS 116, #1471), those of the commit measured last
+// (the latest tune among the nearest in bits) where several commits measured siblings as near.
 Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuery& query,
-                          std::string_view repo_at_commit, bool below = false) {
+                          std::string_view repo_at_commit, bool below = false,
+                          bool any_commit = false) {
     std::vector<std::pair<const MeasuredPair*, MeasuredPair>> carried;
     double nearest = std::numeric_limits<double>::infinity();
+    const HubRevision asked = HubRevision::parse(repo_at_commit);
     for (const auto& pair : pairs) {
         const auto revision = repo_revision_of(pair);
         const auto at       = revision.find('@');
-        // The same repository (case aside) at the same commit (a prefix of it).
-        if (at == std::string_view::npos || at + 1 == revision.size() ||
-            !HubRevision::parse(revision).same_as(HubRevision::parse(repo_at_commit)) ||
+        const HubRevision measured = HubRevision::parse(revision);
+        // The same repository (case aside), at the same commit (a prefix of it) unless any_commit.
+        const bool same = any_commit ? ascii_lower(measured.repo) == ascii_lower(asked.repo)
+                                     : measured.same_as(asked);
+        if (at == std::string_view::npos || at + 1 == revision.size() || !same ||
             pair.engine != query.engine || pair.target == query.target ||
             (below ? !(pair.target_bits < 4 && query.target_bits >= 4)
                    : !same_bit_class(pair.target_bits, query.target_bits))) {
@@ -1443,10 +1450,29 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
             carried.emplace_back(&pair, std::move(*p));
         }
     }
+    // Among commits, the one whose nearest siblings were measured last: its files are the newest
+    // the lab measured of the repository (another commit's may be an earlier upload of them).
+    // The registry's order never decides: on equal times the smaller commit id.
+    std::string commit, latest;
+    if (any_commit) {
+        for (const auto& [pair, p] : carried) {
+            if (std::abs(pair->target_bits - query.target_bits) != nearest) { continue; }
+            const std::string at_commit = ascii_lower(HubRevision::parse(repo_revision_of(*pair)).revision);
+            if (commit.empty() || pair->tune.created > latest ||
+                (pair->tune.created == latest && at_commit < commit)) {
+                latest = pair->tune.created;
+                commit = at_commit;
+            }
+        }
+    }
     Siblings out;
     std::vector<MeasuredPair> at_nearest;
     for (auto& [pair, p] : carried) {
         if (std::abs(pair->target_bits - query.target_bits) != nearest) { continue; }
+        if (any_commit &&
+            ascii_lower(HubRevision::parse(repo_revision_of(*pair)).revision) != commit) {
+            continue;
+        }
         out.quants.insert(quant_of(*pair));
         at_nearest.push_back(std::move(p));
     }
@@ -1516,12 +1542,27 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     }
     // 2. Not measured, but another quantization of the same model was: the sibling nearest in
     // bits (the weights the same and quantized otherwise, so its drafters are accepted alike: no
-    // fine-tune's guard). Of the same repository revision only: another commit may hold other
-    // weights (a new version of the model, not another quantization of it).
+    // fine-tune's guard). Of the same repository revision first; else of the same repository at
+    // another commit (DECISIONS 116, #1471): a quantizer's repository holds one model's
+    // quantizations, and a commit changes its files (a script, a README, a re-upload of a
+    // quantization, an updated MTP layer), not the model. A fine-tune is another repository and
+    // keeps the group's fine-tune guard (step 3). Until then a script fix (unsloth's
+    // Qwen4-35B-A3B-GGUF 252c8a4e over 400b9113, the weights unchanged) sent UD-IQ1_S to its group
+    // at a fine-tune's acceptance: x1.22 at one request where the RTX 4070 Ti measures x1.62-1.67.
     if (const auto at = repo.find('@'); at != std::string_view::npos && at + 1 < repo.size()) {
         auto siblings    = nearest_siblings(pairs, query, repo);
-        const bool below = siblings.cards.empty();
+        bool below       = siblings.cards.empty();
         if (below) { siblings = nearest_siblings(pairs, query, repo, true); }
+        bool elsewhere = false;
+        if (siblings.cards.empty()) {
+            elsewhere = true;
+            below     = false;
+            siblings  = nearest_siblings(pairs, query, repo, false, true);
+            if (siblings.cards.empty()) {
+                below    = true;
+                siblings = nearest_siblings(pairs, query, repo, true, true);
+            }
+        }
         if (!siblings.cards.empty()) {
             std::string named;
             for (const auto& q : siblings.quants) { named += (named.empty() ? "" : ", ") + q; }
@@ -1535,6 +1576,11 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                                         " lab card(s); this quantization not measured" +
                                         (below ? std::string(", a lower-bit one: its gain a floor")
                                                : std::string()) +
+                                        (elsewhere ? ", at the repository's commit " +
+                                                         HubRevision::parse(repo_revision_of(
+                                                                                siblings.cards.front()))
+                                                             .revision.substr(0, 8)
+                                                   : std::string()) +
                                         ")" + priced(note),
                               .step  = PairStep::Sibling,
                               .facts = siblings.cards.front().round_facts};

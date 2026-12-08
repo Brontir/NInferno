@@ -41,7 +41,8 @@ nearest sibling by bits per weight predicts a new quant within 0-4 % (Q4_K_S, Q5
 families the error is -7..+4 %, mostly on the low side. Rule: between "own pair" and "group" sits the sibling
 pair: same repository and commit, same bit class (< 4 / >= 4 bits), nearest bits per weight, measured with
 the same drafter version. A sibling counts only from the same commit, since another commit may hold other
-weights.
+weights. (Since DECISIONS 116: the same commit first, else the repository's other commits, the one measured
+last; a commit changes the repository's files, not its model.)
 
 ## 49. Unmeasured is not plain: the group's gain at a fine-tune's acceptance (26.10)
 

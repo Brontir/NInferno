@@ -250,9 +250,11 @@ class Registry;
 // its own measurements over those drafters (profile_for_target) with basis "measured"; else, for a
 // target of `repo` (org/name@commit, the repository revision its quantization was listed at), the
 // measurements of the sibling quantization of that revision nearest in bits per weight within its
-// bit class (DECISIONS 48) with basis "preliminary" (another commit may hold other weights:
-// no sibling, nor without a commit); else the best of its groups' choices (one per kind, the
-// fastest overall) with basis "preliminary"; else nullopt. `source` names where it came from (and,
+// bit class (DECISIONS 48) with basis "preliminary", else of the same repository's quantizations
+// measured at another commit (its last measured one: the repository is the model, a commit its
+// files, DECISIONS 116; no sibling without a commit); else the best of its groups' choices (one
+// per kind, the fastest overall, at a fine-tune's acceptance: another model) with basis
+// "preliminary"; else nullopt. `source` names where it came from (and,
 // with `gpu`, how its rounds were priced on that card: profile_for_target). `step` says which of
 // the three answered: the target's own weights, a sibling quantization of its revision (the same
 // weights quantized otherwise), or a group of other models.
