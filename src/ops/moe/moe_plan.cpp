@@ -95,17 +95,8 @@ bool plan_is_token_invariant(const MoePlan& plan) {
 }
 
 int streaming_schedule(std::int32_t k) {
-    // Below K 1024 no K split: a 1 x 4 split of K 512 (a 35B-A3B down bank) leaves each warp four
-    // 32-value blocks (half a K-quant super-block) and a reduction per tile. Kernel dial v1
-    // (kdial, master 2bb33af94, H 2048, F 512, E 256, k 8, five gate/up-down format pairs, T =
-    // 1..32, the call's own gate/up held): 4 x 1 against 1 x 4 down over 120 cells of the RTX
-    // 3090, 4070 Ti, 5070 Ti and 5090: 94 faster, -3.9 % mean, -13.5 % best; at T 8..32 -0.2..-12.5
-    // % on the 3090, -0.4..-8 % on the 4070 Ti, -0.2..-13.5 % on the 5070 Ti, +1.2..-12.5 % on the
-    // 5090; slower mostly at T 1..2 (to +9.6 %). One schedule at every decode width: an A8 call's
-    // token bytes must not depend on T (the default route's check in test_moe), so the down does
-    // not switch to R8 at one or two tokens where R8 w4r1 leads (-1..-13 % at T 1 on every card,
-    // but loses 5..23 % at T 8).
     if (k >= 1024) { return 0; } // 1 x 8 warps, 16 rows
+    if (k >= 512) { return 1; }  // 1 x 4
     return 3;                    // 4 x 1
 }
 

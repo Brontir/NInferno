@@ -932,6 +932,9 @@ constexpr A8Route kFallbackA8Route{{}, -1};
 
 } // namespace
 
+// The R8 schedule a heuristic plan's down stage takes (heuristic_r8): w4r2 on the per-slot grid.
+constexpr int kR8DownPerSlot = 5;
+
 bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
     // Admitted at the bank's widest R8 call too, so the down's route (and a token's bytes) is the
     // same at every T up to the limit: a wide expert (K past the shared memory a CTA's quantized
@@ -966,6 +969,19 @@ MoePlan heuristic_r8(const MoeWeights& w, const Geometry& g, MoePlan p, std::int
     // R8 wherever the layer admits it (V100, gpt-oss-20b decode: the down's emulated MMA 142 us a
     // layer, the R8 gate/up, twice its bytes, 72 us). A table band keeps its measured down.
     if (!tuned && down_r8_rule(w, tokens)) { return with_r8(p, gate_up, gate_up); }
+    // The down stage on per-slot R8 w4r2 at every A8 width (one route at every T, so a token's
+    // bytes do not depend on it), but a Q6_K bank (r8_q6k_narrow's unpack) and a bank R8 does not
+    // take at the gate/up's widest call. RTX 5070 Ti kernel dial (copies, H 2048, F 512, E 256,
+    // k 8, the per-slot gate/up held), the layer at T = 1 / 2 / 4 / 8 against the streaming 1 x 4
+    // down: IQ3_S 25.4 / 39.1 / 66.0 / 119.2 us against 28.2 / 43.9 / 74.4 / 129.8, IQ4_XS 25.5 /
+    // 38.0 / 63.8 / 114.1 against 27.1 / 41.9 / 70.8 / 123.6, Q5_K 30.2 / 48.2 / 83.4 / 142.1
+    // against 31.0 / 49.9 / 85.6 / 146.4; Q6_K 32.6 / 51.7 / 89.3 / 153.2 against 30.4 / 49.8 /
+    // 87.1 / 148.8. The job grid's R8 down lost 5..23 % at T = 8 on four cards (its T-slot kernel).
+    const std::int32_t widest = r8_token_limit(w.gate_up);
+    if (!tuned && w.down.qtype != QType::GGML_Q6_K && r8_admits(w, w.down, tokens, true) &&
+        r8_admits(w, w.down, widest, true)) {
+        return with_r8(p, gate_up, kR8DownPerSlot);
+    }
     return with_r8(p, gate_up, -1);
 }
 

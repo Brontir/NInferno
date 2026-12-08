@@ -58,6 +58,23 @@ bool expect_down_r8(const ops::MoeWeights& w, std::int32_t t) {
            moe::r8_admits(w, w.down, moe::r8_token_limit(w.down));
 }
 
+// The heuristic plan's down R8 schedule from its facts, apart from heuristic_r8: the gate/up's
+// schedule without tensor mma.sync (expect_down_r8), else per-slot w4r2 where the down bank takes
+// R8 at T and at the gate/up's widest call, but a Q6_K bank; -1 (the register MMA) otherwise.
+int expect_down(const ops::MoeWeights& w, std::int32_t t, int gate_up) {
+    namespace moe = ops::detail::moe;
+    if (expect_down_r8(w, t)) return gate_up;
+    const std::int32_t widest = moe::r8_token_limit(w.gate_up);
+    if (w.down.qtype == QType::GGML_Q6_K || !moe::r8_admits(w, w.down, t, true) ||
+        !moe::r8_admits(w, w.down, widest, true)) {
+        return -1;
+    }
+    for (int s = 0; s < moe::r8_schedule_count(); ++s) {
+        if (moe::r8_schedule_name(s) == "r8.w4r2.s") return s;
+    }
+    return -1;
+}
+
 bool cuda_available() {
     int count = 0;
     return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
@@ -808,13 +825,11 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
                                     ? moe::r8_per_slot_twin(route->gate_up_at(t, l.weights.gate_up))
                                     : -1;
             // Without tensor mma.sync the down stage takes the gate/up's R8 schedule too.
-            const bool down_r8  = gate_up >= 0 && expect_down_r8(l.weights, t);
-            const bool expected = gate_up >= 0 ? p.gate_up_r8 == gate_up &&
-                                                     (down_r8 ? p.down_r8 == gate_up
-                                                              : p.down_r8 < 0 &&
-                                                                    (down < 0 ||
-                                                                     p.down_schedule == down))
-                                               : p.gate_up_r8 < 0 && p.down_r8 < 0;
+            const int down_r8   = gate_up >= 0 ? expect_down(l.weights, t, gate_up) : -1;
+            const bool expected = gate_up >= 0
+                                      ? p.gate_up_r8 == gate_up && p.down_r8 == down_r8 &&
+                                            (down_r8 >= 0 || down < 0 || p.down_schedule == down)
+                                      : p.gate_up_r8 < 0 && p.down_r8 < 0;
             if (!expected) {
                 std::cerr << label << ": not the class's A8 route\n";
                 ++failures;
@@ -1249,7 +1264,7 @@ int check_r8_k_limit() {
         const bool a8 = route && route->gate_up_at(t, l.weights.gate_up) >= 0;
         const std::string label =
             c.label + " T=" + std::to_string(t) + " (" + moe::plan_name(p) + ")";
-        const int down = a8 && expect_down_r8(l.weights, t) ? p.gate_up_r8 : -1;
+        const int down = a8 ? expect_down(l.weights, t, p.gate_up_r8) : -1;
         if ((p.gate_up_r8 >= 0) != a8 || p.down_r8 != down) {
             std::cerr << label << ": expected " << (a8 ? "A8 gate/up" : "A16") << '\n';
             ++failures;
@@ -1340,7 +1355,7 @@ int check_expert_policy() {
             const int expected = a8 && route && route->gate_up_at(t, w.gate_up) >= 0
                                      ? moe::r8_per_slot_twin(route->gate_up_at(t, w.gate_up))
                                      : -1;
-            const int down = expected >= 0 && expect_down_r8(w, t) ? expected : -1;
+            const int down     = expected >= 0 ? expect_down(w, t, expected) : -1;
             if (p.gate_up_r8 != expected || p.down_r8 != down) {
                 std::cerr << label << " T=" << t << ": " << moe::plan_name(p) << ", gate/up R8 "
                           << expected << " expected\n";
@@ -1368,7 +1383,7 @@ int check_expert_policy() {
             const int expected = route && admits && route->gate_up_at(t, w.gate_up) >= 0
                                      ? moe::r8_per_slot_twin(route->gate_up_at(t, w.gate_up))
                                      : -1;
-            const int down = expected >= 0 && expect_down_r8(w, t) ? expected : -1;
+            const int down     = expected >= 0 ? expect_down(w, t, expected) : -1;
             if (p.gate_up_r8 != expected || p.down_r8 != down ||
                 moe::r8_admits(w, w.gate_up, t) != admits) {
                 std::cerr << "frag " << qname(q) << " T=" << t << ": took " << moe::plan_name(p)
