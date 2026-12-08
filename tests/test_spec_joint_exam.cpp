@@ -388,7 +388,7 @@ int main() {
             std::map<std::string, double> measured{{"plain", best_rate}};
             for (const auto& [cfg, m] : row.at("configs").items()) {
                 if (!m.at("rate").contains(c)) { continue; }
-                const double r = m.at("rate").at(c);
+                const double r      = m.at("rate").at(c);
                 measured[cfg]       = r;
                 const auto resolved = priced_label(m.at("label").get<std::string>());
                 if (!resolved) { continue; }
