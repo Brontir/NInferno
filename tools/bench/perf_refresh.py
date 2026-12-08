@@ -178,23 +178,47 @@ def served_labels(r):
     return out
 
 
+def newest_default(rows):
+    """Rows as given, but of the rows left to the default only the last one of each setting()."""
+    last = {setting(r): i for i, r in enumerate(rows) if left_to_default(r)}
+    return [r for i, r in enumerate(rows) if not left_to_default(r) or last[setting(r)] == i]
+
+
 def merge(args):
     old = load(args.jsonl)
-    new = [r for r in load(args.new) if r.get("metric") in SPEED]
+    # one setting left to the default once, even when a file holds two runs of it
+    new = newest_default([r for r in load(args.new) if r.get("metric") in SPEED])
     fresh = {key(r): r for r in new}
     # a row left to the default is one setting whatever its server ran: a re-measure planned from the
     # unmerged file (planned labels) replaces the row an earlier merge relabelled (#1465)
     fresh_default = {setting(r) for r in new if left_to_default(r)}
-    kept, replaced = [], 0
+    kept, dropped = [], 0
     for r in old:
         if r.get("metric") in SPEED and (key(r) in fresh or (left_to_default(r) and setting(r) in fresh_default)):
-            replaced += 1
+            dropped += 1
             continue
         kept.append(r)
     added = [served_labels(r) for r in fresh.values()]
     Path(args.jsonl).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept + added),
                                 encoding="utf-8", newline="\n")
-    print(f"perf_refresh.py: {replaced} rows replaced, {len(added) - replaced} new, {len(kept) + len(added)} rows")
+    print(f"perf_refresh.py: {dropped} old rows dropped, {len(added)} rows added, {len(kept) + len(added)} rows")
+
+
+def dedup(args):
+    """Drop rows left to the default that a later row of the same setting() superseded (#1465)."""
+    rows = load(args.jsonl)
+    speed = [r for r in rows if r.get("metric") in SPEED]
+    by_date = sorted(range(len(speed)), key=lambda i: (str(speed[i].get("date") or ""), i))
+    newest = {}
+    for i in by_date:
+        if left_to_default(speed[i]):
+            newest[setting(speed[i])] = i
+    keep = {id(speed[i]) for i in range(len(speed))
+            if not left_to_default(speed[i]) or newest[setting(speed[i])] == i}
+    out = [r for r in rows if r.get("metric") not in SPEED or id(r) in keep]
+    Path(args.jsonl).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in out),
+                                encoding="utf-8", newline="\n")
+    print(f"perf_refresh.py: {len(rows) - len(out)} superseded rows dropped, {len(out)} rows")
 
 
 def main():
@@ -215,8 +239,10 @@ def main():
     m = sub.add_parser("merge")
     m.add_argument("--new", required=True)
     m.add_argument("--jsonl", default=str(ROOT / "docs/performance/data/bench.jsonl"))
+    d = sub.add_parser("dedup", help="drop rows left to the default that a newer row of the same setting superseded")
+    d.add_argument("--jsonl", default=str(ROOT / "docs/performance/data/bench.jsonl"))
     args = ap.parse_args()
-    plan(args) if args.cmd == "plan" else merge(args)
+    {"plan": plan, "merge": merge, "dedup": dedup}[args.cmd](args)
 
 
 if __name__ == "__main__":
