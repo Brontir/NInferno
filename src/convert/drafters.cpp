@@ -347,9 +347,20 @@ void place_named_drafter(DrafterPlan& plan, const AttachOptions& options) {
 // Where a local drafter's conversion goes: beside the hub cache (never into the user's folder),
 // in a directory of its own per path.
 fs::path local_drafter_home(const fs::path& local, const FetchOptions& fetch) {
-    const fs::path root  = fetch.cache.empty() ? default_hub_cache() : fs::path(fetch.cache);
-    const std::string id = sha256_hex(fs::absolute(local).generic_string()).substr(0, 12);
+    const fs::path root = fetch.cache.empty() ? default_hub_cache() : fs::path(fetch.cache);
+    // By its path and its content: a drafter rewritten in place is converted again.
+    const std::string id =
+        sha256_hex(fs::absolute(local).generic_string() + "|" + content_identity(local))
+            .substr(0, 12);
     return root / "ninferno-local-drafters" / (local.filename().string() + "-" + id);
+}
+
+fs::path companion_source(const PlannedDrafter& d, const FetchResult& fetched) {
+    // A GGUF drafter is its file (gguf_model_files skips an auxiliary DFlash GGUF in a folder and
+    // may take another model beside it), whether the hub's or a local one.
+    std::error_code ec;
+    if (!d.decl.gguf.empty() || fs::is_regular_file(fetched.model, ec)) { return fetched.model; }
+    return fetched.snapshot;
 }
 
 std::vector<std::string> readme_base_models(const fs::path& readme) {
@@ -1050,8 +1061,9 @@ PlannedDrafter check_named_drafter(const DrafterTarget& target, const NamedDraft
     PlannedDrafter d;
     d.named     = true;
     d.decl.repo = named.is_local() ? named.local.string() : named.repo;
-    // Named without a revision: the commit it was checked at before (NamedDrafter::commit).
-    d.decl.revision = named.revision.empty() ? named.commit : named.revision;
+    // The commit it was resolved or checked at before (NamedDrafter::commit), else the revision
+    // named: a branch or tag that moves is never fetched again under the same key.
+    d.decl.revision = !named.commit.empty() ? named.commit : named.revision;
     d.decl.gguf     = named.gguf;
     AttachOptions options;
     options.fetch = fetch;
@@ -1283,11 +1295,7 @@ std::vector<std::pair<std::string, fs::path>> fetch_companions(DrafterPlan& plan
             // A GGUF drafter is its file: its snapshot directory holds no model to a directory
             // read (gguf_model_files skips the dflash GGUF there, and the config came out
             // empty). A separate drafter converts from fetched.model the same way.
-            // A local GGUF drafter is its file too (not the folder it lies in).
-            out.emplace_back(d.decl.component,
-                             d.decl.gguf.empty() && !fs::is_regular_file(fetched.model)
-                                 ? fetched.snapshot
-                                 : fetched.model);
+            out.emplace_back(d.decl.component, companion_source(d, fetched));
         } catch (const std::exception& error) {
             d.status       = std::string("failed: ") + error.what();
             d.fetch_failed = fetching;

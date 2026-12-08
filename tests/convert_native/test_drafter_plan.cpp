@@ -1290,6 +1290,31 @@ void named_placement() {
     expect(home.parent_path() == std::filesystem::path("/cache/hub/ninferno-local-drafters") &&
                home.filename().string().starts_with("my-dflash-"),
            "a local drafter's conversion home", home.string());
+    // ... and another one once the drafter is rewritten in place (its conversion is not reused).
+    const auto dir = std::filesystem::temp_directory_path() / "ninferno_named_local_drafter";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "dflash.gguf", std::ios::binary) << "old weights";
+    const auto before = cv::local_drafter_home(dir / "dflash.gguf", fetch);
+    std::ofstream(dir / "dflash.gguf", std::ios::binary) << "new weights!";
+    const auto after = cv::local_drafter_home(dir / "dflash.gguf", fetch);
+    expect(before != after, "a local drafter rewritten in place converts again");
+    // A local GGUF companion converts from its file, not the folder it lies in (where an auxiliary
+    // DFlash GGUF is skipped, or another model taken).
+    cv::PlannedDrafter local_companion;
+    local_companion.named     = true;
+    local_companion.decl.repo = (dir / "dflash.gguf").string();
+    cv::FetchResult fetched;
+    fetched.model    = dir / "dflash.gguf";
+    fetched.snapshot = dir;
+    expect(cv::companion_source(local_companion, fetched) == dir / "dflash.gguf",
+           "a local GGUF companion is its file");
+    cv::FetchResult folder;
+    folder.model = folder.snapshot = dir / "checkpoint";
+    std::filesystem::create_directories(folder.model);
+    expect(cv::companion_source(local_companion, folder) == folder.snapshot,
+           "a checkpoint companion is its folder");
+    std::filesystem::remove_all(dir);
     // A dense target's block-mask DFlash drafter is a separate drafter, converted as published.
     cv::DrafterTarget gptoss;
     gptoss.repo         = "unsloth/gpt-oss-20b-GGUF";

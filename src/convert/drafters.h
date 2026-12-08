@@ -221,6 +221,11 @@ struct AttachOptions {
     std::function<void(const std::string&)> log;
 };
 
+// What a companion drafter (a component of the target) is converted from: its GGUF file (a hub
+// drafter's selected file, or a local GGUF named with --drafter), else its checkpoint folder.
+[[nodiscard]] std::filesystem::path companion_source(const PlannedDrafter& d,
+                                                     const FetchResult& fetched);
+
 // Companion drafters (Qwen DFlash/DFlash2) of the plan, fetched and checked so the target's
 // conversion can include them: (component, snapshot directory).
 std::vector<std::pair<std::string, std::filesystem::path>>
@@ -350,8 +355,8 @@ resolve_ranking(const std::string& name, const std::filesystem::path& repository
 // std::invalid_argument for text that is neither an existing path nor a hub id.
 [[nodiscard]] std::optional<NamedDrafter> parse_named_drafter(const std::string& text);
 // Where a local named drafter's conversion goes: under the hub cache (FetchOptions::cache, else
-// default_hub_cache()), ninferno-local-drafters/<name>-<hash of its absolute path>: never into the
-// user's folder.
+// default_hub_cache()), ninferno-local-drafters/<name>-<hash of its absolute path and content>:
+// never into the user's folder, and another directory once it is rewritten in place.
 [[nodiscard]] std::filesystem::path local_drafter_home(const std::filesystem::path& local,
                                                        const FetchOptions& fetch);
 

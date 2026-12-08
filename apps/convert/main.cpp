@@ -547,9 +547,14 @@ int main(int argc, char** argv) {
             // Keyed by the commit it is at now (NamedDrafter::commit; its conversion is its own:
             // only a start, which plans the target before the download, can tell the registry's
             // own drafter and keep the default conversion).
-            if (named_drafter && !named_drafter->is_local() && named_drafter->revision.empty()) {
+            // A branch or tag named (@main) is resolved too: the key and the fetch take its commit.
+            if (named_drafter && !named_drafter->is_local()) {
                 try {
-                    if (const auto at = cv::current_commit(named_drafter->repo, fetch)) {
+                    const std::string spec =
+                        named_drafter->revision.empty()
+                            ? named_drafter->repo
+                            : named_drafter->repo + "@" + named_drafter->revision;
+                    if (const auto at = cv::current_commit(spec, fetch)) {
                         named_drafter->commit = *at;
                     }
                 } catch (const std::exception&) {}

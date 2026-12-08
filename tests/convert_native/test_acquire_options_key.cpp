@@ -75,6 +75,18 @@ int main() {
     check(cv::conversion_directory(root / "c0ffee", "") == root / "c0ffee",
           "the default conversion stays where existing caches keep it");
 
+    // A local --drafter rewritten in place (its path the same): another conversion.
+    {
+        write_text(root / "local_drafter" / "model.safetensors", "first");
+        cv::AcquireOptions options;
+        options.named_drafter   = *cv::parse_named_drafter((root / "local_drafter").string());
+        const std::string first = cv::content_options_key(options);
+        write_text(root / "local_drafter" / "model.safetensors", "second");
+        const std::string rewritten = cv::content_options_key(options);
+        check(!first.empty() && first != rewritten,
+              "a local drafter rewritten in place changes the key");
+    }
+
     // Options that are not content do not move the entry.
     const std::vector<std::pair<std::string, Change>> neutral = {
         {"recipe", [](auto& o) { o.convert.recipe = "dense_bf16"; }},
