@@ -24,6 +24,9 @@ namespace ninferno::ui {
 struct LaunchSpec {
     std::string kind;                       // "serve" | "prepare"
     std::string model;                      // what was asked for (hub id, path)
+    // A calibration (kind "tune"): the full path of the artifact it measures, as asked for (two
+    // conversions of one file name, other cache revisions or epochs, are told apart by it).
+    std::string artifact;
     int gpu  = -1;                          // NVML index; -1: no GPU binding
     int port = 0;                           // serve: the port it listens on
     std::vector<std::string> argv;          // argv[0] is the executable

@@ -447,8 +447,9 @@ void test_launch() {
             options, {.artifact = ninferno::utf8_path(artifact), .engine = "qwen3_5", .gpu = 0});
         check(qwen.argv.size() >= 3 && same_path(qwen.argv[0], options.serve_binary.string()) &&
                   qwen.argv[1] == "spec-tune" && qwen.argv[2] == ninferno::utf8_path(artifact) &&
-                  qwen.kind == "tune",
-              "tune: ninferno-serve spec-tune");
+                  qwen.kind == "tune" && qwen.artifact == ninferno::utf8_path(artifact) &&
+                  qwen.model == "ninferno_ui_test.ninferno",
+              "tune: ninferno-serve spec-tune, the full artifact path kept for the page's row");
         // Gemma 4's tune needs ninferno-gemma4 beside ninferno-serve (a source build); without it
         // the request is refused with the reason, not started.
         try {

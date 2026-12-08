@@ -1544,10 +1544,12 @@ async function replayPlanned(m, saved, el) {
   try {
     doc = await api(artifactPlanQuery(m.artifact, {gpu, ctx: saved.ctx, par: saved.par, kv: saved.kv || "auto",
                                                    spec: planSpecOf(saved.spec), act: saved.act || "auto"}));
-  } catch (e) { replayNotes[m.artifact] = {refused: null, nofit: e.message, changes: [], cap: 0, saved}; refreshMine(); return; }
+  } catch (e) { replayNotes[m.artifact] = {refused: null, nofit: e.message, changes: [], cap: 0, saved}; mineSig = ""; refreshMine(); return; }
   const r = replayDiff(saved, doc, planTr);
   if (!r.refused && !r.nofit && !r.changes.length) { launch(m.artifact, "", el, {...saved, cap: r.cap}, [m.artifact]); return; }
   replayNotes[m.artifact] = {...r, saved};
+  // Redrawn even where the note reads as before: the button pressed says "planning" until then.
+  mineSig = "";
   refreshMine();
 }
 const confirming = new Set();
@@ -1627,9 +1629,12 @@ function originalsOf(models) {
   return [...by.values()];
 }
 // A calibration of `m` (spec-tune, a process of kind "tune"): the newest one, unless dismissed.
+// Matched by the artifact's full path (two conversions of one file name, other cache revisions or
+// epochs, are listed apart); a process from an older server without it, by the file name.
 const tuneDismissed = new Set(), tuneBefore = {}, tuneStopping = new Set();
+const tuneIsOf = (p, m) => p.tune_artifact ? p.tune_artifact === m.artifact : p.model === m.name;
 function tuneOf(m) {
-  const all = (S.processes || []).filter(p => p.kind === "tune" && p.model === m.name && !tuneDismissed.has(p.id));
+  const all = (S.processes || []).filter(p => p.kind === "tune" && tuneIsOf(p, m) && !tuneDismissed.has(p.id));
   return all.length ? all.reduce((a, b) => b.id > a.id ? b : a) : null;
 }
 const TUNE_BUDGET_S = 120, TUNE_EST_S = 180;  // spec-tune --budget-seconds 120, plus the loads
@@ -1671,9 +1676,10 @@ function renderMine() {
   $("legend").hidden = !$("legend").innerHTML;
   if (!mine.length) { $("mine").innerHTML = `<tr><td colspan="8" class="empty">${t("noModels")}</td></tr>`; return; }
   // Redrawn by every state poll while a calibration shows: only when something changed (a click
-  // between two polls keeps its button).
+  // between two polls keeps its button). The replay notes count by their content: a note replaced
+  // by another (Start with Auto planned again) is drawn.
   const sig = JSON.stringify([mine, (S.processes || []).filter(p => p.kind === "tune").map(p => [p.id, p.state, p.tune_steps, Math.round(p.elapsed_s || 0)]),
-                              [...confirming], Object.keys(replayNotes), moved, updates, [...tuneDismissed], [...tuneStopping], lang]);
+                              [...confirming], replayNotes, moved, updates, [...tuneDismissed], [...tuneStopping], lang]);
   if (sig === mineSig) return;
   mineSig = sig;
   $("mine").innerHTML = mine.map((m, i) => {

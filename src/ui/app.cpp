@@ -625,8 +625,9 @@ LaunchSpec make_tune(const UiOptions& options, const TuneRequest& request, const
     const fs::path bin = options.serve_binary.parent_path();
     LaunchSpec spec;
     spec.kind  = "tune";
-    spec.model = fs::path(request.artifact).filename().string();
-    spec.gpu   = request.gpu;
+    spec.model    = fs::path(request.artifact).filename().string();
+    spec.artifact = request.artifact; // the row it calibrates (the page matches the full path)
+    spec.gpu      = request.gpu;
     if (request.engine == "gemma4") {
         // Gemma 4's tune is ninferno-gemma4's, a program only a source build has: a release ships
         // ninferno-serve alone, so the page says so instead of starting a missing program.

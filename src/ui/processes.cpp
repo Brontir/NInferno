@@ -156,6 +156,7 @@ nlohmann::json ProcessInfo::to_json() const {
             {"tune_steps", tune_steps},
             {"tune_config", tune_config},
             {"tune_speedup", tune_speedup},
+            {"tune_artifact", spec.artifact},
             // Seconds since the start (to its end once ended): the page's elapsed time, by the
             // server's clock.
             {"elapsed_s",
