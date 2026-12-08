@@ -220,6 +220,10 @@ namespace {
 // `config`: mode, depth and proposal head.
 void collect_floors(const Json& j, const SpecConfig& config, std::vector<double>& floors) {
     if (j.is_object()) {
+        // A profile whose floors are another record's copies ("floors_from": registry_add.py
+        // --create, #1331) measured none of its own: that record's are counted where they were
+        // measured, a pair's never, so the copy moves no ceiling or median.
+        if (j.contains("floors_from")) { return; }
         const auto label = j.find("config");
         const auto floor = j.find("floor_tokens_per_round");
         if (label != j.end() && label->is_string() && floor != j.end() && floor->is_number()) {
@@ -638,10 +642,30 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     }
     out.floor_sources     = entry.profiles;
     const auto* published = select_published(entry.profiles, gpu, {}, &available);
+    // The profile the same chain gives with every drafter of the model: one that needs a
+    // separate drafter not attached here is named, never a missing profile (#1459, #1462).
+    const auto* measured = select_published(entry.profiles, gpu, {});
+    if (measured != nullptr && measured != published) {
+        std::string missing;
+        for (const auto& need : measured->value("requires", Json::array())) {
+            if (need.is_string() && std::find(available.begin(), available.end(),
+                                              need.get<std::string>()) == available.end()) {
+                missing += (missing.empty() ? "" : ", ") + need.get<std::string>();
+            }
+        }
+        out.notes.push_back("registry " + entry.id + "'s profile for " +
+                            measured->value("gpu_class", std::string()) + " needs the drafter(s) " +
+                            missing +
+                            ", not in this artifact (a hub model's start attaches a separate "
+                            "one with --with-drafters; ninferno-convert --attach-drafters "
+                            "attaches it to an artifact)");
+    }
     if (published == nullptr) {
-        out.notes.push_back("registry " + entry.id + " (by the artifact's shape) has no " +
-                            "profile for " + gpu_class +
-                            " along its similarity chain over the built-in drafters");
+        if (measured == nullptr) {
+            out.notes.push_back("registry " + entry.id + " (by the artifact's shape) has no " +
+                                "profile for " + gpu_class +
+                                " along its similarity chain over the built-in drafters");
+        }
         return;
     }
     Profile p;
@@ -707,6 +731,10 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
     ResolvedSpeculation out;
     std::optional<SpeculationManifest> manifest;
     std::string unread; // why there is no manifest to read, when a local tune does not serve either
+    // A missing manifest is only worth a note when nothing else resolves a profile (the registry
+    // entry of the artifact's shape usually does): otherwise the start is unchanged by it.
+    bool missing                  = false;
+    const ModelEntry* shape_entry = nullptr; // the registry entry of the artifact's shape, if any
     {
         std::string why;
         manifest = read_manifest(manifest_path(artifact), &why);
@@ -718,9 +746,7 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
         } else if (!manifest && !std::filesystem::exists(manifest_path(artifact))) {
             // A converted model without its drafters attached (or attached beside another path
             // to the same file, such as a symlink): nothing names its registry entry.
-            unread = "no " + manifest_path(artifact).filename().string() +
-                     " beside the artifact: ninferno-convert --attach-drafters --target-artifact "
-                     "<artifact> --model-id <repo> writes it from the registry";
+            missing = true;
         } else if (!manifest) {
             unread = why;
         }
@@ -787,11 +813,26 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
         resolve_manifest_profile(*manifest, artifact, gpu, out);
     } else if (std::set<std::string> components;
                const auto* entry = entry_by_shape(artifact, components)) {
+        shape_entry = entry;
         if (resolve_entry_pair(*entry, components, artifact, gpu, out)) {
             attach_class_load(entry->profiles, gpu, {}, out);
             return out;
         }
         resolve_entry_profile(*entry, components, gpu, out);
+    }
+    if (!out.found() && missing) {
+        const std::string name = manifest_path(artifact).filename().string();
+        // The registry knows the model but measured no profile for this GPU: attaching its
+        // drafters would not add one (an untuned default or spec-tune answers that).
+        out.missing_manifest =
+            shape_entry != nullptr
+                ? "no " + name + " beside the artifact, and the registry entry " + shape_entry->id +
+                      " has no speculation profile for this GPU"
+                : "no " + name +
+                      " beside the artifact and no registry entry for its shape, so no "
+                      "speculation profile: ninferno-convert --attach-drafters --target-artifact "
+                      "<artifact> --model-id <repo> writes one from the registry";
+        out.notes.push_back(out.missing_manifest);
     }
     return out;
 }

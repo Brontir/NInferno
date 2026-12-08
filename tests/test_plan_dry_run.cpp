@@ -27,6 +27,7 @@
 #include "spec/registry.h"
 
 #include <algorithm>
+#include <map>
 #include <random>
 #include <cmath>
 #include <cstdint>
@@ -481,8 +482,7 @@ bool same_plan(const rt::DryRunPlan& a, const rt::DryRunPlan& b) {
     const auto axes = [](const rt::PlanAxes& x) {
         return std::tie(x.context_ceiling, x.context_automatic, x.concurrency, x.kv_automatic,
                         x.kv_explicit_tokens, x.headroom_bytes, x.states_pinned, x.states_minimum,
-                        x.prefill_chunk, x.chunk_automatic, x.class_reserve, x.speculation,
-                        x.round_tokens);
+                        x.prefill_chunk, x.chunk_automatic, x.class_reserve, x.round_tokens);
     };
     if (axes(a.axes) != axes(b.axes) || a.margins.base != b.margins.base ||
         a.margins.reserve != b.margins.reserve || a.margins.allowance != b.margins.allowance) {
@@ -1150,6 +1150,451 @@ void test_qwen4_speculation_subject() {
         "Qwen4 plans the proposal head");
     check(!pr::attached_drafter_memory(subject, {}, "gemma4_text", 2048, nullptr).proposal_planned,
           "Gemma 4 plans none");
+}
+
+// A fresh start of a GGUF hub model attaches its separate drafters where its card's measured row
+// is reached only with them (#1462): the plan counts them attached (PlannedSubjects), the server
+// resolves that row once they are, and without them it reads the registry entry by the shape over
+// the built-in drafters. Qwen3.8-27B on an RTX 5070 Ti: the gb203:70sm row (mtp:3+head, tuned on
+// the artifact with DFlash2) requires DFlash2, so the start without it fell to the "*" row; its
+// served choice drafts with the built-in MTP, so the choice alone never asked for the drafter.
+void test_start_attaches_drafters() {
+    const auto plan_on = [](const pr::PlanSourceFacts& facts, const rt::PlanDeviceFacts& device,
+                            const pr::SpeculationSubject* subject) {
+        pr::DryRunInputs inputs;
+        inputs.device                 = device;
+        inputs.gpu                    = pr::gpu_key_of(device);
+        const pr::LaunchPlanOptions o = pr::launch_options({});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        inputs.subject                = subject;
+        return pr::plan_model(facts, inputs).speculation;
+    };
+    std::string error;
+    const auto ti = pr::plan_device_of_board("RTX 5070 Ti", &error);
+    check(ti.has_value(), "the RTX 5070 Ti board: " + error);
+    if (!ti) { return; }
+    const ninferno::spec::GpuKey gpu = pr::gpu_key_of(*ti);
+    check(!gpu.chain.empty() && gpu.chain.front() == "gb203:70sm", "the 5070 Ti's own class");
+    pr::PlanSourceFacts facts;
+    facts.model                   = qwen27b(11 * kGiB);
+    facts.shape.hidden_size       = 5120;
+    facts.shape.num_hidden_layers = 64;
+    facts.shape.vocab_size        = 248320;
+    facts.shape.builtin_mtp       = true;
+    facts.shape.active_params     = 27e9;
+    pr::PlannedSubjects subjects(
+        pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu,
+        {});
+    const pr::SpeculationSubject& with  = subjects.of("UD-IQ3_XXS", "");
+    const pr::SpeculationSubject* alone = subjects.alone("UD-IQ3_XXS", "");
+    check(!with.attached_drafters.empty() && alone != nullptr && alone->attached_drafters.empty(),
+          "the start without the drafters is another subject, none attached");
+    if (alone == nullptr) { return; }
+    const pr::SpeculationReport measured = plan_on(facts, *ti, &with);
+    const pr::SpeculationReport fresh    = plan_on(facts, *ti, alone);
+    // mtp:3+head where the conversion plans the proposal head (not planned here: mtp:3).
+    check(measured.label.rfind("mtp:3", 0) == 0 && measured.basis == "own",
+          "with the drafters: the card's measured row: " + measured.label + " " + measured.basis);
+    check(fresh.label != measured.label || fresh.load != measured.load,
+          "without them another row: " + fresh.label + " " + fresh.basis);
+    check(!pr::uses_attached_drafter(with, measured),
+          "the measured row drafts with the built-in MTP: the choice alone attaches nothing");
+    check(pr::start_attaches_drafters(with, measured, &fresh),
+          "the start attaches them: the measured row is reached only with them");
+    check(!pr::start_attaches_drafters(with, measured, nullptr),
+          "a start with no other subject (a conversion with them here): nothing more");
+    // Never for plain decode: attaching a drafter for a row that decodes plainly would give up
+    // the speculation a start without it serves.
+    pr::SpeculationReport plain;
+    check(!pr::start_attaches_drafters(with, plain, &fresh), "a plain row attaches nothing");
+
+    // Control: Qwen4-35B-A3B on an RTX 4090, whose profiles there need only its MTP block (the
+    // ad102 row, the lab's MTP pairs): with or without the DFlash2 drafter the same speculation,
+    // so nothing is attached.
+    const auto big = pr::plan_device_of_board("RTX 4090", &error);
+    check(big.has_value(), "the RTX 4090 board: " + error);
+    if (!big) { return; }
+    pr::PlanSourceFacts moe;
+    moe.model                   = moe35b(15 * kGiB);
+    moe.model.model_type        = "qwen4_moe_text";
+    moe.shape.hidden_size       = 2048;
+    moe.shape.num_hidden_layers = 40;
+    moe.shape.vocab_size        = 248320;
+    moe.shape.builtin_mtp       = true;
+    moe.shape.active_params     = 3e9;
+    pr::PlannedSubjects moes(
+        pr::PlannedTarget{.repo = "unsloth/Qwen4-35B-A3B-GGUF", .facts = moe, .gguf = true},
+        pr::gpu_key_of(*big), {});
+    const pr::SpeculationSubject& moe_with  = moes.of("UD-Q4_K_XL", "");
+    const pr::SpeculationSubject* moe_alone = moes.alone("UD-Q4_K_XL", "");
+    check(moe_alone != nullptr, "Qwen4 has a separate drafter: another subject");
+    if (moe_alone == nullptr) { return; }
+    const pr::SpeculationReport moe_measured = plan_on(moe, *big, &moe_with);
+    const pr::SpeculationReport moe_fresh    = plan_on(moe, *big, moe_alone);
+    check(moe_measured.label == moe_fresh.label && moe_measured.load == moe_fresh.load &&
+              moe_measured.engine.backend == ninferno::SpeculativeBackend::Mtp,
+          "the same row either way: " + moe_measured.label + " / " + moe_fresh.label);
+    check(!pr::start_attaches_drafters(moe_with, moe_measured, &moe_fresh),
+          "no row needs the separate drafter: nothing attached");
+    // A local GGUF (no hub id) plans none attached: no other subject.
+    pr::PlannedSubjects local(pr::PlannedTarget{.facts = facts, .gguf = true}, gpu, {});
+    check(local.alone("UD-IQ3_XXS", "") == nullptr, "a local GGUF: no other subject");
+}
+
+// Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
+// largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
+// pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
+void test_auto_quant_keeps_speculation() {
+    pr::PlanSourceFacts facts;
+    facts.model                       = qwen27b(15 * kGiB);
+    facts.shape.hidden_size           = 5120;
+    facts.shape.num_hidden_layers     = 64;
+    facts.shape.vocab_size            = 248320;
+    facts.shape.builtin_mtp           = true;
+    facts.shape.active_params         = 27e9;
+    const rt::PlanDeviceFacts device  = card(24, 89);
+    const ninferno::spec::GpuKey gpu  = pr::gpu_key_of(device);
+    const pr::SpeculationSubject subj = pr::planned_subject(
+        pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu);
+    std::vector<pr::QuantListing> listing;
+    for (const auto& [label, gib, bits] :
+         std::vector<std::tuple<std::string, double, int>>{{"IQ3_XXS", 10.5, 3},
+                                                           {"Q4_K_M", 15.4, 4},
+                                                           {"Q5_K_M", 18.0, 5},
+                                                           {"Q6_K", 21.0, 6},
+                                                           {"Q8_0", 27.0, 8}}) {
+        listing.push_back({.quant  = label,
+                           .format = "gguf",
+                           .bytes  = static_cast<std::uint64_t>(gib * kGiB),
+                           .bits   = bits});
+    }
+    const auto drafts = [](const pr::QuantRow& row) {
+        return row.planned.speculation.engine.backend != ninferno::SpeculativeBackend::None &&
+               row.planned.speculation.depth_at_concurrency > 0;
+    };
+    const auto plan_at =
+        [&](std::uint32_t streams, const std::string& spec,
+            std::function<const pr::SpeculationSubject*(const pr::QuantListing&)> subject_of) {
+            pr::DryRunInputs inputs;
+            inputs.device = device;
+            inputs.gpu    = gpu;
+            const pr::LaunchPlanOptions o =
+                pr::launch_options({.max_concurrency = streams, .spec = spec});
+            inputs.options    = o.options;
+            inputs.ask        = o.ask;
+            inputs.subject_of = std::move(subject_of);
+            return pr::plan_quants(facts, listing, inputs);
+        };
+    bool moved_once   = false;
+    bool capped_once  = false;
+    bool unknown_once = false;
+    bool known_once   = false;
+    for (const std::uint32_t streams : {1U, 4U}) {
+        const std::string at = " at C" + std::to_string(streams);
+        // Every quantization drafts: the rule's largest, unchanged.
+        const pr::QuantPlan all =
+            plan_at(streams, "auto", [&](const pr::QuantListing&) { return &subj; });
+        check(all.pick.has_value(), "a pick" + at);
+        if (!all.pick) { continue; }
+        const pr::QuantRow& largest = all.rows[all.pick->index];
+        if (!drafts(largest)) { continue; }
+        check(!all.plain_largest_index, "the largest drafts: no move" + at);
+        // The largest and everything above it decode plainly (no subject: no head); the ones
+        // below keep theirs. The pick moves to the largest that drafts, of the same tier.
+        const auto below = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+            for (const pr::QuantRow& r : all.rows) {
+                if (r.listing.quant == l.quant) {
+                    return rt::quant_ranks_above(largest.candidate, r.candidate) ? &subj : nullptr;
+                }
+            }
+            return nullptr;
+        };
+        pr::QuantPlan moved = plan_at(streams, "auto", below);
+        check(moved.pick.has_value(), "a pick after the move" + at);
+        if (!moved.pick) { continue; }
+        const pr::QuantRow& plain = moved.rows[all.pick->index];
+        check(!drafts(plain), "the largest decodes plainly without a subject" + at);
+        if (!moved.plain_largest_index) { continue; }
+        moved_once                 = true;
+        const pr::QuantRow& chosen = moved.rows[moved.pick->index];
+        check(*moved.plain_largest_index == all.pick->index, "the plain largest is named" + at);
+        check(drafts(chosen), "the moved pick drafts" + at);
+        check(moved.pick->tier <= all.pick->tier, "no tier given up for a drafter" + at);
+        check(rt::quant_ranks_above(largest.candidate, chosen.candidate), "a smaller one" + at);
+        check(largest.candidate.bits_per_weight - chosen.candidate.bits_per_weight <=
+                  rt::kPlanDraftingBitsDrop,
+              "at most a bit per weight given up for a drafter" + at);
+        pr::DryRunInputs inputs;
+        inputs.device                 = device;
+        const pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = streams});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        const std::string line        = pr::quant_rule_line(moved, inputs);
+        check(moved.rule_code == "largest_drafting" &&
+                  moved.rule_params["plain_largest"] == plain.listing.quant &&
+                  moved.rule_params["quant"] == chosen.listing.quant,
+              "the rule as data" + at + ": " + moved.rule_code);
+        check(line.find("would decode plainly") != std::string::npos, "the rule line: " + line);
+        // A start with cached files (product::cached_quant_to_keep): with the plain largest and
+        // the drafting pick both cached it keeps the pick; with only the plain largest cached it
+        // keeps that one (no silent download); without a move the largest cached one.
+        {
+            const std::string pick_q  = chosen.listing.quant;
+            const std::string plain_q = plain.listing.quant;
+            const pr::QuantRow* both  = pr::cached_quant_to_keep(
+                moved, [&](const std::string& q) { return q == pick_q || q == plain_q; });
+            check(both && both->listing.quant == pick_q,
+                  "cached: the drafting pick before the plain largest" + at);
+            const pr::QuantRow* only =
+                pr::cached_quant_to_keep(moved, [&](const std::string& q) { return q == plain_q; });
+            check(only && only->listing.quant == plain_q, "cached: the plain largest alone" + at);
+            const pr::QuantRow* unmoved = pr::cached_quant_to_keep(
+                all, [&](const std::string& q) { return q == pick_q || q == plain_q; });
+            check(unmoved && unmoved->listing.quant == plain_q,
+                  "cached without a move: the largest cached" + at);
+        }
+        // The rows above the pick plain only by a placeholder bound (load basis none, plain from
+        // one stream): their speculation is unknown, not off, and the pick stays the largest
+        // (#1437).
+        if (subj.resolved) {
+            pr::SpeculationSubject placeholder       = subj;
+            placeholder.resolved->profile.load       = {{.lanes = 1, .depth = 0}};
+            placeholder.resolved->profile.load_basis = "none";
+            const auto unknown_above =
+                [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+                const pr::SpeculationSubject* own = below(l);
+                return own != nullptr ? own : &placeholder;
+            };
+            const pr::QuantPlan held = plan_at(streams, "auto", unknown_above);
+            if (held.pick) {
+                check(pr::quant_row_plain_unknown(held.rows[all.pick->index]),
+                      "a placeholder 1:0 row is plain-unknown" + at);
+                check(!held.plain_largest_index && held.rule_code != "largest_drafting",
+                      "an unknown largest is not passed over" + at);
+                unknown_once = true;
+            }
+            // The same table measured: the rows above are off at this load, and the pick moves.
+            pr::SpeculationSubject off       = placeholder;
+            off.resolved->profile.load_basis = "measured";
+            const auto off_above = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+                const pr::SpeculationSubject* own = below(l);
+                return own != nullptr ? own : &off;
+            };
+            const pr::QuantPlan known = plan_at(streams, "auto", off_above);
+            if (known.pick && !pr::quant_row_plain_unknown(known.rows[all.pick->index])) {
+                check(known.plain_largest_index.has_value(),
+                      "a measured 1:0 largest is passed over" + at);
+                known_once = true;
+            }
+            // Speculation off at this load for every quantization: no forced drop.
+            const pr::QuantPlan everyone =
+                plan_at(streams, "auto", [&](const pr::QuantListing&) { return &off; });
+            if (everyone.pick) {
+                check(!everyone.plain_largest_index && everyone.rule_code != "largest_drafting",
+                      "off at this load everywhere: the largest stands" + at);
+            }
+        }
+        // Only quantizations more than kPlanDraftingBitsDrop bits per weight below the largest
+        // draft: the largest plain one stands (DECISIONS 113), the rule says it fits.
+        const auto far = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+            for (const pr::QuantRow& r : all.rows) {
+                if (r.listing.quant == l.quant) {
+                    return r.candidate.bits_per_weight > 0 &&
+                                   largest.candidate.bits_per_weight - r.candidate.bits_per_weight >
+                                       rt::kPlanDraftingBitsDrop
+                               ? &subj
+                               : nullptr;
+                }
+            }
+            return nullptr;
+        };
+        const pr::QuantPlan capped = plan_at(streams, "auto", far);
+        const bool far_drafts      = std::any_of(capped.rows.begin(), capped.rows.end(), drafts);
+        if (far_drafts) {
+            capped_once = true;
+            check(capped.pick && capped.pick->index == all.pick->index &&
+                      !capped.plain_largest_index && capped.rule_code != "largest_drafting",
+                  "more than a bit per weight below: the largest plain one stands" + at);
+        }
+        // None drafts: the largest plain one stands.
+        const pr::QuantPlan none =
+            plan_at(streams, "auto", [](const pr::QuantListing&) { return nullptr; });
+        check(none.pick && none.pick->index == all.pick->index && !none.plain_largest_index,
+              "none drafts: the largest stands" + at);
+        // An explicit --spec none: the largest, plainly, as asked.
+        const pr::QuantPlan asked = plan_at(streams, "none", below);
+        check(asked.pick && asked.pick->index == all.pick->index && !asked.plain_largest_index,
+              "an explicit --spec none keeps the largest" + at);
+    }
+    check(moved_once, "the pick moved at least once");
+    check(capped_once, "the bits cap held the largest at least once");
+    check(unknown_once, "an unknown largest held at least once");
+    check(known_once, "a measured plain largest passed over at least once");
+    // The worth's verdict stands (a 24 GB Ada card weighs the 27B's measured rows): where it
+    // weighed, the drafting step does not run, whichever row it kept.
+    {
+        const char* q6 = "91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59";
+        const char* q5 = "dc2a39aef291f91a9116ad214058da0d86eb648743a124bd8c333787c4b9c91c";
+        const char* q4 = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8";
+        std::vector<pr::QuantListing> mixed;
+        for (const auto& [label, bits, digest] :
+             std::vector<std::tuple<std::string, double, std::string>>{
+                 {"Q6_K", 6.665, q6}, {"Q5_K_M", 5.878, q5}, {"Q4_K_M", 5.080, q4}}) {
+            pr::QuantListing l{.quant  = label,
+                               .format = "gguf",
+                               .bytes  = static_cast<std::uint64_t>(bits * 27e9 / 8),
+                               .bits   = static_cast<int>(bits)};
+            l.weights = digest;
+            mixed.push_back(l);
+        }
+        int weighed = 0;
+        for (const std::uint32_t context : {0U, 32768U}) {
+            pr::DryRunInputs inputs;
+            inputs.device = device;
+            inputs.gpu    = gpu;
+            const pr::LaunchPlanOptions o =
+                pr::launch_options({.max_context = context, .max_concurrency = 1});
+            inputs.options    = o.options;
+            inputs.ask        = o.ask;
+            inputs.subject_of = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+                return l.quant == "Q6_K" ? nullptr : &subj;
+            };
+            const pr::QuantPlan p = pr::plan_quants(facts, mixed, inputs);
+            if (!p.worth_weighed) { continue; }
+            ++weighed;
+            check(!p.plain_largest_index && p.rule_code != "largest_drafting",
+                  "the worth weighed: no drafting step at ctx " + std::to_string(context));
+        }
+        check(weighed > 0, "the worth weighed at least once");
+    }
+}
+
+// The drafting step (#1437) on finer listings: a row between the plain largest and the drafting
+// one that is plain only by an unmeasured bound holds the pick (its speculation is unknown); a
+// worth that weighed and kept the largest is not overridden.
+void test_auto_quant_unknown_and_worth() {
+    pr::PlanSourceFacts facts;
+    facts.model                       = qwen27b(15 * kGiB);
+    facts.shape.hidden_size           = 5120;
+    facts.shape.num_hidden_layers     = 64;
+    facts.shape.vocab_size            = 248320;
+    facts.shape.builtin_mtp           = true;
+    facts.shape.active_params         = 27e9;
+    const rt::PlanDeviceFacts device  = card(24, 89);
+    const ninferno::spec::GpuKey gpu  = pr::gpu_key_of(device);
+    const pr::SpeculationSubject subj = pr::planned_subject(
+        pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu);
+    check(subj.resolved.has_value(), "the subject resolves");
+    if (!subj.resolved) { return; }
+    pr::SpeculationSubject placeholder       = subj;
+    placeholder.resolved->profile.load       = {{.lanes = 1, .depth = 0}};
+    placeholder.resolved->profile.load_basis = "none";
+    using Row = std::tuple<std::string, double, std::string>; // label, bits per weight, digest
+    const auto listing_of = [](const std::vector<Row>& rows, double params = 27e9) {
+        std::vector<pr::QuantListing> out;
+        for (const auto& [label, bits, digest] : rows) {
+            pr::QuantListing l{.quant  = label,
+                               .format = "gguf",
+                               .bytes  = static_cast<std::uint64_t>(bits * params / 8),
+                               .bits   = label[label.find('Q') + 1] - '0'};
+            l.weights = digest;
+            out.push_back(l);
+        }
+        return out;
+    };
+    const auto plan_of = [&](const std::vector<pr::QuantListing>& listing, std::uint32_t context,
+                             std::map<std::string, const pr::SpeculationSubject*> subjects,
+                             const pr::PlanSourceFacts* at = nullptr) {
+        pr::DryRunInputs inputs;
+        inputs.device = device;
+        inputs.gpu    = gpu;
+        const pr::LaunchPlanOptions o =
+            pr::launch_options({.max_context = context, .max_concurrency = 1});
+        inputs.options    = o.options;
+        inputs.ask        = o.ask;
+        inputs.subject_of = [subjects](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
+            const auto it = subjects.find(l.quant);
+            return it == subjects.end() ? nullptr : it->second;
+        };
+        return pr::plan_quants(at != nullptr ? *at : facts, listing, inputs);
+    };
+    // Bits above Q8_0's count as Q8_0's in the drop (kPlanDraftingBitsSaturation): a 9B-sized
+    // listing (the geometry the 27B's, the weights 9e9). UD-Q8_K_XL at 11.58 bits per weight
+    // (16-bit tensors kept) plain, Q8_0 at 8.50 drafting: the pick moves. Q8_0 plain, Q4_K_M
+    // at 4.90 drafting: 3.6 bits down, still capped.
+    {
+        pr::PlanSourceFacts nine   = facts;
+        nine.model.params          = 9e9;
+        nine.model.weight_elements = 0;
+        const auto saturated = listing_of({{"UD-Q8_K_XL", 11.58, ""}, {"Q8_0", 8.50, ""}}, 9e9);
+        const pr::QuantPlan moved_q8 = plan_of(saturated, 0, {{"Q8_0", &subj}}, &nine);
+        check(moved_q8.pick && moved_q8.plain_largest_index &&
+                  moved_q8.rows[moved_q8.pick->index].listing.quant == "Q8_0",
+              "UD-Q8_K_XL 11.58 -> Q8_0 8.50 moves (bits above 8.5 count as 8.5): " +
+                  moved_q8.rule_code);
+        const auto low              = listing_of({{"Q8_0", 8.50, ""}, {"Q4_K_M", 4.90, ""}}, 9e9);
+        const pr::QuantPlan held_q8 = plan_of(low, 0, {{"Q4_K_M", &subj}}, &nine);
+        check(held_q8.pick && !held_q8.plain_largest_index &&
+                  held_q8.rows[held_q8.pick->index].listing.quant == "Q8_0",
+              "Q8_0 -> Q4_K_M stays capped at a bit: " + held_q8.rule_code);
+        // From above 8.5 bits the cap still holds on the saturated side: UD-Q8_K_XL 11.58 ->
+        // Q6_K 6.56 is 1.94 bits down (8.5 - 6.56), held; the boundary at 7.5 bits: 7.55 drafting
+        // moves (0.95 down), 7.45 drafting is held (1.05 down).
+        const auto high = listing_of({{"UD-Q8_K_XL", 11.58, ""}, {"Q6_K", 6.56, ""}}, 9e9);
+        const pr::QuantPlan held_xl = plan_of(high, 0, {{"Q6_K", &subj}}, &nine);
+        check(held_xl.pick && !held_xl.plain_largest_index &&
+                  held_xl.rows[held_xl.pick->index].listing.quant == "UD-Q8_K_XL",
+              "UD-Q8_K_XL 11.58 -> Q6_K 6.56 stays capped: " + held_xl.rule_code);
+        for (const auto& [bits, moves] :
+             std::vector<std::pair<double, bool>>{{7.55, true}, {7.45, false}}) {
+            const auto edge =
+                listing_of({{"UD-Q8_K_XL", 11.58, ""}, {"UD-Q6_K_XL", bits, ""}}, 9e9);
+            const pr::QuantPlan p = plan_of(edge, 0, {{"UD-Q6_K_XL", &subj}}, &nine);
+            check(p.pick && p.plain_largest_index.has_value() == moves &&
+                      p.rows[p.pick->index].listing.quant == (moves ? "UD-Q6_K_XL" : "UD-Q8_K_XL"),
+                  "UD-Q8_K_XL 11.58 -> " + std::to_string(bits) +
+                      (moves ? " moves: " : " is held: ") + p.rule_code);
+        }
+    }
+    // An unknown row between: Q6_K plain (no subject), Q5_K_L plain only by a placeholder bound,
+    // Q5_K_M drafting 0.76 bits below Q6_K. Control: Q5_K_L plain too, and the pick moves.
+    const auto fine = listing_of({{"Q6_K", 6.68, ""}, {"Q5_K_L", 6.30, ""}, {"Q5_K_M", 5.92, ""}});
+    const pr::QuantPlan control =
+        plan_of(fine, 0, {{"Q6_K", nullptr}, {"Q5_K_L", nullptr}, {"Q5_K_M", &subj}});
+    check(control.pick && control.plain_largest_index &&
+              control.rows[control.pick->index].listing.quant == "Q5_K_M",
+          "control: a plain largest passed over for the drafting Q5_K_M: " + control.rule_code);
+    const pr::QuantPlan between =
+        plan_of(fine, 0, {{"Q6_K", nullptr}, {"Q5_K_L", &placeholder}, {"Q5_K_M", &subj}});
+    check(between.pick && pr::quant_row_plain_unknown(between.rows[1]),
+          "the placeholder row is plain-unknown");
+    check(between.pick && !between.plain_largest_index && between.rule_code != "largest_drafting",
+          "an unknown row between holds the pick: " + between.rule_code);
+    // The worth weighs Q6_K against Q4_K_M (both measured files, both plain); Q5_K_L drafts within
+    // a bit but its files are an estimate, never the worth's pick. Where the worth weighed and kept
+    // the largest, the drafting step does not override it.
+    const char* q6 = "91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59";
+    const char* q4 = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8";
+    const auto mixed =
+        listing_of({{"Q6_K", 6.665, q6}, {"Q5_K_L", 5.70, ""}, {"Q4_K_M", 5.080, q4}});
+    int kept = 0;
+    for (const std::uint32_t context : {0U, 32768U, 131072U}) {
+        const pr::QuantPlan p =
+            plan_of(mixed, context, {{"Q6_K", nullptr}, {"Q5_K_L", &subj}, {"Q4_K_M", nullptr}});
+        if (!p.pick || !p.worth_weighed || p.by_worth) { continue; }
+        const bool drafting_within =
+            std::any_of(p.rows.begin(), p.rows.end(), [&](const pr::QuantRow& r) {
+                return pr::quant_row_drafts(r) && p.rows[p.pick->index].candidate.bits_per_weight -
+                                                          r.candidate.bits_per_weight <=
+                                                      rt::kPlanDraftingBitsDrop;
+            });
+        if (!drafting_within) { continue; }
+        ++kept;
+        check(!p.plain_largest_index && p.rule_code != "largest_drafting",
+              "the worth kept the largest: no drafting step at ctx " + std::to_string(context));
+    }
+    check(kept > 0, "the worth kept a plain largest beside a drafting row at least once");
 }
 
 void test_speculation_order() {
@@ -1985,6 +2430,95 @@ void test_kv_options() {
     check(ok_plan.rows.front().candidate.supported, "a pinned INT8 on Qwen plans");
 }
 
+// An explicit --spec the model's Engine family does not run (spec::engine_support, which every
+// family's validate_options is held to): the plan refuses it as the start does (spec_not_run),
+// never shows it served. Inkling 2 runs none: the plan served dflash2:7 where the start refuses
+// "Inkling 2 runs no speculative backend".
+void test_spec_not_run() {
+    using ninferno::SpeculativeBackend;
+    const auto ask = [](SpeculativeBackend backend, std::uint32_t k) {
+        pr::SpeculationAsk a;
+        a.automatic          = false;
+        a.given.backend      = backend;
+        a.given.draft_tokens = k;
+        return a;
+    };
+    pr::PlanSourceFacts inkling;
+    inkling.model            = moe35b(16 * kGiB);
+    inkling.model.model_type = "inkling2_text";
+    for (const SpeculativeBackend b :
+         {SpeculativeBackend::Mtp, SpeculativeBackend::DFlash, SpeculativeBackend::DFlash2}) {
+        check(!pr::spec_refusal(inkling, ask(b, 3)).empty(), "Inkling 2 refuses every --spec");
+    }
+    check(pr::spec_refusal(inkling, ask(SpeculativeBackend::None, 0)).empty() &&
+              pr::spec_refusal(inkling, pr::SpeculationAsk{}).empty(),
+          "--spec none and auto are not refused");
+    pr::PlanSourceFacts qwen;
+    qwen.model = qwen27b(9 * kGiB);
+    check(pr::spec_refusal(qwen, ask(SpeculativeBackend::Mtp, 5)).empty() &&
+              !pr::spec_refusal(qwen, ask(SpeculativeBackend::Mtp, 6)).empty() &&
+              pr::spec_refusal(qwen, ask(SpeculativeBackend::DFlash2, 15)).empty() &&
+              pr::spec_refusal(qwen, ask(SpeculativeBackend::Mtp, 0)).empty(),
+          "Qwen: MTP up to 5, DFlash2 up to 15; the profile's depth (0) is not judged");
+    pr::PlanSourceFacts gemma;
+    gemma.model = gemma31b(18 * kGiB);
+    check(pr::spec_refusal(gemma, ask(SpeculativeBackend::Mtp, 9)).empty() &&
+              !pr::spec_refusal(gemma, ask(SpeculativeBackend::DFlash, 3)).empty(),
+          "Gemma 4 runs its MTP assistant, not DFlash");
+    pr::PlanSourceFacts gptoss;
+    gptoss.model = gptoss20b(12 * kGiB);
+    check(pr::spec_refusal(gptoss, ask(SpeculativeBackend::DFlash, 7)).empty() &&
+              !pr::spec_refusal(gptoss, ask(SpeculativeBackend::Mtp, 3)).empty() &&
+              !pr::spec_refusal(gptoss, ask(SpeculativeBackend::DFlash2, 3)).empty(),
+          "gpt-oss runs DFlash only");
+    // --lm-head-draft (the optimized proposal head): Qwen runs it, Gemma 4 and gpt-oss refuse it.
+    const auto with_head = [&](SpeculativeBackend backend, std::uint32_t k) {
+        pr::SpeculationAsk a  = ask(backend, k);
+        a.given.proposal_head = ninferno::ProposalHead::Optimized;
+        return a;
+    };
+    check(pr::spec_refusal(qwen, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
+              !pr::spec_refusal(gemma, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
+              !pr::spec_refusal(gptoss, with_head(SpeculativeBackend::DFlash, 7)).empty(),
+          "the proposal head is judged as the start judges it");
+    pr::SpeculationAsk deeper         = ask(SpeculativeBackend::Mtp, 3);
+    deeper.given.request_draft_tokens = {7};
+    check(!pr::spec_refusal(qwen, deeper).empty(), "a per-request depth is judged too");
+
+    // The plan: refused (fits false, refused_code spec_not_run), the row too, and no choice
+    // (MTP 9 on Qwen: deeper than its Engine's 5).
+    pr::DryRunInputs inputs;
+    inputs.device                      = card(24, 89);
+    inputs.gpu                         = pr::gpu_key_of(inputs.device);
+    pr::LaunchPlanOptions o            = pr::launch_options({.max_context = 32768, .spec = "mtp"});
+    o.ask.given.draft_tokens           = 9;
+    o.ask.depth_from_profile           = false;
+    o.options.speculative.draft_tokens = 9;
+    inputs.options                     = o.options;
+    inputs.ask                         = o.ask;
+    const std::vector<pr::QuantListing> listing = {
+        {.quant = "Q4_K_M", .format = "gguf", .bytes = 9 * kGiB, .bits = 4}};
+    const pr::QuantPlan plan = pr::plan_quants(qwen, listing, inputs);
+    const pr::QuantRow& row  = plan.rows.front();
+    check(!row.candidate.supported && row.unsupported_code == "spec_not_run" &&
+              row.planned.plan.refused_code == "spec_not_run" && !row.planned.plan.fits,
+          "--spec mtp --draft-tokens 9 on Qwen: refused, never planned as fitting");
+    check(pr::spec_refusal(qwen, inputs.ask) == row.why_unsupported,
+          "one refusal text for the plan and the row");
+    const auto refused_choice =
+        pr::choose_at_weights(pr::with_weights(qwen, 9 * kGiB, rt::WeightBasis::GgufTensors),
+                              pr::inputs_for(inputs, listing.front()), inputs.pins, "Q4_K_M");
+    check(refused_choice && !refused_choice->choice.chosen &&
+              refused_choice->choice.why_code == "spec_not_run",
+          "no choice at a refused --spec, its code instead");
+    inputs.ask.given.draft_tokens           = 3;
+    inputs.options.speculative.draft_tokens = 3;
+    const pr::QuantPlan ok_plan             = pr::plan_quants(qwen, listing, inputs);
+    check(ok_plan.rows.front().unsupported_code != "spec_not_run" &&
+              ok_plan.rows.front().planned.plan.refused_code != "spec_not_run",
+          "--spec mtp --draft-tokens 3 on Qwen plans");
+}
+
 // A row's bytes are its own tensor table where its header was read (product::plan_quants_read):
 // the chosen GGUF row's table is read when unknown and the table planned again with it, so the
 // bytes it shows are the ones its start uploads; a row with no table keeps its file size.
@@ -2575,7 +3109,10 @@ int main() {
     test_device_facts();
     test_rule();
     test_speculation_order();
+    test_auto_quant_keeps_speculation();
+    test_auto_quant_unknown_and_worth();
     test_qwen4_speculation_subject();
+    test_start_attaches_drafters();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();
@@ -2584,6 +3121,7 @@ int main() {
     test_row_tensor_tables();
     test_cached_quants();
     test_kv_options();
+    test_spec_not_run();
     test_plan_now();
     test_moe_routes();
     test_speed_why_json();

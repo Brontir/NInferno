@@ -131,15 +131,15 @@ struct RoundFacts {
 //                 other two's fit, R measured / R facts on average: -3.9 %, +2.0 %, +1.2 %; the
 //                 plan's pick on another card's pairs is the held-out card's measured best or
 //                 within 2.2 % of it)
-//   gb20x  0.160  RTX 5070 Ti and RTX 5090 (each card's rounds predicted from the other's fit:
-//                 +3.2 % and +3.8 % on average; the plan's pick on the other card's pairs is the
+//   gb20x  0.157  RTX 5070 Ti and RTX 5090 (each card's rounds predicted from the other's fit:
+//                 +3.4 % and +3.5 % on average; the plan's pick on the other card's pairs is the
 //                 held-out card's measured best or within 2.7 % of it)
 //   ga10x  0.216  RTX 3060 and RTX 3090 (#794: the 3090's rounds predicted from the 3060's fit,
 //                 0.269, before they were read: +4.4 % on average, rms 6.1 %; the 3060's from the
 //                 3090's: +1.7 %; the plan's pick on the other card's pairs is the held-out card's
 //                 measured best or within 2.7 % of it). 0.258 on those dense rounds; the 3090's
 //                 Qwen3.6-35B-A3B MoE pair (#1416) moved it to 0.216; its four rounds run +20..22 %
-//                 over their facts at either eta (the RTX 5070 Ti's: +12 %; DECISIONS 111)
+//                 over their facts at either eta (the RTX 5070 Ti's: +12 %; DECISIONS 114)
 //   turing 0.162  RTX 2080 Ti and RTX 2070 SUPER (#1331: the 2070 SUPER's rounds predicted from
 //                 the 2080 Ti's fit, 0.157: +0.8 % on average, rms 4.8 %; the 2080 Ti's from the
 //                 2070 SUPER's, 0.170: +2.8 %, rms 7.2 %; the plan's pick on the other card's
@@ -168,7 +168,7 @@ struct SmallTEta {
 
 inline constexpr SmallTEta kSmallTEta[] = {
     {"ada", 0.160, 3},
-    {"gb20x", 0.160, 2},
+    {"gb20x", 0.157, 2},
     {"ga10x", 0.216, 2},
     {"turing", 0.162, 2},
 };

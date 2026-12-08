@@ -1577,6 +1577,16 @@ ConvertResult convert(const ConvertOptions& requested) {
     const auto log   = [&](const std::string& line) {
         if (options.log) { options.log(line); }
     };
+    // Sidecars whose artifact is gone (deleted by hand, a disk clean-up) describe nothing: removed
+    // before this run writes anything of its own (a --consume-source run's .journal.inputs), so
+    // the conversion runs; a real artifact still refuses it (#1433).
+    if (const auto stale = remove_orphan_sidecars(options.out); !stale.empty()) {
+        std::string names;
+        for (const auto& name : stale) { names += (names.empty() ? "" : ", ") + name; }
+        log("removed " + std::to_string(stale.size()) + " leftover file" +
+            (stale.size() == 1 ? "" : "s") + " of " + options.out.string() +
+            ", which is no longer there (" + names + "): converting it anew");
+    }
     if (own_recipe) {
         log("recipe " + options.recipe +
             ": NInferno's own quantization (as --maintainer-quantize)");

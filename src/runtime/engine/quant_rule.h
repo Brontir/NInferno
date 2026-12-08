@@ -37,6 +37,13 @@ inline constexpr std::uint32_t kPlanFloorContext   = 8192;
 // below kPlanLowQualityBits the pick is marked low quality.
 inline constexpr double kPlanQualityFloorBits = 3.5;
 inline constexpr double kPlanLowQualityBits   = 3.0;
+// Under --spec auto the pick trades at most this many bits per weight (measured: the weights'
+// bytes over the parameters) for a drafter: a quantization that drafts may replace the largest
+// that fits only without one when it is no further below it (#1437, DECISIONS 113).
+inline constexpr double kPlanDraftingBitsDrop = 1.0;
+// The drop counts bits per weight above this (Q8_0's) as this: past 8 bits the quality is
+// saturated (Q8_0 against BF16 KLD ~0.001), so 16-bit tensors kept beside Q8_0 add no precision.
+inline constexpr double kPlanDraftingBitsSaturation = 8.5;
 
 struct QuantCandidate {
     std::string label;             // as --quant takes it

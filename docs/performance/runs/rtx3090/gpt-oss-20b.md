@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 233 tok/s:
+One stream, 238 tok/s:
 
 ```bash
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --spec none
 ```
 
-8 concurrent chats, 590 tok/s over all streams:
+8 concurrent chats, 560 tok/s over all streams:
 
 ```bash
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --spec dflash --draft-tokens 5 --max-concurrency 8
@@ -22,11 +22,11 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (bf16) | fast | 7,140 | 191 | 233 | 437 | 590 | 2026-12-02 |
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×7 | auto (bf16) | fast | 7,104 | 186 | 232 | – | – | 2026-12-03 |
-| `ggml-org/gpt-oss-20b-GGUF` | off | auto (bf16) | fast | 7,240 | 209 | 233 | 436 | 518 | 2026-12-02 |
-| `openai/gpt-oss-20b` | dflash ×7 | auto (bf16) | fast | 6,752 | 153 | 202 | 416 | – | 2026-12-03 |
-| `openai/gpt-oss-20b` | off | auto (bf16) | fast | 6,817 | 165 | 179 | 379 | 465 | 2026-12-02 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (bf16) | fast | 7,056 | 197 | 235 | 432 | 560 | 2026-12-07 |
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×7 | auto (bf16) | fast | 7,139 | 184 | 222 | – | – | 2026-12-07 |
+| `ggml-org/gpt-oss-20b-GGUF` | off | auto (bf16) | fast | 7,298 | 214 | 238 | 435 | 503 | 2026-12-07 |
+| `openai/gpt-oss-20b` | dflash ×7 | auto (bf16) | fast | 6,734 | 167 | 204 | 402 | – | 2026-12-07 |
+| `openai/gpt-oss-20b` | off | auto (bf16) | fast | 6,901 | 168 | 182 | 383 | 470 | 2026-12-07 |
 
 ## Against other engines
 
@@ -70,7 +70,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx3090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
-- NInferno 0.1.0-beta.1.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
@@ -78,6 +78,7 @@ Server flags of the measured settings:
 ```
 --max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 5
+--max-context 32768 --max-concurrency 1 --spec dflash --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 1 --spec none 
 --max-context 32768 --max-concurrency 4 --spec dflash --draft-tokens 5 

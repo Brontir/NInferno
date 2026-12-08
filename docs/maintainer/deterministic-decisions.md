@@ -348,8 +348,8 @@ Host tier, none with one. From the top:
 7. **survival,** below the floor quality and admitted without the class reserve: with a class
    reserve, first the floor quality itself (the same content for less memory); then the chunk
    halves down to 128, the remaining cached states go (down to 1 without a Host tier), and, with an
-   automatic context, the context steps on by g below F to min(N, 1024), and, without speculation,
-   one last rung holds one prompt token and one decode round. A survival rung keeps the axis it
+   automatic context, the context steps on by g below F to min(N, 1024) and no shorter (a 64-token
+   last rung without speculation was dropped, #1442). A survival rung keeps the axis it
    stepped in its label (`survival chunk`, `survival states`, `survival context`).
 
 Every step lowers one axis and keeps the others, so the content (context, KV tokens, cached states,

@@ -3,7 +3,7 @@
     python tools/spec/registry_add.py MODEL_ID PUBLISHED.json [--registry PATH] [--requires a,b]
                                       [--fallback]
     python tools/spec/registry_add.py MODEL_ID LOAD.json --load [--registry PATH] [--requires a,b]
-                                      [--fallback] [--create]
+                                      [--fallback] [--create | --create-from CLASS|pair:GPU]
 
 PUBLISHED.json is what `ninferno-gemma4 <artifact> spec-tune --publish FILE` or
 `ninferno spec-tune <artifact> --publish FILE` wrote: one profile for one GPU class (the chip, e.g.
@@ -40,7 +40,14 @@ sampled thinking prompts, yet a short greedy chat can still gain where it picks 
 RTX 3090: a ga102 table going plain from 3 lanes lost 8 % at C=4 to the borrowed ga100 table).
 --create makes the profile when the class has none: the "*" profile's
 choices (what serve --spec auto ran there, so what the bounds were measured with) for the file's
-applies_to.
+applies_to. --create-from TEMPLATE (implies --create) takes them from another template: a GPU
+class (its profile with the same requires: Nemotron 3.5, which has no "*" profile, ran the ga102
+profile on Volta), or "pair:GPU" with --target REPO@COMMIT --quant LABEL, the registry pair of that
+target measured on GPU (the tune key's class, "gv100:80sm"), where a pair serves the class and no
+published profile drafts as it does. Either way the choices keep only their configuration, drafter
+and floor (no speeds measured on another card), and the profile names the copied floors'
+"floors_from", which the engine counts in no floor ceiling or median: the record they came from is
+counted where it was measured (a pair never), so a made profile moves no other GPU's watchdog.
 
 Every write stamps the registry (write_registry): a profile that is new or changed gets
 "measured_at" (today, UTC), every profile its "revision" (a hash of its content), and the registry,
@@ -180,6 +187,55 @@ def fallback_of(profile: dict) -> dict:
     return out
 
 
+def created_profile(model: str, profiles: list[dict], pairs: list[dict], template: str, target: str,
+                    load: dict) -> dict:
+    """The profile --create (template "*") or --create-from TEMPLATE makes for `load`'s class: the
+    template's choices (what served there, so what the bounds were measured with), each stripped to
+    its configuration, drafter and floor (no speeds measured on another card), its "served" and
+    "fit_fallback" alike. TEMPLATE is a GPU class (its profile of the same requires, one for any
+    repository first) or "pair:GPU", the registry pair `target` ("org/name@commit QUANT") measured on
+    GPU (its tune's key). The floors are the template's copies: "floors_from" names it, and the
+    engine counts them in no ceiling or median (src/spec/manifest.cpp collect_floors)."""
+    strip = lambda c: {k: c[k] for k in CHOICE_KEYS if k in c}
+    requires = sorted(load.get("requires") or [])
+    if template.startswith("pair:"):
+        gpu = template[len("pair:"):]
+        found = [p for p in pairs if p.get("target_repo") == target and
+                 p.get("tune", {}).get("key", {}).get("gpu") == gpu]
+        if len(found) != 1:
+            raise SystemExit(f"{model}: {len(found)} registry pairs of {target!r} on {gpu}")
+        source = found[0]["tune"]
+        whose = f"the registry pair {target} on {gpu}"
+        origin = f"spec-tune {source.get('created', '')}, {source.get('settings', '')}"
+        made_from = whose
+    else:
+        same = [p for p in profiles if p.get("gpu_class") == template and
+                sorted(p.get("requires") or []) == requires]
+        source = next((p for p in same if not p.get("applies_to")), same[0] if same else None)
+        if source is None:
+            raise SystemExit(f"{model}: no {template} profile with requires {requires}")
+        whose = ("the * fallback" if template == "*" else
+                 f"the {template} profile ({source.get('gpu', '?')})")
+        origin = source.get("measured_on", "")
+        made_from = source.get("source", "")
+    made = {"gpu_class": load["gpu_class"], "gpu": load.get("gpu", ""),
+            "applies_to": load.get("applies_to") or [],
+            "measured_on": f"choices: {whose}'s, without its speeds ({origin}); load measured here",
+            "source": made_from,
+            "floors_from": whose}
+    if requires:
+        made["requires"] = requires
+    for key in ("default", "non_thinking", "thinking"):
+        if key in source:
+            made[key] = strip(source[key])
+    if source.get("served"):
+        made["served"] = {k: strip(v) for k, v in source["served"].items()
+                          if k in ("default", "non_thinking", "thinking")}
+    if source.get("fit_fallback"):
+        made["fit_fallback"] = strip(source["fit_fallback"])
+    return made
+
+
 LOAD_KEYS = ("load", "load_measured_on", "load_partial")
 
 
@@ -277,6 +333,7 @@ def generation_of(gpu_class: str) -> str:
 # stand's own is the one listed. Their rates are the same rows of the facts table either way.
 LAB_BOARDS = {
     "ad104:60sm": "0x2782",   # GeForce RTX 4070 Ti
+    "ad103:66sm": "0x2705",   # GeForce RTX 4070 Ti SUPER
     "ad102:128sm": "0x2684",  # GeForce RTX 4090
     "ad106:34sm": "0x2805",   # GeForce RTX 4060 Ti 16GB
     "gb203:70sm": "0x2C05",   # GeForce RTX 5070 Ti
@@ -448,6 +505,7 @@ def main() -> int:
     parser.add_argument("--fallback", action="store_true")
     parser.add_argument("--load", action="store_true")
     parser.add_argument("--create", action="store_true")
+    parser.add_argument("--create-from", default="")
     parser.add_argument("--restamp", action="store_true")
     parser.add_argument("--pair", type=Path)
     parser.add_argument("--manifest", type=Path)
@@ -503,21 +561,15 @@ def main() -> int:
         if args.requires:
             profile["requires"] = [r for r in args.requires.split(",") if r]
         profiles = entry.get("profiles", [])
-        if args.create and not any(
+        template = args.create_from or "*"
+        if (args.create or args.create_from) and not any(
                 p.get("gpu_class") == profile["gpu_class"] and
                 sorted(p.get("requires") or []) == sorted(profile.get("requires") or []) and
                 (not profile.get("applies_to") or
                  sorted(p.get("applies_to") or []) == sorted(profile["applies_to"]))
                 for p in profiles):
-            star = next((p for p in profiles if p.get("gpu_class") == "*" and
-                         sorted(p.get("requires") or []) == sorted(profile.get("requires") or [])), None)
-            if star is None:
-                raise SystemExit(f"{args.model}: no * profile with requires {profile.get('requires') or []}")
-            made = json.loads(json.dumps(star))
-            made.update({"gpu_class": profile["gpu_class"], "gpu": profile.get("gpu", ""),
-                         "applies_to": profile.get("applies_to") or [],
-                         "measured_on": "choices: the * fallback's (" + star.get("measured_on", "") +
-                                        "); load measured here"})
+            made = created_profile(args.model, profiles, registry.get("pairs", []), template,
+                                   f"{args.target} {args.quant}".strip(), profile)
             entry["profiles"] = profiles = put(profiles, made)
         if profile.get("load_partial"):
             print(f"warning: {args.published} is a partial load table (a concurrency spec-tune "

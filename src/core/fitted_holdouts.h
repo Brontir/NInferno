@@ -539,10 +539,11 @@ inline constexpr FittedHoldout kSmallTEtaHoldouts[] = {
     {kRoundCost, "kSmallTEta",
      Holdout::none(
          "registry spec-tune rounds of Qwen targets, k 4..7, RTX 5070 Ti and RTX 5090",
-         "the shipped 0.160 is fit_eta.py's fit over both cards of today's registry (#689), so no "
-         "card is held out of it; item 3 holds each card out of a refit, R measured / R facts: RTX "
-         "5090 +3.8 % (rms 7.1 %), RTX 5070 Ti +3.2 % (8.3 %), a hold-out of the procedure, not of "
-         "the shipped row",
+         "the shipped 0.157 is fit_eta.py's fit over both cards of today's registry (#689, re-read "
+         "after #1441), so no card is held out of it; item 3 holds each card out of a refit, R "
+         "measured / R facts: RTX 5090 +3.5 % (rms 7.0 %), RTX 5070 Ti +3.4 % (8.8 %), a hold-out "
+         "of "
+         "the procedure, not of the shipped row",
          "tools/fits/round_cost/fit_eta.py; tests/test_round_cost_eta_fit.py"),
      "gb20x"},
     {kRoundCost, "kSmallTEta",
@@ -556,7 +557,7 @@ inline constexpr FittedHoldout kSmallTEtaHoldouts[] = {
          "of the procedure, not of the shipped row",
          "tools/fits/round_cost/fit_eta.py; tests/test_round_cost_eta_fit.py",
          "the MoE pair's four rounds run +20..22 % over their facts at 0.216 or 0.258 (the dense "
-         "rounds alone fit 0.258; DECISIONS 111)"),
+         "rounds alone fit 0.258; DECISIONS 114)"),
      "ga10x"},
     {kRoundCost, "kSmallTEta",
      Holdout::none(

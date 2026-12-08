@@ -1259,12 +1259,14 @@ std::string gguf_group_for_quant(const std::map<std::string, std::uint64_t>& gro
     for (const auto& [group, _] : groups) {
         if (ascii_lower(group).find(want) != std::string::npos) { matches.push_back(group); }
     }
-    // "Q4_K" also matches "Q4_K_M" and "UD-Q4_K_XL"; an exact label wins.
+    // "Q4_K" also matches "Q4_K_M" and "UD-Q4_K_XL"; an exact label wins. The label ends the
+    // file's own name (its last match): a split model's group starts with its folder, which may
+    // name the label too ("UD-Q6_K/m-UD-Q6_K" beside "UD-Q6_K_XL/m-UD-Q6_K_XL").
     if (matches.size() > 1) {
         std::vector<std::string> exact;
         for (const auto& group : matches) {
             const auto text = ascii_lower(group);
-            const auto at   = text.find(want);
+            const auto at   = text.rfind(want);
             const auto next = at + want.size();
             if (next == text.size() || text.compare(next, 5, ".gguf") == 0) { exact.push_back(group); }
         }

@@ -13,6 +13,7 @@
 #include "core/device_class.h"
 #include "core/dflash_ring.h"
 #include "core/format_facts.h"
+#include "core/host_memory.h"
 #include "core/sha256.h"
 #include "core/ggml_frag.h"
 #include "core/machine_facts.h"
@@ -2477,6 +2478,16 @@ std::optional<runtime::PlanDeviceFacts> plan_device_of_board(std::string_view sp
     return out;
 }
 
+namespace {
+// What this host may pin now (#1373), nullopt where its memory cannot be read.
+std::optional<std::uint64_t> host_pin_limit_now() {
+    try {
+        if (const auto memory = read_host_memory()) { return pinned_host_limit(*memory); }
+    } catch (const std::exception&) {}
+    return std::nullopt;
+}
+} // namespace
+
 runtime::PlanDeviceFacts plan_device_of_cuda(int device, bool measure_free, bool stack_reset) {
     const auto check = [&](cudaError_t status, const char* what) {
         if (status != cudaSuccess) {
@@ -2508,6 +2519,7 @@ runtime::PlanDeviceFacts plan_device_of_cuda(int device, bool measure_free, bool
     // board the row lists.
     out.pci_subsystem_id     = cls.pci_subsystem_id;
     out.pci_subsystem_unread = cls.pci_subsystem_unread;
+    out.host_pin_limit       = host_pin_limit_now();
     if (measure_free) {
         check(cudaSetDevice(device), "cudaSetDevice");
         // As a start reads it (model_instance.cpp, construct_or_plan): when its plan has an
@@ -2529,6 +2541,7 @@ runtime::PlanDeviceFacts plan_device_of_stats(const std::string& name, std::uint
     runtime::PlanDeviceFacts out;
     out.name               = name;
     out.source             = "GPU (NVML)";
+    out.host_pin_limit     = host_pin_limit_now();
     out.total_bytes        = total_bytes;
     out.compute_capability = cc_major * 10 + cc_minor;
     out.pci_device_id      = pci_device_id;
@@ -2536,6 +2549,93 @@ runtime::PlanDeviceFacts plan_device_of_stats(const std::string& name, std::uint
     out.paravirtual        = host_paravirtual();
     out.drives_display     = display.value_or(out.paravirtual);
     return out;
+}
+
+json plan_facts_json(const PlanSourceFacts& facts) {
+    const runtime::PlanModelFacts& m = facts.model;
+    const PlanTargetShape& t         = facts.shape;
+    json out                         = {{"model_type", m.model_type},
+                                        {"architecture", m.architecture},
+                                        {"native_context", m.native_context},
+                                        {"full_layers", m.full_layers},
+                                        {"full_kv_heads_total", m.full_kv_heads_total},
+                                        {"full_key_dim", m.full_key_dim},
+                                        {"full_value_dim", m.full_value_dim},
+                                        {"sliding_layers", m.sliding_layers},
+                                        {"sliding_kv_heads_total", m.sliding_kv_heads_total},
+                                        {"sliding_key_dim", m.sliding_key_dim},
+                                        {"sliding_value_dim", m.sliding_value_dim},
+                                        {"window", m.window},
+                                        {"recurrent_layers", m.recurrent_layers},
+                                        {"recurrent_state_elements", m.recurrent_state_elements},
+                                        {"recurrent_conv_bytes", m.recurrent_conv_bytes},
+                                        {"hidden", m.hidden},
+                                        {"ffn_active", m.ffn_active},
+                                        {"vocab", m.vocab},
+                                        {"params", m.params},
+                                        {"weight_bytes", m.weight_bytes},
+                                        {"weight_basis", std::string(runtime::weight_basis_name(m.weight_basis))},
+                                        {"shape",
+                                         {{"hidden_size", t.hidden_size},
+                                          {"num_hidden_layers", t.num_hidden_layers},
+                                          {"vocab_size", t.vocab_size},
+                                          {"experts", t.experts},
+                                          {"experts_per_token", t.experts_per_token},
+                                          {"active_params", t.active_params},
+                                          {"routed_expert_params", t.routed_expert_params},
+                                          {"builtin_mtp", t.builtin_mtp},
+                                          {"weight_formats", t.weight_formats},
+                                          {"base_model", t.base_models.empty() ? std::string() : t.base_models.front()}}}};
+    if (m.host_table_bytes != 0) { out["host_table_bytes"] = m.host_table_bytes; }
+    return out;
+}
+
+PlanSourceFacts plan_facts_of_json(const json& j) {
+    const auto basis = [](const std::string& name) {
+        if (name == "artifact") { return runtime::WeightBasis::Artifact; }
+        if (name == "gguf_tensors") { return runtime::WeightBasis::GgufTensors; }
+        if (name == "file_size") { return runtime::WeightBasis::FileSize; }
+        return runtime::WeightBasis::Unknown;
+    };
+    PlanSourceFacts f;
+    runtime::PlanModelFacts& m = f.model;
+    m.model_type               = j.at("model_type").get<std::string>();
+    m.architecture             = j.at("architecture").get<std::string>();
+    m.native_context           = j.at("native_context").get<std::uint32_t>();
+    m.full_layers              = j.at("full_layers").get<std::uint32_t>();
+    m.full_kv_heads_total      = j.at("full_kv_heads_total").get<std::uint32_t>();
+    m.full_key_dim             = j.at("full_key_dim").get<std::uint32_t>();
+    m.full_value_dim           = j.at("full_value_dim").get<std::uint32_t>();
+    m.sliding_layers           = j.at("sliding_layers").get<std::uint32_t>();
+    m.sliding_kv_heads_total   = j.at("sliding_kv_heads_total").get<std::uint32_t>();
+    m.sliding_key_dim          = j.at("sliding_key_dim").get<std::uint32_t>();
+    m.sliding_value_dim        = j.at("sliding_value_dim").get<std::uint32_t>();
+    m.window                   = j.at("window").get<std::uint32_t>();
+    m.recurrent_layers         = j.at("recurrent_layers").get<std::uint32_t>();
+    m.recurrent_state_elements = j.at("recurrent_state_elements").get<std::uint64_t>();
+    m.recurrent_conv_bytes     = j.at("recurrent_conv_bytes").get<std::uint64_t>();
+    m.hidden                   = j.at("hidden").get<std::uint32_t>();
+    m.ffn_active               = j.at("ffn_active").get<std::uint32_t>();
+    m.vocab                    = j.at("vocab").get<std::uint32_t>();
+    m.params                   = j.at("params").get<double>();
+    m.weight_bytes             = j.at("weight_bytes").get<std::uint64_t>();
+    m.weight_basis             = basis(j.at("weight_basis").get<std::string>());
+    m.host_table_bytes         = j.value("host_table_bytes", std::uint64_t{0});
+    const json& s              = j.at("shape");
+    PlanTargetShape& t         = f.shape;
+    t.hidden_size              = s.at("hidden_size").get<std::uint64_t>();
+    t.num_hidden_layers        = s.at("num_hidden_layers").get<std::uint64_t>();
+    t.vocab_size               = s.at("vocab_size").get<std::uint64_t>();
+    t.experts                  = s.at("experts").get<int>();
+    t.experts_per_token        = s.at("experts_per_token").get<int>();
+    t.active_params            = s.at("active_params").get<double>();
+    t.routed_expert_params     = s.at("routed_expert_params").get<double>();
+    t.builtin_mtp              = s.at("builtin_mtp").get<bool>();
+    t.weight_formats           = s.at("weight_formats").get<std::vector<std::string>>();
+    if (const auto base = s.at("base_model").get<std::string>(); !base.empty()) {
+        t.base_models = {base};
+    }
+    return f;
 }
 
 } // namespace ninferno::product

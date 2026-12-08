@@ -11,8 +11,12 @@
 //
 // Offline: the models' facts are tests/fixtures/plan/bench_models.json, what
 // product::plan_facts_of_gguf (plan_facts_of_config for a safetensors repository) read from each
-// recipe's GGUF header and listing on 22.10 (the generator was read_hub's code; the fields are
-// PlanModelFacts and PlanTargetShape). A bench row of a recipe without facts fails: add its facts.
+// recipe's GGUF header and listing: the offline plan's "source_facts" (product::plan_facts_json),
+// which tools/plan/bench_models.py records for every recipe the bench measured; read back by
+// product::plan_facts_of_json. A bench row of a recipe without facts fails: run that tool.
+// Those facts leave out the family's state shape and the speculation, vision and workspace-query
+// shares, so this plan sizes the rungs by the approximate estimate (estimate_basis approximate),
+// not by the family planner serve's own plan uses: near the edge the two differ by tenths of a GiB.
 // A split Qwen4 GGUF's facts also carry host_table_bytes, its engram in the last part
 // (product::with_host_table, as read_hub reads it): the dry run places that table on the Device or
 // in pinned host memory (runtime::dry_run_plan); without it the plan counts the table as Device
@@ -93,55 +97,6 @@ ninferno::serve::ServeOptions parse(std::vector<std::string> args) {
     return ninferno::serve::parse_serve_options(static_cast<int>(argv.size()), argv.data());
 }
 
-rt::WeightBasis basis_of(const std::string& name) {
-    if (name == "artifact") { return rt::WeightBasis::Artifact; }
-    if (name == "gguf_tensors") { return rt::WeightBasis::GgufTensors; }
-    if (name == "file_size") { return rt::WeightBasis::FileSize; }
-    return rt::WeightBasis::Unknown;
-}
-
-pr::PlanSourceFacts facts_of(const Json& j) {
-    pr::PlanSourceFacts f;
-    rt::PlanModelFacts& m      = f.model;
-    m.model_type               = j.at("model_type").get<std::string>();
-    m.architecture             = j.at("architecture").get<std::string>();
-    m.native_context           = j.at("native_context").get<std::uint32_t>();
-    m.full_layers              = j.at("full_layers").get<std::uint32_t>();
-    m.full_kv_heads_total      = j.at("full_kv_heads_total").get<std::uint32_t>();
-    m.full_key_dim             = j.at("full_key_dim").get<std::uint32_t>();
-    m.full_value_dim           = j.at("full_value_dim").get<std::uint32_t>();
-    m.sliding_layers           = j.at("sliding_layers").get<std::uint32_t>();
-    m.sliding_kv_heads_total   = j.at("sliding_kv_heads_total").get<std::uint32_t>();
-    m.sliding_key_dim          = j.at("sliding_key_dim").get<std::uint32_t>();
-    m.sliding_value_dim        = j.at("sliding_value_dim").get<std::uint32_t>();
-    m.window                   = j.at("window").get<std::uint32_t>();
-    m.recurrent_layers         = j.at("recurrent_layers").get<std::uint32_t>();
-    m.recurrent_state_elements = j.at("recurrent_state_elements").get<std::uint64_t>();
-    m.recurrent_conv_bytes     = j.at("recurrent_conv_bytes").get<std::uint64_t>();
-    m.hidden                   = j.at("hidden").get<std::uint32_t>();
-    m.ffn_active               = j.at("ffn_active").get<std::uint32_t>();
-    m.vocab                    = j.at("vocab").get<std::uint32_t>();
-    m.params                   = j.at("params").get<double>();
-    m.weight_bytes             = j.at("weight_bytes").get<std::uint64_t>();
-    m.weight_basis             = basis_of(j.at("weight_basis").get<std::string>());
-    m.host_table_bytes         = j.value("host_table_bytes", std::uint64_t{0});
-    const Json& s              = j.at("shape");
-    pr::PlanTargetShape& t     = f.shape;
-    t.hidden_size              = s.at("hidden_size").get<std::uint64_t>();
-    t.num_hidden_layers        = s.at("num_hidden_layers").get<std::uint64_t>();
-    t.vocab_size               = s.at("vocab_size").get<std::uint64_t>();
-    t.experts                  = s.at("experts").get<int>();
-    t.experts_per_token        = s.at("experts_per_token").get<int>();
-    t.active_params            = s.at("active_params").get<double>();
-    t.routed_expert_params     = s.at("routed_expert_params").get<double>();
-    t.builtin_mtp              = s.at("builtin_mtp").get<bool>();
-    t.weight_formats           = s.at("weight_formats").get<std::vector<std::string>>();
-    if (const auto base = s.at("base_model").get<std::string>(); !base.empty()) {
-        t.base_models = {base};
-    }
-    return f;
-}
-
 struct Setup {
     std::string gpu, board, recipe, flags, kv, spec;
     double vram_gb   = 0;
@@ -166,8 +121,17 @@ struct Exception {
 };
 
 const std::vector<Exception> kKnownExceptions = {
-    // None: gpt-oss-20b's listing counted original/model.safetensors beside the served shards
-    // until list_quants took the top-level weights only, as the fetch does.
+    // The idle card's context reserve (512 MiB) is ~0.4 GiB above what a context takes on the
+    // lab's headless cards (0.09 GiB on its 2080 Ti): serve's own plan is short 0.17 and 0.27 GiB,
+    // this one 0.24 and 0.42 (#1456).
+    {"NVIDIA GeForce RTX 2080 Ti", "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ2_XXS",
+     "--max-context 32768 --max-concurrency 1", "none",
+     "idle-card context reserve ~0.4 GiB high: serve's plan short 0.17 GiB (#1456)"},
+    {"NVIDIA GeForce RTX 4070 Ti", "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ2_XXS",
+     "--max-context 32768 --max-concurrency 8", "none",
+     "idle-card context reserve ~0.4 GiB high: serve's plan short 0.27 GiB (#1456)"},
+    // gpt-oss-20b's listing counted original/model.safetensors beside the served shards until
+    // list_quants took the top-level weights only, as the fetch does: fits now.
 };
 
 const Exception* known_exception(const Setup& s) {
@@ -198,6 +162,22 @@ int main() {
     std::ifstream models_in(root + "/tests/fixtures/plan/bench_models.json");
     check(models_in.good(), "tests/fixtures/plan/bench_models.json opens");
     const Json models = models_in.good() ? Json::parse(models_in) : Json::object();
+    // The fixture reads back as tools/plan/bench_models.py wrote it: every field the facts' JSON
+    // has (product::plan_facts_json) is the stored one, so the generator and this reader agree.
+    for (const auto& [recipe, stored] : models.items()) {
+        const Json again = pr::plan_facts_json(pr::plan_facts_of_json(stored));
+        bool same        = true;
+        for (const auto& [key, value] : again.items()) {
+            if (key == "shape") {
+                for (const auto& [k, v] : value.items()) {
+                    same = same && stored.at("shape").contains(k) && stored.at("shape").at(k) == v;
+                }
+            } else {
+                same = same && stored.contains(key) && stored.at(key) == value;
+            }
+        }
+        check(same, recipe + ": its facts read back as written");
+    }
 
     std::ifstream bench(root + "/docs/performance/data/bench.jsonl");
     check(bench.good(), "docs/performance/data/bench.jsonl opens");
@@ -248,10 +228,11 @@ int main() {
     for (const Setup& s : setups) {
         if (!models.contains(s.recipe)) {
             check(false, "no facts for " + s.recipe +
-                             " in tests/fixtures/plan/bench_models.json (add them)");
+                             " in tests/fixtures/plan/bench_models.json (python3 "
+                             "tools/plan/bench_models.py)");
             continue;
         }
-        const pr::PlanSourceFacts facts = facts_of(models.at(s.recipe));
+        const pr::PlanSourceFacts facts = pr::plan_facts_of_json(models.at(s.recipe));
 
         // The device: the named board, with the lab machine's driver model and display.
         const bool wddm         = wddm_machine(s.gpu);

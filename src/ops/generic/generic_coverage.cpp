@@ -61,7 +61,9 @@ FamilyCoverage tiled_coverage(const Weight& w) {
     for (int i = 0; i < c.declared; ++i) {
         const ScheduleRefusal why = tiled_refusal(i, w);
         c.schedules.push_back({i, why});
-        c.compiled += takes || (cutlass_only && i == 0);
+        // A CUTLASS-only format's schedule 0 is the CUTLASS copy, in the sm_70 tree alone
+        // (tiled_refusal: NotCompiled elsewhere; the build manifest omits it there too).
+        c.compiled += takes || (cutlass_only && i == 0 && volta_cutlass_compiled());
         c.legal += why == ScheduleRefusal::None;
         if (c.heuristic < 0 && (cutlass_only ? i == 0 : takes && tiled_fits(i, codec))) {
             c.heuristic         = i;

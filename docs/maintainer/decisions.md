@@ -1938,6 +1938,8 @@ the depth does (Ada deeper, Blackwell shallower), and 4 cases switch speculation
 section's speed-up sits near 1.0 (L40 and L40S with an IQ3_M MoE target, an AD107 board with
 gpt-oss-20b, RTX 5060 with a Gemma 4 MTP target).
 
+**Re-read 2026-12-07 (#1452).** #1441 re-tuned the Qwen3.6 RTX 5070 Ti pair; the fit is now gb20x 0.157 (leave one card out: 0.155 .. 0.163; hold-out +3.5 % RTX 5090, +3.4 % RTX 5070 Ti; the plan's pick on the other card's pairs within 2.7 % of the measured best). The row and `fitted_holdouts.h` follow it.
+
 ## 78. Turing's column tiles priced by the launch they run (#524, 11.11, measured)
 
 **Decision.** On Turing (the generation row's `mmq_launch_law`, `core/generation.h`) ggml's matrix
@@ -3782,7 +3784,165 @@ median of other generations' lab cards) from the RTX 2080 Ti to the Quadro GV100
 **Not measured yet.** #1331's A/B on the branch: the RTX 2080 Ti, Qwen3.5-4B-MTP Q4_K_M, auto
 against forced mtp:3 and plain at C4 / C8.
 
-## 111. The RTX 3090's Qwen3.6-35B-A3B-MTP UD-Q4_K_M pair; ga10x eta 0.258 -> 0.216 (#1416, 05.12, measured)
+## 111. Volta's load tables measured on the Quadro GV100 (#1331, 07.12, measured)
+
+**Question.** Every discrete Volta board is the GV100 chip at 80 SMs, so no second lab card can
+ever fit Volta a `kSmallTEta` row (DECISIONS 110 fitted Turing's from a TU104): `card_rates` stays
+unknown there, no load table is priced, and `measured_or_unpriced` serves the GPU class's measured
+table (`attach_class_load`: the gv100 profile `select_published` picks over the resolution's
+drafters, of its mode and proposal head), else `set_unpriced_load`'s 2:0, plain decode from two
+streams. On master a Quadro GV100 or a Tesla V100 decoded Qwen3.8-27B, Qwen3.5-9B, Nemotron 3.5
+Lightning and Qwen4-35B-A3B plainly from two streams; Gemma 4 26B and 31B ran tables of 27.10.
+
+**Measured.** Quadro GV100, master 015c5bb51 (sm_70): `ninferno spec-tune <artifact>
+--max-context 8192 --load 2,4,8` over the speculation each artifact serves under `--spec auto`
+(thinking on, temperature 1.0, the built-in corpus), the GGUF quantizations below:
+
+| model | served | C=2 | C=4 | C=8 | table |
+|---|---|---|---|---|---|
+| Qwen3.8-27B UD-Q4_K_XL | sibling pair, mtp:5 | depth 3, x1.646 | 1, x1.252 | plain | 2:3,3:1,5:0 |
+| Gemma 4 26B UD-Q4_K_XL | sibling pair, mtp:3 | none, x1.469 | 1, x1.145 | none, x1.170 | 3:1,5:3 |
+| Gemma 4 31B UD-Q4_K_XL | sibling pair, mtp:5 | 3, x2.034 | 1, x1.415 | 1, x1.078 | 2:3,3:1 |
+| Qwen3.5-9B Q4_K_M | its pair, dflash:7 | 3, x1.594 | 3, x1.092 | plain | 2:3,5:0 |
+| Nemotron Lightning UD-Q4_K_XL | ga102 profile, mtp:3 | 1, x1.097 | plain | plain | 2:1,3:0 |
+| Qwen4-35B-A3B UD-Q4_K_M | sibling pair, mtp:2+head | 1, x1.266 | plain | plain | 2:1,3:0 |
+
+(x: over plain decode at that concurrency; "none": the served depth unbounded.)
+
+**Where each table goes** (`registry_add.py --load`; a table attaches only to a gv100 profile of
+the served mode and proposal head):
+
+- Gemma 4 26B and 31B: their gv100 profiles' tables are replaced.
+- Qwen4-35B-A3B: `--create --requires mtp`, a gv100 profile with the `*` fallback's mtp:2+head.
+- Qwen3.8-27B: the sibling pair (UD-Q4_K_S, RTX 5070 Ti) serves the MTP layers without the
+  proposal head, while every published profile of the model drafts with it, so a profile made
+  from `*` (mtp:5+head) never attached: a `--plan` on the converted artifact still served 2:0.
+  `--create-from pair:gb203:70sm --target unsloth/Qwen3.8-27B-GGUF@4ca72078... --quant
+  UD-Q4_K_S` (new) makes the gv100 profile from that pair's choices (mtp:3, thinking mtp:5).
+- Nemotron 3.5 Lightning: the model has no `*` profile; the GV100 ran the ga102 profile as the
+  most similar class. `--create-from ga102` (new) makes the gv100 profile from its choices.
+- Qwen3.5-9B: its registry pair, whose cards include this GV100 (28.10), serves dflash:7, and no
+  published profile of the model drafts with DFlash. `--create-from pair:gv100:80sm` makes the
+  gv100 profile from that pair's GV100 tune (requires dflash).
+
+A made profile keeps only each choice's configuration, drafter and floor: none of the template's
+one-request speeds (the Nemotron's were the RTX 3090's, the Qwen3.8's the RTX 5070 Ti's), so none
+of them is presented as a GV100 measurement. Its floors are the template's copies, and it names
+them (`"floors_from"`). `collect_floors` (src/spec/manifest.cpp) now counts no floor of such a
+profile in a model's floor ceiling or the registry median: the copies would have moved other cards'
+watchdogs. Without the rule, Qwen3.5-9B's dflash:7 ceiling on the RTX 3090, RTX A6000 and A100 went
+from the registry median 2.08 to the GV100's 1.99, and the mtp:2, mtp:2+head, mtp:5 and dflash:7
+medians moved, because a duplicate is one more sample. The record the floors came from is counted
+where it was measured (a pair's never was). Registry 327 -> 328.
+
+**Effect.** `ninferno-serve <repo> --quant Q --with-drafters --plan --json --no-load --plan-device
+<board>`, context 8192, concurrency 8, this branch's binary over master's registry and this one
+(`--drafter-registry` both): on 11 other boards (RTX 5090, 5080, 5070 Ti, 4090, 4070 Ti SUPER,
+4060 Ti 16GB, 3090, RTX A6000, A100 PCIe 80GB, RTX 3060, RTX 2080 Ti Rev. A) the six models' plans
+are identical, field for field. On the Quadro GV100 and the Tesla V100 PCIe 32GB the six tables
+serve, load basis `measured`; plain decode starts at 5 streams (Qwen3.8, Qwen3.5-9B), 3 (Nemotron,
+Qwen4) or never (the Gemmas) instead of 2 (the Gemmas: 5). Besides graph and workspace bytes for
+the wider rounds, only the Nemotron's plan moves further: its source is the gv100 profile instead
+of the ga102 one standing in, its floors are no longer raised as a foreign profile's (thinking
+mtp:3 2.12 -> 2.11 tokens a round), and its one-request gain, which was the RTX 3090's x1.656, is
+unknown on Volta (`by_thinking` speedups 0, the configuration choice counts the drafter at x1.0);
+it still serves mtp:3 under the table. The converted Qwen3.8 artifact itself (`--plan` on the
+.ninferno) serves 2:3,3:1,5:0 too. tests/test_plan_drafter_kinds.cpp asserts all six tables on
+both boards.
+
+**Not changed.** The pool rule's price needs the joint verify's R_1 / R_C, which only the facts
+give, so on Volta a pool that leaves fewer whole contexts than C with the drafter still takes
+DECISIONS 80's literal branch (the MTP head holds by four fifths, another drafter gives way). A
+model with no gv100 table of its served mode keeps 2:0 on Volta until one is measured. A Qwen3.8
+resolution with the proposal head (a group pair) does not take the table measured without it.
+
+**Not measured yet.** An end-to-end A/B of auto against master on the GV100 at C2 / C4 / C8.
+
+## 112. Qwen4 pairs for unsloth's MTP re-upload; the RTX 4070 Ti SUPER (ad103) as a lab board (#1438, #1447, 07.12, measured)
+
+**What happened.** unsloth re-uploaded every `unsloth/Qwen4-35B-A3B-GGUF` quant on 2026-12-07 (main
+`85a51187` -> `400b9113`, "Official Qwen4 MTP update"). Only shard 1 changed, and only the `blk.40.*`
+byte range (the MTP block, about 0.5 GB). The old shard with the new range spliced in hashes to the new
+LFS sha256 for UD-IQ3_XXS, UD-IQ2_XXS and UD-Q4_K_M, and the header is byte-identical. Greedy plain
+output is identical on 5/5 prompts (RTX 5090). A fresh download no longer matched the pairs, which are
+keyed by sha256 and `repo@commit`, and fell to the group step.
+
+**Decision.** New pairs for the new files sit beside the old ones (a host with the old download keeps
+serving it). They are `spec-tune` at master 0f2804439, with round facts from `round_facts.py`, equal to
+the old pairs':
+- UD-IQ3_XXS on the RTX 3090, 4090 and 5090 (the old pairs' cards);
+- UD-IQ2_XXS on the RTX 4070 Ti SUPER and 5070 Ti (new: the 16 GB pick had no pair).
+
+The thinking family is tuned on the #1441 chat-thinking corpus (`--corpus`) wherever a gate on
+`short_chat_20req` with thinking on showed a win (#1447). The old corpus chose mtp:5+head for thinking,
+and the chat corpus chooses mtp:3+head. Gate, auto C1 ABBA:
+- 4090: 351.4/351.3 -> 376.5/372.5;
+- 4070 Ti SUPER: 270.9/271.1 -> 308.2/307.8;
+- 5070 Ti: 324.9/324.8 -> 375.4/375.3;
+- 5090: 496.0/495.4 -> 533.7/533.6.
+
+C4 is within ±1 %. On the 3090 the chat corpus keeps mtp:3+head, so its old-corpus pair stays.
+
+**LAB_BOARDS gets ad103:66sm -> 0x2705** (the l4070s stand). A pair without a lab board left every board
+without lab rates at load basis `none`, not `facts` (tests/test_spec_round_cost.cpp, "no lab board
+of its rates"). With the board, the 4070 Ti SUPER's own plan is unchanged (load 2:2,9:0). The board
+changes the basis that other boards' plans for this target price from: the 4090's IQ2_XXS plan goes
+from 2:3,5:2,9:0 to 2:2,9:0. The pair also had `lab_board: null` for a moment, which stopped every
+start (json type_error.302). tests/test_registry_add.py now refuses a null pair field.
+
+**Measured, not changed:** RTX 3090, new files, `spec-tune --load 2,4,8`: no depth cap wins at C=2/4
+and depth 1 wins at C=8 (`5:1`). The model-level ga102 table (old MTP) says depth 1 from 2 lanes. Pairs
+price their load from round facts, so this table does not serve the new files.
+
+## 113. The automatic quantization keeps speculation, at most a bit per weight down (#1437, 07.12, plan matrix)
+
+**Question.** With no `--quant` and `--spec auto` the quantization rule took the largest that fits
+whatever its decode: on an RTX 5090, Qwen3.6-35B-A3B landed on UD-Q6_K_XL decoding plainly (327
+tok/s planned) where UD-Q6_K drafts dflash:7 (793). Speculation is the default (owner, 04.12), so
+the pick should be the largest that fits with the speculation auto would run at the asked load;
+but not at any precision, and not on rows whose speculation nobody measured.
+
+**Rule** (`plan_quants`, after the worth's step). Where the rule's largest decodes plainly at the
+asked streams, the pick is the largest quantization that drafts there (`quant_row_drafts`), with:
+- the same tier and a target context no shorter (no shared pool, shorter context, floor quality
+  or desktop reserve given up for a drafter);
+- at most `kPlanDraftingBitsDrop` = 1.0 bit per weight below the plain largest, measured (the
+  weights' bytes over the parameters, both known), bits above Q8_0's counting as
+  `kPlanDraftingBitsSaturation` = 8.5: past 8 bits the quality is saturated (Q8_0 against BF16
+  KLD ~0.001), so a file keeping 16-bit tensors beside Q8_0 gives up no real precision;
+- no row on the way down, the largest included, plain only by what nobody measured
+  (`quant_row_plain_unknown`: a preliminary resolution, a sibling's or the group's pair,
+  drafting at depth 0 or choosing plain decode; a drafter at depth 0 under the placeholder load
+  table, basis none): its speculation is unknown, not off;
+- no verdict of the worth (it weighed the rows against a measured rule pick: its choice stands,
+  whichever row it kept).
+
+Otherwise the largest plain one stays. `rule_code` `largest_drafting`, `rule_params.plain_largest`.
+A start with cached files keeps a cached one that drafts before a plain one where the pick moved
+(`cached_quant_to_keep`).
+
+**Effect.** The beta.3 sweep's 1,100 cells without `--quant` (25 repositories x 18 boards x C1 /
+C4 / C8, `--plan --no-load --json --plan-device <board>,headless,linux`), master f1baaa9bb against
+this rule (c417af289): 43 picks move, every one from plain decode to a drafter (C1 24, C4 12, C8
+7), 0.16-0.96 bits per weight down after the saturation; none loses a drafter. Every move with an
+estimate both ways is faster (Qwen3.6-35B-A3B on the 5090 327 -> 793 tok/s at C1; Qwen3.8-27B on
+the 5090 52 -> 201 at C1, UD-Q8_K_XL -> Q8_0; Qwen3.5-9B on 16 GB cards UD-Q8_K_XL -> Q8_0
+dflash:7, 24-77 -> 106-321 at C1, 11.58 -> 8.50 bits per weight measured, 0 after the
+saturation). Of the 54 moves the rule made without the last guards, 11 are held as unknown
+(Qwen3.8-27B on the A100 at C4/C8, Q8 -> UD-Q3_K_XL: the large rows' 2:0 placeholder, #1448; on
+the RTX PRO 6000 and the 5090 at C8 the large rows' preliminary group pair, #1449; Qwen3.6-27B
+Q6_K, Qwen3.5-9B on Turing, Qwen3.6-35B-A3B on the 2080 Ti). One cell changes otherwise:
+Qwen3.8-27B on the 5070 Ti at C4, UD-Q3_K_XL plain 16,384 each -> UD-IQ3_S plain 32,768 each
+(49.6 -> 53.9 tok/s): the moved pick's tensor table is read (`plan_quants_read`), UD-IQ3_S then
+fits each stream's 32,768 by its tensors, the better tier, where it decodes plainly; the row
+that drafts there (UD-IQ3_XXS) is below the quality floor, another tier.
+
+**Not changed.** One stream at an automatic context: a row's plan takes the longest context,
+which may leave its drafter out (#1428); the rule then reads it as plain. #1416 / #1429 / #1389
+make speculation unknown on many large quantizations; fixed there, the largest drafts itself and
+this rule leaves it in place.
+
+## 114. The RTX 3090's Qwen3.6-35B-A3B-MTP UD-Q4_K_M pair; ga10x eta 0.258 -> 0.216 (#1416, 05.12, measured)
 
 **Question.** On the RTX 3090 `--spec auto` for unsloth/Qwen3.6-35B-A3B-MTP-GGUF UD-Q4_K_M had no
 measured pair: it resolved to the sibling UD-IQ3_S pair (the RTX 5070 Ti's) and beta.2 ran its
@@ -3825,3 +3985,8 @@ gb20x's 0.160 is fitted over MoE rounds too (0.201 on its dense rounds alone), s
 of ga10x alone would be a second rule. The MoE rounds' excess over their facts (GA10x +20..22 %, the
 RTX 5070 Ti +12 %) is an error of the round price, not of the eta: it is fixed in the round price
 (#1412's work), and every row is refitted then; ga10x's dense-only fit is 0.258.
+
+**Merged with beta.3 (master 04a23f225, 08.12).** The pair is added again on master's registry
+(`registry_add.py --pair`, then `round_facts()` for this pair, equal to the facts above):
+339 -> 341. There gb20x is 0.157 (#1452); `fit_eta.py` on the merged registry gives the same
+ga10x row (0.216) and the same hold-outs (the 3090 +10.3 %, rms 13.4 %; the 3060 -3.3 %, 7.2 %).

@@ -164,8 +164,9 @@ bool w4a8_old_rule(int index, const Weight& w, LinearPolicy policy,
 // The tiled family's admission as route_admits decided it before tiled_refusal, written apart from
 // it: the generic path reads the weight, the board has the tile's instructions, a ggml high plane
 // on 16 bytes; a CUTLASS-only format (no tiled tile for its codec, on Volta) as schedule 0 with K
-// in 64-value steps; any other a codec the tiled kernel takes (Q8 too on Volta), the tile's shared
-// memory, K in 64-value steps and 16-byte codes.
+// in 64-value steps where the build has the CUTLASS kernel (the sm_70 tree; #1407: elsewhere the
+// route cannot take the call); any other a codec the tiled kernel takes (Q8 too on Volta), the
+// tile's shared memory, K in 64-value steps and 16-byte codes.
 bool tiled_old_rule(int index, const Weight& w, const DeviceFeatures& features) {
     const generic::Route r{generic::Family::TiledMma, static_cast<std::uint8_t>(index)};
     if (!generic::supports(w) || !has_features(features, generic::route_requires(r))) return false;
@@ -175,7 +176,9 @@ bool tiled_old_rule(int index, const Weight& w, const DeviceFeatures& features) 
     const auto codec = generic::codec_of(w);
     const bool takes = generic::tiled_supports(codec) ||
                        (codec == generic::WeightCodec::Q8 && !features.mma_tensor);
-    if (!takes && !features.mma_tensor) return index == 0 && (w.k % 64) == 0;
+    if (!takes && !features.mma_tensor) {
+        return index == 0 && (w.k % 64) == 0 && generic::volta_cutlass_compiled();
+    }
     return index < generic::tiled_schedule_count() && takes && generic::tiled_fits(index, codec) &&
            (w.k % 64) == 0 && aligned(w.qdata, 16);
 }

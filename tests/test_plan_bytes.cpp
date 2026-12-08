@@ -1536,6 +1536,62 @@ void test_dry_run_forced_host_table() {
           "auto moves the table to the host when the Device is short");
 }
 
+// A host that cannot pin the table now (#1373): Auto keeps it on the Device where a rung fits
+// there, else refuses with host_ram_short; a forced host table is refused; an unread limit or one
+// that holds the table plans as before.
+void test_dry_run_host_ram_short() {
+    rt::PlanDeviceFacts device;
+    device.name               = "RTX 5070 Ti";
+    device.total_bytes        = rt::plan_board_total_bytes(16);
+    device.compute_capability = 120;
+    rt::PlanModelFacts facts  = pr::plan_facts_of_gguf_metadata(qwen27b_gguf(), 0).model;
+    facts.weight_bytes        = static_cast<std::uint64_t>(10.20 * kGiB);
+    facts.host_table_bytes    = static_cast<std::uint64_t>(1.0 * kGiB);
+    device.free_bytes         = facts.weight_bytes + static_cast<std::uint64_t>(0.3 * kGiB);
+    EngineOptions o =
+        pr::launch_options({.max_context = 0, .max_concurrency = 1, .spec = "none"}).options;
+    // Unread, and a limit that holds the table: on the host, as before.
+    const rt::DryRunPlan unread = rt::dry_run_plan(facts, device, o);
+    check(unread.host_table_placement == "host" && !unread.host_ram_short,
+          "an unread limit plans the host table as before");
+    device.host_pin_limit      = static_cast<std::uint64_t>(2.0 * kGiB);
+    const rt::DryRunPlan roomy = rt::dry_run_plan(facts, device, o);
+    check(roomy.host_table_placement == "host" && !roomy.host_ram_short &&
+              roomy.host_pin_limit == device.host_pin_limit,
+          "a limit that holds the table: on the host");
+    // Short: the Device keeps it where any rung fits there, else a refusal.
+    device.host_pin_limit           = static_cast<std::uint64_t>(0.5 * kGiB);
+    EngineOptions on_device_options = o;
+    on_device_options.host_table    = HostTablePlacement::Device;
+    const bool device_fits = rt::dry_run_plan(facts, device, on_device_options).chosen() != nullptr;
+    const rt::DryRunPlan short_auto = rt::dry_run_plan(facts, device, o);
+    check(short_auto.host_ram_short, "auto marks the short host");
+    if (device_fits) {
+        check(short_auto.host_table_placement == "device" && short_auto.fits &&
+                  short_auto.host_table_bytes == facts.host_table_bytes,
+              "auto keeps the table on the Device when the host cannot pin it, its bytes named");
+    } else {
+        check(short_auto.host_table_placement == "host" && !short_auto.fits,
+              "auto does not fit when neither the host nor the Device holds the table");
+    }
+    // Room on the Device for a short context only: auto keeps it there rather than refuse.
+    device.free_bytes         = facts.weight_bytes + static_cast<std::uint64_t>(1.5 * kGiB);
+    const rt::DryRunPlan kept = rt::dry_run_plan(facts, device, o);
+    check(kept.host_table_placement == "device" && kept.fits,
+          "auto keeps the table on the Device beside a short context");
+    o.host_table                  = HostTablePlacement::Host;
+    const rt::DryRunPlan forced   = rt::dry_run_plan(facts, device, o);
+    const pr::PlanReasonCode code = pr::plan_reason_code(forced);
+    check(!forced.fits && forced.chosen() == nullptr && forced.refused_code == "host_ram_short" &&
+              forced.reason.find("--host-table device") != std::string::npos,
+          "a forced host table the host cannot pin is refused");
+    check(forced.fits_instead.empty(), "the refusal advises no host-placed concurrency");
+    check(code.code == "host_ram_short" &&
+              code.params.value("host_bytes", std::uint64_t{0}) == facts.host_table_bytes &&
+              code.params.value("pin_limit_bytes", std::uint64_t{0}) == *device.host_pin_limit,
+          "the refusal's code carries the table and the limit");
+}
+
 void test_fits_instead() {
     // Contexts each concurrency fits: 1 -> 64K, 2 -> 32K, 3 -> 32K, 4 -> 8K.
     const rt::PlanLongestContextFn longest = [](std::uint32_t c,
@@ -1787,6 +1843,7 @@ int main() {
     test_dry_run_basis();
     test_fits_instead();
     test_dry_run_forced_host_table();
+    test_dry_run_host_ram_short();
     test_proposal_bytes_only_when_drafting();
     test_proposal_bytes_per_quant();
     test_default_proposal_possible();

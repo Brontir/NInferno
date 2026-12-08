@@ -43,8 +43,8 @@ std::uint64_t vector_bytes(KvCacheStorage storage, std::uint64_t width, bool key
 
 // The widest round's logits columns the workspace estimate counts: the deepest draft depth, or an
 // MTP copy window (resolved: models::qwen3_5::detail::resolve_copy_window) deeper still, and the
-// anchor. Not the axes' round_tokens (plan_round_tokens), which a start's warm-up and the
-// ladder's floor read as the draft window + 1.
+// anchor. Not the axes' round_tokens (plan_round_tokens), which a start's warm-up reads as the
+// draft window + 1.
 std::uint64_t workspace_round_columns(const SpeculativeOptions& speculative) {
     std::uint32_t window = speculative.draft_tokens;
     for (const std::uint32_t k : speculative.request_draft_tokens) { window = std::max(window, k); }
@@ -122,8 +122,7 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     axes.states_minimum  = host_states_configured ? 0U : 1U;
     axes.prefill_chunk   = options.prefill_chunk;
     axes.chunk_automatic = options.prefill_chunk_automatic;
-    axes.class_reserve   = class_reserve;
-    axes.speculation     = options.speculative.backend != SpeculativeBackend::None;
+    axes.class_reserve      = class_reserve;
     axes.round_tokens       = plan_round_tokens(options.speculative);
     return axes;
 }
@@ -164,14 +163,6 @@ PlanLadderInputs plan_ladder_inputs(const PlanAxes& axes, std::uint32_t concurre
         // A class reserve beside the pool (a discrete fact: the driver model, the display, an
         // integrated GPU): the survival range then has its rungs without it.
         .class_reserve = margins.reserve > margins.base,
-        // The last-resort rung only without speculation: a drafter's plan that fits nothing
-        // longer is refused, and ninferno-serve's --spec auto tries the profile's fit fallback,
-        // shallower drafts and the MTP head, then plain decode, which hold more.
-        .last_resort_context =
-            !axes.speculation ? std::max(kAutomaticContextGrain,
-                                         (axes.round_tokens + 2U + kAutomaticContextGrain - 1U) /
-                                             kAutomaticContextGrain * kAutomaticContextGrain)
-                              : 0U,
     };
 }
 
@@ -841,15 +832,25 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
     // (kHostTableUsefulContext, or the model's own ceiling when shorter) on a rung that is not a
     // survival one; else in pinned host memory, the Device's bytes going to the KV.
     // A forced placement (--host-table device|host) is the one planned: the engine loads it so.
-    const HostTablePlacement forced = options.host_table;
+    // A host that cannot pin the table now (#1373: the engine refuses such a start) keeps it on the
+    // Device under Auto wherever any rung fits there, a survival one or a short context included.
+    const HostTablePlacement forced          = options.host_table;
+    const std::optional<std::uint64_t> limit = device.host_pin_limit;
+    const bool ram_short                     = limit.has_value() && model.host_table_bytes > *limit;
     if (forced != HostTablePlacement::Host) {
         DryRunPlan on_device           = dry_run_plan_placed(model, device, options);
         on_device.host_table_placement = "device";
+        on_device.host_pin_limit       = limit;
         const DryRunRung* chosen       = on_device.chosen();
         if (forced == HostTablePlacement::Device ||
             (chosen != nullptr && !chosen->rung.survival &&
              chosen->rung.max_context >=
                  std::min(kHostTableUsefulContext, on_device.axes.context_ceiling))) {
+            return on_device;
+        }
+        if (ram_short && chosen != nullptr) {
+            on_device.host_ram_short   = true;
+            on_device.host_table_bytes = model.host_table_bytes;
             return on_device;
         }
     }
@@ -858,6 +859,20 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
     DryRunPlan out           = dry_run_plan_placed(on_host, device, std::move(options));
     out.host_table_placement = "host";
     out.host_table_bytes     = model.host_table_bytes;
+    out.host_pin_limit       = limit;
+    // Refused only where the table's RAM is what stops it: a plan that does not fit the card
+    // even with the table on the host keeps its own reason (the card is the limit).
+    out.host_ram_short = ram_short;
+    if (ram_short && out.fits) {
+        out.fits         = false;
+        out.refused_code = "host_ram_short";
+        out.fits_instead.clear(); // priced with the table on the host, which cannot pin it
+        out.reason = "the model's host table (" + gib_text(model.host_table_bytes) +
+                     ") is read from pinned system RAM, and this machine can pin " +
+                     gib_text(*limit) + " now: close programs to free RAM" +
+                     (forced == HostTablePlacement::Host ? ", or pass --host-table device"
+                                                         : ", or use a card with more memory");
+    }
     return out;
 }
 

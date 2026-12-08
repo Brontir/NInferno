@@ -30,6 +30,7 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -277,6 +278,41 @@ int convert_test(const fs::path& dir) {
     (void)convert(dir / "consumed", c, true);
     failures += check(digests_hold(c) && art::source_identity(c) == id,
                       "--consume-source: the same digests and identity");
+    // #1433: a --consume-source run stopped once its recorded inputs and journal are durable
+    // resumes. The clean-up of a missing artifact's sidecars runs before the run writes anything,
+    // so it never takes the run's own .journal.inputs.
+    {
+        fs::copy(dir / "ckpt", dir / "stopped", fs::copy_options::recursive);
+        const auto s = dir / "s.ninferno";
+        cv::ConvertOptions options;
+        options.model          = dir / "stopped";
+        options.recipe         = "dense_bf16";
+        options.out            = s;
+        options.consume_source = true;
+        options.threads        = 2;
+        // Stopped where the executor starts: the journal and the inputs are written.
+        options.log = [](const std::string& line) {
+            if (line.starts_with("converting ") && line.find(" parents in ") != std::string::npos) {
+                throw std::runtime_error("stopped by the test");
+            }
+        };
+        std::string stopped;
+        try {
+            (void)cv::convert(options);
+        } catch (const std::exception& error) { stopped = error.what(); }
+        failures += check(stopped == "stopped by the test" && fs::exists(s.string() + ".journal") &&
+                              fs::exists(s.string() + ".journal.inputs"),
+                          "a stopped --consume-source run keeps its journal and recorded inputs");
+        options.log = nullptr;
+        std::string error;
+        bool resumed = false;
+        try {
+            resumed = cv::convert(options).resumed;
+        } catch (const std::exception& e) { error = e.what(); }
+        failures +=
+            check(error.empty() && resumed && digests_hold(s) && art::source_identity(s) == id,
+                  "the stopped --consume-source run resumes (" + error + ")");
+    }
     // One weight byte changed (every shape kept): another identity.
     write_checkpoint(dir / "changed", 7);
     {

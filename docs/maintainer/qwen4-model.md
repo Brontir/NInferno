@@ -162,7 +162,11 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 - **Engram table**: on the Device when the plan still serves a useful context beside it
   (kHostTableUsefulContext = 32K, or the model's own ceiling when shorter), else in pinned host
   memory mapped into the Device (TablePlacement::MappedHost; materializer.cpp's pinned host
-  mapping). `--plan --no-load --json` prints `host_table: {placement, host_bytes}`.
+  mapping). A host that cannot pin the table now (PlanDeviceFacts::host_pin_limit, core
+  pinned_host_limit) keeps it on the Device under Auto wherever any rung fits there, a survival
+  rung or a short context included; else, and under a forced `host`, the plan is refused
+  (`refused_code` host_ram_short, #1373). `--plan --no-load --json` prints
+  `host_table: {placement, host_bytes, ram_short, pin_limit_bytes}`.
 
 ## State contract (speculation and prefix reuse)
 
@@ -209,8 +213,10 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
 - No DFlash2 profile ships: on chat prompts its acceptance (13-24 % on the RTX 3090, as
   llama.cpp's with the same drafter) loses to mtp:1 at every concurrency; the built-in corpus
   favours it (math, code, thinking: 0.63-0.71 at dflash2:3) (#1367). `--spec auto` serves MTP
-  through the ranked draft head (#1364), mtp:2+head, from the profiles measured on GA102, AD102
-  and GB202 and the `*` fallback (AD102's shallowest choices) on every other GPU class.
+  through the ranked draft head (#1364): on unsloth's files of 2026-12-07 (400b9113, an updated
+  MTP layer) mtp:3+head from the registry pairs measured on GA102, AD102, AD103, GB202 and GB203
+  (#1438, DECISIONS 112); on the earlier files (85a51187) mtp:2+head from their pairs. Other
+  checkpoints take the profiles measured on GA102, AD102 and GB202 and the `*` fallback.
 - The engram placement is built: `EngineOptions::host_table` / `LoadOptions::host_table`
   (`--host-table`); ninferno-serve resolves `auto` with the dry run before the load
   (product::plan_host_table), and the loader binds Device -> Residency::Device, Host / Auto ->
