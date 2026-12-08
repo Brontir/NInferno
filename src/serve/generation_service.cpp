@@ -379,6 +379,34 @@ product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
             .survival = memory.plan.chosen.survival};
 }
 
+// What the pool rule reads of a build: its whole contexts, its pool, its KV tokens and whether
+// its rung is a survival one; from the served Engine's memory, or from the plan the free memory
+// picked for it before the kernel warm-up (EngineOptions::plan_gate, #1480).
+struct PoolFit {
+    std::uint32_t contexts = 0; // pool_contexts
+    product::PoolSize pool;     // pool_size
+    std::uint32_t kv_tokens = 0;
+    bool survival           = false;
+};
+
+PoolFit pool_fit(const ninferno::MemorySummary& memory) {
+    return {.contexts  = pool_contexts(memory),
+            .pool      = pool_size(memory),
+            .kv_tokens = memory.kv_capacity,
+            .survival  = memory.plan.chosen.survival};
+}
+
+// A plan of an Engine built with `options`, read as that Engine's memory on the plan's rung.
+PoolFit pool_fit(const ninferno::PlanSummary& plan, const ninferno::EngineOptions& options) {
+    ninferno::MemorySummary memory;
+    memory.kv_capacity_mode      = options.kv_capacity.mode;
+    memory.max_context_automatic = options.max_context_automatic;
+    memory.max_context           = plan.chosen.max_context;
+    memory.kv_capacity           = plan.chosen.kv_tokens;
+    memory.plan                  = plan;
+    return pool_fit(memory);
+}
+
 ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     ninferno::EngineOptions engine_options;
     engine_options.artifact_path           = options.artifact_path;
@@ -516,9 +544,42 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         options.host_table = asked_table;
         options.host_table = product::plan_host_table(options);
     };
-    const auto new_engine = [&] {
+    // How a build may stop at its plan (EngineOptions::plan_gate, #1480). --spec auto weighs a
+    // drafter's pool against plain decode's and the MTP head's (the pool rule below) on the plans
+    // the free memory picks for them before any kernel warm-up, and warms up only the Engine it
+    // serves: a drafter's build stops at its plan where the rule applies to it (Rule), and each
+    // configuration the rule weighs is only planned (Probe). Such a build loads the weights and
+    // picks its rung as the start does before its warm-up (which may only move a plan down); the
+    // RTX 3060 started a 9B with three builds and three warm-ups, 90-171 s against 40-62 s.
+    enum class Gate { None, Rule, Probe };
+    std::optional<PoolFit> gated; // the plan a gate stopped the last build at
+    const auto new_engine = [&](Gate gate) {
         placed(engine_options);
-        return std::make_unique<ninferno::Engine>(engine_options);
+        ninferno::EngineOptions options = engine_options;
+        if (gate == Gate::None) { return std::make_unique<ninferno::Engine>(std::move(options)); }
+        gated.reset();
+        const auto declining            = std::make_shared<bool>(false);
+        const std::uint32_t concurrency = options_.max_concurrency;
+        options.plan_gate               = [&gated, declining, gate, concurrency,
+                             planned = engine_options](const ninferno::PlanSummary& plan) {
+            const PoolFit fit = pool_fit(plan, planned);
+            // Outside the pool rule's range (product::pool_rule) the drafter stays: built on.
+            if (gate == Gate::Rule && (fit.contexts == 0 || fit.contexts >= concurrency)) {
+                return true;
+            }
+            gated      = fit;
+            *declining = true;
+            return false;
+        };
+        // A declined plan is not a refusal: the startup log says nothing of it.
+        if (options.startup_observer.callback) {
+            options.startup_observer.callback = [inner = options.startup_observer.callback,
+                                                 declining](const ninferno::StartupEvent& event) {
+                if (*declining && event.status == ninferno::StartupStatus::Failed) { return; }
+                inner(event);
+            };
+        }
+        return std::make_unique<ninferno::Engine>(std::move(options));
     };
     // The --plan dry run stops here: the ladder of the first Engine the server would build.
     if (options_.plan_only) {
@@ -541,9 +602,10 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // refuses the plan and moving such bounds to captured depths (product::snap_load_to_captured)
     // changes it, the moved plan is tried once; if it is refused as well, the first refusal stands
     // (a context too long for the device is not a graph shortage).
-    const auto build = [&] {
+    // A build its gate stopped at the moved plan (PlanDeclined) moved the bounds as one that ran.
+    const auto build = [&](Gate gate) {
         try {
-            engine_ = new_engine();
+            engine_ = new_engine(gate);
         } catch (const ninferno::CapacityError& refused) {
             const SpeculativeOptions asked = engine_options.speculative;
             if (!product::snap_load_to_captured(engine_options.speculative,
@@ -551,8 +613,11 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 throw;
             }
             mark_fit_fallback(engine_options.speculative, "captured_load");
+            bool declined = false;
             try {
-                engine_ = new_engine();
+                engine_ = new_engine(gate);
+            } catch (const ninferno::PlanDeclined&) {
+                declined = true;
             } catch (const ninferno::CapacityError&) {
                 engine_options.speculative = asked;
                 throw refused;
@@ -569,10 +634,20 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                     served_speculation_->fit_fallback = why;
                 }
             }
+            if (declined) { throw ninferno::PlanDeclined("the moved plan was declined"); }
         }
     };
+    // A drafter --spec auto chose: its pool is weighed before its warm-up (the pool rule below).
+    const auto drafter_gate = [&] {
+        return served_speculation_ && served_speculation_->drafts() &&
+                       options_.speculation_from_profile
+                   ? Gate::Rule
+                   : Gate::None;
+    };
     try {
-        build();
+        build(drafter_gate());
+    } catch (const ninferno::PlanDeclined&) {
+        // Planned only: the pool rule below weighs it and builds what it keeps.
     } catch (const ninferno::CapacityError& refused) {
         // The profile's choice does not fit the requested context beside its drafter: the
         // profile's fit fallback runs instead (spec::Profile::fit_fallback), and the startup log
@@ -611,8 +686,10 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             served_speculation_ = std::move(served);
             bound_load(engine_options.speculative);
             try {
-                build();
+                build(drafter_gate());
                 return true;
+            } catch (const ninferno::PlanDeclined&) {
+                return true; // it fits: the pool rule weighs it
             } catch (const ninferno::CapacityError& again) {
                 why = again.what();
                 return false;
@@ -630,37 +707,46 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             // When plain decode does not fit either, the refusal is plain decode's, and it says
             // that --spec auto was refused first.
             try {
-                engine_ = new_engine();
+                engine_ = new_engine(Gate::None);
             } catch (const ninferno::CapacityError& plain) {
                 throw ninferno::CapacityError(auto_then_plain_refusal(refused_label, plain.what()));
             }
         }
     }
     if (served_speculation_ && served_speculation_->drafts() && options_.speculation_from_profile) {
-        const ninferno::MemorySummary drafting = engine_->memory_summary();
-        const std::uint32_t with_drafter     = pool_contexts(drafting);
+        // The drafter's pool: the plan its gate stopped its build at (the rule applies), else the
+        // built Engine's (the rule does not, or the warm-up moved the plan into its range).
+        const PoolFit drafting           = engine_ ? pool_fit(engine_->memory_summary()) : *gated;
+        const std::uint32_t with_drafter = drafting.contexts;
         const std::string drafted_label = product::speculation_label(engine_options.speculative);
         const SpeculativeOptions speculative    = engine_options.speculative;
         const product::ServedSpeculation drafted = *served_speculation_;
-        // The configuration the Engine standing was built with, as the rule's steps build them.
-        enum class Built { Drafter, Plain, Head } standing = Built::Drafter;
+        // The configuration the Engine standing was built with (None: only planned so far).
+        enum class Built { None, Drafter, Plain, Head };
+        Built standing = engine_ ? Built::Drafter : Built::None;
+        // Each configuration the rule weighs is planned, not built (Gate::Probe): its plan before
+        // the warm-up, nullopt where nothing fits. A family whose build has no plan to stop at
+        // stands built (standing says so).
+        const auto probe = [&]() -> std::optional<PoolFit> {
+            engine_.reset();
+            try {
+                build(Gate::Probe);
+            } catch (const ninferno::PlanDeclined&) {
+                return gated;
+            } catch (const ninferno::CapacityError&) { return std::nullopt; }
+            return pool_fit(engine_->memory_summary());
+        };
         std::uint32_t plain_tokens = 0;
         bool plain_survival = false; // plain decode's plan on a survival rung
-        const auto plain_pool                              = [&]() -> product::PoolSize {
-            engine_.reset();
+        const auto plain_pool      = [&]() -> product::PoolSize {
             engine_options.speculative = SpeculativeOptions{};
             mark_fit_fallback(engine_options.speculative, "pool_plain");
-            standing = Built::Plain;
-            try {
-                engine_                              = new_engine();
-                const ninferno::MemorySummary memory = engine_->memory_summary();
-                plain_tokens                         = memory.kv_capacity;
-                plain_survival                       = memory.plan.chosen.survival;
-                return pool_size(memory);
-            } catch (const ninferno::CapacityError&) {
-                engine_.reset();
-                return product::PoolSize{};
-            }
+            const std::optional<PoolFit> plain = probe();
+            standing                           = engine_ ? Built::Plain : Built::None;
+            if (!plain) { return product::PoolSize{}; }
+            plain_tokens   = plain->kv_tokens;
+            plain_survival = plain->survival;
+            return plain->pool;
         };
         // The model's own MTP head weighs far less than a separate drafter, so it can leave the
         // pool every context plain decode does, and drafting still pays at these loads (RTX 4090,
@@ -675,7 +761,6 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         // decode's contexts (the RTX 3090 above).
         const auto head_pool =
             [&](product::ServedSpeculation& head) -> std::optional<product::PoolSize> {
-            engine_.reset();
             auto served         = head;
             served.fit_fallback = drafted_label + " leaves the KV pool " +
                                   std::to_string(with_drafter) + " of " +
@@ -686,14 +771,13 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             mark_fit_fallback(engine_options.speculative, "pool_head");
             served_speculation_ = std::move(served);
             bound_load(engine_options.speculative);
-            standing = Built::Head;
-            try {
-                build();
-                // The table the build runs (--spec-load, bounds moved to captured depths): the
-                // pool rule prices the head at those depths (Codex on #791).
-                head.engine.load = served_speculation_->engine.load;
-                return pool_size(engine_->memory_summary());
-            } catch (const ninferno::CapacityError&) { return std::nullopt; }
+            const std::optional<PoolFit> fit = probe();
+            standing                         = engine_ ? Built::Head : Built::None;
+            if (!fit) { return std::nullopt; }
+            // The table the build runs (--spec-load, bounds moved to captured depths): the pool
+            // rule prices the head at those depths (Codex on #791).
+            head.engine.load = served_speculation_->engine.load;
+            return fit->pool;
         };
         // --spec auto with an automatic KV pool (product::pool_rule): requests waiting for pages
         // cost more than drafting saves (RTX 4090, gpt-oss-20b 4 x 129K: auto pool 262K of 516K
@@ -701,7 +785,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         const product::PoolDecision pool =
             product::pool_rule(speculation_subject(), options_.per_request_speculation,
                                with_drafter, options_.max_concurrency, plain_pool, head_pool,
-                               product::pool_running_mode(drafted), &drafted, pool_size(drafting));
+                               product::pool_running_mode(drafted), &drafted, drafting.pool);
         // The drafter built again after plain decode's trial may land a rung lower than the one
         // the rule weighed (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M, DFlash weighed in 1 context
         // on a rung that was not a survival one, built again on survival rung 66 with about 0.02
@@ -714,11 +798,16 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             engine_.reset();
             served_speculation_        = drafted;
             engine_options.speculative = speculative;
-            build();
+            build(Gate::None);
             standing         = Built::Drafter;
-            fell_to_survival = pool.plain != 0 && !plain_survival &&
-                               !drafting.plan.chosen.survival &&
+            fell_to_survival = pool.plain != 0 && !plain_survival && !drafting.survival &&
                                engine_->memory_summary().plan.chosen.survival;
+        }
+        // The head the rule keeps, built once to serve (head_pool left its settings).
+        if (pool.keep == product::PoolKeep::Head && standing != Built::Head) {
+            engine_.reset();
+            build(Gate::None);
+            standing = Built::Head;
         }
         if (fell_to_survival) {
             const ninferno::MemorySummary fallen = engine_->memory_summary();
@@ -733,7 +822,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             engine_options.speculative = SpeculativeOptions{};
             mark_fit_fallback(engine_options.speculative, "pool_plain");
             try {
-                engine_ = new_engine();
+                engine_ = new_engine(Gate::None);
                 served_speculation_.reset();
                 speculation_plain_reason_ = reason;
             } catch (const ninferno::CapacityError&) {
@@ -741,13 +830,13 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 // its survival rung serves rather than nothing.
                 served_speculation_        = drafted;
                 engine_options.speculative = speculative;
-                build();
+                build(Gate::None);
             }
         } else if (pool.keep == product::PoolKeep::Plain) {
             speculation_plain_reason_ =
                 "--spec auto (" + drafted_label + ") leaves the KV pool " +
                 std::to_string(with_drafter) + " of " + std::to_string(options_.max_concurrency) +
-                " full contexts (" + std::to_string(drafting.kv_capacity) +
+                " full contexts (" + std::to_string(drafting.kv_tokens) +
                 " tokens) beside its drafter; plain decode holds " + std::to_string(pool.plain) +
                 " (" + std::to_string(plain_tokens) + ")";
             if (pool.head_price) {
@@ -765,7 +854,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 engine_.reset();
                 engine_options.speculative = SpeculativeOptions{};
                 mark_fit_fallback(engine_options.speculative, "pool_plain");
-                engine_ = new_engine();
+                engine_ = new_engine(Gate::None);
             }
         }
         // What the rule weighed where it kept a drafter or the head, in the start log (#1337: a

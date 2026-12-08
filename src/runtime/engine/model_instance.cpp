@@ -1214,6 +1214,17 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         return {};
     }
     if (!selected) { refuse(free_after_weights); }
+    // The caller's gate reads the plan the free memory picked before anything warms up
+    // (EngineOptions::plan_gate): a declined plan unwinds from here as a refusal would.
+    if (options.plan_gate &&
+        !options.plan_gate(
+            plan_summary(*selected, selected->rung, free_after_weights, false, std::nullopt))) {
+        if (automatic_fit) {
+            CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, stack_limit_at_load));
+        }
+        throw PlanDeclined("the plan's rung " + std::to_string(selected->rung + 1U) +
+                           " was declined before the kernel warm-up");
+    }
     PlanSelection chosen = *selected;
     // A WarmUp admission was made on the held bytes: the plan holds the graphs from here on, and
     // the warm-up's probe measures them (plan_ladder.h, plan_graphs_held). Otherwise every check
