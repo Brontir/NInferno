@@ -385,6 +385,9 @@ public:
         // This start's own record of the generic path's problems (decision_routes.h).
         ops::detail::generic::clear_seen_problems();
         backend             = runtime::make_backend(options, device);
+        // The gate is the construction's (EngineOptions::plan_gate): it may hold the caller's
+        // state, which need not outlive the call.
+        options.plan_gate = nullptr;
         // Engine::options() reports the effective values: the resolved cached state count, an
         // automatic max_context, the prefill chunk and an automatic Host tier too.
         const MemorySummary memory               = backend->memory_summary();

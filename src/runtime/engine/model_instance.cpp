@@ -1225,6 +1225,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         throw PlanDeclined("the plan's rung " + std::to_string(selected->rung + 1U) +
                            " was declined before the kernel warm-up");
     }
+    // The gate is the construction's: the served options keep none (EngineOptions::plan_gate).
+    resolved.plan_gate   = nullptr;
+    unfitted.plan_gate   = nullptr;
     PlanSelection chosen = *selected;
     // A WarmUp admission was made on the held bytes: the plan holds the graphs from here on, and
     // the warm-up's probe measures them (plan_ladder.h, plan_graphs_held). Otherwise every check

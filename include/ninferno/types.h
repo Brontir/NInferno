@@ -346,6 +346,9 @@ enum class StartupStatus : std::uint8_t {
     Progress,
     Complete,
     Failed,
+    // The caller's EngineOptions::plan_gate declined the plan: the phases left open end here, the
+    // construction stopped before its kernel warm-up (not a refusal).
+    Declined,
 };
 
 enum class StartupProgressUnit : std::uint8_t {
@@ -561,7 +564,9 @@ struct EngineOptions {
     DecodePacingOptions pacing;
     MaintainerOptions maintainer;
     StartupObserver startup_observer;
-    PlanGate plan_gate; // empty: every plan the free memory picks is built
+    // Empty: every plan the free memory picks is built. For the construction only: the Engine
+    // drops it (Engine::options() reports it empty).
+    PlanGate plan_gate;
 };
 
 enum class SamplingMode : std::uint8_t {
