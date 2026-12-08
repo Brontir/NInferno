@@ -108,12 +108,16 @@ struct ServedChoice {
 enum class OwnContext : std::uint8_t { Exact, Steps, Unbounded };
 
 // The choice at `facts`' own weights with `inputs`' options, the pinned axes kept. nullopt: the
-// model's shape is unknown (nothing to plan).
-[[nodiscard]] std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
-                                                            const DryRunInputs& inputs,
-                                                            const ChoicePins& pins,
-                                                            const std::string& label = "",
-                                                            OwnContext memory = OwnContext::Exact);
+// model's shape is unknown (nothing to plan). `row_tier`: the quantization rule's view of a row
+// (plan_quants): a drafter of no own context is admitted only on an automatic pool above the
+// floor quality, as before DECISIONS 114, so the rule's tiers do not move for a drafter only the
+// start admits; a start's choice (the default) admits it on any rung that serves it at the asked
+// context (below the floor quality, one stream's plan; DECISIONS 114), and plan_quants plans the
+// row it chose at that choice.
+[[nodiscard]] std::optional<ServedChoice>
+choose_at_weights(const PlanSourceFacts& facts, const DryRunInputs& inputs, const ChoicePins& pins,
+                  const std::string& label = "", OwnContext memory = OwnContext::Exact,
+                  bool row_tier = false);
 
 // What a start takes from a choice: the axes the user left automatic, each where the model has it
 // (a recurrent state, sliding rings). One mapping for ninferno-serve and the CLI.

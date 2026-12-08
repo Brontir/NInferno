@@ -555,7 +555,8 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
 
 std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs, const ChoicePins& pins,
-                                              const std::string& label, OwnContext memory) {
+                                              const std::string& label, OwnContext memory,
+                                              bool row_tier) {
     if (!facts.model.known()) { return std::nullopt; }
     // The KV codec, activations and state change the output bytes: the choice reads an idle card of
     // the device's class, never the free memory now (another process's share); the start's ladder
@@ -644,6 +645,10 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         // (an explicit --kv-capacity) are not the pool rule's to keep.
         const bool one = again.options.max_concurrency <= 1;
         if (contexts == 0 && !one) { return {}; }
+        // The quantization rule's row (choose_at_weights): only an automatic pool above the floor
+        // quality admits the drafter there, as before DECISIONS 114, so the rule's tiers do not
+        // move for a drafter only the start admits.
+        if (row_tier && (contexts == 0 || rung->rung.survival)) { return {}; }
         choice::OwnContext held(contexts == 0 ? rung->rung.max_context : 0);
         held.pool_contexts = contexts;
         held.pool_context  = contexts == 0 ? 0 : context;

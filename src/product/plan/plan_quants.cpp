@@ -864,8 +864,11 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             }
         }
         if (row.candidate.supported) {
-            served = choose_at_weights(row_facts(shape, row),
-                                       inputs_for(inputs, q), inputs.pins, q.quant);
+            // The row's tier as before DECISIONS 114: a drafter only the start admits (below the
+            // floor quality, one stream's plan) does not move the row; the row chosen is planned
+            // at the start's choice below.
+            served = choose_at_weights(row_facts(shape, row), inputs_for(inputs, q), inputs.pins,
+                                       q.quant, OwnContext::Exact, true);
             if (served) { row_axes = start_axes(*served, inputs.pins); }
         }
         if (row.candidate.supported) {
@@ -880,24 +883,6 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             row.planned = served_plan(own);
             row.fit     = runtime::quant_fit_of(
                 row.planned.plan, own_context_of(facts, own, row.planned, served_plan), ask);
-            // A drafter the choice admitted on a pool plain decode does not share (the pool rule
-            // kept it, or one stream's plan below the floor quality, DECISIONS 114) is the speed
-            // choice inside plain decode's tier: the choice admits it only where plain decode at
-            // the same storages holds the context of its own. The row keeps that tier.
-            if (served && inputs.ask.automatic && row.fit.state != runtime::QuantFitState::Own &&
-                row.planned.speculation.engine.backend != SpeculativeBackend::None) {
-                const PlanAt plain_plan = [&](const DryRunInputs& asked) {
-                    DryRunInputs at        = inputs_at_choice(asked, *served, inputs.pins);
-                    at.ask.automatic       = false;
-                    at.ask.given           = {};
-                    at.options.speculative = {};
-                    return plan_model(facts, at);
-                };
-                const PlannedSpeculation plain    = plain_plan(own);
-                const runtime::QuantFit plain_fit = runtime::quant_fit_of(
-                    plain.plan, own_context_of(facts, own, plain, plain_plan), ask);
-                if (plain_fit.state == runtime::QuantFitState::Own) { row.fit = plain_fit; }
-            }
             if (!ask.automatic) {
                 row.launch_context = ask.context;
             } else if (ask.concurrency > 1 && row.fit.state == runtime::QuantFitState::Own &&
@@ -945,7 +930,7 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
                 .emplace(key,
                          choose_at_weights(row_facts(shape, row), inputs_for(inputs, row.listing),
                                            pins, row.listing.quant,
-                                           steps ? OwnContext::Steps : OwnContext::Unbounded))
+                                           steps ? OwnContext::Steps : OwnContext::Unbounded, true))
                 .first->second;
         };
         choice::QuantAxis axis;
@@ -1017,7 +1002,8 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
                 const DryRunInputs own      = inputs_for(inputs, row.listing);
                 const DryRunInputs capped   = under_context_cap(own, best_context);
                 std::optional<StartAxes> axes;
-                if (const auto served = choose_at_weights(facts, own, pins, row.listing.quant)) {
+                if (const auto served = choose_at_weights(facts, own, pins, row.listing.quant,
+                                                          OwnContext::Exact, true)) {
                     const DryRunInputs at = inputs_at_choice(capped, *served, pins);
                     row.planned = plan_at_choice(facts, at, *served, pins, plan_model(facts, at));
                     axes        = start_axes(*served, pins);
@@ -1071,6 +1057,28 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
     if (out.pick) {
         out.chosen                        = out.pick->index;
         out.rows[out.pick->index].largest = true;
+    }
+    // The row chosen, planned at the choice its start makes (DECISIONS 114): at an explicit
+    // context that choice may admit a drafter on a rung the rule's tiers do not count (below the
+    // floor quality, or one stream's plan); the row keeps its tier, and the plan shown is the
+    // start's.
+    if (out.chosen && inputs.ask.automatic && !ask.automatic) {
+        QuantRow& row               = out.rows[*out.chosen];
+        const PlanSourceFacts facts = row_facts(shape, row);
+        const DryRunInputs own      = inputs_for(inputs, row.listing);
+        if (const auto served = choose_at_weights(facts, own, inputs.pins, row.listing.quant)) {
+            const DryRunInputs at = inputs_at_choice(own, *served, inputs.pins);
+            PlannedSpeculation planned =
+                plan_at_choice(facts, at, *served, inputs.pins, plan_model(facts, at));
+            if (planned.speculation.engine.backend != row.planned.speculation.engine.backend ||
+                planned.speculation.engine.draft_tokens !=
+                    row.planned.speculation.engine.draft_tokens) {
+                row.planned = std::move(planned);
+                if (row.planned.plan.planned) {
+                    estimate_row(row, start_axes(*served, inputs.pins));
+                }
+            }
+        }
     }
     out.rule = quant_rule_line(out, inputs);
     return out;
