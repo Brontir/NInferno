@@ -803,7 +803,10 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
             const auto p = moe::select_plan(l.weights, c.config, t, false);
             const std::string label = c.label + " A8 default T=" + std::to_string(t) + " (" +
                                       moe::plan_name(p) + ")";
-            const int gate_up   = route ? route->gate_up_at(t, l.weights.gate_up) : -1;
+            // The class's schedule on the per-slot grid (moe::r8_per_slot_twin).
+            const int gate_up = route && route->gate_up_at(t, l.weights.gate_up) >= 0
+                                    ? moe::r8_per_slot_twin(route->gate_up_at(t, l.weights.gate_up))
+                                    : -1;
             // Without tensor mma.sync the down stage takes the gate/up's R8 schedule too.
             const bool down_r8  = gate_up >= 0 && expect_down_r8(l.weights, t);
             const bool expected = gate_up >= 0 ? p.gate_up_r8 == gate_up &&
@@ -1021,14 +1024,13 @@ int check_speed_w4a8(const Case& base, std::uint32_t seed) {
     return failures;
 }
 
-// The default A8 route's gate/up rule on every class: w4r1 (schedule 0) on every bank but a published
-// 2-bit codebook one (IQ2_XXS, IQ2_XS, IQ2_S), which takes the class's column; a frag IQ2_S bank
-// takes w4r1 too.
-// The R8 token limit of a bank on each measured board (host only: synthetic classes with the
-// reference table's facts): eight from Ada on, four for the FP4 elements and a frag Q4_0 bank, a
-// frag IQ3_XXS / IQ2_S bank at eight below kRmmaLatencySwiGluBytes DRAM bytes per SM cycle (RTX
-// 4090, 4060 Ti, 5090) and four at or above it (RTX 5070 Ti) or without a roofline, frag Q4_K at
-// eight; Turing four throughout.
+// The default A8 route's gate/up rule on every class: w4r1 (schedule 0) on every bank but a
+// published 2-bit codebook one (IQ2_XXS, IQ2_XS, IQ2_S), which takes the class's column; a frag
+// IQ2_S bank takes w4r1 too. The R8 token limit of a bank on each measured board (host only:
+// synthetic classes with the reference table's facts): eight from Ada on, four for the FP4 elements
+// and a frag Q4_0 bank, a frag IQ3_XXS / IQ2_S bank at eight with a roofline (r8_frag_dram_bound is
+// recorded since the per-slot grid) and four without one, frag Q4_K at eight; Turing four
+// throughout.
 int check_r8_bank_limits() {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
@@ -1039,12 +1041,12 @@ int check_r8_bank_limits() {
         bool roofline;
         int frag_iq; // the limit of a frag IQ3_XXS / IQ2_S bank
         int wide;    // r8_token_limit()
-    } boards[] = {{"RTX 4090", 0x2684, 8, 9, 128, true, 8, 8},
-                  {"RTX 4060 Ti", 0x2803, 8, 9, 34, true, 8, 8},
-                  {"RTX 5090", 0x2B85, 12, 0, 170, true, 8, 8},
-                  {"RTX 5070 Ti", 0x2C05, 12, 0, 70, true, 4, 8},
-                  {"sm_89 without a roofline", 0, 8, 9, 64, false, 4, 8},
-                  {"RTX 2080 Ti", 0x1E07, 7, 5, 68, true, 4, 4}};
+    } boards[]      = {{"RTX 4090", 0x2684, 8, 9, 128, true, 8, 8},
+                       {"RTX 4060 Ti", 0x2803, 8, 9, 34, true, 8, 8},
+                       {"RTX 5090", 0x2B85, 12, 0, 170, true, 8, 8},
+                       {"RTX 5070 Ti", 0x2C05, 12, 0, 70, true, 8, 8},
+                       {"sm_89 without a roofline", 0, 8, 9, 64, false, 4, 8},
+                       {"RTX 2080 Ti", 0x1E07, 7, 5, 68, true, 4, 4}};
     const auto bank = [](QType q, QuantLayout layout) {
         Weight w;
         w.qtype  = q;
@@ -1189,11 +1191,10 @@ int check_r8_table() {
             if (q == QType::GGML_IQ3_XXS) {
                 // The measured down (1 x 4, which the heuristic route would take to the class's
                 // down schedule) under the class's A8 gate/up at decode widths.
-                const int s   = route && decode ? route->gate_up_at(t, l.weights.gate_up) : -1;
-                const auto r8 = s >= 0 ? moe::r8_schedule_info(s) : moe::R8ScheduleInfo{0, 0};
-                expected      = s >= 0 ? "r8.w" + std::to_string(r8.warps) + "r" +
-                                        std::to_string(r8.rows) + "|" + tuned_down
-                                      : tuned;
+                const int s = route && decode ? route->gate_up_at(t, l.weights.gate_up) : -1;
+                expected    = s >= 0
+                                  ? moe::r8_schedule_name(moe::r8_per_slot_twin(s)) + "|" + tuned_down
+                                  : tuned;
             } else if (q == QType::GGML_IQ2_S) {
                 expected = tuned + "|a16";
             } else {
@@ -1336,7 +1337,9 @@ int check_expert_policy() {
         }
         for (std::int32_t t = 1; t <= moe::r8_token_limit(); ++t) {
             const auto p = moe::select_plan(w, config, t, false);
-            const int expected = a8 && route ? route->gate_up_at(t, w.gate_up) : -1;
+            const int expected = a8 && route && route->gate_up_at(t, w.gate_up) >= 0
+                                     ? moe::r8_per_slot_twin(route->gate_up_at(t, w.gate_up))
+                                     : -1;
             const int down = expected >= 0 && expect_down_r8(w, t) ? expected : -1;
             if (p.gate_up_r8 != expected || p.down_r8 != down) {
                 std::cerr << label << " T=" << t << ": " << moe::plan_name(p) << ", gate/up R8 "
@@ -1362,7 +1365,9 @@ int check_expert_policy() {
         for (std::int32_t t = 1; t <= moe::r8_token_limit(); ++t) {
             const auto p       = moe::select_plan(w, config, t, false);
             const bool admits  = t <= limit;
-            const int expected = route && admits ? route->gate_up_at(t, w.gate_up) : -1;
+            const int expected = route && admits && route->gate_up_at(t, w.gate_up) >= 0
+                                     ? moe::r8_per_slot_twin(route->gate_up_at(t, w.gate_up))
+                                     : -1;
             const int down = expected >= 0 && expect_down_r8(w, t) ? expected : -1;
             if (p.gate_up_r8 != expected || p.down_r8 != down ||
                 moe::r8_admits(w, w.gate_up, t) != admits) {

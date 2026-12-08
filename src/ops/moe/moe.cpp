@@ -822,9 +822,7 @@ bool moe_format_has_min(QType q) {
 }
 
 bool r8_admits(const MoeWeights& w, const Weight& bank, std::int32_t tokens, bool per_slot) {
-    // A per-slot grid runs the one-slot kernel at every T: the bank rules that narrow R8 (measured
-    // on the job grid's T-slot kernels) do not bind it; the generation's limit does.
-    const std::int32_t limit = per_slot ? r8_token_limit() : r8_token_limit(bank);
+    const std::int32_t limit = r8_token_limit(bank);
     if (!allows_a8(w.expert_policy) || tokens < 1 || tokens > limit || !r8_expert_supports(bank)) {
         return false;
     }
@@ -949,9 +947,16 @@ namespace {
 MoePlan heuristic_r8(const MoeWeights& w, const Geometry& g, MoePlan p, std::int32_t tokens,
                      bool tuned = false) {
     const auto route = a8_default_route();
-    if (!route || !r8_admits(w, w.gate_up, tokens)) { return p; }
-    const int gate_up = route->gate_up_at(tokens, w.gate_up);
-    if (gate_up < 0) { return p; }
+    if (!route || !r8_admits(w, w.gate_up, tokens, true)) { return p; }
+    if (route->gate_up_at(tokens, w.gate_up) < 0) { return p; }
+    // The class's schedule on the per-slot grid (its twin, R8ScheduleInfo::per_slot): the same
+    // bytes a slot, the one-slot kernel at every T. Kernel dial (RTX 5070 Ti, H 2048, F 512, E
+    // 256, k 8, the down held), per slot against the job grid, T = 2 / 4 / 8: IQ2_S gate/up
+    // 39.1 / 66.0 / 115.5 us a layer against 40.2 / 73.1 / 147.4 (the job grid's R8 refused at T
+    // = 8 there, the register MMA's), IQ3_S 39.2 / 66.2 / 113.7 against 39.9 / 69.8 / 141.8,
+    // Q4_K level (47.9 / 83.0 / 138.7 against 48.4 / 84.8 / 139.4: the job grid reads it at the
+    // DRAM floor already).
+    const int gate_up = r8_per_slot_twin(route->gate_up_at(tokens, w.gate_up));
     if (!tuned && route->down >= 0 && w.down.qtype == QType::GGML_IQ3_XXS && g.inter >= 512 &&
         g.inter < 1024 && p.down_schedule == streaming_schedule(g.inter)) {
         p.down_schedule = route->down;

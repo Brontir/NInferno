@@ -261,7 +261,9 @@ int check_a8(const Case& c, std::uint32_t seed) {
     // The default route takes w4r1 on the frag bank at every T (A16 without a route).
     const auto route = dmoe::a8_default_route();
     for (std::int32_t t = 1; t <= dmoe::r8_token_limit(l.frag.gate_up); ++t, ++compared) {
-        const int expected = route ? route->gate_up_at(t, l.frag.gate_up) : -1;
+        const int expected = route && route->gate_up_at(t, l.frag.gate_up) >= 0
+                                 ? dmoe::r8_per_slot_twin(route->gate_up_at(t, l.frag.gate_up))
+                                 : -1;
         const auto p       = dmoe::select_plan(l.frag, l.config, t, false);
         if (p.gate_up_r8 != expected) {
             std::cerr << c.label << " T=" << t << ": the frag bank took " << dmoe::plan_name(p)
