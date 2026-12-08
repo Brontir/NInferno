@@ -1213,10 +1213,11 @@ int check_r8_table() {
             } else if (q == QType::GGML_IQ2_S) {
                 expected = tuned + "|a16";
             } else {
-                // The named R8 gate/up at decode widths; above the band, the heuristic A16 plan.
-                expected = decode ? "r8.w4r1|" + tuned_down
-                                  : (p.gate_up_r8 < 0 && p.down_r8 < 0 ? name
-                                                                       : "a register-MMA plan");
+                // The named R8 gate/up at decode widths (on the per-slot grid, as every selected R8
+                // stage); above the band, the heuristic A16 plan.
+                expected = decode
+                               ? "r8.w4r1.s|" + tuned_down
+                               : (p.gate_up_r8 < 0 && p.down_r8 < 0 ? name : "a register-MMA plan");
             }
             if (name != expected) {
                 std::cerr << c.label << " T=" << t << ": plan " << name << ", expected " << expected

@@ -952,14 +952,7 @@ MoePlan heuristic_r8(const MoeWeights& w, const Geometry& g, MoePlan p, std::int
     const auto route = a8_default_route();
     if (!route || !r8_admits(w, w.gate_up, tokens, true)) { return p; }
     if (route->gate_up_at(tokens, w.gate_up) < 0) { return p; }
-    // The class's schedule on the per-slot grid (its twin, R8ScheduleInfo::per_slot): the same
-    // bytes a slot, the one-slot kernel at every T. Kernel dial (RTX 5070 Ti, H 2048, F 512, E
-    // 256, k 8, the down held), per slot against the job grid, T = 2 / 4 / 8: IQ2_S gate/up
-    // 39.1 / 66.0 / 115.5 us a layer against 40.2 / 73.1 / 147.4 (the job grid's R8 refused at T
-    // = 8 there, the register MMA's), IQ3_S 39.2 / 66.2 / 113.7 against 39.9 / 69.8 / 141.8,
-    // Q4_K level (47.9 / 83.0 / 138.7 against 48.4 / 84.8 / 139.4: the job grid reads it at the
-    // DRAM floor already).
-    const int gate_up = r8_per_slot_twin(route->gate_up_at(tokens, w.gate_up));
+    const int gate_up = route->gate_up_at(tokens, w.gate_up);
     if (!tuned && route->down >= 0 && w.down.qtype == QType::GGML_IQ3_XXS && g.inter >= 512 &&
         g.inter < 1024 && p.down_schedule == streaming_schedule(g.inter)) {
         p.down_schedule = route->down;
@@ -1381,6 +1374,18 @@ constexpr NamedMoeAuthority kAuthorities[] = {
     {"decode", decode_authority},
 };
 
+// Every R8 stage of an answer on the per-slot grid (its twin, R8ScheduleInfo::per_slot): the same
+// bytes a slot, the one-slot kernel at every T, admitted wherever the job grid is. RTX 5070 Ti
+// kernel dial (kdial copies, H 2048, F 512, E 256, k 8; 1552 plans with an R8 stage against their
+// twins, five format pairs, T 1 / 2 / 4 / 8): median -2.2 %, none slower beyond +1.2 % (the
+// timer's noise), IQ2_S gate/up -1 / -2 / -7 / -19 % median and to -46 % at T = 8, Q4_K level
+// to -7 % (the job grid reads it at the DRAM floor already).
+MoePlan per_slot_r8(MoePlan p) {
+    if (p.gate_up_r8 >= 0) { p.gate_up_r8 = r8_per_slot_twin(p.gate_up_r8); }
+    if (p.down_r8 >= 0) { p.down_r8 = r8_per_slot_twin(p.down_r8); }
+    return p;
+}
+
 // The first answer of the list, with or without the tuner's place in it.
 MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32_t tokens,
                   bool prefill, bool with_tuner, bool want_evidence) {
@@ -1390,7 +1395,7 @@ MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32
     for (const NamedMoeAuthority& a : kAuthorities) {
         if (!with_tuner && a.name == "tuner") { continue; }
         if (auto answer = a.answer(call)) {
-            return {answer->plan, answer->label, std::move(answer->evidence)};
+            return {per_slot_r8(answer->plan), answer->label, std::move(answer->evidence)};
         }
     }
     fail("moe: no authority answered"); // the decode authority always answers
