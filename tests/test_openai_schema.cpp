@@ -151,7 +151,12 @@ int test_remote_media_gate() {
             {"model", "qwen"},
             {"input",
              Json::array({Json{{"role", "user"}, {"content", Json::array({std::move(part)})}}})}};
-        return parse_openai_responses_create_request(body, limits()).prompt.generation;
+        // The served conversation is the input's turns (appended to any previous response's).
+        const OpenAIResponsesCreateRequest parsed =
+            parse_openai_responses_create_request(body, limits());
+        GenerationRequest request = parsed.prompt.generation;
+        request.messages          = parsed.prompt.input_turns;
+        return request;
     };
     failures += check_gate(
         responses(Json{{"type", "input_image"}, {"image_url", "https://example.test/a.png"}}),
