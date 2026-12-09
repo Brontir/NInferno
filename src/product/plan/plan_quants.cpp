@@ -757,6 +757,9 @@ const QuantRow* cached_quant_to_keep(const QuantPlan& plan,
 
 QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
                       const DryRunInputs& inputs) {
+    // Every row's choice, speculation steps and own-context probes lay out many rungs alike: one
+    // memo of their arenas (#1505).
+    const runtime::ScopedPlanWorkspaceMemo memo;
     QuantPlan out;
     const runtime::QuantAsk ask = quant_ask_of(inputs, shape.model.native_context);
     std::vector<runtime::QuantCandidate> candidates;

@@ -555,6 +555,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs, const ChoicePins& pins,
                                               const std::string& label, OwnContext memory) {
     if (!facts.model.known()) { return std::nullopt; }
+    // Its candidates' dry runs lay out many rungs alike: one memo of their arenas (#1505).
+    const runtime::ScopedPlanWorkspaceMemo memo;
     // The KV codec, activations and state change the output bytes: the choice reads an idle card of
     // the device's class, never the free memory now (another process's share); the start's ladder
     // still takes the rung the free memory allows (docs/maintainer/deterministic-decisions.md).
@@ -956,6 +958,8 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
                                   const ServedChoice& served, const ChoicePins& pins,
                                   PlannedSpeculation planned) {
     if (!served.choice.chosen) { return planned; }
+    // Its probes lay out the choice's rungs again (#1505).
+    const runtime::ScopedPlanWorkspaceMemo memo;
     const StartAxes axes = start_axes(served, pins);
     // The storages a start runs (apply_start_axes: the KV codec, the state, the rings and the
     // activations the choice took for the axes left automatic): the plan shown is of them, its

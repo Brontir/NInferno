@@ -263,7 +263,10 @@ The user-facing ones are documented where they belong: `NINFERNO_API_KEY` in
 `NINFERNO_UPDATE_URL` and `NINFERNO_UPDATE_CHECK` with the desktop UI and the release tools,
 `NINFERNO_HUB_REVISION_TTL` (how long a branch's hub answer is kept) in [Serving](../serving.md), and
 `NINFERNO_PDFIUM` (where the PDF library is) with document input, and `NINFERNO_WARMUP_CACHE`
-(`0` turns off the kept kernel warm-up) in [Serving](../reference/serving.md#kernel-warm-up). Test programs read
+(`0` turns off the kept kernel warm-up) in [Serving](../reference/serving.md#kernel-warm-up).
+`NINFERNO_PLAN_MEMO_CHECK=1` lays out afresh every workspace a plan's memo answers
+(`runtime::ScopedPlanWorkspaceMemo`, #1505) and aborts on a difference: a check of the memo's key,
+slower, never a different plan. Test programs read
 `NINFERNO_TEST_*`, `NINFERNO_DET_*` and `NINFERNO_PROBE_*` and map them to the options above.
 
 ### Numerics investigation and route recording
