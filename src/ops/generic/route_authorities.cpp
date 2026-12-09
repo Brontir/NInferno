@@ -139,8 +139,8 @@ std::optional<RouteAnswer> route_pin(const Ask& ask, const Problem& problem, con
                 return by_pin(Route{Family::GgmlVec, 0}, "route-pin");
             }
         }
-        // KD_A16_T1=fmt[,fmt]: the analyzer's best register-MMA (A16) route for T = 1 calls of those
-        // formats, ahead of its R8 pick.
+        // KD_A16_T1=fmt[,fmt]: the analyzer's best register-MMA (A16) route for T = 1 calls of
+        // those formats, ahead of its R8 pick.
         static const std::string kd_a16_t1 = [] {
             const char* e = std::getenv("KD_A16_T1");
             return std::string(e != nullptr ? e : "");
