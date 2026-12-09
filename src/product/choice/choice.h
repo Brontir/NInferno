@@ -270,6 +270,13 @@ struct ModelFacts {
     // drafters, 0 for plain).
     std::vector<DrafterOption> drafters;
     std::size_t default_drafter = 0;
+    // Each drafter's price over the loads the server runs, beside `drafters` (product DrafterAxis,
+    // DECISIONS 117); empty where they are not all priced (or at one stream). Where it is given,
+    // the worth decides plain decode against drafting (it prices their memory), and among the
+    // drafters that beat plain decode this price decides: the worth prices a drafter at the task's
+    // streams alone, while the server runs every load up to them. The default drafter is the one
+    // it ranks first.
+    std::vector<double> drafter_load_price;
     // Board estimates only: the synthetic generation reference uses the measured pair, without
     // either board callback or moe_route_unqueried (#930).
     // The kernels the MoE op runs a decode step's routed banks on at `rows` rows (#616 step 7): its
@@ -800,6 +807,9 @@ struct Scored {
     // `pool_context` (OwnContext): its whole contexts (0: not such a drafter).
     std::uint32_t pool_contexts = 0;
     std::uint32_t pool_context  = 0;
+    // The prefill chunk the plan that admitted it runs, where narrower than the candidate's
+    // (OwnContext::chunk; 0: the candidate's): its speed and seconds are priced at it.
+    std::uint32_t served_chunk = 0;
     bool fits =
         false; // own_context, or a pool the rule keeps, holds the context the choice settled on
     Speed speed;                   // on the board (an estimate to show)
@@ -827,7 +837,10 @@ struct Scored {
 // 73: its pool of fewer whole contexts than streams priced against plain decode's over the mix,
 // plain decode at the same storages holding the context of its own), its whole contexts and the
 // context they are of (#1349). The choice admits such a drafter at that context: the pool rule,
-// which decides it after the choice as well, decides its fit, and the worth only ranks it.
+// which decides it after the choice as well, decides its fit, and the worth only ranks it. The
+// rung that admits it is priced, not refused (#1389, #1459): on a survival rung too, and with one
+// stream (no automatic pool: its context its own, `tokens`), its narrower prefill chunk in its
+// speed (`chunk`).
 struct OwnContext {
     OwnContext(std::uint32_t own = 0) noexcept
         : tokens(own) {} // NOLINT(google-explicit-constructor)
@@ -835,6 +848,9 @@ struct OwnContext {
     std::uint32_t tokens        = 0;
     std::uint32_t pool_contexts = 0; // 0: no pool the rule keeps
     std::uint32_t pool_context  = 0; // the context of each of those
+    // The prefill chunk the admitting plan runs (0: the candidate's own): score() prices the
+    // candidate at it where it is narrower (a rung below the floor quality halves the chunk).
+    std::uint32_t chunk = 0;
 
     [[nodiscard]] bool holds(std::uint32_t context) const noexcept {
         return tokens >= context || (pool_contexts > 0 && pool_context >= context);
@@ -866,6 +882,9 @@ struct Choice {
     // Under drafter_by_worth, the drafters left out of the worth (their gain is not measured at
     // the task's streams: the profile's choice stands against them, #1330), by option index.
     std::vector<std::size_t> drafter_not_measured;
+    // Under ModelFacts::drafter_load_price, the drafters that beat plain decode by worth and that
+    // the load price ranked below the chosen one, by option index (DECISIONS 117).
+    std::vector<std::size_t> drafter_by_load_out;
     // The speed estimate's resolution wherever a reference exists (#301; the chunk axis needs it
     // where the worth does not decide): the error of the best worth's estimate (resolution_of;
     // with typed_resolution closed, the reference card's generation's measured decode error,

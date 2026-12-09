@@ -426,17 +426,50 @@ int main() {
                                          {{"mtp", "org/m-GGUF@c0ffee"}}, "org/m-GGUF@c0ffee");
         expect(q6x && q6x->source.find("sibling org/m-GGUF Q8_0 (") != std::string::npos,
                "a nearer sibling of another drafter: the next one of the attached drafter");
-        // Another commit of the repository may hold other weights (a new version of the model):
-        // no sibling from it, nor where the target's commit is not known.
+        // Another commit of the repository is the same model (DECISIONS 118, #1471: a commit
+        // changes the repository's files, a fine-tune is another repository): its siblings
+        // answer where the target's own commit measured none, said so, never the group's
+        // fine-tune guard. Where the target's commit is not known: no sibling.
         const auto moved = sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, "sm120", {}, {},
                                            "org/m-GGUF@beef");
         const auto unknown_commit = sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, "sm120",
                                                     {}, {}, "org/m-GGUF");
         const auto prefix = sp::pair_choice(all, "sha:q5", "qwen3_5", {"mtp"}, 5, "sm120", {}, {},
                                             "Org/M-GGUF@c0ffee0123");
-        expect((!moved || moved->source.find("sibling") == std::string::npos) &&
-                   (!unknown_commit || unknown_commit->source.find("sibling") == std::string::npos),
-               "a sibling of the same commit only");
+        expect(moved && moved->step == sp::PairStep::Sibling &&
+                   moved->source.find("sibling org/m-GGUF Q4_K_M (") != std::string::npos &&
+                   moved->source.find("at the repository's commit c0ffee") != std::string::npos &&
+                   moved->profile.overall.config.label() == q5->profile.overall.config.label(),
+               "a sibling of another commit of the repository, said so: " +
+                   (moved ? moved->source : std::string("none")));
+        expect(!unknown_commit || unknown_commit->source.find("sibling") == std::string::npos,
+               "no sibling without the target's commit");
+        // The target's own commit first; among other commits the one measured last.
+        {
+            auto newer                                  = q8;
+            newer.target                                = "sha:q8new";
+            newer.target_repo                           = "org/m-GGUF@beef Q8_0";
+            newer.tune.created                          = "2099-01-01T00:00:00Z";
+            auto older                                  = q8;
+            older.target                                = "sha:q8old";
+            older.target_repo                           = "org/m-GGUF@dead Q8_0";
+            older.tune.created                          = "2000-01-01T00:00:00Z";
+            const std::vector<sp::MeasuredPair> commits = {older, q4, newer};
+            const auto at_own = sp::pair_choice(commits, "sha:q7", "qwen3_5", {"mtp"}, 7, "sm120",
+                                                {}, {}, "org/m-GGUF@c0ffee");
+            const auto at_new = sp::pair_choice(commits, "sha:q7", "qwen3_5", {"mtp"}, 7, "sm120",
+                                                {}, {}, "org/m-GGUF@f00d");
+            expect(at_own &&
+                       at_own->source.find("sibling org/m-GGUF Q4_K_M (") != std::string::npos &&
+                       at_own->source.find("at the repository's commit") == std::string::npos,
+                   "the target's own commit's sibling before a nearer one of another commit");
+            expect(at_new &&
+                       at_new->source.find("sibling org/m-GGUF Q8_0 (1 lab card(s)") !=
+                           std::string::npos &&
+                       at_new->source.find("at the repository's commit beef") != std::string::npos,
+                   "among other commits the one measured last: " +
+                       (at_new ? at_new->source : std::string("none")));
+        }
         expect(prefix && prefix->source.find("sibling Org/M-GGUF Q4_K_M (") != std::string::npos,
                "the same commit spelled in full, the repository's case aside");
     }

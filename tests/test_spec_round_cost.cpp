@@ -541,11 +541,14 @@ int main() {
         second.tune.key.gpu = "ad102:128sm";
         const auto home     = sp::profile_for_target({&lab, &second}, "sm89");
         const double kappa  = sp::card_rates_of_board(lab.lab_board).kappa();
+        // The plain step of C streams at the rows share of the lab board's generation (DECISIONS
+        // 118).
+        const std::string generation = sp::card_rates_of_board(lab.lab_board).generation;
         expect(!home.joint_scale.empty(), "a home profile prices its joint verify");
         const auto direct_at = [&](const sp::SpecConfig& at, std::int32_t streams) {
             return sp::load_gain(*lab.round_facts, at, kappa, 1.0, streams,
                                  at.proposal_head ? lab.tune.proposal_rows : sp::ProposalRows{}, 0,
-                                 {}, true);
+                                 {}, true, generation);
         };
         // Every priced entry is load_gain's.
         int compared = 0;
@@ -590,8 +593,8 @@ int main() {
                        std::to_string(scale) + " of one stream's");
             if (lab_rates.launch_bytes() <= 0) {
                 expect(near(scale,
-                            sp::plain_step_cost(*lab.round_facts, kappa, streams) /
-                                sp::plain_step_cost(*lab.round_facts, kappa, 1),
+                            sp::plain_step_cost(*lab.round_facts, kappa, streams, generation) /
+                                sp::plain_step_cost(*lab.round_facts, kappa, 1, generation),
                             1e-12),
                        "the plain step's price is plain_step_cost's at " + std::to_string(streams));
             }
@@ -625,10 +628,10 @@ int main() {
                "a profile that is not at home prices no joint verify and no plain step");
     }
     // Under the generation median the profile is selected on the record that measured the most
-    // configurations, which may be another card's. A card with a lab record of its own takes the
-    // joint verify's price on its own board's rates: here an RTX 4090 asks, its record measured
-    // one configuration fewer than the RTX 4070 Ti's, and every priced entry is load_gain's at
-    // the RTX 4090's rates, not the RTX 4070 Ti's.
+    // configurations, which may be another card's. A card with a lab record of its own is priced
+    // by the facts on that record (DECISIONS 118), its joint verify on its own board's rates: here
+    // an RTX 4090 asks, its record measured one configuration fewer than the RTX 4070 Ti's, and
+    // every priced entry is load_gain's at the RTX 4090's rates, not the RTX 4070 Ti's.
     {
         auto wide = pair_of(kQ9, "ad104:60sm");
         for (auto& m : wide.tune.measurements) { m.graph_kernels = m.graph_rounds = 0; }
@@ -661,14 +664,13 @@ int main() {
         const double kappa_wide  = sp::card_rates_of_board(wide.lab_board).kappa();
         expect(kappa_own > 0 && kappa_wide > 0 && !near(kappa_own, kappa_wide, 0.01),
                "the two boards' rates differ");
-        expect(asked.non_thinking.config == both.non_thinking.config &&
-                   asked.thinking.config == both.thinking.config &&
-                   asked.overall.config == both.overall.config && !asked.joint_scale.empty(),
-               "the median keeps the cards' choice and prices its joint verify");
+        expect(both.overall.config.enabled() && !asked.joint_scale.empty() &&
+                   asked.load_basis == "facts",
+               "the own record priced by the facts, its joint verify too");
         const auto at_kappa = [&](const sp::SpecConfig& at, std::int32_t streams, double kappa) {
             return sp::load_gain(*own.round_facts, at, kappa, 1.0, streams,
                                  at.proposal_head ? own.tune.proposal_rows : sp::ProposalRows{}, 0,
-                                 {}, true);
+                                 {}, true, "ada");
         };
         int compared = 0, apart = 0;
         for (const auto& [label, by_streams] : asked.joint_scale) {
@@ -696,16 +698,27 @@ int main() {
             }
         }
         expect(on_base, "with no card named the selected record's board prices the joint verify");
-        // An own record that cannot price prices nothing: without its facts, or without a board
-        // the rates are known for, the profile carries no price, not the other record's board's.
+        // An own record without facts prices nothing (its measurement stands, not the other
+        // record's board's price); one without a board is priced by the facts on the asking
+        // card's own rates (they are known: the record's board is not needed, DECISIONS 118).
         auto no_facts = own;
         no_facts.round_facts.reset();
         expect(sp::profile_for_target({&wide, &no_facts}, "sm89", {}, &rtx4090).joint_scale.empty(),
                "an own record without facts prices no joint verify");
         auto no_board      = own;
         no_board.lab_board = 0;
-        expect(sp::profile_for_target({&wide, &no_board}, "sm89", {}, &rtx4090).joint_scale.empty(),
-               "an own record without a board prices no joint verify");
+        {
+            const auto unboarded = sp::profile_for_target({&wide, &no_board}, "sm89", {}, &rtx4090);
+            bool on_card         = !unboarded.joint_scale.empty();
+            for (const auto& [label, by_streams] : unboarded.joint_scale) {
+                const auto at = sp::SpecConfig::parse(label);
+                for (const auto& [streams, scale] : by_streams) {
+                    const auto here = at_kappa(at, streams, sp::card_rates(rtx4090).kappa());
+                    on_card         = on_card && here && near(scale, *here, 1e-12);
+                }
+            }
+            expect(on_card, "an own record without a board: priced on the asking card's rates");
+        }
         // The own record's launch counts are in its price too: with them kept (the other record's
         // stay zeroed) an entry is priced apart from the same entry without them.
         auto counted         = pair_of(kQ9, "ad104:60sm");
@@ -897,10 +910,11 @@ int main() {
                 const sp::ProposalRows rows =
                     chosen.proposal_head ? lab.tune.proposal_rows : sp::ProposalRows{};
                 const sp::RoundLaunches counted{.round = 500, .step = 311};
-                const auto with    = sp::load_gain(*lab.round_facts, chosen, rates.kappa(), 1.0, 2,
-                                                   rows, rates.launch_bytes(), counted, true);
+                const auto with =
+                    sp::load_gain(*lab.round_facts, chosen, rates.kappa(), 1.0, 2, rows,
+                                  rates.launch_bytes(), counted, true, rates.generation);
                 const auto without = sp::load_gain(*lab.round_facts, chosen, rates.kappa(), 1.0, 2,
-                                                   rows, 0, {}, true);
+                                                   rows, 0, {}, true, rates.generation);
                 const double scale = found->second.at(2);
                 expect(with && without && near(scale, *with, 1e-12),
                        "the joint scale carries the lab's kernel launches");
@@ -950,10 +964,12 @@ int main() {
                     if (!timed.contains(family)) { continue; }
                     const sp::RoundLaunches section{.round = family == first ? 500.0 : 4500.0,
                                                     .step  = 311};
-                    const auto r1 = sp::round_cost(*lab.round_facts, chosen, rates.kappa(), rows,
-                                                   rates.launch_bytes(), section, 1);
-                    const auto rc = sp::round_cost(*lab.round_facts, chosen, rates.kappa(), rows,
-                                                   rates.launch_bytes(), section, 2);
+                    const auto r1 = sp::joint_round_cost(*lab.round_facts, chosen, rates.kappa(),
+                                                         rows, rates.launch_bytes(), section, 1,
+                                                         true, rates.generation);
+                    const auto rc = sp::joint_round_cost(*lab.round_facts, chosen, rates.kappa(),
+                                                         rows, rates.launch_bytes(), section, 2,
+                                                         true, rates.generation);
                     if (!r1 || !rc) { continue; }
                     one += *r1;
                     joint += *rc;
@@ -1133,14 +1149,26 @@ int main() {
         expect(est.known && est.cost.contains("mtp:3"), "Gemma 4's rounds priced for another card");
         // A lab card that measured its rounds dearer than their bytes raises the estimate and says
         // so (the fresh 4070 Ti pair measures them at their bytes: a copy made 50 % dearer).
+        // Its counts erased: the registry's tune is a stale engine's (its kernels a round fall from
+        // mtp:3 to mtp:4), whose rounds raise nothing (DECISIONS 118).
         auto dearer = gemma;
         for (auto& m : dearer.tune.measurements) {
             if (m.config.enabled()) { m.seconds *= 1.5; }
+            m.graph_kernels = m.graph_rounds = 0;
         }
         const auto raised = sp::round_cost_estimate(dearer, rtx4060ti);
         expect(raised.known && raised.note.find("conservative") != std::string::npos &&
                    raised.cost.at("mtp:3") > est.cost.at("mtp:3"),
                "rounds dearer than their bytes on the lab card: raised, said: " + raised.note);
+        auto stale = gemma;
+        for (auto& m : stale.tune.measurements) {
+            if (m.config.enabled()) { m.seconds *= 1.5; }
+        }
+        const auto kept = sp::round_cost_estimate(stale, rtx4060ti);
+        expect(kept.known && kept.note.find("stale engine") != std::string::npos &&
+                   kept.note.find("conservative") == std::string::npos &&
+                   near(kept.cost.at("mtp:3"), est.cost.at("mtp:3"), 1e-12),
+               "a stale engine's dearer rounds raise nothing, said: " + kept.note);
         const auto q9         = pair_of(kQ9, "ad104:60sm");
         const auto deep       = sp::round_cost_estimate(q9, rtx4060ti);
         expect(deep.known && !deep.cost.contains("dflash:11+head") && deep.cost.contains("dflash:7+head"),
@@ -1163,16 +1191,22 @@ int main() {
     // The load bounds of a pair priced for another card are derived from the round cost on that
     // card's rates, not from its multiprocessors: at C streams the depth (of those measured, up to
     // each choice's) that gains most over plain decode, its one-request gain times R_1 / R_C, plain
-    // where none gains, the shallowest of the choices' (one table serves them all), recorded where
-    // the depth falls (a table is clipped to its running minimum). From theory, not read back from
+    // where none gains, the shallowest of the choices' (one table serves them all), each count on
+    // its own and recorded where the depth changes (DECISIONS 117). From theory, not read back from
     // the product's tables: C x (k + 1) verify rows are priced at C = 2..kPricedStreams (8)
     // streams up to kVerifyColumnRows (64), past 8 rows at their tiles' rows (#795); a DFlash
     // choice is priced from 2 streams at its k + 1 columns a stream (DECISIONS 107; before it, its
     // block was not priced there and held the 9B's profile at plain from 2: 2:0, now 2:3,9:0, the
-    // test's own run of the price). Gemma's 2:3,5:2,9:0 is that computed result: a depth-3 round
-    // verifies 8, 12 and 16 rows at 2 to 4 streams (8, 16 and 16 of tiles) and gains there; at 5
-    // streams its 20 rows are 32 of tiles, and depth 2's 15 rows (16 of tiles) gain more; 9 streams
-    // are past the priced counts (plain). It is a computed result, not a measurement.
+    // test's own run of the price). Both tables below are that computed result (the test's own
+    // run), not a measurement: at each count the depth whose C x (k + 1) rows fill their 8-row
+    // tiles best. Gemma's 2:3,3:4,4:3,5:2,6:3,7:2,9:0: depth 3 verifies 8 rows at 2 streams and 16
+    // at 4, depth 4 15 rows (16 of tiles) at 3, depth 2 15 at 5 and 21 (24) at 7, depth 3 24 at 6;
+    // 9 streams are past the priced counts (plain). With the registry's kernel counts the RTX
+    // 4090-sized card prices depth 5's 24 rows at 4 streams above depth 3's 16
+    // (2:3,3:4,4:5,6:3,...): the greedy order held depth 3 there and hid that near tie. The 9B's
+    // 2:3,3:7,4:3,9:0: depth 7's 24 rows fill three tiles at 3 streams. Rows past 8 are priced
+    // below what they cost on the cards #1412 profiled (its second tile), so this 3:7 is the
+    // price's error showing, which the greedy order hid (DECISIONS 117).
     {
         const auto no_counts = [](sp::MeasuredPair pair) {
             for (auto& m : pair.tune.measurements) { m.graph_kernels = m.graph_rounds = 0; }
@@ -1182,17 +1216,25 @@ int main() {
             "unsloth/gemma-4-12b-it-GGUF@fc034cfff751157913579611efad8462ac1be606 Q4_K_M";
         const sp::GpuKey small = card("ad106:34sm", "ad106", "sm89", 89, 34, 2535, 288);
         const sp::GpuKey large = card("ad102:128sm", "ad102", "sm89", 89, 128, 2520, 1008);
-        for (const auto& [target, expected] :
-             {std::pair<std::string, const char*>{std::string(kQ9), "2:3,9:0"},
-              std::pair<std::string, const char*>{gemma, "2:3,5:2,9:0"}}) {
-            // With the registry's kernel counts (the launch term in both rounds) the tables are the
-            // same; without them the scale below is the round cost's own ratio.
+
+        struct Expected {
+            std::string target;
+            const char* expected;      // without kernel counts, on both cards
+            const char* counted_large; // with the registry's kernel counts on the large card
+        };
+
+        for (const auto& [target, expected, counted_large] :
+             {Expected{std::string(kQ9), "2:3,3:7,4:3,9:0", "2:3,3:7,4:3,9:0"},
+              Expected{gemma, "2:3,3:4,4:3,5:2,6:3,7:2,9:0", "2:3,3:4,4:5,6:3,7:2,9:0"}}) {
+            // With the registry's kernel counts (the launch term in both rounds); without them the
+            // scale below is the round cost's own ratio.
             const auto counted = pair_of(target, "ad104:60sm");
             for (const sp::GpuKey* rtx : {&small, &large}) {
                 const sp::Profile p = sp::profile_for_target({&counted}, "sm89", {}, rtx);
-                expect(sp::load_label(p.load) == expected, target.substr(0, 24) +
-                                                               " with kernel counts: load " +
-                                                               sp::load_label(p.load));
+                const std::string want = rtx == &large ? counted_large : expected;
+                expect(sp::load_label(p.load) == want, target.substr(0, 24) +
+                                                           " with kernel counts: load " +
+                                                           sp::load_label(p.load));
             }
             const auto lab = no_counts(counted);
             std::vector<sp::Profile> by_card;
@@ -1215,7 +1257,7 @@ int main() {
                     const sp::GpuKey& rtx = i == 0 ? small : large;
                     const auto ratio =
                         sp::load_gain(*lab.round_facts, config, sp::card_rates(rtx).kappa(), 1.0, 2,
-                                      rows, 0, {}, true);
+                                      rows, 0, {}, true, sp::card_rates(rtx).generation);
                     const auto found      = by_card[i].joint_scale.find(config.label());
                     // The plumbing (this card's rates, the head rows, the depth's table), not
                     // load_gain's math, which the checks above pin.
@@ -1244,9 +1286,9 @@ int main() {
         for (const auto& [label, by_streams] : headed.joint_scale) {
             const sp::SpecConfig config = sp::SpecConfig::parse(label);
             if (config.mode != sp::Mode::Mtp || !by_streams.contains(2)) { continue; }
-            const auto at_head =
-                sp::load_gain(*qwen.round_facts, config, sp::card_rates(small).kappa(), 1.0, 2,
-                              *with_head.proposal_rows, 0, {}, true);
+            const auto at_head = sp::load_gain(
+                *qwen.round_facts, config, sp::card_rates(small).kappa(), 1.0, 2,
+                *with_head.proposal_rows, 0, {}, true, sp::card_rates(small).generation);
             expect(at_head && std::abs(by_streams.at(2) - *at_head) < 1e-9,
                    "R_1 / R_2 of " + label + " with the asking card's head rows");
             const auto other = unheaded.joint_scale.find(label);
@@ -1377,16 +1419,17 @@ int main() {
                "a choice indifferent to the depth does not decide: 3 (" +
                    sp::load_label(sp::facts_load(p)) + ")");
         // The overall default alone, depth 1 best at two streams (1.2012 x 0.95 against
-        // 2 x 0.55) and losing at three (x 0.5), while depth 3 would gain at three (2 x 0.6):
-        // the bound in force at two streams holds, so three streams decode plainly rather than
-        // run depth 1 at a loss under a table that cannot rise again. These R_1 / R_C are
-        // synthetic, chosen for the rule: R_1 / R_3 above R_1 / R_2 (a joint verify of three
-        // streams cheaper per round than of two) is not physical.
+        // 2 x 0.55) and losing at three (x 0.5), while depth 3 gains at three (2 x 0.6): each
+        // count ranks every priced depth (DECISIONS 117), so three streams run depth 3, not plain
+        // decode under the bound of two streams (the greedy order before it gave 2:1,3:0). Four
+        // streams are not priced: plain from there. These R_1 / R_C are synthetic, chosen for the
+        // rule: R_1 / R_3 above R_1 / R_2 (a joint verify of three streams cheaper per round than
+        // of two) is not physical.
         p.thinking                              = {};
         p.joint_scale[one.label()]              = {{2, 0.95}, {3, 0.5}};
         p.joint_scale[p.overall.config.label()] = {{2, 0.55}, {3, 0.6}};
-        expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
-               "each count within the bound before: plain from three (" +
+        expect(sp::load_label(sp::facts_load(p)) == "2:1,3:3,4:0",
+               "each count ranks every depth: 1 at two streams, 3 at three (" +
                    sp::load_label(sp::facts_load(p)) + ")");
     }
     // One configuration for every request (facts_load_one: no per-request choice): a thinking
@@ -1522,19 +1565,52 @@ int main() {
                "a fit fallback equal to the overall choice counts once: depth 1 (" +
                    sp::load_label(sp::facts_load(p)) + ")");
     }
-    // A table is clipped to its running minimum: a depth that rises again is not written.
-    expect(sp::load_label(sp::clipped_load({3, 3, 2, 0})) == "2:3,4:2,5:0", "falls are recorded");
-    expect(sp::load_label(sp::clipped_load({2, 2, 3, 2})) == "2:2", "a rise is clipped, no 4:2");
-    expect(sp::load_label(sp::clipped_load({2, 2, 2, 1, 3})) == "2:2,5:1", "2, 2, 2, 1, 3");
-    // The card that measured a pair takes its own measurement, its tune keyed by class id or chip.
+    // A table writes a bound wherever the depth changes, up to the first plain count (a row
+    // turned plain does not resume: nothing after a 0 is written).
+    expect(sp::load_label(sp::banded_load({3, 3, 2, 0})) == "2:3,4:2,5:0", "falls are recorded");
+    expect(sp::load_label(sp::banded_load({2, 2, 3, 2})) == "2:2,4:3,5:2", "a rise is recorded");
+    expect(sp::load_label(sp::banded_load({2, 0, 3})) == "2:2,3:0", "nothing after a 0");
+    expect(sp::load_label(sp::banded_load({})) == "none", "no count: no table");
+    // A verify that fills its tiles at a higher count (#1412, DECISIONS 117): mtp:3 (x2 at one
+    // request) and its depth 2 (x1/0.55 = 1.818 on every section), R_1 / R_C at 2, 3, 4 streams
+    // 0.9, 0.8, 0.6 for depth 2 and 0.8, 0.75, 0.65 for depth 3. Depth 2 serves two streams
+    // (1.636 against 1.6), depth 3 three and four (1.5 against 1.455, 1.3 against 1.091); five
+    // are not priced. The greedy order held depth 2 from two streams on (2:2,5:0).
+    {
+        sp::Profile p;
+        p.overall.config      = sp::SpecConfig::parse("mtp:3");
+        p.overall.tok_s       = 2.0;
+        p.overall.plain_tok_s = 1.0;
+        sp::SpecConfig two    = p.overall.config;
+        two.k                 = 2;
+        for (const char* family : {"math", "code", "prose", "thinking"}) {
+            p.measurements.push_back({.family = family, .tokens = 100, .seconds = 1.0});
+            p.measurements.push_back(
+                {.config = two, .family = family, .tokens = 100, .seconds = 0.55});
+        }
+        p.joint_scale[two.label()]              = {{2, 0.9}, {3, 0.8}, {4, 0.6}};
+        p.joint_scale[p.overall.config.label()] = {{2, 0.8}, {3, 0.75}, {4, 0.65}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:2,3:3,5:0",
+               "a deeper depth serves a higher count again (" + sp::load_label(sp::facts_load(p)) +
+                   ")");
+    }
+    // The card that measured a pair prices its own record (its tune keyed by class id or chip) by
+    // the facts (DECISIONS 118): its tokens a round, its rounds the facts', past kPortableDepth its
+    // own measured ones; without the card's rates (a GpuKey of none) its measurement stands.
     {
         const auto rtx4070ti = card("ad104:60sm", "ad104", "sm89", 89, 60, 2610, 504);
         auto chip_keyed      = pair_of(kQ9, "ad104:60sm");
         chip_keyed.tune.key.gpu = "ad104";
         for (const auto* p : {&pair_of(kQ9, "ad104:60sm"), static_cast<const sp::MeasuredPair*>(&chip_keyed)}) {
             std::string note;
-            (void)sp::profile_for_target({p}, "sm89", {}, &rtx4070ti, &note);
-            expect(note.empty(), "the measuring card's own record (" + p->tune.key.gpu + "), not facts");
+            const auto own  = sp::profile_for_target({p}, "sm89", {}, &rtx4070ti, &note);
+            const bool deep = std::any_of(
+                own.measurements.begin(), own.measurements.end(),
+                [](const sp::Measurement& m) { return m.config.k > sp::kPortableDepth; });
+            expect(note.find("rounds priced from the weights' bytes") != std::string::npos &&
+                       note.find("past 7 drafts its own measurement") != std::string::npos && deep,
+                   "the measuring card's own record (" + p->tune.key.gpu +
+                       "): the facts, its deep depths measured: " + note);
         }
         // Another board of the lab card's class (RTX 4500 Ada: 432 GB/s against the 4070 Ti's 504):
         // not the lab card, priced by the facts.
@@ -1643,13 +1719,15 @@ int main() {
             }
             expect(same, "the priced profile's round costs are the facts' estimate");
         }
+        // A lab board itself: its own record by the facts (DECISIONS 118), every measured depth
+        // kept (past kPortableDepth at its measured rounds), the median no more.
         const auto rtx4070ti = card("ad104:60sm", "ad104", "sm89", 89, 60, 2610, 504);
         std::string own_note;
         const auto own = sp::profile_for_target(both, "sm89", {}, &rtx4070ti, &own_note);
-        expect(own_note == "rounds: the median of 2 lab cards of ada" &&
-                   own.thinking.config == agreed.thinking.config &&
-                   own.overall.config == agreed.overall.config,
-               "a lab board takes its generation's agreeing cards' median rounds: " + own_note);
+        expect(own_note.find("rounds priced from the weights' bytes") != std::string::npos &&
+                   own_note.find("past 7 drafts its own measurement") != std::string::npos &&
+                   own.load_basis == "facts",
+               "a lab board prices its own record by the facts: " + own_note);
     }
     // One card's two tunes (spec-tune measures one drafter at a time), each with its own mode's
     // facts: pooled, both drafters are priced, whatever the records' order.
@@ -1733,8 +1811,9 @@ int main() {
             ++orders;
         } while (same && std::next_permutation(idx.begin(), idx.end()));
         expect(same && orders == 720, "all 720 orders of the records give the same plans");
-        // Two boards of one class (an RTX 4500 Ada's tune beside the 4070 Ti's, both ad104:60sm) are
-        // two cards (each finds its own record, not the facts) taking the median R of the two.
+        // Two boards of one class (an RTX 4500 Ada's tune beside the 4070 Ti's, both ad104:60sm)
+        // are two cards, each finding its own record, priced by the facts on its own rates
+        // (DECISIONS 118: no median of the two).
         const std::vector<sp::MeasuredPair> boards = {tuned(mtp, 1.0, 1.0, 0x2782),
                                                       tuned(mtp, 1.0, 1.3, 0x27B1)};
         const auto rtx4500 = card("ad104:60sm", "ad104", "sm89", 89, 60, 2580, 432);
@@ -1745,10 +1824,14 @@ int main() {
         const auto r = [](const std::optional<sp::PairChoice>& c) {
             return c ? sp::profile_round_costs(c->profile) : std::map<std::string, double>{};
         };
+        const auto facts_of = [](const sp::MeasuredPair& p, const sp::GpuKey& g) {
+            return sp::round_cost_estimate(p, g, nullptr, true).cost.at("mtp:3+head");
+        };
         expect(two && other && two->source.find("(2 lab card(s))") != std::string::npos &&
                    !r(two).empty() && !r(other).empty() &&
-                   std::abs(r(other).at("mtp:3+head") / r(two).at("mtp:3+head") - 1) < 1e-9,
-               "two boards of one class are two cards, priced by their median: " +
+                   near(r(two).at("mtp:3+head"), facts_of(boards[0], rtx4070ti), 1e-9) &&
+                   near(r(other).at("mtp:3+head"), facts_of(boards[1], rtx4500), 1e-9),
+               "two boards of one class are two cards, each priced by the facts on its own: " +
                    (two ? two->source : std::string()));
         // So in a group: the two boards are two cards (enough for a group's choice); a record naming
         // no board is its class's card's.
@@ -1803,8 +1886,10 @@ int main() {
             for (const auto& p : registry.pairs()) {
                 if (p.tune.key.gpu == h.gpu) { own_only.push_back(p); }
             }
+            // Its measured rounds (no card asked: a lab card's own record is priced by the facts
+            // since DECISIONS 118).
             const auto measured  = sp::pair_choice(own_only, own_pair.target, "qwen3_5", kinds, 4.0,
-                                                   generation, {}, own_pair.drafters, {}, &h.key);
+                                                   generation, {}, own_pair.drafters, {}, nullptr);
             const auto predicted = sp::pair_choice(without, own_pair.target, "qwen3_5", kinds, 4.0,
                                                    generation, {}, own_pair.drafters, {}, &h.key);
             if (!measured || !predicted) {
@@ -1833,7 +1918,14 @@ int main() {
             const double kept = mix_gain(measured->profile, predicted->profile.overall.config);
             std::printf("  its pick measured x%.3f (%+.1f %% of the best)\n", kept,
                         100 * (kept / m - 1));
-            if (facts) {
+            // A card whose own tune is a stale engine's (sp::stale_rounds, DECISIONS 118: the 9B
+            // pairs of 30.10 and 18.11, a verify of up to 4 rows ~100 kernels a round dearer than
+            // now) measured rounds the price no longer holds: the stands' sweeps are its exam
+            // (test_spec_joint_exam.cpp), not this measurement.
+            const bool stale = std::any_of(own_only.begin(), own_only.end(), [&](const auto& q) {
+                return q.target == own_pair.target && sp::stale_rounds(q.tune);
+            });
+            if (facts && !stale) {
                 expect(near(p, m, within) && kept >= 0.95 * m,
                        std::string("speedup without its pair within the bound, its pick within 5 % "
                                    "of the measured best: ") +

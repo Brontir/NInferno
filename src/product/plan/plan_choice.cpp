@@ -98,6 +98,8 @@ Json estimates_json(const choice::Scored& s, const EstimateContext& ctx) {
     // Why the speed is Transferred where a rule names it ("MoE route not queried", #766; "MoE route
     // not answered"; "MoE banks assumed", #784).
     if (!s.speed.why.empty()) { out["speed_why"] = std::string(s.speed.why); }
+    // The narrower chunk the admitting plan runs, at which it is priced (#1389).
+    if (s.served_chunk > 0) { out["served_chunk"] = s.served_chunk; }
     // The decision's own price: the request mix on the reference card (null without one), what it
     // rests on, and the width the resolution rule weighed it at (0: not weighed).
     const bool decided      = s.decision_seconds > 0;
@@ -133,7 +135,8 @@ Json candidate_json(const choice::Candidate& c) {
 
 } // namespace
 
-DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask) {
+DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
+                         std::uint32_t concurrency) {
     DrafterAxis out;
     if (!subject.resolved || subject.resolved->profile.disabled) { return out; }
     const auto base = served_speculation(subject, ask.thinking, per_request_of(ask, &subject));
@@ -261,8 +264,31 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         }
         out.options.push_back(std::move(option));
         out.served.push_back(*served);
+        // Priced by the profile that measured this mode, as the pool rule prices a drafter.
+        out.load_price.push_back(
+            load_price(drafter_priced_profile(one, mode), *served, concurrency));
         if (base && base->engine.backend != SpeculativeBackend::None && base->menu.mode == mode) {
             out.default_drafter = out.options.size();
+        }
+    }
+    out.profile_drafter = out.default_drafter;
+    // A server of several streams runs every load up to them: the drafter it gains most with over
+    // those loads is its default (#1412, DECISIONS 117). RTX 3090, Qwen3.5-9B-MTP Q4_K_M, 32K x 8:
+    // the profile's dflash:7+head is best at one stream (330 tok/s against mtp:4's 312) and 8-13 %
+    // behind mtp:3 at 2-8 streams; priced over the loads 1, 2, 4, 8 the MTP option gains more. At
+    // one stream the profile's one-request choice stands (its measurement decides there).
+    const bool every_priced =
+        std::all_of(out.load_price.begin(), out.load_price.end(),
+                    [](const std::optional<double>& price) { return price.has_value(); });
+    if (concurrency >= 2 && out.default_drafter != 0 && out.load_price.size() >= 2 &&
+        every_priced) {
+        out.by_load = true;
+        double best = *out.load_price[out.default_drafter - 1];
+        for (std::size_t i = 0; i < out.load_price.size(); ++i) {
+            if (out.load_price[i] && *out.load_price[i] > best) {
+                best                = *out.load_price[i];
+                out.default_drafter = i + 1;
+            }
         }
     }
     return out;
@@ -553,7 +579,8 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
 
 std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs, const ChoicePins& pins,
-                                              const std::string& label, OwnContext memory) {
+                                              const std::string& label, OwnContext memory,
+                                              bool row_tier) {
     if (!facts.model.known()) { return std::nullopt; }
     // Its candidates' dry runs lay out many rungs alike: one memo of their arenas (#1505).
     const runtime::ScopedPlanWorkspaceMemo memo;
@@ -576,7 +603,10 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     // The drafter: an axis of the choice where the subject's profile offers one; --spec given pins
     // it (none: plain decode; a backend the axis offers: that option).
     DrafterAxis axis;
-    if (inputs.subject != nullptr) { axis = drafter_axis(*inputs.subject, inputs.ask); }
+    if (inputs.subject != nullptr) {
+        axis = drafter_axis(*inputs.subject, inputs.ask,
+                            std::max<std::uint32_t>(inputs.options.max_concurrency, 1));
+    }
     if (!axis.options.empty() && !inputs.ask.automatic) {
         std::optional<std::size_t> pinned;
         if (inputs.ask.given.backend == SpeculativeBackend::None) { pinned = 0; }
@@ -591,6 +621,9 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     }
     model.drafters       = axis.options;
     model.default_drafter = axis.default_drafter;
+    if (axis.by_load) {
+        for (const auto& price : axis.load_price) { model.drafter_load_price.push_back(*price); }
+    }
     const EngineOptions& o = inputs.options;
     if (pins.kv) { p.kv = o.kv_cache; }
     if (pins.activations) { p.activations = o.activations; }
@@ -607,9 +640,13 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     // A drafter that holds no context of its own where its candidate without it holds the asked
     // (explicit) one: planned again as the start plans it, --spec auto at its mode, the pool rule
     // pricing its pool of fewer whole contexts against plain decode's over the mix (DECISIONS 73).
-    // Where that plan serves the drafter on a fitting rung that is not a survival one, the pool
-    // rule kept it: the choice admits it at the asked context (#1349: RTX 4070, Qwen3.5-9B at
-    // 32K x 8, dflash:7 in 4 of 8 contexts, 180 tok/s a request against plain decode's 86).
+    // Where that plan serves the drafter on a fitting rung, the pool rule kept it: the choice
+    // admits it at the asked context (#1349: RTX 4070, Qwen3.5-9B at 32K x 8, dflash:7 in 4 of 8
+    // contexts, 180 tok/s a request against plain decode's 86), and its worth prices the chunk
+    // that rung runs. A survival rung is such a rung (#1389, #1459: RTX 4070 Ti, Qwen3.6-35B-A3B
+    // UD-IQ2_XXS at 32K x 1, dflash:3 started explicitly at 320 tok/s against the plain decode the
+    // choice kept at 215), and so is one stream's plan, which has no automatic pool: the context
+    // is its own.
     const auto pool_kept = [&](const choice::Candidate& c) -> choice::OwnContext {
         if (c.drafter == 0 || c.drafter > axis.served.size() || inputs.subject == nullptr ||
             !inputs.ask.automatic || inputs.options.max_context_automatic ||
@@ -631,14 +668,23 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         again.subject                    = &at_mode;
         const PlannedSpeculation planned = plan_model(facts, again);
         const runtime::DryRunRung* rung  = planned.plan.chosen();
-        const std::uint32_t contexts     = pool_whole_contexts(planned.plan, again.options);
         if (planned.speculation.engine.backend != backend || !planned.plan.fits ||
-            rung == nullptr || rung->rung.survival || contexts == 0) {
+            rung == nullptr || rung->rung.max_context < context) {
             return {};
         }
-        choice::OwnContext held;
+        const std::uint32_t contexts = pool_whole_contexts(planned.plan, again.options);
+        // One stream has no automatic pool: the rung's context is its own. Several without one
+        // (an explicit --kv-capacity) are not the pool rule's to keep.
+        const bool one = again.options.max_concurrency <= 1;
+        if (contexts == 0 && !one) { return {}; }
+        // The quantization rule's row (choose_at_weights): only an automatic pool above the floor
+        // quality admits the drafter there, as before DECISIONS 116, so the rule's tiers do not
+        // move for a drafter only the start admits.
+        if (row_tier && (contexts == 0 || rung->rung.survival)) { return {}; }
+        choice::OwnContext held(contexts == 0 ? rung->rung.max_context : 0);
         held.pool_contexts = contexts;
-        held.pool_context  = context;
+        held.pool_context  = contexts == 0 ? 0 : context;
+        held.chunk         = rung->rung.prefill_chunk;
         return held;
     };
     const auto own = [&](const choice::Candidate& c) -> choice::OwnContext {
@@ -709,6 +755,9 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     out.choice         = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
     out.drafters       = std::move(axis.served);
     out.drafter_options = axis.options;
+    out.drafter_load_price    = axis.load_price;
+    out.profile_drafter       = axis.profile_drafter;
+    out.default_drafter       = axis.default_drafter;
     const std::uint32_t asked = ask.context != 0 ? ask.context : runtime::quant_own_targets(ask).front();
     out.depth                 = std::max<std::uint32_t>(512, asked / 4);
     out.prompt_tail_calls     = model.prompt_tail_calls;
@@ -1171,6 +1220,24 @@ Json choice_json(const ServedChoice& served) {
     }
     out["kv_options"] = kv;
     out["activations_allowed"] = modes;
+    // The drafter axis's default (DrafterAxis, DECISIONS 117): each option's price over the loads
+    // the server runs (null: not priced), the default it gives and whether that moved it from the
+    // profile's own.
+    Json by_load = Json::object();
+    for (std::size_t i = 0; i < served.drafter_options.size(); ++i) {
+        const auto price =
+            i < served.drafter_load_price.size() ? served.drafter_load_price[i] : std::nullopt;
+        by_load[served.drafter_options[i].label] =
+            price ? Json(round_to(*price, 4)) : Json(nullptr);
+    }
+    const auto drafter_label = [&](std::size_t option) {
+        return option == 0 || option > served.drafter_options.size()
+                   ? std::string("plain")
+                   : served.drafter_options[option - 1].label;
+    };
+    out["drafter_load_price"]      = by_load;
+    out["drafter_default"]         = drafter_label(served.default_drafter);
+    out["drafter_default_by_load"] = served.default_drafter != served.profile_drafter;
     // The why and the gates as codes a caller words (#618 step 11): what kind of why, the first
     // closed gate of the switches ("open" where the worth decides them), every closed gate with
     // the measurement that would open it.

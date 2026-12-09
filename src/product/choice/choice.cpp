@@ -669,6 +669,7 @@ OwnContext held_of(const Scored& s) noexcept {
     OwnContext out(s.own_context);
     out.pool_contexts = s.pool_contexts;
     out.pool_context  = s.pool_context;
+    out.chunk         = s.served_chunk;
     return out;
 }
 
@@ -682,20 +683,27 @@ Scored score(const ModelFacts& model, const ModelFacts& reference_model, const C
     s.own_context         = held.tokens;
     s.pool_contexts       = held.pool_contexts;
     s.pool_context        = held.pool_context;
+    // Priced at the chunk the admitting plan runs where it is narrower (OwnContext::chunk): a
+    // drafter on a rung below the floor quality prefills in narrower chunks (#1389).
+    Candidate priced = c;
+    if (held.chunk > 0 && held.chunk < c.chunk) {
+        s.served_chunk = held.chunk;
+        priced.chunk   = held.chunk;
+    }
     if (c.drafter > 0 && c.drafter <= model.drafters.size()) {
         const DrafterOption& d = model.drafters[c.drafter - 1];
         for (std::uint32_t streams = 1; streams < task.concurrency; ++streams) {
             s.lighter_gains.push_back(d.measured_at(streams) ? d.speedup_at(streams) : 1.0);
         }
     }
-    s.speed       = speed_of(model, card, quant, c, task.concurrency, task.prompt + task.answer / 2.0,
-                             task.prompt);
+    s.speed        = speed_of(model, card, quant, priced, task.concurrency,
+                              task.prompt + task.answer / 2.0, task.prompt);
     s.accuracy    = accuracy_of(model, quant, c, card);
-    s.prefill_band = prefill_band_of(model, card, quant, c, s.speed.basis, task.prompt);
-    s.seconds     = request_seconds(model, card, quant, c, task);
+    s.prefill_band = prefill_band_of(model, card, quant, priced, s.speed.basis, task.prompt);
+    s.seconds      = request_seconds(model, card, quant, priced, task);
     if (ref) {
         s.decision_seconds =
-            request_seconds(reference_model, ref->card, quant, c, task, &s.decision_basis);
+            request_seconds(reference_model, ref->card, quant, priced, task, &s.decision_basis);
         s.worth = -std::log(s.decision_seconds) - task.accuracy_weight * s.accuracy.kld;
     }
     return s;
@@ -2741,6 +2749,39 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
                 holding.push_back(i);
                 if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
             }
+            // Among the drafters that beat plain decode here by worth (its memory priced), the one
+            // the load price ranks first (ModelFacts::drafter_load_price, DECISIONS 117): the worth
+            // prices a drafter at the task's streams alone, the server runs every load up to them.
+            if (chosen && out.drafter_by_worth && out.scored[*chosen].candidate.drafter != 0 &&
+                model.drafter_load_price.size() == model.drafters.size()) {
+                std::optional<std::size_t> plain_best;
+                std::vector<std::optional<std::size_t>> best_of(model.drafters.size() + 1);
+                for (const std::size_t i : holding) {
+                    auto& best = best_of[out.scored[i].candidate.drafter];
+                    if (!best || better(out.scored[i], i, out.scored[*best], *best)) { best = i; }
+                }
+                plain_best       = best_of[0];
+                std::size_t pick = out.scored[*chosen].candidate.drafter;
+                for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+                    const bool beats_plain =
+                        best_of[d] && (!plain_best || better(out.scored[*best_of[d]], *best_of[d],
+                                                             out.scored[*plain_best], *plain_best));
+                    if (beats_plain &&
+                        model.drafter_load_price[d - 1] > model.drafter_load_price[pick - 1]) {
+                        pick = d;
+                    }
+                }
+                for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+                    if (d != pick && best_of[d]) { out.drafter_by_load_out.push_back(d); }
+                }
+                if (pick != out.scored[*chosen].candidate.drafter) {
+                    chosen = best_of[pick];
+                    std::erase_if(holding, [&](std::size_t i) {
+                        const std::size_t d = out.scored[i].candidate.drafter;
+                        return d != 0 && d != pick;
+                    });
+                }
+            }
             if (chosen) {
                 const std::size_t best = *chosen;
                 chosen   = resolve_within_resolution(out.scored, holding, best, bands);
@@ -3044,6 +3085,13 @@ std::vector<Alternative> explain(const Choice& choice) {
             } else if (coupled) {
                 alt.why_code = "coupled";
                 alt.why_not  = "follows the KV codec and the activations (pin it with its flag)";
+            } else if (axis == Axis::Drafter &&
+                       std::find(choice.drafter_by_load_out.begin(),
+                                 choice.drafter_by_load_out.end(),
+                                 s.candidate.drafter) != choice.drafter_by_load_out.end()) {
+                alt.why_code = "lower_over_loads";
+                alt.why_not  = "another drafter gains more over the loads the server runs (1, 2, "
+                               "4, ... streams up to the asked ones)";
             } else if (axis == Axis::Drafter &&
                        (!choice.drafter_by_worth ||
                         std::find(choice.drafter_not_measured.begin(),

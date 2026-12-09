@@ -67,7 +67,10 @@ planned as the start plans it and with plain decode at the same storages holding
 the RTX 4070's 12 GB hold 4 of 8 32K contexts beside DFlash, which decodes a request at 2.1x). Its
 `own_context` stays 0 and `pool_contexts` says how many it holds; the pool rule, not the worth,
 decides whether it is offered, and the worth only ranks it. In the ties below it holds the asked
-context: the pool rule has already priced its fewer contexts.
+context: the pool rule has already priced its fewer contexts. The rung that plan lands on is
+priced, never a refusal by its name (DECISIONS 116): a survival rung admits the drafter too, one
+stream's plan (no automatic pool) admits it at the context as its own, and the candidate's speed
+and seconds are priced at the prefill chunk that rung runs where it is narrower (`served_chunk`).
 
 Among the candidates that fit, the largest worth `-ln(T) - lambda * KLD` wins (`T` the seconds of the
 request mix, the geometric mean of the short and the long request weighted 20 : 6, DECISIONS 73;
@@ -259,15 +262,23 @@ would weigh a gain of 1 and lose to plain decode on memory alone: it is left out
 its own (`Choice::drafter_not_measured`, `why_code` `unmeasured`), and where it is the profile's own
 choice, that choice stands (#1330: one unmeasured DFlash2 no longer keeps a measured MTP from
 being weighed). A faster drafter the asked context leaves out is listed with its gain. `--spec` pins
-the axis.
+the axis. The axis's default (what stands where the worth does not decide it) is the profile's own
+drafter at one stream; at two streams or more it is the drafter whose price over the server's
+loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ... and C streams with
+every request held, each option at its own served table; DECISIONS 117, #1412), where every option
+is priced at every load. Where the worth decides the axis, it decides plain decode against
+drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
+decides (`why_code` `lower_over_loads` for the others). The profile's own stays where an option is
+not priced and where none is strictly faster.
 
 Where the chosen configuration does not fit at the start (a DFlash drafter's workspace, a deeper
 round's graphs), the server, the CLI and the plan without the weights take one order
 (`product::fit_fallbacks`): the profile's fit fallback, then the deepest shallower draft, then the
 model's own MTP head, else plain decode; with an automatic KV pool, `product::pool_rule` keeps a
-drafter only while it leaves as many whole contexts as the streams asked, else the MTP head where
-its pool prices at least plain decode's over the benchmark's mix, or, where the facts do not price
-it, where it holds four fifths of plain decode's contexts (DECISIONS 80), else plain decode.
+drafter while it leaves as many whole contexts as the streams asked or its own pool prices at
+least plain decode's over the benchmark's mix at every load the server runs (DECISIONS 80, 114),
+else the MTP head where its pool does, or, where the facts do not price it, where it holds four
+fifths of plain decode's contexts (DECISIONS 80), else plain decode.
 The plan is drawn again at the
 choice's drafter (`product::plan_at_choice`), so the plan, the CLI and the server start the same
 configuration. The server thinks by default; each request runs its own thinking flag's
@@ -292,6 +303,7 @@ own context, decode and prefill speed, KLD, worth, and why it lost:
 | `tie_order` | the same in every respect; the listing's order |
 | `default` | a gate is closed: the family's default (or the default chunk, the profile's drafter) stands |
 | `unmeasured` | a drafter's gain is not measured on this card: the speculation profile's choice stands |
+| `lower_over_loads` | it beats plain decode by worth, and another drafter that does prices higher over the loads the server runs (1, 2, 4, ... and C streams, DECISIONS 117) |
 | `coupled` | a ring or state value: it follows the KV codec and the activations |
 
 A caller re-runs `choose` with another task (context, streams, request shape) to show what an input
@@ -299,7 +311,8 @@ changes.
 
 `record_choice` records the inputs to one choice for `replay_choice` to evaluate without a device,
 model file or registered selector. Schema `ninferno-choice-replay/5` includes the pool the pool rule
-keeps for a drafter of no own context (`pool`, #1349), and since /4 the prefill and MoE
+keeps for a drafter of no own context (`pool`, #1349; with the admitting plan's narrower `chunk`
+where it has one, DECISIONS 116, absent in older records), and since /4 the prefill and MoE
 route answers for every query made, as well as the storage and capacity answers. An absent callback
 is `null`; an installed callback that was not asked has an empty list. `Unknown` kernels and empty
 MoE answers are recorded answers. The prefill key includes every linear field, token count and

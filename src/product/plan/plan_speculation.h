@@ -57,8 +57,8 @@ struct PlannedTarget {
     // quantization label: the key of the lab's speculation pairs and the target's bit class.
     std::string weights;
     std::string quant;
-    // The commit the listing was read at ("" unknown): a sibling quantization's measurement counts
-    // only from the same commit (spec::pair_choice).
+    // The commit the listing was read at ("" unknown): a sibling quantization's measurement of the
+    // same commit first, then of the repository's other commits (spec::pair_choice).
     std::string commit;
     // The drafter the user named (--drafter REPO), checked against the model once
     // (convert::check_named_drafter): planned in place of the registry's of its kind

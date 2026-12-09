@@ -26,7 +26,9 @@
 // +7..16 %, at k <= 7 on seven cards of five generations. Where the model does not fit, the
 // estimate is made conservative and says so (round_cost_estimate): the lab card's own measurement
 // of the pair, where it found rounds dearer than their bytes (Gemma 4's verify, Nemotron's MTP,
-// Q8_0 targets, gpt-oss: +10-25 %), scales the estimate up, never down; rounds of more than
+// Q8_0 targets, gpt-oss: +10-25 %), scales the estimate up, never down, unless those rounds are a
+// stale engine's (spec::stale_rounds, DECISIONS 118: their kernels a round fall with the depth;
+// they are the facts' exam then, on the lab card itself too); rounds of more than
 // kPortableDepth drafts (from 12 rows verify kernels change tiles: up to +60 %) are not estimated
 // away from the lab card at all.
 
@@ -259,8 +261,16 @@ struct CardRates {
                                                std::int32_t streams          = 1);
 
 // The plain decode step of `streams` requests decoded together, in bytes-equivalent (the
-// denominator of round_cost at `streams`); its ratio to one request's is the step's price at load.
-[[nodiscard]] double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams);
+// denominator of a joint round at `streams`); its ratio to one request's is the step's price at
+// load. With the card's `generation` (CardRates::generation), from two streams on, the weights'
+// bytes at the share of the DRAM rate that many rows reach on the plain decode law's routes
+// (product/choice kRowsEta, the law choice::speed_of prices plain decode by) where that is dearer
+// than the facts' pass of those rows (DECISIONS 118, #1471: one share at every row count put a
+// step of two requests 1.03-1.05 one-request steps where the stands measure 1.05-1.12, the
+// joint verify's R_1 / R_C at two streams 3-11 % low on every card); without one, the facts'
+// pass of those rows (one share at any rows, as round_cost).
+[[nodiscard]] double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams,
+                                     std::string_view generation = {});
 
 // The verify rows within which the round cost was measured against the cards (DECISIONS 53, and
 // kSmallTEta's fit): one MMA token tile (kVerifyTokenTile). Within them a pass's operations are
@@ -313,12 +323,13 @@ inline constexpr std::int32_t kVerifyColumnRows = 64;
 // round_cost prices them. Equal to round_cost where the verify is within kPricedVerifyRows rows;
 // nullopt past them on a card without mma.sync tiles (`mma_tiles` false: CardRates::mma_tiles), or
 // past kVerifyColumnRows. load_gain and the joint verify's price (Profile::joint_scale) take both
-// R_1 and R_C from it, so their ratio is over one pricing.
+// R_1 and R_C from it, so their ratio is over one pricing. With `generation`, its plain step of
+// two streams or more is plain_step_cost's at that generation.
 [[nodiscard]] std::optional<double>
 joint_round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa,
                  const ProposalRows& head_rows = {}, double launch_bytes = 0,
                  const RoundLaunches& launches = {}, std::int32_t streams = 1,
-                 bool mma_tiles = false);
+                 bool mma_tiles = false, std::string_view generation = {});
 
 // A drafter's gain over plain decode at `streams` streams, from its one-request gain (#303): the
 // tokens a round yields are the pair's at any load, so the gain scales by the one-stream round's
@@ -335,9 +346,11 @@ joint_round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa
 // and attention bytes and each stream's recurrent state, which grow with C in both, are left out
 // as in R_1 (the GDN state is ~3 % of an MoE step; at long context the gain is priced low); so are
 // the requests' turnover between steps, which a load cell's tok/s holds.
+// `generation`: the plain step's rows share (plain_step_cost).
 [[nodiscard]] std::optional<double>
 load_gain(const RoundFacts& facts, const SpecConfig& config, double kappa, double speedup,
           std::int32_t streams, const ProposalRows& head_rows = {}, double launch_bytes = 0,
-          const RoundLaunches& launches = {}, bool mma_tiles = false);
+          const RoundLaunches& launches = {}, bool mma_tiles = false,
+          std::string_view generation = {});
 
 } // namespace ninferno::spec
