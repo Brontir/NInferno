@@ -669,10 +669,13 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // facts or the card cannot be read (the rule then weighs the answers alone, as before).
     const product::StreamPrice prefill_price = [&]() -> product::StreamPrice {
         try {
+            const product::PlanSourceFacts facts =
+                product::plan_facts_of_artifact(options_.artifact_path);
+            const spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
+            // At the storages and activations this Engine is built with (Codex on #1533).
             return product::prefill_token_price_of(
-                product::plan_facts_of_artifact(options_.artifact_path),
-                product::plan_device_of_cuda(options_.device, false),
-                spec::gpu_identity(options_.device).key);
+                facts, product::plan_device_of_cuda(options_.device, false), gpu,
+                product::candidate_storages_of(facts, engine_options, gpu.compute_capability));
         } catch (const std::exception&) { return {}; }
     }();
     // What the pool rule weighed for the drafter served (set where it ran), for the start log.

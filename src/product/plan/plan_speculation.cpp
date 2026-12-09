@@ -644,7 +644,14 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                         return pool_size_of(*head_plan, options);
                     },
                     pool_running_mode(*served), &*served, pool_size_of(out.plan, options),
-                    prefill_token_price_of(facts, device, gpu_key_of(device)));
+                    prefill_token_price_of(facts, device, gpu_key_of(device), [&] {
+                        // The pool's own storages: the plan's resolved KV and state.
+                        choice::Candidate c = candidate_storages_of(
+                            facts, options, gpu_key_of(device).compute_capability);
+                        c.kv    = out.plan.kv_cache;
+                        c.state = out.plan.recurrent;
+                        return c;
+                    }()));
                 if (pool.keep == PoolKeep::Head) {
                     for (auto& s : r.fallbacks) { s.served = false; }
                     served = pool.head;
