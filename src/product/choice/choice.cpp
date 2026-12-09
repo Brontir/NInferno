@@ -2712,38 +2712,86 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     // the two estimates (#618): one that does not decide (Resolution::decides: a one-card or
     // assumed error) is resolved at its Own floor, the Own band it widens, never beyond (AGENTS.md:
     // a lab constant decides only on two cards). The choice reports the best worth's own band.
+    // Auto's steps settle on speculation first: the step is the longest any eligible drafter holds
+    // (down to the floor), and every eligible candidate, plain decode included, is weighed there.
+    // Plain decode keeps its own longer step only where no drafter holds the floor, or where it
+    // wins the shorter step anyway (it never runs at a context shortened for a drafter it beat).
+    // One rule for every generation: where only the profile's drafter is eligible (no reference
+    // card), the same step it holds.
+    std::size_t first_step = 0;
+    if (task.contexts.size() > 1) {
+        for (std::size_t k = 0; k < task.contexts.size(); ++k) {
+            const bool drafts =
+                std::any_of(out.scored.begin(), out.scored.end(), [&](const Scored& s) {
+                    return s.candidate.drafter != 0 && eligible(s) &&
+                           held_of(s).holds(task.contexts[k]);
+                });
+            if (drafts) {
+                first_step = k;
+                break;
+            }
+        }
+    }
     std::optional<std::size_t> chosen;
     std::uint32_t settled = 0;
     bool resolved         = false;
     std::size_t anchor    = 0;
     Task priced           = task;
-    for (const std::uint32_t context : task.contexts) {
-        Task at     = task;
-        at.contexts = {context};
-        if (at.long_prompt() != priced.long_prompt()) {
-            for (Scored& s : out.scored) {
-                s = score(model, reference_model, card, ref, quant, s.candidate, at, own_context);
+    const auto settle     = [&](std::size_t from) {
+        chosen.reset();
+        settled  = 0;
+        resolved = false;
+        anchor   = 0;
+        for (Scored& s : out.scored) { s.weighed_at = 0; }
+        for (std::size_t k = from; k < task.contexts.size(); ++k) {
+            const std::uint32_t context = task.contexts[k];
+            Task at                     = task;
+            at.contexts                 = {context};
+            if (at.long_prompt() != priced.long_prompt()) {
+                for (Scored& s : out.scored) {
+                    s = score(model, reference_model, card, ref, quant, s.candidate, at,
+                                  own_context);
+                }
+                priced = at;
             }
-            priced = at;
-        }
-        std::vector<std::size_t> holding;
-        for (std::size_t i = 0; i < out.scored.size(); ++i) {
-            const Scored& s = out.scored[i];
-            if (!eligible(s) || !held_of(s).holds(context)) { continue; }
-            holding.push_back(i);
-            if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
-        }
-        if (chosen) {
-            const std::size_t best = *chosen;
-            chosen                 = resolve_within_resolution(out.scored, holding, best, bands);
-            resolved = *chosen != best;
-            anchor   = best;
-            settled  = context;
-            for (const std::size_t i : holding) {
-                out.scored[i].weighed_at = resolution_width(resolution_for(
-                    bands, widest(out.scored[best].decision_basis, out.scored[i].decision_basis)));
+            std::vector<std::size_t> holding;
+            for (std::size_t i = 0; i < out.scored.size(); ++i) {
+                const Scored& s = out.scored[i];
+                if (!eligible(s) || !held_of(s).holds(context)) { continue; }
+                holding.push_back(i);
+                if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
             }
-            break;
+            if (chosen) {
+                const std::size_t best = *chosen;
+                chosen   = resolve_within_resolution(out.scored, holding, best, bands);
+                resolved = *chosen != best;
+                anchor   = best;
+                settled  = context;
+                for (const std::size_t i : holding) {
+                    out.scored[i].weighed_at = resolution_width(
+                        resolution_for(bands, widest(out.scored[best].decision_basis,
+                                                         out.scored[i].decision_basis)));
+                }
+                break;
+            }
+        }
+    };
+    settle(first_step);
+    if (first_step > 0 && (!chosen || out.scored[*chosen].candidate.drafter == 0)) {
+        if (chosen) { out.drafters_weighed_at = task.contexts[first_step]; }
+        settle(0);
+    }
+    // The step plain decode alone would have settled, where the drafter's is shorter (the explain).
+    if (chosen && first_step > 0 && out.scored[*chosen].candidate.drafter != 0) {
+        for (std::size_t k = 0; k < first_step; ++k) {
+            const bool holds =
+                std::any_of(out.scored.begin(), out.scored.end(), [&](const Scored& s) {
+                    return eligible(s) && held_of(s).holds(task.contexts[k]);
+                });
+            if (holds) {
+                out.shortened_from = task.contexts[k];
+                break;
+            }
         }
     }
     const Resolution& band =
@@ -2797,8 +2845,12 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         }
     }
     out.why =
-        quant.label + ": every stream holds " + std::to_string(settled) + " tokens; KV " +
-        std::string(kv_cache_storage_name(c.candidate.kv)) + ", activations " +
+        quant.label + ": every stream holds " + std::to_string(settled) + " tokens" +
+        (out.shortened_from != 0 ? " (shortened from " + std::to_string(out.shortened_from) +
+                                       " for speculation: no drafter weighed holds " +
+                                       std::to_string(out.shortened_from) + ")"
+                                 : std::string()) +
+        "; KV " + std::string(kv_cache_storage_name(c.candidate.kv)) + ", activations " +
         activation_name(c.candidate.activations) +
         (out.by_worth
              ? (resolved
@@ -3012,6 +3064,14 @@ std::vector<Alternative> explain(const Choice& choice) {
             alt.value  = value_of(s, axis);
             if (&s == &chosen) {
                 // the chosen value
+            } else if (!s.fits && axis == Axis::Drafter && choice.drafters_weighed_at != 0 &&
+                       held_of(s).holds(choice.drafters_weighed_at)) {
+                alt.why_code = "lower_worth";
+                alt.why_not =
+                    "weighed at " + std::to_string(choice.drafters_weighed_at) +
+                    " tokens, the longest step it holds, and slower there than plain decode "
+                    "at its own " +
+                    std::to_string(choice.context);
             } else if (!s.fits) {
                 alt.why_code = "no_fit";
                 alt.why_not  = "does not hold the asked context (" + std::to_string(s.own_context) + " each)";
