@@ -34,9 +34,10 @@
 //   restart  B  with NINFERNO_DET_COMPARE the solo references of an earlier process must match.
 //   chunks   D  prompt lengths chunk*n + {-1..+2}, chunk 1024/4096/8192, MTP off and K=3, against
 //               an unchunked prefill.
-//   tails    B/D prefixes cut 2..65 tokens past a 1024 (and 4096) chunk, every target scored
-//               against exact: B under exact; under fast the remainder rows' mean error stays
-//               within the first chunk's (#1488).
+//   tails    B/D prefixes 2..65 tokens past a 1024 (and 4096) boundary at chunk 1024, cut there
+//               and not, every target scored against exact: B under exact; under fast, per band of
+//               the remainder, the rows past the boundary stay within the fast mode's error
+//               (#1488; Qwen 3.5 family only: the debug prefill cuts).
 //   pollute  B/D after a 6000-token request: a one-token prompt, an endpoint hit with a short
 //               remainder (B, against a fresh Engine), a batch of one-token rows (D).
 //   fullpool    KV pool of max_context and one page less/more; a request runs to the context end
@@ -74,6 +75,7 @@
 // Engine runs with MaintainerOptions::debug_poison, --debug-poison, set to it).
 #include "ninferno/engine.h"
 #include "real_artifact.h"
+#include "runtime/engine/artifact_model_type.h"
 
 #include <cuda_runtime_api.h>
 #include <nlohmann/json.hpp>
@@ -1433,38 +1435,56 @@ void phase_modes(Probe& probe, Report& report) {
 }
 
 // tails: a prompt cut just past a chunk boundary, scored token by token against exact (#1488).
-// One document, prefixes of 1024 + w tokens for w in kTailWidths (2..9: a remainder call of 1..8
-// rows after the 1024-token chunk; 16..18 across the 17-token prefill band; 33, 65 past it) and of
-// 4096 + {2, 3, 9}, each scored by CausalScoring Engines under exact and under the probe's
-// activations, as one call and cut at 1024 (and at 4096) with the debug prefill cuts. Per target,
-// the error is |p - exact's p| of the document's own next token (a probability, so the rare tokens
-// whose log-probability is noisy under any codec weigh what they are worth). Under exact every
-// error is 0 (B: the invariant routes). Under fast a cut moves bytes by design (a call under 17
-// tokens takes the speed routes; MMQ's stream-k follows the slice), so the contract is the fast
-// mode's accuracy, pooled over the widths: the one-call run's mean error over the rows past the
-// boundary stays within kTailBodyRatio of its error over the first-chunk rows plus kTailBodyFloor
-// (the rows past it are other text, so the ratio leaves room: Qwen3.5-9B 2.9x on the RTX 3060),
-// and the cut run's error over those rows within kTailCutRatio of the one-call run's plus
-// kTailCutFloor (the cut alone: Qwen3.6-35B-A3B 0.97x, Qwen3.5-9B 0.69x). A remainder path that
-// loses its rows takes the probability of the confident tokens with it: remainder calls under 17
-// tokens that skip their MoE (a sabotage run, 35B-A3B) raise the cut's error to 0.155 against a
-// bound of 0.102. The greedy chunks phase cannot hold fast to a
-// gap bound: at a token where the model weighs ending its turn (<|im_end|> against text), fast's
-// documented noise (Qwen3.6-35B-A3B on the RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy
-// pick by up to 19 nats under exact, and a fast scorer computes one side's own bytes, so it always
-// takes that side (#1488). The tails phase therefore scores every row of the remainder instead of
-// one greedy trajectory.
+// One document, prefixes of 1024 + w tokens for w in kTailWidths and of 4096 + {2, 3, 9}, each
+// scored by CausalScoring Engines at chunk 1024: under exact (the reference), and under the probe's
+// activations twice. The default run takes the calls prefill_call_end (prefill_calls.h) gives: it
+// ends a call early on the 64-token grid so that no call is under kPrefillMinTokens (17), so a
+// remainder r = w - 1 under 17 runs as 960 + (64 + r) and one of 17 or more as 1024 + r (4096 + r:
+// three 1024-token calls first). The cut run ends a call at the base with the debug prefill cuts,
+// which bypass that rule: 1024 + r for every r. Per target, the error is |p - exact's p| of the
+// document's own next token (a probability, so the rare tokens whose log-probability is noisy under
+// any codec weigh what they are worth). Under exact every error is 0 (B: the invariant routes).
+// Under fast a call's width moves bytes by design (a call under 17 tokens takes the speed routes;
+// MMQ's stream-k follows the slice), so the contract is the fast mode's accuracy, per band of the
+// remainder r (kTailBands: 1-8 and 15-16, the calls the default run never makes; 17 and more, where
+// the two runs make the same calls, the control): the default run's mean error over the rows past
+// the base stays within kTailBodyRatio of its error over the rows before it plus kTailBodyFloor
+// (the rows past it are other text, so the ratio leaves room: Qwen3.5-9B 2.9x pooled on the RTX
+// 3060), and the cut run's error over those rows within kTailCutRatio of the default run's plus
+// kTailCutFloor (pooled: Qwen3.6-35B-A3B 0.97x, Qwen3.5-9B 0.69x). A remainder path that loses its
+// rows takes the probability of the confident tokens with it: remainder calls under 17 tokens that
+// skip their MoE (a sabotage run, 35B-A3B) raised the pooled cut error to 0.155 against a bound of
+// 0.102. The greedy chunks phase cannot hold fast to a gap bound: at a token where the model weighs
+// ending its turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B on the RTX
+// 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact, and a fast
+// scorer computes one side's own bytes, so it always takes that side (#1488). The tails phase
+// therefore scores every row of the remainder instead of one greedy trajectory. Only the Qwen 3.5
+// family honours the debug prefill cuts: on another family the phase is skipped.
 constexpr std::uint32_t kTailWidths[]     = {2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 33, 65};
 constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
+constexpr std::uint32_t kTailChunk        = 1024;
 constexpr double kTailBodyRatio           = 4.0;
 constexpr double kTailBodyFloor           = 0.05; // probability a target
 constexpr double kTailCutRatio            = 1.5;
 constexpr double kTailCutFloor            = 0.02;
 
+struct TailBand {
+    const char* name;
+    std::uint32_t lowest, highest; // the remainder call's rows r = w - 1
+};
+
+constexpr TailBand kTailBands[] = {{"1-8", 1, 8}, {"15-16", 15, 16}, {"17+", 17, 0xFFFFFFFFU}};
+
 void phase_tails(Probe& probe, Report& report) {
+    if (!ninferno::runtime::artifact_model_type(probe.artifact).starts_with("qwen3_5")) {
+        ninferno::test::skip_case("tails",
+                                  "only the Qwen 3.5 family honours the debug prefill cuts");
+        report.line({{"phase", "tails"}, {"result", "skipped: no debug prefill cuts here"}});
+        return;
+    }
     struct Case {
-        std::uint32_t base;  // the chunk the cut run takes: its first call's width
-        std::uint32_t width; // the remainder call's width
+        std::uint32_t base;  // where the cut run ends its call
+        std::uint32_t width; // the prefix's tokens past it: a remainder call of width - 1 rows
     };
 
     std::vector<Case> cases;
@@ -1473,8 +1493,8 @@ void phase_tails(Probe& probe, Report& report) {
     std::uint32_t longest = 0;
     for (const Case& c : cases) { longest = std::max(longest, c.base + c.width); }
 
-    // One prefill call per prefix (chunk 8192), or a cut at `cut` (the debug prefill cuts end a
-    // call there, as a chunk boundary does).
+    // Chunk 1024 (a CausalScoring Engine's default), plus a cut at `cut` (the debug prefill cuts
+    // end a call there, as a chunk boundary does).
     const auto scorer_options = [&](ninferno::ActivationMode mode, std::uint32_t cut) {
         ninferno::EngineOptions options;
         options.artifact_path = probe.artifact;
@@ -1482,7 +1502,7 @@ void phase_tails(Probe& probe, Report& report) {
         options.activations   = mode;
         options.max_context   = std::max<std::uint32_t>(8192, longest + 64);
         options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(options.max_context);
-        options.prefill_chunk = 8192;
+        options.prefill_chunk = kTailChunk;
         options.kv_cache      = generation_options(probe.artifact, 1, false).kv_cache;
         if (cut != 0) { options.maintainer.debug_prefill_cuts = {cut}; }
         return options;
@@ -1507,10 +1527,12 @@ void phase_tails(Probe& probe, Report& report) {
         exact    = score_all(engine, document, cases);
     }
     const ninferno::ActivationMode mode = probe_activations();
-    // One call and the cut runs, each over its own cases.
+    // The default run (under exact: the reference itself) and the cut runs, each over its cases.
     std::vector<std::vector<float>> whole;
     std::vector<std::vector<float>> cut(cases.size());
-    {
+    if (mode == ninferno::ActivationMode::Exact) {
+        whole = exact;
+    } else {
         ninferno::Engine engine(scorer_options(mode, 0));
         whole = score_all(engine, document, cases);
     }
@@ -1529,9 +1551,9 @@ void phase_tails(Probe& probe, Report& report) {
         for (std::size_t j = 0; j < subset.size(); ++j) { cut[index[j]] = scored[j]; }
     }
 
-    // Targets 1..base are computed by the first call of the cut run (row t - 1 predicts target t);
-    // targets base + 1 .. base + width - 1 by its remainder call (its last row predicts no target
-    // of the prefix, so a width-w remainder scores w - 1 rows).
+    // Targets 1..base are computed by the calls before the base (row t - 1 predicts target t);
+    // targets base + 1 .. base + width - 1 by the rows past it (the prefix's last token predicts no
+    // target of the prefix, so a width-w prefix tail scores w - 1 rows).
     struct Sums {
         double body = 0, tail = 0, tail_max = 0;
         std::size_t body_n = 0, tail_n = 0;
@@ -1552,19 +1574,29 @@ void phase_tails(Probe& probe, Report& report) {
             }
         }
     };
-    std::map<std::string, Sums> pooled;
+    const auto band_of = [](const Case& c) -> const TailBand* {
+        for (const TailBand& band : kTailBands) {
+            if (c.width - 1 >= band.lowest && c.width - 1 <= band.highest) { return &band; }
+        }
+        return nullptr;
+    };
+    // [band][run]
+    std::map<std::string, std::map<std::string, Sums>> pooled;
     for (std::size_t i = 0; i < cases.size(); ++i) {
         const Case& c                                                  = cases[i];
-        const std::pair<std::string, const std::vector<float>*> runs[] = {{"one call", &whole[i]},
+        const TailBand* band                                           = band_of(c);
+        const std::pair<std::string, const std::vector<float>*> runs[] = {{"default", &whole[i]},
                                                                           {"cut", &cut[i]}};
         for (const auto& [name, got] : runs) {
+            if (mode == ninferno::ActivationMode::Exact && name == "default") { continue; }
             Sums s;
             add(s, *got, exact[i], c);
-            add(pooled[name], *got, exact[i], c);
+            if (band != nullptr) { add(pooled[band->name][name], *got, exact[i], c); }
             const bool equal            = *got == exact[i];
             nlohmann::ordered_json line = {
                 {"phase", "tails"},
                 {"check", name + " " + std::to_string(c.base) + " + " + std::to_string(c.width)},
+                {"remainder_rows", c.width - 1},
                 {"body_mean_error", s.body / std::max<std::size_t>(1, s.body_n)},
                 {"tail_mean_error", s.tail / std::max<std::size_t>(1, s.tail_n)},
                 {"tail_max_error", s.tail_max}};
@@ -1577,29 +1609,32 @@ void phase_tails(Probe& probe, Report& report) {
         }
     }
     if (mode == ninferno::ActivationMode::Exact) { return; }
-    const auto mean   = [](double sum, std::size_t n) { return sum / std::max<std::size_t>(1, n); };
-    const Sums& one   = pooled["one call"];
-    const Sums& split = pooled["cut"];
-    const double one_body = mean(one.body, one.body_n);
-    const double one_tail = mean(one.tail, one.tail_n);
-    const double cut_tail = mean(split.tail, split.tail_n);
-    const auto verdict    = [&](const std::string& check, double error, double baseline,
-                             double bound) {
-        const bool ok = error <= bound;
-        if (!ok) { ++report.bugs; }
-        report.line({{"phase", "tails"},
-                     {"check", check},
-                     {"mean_error", error},
-                     {"baseline", baseline},
-                     {"bound", bound},
-                     {"tail_targets", one.tail_n},
-                     {"result",
-                      ok ? "within the fast mode's error" : "BUG: remainder rows lose accuracy"}});
-    };
-    verdict("one call: rows past the boundary against the first chunk's", one_tail, one_body,
-            kTailBodyRatio * one_body + kTailBodyFloor);
-    verdict("cut: remainder calls against the one-call rows", cut_tail, one_tail,
-            kTailCutRatio * one_tail + kTailCutFloor);
+    const auto mean = [](double sum, std::size_t n) { return sum / std::max<std::size_t>(1, n); };
+    for (const TailBand& band : kTailBands) {
+        const Sums& one       = pooled[band.name]["default"];
+        const Sums& split     = pooled[band.name]["cut"];
+        const double one_body = mean(one.body, one.body_n);
+        const double one_tail = mean(one.tail, one.tail_n);
+        const double cut_tail = mean(split.tail, split.tail_n);
+        const auto verdict    = [&](const std::string& check, double error, double baseline,
+                                 double bound) {
+            const bool ok = error <= bound;
+            if (!ok) { ++report.bugs; }
+            report.line({{"phase", "tails"},
+                         {"check", check},
+                         {"remainder_rows", band.name},
+                         {"mean_error", error},
+                         {"baseline", baseline},
+                         {"bound", bound},
+                         {"tail_targets", one.tail_n},
+                         {"result", ok ? "within the fast mode's error"
+                                          : "BUG: remainder rows lose accuracy"}});
+        };
+        verdict("default: rows past the base against the rows before it", one_tail, one_body,
+                kTailBodyRatio * one_body + kTailBodyFloor);
+        verdict("cut: remainder calls against the default run's rows", cut_tail, one_tail,
+                kTailCutRatio * one_tail + kTailCutFloor);
+    }
 }
 
 // speed (explicit only): decode throughput of C concurrent greedy requests (NINFERNO_DET_SPEED_C,
