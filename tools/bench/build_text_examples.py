@@ -346,8 +346,9 @@ def _niah_fault(messages: Sequence[dict[str, str]]) -> str | None:
             return f"the record at {depth} % is not there exactly once"
         if abs(_depth_percent(messages, needle) - depth) > NEEDLE_DEPTH_TOLERANCE:
             return f"the record meant for {depth} % is at {_depth_percent(messages, needle):.2f} %"
-    # The prompt must not hand the answer over: no asked code outside its record.
-    for _, relay, code, _ in NIAH_RECORDS[:NIAH_ASKED]:
+    # The prompt must not hand the answer over: no asked code outside its record, and the decoy's
+    # code only in the decoy.
+    for _, relay, code, _ in NIAH_RECORDS:
         if content.count(code) != 1:
             return f"{relay}'s code appears {content.count(code)} times"
     if _niah_answer() in content:
@@ -481,10 +482,10 @@ def check(tokenizer_path: Path | None) -> None:
         fault = _niah_fault(messages)
         if fault:
             raise RuntimeError(f"{name}: not a NIAH example this tool builds: {fault}")
-    if f"\n{_niah_answer()}\n" not in (EXAMPLES / "README.md").read_text(encoding="utf-8"):
-        raise RuntimeError("examples/cli/README.md does not show the NIAH oracle line")
         if tokenizer and len(_template_ids(tokenizer, messages)) != target:
             raise RuntimeError(f"{name}: the prompt is not {target} tokens")
+    if f"\n{_niah_answer()}\n" not in (EXAMPLES / "README.md").read_text(encoding="utf-8"):
+        raise RuntimeError("examples/cli/README.md does not show the NIAH oracle line")
     for index, (problem, answer) in enumerate(MATH_PROBLEMS, start=1):
         name = f"long_decode_math_{index:02d}"
         path = MESSAGES / f"{name}.json"

@@ -13,15 +13,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.bench import accuracy_dial as dial  # noqa: E402
 
 
-def arm(kld, top1):
-    return {"kld_mean": kld, "top1": top1}
+def arm(kld, top1, positions=32004, p99=0.01, nll=1.7):
+    return {"kld_mean": kld, "top1": top1, "positions": positions, "kld_p99": p99, "mean_nll": nll}
 
 
 class Rule(unittest.TestCase):
     def test_reference_repeat_must_be_bit_identical(self):
-        self.assertEqual(dial.judge("ref_repeat", arm(0.0, 1.0), None)[0], "PASS")
-        self.assertEqual(dial.judge("ref_repeat", arm(1e-9, 1.0), None)[0], "FAIL")
-        self.assertEqual(dial.judge("ref_repeat", arm(0.0, 0.99999), None)[0], "FAIL")
+        ref = {"mean_nll": 1.7}
+        self.assertEqual(dial.judge("ref_repeat", arm(0.0, 1.0), None, ref)[0], "PASS")
+        self.assertEqual(dial.judge("ref_repeat", arm(1e-9, 1.0), None, ref)[0], "FAIL")
+        self.assertEqual(dial.judge("ref_repeat", arm(0.0, 0.99999), None, ref)[0], "FAIL")
+        self.assertEqual(dial.judge("ref_repeat", arm(0.0, 1.0, nll=1.7000001), None, ref)[0],
+                         "FAIL")
 
     def test_ratio_bounds(self):
         base = arm(0.004, 0.985)
@@ -36,8 +39,36 @@ class Rule(unittest.TestCase):
         self.assertEqual(dial.judge("act_fast", arm(0.004, 0.9821), base)[0], "PASS")
         self.assertEqual(dial.judge("act_fast", arm(0.004, 0.9815), base)[0], "FAIL")
 
-    def test_missing_baseline_fails(self):
+    def test_silent_and_broken_results_fail(self):
+        base = arm(0.004, 0.985)
+        self.assertEqual(dial.judge("kv_int8", arm(0.0, 0.99), base)[0], "FAIL")
+        self.assertEqual(dial.judge("kv_int8", arm(0.001, 1.0), base)[0], "FAIL")
+        self.assertEqual(dial.judge("kv_int8", arm(float("nan"), 0.99), base)[0], "FAIL")
+        self.assertEqual(dial.judge("kv_int8", arm(0.004, 0.985, p99=float("inf")), base)[0],
+                         "FAIL")
+        self.assertEqual(dial.judge("kv_int8", arm(0.004, 0.985, positions=31000), base)[0],
+                         "FAIL")
         self.assertEqual(dial.judge("kv_int8", arm(0.001, 0.99), None)[0], "FAIL")
+
+    def test_needles_against_the_cell(self):
+        self.assertEqual(dial.judge_needle("PASS", "PASS")[0], "PASS")
+        self.assertEqual(dial.judge_needle("FAIL", "PASS")[0], "FAIL")
+        self.assertEqual(dial.judge_needle("SKIP", "SKIP")[0], "PASS")
+        self.assertEqual(dial.judge_needle("SKIP", "PASS")[0], "FAIL")
+        self.assertEqual(dial.judge_needle("PASS", None)[0], "FAIL")
+
+    def test_identical_pairs(self):
+        arms = {"act_fast": arm(0.0014, 0.98), "act_int8": arm(0.0014, 0.98),
+                "kv_int8": arm(0.0005, 0.99)}
+        self.assertEqual(dial.identical_pairs(arms), [["act_fast", "act_int8"]])
+
+    def test_no_artifact_named_skips_and_a_missing_one_fails(self):
+        self.assertEqual(dial.main(["--bin", "/nonexistent", "--artifact-env",
+                                    "NINFERNO_TEST_ACCURACY_UNSET_FOR_TEST"]), dial.SKIP)
+        missing = str(Path(tempfile.gettempdir()) / "no_such_artifact.ninferno")
+        code = dial.main(["--bin", "/nonexistent", "--artifact", missing,
+                          "--work", tempfile.mkdtemp()])
+        self.assertIn(code, (1, dial.SKIP))  # 77 only where no GPU answers nvidia-smi
 
 
 class Slice(unittest.TestCase):
@@ -69,16 +100,26 @@ class Tables(unittest.TestCase):
         if not dial.BASELINES.exists():
             self.skipTest("no baselines committed")
         data = json.loads(dial.BASELINES.read_text(encoding="utf-8"))
-        self.assertEqual(data["schema"], 1)
+        self.assertEqual(data["schema"], 2)
+        with tempfile.TemporaryDirectory() as work:
+            _, slice_sha = dial.corpus_slice(Path(work))
         scored = {a[0] for a in dial.ARMS} - {"ref_repeat"}
+        needles = {name: set(fixtures) for name, _, _, fixtures in dial.NEEDLES}
         for key, cell in data["cells"].items():
-            self.assertEqual(key, f"{cell['artifact']}@" + key.rsplit("@", 1)[1])
+            self.assertEqual(key, dial.cell_key(cell["artifact"], cell["card"]["name"]))
             self.assertRegex(cell["commit"], r"^[0-9a-f]{40}$", f"{key}: a clean commit")
-            self.assertIn("name", cell["card"])
+            self.assertEqual(cell["corpus_slice_sha256"], slice_sha, f"{key}: today's slice")
             self.assertEqual(set(cell["arms"]), scored, key)
+            self.assertEqual({n: set(f) for n, f in cell["needles"].items()}, needles, key)
+            self.assertTrue(all(v in ("PASS", "SKIP") for n in cell["needles"].values()
+                                for v in n.values()), key)
             for name, values in cell["arms"].items():
                 self.assertGreater(values["kld_mean"], 0, f"{key} {name}")
-                self.assertLessEqual(values["top1"], 1, f"{key} {name}")
+                self.assertLess(values["top1"], 1, f"{key} {name}")
+                self.assertEqual(values["positions"], cell["reference"]["scored_tokens"],
+                                 f"{key} {name}")
+            for pair in cell["identical_arms"]:
+                self.assertTrue(set(pair) <= scored, key)
 
 
 if __name__ == "__main__":

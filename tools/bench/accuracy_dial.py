@@ -4,27 +4,42 @@ one card, against the baselines this script wrote (tests/data/accuracy_dial_base
 
 Every knob that changes numerics (KV codec, recurrent state, activations, the speculative verify
 width) is scored with ninferno-perplexity against the exact reference of the same run (bf16 KV,
-f32 state, exact activations; top-64 per position) on a fixed slice of the perplexity corpus: the
-first 1/8 of the characters of each `quick` stream (four domains, about 32K scored tokens with the
-Qwen 3.5 tokenizer). The NIAH fixtures of examples/cli (three records and a decoy, #1497) are sent
-to ninferno-serve at the default start and at the UI's exact preset; the answer must be the
-manifest's oracle line.
+f32 state, exact activations; top-64 per position; context 4096, stride 2048) on a fixed slice of
+the perplexity corpus: the first 1/8 of the characters of each `quick` stream (four domains, about
+32K scored tokens with the Qwen 3.5 tokenizer). The NIAH fixtures of examples/cli (three records and
+a decoy, #1497) are sent to ninferno-serve at the default start and at the UI's exact preset; the
+answer must be the manifest's oracle line.
 
 The rule (the 2026-12-09 dial on an RTX 4070 Ti: an arm against itself is bit-identical at one
 request under exact and fast, so the only noise is a change of build; six weeks of builds, two cards
 and an IQ3_XXS -> IQ2_XXS transfer moved the KV and activation terms within 0.88-1.12x):
-  - the exact reference scored twice must be bit-identical: KLD 0, top-1 100 %;
-  - an arm fails above 1.25 x its baseline mean KLD or 0.3 points below its baseline top-1, and is
-    reported (WARN, passes) below 0.75 x: the plan's term for it is then too pessimistic;
-  - every needle must return its oracle line (a needle whose context the start cannot hold skips).
+  - the reference: its scored tokens equal the cell's, its mean NLL within 0.002 nats of the cell's
+    (a change that degrades exact and fast together moves it), its prefill signature the cell's;
+  - the exact reference scored twice must be bit-identical: KLD 0, top-1 100 %, the same mean NLL;
+  - an arm fails above 1.25 x its baseline mean KLD, 0.3 points below its baseline top-1, on a
+    position count that is not the cell's, on a non-finite value, and when it equals the reference
+    (KLD 0 or top-1 100 %: the knob did not apply); it is reported (WARN, passes) below 0.75 x, the
+    plan's term for it is then too pessimistic;
+  - arms whose results are bit-identical to each other must be the cell's identical pairs (on
+    K-quant weights `fast` takes the int8 path, so act_fast == act_int8 there); a pair that appears
+    or disappears fails: a knob stopped applying or a path split;
+  - every needle returns its oracle line; a start that does not come up fails; a fixture the start
+    cannot hold (context_length_exceeded) passes only where the cell says SKIP too.
+
+A cell is one artifact (its name) on one card (its name); its key is "<artifact>@<card>". The run
+fails when the artifact named does not exist, has no cell for this card, or its corpus slice, token
+counts or prefill signature are not the cell's; it skips (exit 77) only when no artifact is named
+(no --artifact, the environment variable unset) or no GPU answers. A change that moves a baseline on
+purpose (a new prefill path, a numerics change, a re-converted artifact) reruns `--write-baseline`
+on the cell's card, which runs the nightly set and rewrites the cell (the engine sources' commit,
+the card and the prefill signature with it), and says why in the commit; only this script writes
+the file.
 
 Sets: `gate` (merge gate, about 7 min for Qwen3.5-9B Q4_K_M on an RTX 4070 Ti) and `nightly` (the
-gate plus the rest). A baseline cell is one artifact (its name) on one GPU generation; with no cell
-for this artifact and card the run skips (exit 77). `--write-baseline` runs the nightly set and
-writes the cell (the commit, the card and the artifact's prefill signature with it); only this
-script writes the file, a change of baseline is a commit that says why.
+gate plus the rest). Several artifacts (joined by the path separator) are each judged; one failure
+fails the run.
 
-Exit: 0 pass, 1 fail, 77 skipped (no artifact, no GPU, no baseline cell), 2 usage or tool error.
+Exit: 0 pass, 1 fail, 77 skipped (no artifact named, no GPU), 2 tool error.
 """
 
 from __future__ import annotations
@@ -33,8 +48,10 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -51,10 +68,13 @@ BASELINES = ROOT / "tests/data/accuracy_dial_baselines.json"
 SKIP = 77
 
 SLICE_FRACTION = 8  # the first 1/8 of the characters of each quick stream
+CONTEXT, STRIDE = 4096, 2048
 TOP_K = 64
 KLD_FAIL_RATIO = 1.25
 KLD_WARN_RATIO = 0.75
 TOP1_FAIL_POINTS = 0.3
+NLL_TOLERANCE = 0.002  # nats; the exact reference is bit-stable on one card and build
+START_SECONDS = 900
 
 REFERENCE = ("bf16", "f32", "exact")
 # name, set, kv, state, activations, step tokens (0: prefill calls). Every arm is scored against
@@ -86,14 +106,22 @@ NEEDLES = (
 )
 SETS = {"gate": ("gate",), "nightly": ("gate", "nightly")}
 
-# Compute capability -> the generation names the choice tables use.
+# Compute capability -> the generation names the choice tables use (recorded beside the card).
 GENERATIONS = (((7, 0), (7, 4), "volta"), ((7, 5), (7, 9), "turing"), ((8, 0), (8, 0), "ga100"),
                ((8, 1), (8, 8), "ga10x"), ((8, 9), (8, 9), "ada"), ((9, 0), (9, 9), "hopper"),
                ((10, 0), (11, 9), "gb100"), ((12, 0), (12, 0), "gb20x"), ((12, 1), (12, 9), "gb10"))
 
+# The server is only ever reached on 127.0.0.1: never through a proxy the environment names.
+HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 class ToolError(RuntimeError):
     pass
+
+
+def _terminate(signum: int, _frame: Any) -> None:
+    # ctest's timeout sends SIGTERM: leave through the finally blocks, which stop a running server.
+    raise SystemExit(128 + signum)
 
 
 def card(device: int) -> dict[str, str]:
@@ -111,8 +139,12 @@ def card(device: int) -> dict[str, str]:
     return {"name": name, "compute_capability": cc, "generation": generation}
 
 
+def cell_key(artifact_name: str, card_name: str) -> str:
+    return f"{artifact_name}@{card_name}"
+
+
 def corpus_slice(work: Path) -> tuple[Path, str]:
-    """The slice manifest under work/slice and the SHA-256 of its texts (in stream order)."""
+    """The slice manifest under work/slice and the SHA-256 over its streams (id, length, text)."""
     manifest = json.loads(CORPUS.read_text(encoding="utf-8"))
     by_id = {s["id"]: s for s in manifest["streams"]}
     out = work / "slice"
@@ -122,9 +154,9 @@ def corpus_slice(work: Path) -> tuple[Path, str]:
     for stream_id in manifest["modes"]["quick"]:
         stream = by_id[stream_id]
         text = (CORPUS.parent / stream["path"]).read_text(encoding="utf-8")
-        text = text[: len(text) // SLICE_FRACTION]
-        (out / f"{stream_id}.txt").write_text(text, encoding="utf-8", newline="")
-        digest.update(text.encode("utf-8"))
+        data = text[: len(text) // SLICE_FRACTION].encode("utf-8")
+        (out / f"{stream_id}.txt").write_bytes(data)
+        digest.update(f"{stream_id}\0{len(data)}\0".encode("utf-8") + data)
         streams.append({"id": stream_id, "domain": stream["domain"], "path": f"{stream_id}.txt"})
     ids = [s["id"] for s in streams]
     (out / "manifest.json").write_text(json.dumps(
@@ -138,8 +170,9 @@ def score(bin_dir: Path, artifact: Path, corpus: Path, work: Path, name: str, kv
     out = work / name
     shutil.rmtree(out, ignore_errors=True)
     command = [str(bin_dir / "ninferno-perplexity"), str(artifact), "--corpus", str(corpus),
-               "--quick", "--device", str(device), "--kv-dtype", kv, "--state-dtype", state,
-               "--activations", activations, "--output", str(out), *kld]
+               "--quick", "--context", str(CONTEXT), "--stride", str(STRIDE), "--device",
+               str(device), "--kv-dtype", kv, "--state-dtype", state, "--activations",
+               activations, "--output", str(out), *kld]
     if step:
         command += ["--step-tokens", str(step)]
     started = time.monotonic()
@@ -162,37 +195,57 @@ def score(bin_dir: Path, artifact: Path, corpus: Path, work: Path, name: str, kv
     return result
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def start_server(command: list[str], log: Path) -> tuple[subprocess.Popen | None, int, str]:
+    """(server, port, why): a server answering /health, or None and why it did not come up. A
+    port another process took between the probe and the bind is retried on a new one."""
+    why = ""
+    for _ in range(3):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        with log.open("w") as stream:
+            server = subprocess.Popen([*command, "--port", str(port)], stdin=subprocess.DEVNULL,
+                                      stdout=stream, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + START_SECONDS
+        while time.monotonic() < deadline and server.poll() is None:
+            try:
+                HTTP.open(f"http://127.0.0.1:{port}/health", timeout=3).close()
+                return server, port, ""
+            except (urllib.error.URLError, OSError):
+                time.sleep(2)
+        if server.poll() is None:
+            stop_server(server)
+            return None, 0, f"no answer on /health within {START_SECONDS} s (see {log.name})"
+        text = log.read_text(errors="replace")
+        why = f"the start exited {server.returncode} (see {log.name})"
+        if "in use" not in text.lower() and "bind" not in text.lower():
+            return None, 0, why
+    return None, 0, why + ", three ports in use"
+
+
+def stop_server(server: subprocess.Popen) -> None:
+    server.terminate()
+    try:
+        server.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait()
 
 
 def needle_run(bin_dir: Path, artifact: Path, work: Path, name: str, flags: tuple[str, ...],
                fixtures: tuple[str, ...], device: int) -> dict[str, Any]:
-    """Each fixture's answer at one serve start; a fixture the start cannot hold skips."""
+    """Each fixture's PASS / FAIL / SKIP (the start cannot hold it) at one serve start; a start
+    that does not come up fails every fixture."""
     manifest = json.loads((EXAMPLES / "manifest.json").read_text(encoding="utf-8"))
     cases = {c["name"]: c for c in manifest["cases"]}
-    port = free_port()
     log = work / f"needle_{name}.log"
-    command = [str(bin_dir / "ninferno-serve"), str(artifact), "--host", "127.0.0.1", "--port",
-               str(port), "--device", str(device), "--max-concurrency", "1", "--no-thinking",
-               "--greedy", *flags]
+    command = [str(bin_dir / "ninferno-serve"), str(artifact), "--host", "127.0.0.1", "--device",
+               str(device), "--max-concurrency", "1", "--no-thinking", "--greedy", *flags]
+    server, port, why = start_server(command, log)
+    if server is None:
+        return {f: {"verdict": "FAIL", "why": why} for f in fixtures}
     results: dict[str, Any] = {}
-    with log.open("w") as stream:
-        server = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream,
-                                  stderr=subprocess.STDOUT)
     try:
-        deadline = time.monotonic() + 900
-        while time.monotonic() < deadline and server.poll() is None:
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3)
-                break
-            except (urllib.error.URLError, OSError):
-                time.sleep(2)
-        if server.poll() is not None or time.monotonic() >= deadline:
-            return {f: {"verdict": "SKIP", "why": f"the start did not come up (see {log.name})"}
-                    for f in fixtures}
         for fixture in fixtures:
             messages = json.loads((EXAMPLES / cases[fixture]["messages"]).read_text("utf-8"))
             oracle = cases[fixture]["oracle"]["stdout"]
@@ -202,44 +255,71 @@ def needle_run(bin_dir: Path, artifact: Path, work: Path, name: str, flags: tupl
                 f"http://127.0.0.1:{port}/v1/chat/completions", data=json.dumps(body).encode(),
                 headers={"Content-Type": "application/json"})
             try:
-                with urllib.request.urlopen(request, timeout=3600) as response:
+                with HTTP.open(request, timeout=3600) as response:
                     out = json.loads(response.read())
             except urllib.error.HTTPError as error:
                 text = error.read()[:300].decode("utf-8", "replace")
                 verdict = "SKIP" if "context_length_exceeded" in text else "FAIL"
                 results[fixture] = {"verdict": verdict, "why": f"HTTP {error.code}: {text}"}
                 continue
+            except (urllib.error.URLError, OSError) as error:
+                results[fixture] = {"verdict": "FAIL", "why": f"no answer: {error}"}
+                continue
             answer = (out["choices"][0]["message"].get("content") or "").strip()
             results[fixture] = {"verdict": "PASS" if answer == oracle else "FAIL",
                                 "answer": answer[:200],
                                 "prompt_tokens": out.get("usage", {}).get("prompt_tokens")}
     finally:
-        server.terminate()
-        try:
-            server.wait(timeout=60)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait()
+        stop_server(server)
     return results
 
 
-def judge(name: str, measured: dict[str, Any], baseline: dict[str, Any] | None) -> tuple[str, str]:
+def judge(name: str, measured: dict[str, Any], baseline: dict[str, Any] | None,
+          reference: dict[str, Any] | None = None) -> tuple[str, str]:
     """(PASS | WARN | FAIL, why) of one scored arm."""
     kld, top1 = measured["kld_mean"], measured["top1"]
+    values = (kld, top1, measured.get("kld_p99", 0.0), measured.get("mean_nll", 0.0))
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
+        return "FAIL", f"a non-finite result: KLD {kld}, top-1 {top1}"
     if name == "ref_repeat":
-        if kld == 0 and top1 == 1:
+        same_nll = reference is None or measured["mean_nll"] == reference["mean_nll"]
+        if kld == 0 and top1 == 1 and same_nll:
             return "PASS", "bit-identical"
-        return "FAIL", f"the exact reference is not reproducible: KLD {kld:.3g}, top-1 {100 * top1:.3f} %"
+        return "FAIL", (f"the exact reference is not reproducible: KLD {kld:.3g}, top-1 "
+                        f"{100 * top1:.3f} %, mean NLL {measured['mean_nll']!r} against "
+                        f"{(reference or {}).get('mean_nll')!r}")
+    if kld == 0 or top1 == 1:
+        return "FAIL", f"identical to the reference (KLD {kld:.3g}, top-1 {100 * top1:.3f} %): the knob did not apply"
     if baseline is None:
         return "FAIL", "no baseline for this arm (rewrite the cell with --write-baseline)"
-    ratio = kld / baseline["kld_mean"] if baseline["kld_mean"] > 0 else float("inf")
+    if measured.get("positions") != baseline["positions"]:
+        return "FAIL", f"{measured.get('positions')} positions, the cell has {baseline['positions']}"
+    ratio = kld / baseline["kld_mean"]
     drop = 100 * (baseline["top1"] - top1)
-    why = f"KLD {kld:.6f} = {ratio:.3f} x baseline {baseline['kld_mean']:.6f}, top-1 {100 * top1:.2f} % ({-drop:+.2f} pt)"
+    why = (f"KLD {kld:.6f} = {ratio:.3f} x baseline {baseline['kld_mean']:.6f}, top-1 "
+           f"{100 * top1:.2f} % ({-drop:+.2f} pt)")
     if ratio > KLD_FAIL_RATIO or drop > TOP1_FAIL_POINTS:
         return "FAIL", why
     if ratio < KLD_WARN_RATIO:
         return "WARN", why + ": below 0.75 x, the plan's term is too pessimistic"
     return "PASS", why
+
+
+def judge_needle(measured: str, baseline: str | None) -> tuple[str, str]:
+    """A fixture's verdict against the cell's: SKIP passes only where the cell skipped too."""
+    if baseline is None:
+        return "FAIL", "no baseline for this needle (rewrite the cell with --write-baseline)"
+    if measured == "SKIP":
+        return ("PASS", "skipped, as in the cell") if baseline == "SKIP" else (
+            "FAIL", f"skipped, the cell says {baseline}")
+    return measured, ""
+
+
+def identical_pairs(arms: dict[str, dict[str, Any]]) -> list[list[str]]:
+    """Pairs of arms whose results are bit-identical (sorted)."""
+    names = sorted(arms)
+    key = {n: (arms[n]["kld_mean"], arms[n]["kld_p99"], arms[n]["top1"]) for n in names}
+    return [[a, b] for i, a in enumerate(names) for b in names[i + 1:] if key[a] == key[b]]
 
 
 # What the engine's numerics are built from: the last commit that touched one of these, the build
@@ -263,73 +343,109 @@ def git_commit() -> str:
 def load_baselines() -> dict[str, Any]:
     if BASELINES.exists():
         return json.loads(BASELINES.read_text(encoding="utf-8"))
-    return {"schema": 1, "written_by": "tools/bench/accuracy_dial.py --write-baseline",
+    return {"schema": 2, "written_by": "tools/bench/accuracy_dial.py --write-baseline",
             "cells": {}}
 
 
 def run(args: argparse.Namespace) -> int:
-    """Each artifact in turn: fail if one fails, skip if all skip."""
+    """Each artifact named, in turn: fail if one fails; skip only when none is named."""
     paths = [p for p in (args.artifact or "").split(os.pathsep) if p]
-    codes = []
-    for index, path in enumerate(paths):
-        sub = argparse.Namespace(**vars(args))
-        sub.work = str(Path(args.work) / str(index)) if len(paths) > 1 else args.work
-        codes.append(run_one(sub, Path(path)))
-    if not codes:
-        print(f"SKIP: no artifact ({args.artifact_env} or --artifact)")
-        return SKIP
-    if any(code not in (0, SKIP) for code in codes):
-        return max(code for code in codes if code != SKIP)
-    return 0 if 0 in codes else SKIP
-
-
-def run_one(args: argparse.Namespace, artifact: Path) -> int:
-    if not artifact.is_file():
-        print(f"SKIP: {artifact} is not a file")
+    if not paths:
+        print(f"SKIP: no artifact named ({args.artifact_env} unset, no --artifact)")
         return SKIP
     try:
         gpu = card(args.device)
     except ToolError as error:
         print(f"SKIP: {error}")
         return SKIP
+    codes = []
+    for index, path in enumerate(paths):
+        sub = argparse.Namespace(**vars(args))
+        sub.work = str(Path(args.work) / str(index)) if len(paths) > 1 else args.work
+        codes.append(run_one(sub, Path(path), gpu))
+    failed = [p for p, c in zip(paths, codes) if c != 0]
+    if failed:
+        print(f"FAIL: {len(failed)} of {len(paths)} artifacts: {', '.join(failed)}")
+        return max(codes)
+    return 0
+
+
+def run_one(args: argparse.Namespace, artifact: Path, gpu: dict[str, str]) -> int:
+    if not artifact.is_file():
+        print(f"FAIL: {artifact} is named but is not a file")
+        return 1
+    baselines = load_baselines()
+    stem = artifact.name.removesuffix(".ninferno")
+    key = cell_key(stem, gpu["name"])
+    cell = baselines["cells"].get(key)
+    if cell is None and not args.write_baseline:
+        print(f"FAIL: no baseline cell {key} in {BASELINES.relative_to(ROOT).as_posix()}; "
+              "write one on this card with --write-baseline")
+        return 1
     work = Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
     corpus, corpus_sha = corpus_slice(work)
-    baselines = load_baselines()
+    if cell is not None and not args.write_baseline and cell["corpus_slice_sha256"] != corpus_sha:
+        print(f"FAIL {key}: the corpus slice is not the cell's; rewrite it with --write-baseline")
+        return 1
     sets = SETS["nightly" if args.write_baseline else args.set]
+    print(f"cell {key} ({gpu['generation']}, cc {gpu['compute_capability']}), engine commit {git_commit()}")
+
+    verdicts: list[str] = []
+
+    def report(verdict: str, what: str, why: str) -> None:
+        verdicts.append(verdict)
+        print(f"  {verdict} {what}: {why}")
 
     ref = score(args.bin, artifact, corpus, work, "ref", *REFERENCE, 0,
                 ["--kld-out", str(work / "ref.kld"), "--kld-top-k", str(TOP_K)], args.device)
-    key = f"{ref['artifact']}@{gpu['generation']}"
-    cell = baselines["cells"].get(key)
-    if cell is None and not args.write_baseline:
-        print(f"SKIP: no baseline cell {key} in {BASELINES.relative_to(ROOT)}; "
-              "write one with --write-baseline")
-        return SKIP
-    if cell is not None and cell["corpus_slice_sha256"] != corpus_sha and not args.write_baseline:
-        print("FAIL: the corpus slice is not the baseline's; rewrite the cell with --write-baseline")
-        return 1
-    print(f"cell {key}: {gpu['name']} (cc {gpu['compute_capability']}), commit {git_commit()}")
-    print(f"  ref: mean NLL {ref['mean_nll']:.6f} over {ref['scored_tokens']} tokens, {ref['seconds']} s")
+    print(f"  ref: mean NLL {ref['mean_nll']:.6f} over {ref['scored_tokens']} tokens, "
+          f"signature {ref['prefill_signature'][:12]} ({ref['seconds']} s)")
+    if ref["artifact"] != stem:
+        report("FAIL", "artifact", f"the file is named {stem} but holds {ref['artifact']}")
+    if cell is not None and not args.write_baseline:
+        base = cell["reference"]
+        if ref["scored_tokens"] != base["scored_tokens"]:
+            report("FAIL", "reference tokens",
+                   f"{ref['scored_tokens']} scored, the cell has {base['scored_tokens']}")
+        gap = ref["mean_nll"] - base["mean_nll"]
+        report("FAIL" if abs(gap) > NLL_TOLERANCE else "PASS", "reference NLL",
+               f"{ref['mean_nll']:.6f}, the cell's {base['mean_nll']:.6f} ({gap:+.6f}, "
+               f"tolerance {NLL_TOLERANCE})")
+        if ref["prefill_signature"] != cell["prefill_signature"]:
+            report("FAIL", "prefill signature",
+                   f"{ref['prefill_signature'][:12]} is not the cell's "
+                   f"{cell['prefill_signature'][:12]}: a change of the prefill path. If it is meant, "
+                   "rerun --write-baseline on this card and commit why")
 
     arms: dict[str, Any] = {}
-    verdicts: list[str] = []
     for name, which, kv, state, activations, step in ARMS:
         if which not in sets:
             continue
         measured = score(args.bin, artifact, corpus, work, name, kv, state, activations, step,
                          ["--kld", str(work / "ref.kld")], args.device)
         arms[name] = measured
-        if args.write_baseline:
-            print(f"  {name}: KLD {measured['kld_mean']:.6f} p99 {measured['kld_p99']:.5f} "
-                  f"top-1 {100 * measured['top1']:.2f} % ({measured['seconds']} s)")
-            if name == "ref_repeat" and judge(name, measured, None)[0] != "PASS":
-                print("FAIL: the exact reference is not reproducible; no baseline written")
-                return 1
-            continue
-        verdict, why = judge(name, measured, (cell or {}).get("arms", {}).get(name))
-        verdicts.append(verdict)
-        print(f"  {verdict} {name}: {why} ({measured['seconds']} s)")
+        # Writing, an arm is its own baseline: the finite, not-the-reference checks still apply.
+        baseline = measured if args.write_baseline else (cell or {}).get("arms", {}).get(name)
+        verdict, why = judge(name, measured, baseline, ref)
+        if args.write_baseline and verdict == "PASS" and name != "ref_repeat":
+            why = (f"KLD {measured['kld_mean']:.6f} p99 {measured['kld_p99']:.5f} "
+                   f"top-1 {100 * measured['top1']:.2f} %")
+        report(verdict, name, f"{why} ({measured['seconds']} s)")
+
+    pairs = identical_pairs({n: m for n, m in arms.items() if n != "ref_repeat"})
+    if not args.write_baseline and cell is not None:
+        expected = [p for p in cell.get("identical_arms", []) if p[0] in arms and p[1] in arms]
+        for pair in pairs:
+            if pair not in expected:
+                report("FAIL", f"{pair[0]} == {pair[1]}",
+                       "bit-identical now, not in the cell: a knob stopped applying")
+        for pair in expected:
+            if pair not in pairs:
+                report("FAIL", f"{pair[0]} == {pair[1]}",
+                       "bit-identical in the cell, not now: a path split (rewrite the cell if meant)")
+    for pair in pairs:
+        print(f"  note: {pair[0]} and {pair[1]} are bit-identical")
 
     needles: dict[str, Any] = {}
     for name, which, flags, fixtures in NEEDLES:
@@ -337,38 +453,45 @@ def run_one(args: argparse.Namespace, artifact: Path) -> int:
             continue
         needles[name] = needle_run(args.bin, artifact, work, name, flags, fixtures, args.device)
         for fixture, result in needles[name].items():
-            verdicts.append(result["verdict"])
-            print(f"  {result['verdict']} needle {name} {fixture}: "
-                  f"{result.get('answer', result.get('why', ''))!r}")
+            shown = result.get("answer", result.get("why", ""))
+            if args.write_baseline:
+                report(result["verdict"] if result["verdict"] != "SKIP" else "PASS",
+                       f"needle {name} {fixture}", f"{result['verdict']} {shown!r}")
+                continue
+            expected_verdict = (cell or {}).get("needles", {}).get(name, {}).get(fixture)
+            verdict, why = judge_needle(result["verdict"], expected_verdict)
+            report(verdict, f"needle {name} {fixture}", f"{why} {shown!r}".strip())
 
+    failed = verdicts.count("FAIL")
     if args.write_baseline:
-        if any(r["verdict"] == "FAIL" for n in needles.values() for r in n.values()):
-            print("FAIL: a needle fails; no baseline written")
+        if failed:
+            print(f"FAIL {key}: {failed} checks failed; no baseline written")
             return 1
+        baselines = load_baselines()  # another cell may have been written meanwhile
+        baselines["schema"] = 2
         baselines["cells"][key] = {
             "commit": git_commit(),  # the engine sources' last commit
             "written": datetime.date.today().isoformat(),
-            "card": {"name": gpu["name"], "compute_capability": gpu["compute_capability"]},
+            "card": {"name": gpu["name"], "compute_capability": gpu["compute_capability"],
+                     "generation": gpu["generation"]},
             "artifact": ref["artifact"],
             "prefill_signature": ref["prefill_signature"],
-            "corpus_slice": f"{CORPUS.relative_to(ROOT).as_posix()}, quick streams, first 1/{SLICE_FRACTION} of the characters",
+            "corpus_slice": f"{CORPUS.relative_to(ROOT).as_posix()}, quick streams, first "
+                            f"1/{SLICE_FRACTION} of the characters, context {CONTEXT}, stride {STRIDE}",
             "corpus_slice_sha256": corpus_sha,
             "reference": {"kv": REFERENCE[0], "state": REFERENCE[1], "activations": REFERENCE[2],
                           "mean_nll": ref["mean_nll"], "scored_tokens": ref["scored_tokens"]},
             "arms": {name: {k: m[k] for k in ("kld_mean", "kld_p99", "top1", "positions")}
                      for name, m in arms.items() if name != "ref_repeat"},
+            "identical_arms": pairs,
             "needles": {name: {f: r["verdict"] for f, r in n.items()} for name, n in needles.items()},
         }
         baselines["cells"] = dict(sorted(baselines["cells"].items()))
         BASELINES.write_text(json.dumps(baselines, indent=2) + "\n", encoding="utf-8")
-        print(f"wrote cell {key} to {BASELINES.relative_to(ROOT)}")
+        print(f"wrote cell {key} to {BASELINES.relative_to(ROOT).as_posix()}")
         return 0
-    if cell and cell["prefill_signature"] != ref["prefill_signature"]:
-        print(f"  note: prefill signature {ref['prefill_signature'][:12]} differs from the "
-              f"baseline's {cell['prefill_signature'][:12]} (the scores above are what the change did)")
-    failed = verdicts.count("FAIL")
-    print(f"{'FAIL' if failed else 'PASS'}: {len(verdicts)} checks, {failed} failed, "
-          f"{verdicts.count('WARN')} warned, {verdicts.count('SKIP')} skipped")
+    print(f"{'FAIL' if failed else 'PASS'} {key}: {len(verdicts)} checks, {failed} failed, "
+          f"{verdicts.count('WARN')} warned")
     return 1 if failed else 0
 
 
@@ -389,6 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.artifact is None:
         args.artifact = os.environ.get(args.artifact_env) or None
+    signal.signal(signal.SIGTERM, _terminate)
     try:
         return run(args)
     except ToolError as error:

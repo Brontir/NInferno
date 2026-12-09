@@ -90,8 +90,9 @@ ninferno_label_tests(ninferno_accuracy_dial_test LABELS host)
 # KLD against the exact reference and the NIAH fixtures, against tests/data/accuracy_dial_baselines.json.
 # The merge gate (label accuracy, not nightly: ctest -L accuracy -LE nightly) runs on one Ada stand
 # with NINFERNO_TEST_ACCURACY_ARTIFACT (Qwen3.5-9B Q4_K_M), about 7 min on an RTX 4070 Ti; the nightly
-# set takes NINFERNO_TEST_ACCURACY_NIGHTLY_ARTIFACTS (several, joined by ':'). Both skip (77) without
-# the artifact or a baseline cell for it on this GPU generation.
+# set takes NINFERNO_TEST_ACCURACY_NIGHTLY_ARTIFACTS (several, joined by ':'), each judged. Both skip
+# (77) only when the variable is unset or no GPU answers; a named artifact that is missing or has no
+# cell for this card fails.
 if(TARGET ninferno-perplexity AND TARGET ninferno-serve)
   add_test(NAME ninferno_accuracy_gate_real_test
     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/accuracy_dial.py --set gate
