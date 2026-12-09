@@ -172,6 +172,8 @@ struct SmallTEta {
     std::int32_t cards; // lab cards the row rests on (two or more)
 };
 
+// One row a line: tests/test_round_cost_eta_fit.py reads them so.
+// clang-format off
 inline constexpr SmallTEta kSmallTEta[] = {
     {"ada", 0.160, 3},
     {"gb20x", 0.157, 2},
@@ -179,6 +181,7 @@ inline constexpr SmallTEta kSmallTEta[] = {
     {"turing", 0.162, 2},
     {"volta", 0.534, 1},
 };
+// clang-format on
 
 // A kernel's launch time inside a graph replay (t0: ninferno::launch_node_seconds, the one launch
 // constant) and the DRAM rate a decode kernel's bytes reach
