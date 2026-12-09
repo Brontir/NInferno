@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "written_by": "tools/bench/accuracy_dial.py --write-baseline",
   "cells": {
     "Qwen3.5-9B-Q4_K_M.qwen3_5_bf16@NVIDIA GeForce RTX 4070 Ti": {
@@ -89,17 +89,27 @@
           "act_int8"
         ]
       ],
+      "free_mib": 11925,
       "needles": {
         "default_start": {
-          "long_niah_8k": "PASS",
-          "long_niah_64k": "PASS"
+          "context": 230144,
+          "fixtures": {
+            "long_niah_8k": "PASS",
+            "long_niah_64k": "PASS"
+          }
         },
         "exact_preset": {
-          "long_niah_8k": "PASS",
-          "long_niah_64k": "PASS"
+          "context": 120192,
+          "fixtures": {
+            "long_niah_8k": "PASS",
+            "long_niah_64k": "PASS"
+          }
         },
         "plain_128k": {
-          "long_niah_128k": "PASS"
+          "context": 131072,
+          "fixtures": {
+            "long_niah_128k": "PASS"
+          }
         }
       }
     },
@@ -190,17 +200,27 @@
           "act_int8"
         ]
       ],
+      "free_mib": 11925,
       "needles": {
         "default_start": {
-          "long_niah_8k": "PASS",
-          "long_niah_64k": "PASS"
+          "context": 115072,
+          "fixtures": {
+            "long_niah_8k": "PASS",
+            "long_niah_64k": "PASS"
+          }
         },
         "exact_preset": {
-          "long_niah_8k": "PASS",
-          "long_niah_64k": "SKIP"
+          "context": 57536,
+          "fixtures": {
+            "long_niah_8k": "PASS",
+            "long_niah_64k": "SKIP"
+          }
         },
         "plain_128k": {
-          "long_niah_128k": "PASS"
+          "context": 131072,
+          "fixtures": {
+            "long_niah_128k": "PASS"
+          }
         }
       }
     }
