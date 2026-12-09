@@ -962,8 +962,12 @@ void set_dense_tune(TuneMode mode, const std::filesystem::path& cache_dir) {
 }
 
 std::map<std::string, std::string> dense_tune_sources() {
+    if (!g_enabled.load(std::memory_order_relaxed)) { return {}; }
+    return dense_tune_file_sources();
+}
+
+std::map<std::string, std::string> dense_tune_file_sources() {
     std::map<std::string, std::string> out;
-    if (!g_enabled.load(std::memory_order_relaxed)) { return out; }
     if (const std::string dir = route_table_dir(); !dir.empty()) {
         if (auto shipped = named_file_sha256(path_from_utf8(dir) / "tuner" / "dense_tune.json")) {
             out["dense_tune.shipped"] = std::move(*shipped);

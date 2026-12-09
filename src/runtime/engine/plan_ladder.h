@@ -143,6 +143,10 @@ struct PlanRungCost {
     std::uint64_t bytes      = 0;
     std::uint64_t held_bytes = 0;
     std::uint64_t pin_bytes  = 0;
+    // What the kernel warm-up keeps for good on this rung where a start skips its width loop: the
+    // loop's residency a cold process measured (warmup_cache.h, #1484), reserved in place of the
+    // allowance where it is larger. 0: the allowance alone (the loop runs and is measured).
+    std::uint64_t warm_up_bytes = 0;
 };
 
 // nullopt: the rung cannot be planned (the family refuses its shape).
@@ -183,7 +187,9 @@ struct PlanSelection {
 };
 
 // The bytes a rung needs from the free memory under an admission (Kept: every margin; Soft:
-// without the class reserve; WarmUp: the held bytes beside the base margin only).
+// without the class reserve; WarmUp: the held bytes beside the base margin only). The warm-up's
+// share is the larger of the allowance and the rung's recorded residency (PlanRungCost::
+// warm_up_bytes), none where the margins keep no allowance.
 [[nodiscard]] std::uint64_t plan_needed_bytes(const PlanRungCost& cost, const PlanMargins& margins,
                                               PlanReserve reserve) noexcept;
 

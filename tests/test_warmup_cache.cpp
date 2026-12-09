@@ -1,7 +1,9 @@
 // The kernel warm-up's record (src/runtime/engine/warmup_cache.h): a written record reads back,
 // another key or a hand-edited key is a miss, a file of another schema or a broken one is a miss,
-// two loops agree within max(32 MiB, 2 %) on the same stack limit, and NINFERNO_WARMUP_CACHE=0
-// neither reads nor writes. CPU.
+// two loops agree within max(32 MiB, 2 %) on the same stack limit, a cold loop writes a candidate
+// a second agreeing cold loop confirms, a warm loop never replaces the cold measurement, a start
+// skips the loop only on a confirmed cold one and reserves the larger of it and the allowance
+// (#1484), and NINFERNO_WARMUP_CACHE=0 neither reads nor writes. CPU.
 #include "runtime/engine/warmup_cache.h"
 
 #include "support/posix.h"
@@ -11,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 
 using ninferno::runtime::WarmUpRecord;
@@ -42,13 +45,15 @@ int main() {
     const WarmUpRecord written{.stack_limit_bytes  = 1024,
                                .loop_bytes         = std::size_t{300} << 20,
                                .stack_limit_source = "a prefill of 512 tokens",
-                               .confirmed          = true};
+                               .confirmed          = true,
+                               .warm_loop_bytes    = std::size_t{18} << 20};
     rt::write_warm_up_record("key a\n", written);
     const auto read = rt::read_warm_up_record("key a\n");
     check(read.has_value(), "a written record reads back");
     if (read) {
         check(read->stack_limit_bytes == 1024 && read->loop_bytes == written.loop_bytes &&
-                  read->stack_limit_source == written.stack_limit_source && read->confirmed,
+                  read->stack_limit_source == written.stack_limit_source && read->confirmed &&
+                  read->warm_loop_bytes == written.warm_loop_bytes,
               "every field reads back");
     }
     check(!rt::read_warm_up_record("key b\n"), "another key is a miss");
@@ -95,6 +100,43 @@ int main() {
     other = written;
     other.stack_limit_bytes = 2048;
     check(!rt::warm_up_records_agree(written, other), "another stack limit does not agree");
+
+    // A cold loop, then another: candidate, then confirmed at the larger; a warm loop records its
+    // bytes beside them and replaces nothing; the reserve is the larger of them and the allowance.
+    constexpr std::size_t kMiB      = std::size_t{1} << 20;
+    constexpr std::size_t allowance = 64 * kMiB;
+    const auto first = rt::merge_warm_up_loop(std::nullopt, 128 * kMiB, 160, "decode graphs", true);
+    check(first.loop_bytes == 128 * kMiB && !first.confirmed, "a cold loop writes a candidate");
+    check(!rt::warm_up_kept_reserve(first, allowance, true), "a candidate is not used");
+    const auto second = rt::merge_warm_up_loop(first, 132 * kMiB, 160, "decode graphs", true);
+    check(second.confirmed && second.loop_bytes == 132 * kMiB,
+          "a second cold loop that agrees confirms it, at the larger");
+    check(rt::warm_up_kept_reserve(second, allowance, true) == 132 * kMiB,
+          "a start skipping the loop reserves the cold loop's bytes over the allowance");
+    check(!rt::warm_up_kept_reserve(second, allowance, false),
+          "a warm process runs the loop: the record is a cold process's");
+    const auto warm = rt::merge_warm_up_loop(second, 18 * kMiB, 160, "decode graphs", false);
+    check(warm.confirmed && warm.loop_bytes == 132 * kMiB && warm.warm_loop_bytes == 18 * kMiB,
+          "a warm loop records its bytes and leaves the cold measurement");
+    check(rt::warm_up_kept_reserve(warm, allowance, true) == 132 * kMiB,
+          "a cold process reserves the cold loop's bytes whatever a warm one measured");
+    check(!rt::warm_up_kept_reserve(warm, allowance, false),
+          "a warm process runs the loop whatever a warm loop measured");
+    const auto below = rt::merge_warm_up_loop(warm, 10 * kMiB, 160, "decode graphs", true);
+    check(below.loop_bytes == warm.loop_bytes && below.confirmed == warm.confirmed,
+          "a cold loop below a warm one's bytes is a moved measurement, not kept");
+    const auto warm_only = rt::merge_warm_up_loop(std::nullopt, 18 * kMiB, 160, "x", false);
+    check(!rt::warm_up_kept_reserve(warm_only, allowance, false),
+          "a record of warm loops alone is not used for a cold start");
+    const auto moved = rt::merge_warm_up_loop(second, 300 * kMiB, 160, "decode graphs", true);
+    check(!moved.confirmed && moved.loop_bytes == 300 * kMiB,
+          "a cold loop that does not agree is the new candidate");
+    const auto other_stack = rt::merge_warm_up_loop(second, 132 * kMiB, 320, "x", true);
+    check(!other_stack.confirmed, "another stack limit does not confirm");
+    const auto small = rt::merge_warm_up_loop(
+        rt::merge_warm_up_loop(std::nullopt, 20 * kMiB, 160, "x", true), 22 * kMiB, 160, "x", true);
+    check(rt::warm_up_kept_reserve(small, allowance, true) == allowance,
+          "a cold loop under the allowance reserves the allowance");
 
     ::setenv("NINFERNO_WARMUP_CACHE", "0", 1);
     check(!rt::warm_up_cache_enabled(), "0 turns the cache off");
