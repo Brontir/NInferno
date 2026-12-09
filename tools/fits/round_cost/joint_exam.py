@@ -14,6 +14,14 @@ round E = (accepted + rounds) / rounds and decode tok/s a request (token-weighte
 It also writes tests/fixtures/spec_load/load_<host>_<model>.json from LOAD_SWEEPS: sweeps of the
 automatic choice (`auto`, with the load table its server logged) beside forced configurations at
 C streams, the cells a price change must not make slower than the table the sweep's build ran.
+A LOAD_SWEEPS entry whose file ends in "/" is a served oracle instead (ab1511.sh: the default start
+twice, first and last, around forced configurations, 12 prompts x 256 tokens at C = 1, 2, 4, 8; a
+directory of ab.out, req_NN<label>.txt and the first default server's log srv_01def.log): its
+default arms are `auto`, the table they ran the one their server built graphs for ("graphs depth D
+batches A-B, ...": what it served, which may be a measured class table over the priced one the
+log's "load bounds" names), and the build is the entry's sixth field.
+
+    python joint_exam.py --build-load LXDIR                  # only the load fixtures
 
 Without --build it reads those fixtures and writes tests/fixtures/spec_load/joint_exam.json, the
 measured side of tests/test_spec_joint_exam.cpp:
@@ -57,6 +65,8 @@ Q4 = {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "commit": "252c8a4e6592fd0e6e9a603f0
 # Qwen3.5-9B Q4_K_M with z-lab's DFlash drafter (the registry's pairs of its revision).
 Q9D = {"repo": "unsloth/Qwen3.5-9B-GGUF", "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
        "quant": "Q4_K_M", "engine": "qwen3_5", "kinds": ["dflash"]}
+# Qwen3.5-9B-MTP Q4_K_M as the default start serves it: its MTP and the DFlash drafter beside it.
+Q9W = dict(Q9, kinds=["mtp", "dflash"])
 # (host, its board's PCI product id, model, model's name in the fixture, lx file, log prefix)
 SWEEPS = [
     ("l5090", "0x2B85", Q9, "q9b", "pr1471_l5090.txt", "l5090_"),
@@ -90,6 +100,18 @@ SWEEPS = [
 #   lgv100 q9dflash:   Quadro GV100, 32K, RC auto dflash:7 at C8 307, plain 359;
 #   l4070 q4iq1c16:    RTX 4070 Ti, Qwen4 UD-IQ1_S 16K, branch E1 auto at C4 421, mtp:3 556;
 #   l2080 q9dflash16k_f1: RTX 2080 Ti, 16K, the 08.12 branch sweep (C 2, 4, 8; plain, dflash:3 and 7).
+#   l3060 q9w_o1523:   RTX 3060, 8 x 8192, the default start with drafters (dflash:7+head on the
+#                      class's measured table 2:7,4:5,6:3,9:0) beside mtp:4+head, dflash:7+head,
+#                      dflash:3+head and plain (#1523, #1511): dflash:3+head +6.7 % at C2, +11.1 % at C4;
+#   l5090 q9w_o1523:   RTX 5090, the same arms (default mtp:5+head on 2:2,9:0);
+#   l2080 q9w_o1523:   RTX 2080 Ti, the same arms (default dflash:7+head on 2:3,9:0): plain 558 at C8
+#                      against the default's 471;
+#   l2080 q9w_o2080d:  the same start at C4/C8 beside plain, mtp:1/2+head and dflash:1/2+head:
+#                      mtp:1+head 438.5 / 610.1 against the default's 354.8 / 475.4;
+#   l4070s q9w_o1523:  RTX 4070 Ti SUPER, the o1523 arms (default MTP on the priced 2:3,9:0);
+#   l3090 q9w_x:       RTX 3090 (default dflash:7+head on the Ampere median 2:7,4:5,6:3,9:0) beside
+#                      mtp:3/4+head, dflash:3/7+head, plain: mtp:3+head 458.5 / 667.8 / 1024.9 at
+#                      C2 / C4 / C8 against the default's 374.4 / 555.1 / 842.9.
 LOAD_SWEEPS = [
     ("l2080", "0x1E07", Q9D, "q9dflash16k", "e1q9c16k_l2080.e1"),
     ("l2080", "0x1E07", Q9, "q9mtp", "e1turrc_l2080.e1"),
@@ -97,6 +119,15 @@ LOAD_SWEEPS = [
     ("lgv100", "0x1DBA", Q9D, "q9dflash", "pr1471d_lgv100.txt"),
     ("l4070", "0x2782", Q4, "q4iq1c16", "e1q4c16_l4070.e1"),
     ("l2080", "0x1E07", Q9D, "q9dflash16k_f1", "f1q9c16k_l2080.f1"),
+    ("l3060", "0x2504", Q9W, "q9w_o1523", "o1523_l3060/", "d6b9cc899"),
+    ("l5090", "0x2B85", Q9W, "q9w_o1523", "o1523_l5090/", "d6b9cc899"),
+    ("l2080", "0x1E07", Q9W, "q9w_o1523", "o1523_l2080/", "d6b9cc899"),
+    ("l2080", "0x1E07", Q9W, "q9w_o2080d", "o2080d_l2080/", "d6b9cc899"),
+    ("l4070s", "0x2705", Q9W, "q9w_o1523", "o1523_l4070s/", "d6b9cc899"),
+    ("l3090", "0x2204", Q9W, "q9w_x", "q9x3090_l3090/", "d6b9cc899"),
+    ("l4070", "0x2782", Q9W, "q9w_x", "q9x4070_l4070/", "d6b9cc899"),
+    ("l5070", "0x2C05", Q9W, "q9w_x", "q9x5070_l5070/", "97cedbd65"),
+    ("l4090", "0x2684", Q9W, "q9w_x", "q9x4090_l4090/", "d6b9cc899"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
@@ -129,6 +160,53 @@ def auto_table(path):
         if m:
             return m.group(1)
     return ""
+
+
+def served_table(path):
+    """The load table a server ran, from the graphs it built ("graphs depth 3 batches 6-8, depth 5
+    batches 4-5, depth 7 batches 1-3" -> "4:5,6:3"): at each count of streams the deepest depth
+    built for it, a bound where it drops below the count before's; "" where the log has no such
+    line."""
+    for line in open(path, encoding="utf-8", errors="replace"):
+        m = re.search(r"graphs ((?:depth \d+ batches \d+-\d+(?:, )?)+)", line)
+        if not m:
+            continue
+        ranges = [(int(d), int(lo), int(hi)) for d, lo, hi in
+                  re.findall(r"depth (\d+) batches (\d+)-(\d+)", m.group(1))]
+        widest = max(hi for _, _, hi in ranges)
+        bounds, last = [], None
+        for n in range(1, widest + 1):
+            d = max((d for d, lo, hi in ranges if lo <= n <= hi), default=0)
+            if last is not None and d < last:
+                bounds.append(f"{n}:{d}")
+            last = d
+        return ",".join(bounds)
+    return ""
+
+
+def parse_ab(path):
+    """A served oracle (ab1511.sh): {config: {C: [aggregate tok/s of each arm]}} with the default
+    arms as `auto`, and {C: the configuration the default arms served}."""
+    labels = {}
+    for line in open(os.path.join(path, "ab.out"), encoding="utf-8", errors="replace"):
+        m = re.match(r"arm (\d\d)(\S+) args ", line)
+        if m:
+            labels[m.group(1)] = m.group(2)
+    speeds, served = {}, {}
+    for f in sorted(glob.glob(os.path.join(path, "req_[0-9][0-9]*.txt"))):
+        label = labels[os.path.basename(f)[4:6]]
+        # Every arm drafts as the default start does, with the proposal head where the model has
+        # one; the exam names a run by its configuration and depth alone (run_label), as the lx
+        # sweeps do.
+        cfg = "auto" if label == "def" else label.removesuffix("+head")
+        for line in open(f, encoding="utf-8", errors="replace"):
+            if not line.startswith("{"):
+                continue
+            r = json.loads(line)
+            speeds.setdefault(cfg, {}).setdefault(str(r["C"]), []).append(r["agg_tok_s"])
+            if cfg == "auto" and r.get("config"):
+                served[str(r["C"])] = r["config"][0]
+    return speeds, served
 
 
 def first_block(path):
@@ -191,24 +269,33 @@ def build(lxdir, logdirs):
         out = FIXTURES / f"lx_{host}_{name}.json"
         out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         print(f"{out.relative_to(ROOT)}: {len(speeds)} configurations, {sum(map(len, logs.values()))} logs")
-    for host, board, model, name, lx in LOAD_SWEEPS:
-        speeds, sha, _ = parse_lx(os.path.join(lxdir, lx))
+    build_load(lxdir, registry)
+
+
+def build_load(lxdir, registry):
+    FIXTURES.mkdir(parents=True, exist_ok=True)
+    for host, board, model, name, lx, *build_sha in LOAD_SWEEPS:
         model = dict(model)
         if "weights" not in model:
             at = f'{model["repo"]}@{model["commit"]} {model["quant"]}'
             model["weights"] = next(p["target"] for p in registry["pairs"] if p["target_repo"] == at)
-        served = {}  # what `auto` reported it served at each C (its choice's label)
-        cfg = None
-        for line in open(os.path.join(lxdir, lx), encoding="utf-8", errors="replace"):
-            m = re.match(r"== (\S+) ", line)
-            if m:
-                cfg = m.group(1)
-            m = re.match(r"\s+C (\d+) [\d.]+ (\S+)", line)
-            if m and cfg == "auto":
-                served[m.group(1)] = m.group(2)
+        if lx.endswith("/"):
+            speeds, served = parse_ab(os.path.join(lxdir, lx))
+            sha, table = build_sha[0], served_table(os.path.join(lxdir, lx, "srv_01def.log"))
+        else:
+            speeds, sha, _ = parse_lx(os.path.join(lxdir, lx))
+            table = auto_table(os.path.join(lxdir, lx))
+            served = {}  # what `auto` reported it served at each C (its choice's label)
+            cfg = None
+            for line in open(os.path.join(lxdir, lx), encoding="utf-8", errors="replace"):
+                m = re.match(r"== (\S+) ", line)
+                if m:
+                    cfg = m.group(1)
+                m = re.match(r"\s+C (\d+) [\d.]+ (\S+)", line)
+                if m and cfg == "auto":
+                    served[m.group(1)] = m.group(2)
         doc = {"host": host, "board": board, "build": sha, "lx": lx, "model": model,
-               "auto_table": auto_table(os.path.join(lxdir, lx)), "auto_served": served,
-               "speeds": speeds}
+               "auto_table": table, "auto_served": served, "speeds": speeds}
         out = FIXTURES / f"load_{host}_{name}.json"
         out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
         print(f"{out.relative_to(ROOT)}: {len(speeds)} configurations, auto table {doc['auto_table']}")
@@ -292,8 +379,12 @@ def exam():
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--build", nargs="+", metavar="DIR", help="LXDIR LOGDIR [LOGDIR ...]")
+    ap.add_argument("--build-load", metavar="LXDIR", help="only the load fixtures (LOAD_SWEEPS)")
     args = ap.parse_args(argv)
-    if args.build:
+    if args.build_load:
+        registry = json.loads((ROOT / "src/spec/data/drafter_registry.json").read_text(encoding="utf-8"))
+        build_load(args.build_load, registry)
+    elif args.build:
         if len(args.build) < 2:
             ap.error("--build takes the lx directory and one log directory or more")
         build(args.build[0], args.build[1:])

@@ -1177,7 +1177,7 @@ namespace {
 // very choice (a registry profile keeps its choices' speedups, not the measurements behind them:
 // #1321's 5070 Ti mtp:3+head, x2.50).
 std::optional<double> head_gain(const spec::Profile& p, const spec::SpecConfig& config) {
-    if (const auto measured = spec::measured_gain(p, config, std::nullopt)) { return measured; }
+    if (const auto measured = spec::priced_gain(p, config, std::nullopt)) { return measured; }
     for (const spec::Choice* c : {&p.overall, &p.non_thinking, &p.thinking}) {
         if (c->config.enabled() && c->config.label() == config.label() && c->speedup() > 0) {
             return c->speedup();

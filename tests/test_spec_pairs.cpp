@@ -671,6 +671,50 @@ int main() {
                "a round's cost is the mean over the sections plain decode measured too");
         expect(sp::profile_round_costs(sp::Profile{}).empty(), "no measurements: no round cost");
     }
+    // A depth the tune did not measure is priced from the shallowest deeper one it did (#1486):
+    // per section, a geometric acceptance fitted to that depth's tokens per round, at the round
+    // price of the two depths (Profile::round_price_one).
+    {
+        sp::Profile p;
+        const auto m = [](const char* label, const char* family, std::int64_t tokens,
+                          double seconds, std::int64_t rounds, std::int64_t accepted) {
+            sp::Measurement out;
+            out.config   = sp::SpecConfig::parse(label);
+            out.family   = family;
+            out.tokens   = tokens;
+            out.seconds  = seconds;
+            out.rounds   = rounds;
+            out.drafted  = rounds * out.config.k;
+            out.accepted = accepted;
+            return out;
+        };
+        // mtp:2 at 2.44 tokens a round (a = 0.8: 1 + 0.8 + 0.64), 2x plain decode's speed; mtp:3
+        // measured too (the deeper one is not the one read).
+        p.measurements = {m("plain", "math", 100, 10.0, 0, 0),
+                          m("mtp:2", "math", 244, 12.2, 100, 144),
+                          m("mtp:3", "math", 295, 14.0, 100, 195)};
+        const auto at1 = sp::SpecConfig::parse("mtp:1");
+        expect(!sp::priced_gain(p, at1, std::nullopt),
+               "an unmeasured depth with no round price is not priced");
+        p.round_price_one = {{"mtp:1", 0.75}, {"mtp:2", 1.0}, {"mtp:3", 1.2}};
+        const auto one    = sp::priced_gain(p, at1, std::nullopt);
+        // mtp:2: 0.05 s a token; mtp:1 yields 1.8 tokens a round at 0.75 of the price:
+        // 0.05 x 2.44 / 1.8 x 0.75 = 0.050833 s a token, against plain decode's 0.1.
+        expect(one && std::abs(*one - 0.1 / (0.05 * 2.44 / 1.8 * 0.75)) < 1e-6,
+               "depth 1 is derived from depth 2's acceptance and the two round prices");
+        // A record whose round count is not one per k drafts (fewer rounds than drafted / k: past
+        // k + 1 tokens a round) keeps the same derivation: it reads the drafts accepted.
+        p.measurements[1].rounds = 50;
+        const auto fewer         = sp::priced_gain(p, at1, std::nullopt);
+        expect(fewer && one && std::abs(*fewer - *one) < 1e-9,
+               "the derivation reads the drafts accepted, not the rounds counted");
+        const auto two = sp::priced_gain(p, sp::SpecConfig::parse("mtp:2"), std::nullopt);
+        expect(two && std::abs(*two - 2.0) < 1e-9, "a measured depth keeps its measured gain");
+        expect(!sp::priced_gain(p, at1, true), "no measured section of the group: nothing derived");
+        p.round_price_one.erase("mtp:2");
+        expect(!sp::priced_gain(p, at1, std::nullopt),
+               "no price at the measured depth: the shallower one is not derived");
+    }
     std::cout << (failures == 0 ? "spec pairs: ok\n" : "spec pairs: FAILED\n");
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
