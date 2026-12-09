@@ -252,6 +252,7 @@ int main(int argc, char** argv) {
     ninferno::runtime::register_plan_workspace_queries();
     ninferno::runtime::register_plan_moe_route_query();
     ninferno::runtime::register_plan_prefill_route_query();
+    ninferno::runtime::register_plan_linear_price_query();
     if (ninferno::version_requested(argc, argv)) {
         std::cout << "NInferno " << NINFERNO_VERSION_STRING << '\n';
         return 0;

@@ -306,6 +306,7 @@ int main(int argc, char** argv) {
         ninferno::runtime::register_plan_workspace_queries();
         ninferno::runtime::register_plan_moe_route_query();
         ninferno::runtime::register_plan_prefill_route_query();
+        ninferno::runtime::register_plan_linear_price_query();
         try {
             return tune ? ninferno::cli::run_spec_tune(argc, argv)
                         : ninferno::cli::run_spec_reselect(argc, argv);
@@ -340,6 +341,7 @@ int main(int argc, char** argv) {
     ninferno::runtime::register_plan_workspace_queries();
     ninferno::runtime::register_plan_moe_route_query();
     ninferno::runtime::register_plan_prefill_route_query();
+    ninferno::runtime::register_plan_linear_price_query();
     // The prefill's tail calls come from the served frontend (DECISIONS 62).
     ninferno::product::set_prompt_tail_calls_source(
         [chat_template = options.chat_template_path,

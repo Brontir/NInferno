@@ -5,7 +5,6 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/paged_kv_storage.h"
-#include "ops/generic/route_analyzer.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 #include "product/speculation/speculation.h"
 #include "spec/engine_support.h"
@@ -297,14 +296,19 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
 
 std::shared_ptr<const spec::VerifyLinears> verify_linears_of(const PlanSourceFacts& facts,
                                                              const spec::GpuKey& gpu) {
-    namespace ra = ops::route_analyzer;
-    const auto card =
-        ra::card_of(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz * 1e-3, gpu.dram_gbps);
-    if (!card) { return nullptr; }
+    // The engine's analyzer (runtime::set_plan_linear_price_query): unset in a program that does
+    // not link the Ops (ninferno-ui), where the tiles price the verify.
+    const runtime::PlanLinearPriceQuery& price = runtime::plan_linear_price_query();
+    if (!price || gpu.compute_capability <= 0 || gpu.sms <= 0 || gpu.sm_clock_khz <= 0 ||
+        gpu.dram_gbps <= 0) {
+        return nullptr;
+    }
+    const runtime::PlanAnalyzerBoard board{gpu.compute_capability, gpu.sms, gpu.sm_clock_khz * 1e-3,
+                                           gpu.dram_gbps};
 
     struct Shape {
         QType qtype;
-        ops::detail::generic::Epilogue epilogue;
+        bool swiglu    = false;
         std::int32_t n = 0, k = 0;
         double count = 0;
     };
@@ -335,15 +339,12 @@ std::shared_ptr<const spec::VerifyLinears> verify_linears_of(const PlanSourceFac
     for (const runtime::PlanLinear& l : facts.model.linears) {
         if (l.expert || l.per_token <= 0) { continue; }
         // A gated FFN's gate and up: one SwiGLU call of n / 2 gate rows.
-        shapes.push_back({find_format(l.format).value_or(common),
-                          l.gated ? ops::detail::generic::Epilogue::SwiGlu
-                                  : ops::detail::generic::Epilogue::Store,
+        shapes.push_back({find_format(l.format).value_or(common), l.gated,
                           static_cast<std::int32_t>(l.gated ? l.n / 2 : l.n),
                           static_cast<std::int32_t>(l.k), l.per_token});
     }
     if (facts.shape.vocab_size > 0 && facts.shape.hidden_size > 0) {
-        shapes.push_back({common, ops::detail::generic::Epilogue::Store,
-                          static_cast<std::int32_t>(facts.shape.vocab_size),
+        shapes.push_back({common, false, static_cast<std::int32_t>(facts.shape.vocab_size),
                           static_cast<std::int32_t>(facts.shape.hidden_size), 1});
     }
     auto out              = std::make_shared<spec::VerifyLinears>();
@@ -353,12 +354,12 @@ std::shared_ptr<const spec::VerifyLinears> verify_linears_of(const PlanSourceFac
         double ns   = 0;
         bool priced = true;
         for (const Shape& sh : shapes) {
-            const auto ranked = ra::rank(*card, ra::Call{sh.qtype, sh.epilogue, sh.n, sh.k, t});
-            if (ranked.empty()) {
+            const double call = price(board, sh.qtype, sh.swiglu, sh.n, sh.k, t);
+            if (call <= 0) {
                 priced = false;
                 break;
             }
-            ns += sh.count * ranked.front().ns;
+            ns += sh.count * call;
         }
         if (priced) { out->seconds[t - 1] = ns * 1e-9; }
     }

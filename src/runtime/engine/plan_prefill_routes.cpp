@@ -3,6 +3,7 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "ninferno/ops/linear.h"
+#include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_query.h"
 #include "runtime/engine/plan_dry_run.h"
 
@@ -87,6 +88,20 @@ void register_plan_prefill_route_query() {
             // A shape the described layout cannot hold, or a refusal of the selector's.
             return PlanPrefillKernel::Unknown;
         }
+    });
+}
+
+void register_plan_linear_price_query() {
+    set_plan_linear_price_query([](const PlanAnalyzerBoard& board, QType qtype, bool swiglu,
+                                   std::int32_t n, std::int32_t k, std::int32_t tokens) {
+        namespace ra = ops::route_analyzer;
+        const auto card =
+            ra::card_of(board.compute_capability, board.sms, board.clock_mhz, board.dram_gb_s);
+        if (!card || n < 1 || k < 1 || tokens < 1) { return 0.0; }
+        const auto ranked = ra::rank(
+            *card, ra::Call{qtype, swiglu ? generic::Epilogue::SwiGlu : generic::Epilogue::Store, n,
+                            k, tokens});
+        return ranked.empty() ? 0.0 : ranked.front().ns;
     });
 }
 

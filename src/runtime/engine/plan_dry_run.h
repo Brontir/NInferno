@@ -30,6 +30,7 @@
 // Pure: no files, no clock, and no CUDA but the class of a CUDA device the facts name that is not
 // this thread's current one (dry_run_plan).
 
+#include "core/format_facts.h"
 #include "core/layout.h"
 #include "models/qwen3_5/program/planning/state_shape.h"
 #include "ninferno/types.h"
@@ -659,6 +660,27 @@ using PlanPrefillRouteQuery = std::function<PlanPrefillKernel(
 void set_plan_prefill_route_query(PlanPrefillRouteQuery query);
 // The registered query (an empty function where none is).
 [[nodiscard]] const PlanPrefillRouteQuery& plan_prefill_route_query();
+
+// A board as the route analyzer prices it (ops/generic/route_analyzer.h card_of): its compute
+// capability, SMs, SM clock and DRAM bandwidth.
+struct PlanAnalyzerBoard {
+    int compute_capability = 0;
+    int sms                = 0;
+    double clock_mhz       = 0;
+    double dram_gb_s       = 0;
+};
+
+// The route analyzer's time (ns) of one dense linear call on `board`: an `n` x `k` weight stored
+// as `qtype` (a SwiGLU pair `swiglu`, `n` its gate rows) at `tokens` columns, at the cheapest route
+// it prices (route_analyzer rank). 0 where the board or the call has no priced route. The engine
+// registers it (it links the Ops this library does not: register_plan_linear_price_query, #1526);
+// unset, the plan prices the joint verify past 8 rows by its tiles (product verify_linears_of).
+using PlanLinearPriceQuery =
+    std::function<double(const PlanAnalyzerBoard& board, QType qtype, bool swiglu, std::int32_t n,
+                         std::int32_t k, std::int32_t tokens)>;
+void set_plan_linear_price_query(PlanLinearPriceQuery query);
+// The registered query (an empty function where none is).
+[[nodiscard]] const PlanLinearPriceQuery& plan_linear_price_query();
 
 // A rung's bytes by the family planner's byte functions (model.offline_bytes): the persistent
 // layout and the CUDA graph allowance a start plans for `options` (normalized) at the rung's

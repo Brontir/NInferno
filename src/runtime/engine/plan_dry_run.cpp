@@ -451,6 +451,19 @@ void set_plan_prefill_route_query(PlanPrefillRouteQuery query) {
 
 const PlanPrefillRouteQuery& plan_prefill_route_query() { return prefill_route_query(); }
 
+namespace {
+PlanLinearPriceQuery& linear_price_query() {
+    static PlanLinearPriceQuery query;
+    return query;
+}
+} // namespace
+
+void set_plan_linear_price_query(PlanLinearPriceQuery query) {
+    linear_price_query() = std::move(query);
+}
+
+const PlanLinearPriceQuery& plan_linear_price_query() { return linear_price_query(); }
+
 std::uint64_t plan_workspace_estimate(const PlanModelFacts& model, const PlanRung& rung,
                                       const EngineOptions& options, std::uint32_t concurrency,
                                       const models::qwen3_5::detail::SequencePlanImpl* plan,
