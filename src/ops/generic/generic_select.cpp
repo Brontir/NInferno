@@ -243,7 +243,8 @@ std::int32_t vec_max_tokens() {
 
 namespace {
 
-// The verify widths the vector kernel takes by rule. Decode (T = 1) keeps R8 and the dense tuner:
+// The verify widths the vector kernel takes by rule. Decode (T = 1) keeps R8 and the dense tuner
+// but for the grid codebooks on boards of many DRAM bytes per SM cycle (vec_decode_rule, #1495):
 // on the RTX 2080 Ti the vector kernel lost decode by 10 % (9B Q4_K_M C1 88 -> 79 tok/s) and won
 // C4 by 10 %. Its integer dot products grow with the width on the CUDA cores while the register
 // MMA's do not, so with tensor mma.sync the register MMA takes the call from five tokens: in the
@@ -287,7 +288,46 @@ std::int32_t vec_rule_max_tokens(QType qtype) {
 
 } // namespace
 
+namespace {
+
+// Decode (T = 1) of the grid codebook formats (IQ1_S / IQ1_M / IQ2_XXS / IQ2_XS / IQ2_S /
+// IQ3_XXS / IQ3_S: the codecs with a grid, codec_traits grid_words) on a board whose DRAM asks
+// each SM for at least this many bytes a cycle (dram_bytes_per_sm_cycle) takes the vector kernel
+// instead of R8 (#1495). R8 at one token fills one column of its int8 tile and decodes each grid
+// value into it, so its per-byte issue work is the larger of the two; where an SM has few cycles
+// per DRAM byte that work, not the stream, sets the time. Product A/B, C = 1, --spec none,
+// ABBA x3, --decode-route vec against auto (which forced the vector kernel on every format):
+// RTX 3090 (6.7 DRAM bytes an SM cycle) Qwen3.8-27B UD-IQ3_XXS 17.41 -> 14.55 ms a round (-16.4 %), Gemma 4
+// 31B UD-IQ3_XXS 21.29 -> 18.36 (-13.8 %); RTX 2080 Ti (5.9) Qwen3.8-27B UD-IQ2_XXS 21.05 ->
+// 20.03 (-4.8 %); RTX 5070 Ti (5.2) Qwen3.8-27B UD-IQ3_XXS 14.33 -> 14.22 (-0.8 %, within the
+// noise: kept). The affine formats lost decode on the same cards (Qwen3.5-9B Q4_K_M: 2080 Ti
+// +8.5 %, 3090 +1.1 %; Gemma 4 12B Q4_K_M 2080 Ti +11.8 %) and stay on R8; the verify widths keep
+// vec_rule_max_tokens. The RTX 3090's route-tune grid, timed with each sample after ~5 ms of
+// itself (the round's clock under the power limit), ranks the vector kernel first on the
+// R8-picked IQ calls by the product's margin (2.94 ms a round against the product's 2.86).
+// The band is the measured one: its floor between the 5070 Ti's tie (5.2) and the 2080 Ti's win
+// (5.9), above an RTX 5070-class board (GB205 48 SMs, 5.6, not measured); its ceiling past the
+// GA10x consumer boards (RTX 3060 7.2) and below the HBM boards (A100 10.2, H100, B300), which the
+// law would move the same way but no A/B has measured: they keep R8 until one does.
+constexpr double kVecDecodeMinDramBytesPerSmCycle = 5.7;
+constexpr double kVecDecodeMaxDramBytesPerSmCycle = 8.0;
+
+// Only where R8 is the decode route it replaces: tensor mma.sync at full rate (Volta keeps its own
+// decode routes, vec_max_tokens).
+bool vec_decode_rule(const Weight& w) {
+    if (codec_traits(w.qtype).grid_words == 0) return false;
+    try {
+        const auto& f = device_class().features;
+        if (!f.mma_tensor || f.mma_slow) return false;
+    } catch (const std::exception&) { return false; }
+    const double bytes = dram_bytes_per_sm_cycle();
+    return bytes >= kVecDecodeMinDramBytesPerSmCycle && bytes <= kVecDecodeMaxDramBytesPerSmCycle;
+}
+
+} // namespace
+
 bool vec_rule(const Weight& w, LinearPolicy policy, std::int32_t tokens) {
+    if (tokens == 1) return vec_decode_rule(w) && vec_call(w, policy, tokens);
     return tokens >= 2 && tokens <= vec_rule_max_tokens(w.qtype) && vec_call(w, policy, tokens);
 }
 
