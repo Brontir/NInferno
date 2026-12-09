@@ -173,7 +173,9 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
 
     // GemmArgs::pdl: the plan and the activation come from the producer.
     const bool early = St == Stage::Down && (a.lab_hack & 2) != 0;
-    if (!early) {
+    const bool xfirst = St == Stage::Down && (a.lab_hack & 4) != 0;
+    const bool l2pre  = St == Stage::Down && (a.lab_hack & 8) != 0;
+    if (!early && !l2pre) {
         pdl::wait_for_dependencies();
         if (threadIdx.x == 0) pdl::trigger_dependents();
     }
@@ -240,12 +242,38 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
                 }
             }
     };
-    if (sl < groups) fetch(sl);
-    if (early) {
+    if (l2pre) {
+        // LAB: each row group's lanes prefetch their rows' bytes into L2 before the wait.
+        const std::int64_t row_bytes = static_cast<std::int64_t>(a.w.groups_per_row) *
+                                       (std::is_same_v<C, generic::W4a8Q45K<5>> ? 176 : 0);
+#pragma unroll
+        for (int r = 0; r < kRows; ++r) {
+            const int l = local0 + r;
+            if (l < a.rows && row_bytes > 0) {
+                const auto* base = a.w.codes + static_cast<std::int64_t>(weight_row(l, 0)) * row_bytes;
+                for (std::int64_t o = static_cast<std::int64_t>(sl) * 128; o < row_bytes;
+                     o += static_cast<std::int64_t>(lanes) * 128)
+                    asm volatile("prefetch.global.L2 [%0];" ::"l"(base + o));
+            }
+        }
         pdl::wait_for_dependencies();
         if (threadIdx.x == 0) pdl::trigger_dependents();
     }
     const bool skipq = St == Stage::Down && (a.lab_hack & 1) != 0;
+    // LAB xfirst: the first task's activation bytes are loaded before the weights.
+    uint4 xraw[4] = {};
+    if (xfirst && !kPre && tid < NT * blocks && tid / blocks < count) {
+        const auto* xs0 = reinterpret_cast<const uint4*>(static_cast<const __nv_bfloat16*>(a.x) +
+                                                         static_cast<std::int64_t>(col0 + tid / blocks) * a.ldx +
+                                                         (tid - (tid / blocks) * blocks) * 32);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) xraw[i] = xs0[i];
+    }
+    if (sl < groups) fetch(sl);
+    if (early && !l2pre) {
+        pdl::wait_for_dependencies();
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
 
     // The job's activation columns (GateUp: the slot's token; Down: the slot's intermediate row);
     // slots past the job's count hold zeros.
@@ -269,7 +297,19 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
             int src = col0 + n;
             if constexpr (kFirst) src = per_slot ? job / a.slot_top_k : a.packed_token[src];
             float v[32];
-            generic::w4a8_load_block(x + static_cast<std::int64_t>(src) * a.ldx + b * 32, v);
+            if (xfirst && task == tid) {
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const unsigned u[4] = {xraw[i].x, xraw[i].y, xraw[i].z, xraw[i].w};
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        v[8 * i + 2 * j]     = __uint_as_float(u[j] << 16);
+                        v[8 * i + 2 * j + 1] = __uint_as_float(u[j] & 0xffff0000U);
+                    }
+                }
+            } else {
+                generic::w4a8_load_block(x + static_cast<std::int64_t>(src) * a.ldx + b * 32, v);
+            }
             generic::w4a8_quantize_block(v, words, scale, qsum);
         }
         x_lo[task]    = make_uint4(words[0], words[1], words[2], words[3]);
