@@ -1094,7 +1094,10 @@ class Check(unittest.TestCase):
         before = stamp.read_text()
         self.assertEqual(self.run_check(self.expected_text(bump), extra=["--stamp", str(stamp)]), 1)
         self.assertEqual(stamp.read_text(), before)
-        self.assertEqual(self.run_check(text, nvcc="13.0.1", extra=["--stamp", str(stamp)]), 77)
+        # Its NOT CHECKED line stays in this test: ctest_skips.sh reads every line of the log.
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.run_check(text, nvcc="13.0.1", extra=["--stamp", str(stamp)]),
+                             77)
         self.assertEqual(stamp.read_text(), before)
 
     def test_stamp_without_inputs(self):
