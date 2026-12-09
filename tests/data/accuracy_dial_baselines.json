@@ -1,18 +1,19 @@
 {
-  "schema": 1,
+  "schema": 2,
   "written_by": "tools/bench/accuracy_dial.py --write-baseline",
   "cells": {
-    "Qwen3.5-9B-Q4_K_M.qwen3_5_bf16@ada": {
+    "Qwen3.5-9B-Q4_K_M.qwen3_5_bf16@NVIDIA GeForce RTX 4070 Ti": {
       "commit": "8c1006a9e38f4732a19b7fed3e6f01f1d4b1b334",
       "written": "2026-12-09",
       "card": {
         "name": "NVIDIA GeForce RTX 4070 Ti",
-        "compute_capability": "8.9"
+        "compute_capability": "8.9",
+        "generation": "ada"
       },
       "artifact": "Qwen3.5-9B-Q4_K_M.qwen3_5_bf16",
       "prefill_signature": "d1fa54736797f485c0a6c76bac4fadf39fed76aad92f6dadea0a8c3b622c3ddb",
-      "corpus_slice": "eval/corpora/perplexity-1m/manifest.json, quick streams, first 1/8 of the characters",
-      "corpus_slice_sha256": "235723f2f3291542adb29bdec21b2c3baf3bad8b61ffc8196d789bce3db8236c",
+      "corpus_slice": "eval/corpora/perplexity-1m/manifest.json, quick streams, first 1/8 of the characters, context 4096, stride 2048",
+      "corpus_slice_sha256": "dc85058815e4d8b3683126f5a316356ef17dac9f28f8a5d13dd6317f2d6757f6",
       "reference": {
         "kv": "bf16",
         "state": "f32",
@@ -82,6 +83,12 @@
           "positions": 32004
         }
       },
+      "identical_arms": [
+        [
+          "act_fast",
+          "act_int8"
+        ]
+      ],
       "needles": {
         "default_start": {
           "long_niah_8k": "PASS",
@@ -96,17 +103,18 @@
         }
       }
     },
-    "Qwen3.6-35B-A3B-UD-IQ2_XXS.qwen3_6_35b_a3b@ada": {
+    "Qwen3.6-35B-A3B-UD-IQ2_XXS.qwen3_6_35b_a3b@NVIDIA GeForce RTX 4070 Ti": {
       "commit": "8c1006a9e38f4732a19b7fed3e6f01f1d4b1b334",
       "written": "2026-12-09",
       "card": {
         "name": "NVIDIA GeForce RTX 4070 Ti",
-        "compute_capability": "8.9"
+        "compute_capability": "8.9",
+        "generation": "ada"
       },
       "artifact": "Qwen3.6-35B-A3B-UD-IQ2_XXS.qwen3_6_35b_a3b",
       "prefill_signature": "e45b45f9a59d4d67699787b879217895c51a46d5a434c80358d4f88044c53b5c",
-      "corpus_slice": "eval/corpora/perplexity-1m/manifest.json, quick streams, first 1/8 of the characters",
-      "corpus_slice_sha256": "235723f2f3291542adb29bdec21b2c3baf3bad8b61ffc8196d789bce3db8236c",
+      "corpus_slice": "eval/corpora/perplexity-1m/manifest.json, quick streams, first 1/8 of the characters, context 4096, stride 2048",
+      "corpus_slice_sha256": "dc85058815e4d8b3683126f5a316356ef17dac9f28f8a5d13dd6317f2d6757f6",
       "reference": {
         "kv": "bf16",
         "state": "f32",
@@ -176,6 +184,12 @@
           "positions": 32004
         }
       },
+      "identical_arms": [
+        [
+          "act_fast",
+          "act_int8"
+        ]
+      ],
       "needles": {
         "default_start": {
           "long_niah_8k": "PASS",

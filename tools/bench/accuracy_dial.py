@@ -216,11 +216,11 @@ def start_server(command: list[str], log: Path) -> tuple[subprocess.Popen | None
         if server.poll() is None:
             stop_server(server)
             return None, 0, f"no answer on /health within {START_SECONDS} s (see {log.name})"
-        text = log.read_text(errors="replace")
         why = f"the start exited {server.returncode} (see {log.name})"
-        if "in use" not in text.lower() and "bind" not in text.lower():
+        # Only the serve's own bind failure (operational_log: "cannot bind HOST:PORT") is retried.
+        if "cannot bind" not in log.read_text(errors="replace"):
             return None, 0, why
-    return None, 0, why + ", three ports in use"
+    return None, 0, why + ": three ports taken between the probe and the bind"
 
 
 def stop_server(server: subprocess.Popen) -> None:
