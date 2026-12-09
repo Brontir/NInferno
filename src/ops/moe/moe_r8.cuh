@@ -603,12 +603,12 @@ void launch_moe_r8_tokens(const GemmArgs& args, dim3 grid, cudaStream_t stream) 
         // themselves stand in for the codes: timing only).
         static const int hack = std::getenv("MOEK_HACK") ? std::atoi(std::getenv("MOEK_HACK")) : 0;
         if ((hack & 128) != 0) {
-            GemmArgs b  = args;
-            b.x_codes   = static_cast<const std::int8_t*>(args.x);
-            b.x_scales  = static_cast<const float*>(args.x);
-            b.x_sums    = static_cast<const float*>(args.x);
-            b.x_ld      = args.w.k;
-            b.x_group   = generic::w4a8_span<C>() * generic::w4a8_stride<C>();
+            GemmArgs b = args;
+            b.x_codes  = static_cast<const std::int8_t*>(args.x);
+            b.x_scales = static_cast<const float*>(args.x);
+            b.x_sums   = static_cast<const float*>(args.x);
+            b.x_ld     = args.w.k;
+            b.x_group  = generic::w4a8_span<C>() * generic::w4a8_stride<C>();
             return launch_moe_r8_kernel<C, S, NT, St, true>(b, grid, 0, stream);
         }
     }
