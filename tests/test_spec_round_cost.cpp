@@ -342,7 +342,7 @@ int main() {
                 v.dram_bytes_per_s = 504e9;
                 v.seconds.assign(sp::kVerifyColumnRows, 0.0);
                 for (std::int32_t t = 1; t <= sp::kVerifyColumnRows; ++t) {
-                    v.seconds[t - 1] = 10e-3 + (t <= 8 ? 0.1e-3 * (t - 1)
+                    v.seconds[t - 1] = 10e-3 + (t <= 8    ? 0.1e-3 * (t - 1)
                                                 : t <= 16 ? 2e-3
                                                 : t <= 32 ? 3.5e-3
                                                           : 6e-3);
@@ -352,7 +352,8 @@ int main() {
                 const auto dense     = [&](std::int32_t r) {
                     return sp::verify_dense_cost(facts.target, r, k4070, v);
                 };
-                expect(v.covers(9) && v.covers(64) && !v.covers(65) && !sp::VerifyLinears{}.covers(9),
+                expect(v.covers(9) && v.covers(64) && !v.covers(65) &&
+                           !sp::VerifyLinears{}.covers(9),
                        "the curve covers 1..64 rows once its 1 and 8 are priced");
                 expect(near(dense(24) - dense(17), outside * 7, 1e-9 * dense(24)) &&
                            near(dense(32) - dense(24), outside * 8, 1e-9 * dense(32)),
@@ -361,12 +362,12 @@ int main() {
                             1e-9 * dense(9)),
                        "at 9 rows: 8 rows' small-T price, the linears' step, one row's rest");
                 const auto with = [&](std::int32_t streams, const char* label) {
-                    return sp::joint_round_cost(facts, sp::SpecConfig::parse(label), k4070, {}, 0, {},
-                                                streams, true, {}, &v);
+                    return sp::joint_round_cost(facts, sp::SpecConfig::parse(label), k4070, {}, 0,
+                                                {}, streams, true, {}, &v);
                 };
                 const auto without = [&](std::int32_t streams, const char* label) {
-                    return sp::joint_round_cost(facts, sp::SpecConfig::parse(label), k4070, {}, 0, {},
-                                                streams, true);
+                    return sp::joint_round_cost(facts, sp::SpecConfig::parse(label), k4070, {}, 0,
+                                                {}, streams, true);
                 };
                 expect(with(2, "mtp:3") && without(2, "mtp:3") &&
                            near(*with(2, "mtp:3"), *without(2, "mtp:3"), 1e-12),
@@ -375,8 +376,8 @@ int main() {
                 // third more rows in the tiles' price.
                 const double tiles_ratio = *without(8, "mtp:3") / *without(8, "mtp:2");
                 const double curve_ratio = *with(8, "mtp:3") / *with(8, "mtp:2");
-                expect(curve_ratio < tiles_ratio,
-                       "24 and 32 rows in one band: depth 3 at 8 streams dearer by less than the tiles say");
+                expect(curve_ratio < tiles_ratio, "24 and 32 rows in one band: depth 3 at 8 "
+                                                  "streams dearer by less than the tiles say");
             }
         }
         // Which cards' verify GEMMs run mma.sync's tiles (#795): sm_75 on. The Quadro GV100
