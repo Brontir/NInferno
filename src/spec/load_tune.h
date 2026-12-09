@@ -49,8 +49,16 @@ struct LoadCell {
     // graph counts: a plain cell's are its batched steps', a speculative cell's mix its rounds,
     // drafts and plain steps; steps run without a graph are in neither.
     std::uint64_t graph_kernels = 0, graph_launches = 0;
+    // tok/s of each corpus pass the cell pooled (spec-tune --load --passes; empty: one pass, kept
+    // before passes were recorded).
+    std::vector<double> passes;
 
     [[nodiscard]] double tok_s() const noexcept { return seconds > 0 ? tokens / seconds : 0.0; }
+
+    // (fastest - slowest) / mean of the passes; 0 with fewer than two.
+    [[nodiscard]] double spread() const noexcept;
+    // Pools one more pass of the same cell: its counts add up, its tok/s joins `passes`.
+    void add_pass(const LoadCell& pass);
 };
 
 // "plain" (0), "none" (the window: no bound), else the depth.
@@ -81,7 +89,8 @@ struct LoadCells {
                                              const nlohmann::json& expected);
 
 // The choice per concurrency over the cells measured there: the shallowest bound within `tolerance`
-// of the fastest, speculation only when it beats plain decode by `min_gain`. A concurrency without
+// of the fastest (spec-tune's default tolerance is 0: the fastest), speculation only when it beats
+// plain decode by `min_gain`. A concurrency without
 // plain decode, or without any speculative bound, measured is undecided: nothing to compare.
 //
 // The bound never deepens with load (#1514): a verify of more rows costs more per draft, so the
@@ -92,11 +101,15 @@ struct LoadCells {
 // least (plain decode counted at its min_gain handicap: tok/s x (1 + min_gain)); among equal sums
 // the shallower sequence, compared from the lowest concurrency. `preferred` keeps the
 // per-concurrency choices the rule replaced (empty when they were already monotone).
+// A concurrency whose fastest cell leads the next one (plain at its handicap) by no more than the
+// widest spread of passes among its cells is listed in `unclear`: its ranking is inside the
+// measured noise (never listed for one pass, whose noise is unknown).
 // Throws std::invalid_argument unless 0 <= tolerance < 1 and min_gain >= 0.
 struct LoadDecision {
     std::vector<LoadChoice> choices; // ascending concurrency
     std::vector<std::uint32_t> undecided;
-    std::vector<LoadChoice> preferred; // the non-monotone choices replaced, else empty
+    std::vector<LoadChoice> preferred;  // the non-monotone choices replaced, else empty
+    std::vector<std::uint32_t> unclear; // decided concurrencies ranked inside the noise
 };
 [[nodiscard]] LoadDecision decide_load(const std::vector<LoadCell>& cells,
                                        const std::vector<std::uint32_t>& concurrency,

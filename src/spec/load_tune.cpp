@@ -18,6 +18,31 @@ std::vector<LoadBound> load_cell_table(std::int32_t bound, std::int32_t window) 
     return {LoadBound{.lanes = 2, .depth = bound}};
 }
 
+double LoadCell::spread() const noexcept {
+    if (passes.size() < 2) { return 0.0; }
+    double low = passes.front(), high = passes.front(), sum = 0;
+    for (const double p : passes) {
+        low  = std::min(low, p);
+        high = std::max(high, p);
+        sum += p;
+    }
+    const double mean = sum / static_cast<double>(passes.size());
+    return mean > 0 ? (high - low) / mean : 0.0;
+}
+
+void LoadCell::add_pass(const LoadCell& pass) {
+    tokens += pass.tokens;
+    seconds += pass.seconds;
+    rounds += pass.rounds;
+    drafted += pass.drafted;
+    accepted += pass.accepted;
+    plain_steps += pass.plain_steps;
+    trips += pass.trips;
+    graph_kernels += pass.graph_kernels;
+    graph_launches += pass.graph_launches;
+    passes.push_back(pass.tok_s());
+}
+
 std::vector<std::uint32_t> measure_load_cells(
     std::vector<std::uint32_t> wanted,
     const std::function<std::vector<std::uint32_t>(std::uint32_t,
@@ -80,7 +105,8 @@ Json load_cells_json(const LoadCells& cells, const std::string& load,
                             {"plain_steps", cell.plain_steps},
                             {"trips", cell.trips},
                             {"graph_kernels", cell.graph_kernels},
-                            {"graph_launches", cell.graph_launches}});
+                            {"graph_launches", cell.graph_launches},
+                            {"passes", cell.passes}});
     }
     Json unheld = Json::array();
     for (const LoadCell& cell : cells.unheld) {
@@ -131,6 +157,7 @@ LoadCells load_cells_from_json(const Json& doc, const Json& expected) {
         cell.trips       = c.at("trips").get<std::uint64_t>();
         cell.graph_kernels  = c.at("graph_kernels").get<std::uint64_t>();
         cell.graph_launches = c.at("graph_launches").get<std::uint64_t>();
+        cell.passes         = c.value("passes", std::vector<double>{});
         if (!seen.insert({cell.concurrency, cell.bound}).second) {
             throw std::runtime_error("spec-tune --load: --resume has the cell C=" +
                                      std::to_string(cell.concurrency) + " bound " +
@@ -186,6 +213,17 @@ LoadDecision decide_load(const std::vector<LoadCell>& cells,
         out.choices.push_back({.concurrency = static_cast<std::int32_t>(c),
                                .depth       = static_cast<std::int32_t>(speculate ? best->bound
                                                                                   : 0U)});
+        // The ranking's noise: the fastest cell's lead over the next against the widest spread.
+        double first = 0, second = 0, noise = 0;
+        for (const std::uint32_t bound : ordered) {
+            if (const LoadCell* cell = find(c, bound)) {
+                const double score = bound == 0 ? cell->tok_s() * (1.0 + min_gain) : cell->tok_s();
+                second             = std::max(second, std::min(first, score));
+                first              = std::max(first, score);
+                noise              = std::max(noise, cell->spread());
+            }
+        }
+        if (noise > 0 && first > 0 && 1.0 - second / first <= noise) { out.unclear.push_back(c); }
     }
     const bool monotone =
         std::is_sorted(out.choices.begin(), out.choices.end(),

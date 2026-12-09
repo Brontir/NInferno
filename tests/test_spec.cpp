@@ -795,6 +795,48 @@ int test_load() {
         failures +=
             check(load_label(decided_load_table(fell, 7)) == "2:5,3:3" && !fell.preferred.empty(),
                   "decide_load: the monotone rule keeps a depth that falls with load");
+        // spec-tune's default tolerance 0, the #1511 cells at temperature 0, thinking off.
+        // Qwen3.5-9B Q4_K_M, dflash:7, RTX 3060: the fastest per C is 3, 2, 3 (2 leads 3 by 3 %
+        // at C=4, served 7.8 % slower there): monotone 3 at every load.
+        const std::vector<LoadCell> q9 = {
+            cell(2, 0, 102.9), cell(2, 1, 158.2), cell(2, 2, 180.2), cell(2, 3, 193.9),
+            cell(2, 4, 169.0), cell(2, 5, 171.7), cell(2, 7, 175.6), cell(4, 0, 189.8),
+            cell(4, 1, 229.2), cell(4, 2, 262.5), cell(4, 3, 254.3), cell(4, 4, 247.1),
+            cell(4, 5, 251.8), cell(4, 7, 258.2), cell(8, 0, 317.3), cell(8, 1, 310.5),
+            cell(8, 2, 367.6), cell(8, 3, 380.8), cell(8, 4, 332.1), cell(8, 5, 331.2),
+            cell(8, 7, 334.2),
+        };
+        const LoadDecision q9d = decide_load(q9, {2, 4, 8}, {0, 1, 2, 3, 4, 5, 7}, 0.0, 0.03);
+        failures += check(load_label(decided_load_table(q9d, 7)) == "2:3" &&
+                              q9d.preferred.size() == 3 && q9d.preferred[1].depth == 2,
+                          "decide_load: the fastest per load made monotone (9B, RTX 3060)");
+        // Qwen3.8-27B UD-IQ2_XXS, dflash2:7, RTX 2080 Ti: bound 1 within 0.7 % of 3 at C=2 and
+        // 1.1 % at C=4. The 3 % tolerance takes 1 (served 10-13 % slower), the fastest is 3.
+        const std::vector<LoadCell> iq2 = {
+            cell(2, 0, 73.8),  cell(2, 1, 84.0),  cell(2, 2, 78.6),  cell(2, 3, 84.6),
+            cell(2, 4, 74.9),  cell(2, 5, 76.4),  cell(2, 7, 78.8),  cell(4, 0, 102.9),
+            cell(4, 1, 114.4), cell(4, 2, 104.0), cell(4, 3, 115.7), cell(4, 4, 93.9),
+            cell(4, 5, 94.5),  cell(4, 7, 107.9),
+        };
+        const std::vector<std::uint32_t> all_bounds = {0, 1, 2, 3, 4, 5, 7};
+        failures += check(load_label(decided_load_table(
+                              decide_load(iq2, {2, 4}, all_bounds, 0.0, 0.03), 7)) == "2:3" &&
+                              load_label(decided_load_table(
+                                  decide_load(iq2, {2, 4}, all_bounds, 0.03, 0.03), 7)) == "2:1",
+                          "decide_load: tolerance 0 takes the fastest bound, not a shallower one");
+        // The noise of passes: bound 3 measured twice (100 and 110 tok/s, spread 9.5 %) leads 5 by
+        // under 1 %: unclear. One pass each: the noise is unknown, nothing is flagged.
+        LoadCell twice{.concurrency = 2, .bound = 3};
+        twice.add_pass(cell(2, 3, 100));
+        twice.add_pass(cell(2, 3, 110));
+        const std::vector<LoadCell> passes = {cell(2, 0, 50), twice, cell(2, 5, 104)};
+        const LoadDecision noisy_rank      = decide_load(passes, {2}, {0, 3, 5}, 0.0, 0.03);
+        failures += check(twice.tokens == 2000 && twice.passes.size() == 2 &&
+                              std::abs(twice.spread() - 10.0 / 105.0) < 1e-9 &&
+                              noisy_rank.choices.size() == 1 && noisy_rank.choices[0].depth == 3 &&
+                              noisy_rank.unclear == std::vector<std::uint32_t>{2} &&
+                              decision.unclear.empty(),
+                          "decide_load: a lead inside the spread of passes is flagged unclear");
         failures += check(rejects([&] { (void)decide_load(measured, {2}, {0, 3}, -0.1, 0.03); }) &&
                               rejects([&] { (void)decide_load(measured, {2}, {0, 3}, 0.03, -1); }),
                           "decide_load refuses a negative tolerance or gain");
