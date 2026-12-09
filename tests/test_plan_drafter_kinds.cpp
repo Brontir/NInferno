@@ -48,6 +48,10 @@ std::optional<pr::choice::DrafterOption> mtp_option_of(const pr::DrafterAxis& ax
     return std::nullopt;
 }
 
+// On an RTX 5070 (12 GB, gb205): no profile of this model was published for its class and its
+// memory is below the sibling's 16 GB lab card, so the sibling's MTP tune answers there (on a
+// larger card with its own measured DFlash2 profile, such as the RTX 4090, that profile serves
+// since #1508: test_measured_class_profile_over_sibling).
 void test_every_kind_carried() {
     pr::PlanSourceFacts facts;
     facts.model.model_type        = "qwen3_5_text";
@@ -58,7 +62,7 @@ void test_every_kind_carried() {
     facts.shape.vocab_size        = 248320;
     facts.shape.builtin_mtp       = true;
     const spec::GpuKey gpu = pr::gpu_key_of(
-        pr::plan_device_of_stats("NVIDIA GeForce RTX 4090", 24ULL << 30, 8, 9, false, 0x2684, 128));
+        pr::plan_device_of_stats("NVIDIA GeForce RTX 5070", 12ULL << 30, 12, 0, false, 0x2F04, 48));
     const pr::SpeculationSubject subject = pr::planned_subject(
         pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
                           .facts         = facts,
@@ -443,8 +447,10 @@ void test_head_resolution() {
               std::string(board) + ": a DFlash2 server takes the MTP head's measurements from the "
                                    "model's sibling pair, priced on the card's facts where it has "
                                    "them");
-        check(&pr::head_priced_profile(subject) == &subject.resolved->profile,
-              std::string(board) + ": a subject that measured MTP prices the head from its own");
+        // The root resolves the class's measured DFlash2 profile since #1508 (the sibling measured
+        // MTP alone): its head is priced from the same MTP measurement, kept as another kind.
+        check(measures_mtp(pr::head_priced_profile(subject)),
+              std::string(board) + ": the root's head priced from the model's MTP measurement");
 
         // The head fallback's load table (fit_fallbacks' Head step, and the pool rule's head)
         // follows the profile that prices it (#777): where the facts price the card's rounds they
@@ -799,9 +805,11 @@ void test_volta_measured_tables() {
         };
 
         const std::vector<Case> cases = {
-            // The sibling pair's MTP layers (no proposal head, as the GGUF's artifact serves them):
-            // depth 3 at two streams, 1 at three and four, plain from five.
-            {"Qwen3.8-27B", qwen27b_on(board), "2:3,3:1,5:0"},
+            // The class's own measured DFlash2 profile (dflash2:5, 1.61x plain on a V100) since
+            // #1508, not the RTX 5070 Ti sibling that measured MTP alone (its DFlash2 out of memory
+            // on 16 GB; the gv100 MTP profile is that tune's choices without speeds): depth 2 at
+            // two streams, plain from three.
+            {"Qwen3.8-27B", qwen27b_on(board), "2:2,3:0"},
             // The registry pair's dflash:7 (its GV100 tune, the class's profile's template).
             {"Qwen3.5-9B Q4_K_M",
              on("unsloth/Qwen3.5-9B-GGUF", q9, "Q4_K_M",
