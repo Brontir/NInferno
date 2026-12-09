@@ -160,7 +160,8 @@ void refuse_unrun_kv_at_start(const std::filesystem::path& artifact, KvCacheStor
 // std::invalid_argument with spec_refusal's words when the model does not run it, before any
 // weight loads (#1473: --spec dflash2 --lm-head-draft on a head that serves MTP only died at load
 // on an internal tensor name).
-void refuse_unrun_spec_at_start(const std::filesystem::path& artifact, const SpeculativeOptions& given);
+void refuse_unrun_spec_at_start(const std::filesystem::path& artifact,
+                                const SpeculativeOptions& given);
 
 // What a start refuses of the pins (inputs.pins: --activations, --kv-dtype) and of an explicit
 // --spec for this model: {code, words}, code "" when it runs them. Codes: spec_not_run,

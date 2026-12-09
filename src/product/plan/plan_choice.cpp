@@ -875,7 +875,8 @@ std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask
     return "";
 }
 
-void refuse_unrun_spec_at_start(const std::filesystem::path& artifact, const SpeculativeOptions& given) {
+void refuse_unrun_spec_at_start(const std::filesystem::path& artifact,
+                                const SpeculativeOptions& given) {
     SpeculationAsk ask;
     ask.automatic         = false;
     ask.given             = given;

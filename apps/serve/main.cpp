@@ -434,7 +434,8 @@ int main(int argc, char** argv) {
         // proposal head --lm-head-draft names): refused the same way (product::spec_refusal).
         if (!options.speculation_from_profile &&
             options.speculative.backend != ninferno::SpeculativeBackend::None) {
-            ninferno::product::refuse_unrun_spec_at_start(options.artifact_path, options.speculative);
+            ninferno::product::refuse_unrun_spec_at_start(options.artifact_path,
+                                                          options.speculative);
         }
         // The axes the user left to the engine (--kv-dtype auto, no --activations, no
         // --state-dtype): the configuration choice for this artifact on this GPU
