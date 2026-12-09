@@ -194,6 +194,7 @@ struct RequestSpeculationPlan {
     std::uint32_t draft_depth = 0;
     double acceptance_floor   = 0.0;
     std::vector<SpeculationStep> step_down; // shallower depths a watchdog trip moves it to
+    bool caps_drafts = false;               // RequestSpeculation::caps_drafts
 };
 
 struct RequestBasePlanImpl {
@@ -476,10 +477,12 @@ struct RequestControl {
     // 0 turned it plain). A plain request's
     // drafter state (MTP KV, DFlash context) stops where it stopped speculating, so it never
     // speculates again and its endpoint is not catalogued for reuse. step_down: the shallower
-    // depths still ahead of a trip, deepest first (the depth only sizes a round's launch window;
-    // every row drafts at the launch's width, so a row changes depth between rounds freely).
+    // depths still ahead of a trip, deepest first (the depth sizes a round's launch window; a row
+    // drafts at the launch's width unless caps_drafts, RequestSpeculation::caps_drafts, holds it
+    // at its depth, so a row changes depth between rounds freely).
     std::uint32_t draft_depth = 0;
     std::vector<SpeculationStep> step_down;
+    bool caps_drafts          = false;
     bool plain                = false;
     // A load bound of 0 turned it plain in a step at least the bound's lanes wide (drafting or
     // watchdog-stopped): while it decodes, a request that joins it decodes plainly as well (not

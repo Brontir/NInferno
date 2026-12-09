@@ -739,6 +739,15 @@ struct RequestSpeculation {
     std::uint32_t draft_tokens = 0;
     double acceptance_floor    = 0.0;
     std::vector<SpeculationStep> step_down; // as SpeculativeOptions::step_down, below draft_tokens
+    // The depth caps the request's drafts in every round (the server's ninferno.draft_tokens, a
+    // depth the client named): in a launch wider than it (a batch with a deeper request, or a
+    // depth the engine captured no window of its own for) it still drafts at most its depth (after
+    // a step-down, that step's), so the depth it reports is the depth that ran. False (a depth the
+    // server chose for it): such a round drafts at the launch's width, whose columns are verified
+    // anyway (SpeculativeStats::wide_rounds). Such a request takes no MTP copy round either (a copy
+    // verifies up to ngram_draft_tokens tokens). Not a load bound (SpeculationLoad), which caps
+    // the launch's depth for every row of a busy step (SpeculativeStats::capped_rounds).
+    bool caps_drafts = false;
 };
 
 struct ExecutionOptions {
@@ -1431,8 +1440,10 @@ struct SpeculativeStats {
     bool enabled                  = false;
     std::uint32_t draft_window    = 0; // the request's draft depth
     // Rounds this request verified in a launch wider than its depth (a batch with a deeper
-    // request). The row then drafts at the launch's width (its columns are verified anyway), so
-    // accepted_per_position may grow past draft_window.
+    // request, or a depth the engine captured no window of its own for). The row then drafts at
+    // the launch's width (its columns are verified anyway), so accepted_per_position may grow past
+    // draft_window; a request whose depth caps its drafts (RequestSpeculation::caps_drafts) drafts
+    // at most its depth.
     std::uint64_t wide_rounds     = 0;
     // Rounds whose DFlash drafter computed only the anchor and its drafts, not its whole block
     // (DFlashDraftWidth::Drafts, SpeculativeOptions::draft_width).
@@ -1448,7 +1459,9 @@ struct SpeculativeStats {
     std::uint64_t constraint_fallback_steps = 0;
     std::vector<std::uint64_t> accepted_per_position;
     // Rounds this request verified below its depth because the step's load bound capped it
-    // (SpeculativeOptions::load); they do not feed its watchdog.
+    // (SpeculativeOptions::load); they do not feed its watchdog. A request's own named depth
+    // (RequestSpeculation::caps_drafts) caps its drafts at that depth instead and counts no
+    // capped round: its rounds are at its depth.
     std::uint64_t capped_rounds = 0;
     // Rounds this request verified a copy proposal in (SpeculativeOptions::ngram_draft_tokens), and
     // the drafts they accepted; both are also counted in rounds and accepted_tokens.

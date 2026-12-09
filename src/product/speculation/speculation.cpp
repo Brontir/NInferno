@@ -1380,6 +1380,28 @@ RequestSpeculation request_speculation_at(const spec::SpeculationMenu& menu, std
     return out;
 }
 
+RequestSpeculation named_request_speculation(const spec::SpeculationMenu* menu,
+                                             const SpeculativeOptions& engine,
+                                             std::uint32_t depth) {
+    RequestSpeculation out = menu != nullptr
+                                 ? request_speculation_at(*menu, depth, engine.acceptance_floor)
+                                 : RequestSpeculation{.draft_tokens     = depth,
+                                                      .acceptance_floor = engine.acceptance_floor};
+    if (menu == nullptr) {
+        // An explicit --spec: its own step-down depths below the request's, as the default path's
+        // (the Engine's SpeculativeOptions::step_down).
+        for (const SpeculationStep& step : engine.step_down) {
+            if (step.draft_tokens < depth) { out.step_down.push_back(step); }
+        }
+    }
+    if (depth == 0) {
+        out.acceptance_floor = 0.0;
+        out.step_down.clear();
+    }
+    out.caps_drafts = true;
+    return out;
+}
+
 std::uint32_t speculative_window(const SpeculativeOptions& options) noexcept {
     if (options.backend == SpeculativeBackend::None) { return 0; }
     std::uint32_t window = options.draft_tokens;

@@ -1,3 +1,4 @@
+#include "product/speculation/speculation.h"
 #include "serve/generation_service.h"
 #include "serve/openai_chat.h"
 #include "serve/openai_common.h"
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -1359,6 +1361,36 @@ int test_reasoning_and_extensions() {
         body["ninferno"] = Json{{"draft_tokens", depth}};
         failures += check(parse(body).generation.draft_tokens == static_cast<std::uint32_t>(depth),
                           "ninferno.draft_tokens " + std::to_string(depth) + " is the request's depth");
+    }
+    // The depth a request names is the speculation the server hands the Engine for it
+    // (GenerationService::choose_speculation): that depth, capping its drafts in every round, so a
+    // wider launch does not draft past it (#1503); an explicit --spec's step-down depths below it.
+    {
+        ninferno::SpeculativeOptions engine;
+        engine.backend          = ninferno::SpeculativeBackend::DFlash;
+        engine.draft_tokens     = 7;
+        engine.acceptance_floor = 1.5;
+        engine.step_down        = {{.draft_tokens = 3, .acceptance_floor = 1.3},
+                                   {.draft_tokens = 1, .acceptance_floor = 1.1}};
+        for (const int depth : {1, 3, 7}) {
+            body["ninferno"]                         = Json{{"draft_tokens", depth}};
+            const std::optional<std::uint32_t> named = parse(body).generation.draft_tokens;
+            const ninferno::RequestSpeculation speculation =
+                ninferno::product::named_request_speculation(nullptr, engine, named.value_or(0));
+            const std::string what = "ninferno.draft_tokens " + std::to_string(depth);
+            failures += check(speculation.draft_tokens == static_cast<std::uint32_t>(depth),
+                              what + " runs at that depth");
+            failures += check(speculation.caps_drafts, what + " caps its drafts at that depth");
+            failures += check(speculation.acceptance_floor == 1.5, what + " keeps the floor");
+            bool below = true;
+            for (const ninferno::SpeculationStep& step : speculation.step_down) {
+                below = below && step.draft_tokens < static_cast<std::uint32_t>(depth);
+            }
+            failures += check(below && speculation.step_down.size() == (depth == 7   ? 2U
+                                                                        : depth == 3 ? 1U
+                                                                                     : 0U),
+                              what + " steps down only below its depth");
+        }
     }
     body["ninferno"] = Json{{"draft_tokens", nullptr}};
     failures += check(!parse(body).generation.draft_tokens, "a null draft_tokens names no depth");
