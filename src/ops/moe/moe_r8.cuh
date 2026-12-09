@@ -172,7 +172,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     extern __shared__ __align__(16) unsigned char moe_r8_shared[];
 
     // GemmArgs::pdl: the plan and the activation come from the producer.
-    const bool early = St == Stage::Down && (a.lab_hack & 2) != 0;
+    const bool early  = St == Stage::Down && (a.lab_hack & 2) != 0;
     const bool xfirst = St == Stage::Down && (a.lab_hack & 4) != 0;
     const bool l2pre  = St == Stage::Down && (a.lab_hack & 8) != 0;
     if (!early && !l2pre) {
