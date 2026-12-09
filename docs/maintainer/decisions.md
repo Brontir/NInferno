@@ -4013,7 +4013,8 @@ the fixed arms 12 prompts x 256 tokens, temperature 0, thinking off, two passes)
 - The depth never rises with load: a verify of more rows costs more per draft. Choices that rise
   are replaced by the non-increasing sequence of measured bounds with the least summed shortfall
   beyond the tolerance (plain at its min_gain handicap), ties to the shallower; the tune names the
-  replaced choices.
+  replaced choices. (Revised below for #1521: at an unclear load the spread is a tolerance, and
+  ties go to the fewest depth changes first.)
 
 **Effect.** Replayed on the #1511 cells measured at temperature 0, every table is within 0.3 % of
 the best fixed configuration at C=2/4/8 where a fixed arm ran its depth (9B/3060 2:3,3:2,5:3 ->
@@ -4031,3 +4032,13 @@ tune's own cells (temperature 1, one pass) the new rule also gives 2:3.
 each card. A tune without the lab manifest measures the registry's speculation by the artifact's
 shape, which may not be what a start serves (#1511: dflash2:7 on the 5070 Ti, whose start serves
 mtp:3+head or plain).
+
+**Revised (#1521, 09.12, served exam).** A step down on noise lost: on an RTX 3060 (Qwen3.5-9B
+Q4_K_M, dflash:7, two passes) the tune flagged C=4 and C=8 unclear (bound 2 led 3 by 0.5 % at C=8,
+inside the spread) and published 2:3,5:2; served (short chats, ABBA) depth 3 ran 7 % faster at C=8
+(399.2 against 373.2 tok/s), regret 6.5 % against the law's 3.8 %. Now, at an unclear load, a cell
+within the widest spread of passes there costs nothing, and among equal sums the sequence with the
+fewest depth changes wins (then the shallower). The rule also runs where the per-load choices are
+already monotone but a load is unclear. Those 3060 cells give 2:3, the best served arm at C=2, 4
+and 8; the earlier cases (the 3090's noisy cells, the falling-depth case, #1511's 9B cells, the
+2080 Ti's IQ2_XXS cells) keep their tables.
