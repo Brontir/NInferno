@@ -512,16 +512,30 @@ const Json* own_class_published(const Json& profiles, const GpuKey& gpu, std::st
     return published;
 }
 
-// Whether a pair choice gives way to the published profile (#1508): a preliminary one (another
-// quantization's measurement, a sibling, or the group's prior) is an estimate from other weights,
-// mostly on another card; a profile published for this GPU's own class was measured on this card's
-// class with this model, so it is served instead. The target's own pair (PairStep::Own, these very
-// weights) keeps its place before any published profile.
+// Whether a pair choice gives way to the published profile (#1508). A preliminary choice (a
+// sibling quantization's tune, mostly on another card, or the group's prior) speaks only for the
+// drafters it measured: where the profile published for this GPU's own class (measured with this
+// model on this card's class) drafts with a drafter the pair measured nothing of (the RTX 5070 Ti
+// sibling of the Qwen3.8-27B GGUF tuned MTP alone, its DFlash2 out of memory), that profile is
+// served, and the pair's own kinds stay weighed beside it (resolve_other_kinds). A pair that
+// measured the same drafter keeps its place; the target's own pair (PairStep::Own, these very
+// weights) always does.
 bool gives_way(const PairChoice& choice, const Json& profiles, const GpuKey& gpu,
                std::string_view repo, const std::vector<std::string>& available,
                std::string_view quant) {
-    return choice.step != PairStep::Own &&
-           own_class_published(profiles, gpu, repo, available, quant) != nullptr;
+    if (choice.step == PairStep::Own) { return false; }
+    const auto* published = own_class_published(profiles, gpu, repo, available, quant);
+    if (published == nullptr) { return false; }
+    std::set<Mode> measured = drafting_modes(choice.profile);
+    for (const auto& m : choice.profile.measurements) {
+        if (m.config.enabled()) { measured.insert(m.config.mode); }
+    }
+    try {
+        for (const Mode mode : drafting_modes(profile_from_published(*published))) {
+            if (!measured.contains(mode)) { return true; }
+        }
+    } catch (const std::exception&) {}
+    return false;
 }
 
 // The kinds `manifest` carries that `out.profile` does not draft with, each resolved alone into
