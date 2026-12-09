@@ -2687,6 +2687,27 @@ void test_spec_not_run() {
               !pr::spec_refusal(gemma, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
               !pr::spec_refusal(gptoss, with_head(SpeculativeBackend::DFlash, 7)).empty(),
           "the proposal head is judged as the start judges it");
+    // An artifact whose proposal head serves MTP and DFlash only (the converter's default head;
+    // #1473): --spec dflash2 --lm-head-draft is refused naming what the head serves, never left
+    // to the load's missing Use; MTP with the head still runs, DFlash2 without it too. A head not
+    // read (no proposal bytes: a hub plan before its conversion) is not judged.
+    pr::PlanSourceFacts headed       = qwen;
+    headed.model.proposal_bytes      = 64ULL << 20;
+    headed.model.proposal_serves_mtp = headed.model.proposal_serves_dflash = true;
+    const std::string dflash2_head =
+        pr::spec_refusal(headed, with_head(SpeculativeBackend::DFlash2, 3));
+    check(
+        dflash2_head.find("--lm-head-draft is not available with --spec dflash2") !=
+                std::string::npos &&
+            dflash2_head.find("serves mtp, dflash") != std::string::npos &&
+            pr::spec_refusal(headed, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
+            pr::spec_refusal(headed, ask(SpeculativeBackend::DFlash2, 3)).empty() &&
+            pr::spec_refusal(qwen, with_head(SpeculativeBackend::DFlash2, 3)).empty(),
+        "--lm-head-draft with a drafter the artifact's proposal head does not serve is refused (" +
+            dflash2_head + ")");
+    headed.model.proposal_serves_dflash2 = true;
+    check(pr::spec_refusal(headed, with_head(SpeculativeBackend::DFlash2, 3)).empty(),
+          "a proposal head that serves DFlash2 runs it with --lm-head-draft");
     pr::SpeculationAsk deeper         = ask(SpeculativeBackend::Mtp, 3);
     deeper.given.request_draft_tokens = {7};
     check(!pr::spec_refusal(qwen, deeper).empty(), "a per-request depth is judged too");

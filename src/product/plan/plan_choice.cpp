@@ -848,7 +848,40 @@ std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask
                " is deeper than this model's Engine family runs (" + name + " up to " +
                std::to_string(deepest) + " draft tokens)";
     }
+    // --lm-head-draft with a drafter the artifact's proposal head does not serve (#1473): the
+    // head binds a Use on that drafter's final hidden state, absent from a converted artifact
+    // whose head serves others (the converter's default head serves MTP and DFlash, never
+    // DFlash2), so the load would fail on the missing Use. Refused here, naming what runs. Only
+    // where the artifact's head is read (proposal_bytes): a hub plan before its conversion
+    // carries none and is judged at the start.
+    if (given.proposal_head == ProposalHead::Optimized && facts.model.proposal_bytes > 0) {
+        const runtime::PlanModelFacts& m = facts.model;
+        const bool serves                = mode == spec::Mode::Mtp      ? m.proposal_serves_mtp
+                                           : mode == spec::Mode::DFlash ? m.proposal_serves_dflash
+                                                                        : m.proposal_serves_dflash2;
+        if (!serves) {
+            std::string served;
+            for (const auto& [on, kind] : {std::pair{m.proposal_serves_mtp, "mtp"},
+                                           std::pair{m.proposal_serves_dflash, "dflash"},
+                                           std::pair{m.proposal_serves_dflash2, "dflash2"}}) {
+                if (on) { served += (served.empty() ? "" : ", ") + std::string(kind); }
+            }
+            return "--lm-head-draft is not available with --spec " + name +
+                   " for this artifact: its proposal head serves " +
+                   (served.empty() ? std::string("no drafter") : served) + " (--spec " + name +
+                   " without --lm-head-draft runs)";
+        }
+    }
     return "";
+}
+
+void refuse_unrun_spec_at_start(const std::filesystem::path& artifact,
+                                const SpeculativeOptions& given) {
+    SpeculationAsk ask;
+    ask.automatic         = false;
+    ask.given             = given;
+    const std::string why = spec_refusal(plan_facts_of_artifact(artifact), ask);
+    if (!why.empty()) { throw std::invalid_argument(why); }
 }
 
 PinRefusal pin_refusal(const PlanSourceFacts& facts, const DryRunInputs& inputs) {

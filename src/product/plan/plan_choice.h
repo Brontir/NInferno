@@ -156,6 +156,12 @@ void refuse_unrun_kv_at_start(const std::filesystem::path& artifact, KvCacheStor
 // or the model type is unread): a backend or depth its Engine family does not run
 // (spec::engine_support, which every family's validate_options is held to; Inkling 2 runs none).
 [[nodiscard]] std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask);
+// A start of `artifact` with an explicit --spec (`given`, as the user gave it): throws
+// std::invalid_argument with spec_refusal's words when the model does not run it, before any
+// weight loads (#1473: --spec dflash2 --lm-head-draft on a head that serves MTP only died at load
+// on an internal tensor name).
+void refuse_unrun_spec_at_start(const std::filesystem::path& artifact,
+                                const SpeculativeOptions& given);
 
 // What a start refuses of the pins (inputs.pins: --activations, --kv-dtype) and of an explicit
 // --spec for this model: {code, words}, code "" when it runs them. Codes: spec_not_run,
