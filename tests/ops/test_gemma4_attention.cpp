@@ -670,10 +670,33 @@ int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts) {
     return differ != 0 ? 1 : 0;
 }
 
+// Whether this build runs the wide prefill tile for a call (BF16 planes) under `slices`: a build
+// whose shared memory does not hold it (Volta, Turing) runs the narrow tile under every override.
+bool wide_tile_runs(const CallSpec& spec, ops::detail::Gemma4PrefillSlices slices) {
+    ops::detail::gemma4_attention_set_prefill_slices(slices);
+    const Geometry& g = *spec.geometry;
+    const bool wide = ops::detail::gemma4_attention_prefill_wide(g.head_dim, g.q_heads, g.kv_heads,
+                                                                 g.window, spec.tokens, false);
+    ops::detail::gemma4_attention_set_prefill_slices(ops::detail::Gemma4PrefillSlices::Auto);
+    return wide;
+}
+
 // The prefill tile of a 512-wide group-8 or group-16 layer (32 rows on 128-column warp slices, or
 // 64 rows on 256-column slices, per device and T) must not change a byte: the same call under each.
+// Where the build runs the narrow tile under both overrides, the comparison is skipped and says so.
 int run_slice_width_invariance(const CallSpec& spec) {
-    const Logical data    = make_logical(spec);
+    const Logical data = make_logical(spec);
+    if (wide_tile_runs(spec, ops::detail::Gemma4PrefillSlices::Narrow)) {
+        std::printf("  %-50s narrow vs wide slices: the Narrow override runs the wide tile  FAIL\n",
+                    describe(data).c_str());
+        return 1;
+    }
+    if (!wide_tile_runs(spec, ops::detail::Gemma4PrefillSlices::Wide)) {
+        std::printf("  %-50s narrow vs wide slices: skipped (no wide tile for this call in this "
+                    "build)\n",
+                    describe(data).c_str());
+        return 0;
+    }
     const Storage storage = make_storage(data);
     Device dev(data);
     const auto output = [&](ops::detail::Gemma4PrefillSlices slices) {
@@ -913,6 +936,11 @@ int main() {
                     "narrow vs wide: bytes)\n");
         {
             using ops::detail::Gemma4PrefillSlices;
+            // Where the build holds no wide tile, the forced calls run the narrow one: say which.
+            std::printf("  wide tile forced: %s in this build\n",
+                        wide_tile_runs({&kFull12, 1100, 2560}, Gemma4PrefillSlices::Wide)
+                            ? "runs"
+                            : "absent (the calls below run the narrow tile)");
             ops::detail::gemma4_attention_set_prefill_slices(Gemma4PrefillSlices::Wide);
             failures += run_call({&kFull31, 1100, 2560, 0, 0, 0, 1.0F, -1, seed++});
             failures += run_call({&kFull26, 300, 0, 0, 0, 0, 0.125F, -1, seed++});

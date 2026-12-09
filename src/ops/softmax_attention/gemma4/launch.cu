@@ -64,7 +64,10 @@ struct PrefillConfig<512> {
 // op bench T 1024, time against the 32-row tile, RTX 4070 Ti SUPER 0.90 / 0.88 / 0.88 at base
 // 0 / 16K / 30K; RTX 3090 0.98 / 1.00 / 1.02. The wide tile does the same work in 0.88x the SM
 // time on both (ncu, RTX 3090: 24.1M vs 27.5M SM-active cycles), but its 257 CTAs are 3.13 waves on
-// the 3090's 82 SMs (the 4th 13 % full) against 3.89 on the 4070 Ti SUPER's 66.
+// the 3090's 82 SMs (the 4th 13 % full) against 3.89 on the 4070 Ti SUPER's 66 (ncu there: 0.88x
+// the narrow tile's time on BF16 planes, 0.80x on FP8 codes; both tiles 1 CTA an SM, no spills).
+// Full layers alone (window 0): the bytes were compared there only, and no shipped D=512 layer
+// slides.
 template <int G>
 using WideGemma4GeometryOf = Gemma4Geometry<512, G, 256>;
 template <class Geo>
@@ -172,22 +175,34 @@ inline constexpr int kPrefillBc = prefill_bc<Geo, WR, Bc, WithFp8, Arch>();
 // Nor where the narrow tile runs Volta's m8n8k4 (Gemma4Tile::Volta) and the wide one cannot (its
 // 256-column accumulators do not fit the planes for the output conversion): the two would sum in
 // other orders, and a call's bytes would follow its width.
-// Of the tile `Arch`'s build compiles (#1112: a plan prices a substituted board's own).
-template <int Arch>
+// Of the tile `Arch`'s build compiles (#1112: a plan prices a substituted board's own), per group:
+// the wide and the narrow tile of the group the call has (8 or 16; their planes are the same size,
+// the score exchange too, so the two groups fit alike today, but each is checked as itself).
+template <int Arch, int G = 8>
 inline constexpr bool kWidePrefillFitsOf =
-    Gemma4Tile<WideGemma4Geometry, kWidePrefillWR, PrefillConfig<512>::Bc, false, Arch>::Volta ==
-        Gemma4Tile<Gemma4Geometry<512, 8>, PrefillConfig<512>::WR, PrefillConfig<512>::Bc, false,
-                   Arch>::Volta &&
-    kFittingBc<WideGemma4Geometry, kWidePrefillWR, PrefillConfig<512>::Bc, false, Arch> ==
+    Gemma4Tile<WideGemma4GeometryOf<G>, kWidePrefillWR, PrefillConfig<512>::Bc, false,
+               Arch>::Volta == Gemma4Tile<Gemma4Geometry<512, G>, PrefillConfig<512>::WR,
+                                          PrefillConfig<512>::Bc, false, Arch>::Volta &&
+    kFittingBc<WideGemma4GeometryOf<G>, kWidePrefillWR, PrefillConfig<512>::Bc, false, Arch> ==
         PrefillConfig<512>::Bc &&
-    kFittingBc<Gemma4Geometry<512, 8>, PrefillConfig<512>::WR, PrefillConfig<512>::Bc, true,
+    kFittingBc<Gemma4Geometry<512, G>, PrefillConfig<512>::WR, PrefillConfig<512>::Bc, true,
                Arch> == PrefillConfig<512>::Bc;
 inline constexpr bool kWidePrefillFits = kWidePrefillFitsOf<kGemma4BuildArch>;
+static_assert(kWidePrefillFitsOf<70, 16> == kWidePrefillFitsOf<70, 8> &&
+                  kWidePrefillFitsOf<75, 16> == kWidePrefillFitsOf<75, 8> &&
+                  kWidePrefillFitsOf<80, 16> == kWidePrefillFitsOf<80, 8> &&
+                  kWidePrefillFitsOf<86, 16> == kWidePrefillFitsOf<86, 8> &&
+                  kWidePrefillFitsOf<89, 16> == kWidePrefillFitsOf<89, 8> &&
+                  kWidePrefillFitsOf<90, 16> == kWidePrefillFitsOf<90, 8> &&
+                  kWidePrefillFitsOf<100, 16> == kWidePrefillFitsOf<100, 8> &&
+                  kWidePrefillFitsOf<120, 16> == kWidePrefillFitsOf<120, 8>,
+              "the wide tile of group 16 fits where group 8's does (#1494 measured it there)");
 
-template <int Arch = kGemma4BuildArch>
-bool wide_prefill(std::int32_t tokens, bool fp8) {
+// Whether a call of `tokens` rows of a full layer (window 0) takes the wide tile of group G.
+template <int Arch = kGemma4BuildArch, int G = 8>
+bool wide_prefill(std::int32_t tokens, std::int32_t window, bool fp8) {
     constexpr bool kFp8Hardware = gemma4_arch_facts(Arch).fp8_hardware;
-    if (!kWidePrefillFitsOf<Arch>) return false;
+    if (!kWidePrefillFitsOf<Arch, G> || window != 0) return false;
     switch (g_prefill_slices.load(std::memory_order_relaxed)) {
     case Gemma4PrefillSlices::Narrow:
         return false;
@@ -541,11 +556,11 @@ namespace {
 // (this build's for a launch; a substituted board's own for the plan's bytes, #1112).
 template <int Arch = kGemma4BuildArch, class Body>
 void with_prefill_tile(std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
-                       std::int32_t tokens, bool fp8, Body&& body) {
+                       std::int32_t window, std::int32_t tokens, bool fp8, Body&& body) {
     with_geometry(head_dim, q_heads, kv_heads, [&]<class Geo>() {
         if constexpr (kWideGroup<Geo>) {
             using Wide = WideGemma4GeometryOf<Geo::G>;
-            if (wide_prefill<Arch>(tokens, fp8)) {
+            if (wide_prefill<Arch, Geo::G>(tokens, window, fp8)) {
                 if constexpr (gemma4_arch_facts(Arch).fp8_hardware) {
                     if (fp8) {
                         body.template operator()<Geo, Wide, kWidePrefillWR, false>();
@@ -652,7 +667,7 @@ std::size_t gemma4_attention_chain_bytes(std::int32_t head_dim, std::int32_t q_h
     // its release build's tile fits, never this build's.
     std::size_t bytes = 0;
     with_tile_arch([&]<int Arch>(std::string_view) {
-        with_prefill_tile<Arch>(head_dim, q_heads, kv_heads, tokens, fp8,
+        with_prefill_tile<Arch>(head_dim, q_heads, kv_heads, window, tokens, fp8,
                                 [&]<class Geo, class TileGeo, int WR, bool Bf16Only>() {
                                     bytes = chain_plan<Geo, TileGeo, WR, Bf16Only, Arch>(
                                                 q_heads / kv_heads, kv_heads, window, block, tokens)
@@ -660,6 +675,17 @@ std::size_t gemma4_attention_chain_bytes(std::int32_t head_dim, std::int32_t q_h
                                 });
     });
     return bytes;
+}
+
+bool gemma4_attention_prefill_wide(std::int32_t head_dim, std::int32_t q_heads,
+                                   std::int32_t kv_heads, std::int32_t window, std::int32_t tokens,
+                                   bool fp8) {
+    bool wide = false;
+    with_prefill_tile(head_dim, q_heads, kv_heads, window, tokens, fp8,
+                      [&]<class Geo, class TileGeo, int WR, bool Bf16Only>() {
+                          wide = !std::is_same_v<Geo, TileGeo>;
+                      });
+    return wide;
 }
 
 bool gemma4_tile_arch_known(std::string_view label) {
@@ -687,7 +713,7 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
     const Gemma4AttentionArgs args = make_args(launch);
     const bool fp8                 = args.k_scale != nullptr;
     with_prefill_tile(
-        launch.q.ne[0], launch.q.ne[1], args.kv_heads, args.tokens, fp8,
+        launch.q.ne[0], launch.q.ne[1], args.kv_heads, args.window, args.tokens, fp8,
         [&]<class Geo, class TileGeo, int WR, bool Bf16Only>() {
             constexpr int Bc = kPrefillBc<TileGeo, WR, PrefillConfig<Geo::D>::Bc, !Bf16Only>;
             // One block more than the rows need: row blocks sit on the absolute-position grid, and
