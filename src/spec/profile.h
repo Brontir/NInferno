@@ -305,7 +305,8 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // tune skips depth 1 on most pairs: 3 of 61 MTP pairs measured mtp:1, #1486), the gain derived
 // from the shallowest deeper depth k of the same configuration it measured on those sections:
 // per section, the drafts accepted as a geometric run (each with probability a while the ones
-// before it were, a fitted to k's measured tokens per round: (1 - a^(k+1)) / (1 - a)), so a
+// before it were, a fitted to k's measured acceptance: a round of k drafts yields
+// 1 + k x acceptance = (1 - a^(k+1)) / (1 - a) tokens), so a
 // round at depth d yields (1 - a^(d+1)) / (1 - a) tokens, at the round price of d over k's
 // (Profile::round_price_one): a section's seconds per token at d = k's x tokens(k) / tokens(d)
 // x price(d) / price(k). nullopt where neither is known (no deeper measured depth, or either

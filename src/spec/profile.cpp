@@ -658,7 +658,11 @@ std::optional<double> priced_gain(const Profile& profile, const SpecConfig& conf
         const auto p = table.find({"plain", f});
         if (p == table.end() || p->second.tokens == 0) { continue; }
         const Measurement& k = table.at({deeper->label(), f}); // measured_gain held it
-        const double tokens  = k.tokens_per_round();
+        // A round's tokens from the drafts accepted (1 + k x acceptance), not from the rounds
+        // counted: the tune's round count is not one per k drafts in every record (the RTX 2080
+        // Ti's gemma-4 12B pair: 4.26 tokens a round at depth 2 on code, past k + 1 = 3).
+        const double tokens =
+            k.drafted > 0 ? 1.0 + double(deeper->k) * k.acceptance() : k.tokens_per_round();
         const double shallow = geometric_tokens(geometric_rate(tokens, deeper->k), config.k);
         plain += weighted_cost(p->second);
         at += weighted_cost(k) * tokens / shallow * price_ratio;

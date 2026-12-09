@@ -316,30 +316,30 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
     // the same (the concurrencies, --tolerance and --min-gain only decide over the cells).
     nlohmann::json bound_names = nlohmann::json::array();
     for (const std::uint32_t b : bounds) { bound_names.push_back(name(b)); }
-    nlohmann::json settings{
-        {"gpu", gpu.id},
-        {"gpu_name", gpu.name},
-        {"artifact", artifact},
-        {"artifact_id", artifact_id_or_path(artifact)},
-        {"drafter", speculative.drafter.string()},
-        {"drafter_id",
-         speculative.drafter.empty() ? std::string() : artifact_id_or_path(speculative.drafter)},
-        {"source", served->source},
-        {"default", served->menu.primary.config.label()},
-        {"window", window},
-        {"bounds", bound_names},
-        {"temperature", text("temperature", "1.0")},
-        {"top_p", text("top-p", "0.95")},
-        {"thinking", thinking_mode},
-        {"corpus", own ? flags.at("corpus") : std::string("built-in")},
-        {"corpus_sha256", corpus_digest(corpus)},
-        {"repeat", repeat},
-        {"max_tokens", max_tokens},
-        {"max_context", max_context},
-        {"kv_dtype", kv_dtype},
-        {"prefill_chunk", text("prefill-chunk", "auto")},
-        {"load_depths", text("load-depths", "1,2,3,5")},
-        {"decode_wait", decode_wait}};
+    nlohmann::json settings{{"gpu", gpu.id},
+                            {"gpu_name", gpu.name},
+                            {"artifact", artifact},
+                            {"artifact_id", artifact_id_or_path(artifact)},
+                            {"drafter", speculative.drafter.string()},
+                            {"drafter_id", speculative.drafter.empty()
+                                               ? std::string()
+                                               : artifact_id_or_path(speculative.drafter)},
+                            {"source", served->source},
+                            {"default", served->menu.primary.config.label()},
+                            {"window", window},
+                            {"bounds", bound_names},
+                            {"temperature", text("temperature", "1.0")},
+                            {"top_p", text("top-p", "0.95")},
+                            {"thinking", thinking_mode},
+                            {"corpus", own ? flags.at("corpus") : std::string("built-in")},
+                            {"corpus_sha256", corpus_digest(corpus)},
+                            {"repeat", repeat},
+                            {"max_tokens", max_tokens},
+                            {"max_context", max_context},
+                            {"kv_dtype", kv_dtype},
+                            {"prefill_chunk", text("prefill-chunk", "auto")},
+                            {"load_depths", text("load-depths", "1,2,3,5")},
+                            {"decode_wait", decode_wait}};
     // Only when named, so an --out measured before widths existed still resumes.
     if (width != spec::DraftWidth::Default) {
         settings["draft_width"] = std::string(spec::draft_width_name(width));
@@ -625,14 +625,14 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
                                      "tok/round  plain steps %llu  trips %llu  kernels per graph "
                                      "launch %.1f over %llu launches\n",
                                      c, name(bound).c_str(), cell.tok_s(),
-                                     cell.rounds ? double(cell.accepted + cell.rounds) /
-                                                       double(cell.rounds)
-                                                 : 1.0,
+                                     cell.rounds
+                                         ? double(cell.accepted + cell.rounds) / double(cell.rounds)
+                                         : 1.0,
                                      static_cast<unsigned long long>(cell.plain_steps),
                                      static_cast<unsigned long long>(cell.trips),
-                                     cell.graph_launches ? double(cell.graph_kernels) /
-                                                               double(cell.graph_launches)
-                                                         : 0.0,
+                                     cell.graph_launches
+                                         ? double(cell.graph_kernels) / double(cell.graph_launches)
+                                         : 0.0,
                                      static_cast<unsigned long long>(cell.graph_launches));
                     } catch (const std::exception& error) {
                         mark_unheld(c, bound, std::string("failed: ") + error.what());

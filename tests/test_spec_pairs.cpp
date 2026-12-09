@@ -651,6 +651,7 @@ int main() {
             out.tokens   = tokens;
             out.seconds  = seconds;
             out.rounds   = rounds;
+            out.drafted  = rounds * out.config.k;
             out.accepted = accepted;
             return out;
         };
@@ -668,6 +669,12 @@ int main() {
         // 0.05 x 2.44 / 1.8 x 0.75 = 0.050833 s a token, against plain decode's 0.1.
         expect(one && std::abs(*one - 0.1 / (0.05 * 2.44 / 1.8 * 0.75)) < 1e-6,
                "depth 1 is derived from depth 2's acceptance and the two round prices");
+        // A record whose round count is not one per k drafts (fewer rounds than drafted / k: past
+        // k + 1 tokens a round) keeps the same derivation: it reads the drafts accepted.
+        p.measurements[1].rounds = 50;
+        const auto fewer         = sp::priced_gain(p, at1, std::nullopt);
+        expect(fewer && one && std::abs(*fewer - *one) < 1e-9,
+               "the derivation reads the drafts accepted, not the rounds counted");
         const auto two = sp::priced_gain(p, sp::SpecConfig::parse("mtp:2"), std::nullopt);
         expect(two && std::abs(*two - 2.0) < 1e-9, "a measured depth keeps its measured gain");
         expect(!sp::priced_gain(p, at1, true), "no measured section of the group: nothing derived");

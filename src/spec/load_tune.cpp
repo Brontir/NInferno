@@ -184,8 +184,7 @@ LoadDecision decide_load(const std::vector<LoadCell>& cells,
         // The fastest bound itself is within any tolerance, so `best` is set.
         const bool speculate = best->tok_s() >= plain->tok_s() * (1.0 + min_gain);
         out.choices.push_back({.concurrency = static_cast<std::int32_t>(c),
-                               .depth       = static_cast<std::int32_t>(speculate ? best->bound
-                                                                                  : 0U)});
+                               .depth = static_cast<std::int32_t>(speculate ? best->bound : 0U)});
     }
     return out;
 }

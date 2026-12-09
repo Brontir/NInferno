@@ -759,12 +759,12 @@ int test_load() {
         };
         const LoadDecision decision =
             decide_load(measured, {8, 2, 4, 6}, {0, 3, 4, 15}, 0.03, 0.03);
-        failures += check(decision.choices.size() == 2 && decision.choices[0].concurrency == 2 &&
-                              decision.choices[0].depth == 3 &&
-                              decision.choices[1].concurrency == 8 &&
-                              decision.choices[1].depth == 0 &&
-                              decision.undecided == std::vector<std::uint32_t>{4, 6},
-                          "decide_load: shallowest within tolerance, gaps undecided");
+        failures +=
+            check(decision.choices.size() == 2 && decision.choices[0].concurrency == 2 &&
+                      decision.choices[0].depth == 3 && decision.choices[1].concurrency == 8 &&
+                      decision.choices[1].depth == 0 &&
+                      decision.undecided == std::vector<std::uint32_t>{4, 6},
+                  "decide_load: shallowest within tolerance, gaps undecided");
         failures += check(rejects([&] { (void)decide_load(measured, {2}, {0, 3}, -0.1, 0.03); }) &&
                               rejects([&] { (void)decide_load(measured, {2}, {0, 3}, 0.03, -1); }),
                           "decide_load refuses a negative tolerance or gain");
