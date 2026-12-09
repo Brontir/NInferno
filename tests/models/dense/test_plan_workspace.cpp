@@ -46,6 +46,7 @@
 #include "ops/generic/kernel_facts.h"
 #include "ops/route_pins.h"
 #include "product/plan/plan_facts.h"
+#include "runtime/engine/family_experts.h"
 #include "runtime/engine/plan_dry_run.h"
 #include "runtime/engine/plan_workspace.h"
 
@@ -1021,6 +1022,46 @@ int main() {
                 product::plan_facts_of_directory(directory, "Inkling-2-Mini").model;
             facts.tokenizer_tokens = 200058;
             inkling2_declines(facts, rtx4070ti);
+        }
+
+        // The expert facts a start reports (FamilyLoad, family_experts.h over the family's own
+        // config) are the dry run's (plan_facts): the widest automatic chunk (#1483) and the
+        // decode-round price read the same model with and without the weights. Nemotron-H and
+        // Inkling 2 once reported none at a start (chunk 1024 there, 4096 in the dry run).
+        {
+            const auto same_experts = [&](const std::string& name, const art::Directory& directory,
+                                          const rt::ExpertFacts& start) {
+                const rt::PlanModelFacts facts =
+                    product::plan_facts_of_directory(directory, name).model;
+                check(start.routed == facts.experts && start.per_token == facts.experts_used,
+                      name + ": the start's experts (" + std::to_string(start.routed) + " x " +
+                          std::to_string(start.per_token) + ") are the dry run's (" +
+                          std::to_string(facts.experts) + " x " +
+                          std::to_string(facts.experts_used) + ")");
+            };
+            for (const auto& [name, make] :
+                 std::vector<std::pair<std::string, std::function<art::Directory()>>>{
+                     {"Qwen3-8B", qwen3}, {"Llama-3.1-8B", llama}, {"gpt-oss-20b", oss}}) {
+                const art::Directory directory = make();
+                const auto model =
+                    dense::Model::describe(directory, dense::ActivationProfile::Artifact);
+                same_experts(name, directory, rt::expert_facts(model->config()));
+            }
+            {
+                const art::Directory directory = nemotron();
+                const auto model =
+                    nemo::Model::describe(directory, nemo::ActivationProfile::Artifact);
+                same_experts("Nemotron-3-Nano", directory, rt::expert_facts(model->config()));
+                check(rt::expert_facts(model->config()).routed == 128,
+                      "Nemotron-3-Nano: a start reports its 128 routed experts");
+            }
+            {
+                const art::Directory directory = inkling();
+                const auto model               = ink::Model::describe(directory);
+                same_experts("Inkling-2-Mini", directory, rt::expert_facts(model->config()));
+                check(rt::expert_facts(model->config()).routed == 128,
+                      "Inkling-2-Mini: a start reports its 128 routed experts");
+            }
         }
 
         real_artifacts({{"RTX 5090", rtx5090}, {"RTX 4070 Ti", rtx4070ti}});
