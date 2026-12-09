@@ -91,7 +91,8 @@ std::uint32_t plan_widest_chunk(std::uint32_t experts, std::uint32_t experts_per
 }
 
 bool plan_family_widens(std::string_view model_type) noexcept {
-    return model_type != "nemotron_h" && model_type != "inkling2_text";
+    return std::find(kPlanUnwidenedFamilies.begin(), kPlanUnwidenedFamilies.end(), model_type) ==
+           kPlanUnwidenedFamilies.end();
 }
 
 std::size_t plan_first_configured_rung(const std::vector<PlanRung>& rungs,

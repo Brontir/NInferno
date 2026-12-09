@@ -46,6 +46,7 @@
 //
 // Everything here is pure: no CUDA, no clocks, no files. The Engine passes the costs in.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -82,9 +83,16 @@ inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
 [[nodiscard]] std::uint32_t plan_widest_chunk(std::uint32_t experts,
                                               std::uint32_t experts_per_token) noexcept;
 
-// Whether a family's MoE takes the widest automatic chunk: every family whose wide prefill a real
-// start has run. Nemotron-H (nemotron_h) and Inkling 2 (inkling2_text) report their experts since
-// #1483 but have not been started at 4096 yet: their configured chunk stays the top until one is.
+// The families (family_registry.cpp model types; a test holds each to that table, so a rename fails
+// it instead of widening again) whose MoE keeps its configured chunk: no real start at the wide
+// chunk has been checked yet. Nemotron-H and Inkling 2 report their experts since #1483 (4096 by
+// the shares), and the dense loader's MoE (moe_decoder: Qwen3-MoE 128 x 8 would take 2048;
+// gpt-oss saturates at 1024 anyway).
+inline constexpr std::array<std::string_view, 3> kPlanUnwidenedFamilies{
+    "nemotron_h", "inkling2_text", "moe_decoder"};
+
+// Whether a family's MoE takes the widest automatic chunk: every family but
+// kPlanUnwidenedFamilies.
 [[nodiscard]] bool plan_family_widens(std::string_view model_type) noexcept;
 // What the kernel warm-up takes for good after the selection's measurement besides the planned
 // graphs: kernel code loaded at first launch and the per-thread stack (6-40 MiB measured on an RTX

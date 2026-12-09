@@ -492,6 +492,15 @@ void test_family_table() {
         }
     }
     check(!rt::plan_family_storage("llama", 89).has_value(), "no family for llama");
+    // The families kept at their configured chunk (#1483) are named as the registry names them: a
+    // renamed family would otherwise widen again unchecked.
+    for (const std::string_view name : rt::kPlanUnwidenedFamilies) {
+        const auto all = rt::families();
+        check(std::any_of(all.begin(), all.end(),
+                          [&](const rt::FamilyEntry& f) { return f.model_type == name; }) &&
+                  !rt::plan_family_widens(name),
+              std::string(name) + " is a registered family kept at its configured chunk");
+    }
 }
 
 // ninferno-ui's launch options are ninferno-serve's for the same flags.
