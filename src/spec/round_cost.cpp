@@ -1,7 +1,10 @@
 #include "spec/round_cost.h"
 
+#include "core/ascii.h"
+#include "core/format_facts.h"
 #include "core/generation.h"
 #include "core/machine_facts.h"
+#include "product/choice/choice_constants.h"
 #include "spec/profile.h"
 
 #include <algorithm>
@@ -83,6 +86,75 @@ double pass_cost(const PassFacts& p, std::int32_t rows, double kappa, std::int32
     const double dense   = 2.0 * double(verify_tile_rows(rows * streams)) * p.params;
     const double experts = 2.0 * double(rows) * double(streams) * p.expert_params * active;
     return bytes + kappa * (dense + experts);
+}
+
+// The routes a pass's weights decode on, by its linears' formats as the choice classes a file's
+// (product/choice weight_class_of): a codebook or 4-bit float format anywhere is Other, then IQ4,
+// the K-quants, Q8_0. Facts without linears (written before they were listed): Other.
+product::choice::WeightClass weight_class_of_pass(const PassFacts& p) {
+    using product::choice::WeightClass;
+    const auto class_of = [](std::string_view format) {
+        std::string name = ascii_lower(format);
+        if (name.starts_with("gguf:")) {
+            name = name.substr(5);
+            if (name == "q8_0") { return SchedulingClass::Q8; }
+            name = name == "f32" || name == "f16" || name == "bf16" ? "bf16" : "ggml_" + name;
+        } else if (name == "f32" || name == "fp32" || name == "f16") {
+            name = "bf16";
+        }
+        const auto q = find_format(name);
+        return q ? scheduling_class(*q) : SchedulingClass::Other;
+    };
+    bool k = false, q8 = false, iq4 = false;
+    for (const auto& g : p.linears) {
+        switch (class_of(g.format)) {
+        case SchedulingClass::KQuant:
+            k = true;
+            break;
+        case SchedulingClass::Q8:
+            q8 = true;
+            break;
+        case SchedulingClass::IQ4:
+            iq4 = true;
+            break;
+        case SchedulingClass::Other:
+            return WeightClass::Other;
+        case SchedulingClass::Unquantized:
+            break;
+        }
+    }
+    return iq4  ? WeightClass::IQ4
+           : k  ? WeightClass::KQuant
+           : q8 ? WeightClass::Q8
+                : WeightClass::Other;
+}
+
+// The share of the DRAM rate `rows` rows' weight reads reach on `generation`'s routes of a weight
+// class (product/choice kRowsEta, the plain decode law's: linear in log2 rows between the
+// generation's points from kDramEta at one row, the last point's beyond), as the plain decode law
+// reads it (choice.cpp rows_eta): a generation without rows takes kTransferGeneration's, a class
+// without rows the K-quants'. The generation's own DRAM share scales every row alike, so it
+// cancels in rows_share_step.
+double rows_share(std::string_view generation, product::choice::WeightClass weights, double rows) {
+    using namespace product::choice;
+    const auto has = [](std::string_view g, WeightClass w) {
+        return std::any_of(std::begin(kRowsEta), std::end(kRowsEta),
+                           [&](const RowsEta& r) { return r.generation == g && r.weights == w; });
+    };
+    std::string_view gen = generation;
+    if (!has(gen, weights) && !has(gen, WeightClass::KQuant)) { gen = kTransferGeneration; }
+    const WeightClass cls = has(gen, weights) ? weights : WeightClass::KQuant;
+    double lo_rows = 1, lo_eta = kDramEta;
+    for (const RowsEta& r : kRowsEta) {
+        if (r.generation != gen || r.weights != cls) { continue; }
+        if (rows <= r.rows) {
+            const double t = std::log2(rows / lo_rows) / std::log2(r.rows / lo_rows);
+            return lo_eta + t * (r.eta - lo_eta);
+        }
+        lo_rows = r.rows;
+        lo_eta  = r.eta;
+    }
+    return lo_eta;
 }
 
 // A head's facts over `rows` of its rows (0: all), as the converter stores a proposal head
@@ -210,15 +282,35 @@ CardRates card_rates_of_board(std::uint32_t pci_device_id) {
 
 namespace {
 
+// The plain step of `streams` requests decoded together (plain_step_cost). One request's is the
+// facts' pass of one row. With a `generation`, from two streams on, the weights' bytes are read at
+// the share of the DRAM rate the plain decode law prices that many rows at (rows_share, kRowsEta:
+// one row's R8 GEMV reads near the DRAM rate, two rows' vec / MMQ kernels less of it), the compute
+// one row's, where that is dearer than the facts' pass of those rows (the routed experts' bytes as
+// moe_read_fraction reads them either way). Without one, the facts' pass (one share at any rows).
+double plain_pass(const PassFacts& t, double kappa, std::int32_t streams,
+                  std::string_view generation) {
+    const double facts = pass_cost(t, 1, kappa, streams);
+    if (streams < 2 || generation.empty()) { return facts; }
+    const auto weights = weight_class_of_pass(t);
+    const double step =
+        rows_share(generation, weights, 1) / rows_share(generation, weights, streams);
+    const double active = t.experts > 0 ? double(t.experts_used) / double(t.experts) : 1.0;
+    const double shared = t.bytes * step + t.expert_bytes * moe_read_fraction(t, 1, streams) +
+                          kappa * 2.0 * (t.params + t.expert_params * active);
+    return std::max(facts, shared);
+}
+
 std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& config, double kappa,
                                   const ProposalRows& head_rows, double launch_bytes,
-                                  const RoundLaunches& launches, std::int32_t streams, bool tiles) {
+                                  const RoundLaunches& launches, std::int32_t streams, bool tiles,
+                                  std::string_view generation = {}) {
     if (!config.enabled() || config.k < 1 || streams < 1) { return std::nullopt; }
     const std::string mode = mode_name(config.mode);
     const auto d           = facts.drafters.find(mode);
     if (d == facts.drafters.end()) { return std::nullopt; }
     const DraftFacts& draft_facts = d->second;
-    const double plain            = pass_cost(facts.target, 1, kappa, streams);
+    const double plain            = plain_pass(facts.target, kappa, streams, generation);
     const double verify           = pass_cost(facts.target, config.k + 1, kappa, streams, tiles);
     const double passes           = draft_facts.per_draft ? double(config.k) : 1.0;
     double head                   = 0;
@@ -258,23 +350,26 @@ std::int32_t verify_tile_rows(std::int32_t rows) noexcept {
 std::optional<double> joint_round_cost(const RoundFacts& facts, const SpecConfig& config,
                                        double kappa, const ProposalRows& head_rows,
                                        double launch_bytes, const RoundLaunches& launches,
-                                       std::int32_t streams, bool mma_tiles) {
+                                       std::int32_t streams, bool mma_tiles,
+                                       std::string_view generation) {
     const std::int64_t rows = std::int64_t(streams) * (std::int64_t(config.k) + 1);
     if (!config.enabled() || streams < 1 || rows > kVerifyColumnRows ||
         (!mma_tiles && rows > kPricedVerifyRows)) {
         return std::nullopt;
     }
-    return round_price(facts, config, kappa, head_rows, launch_bytes, launches, streams, true);
+    return round_price(facts, config, kappa, head_rows, launch_bytes, launches, streams, true,
+                       generation);
 }
 
-double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams) {
-    return pass_cost(facts.target, 1, kappa, streams);
+double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams,
+                       std::string_view generation) {
+    return plain_pass(facts.target, kappa, streams, generation);
 }
 
 std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& config, double kappa,
                                 double speedup, std::int32_t streams, const ProposalRows& head_rows,
-                                double launch_bytes, const RoundLaunches& launches,
-                                bool mma_tiles) {
+                                double launch_bytes, const RoundLaunches& launches, bool mma_tiles,
+                                std::string_view generation) {
     if (streams < 1 || speedup <= 0) { return std::nullopt; }
     if (streams == 1) { return speedup; }
     // A drafter's joint pass past kPricedVerifyRows on a card without mma.sync tiles runs a route
@@ -286,10 +381,10 @@ std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& confi
             d->second.per_draft ? d->second.rows : std::min(d->second.rows, config.k + 1);
         if (streams * rows > std::max(kPricedVerifyRows, d->second.rows)) { return std::nullopt; }
     }
-    const auto one =
-        joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches, 1, mma_tiles);
+    const auto one   = joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches, 1,
+                                        mma_tiles, generation);
     const auto joint = joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches,
-                                        streams, mma_tiles);
+                                        streams, mma_tiles, generation);
     if (!one || !joint || *one <= 0 || *joint <= 0) { return std::nullopt; }
     return speedup * *one / *joint;
 }

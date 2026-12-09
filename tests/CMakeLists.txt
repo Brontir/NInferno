@@ -55,6 +55,19 @@ ninferno_add_test(ninferno_spec_round_cost_test LABELS host
   LIBRARIES ninferno_spec)
 set_tests_properties(ninferno_spec_round_cost_test PROPERTIES LABELS host)
 
+# The speculation price against the stands' sweeps (#1471): R_1, the joint verify at every count,
+# the depth pick and what the load table runs at each count, on
+# tests/fixtures/spec_load/joint_exam.json (tools/fits/round_cost/joint_exam.py). No GPU.
+ninferno_add_test(ninferno_spec_joint_exam_test LABELS host NEEDS_SOURCE_DIR
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_joint_exam.cpp"
+  LIBRARIES ninferno_spec)
+
+# tools/fits/round_cost/joint_exam.py: the committed exam is the script's output of the committed
+# sweeps (no number typed by hand). No GPU.
+add_test(NAME ninferno_joint_exam_fixture_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_joint_exam_fixture.py)
+ninferno_label_tests(ninferno_joint_exam_fixture_test LABELS host)
+
 # The rows a restricted draft head keeps (spec/draft_head.h) on the Qwen ranking: no GPU.
 ninferno_add_test(ninferno_spec_draft_head_test LABELS host NEEDS_SOURCE_DIR
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_draft_head.cpp"

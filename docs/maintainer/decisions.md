@@ -41,7 +41,8 @@ nearest sibling by bits per weight predicts a new quant within 0-4 % (Q4_K_S, Q5
 families the error is -7..+4 %, mostly on the low side. Rule: between "own pair" and "group" sits the sibling
 pair: same repository and commit, same bit class (< 4 / >= 4 bits), nearest bits per weight, measured with
 the same drafter version. A sibling counts only from the same commit, since another commit may hold other
-weights.
+weights. (Since DECISIONS 118: the same commit first, else the repository's other commits, the one measured
+last; a commit changes the repository's files, not its model.)
 
 ## 49. Unmeasured is not plain: the group's gain at a fine-tune's acceptance (26.10)
 
@@ -4013,7 +4014,8 @@ the fixed arms 12 prompts x 256 tokens, temperature 0, thinking off, two passes)
 - The depth never rises with load: a verify of more rows costs more per draft. Choices that rise
   are replaced by the non-increasing sequence of measured bounds with the least summed shortfall
   beyond the tolerance (plain at its min_gain handicap), ties to the shallower; the tune names the
-  replaced choices.
+  replaced choices. (Revised below for #1521: at an unclear load the spread is a tolerance, and
+  ties go to the fewest depth changes first.)
 
 **Effect.** Replayed on the #1511 cells measured at temperature 0, every table is within 0.3 % of
 the best fixed configuration at C=2/4/8 where a fixed arm ran its depth (9B/3060 2:3,3:2,5:3 ->
@@ -4031,3 +4033,336 @@ tune's own cells (temperature 1, one pass) the new rule also gives 2:3.
 each card. A tune without the lab manifest measures the registry's speculation by the artifact's
 shape, which may not be what a start serves (#1511: dflash2:7 on the 5070 Ti, whose start serves
 mtp:3+head or plain).
+
+**Revised (#1521, 09.12, served exam).** A step down on noise lost: on an RTX 3060 (Qwen3.5-9B
+Q4_K_M, dflash:7, two passes) the tune flagged C=4 and C=8 unclear (bound 2 led 3 by 0.5 % at C=8,
+inside the spread) and published 2:3,5:2; served (short chats, ABBA) depth 3 ran 7 % faster at C=8
+(399.2 against 373.2 tok/s), regret 6.5 % against the law's 3.8 %. Now, at an unclear load, a cell
+within the widest spread of passes there costs nothing, and among equal sums the sequence with the
+fewest depth changes wins (then the shallower). The rule also runs where the per-load choices are
+already monotone but a load is unclear. Those 3060 cells give 2:3, the best served arm at C=2, 4
+and 8; the earlier cases (the 3090's noisy cells, the falling-depth case, #1511's 9B cells, the
+2080 Ti's IQ2_XXS cells) keep their tables.
+
+## 116. Plain decode against a drafter at the same context: priced at every load, on any rung (#1389, #1459, 08.12, plan matrix; oracle pending)
+
+**Question.** With an explicit `--max-context`, `--spec auto` served plain decode where the oracle
+sweeps (master 8be6cb806, short_chat_20req, forward and reversed) measured a drafter that fits
+20-36 % faster: the RTX 4070 Ti with Qwen3.6-35B-A3B UD-IQ2_XXS at 32K x 1 (plain 215 tok/s,
+dflash:3 320) and 16K x 4 (C1/2/4 regret 35/24/17 %), the RTX 2080 Ti with Qwen3.5-9B Q4_K_M at
+16K and 32K x 8 (C2/4/8 regret 36/22/3 %), the RTX 3060 with Qwen3.8-27B UD-IQ2_XXS at 32K x 8
+(20/13.5/29 %).
+
+**Causes** (base 131965e06):
+- The pool rule priced the pool at C = `--max-concurrency` alone (`pool_head_price`). A server of
+  C streams runs every load up to C; at the lighter loads the drafter's pool holds every request
+  and its gain is all there (the 2080 Ti: x0.948-0.988 at eight streams, while two and four
+  streams lost 36 % and 22 %). The pool was already priced by the requests its tokens hold
+  (`pool_slots`, #777), not by whole contexts.
+- A literal gave a pool on a survival rung away beside plain decode's floor-quality rung, priced
+  or not (`pool_rule`, #1337): the 3060's dflash2:3 priced x1.237, the 4070 Ti's dflash:3+head
+  x1.250, both plain.
+- The configuration choice admitted a drafter of no own context only from an automatic pool on a
+  rung that is not a survival one (`pool_kept`, #1349): one stream has no automatic pool, and a
+  rung below the floor quality was refused by its name, so the drafter was `no_fit` ("does not
+  hold the asked context ... though it decodes x1.71 as fast").
+- The server's rebuild after plain decode's trial gave way where it fell to a survival rung
+  (#1337), a literal too.
+
+**Rule.** One comparison of plain decode and a drafter at the same asked context:
+- `pool_head_price` takes DECISIONS 73's mix at each load of `pool_loads(C)`: 1, 2, 4, ... below
+  C, and C (the doubling loads the benchmark and the oracle sweeps run), each load weighing the
+  same in ln; the price is the geometric mean of the loads'. A load the facts do not price leaves
+  the trade unpriced, as a part did before (DECISIONS 80's literal branch).
+- `pool_rule` prices a pool on a survival rung as any pool (the head's and the running drafter's).
+  The log names the rung.
+- The server prices a rebuild's smaller pool again by the same rule against plain decode's trial
+  pool.
+- The choice admits a drafter whose start plan at its mode (the pool rule included) serves it at
+  the asked context on any rung; at one stream the context is its own. The candidate is priced at
+  the prefill chunk that rung runs where it is narrower (`OwnContext::chunk`, `Scored::
+  served_chunk`): a survival rung's chunk (128 to 512) costs its prefill in the worth, it is not a
+  refusal. The replay record keeps the chunk in its `pool` entry.
+- The quantization rule (`plan_quants`) tiers its rows as before: a row's choice
+  (`choose_at_weights(..., row_tier)`) admits a drafter of no own context only on an automatic pool
+  above the floor quality. A drafter only a start admits (below the floor quality, one stream's
+  plan) does not move a row's tier; the row the rule chooses is then planned at the start's own
+  choice, so the plan shown and the start agree. Two forms were tried and refused on the matrix.
+  With the admission in the rows, Qwen3.6-35B-A3B on the RTX 4070 at 8K x 4 went from UD-IQ2_XXS
+  plain in four own contexts to UD-IQ2_M in one shared pool. With every pool-kept row put in plain
+  decode's tier, 172 cells moved, among them Qwen3.5-9B on the 5080 at 16K x 1 from Q8_0
+  dflash:7 (319 tok/s planned) to UD-Q8_K_XL dflash:7 on a survival rung (254).
+
+No constant is added: the loads are the benchmark's, the mix and its weights DECISIONS 73's, the
+chunk's price the choice's prefill model.
+
+**Not priced.** A survival rung's fewer cached states (prefix reuse is not in the mix), and in the
+pool rule its narrower chunk (priced in the choice's worth at C, not in the pool's price over the
+loads). The #1337 measurement (RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M, DFlash on survival rung 66 at
+32K x 8: C8 550 tok/s against plain decode's 643) is the case this leaves open: the rule now keeps
+the drafter there if its price over the loads pays. The oracle decides it. The mix's demand stays
+DECISIONS 73's (a chat of 2048 + 512 tokens, six long requests at the asked context), while the
+benchmark's chats are about 600 + 512 tokens: on the RTX 3060 with Qwen3.8-27B UD-IQ2_XXS at 8K x 8
+the drafter's 8,192-token pool holds 3 of the rule's chats and about 7 of the benchmark's (priced
+x0.771 at C8 alone, measured +25..41 % at C2-C8); whether the loads carry it is the start's
+price to read, and the demand itself is open.
+
+**Effect** (plan matrix, `--plan --no-load --json --plan-device <board>,headless,linux`, base
+131965e06 against this rule). The beta.3 sweep's 1,100 cells at the automatic context: 1,097
+unchanged; 3 `no_fit` cells of Qwen3.6-35B-A3B on the RTX 3060 (C4, C8) and gpt-oss-20b on the T4
+(C8) change their shared pool through the quantization rule's probes. The same jobs at
+`--max-context` 8K, 16K and 32K plus the evidence cells (3,313): 56 move from plain decode to a
+drafter, none to plain decode, 15 otherwise (4 the same configuration with an estimate now, 2 a
+drafter for another, 9 a quantization the pool's drafter moves out of the own tier, #1460's
+conflict). The cells are listed in the pull request. Not measured on the stands: the oracle
+measures the evidence cells, the #1337 cell and one RedHatAI Qwen3.6-35B-A3B-NVFP4 C8 cell (dflash:7
+in one survival context) before this lands.
+
+## 117. Under load: each count ranks every depth, and the server's drafter is the one that gains most over its loads (#1412, epic E1, 08.12, oracle and plan matrix)
+
+**Question.** `--spec auto` with several requests (C > 1) ran the wrong depth or the wrong drafter in
+the oracle sweeps (short_chat_20req, forward and reversed pass, 32K x 8 unless noted):
+- **Kind.** RTX 3090, Qwen3.5-9B-MTP Q4_K_M: auto dflash:7+head 330 / 482 / 726 / 976 tok/s at
+  C1 / C2 / C4 / C8, mtp:3 303 / 554 / 791 / 1105 (auto right at C1, 8-13 % behind from C2). RTX
+  2080 Ti, Qwen3.5-4B-MTP Q4_K_M: auto dflash:7+head 336 / 501 / 675 / 841, mtp:3 - / 531 / 764 / 937.
+- **Depth held shallow by the table's order.** RTX 3060, Qwen3.5-9B-MTP: the table `2:2,9:0` ran
+  depth 2 at C4 where the price itself ranks depth 3 first and depth 3 measured 8 % faster. RTX
+  4090, Gemma 4 26B UD-Q4_K_XL (`2:3,5:2,9:0`): depth 2 at C8, 1041 against mtp:3's 1107.
+
+**Causes** (base b758d95a3, the pool law of DECISIONS 116):
+- `spec::load_over` took the counts in order, each within the bound of the count before (a table
+  never rose). The depth that serves a count best is the one whose C x (depth + 1) rows fill the
+  verify's tiles there, and that need not fall as C grows: once a shallower depth won a count, a
+  deeper one was never run at a higher count, though the price ranked it first there (DECISIONS
+  109 named two such misses, the RTX 4090's C8 and the RTX 4070 Ti SUPER's C4).
+- Nothing compared the drafters under load. The profile fixes the drafter at one request; the load
+  table bounds only its depth; the configuration choice's drafter axis weighs the drafters only
+  where the worth decides (a GPU generation with a reference card), else the profile's drafter
+  stands (`ga10x has no reference card`). Each drafter's joint verify is priced on the card
+  (`joint_scale` for every configuration it measured), so the price of the MTP option at C2 to C8
+  was there and never read.
+
+**Rule.**
+- **Each count on its own.** `load_over` ranks every priced depth at each count by the same
+  leximin over the choices it serves, and the table (`spec::banded_load`) writes a bound wherever
+  the depth changes. A row turned plain does not resume, so the table still ends at the first count
+  where no depth serves every choice. The Engine already reads a table by its last bound at or
+  below a step's rows and captures each bound's depth from its lanes on, so it runs a rising table
+  as written; `served_load` and the plan's `depth_at_concurrency` read it the same way.
+- **The drafter over the server's loads.** The drafter axis's default (what stands where the worth
+  does not decide) is, at two streams or more, the option with the highest `product::load_price`:
+  DECISIONS 116's price over `pool_loads(C)` (1, 2, 4, ... and C, each load weighing the same in ln,
+  DECISIONS 73's mix) with both pools holding every request, so only the gains decide: at each load
+  the depth the option's own served table runs there, that depth's one-request gain over every
+  section (the pool rule's basis) times R_1 / R_C. This holds where every option is priced at every
+  load; else the profile's own drafter stays, as it does where no option is strictly faster. Where
+  the worth decides the axis (a generation with a reference card) it decides plain decode against
+  drafting, its memory and context priced, and among the drafters that beat plain decode by worth
+  the load price decides: the worth prices a drafter at the asked streams alone, and two rules for
+  one choice of drafter would disagree (the RTX 5090's Qwen3.5-9B-MTP flipped to dflash:7+head by
+  the worth at C8 while it priced lower over the loads). A first form let the worth weigh plain
+  decode against the load price's first drafter only: AxionML Qwen3.5-9B-NVFP4 on the RTX 4070,
+  5070 Ti and 5080 then decoded plainly where the worth kept mtp:2 (its DFlash lost to plain
+  decode on memory). The others are listed `lower_over_loads`. At one
+  stream the profile's one-request choice stands: it is the measurement there, and the price over
+  every section would undo it (RTX 3090 9B-MTP: x2.21 for mtp:4+head against x2.18 for
+  dflash:7+head over every section, while dflash:7 measured 330 against 312).
+- The plan shows each option's price and the default (`choice.drafter_load_price`,
+  `drafter_default`, `drafter_default_by_load`).
+
+No constant is added: the loads, the mix and its weights are DECISIONS 116's and 73's, the gains and
+R_1 / R_C the price's own.
+
+**Not done here: a drafter per load band.** The Engine runs one drafter for the whole server (one
+`SpeculativeBackend`, its CUDA graphs and drafter state per request). Switching the drafter at a load
+bound needs both drafters resident and each request's drafter state kept for both (a DFlash drafter
+reads the target's features of every token it has not ingested), an Engine change. The rule ranks
+(kind, depth) per load band with one price; the server takes the kind whose bands win over its loads.
+
+**Exam (oracle sweeps, computed plans).** For each oracle cell, the plan (`--plan --no-load --json
+--plan-device <board>,headless,linux` at the cell's context and streams) gives the drafter and the
+depth it runs at C, read from the forced run of that configuration at C; regret against the best
+configuration measured at C. 173 (cell, C) pairs both plans map (24 run a configuration the sweep
+did not force): median 0.83 % -> 0.72 %, mean 6.71 % -> 6.47 %, the worst tenth 33.5 % both (it is
+plain decode against a drafter, DECISIONS 116's cells, not moved here). 21 (cell, C) move, none to
+a worse measured configuration: the RTX 3090 9B-MTP C4 9.4 -> 0 % (C2 / C8 9.2 / 9.7 -> 8.3 / 8.8 %:
+mtp:2 where mtp:3 is best), the RTX 3060 9B-MTP and RTX 5090 9B-MTP C4 7.7 / 7.8 -> 0 %, the RTX 4090
+Gemma 4 26B C8 6.1 -> 1.7 %, Gemma 4 31B 16K x 4 C4 9.8 -> 0 %, the RTX 2080 Ti Qwen3.5-4B-MTP from
+dflash:7+head to MTP (C2 / C4 at the best, C8 6 %). The kind switch costs its one-request regret
+at C1: the RTX 2080 Ti 4B-MTP 4.4 %, the RTX 3090 9B-MTP about 5 % (mtp:4 312 against dflash:7
+330; mtp:5 not forced there).
+
+**Plan matrix** (beta.3's 1,100 automatic-context jobs and the 3,313 explicit-context ones, base
+b758d95a3): no cell moves between plain decode and a drafter. Automatic: 989 the same, 102 another
+table (the depth at the asked streams the same in 92, deeper in 10), 1 another drafter (AxionML
+Qwen3.5-9B-NVFP4 on the RTX 4070 Ti SUPER at C8, mtp:2 -> dflash:7 by worth and the load price), 5
+another quantization or context. Explicit: 2,992 the same, 316 another table (36 deeper at the asked
+streams), 1 another drafter (the same NVFP4 cell at 32K), 4 another quantization. Rising tables:
+34 -> 142 (automatic), 96 -> 417 (explicit).
+
+**Where the price, not this rule, errs** (oracle against the plan's price; this rule leaves them):
+- One-request gains: mtp:3 on the RTX 5090 9B-MTP priced x1.96 against x2.15 measured, so mtp:2
+  stays first at C2 and C8 (7.4 %); Qwen4-35B-A3B UD-IQ1_S mtp:2+head priced x1.22 against x1.62
+  (RTX 4070 Ti) and x1.43 (RTX 3060): its table turns plain from 3 streams (the start's 2:3,3:0;
+  measured C4 auto 420 against mtp:3's 552), while R_1 / R_C there is priced 10 % above measured.
+- R_1 / R_C past 8 rows: deep MTP on Gemma 4 31B (depth 5 priced 13-26 % below measured at C2-C8),
+  dflash:7 at C8 on Ada and Blackwell (22-26 % below), mtp:2 at C8 on GA102 / GA106 (10-11 %
+  above). Ranking each count on its own exposes them where the greedy order hid them: a depth that
+  wins one odd count alone (2:3,3:7,4:3 on the Qwen3.5-9B DFlash tables of Turing; the h3090 grid
+  measured depth 3 best at C3) is that price showing. Such a bound also captures the deeper
+  window's graphs for every batch up to its lanes: four Turing cells (RTX 2070 SUPER and 2080 Ti,
+  Qwen3.5-4B / 9B at 32K) plan one quantization lower for it.
+- A cut inside the server's streams: the RTX 2080 Ti Qwen3.5-9B at 8-32K x 8 runs the artifact's
+  2:3,7:0 at C8 at 353-358 tok/s, below plain decode's 412 and dflash:3's 430; rows turned plain
+  in a speculative server run slower than a plain server. Not priced; this rule does not move it.
+
+**Not measured yet.** The evidence cells at C1 / C2 / C4 / C8 on the stands (predictions in the
+pull request), and one odd count (C3) on a table that rises there.
+
+## 118. The round's price from the facts on every card; the same model at another commit; the plain step's rows share (#1471, epic E1, 08.12, stand exam)
+
+**Question.** The fact audit of #1471 held the speculation price E(k) / R_C(k) to the stands
+(short_chat_20req, 32K x 8, Qwen3.5-9B-MTP Q4_K_M, mtp:2..5 on the RTX 5090, 5070 Ti, 3090, 3060,
+4070 Ti, 4070 Ti SUPER and 2080 Ti; Qwen4-35B-A3B UD-IQ1_S 16K on the 4070 Ti; sweeps of 131965e06,
+E per depth from the server logs, the tail of fewer streams corrected). Three of its wrong facts
+are this step's:
+- **R_1 on the lab cards was the lab's measurement, and the measurement was a stale engine's.**
+  The 9B pairs of 30.10 (and the RTX 3090's of 18.11) verified up to 4 rows by another route, ~100
+  kernels a round more than the engine runs now: their graphs' kernels a round fall with the
+  depth (mtp:3+head 518, mtp:4+head 413; the 05.12 Turing tunes 377 / 403 / 428 / 452). The lab
+  card took its own measured R (or its generation's median), and every other card the facts
+  raised by the lab card's measured excess (`cost *= excess`): RTX 5090 mtp:3+head priced 1.533
+  where the stand measures 1.322 and the facts give 1.332; R_1 3-17 % high on gb20x and ga10x.
+- **A script fix sent a model to its group.** unsloth/Qwen4-35B-A3B-GGUF moved to 252c8a4e ("Fix
+  script", the weights of 400b9113 unchanged); the sibling rung took siblings of the same commit
+  only, so UD-IQ1_S fell to the group rung and its fine-tune acceptance (0.535 of the drafts past
+  the first) on the model's own MTP layers: x1.22 priced, x1.62 / x1.67 / x1.55 measured at
+  mtp:2 / 3 / 4, auto plain on the 4070 Ti.
+- **The plain step of C streams read the weights at one row's share of the DRAM rate.** The plain
+  decode law itself has the rows' step (kRowsEta: one row's R8 GEMV near the DRAM rate, two rows'
+  vec / MMQ kernels less of it); the joint verify's denominator did not, so R_1 / R_C at two
+  streams was low on every card (RTX 3060: a step of two requests 1.041 priced).
+
+**Rule.**
+- **R from the facts on every card whose rates are known, the lab card's own record included**
+  (spec::profile_for_target: the card's own record first in priced_by_facts_for; its tokens a
+  round are its own). The lab's measured excess over the facts still raises the price where the
+  measurement is the engine's own: Gemma 4's verify, Q8_0 targets, gpt-oss and Qwen4's 07.12 MoE
+  tunes cost 10-30 % over their bytes at every depth, which the facts do not price until the
+  joint numerator reads the routes' times (step 2). A tune whose kernels a round fall somewhere
+  with the depth within one drafter mode and head is a stale engine's (spec::stale_rounds): its
+  rounds raise nothing, on its own card neither; they are the facts' exam. Past kPortableDepth the
+  facts price no round: the lab card keeps its own measured rounds there. A card without rates, or
+  an own record without facts, keeps the measurement as before.
+- **The repository is the model, a commit its files.** Where the target's commit measured no
+  sibling, the repository's quantizations measured at another commit answer (the commit measured
+  last among the nearest in bits; `source` says "at the repository's commit ..."), without the
+  fine-tune's guard. A fine-tune is another repository and keeps its group's guard.
+- **The plain step of C >= 2 streams at the rows share.** spec::plain_step_cost with the card's
+  generation: the dense weights' bytes at kRowsEta's share of that many rows (the weight class of
+  the target's linears, as choice::weight_class_of classes a file), compute at one row, where that
+  is dearer than the facts' pass of those rows (the routed experts as moe_read_fraction reads
+  them). One request's step is unchanged. On gb20x the facts' pass stays the dearer at two rows
+  (0.924 of the DRAM rate there), on ga10x and Ada the share's.
+
+No constant is added: kRowsEta is the plain decode law's, the staleness test reads the tunes'
+own kernel counts.
+
+**Exam** (`tests/test_spec_joint_exam.cpp` on `tests/fixtures/spec_load/joint_exam.json`, written by
+`tools/fits/round_cost/joint_exam.py` from the sweeps and logs; R_1 within 5 %, R_1 / R_C within
+8 % where the joint verify is at most 8 rows, the depth priced first within 3 % of the stand's
+fastest at C1 and among the depths of at most 8 rows at C2, a sibling-priced model's gain within
+15 %):
+- before (17b6e4d80): 10 of 28 R_1 cells out (RTX 5090 mtp:3+head +15.9 %, 5070 Ti +17.3 %, 3060
+  +10.0 %, 3090 +7.8 %), C2 picks 7-8 % behind on the 5090, 5070 Ti, 3090 and 3060 (mtp:2 priced
+  first, mtp:3 faster), Qwen4 UD-IQ1_S x1.22 against x1.62 (-25 %) with mtp:3 and mtp:4 unpriced;
+- after: every R_1 cell within -3.3..+4.9 % but one, every C1 / C2 pick within 2.7 % but one,
+  Qwen4 UD-IQ1_S x1.70 / 1.70 / 1.59 against x1.62 / 1.67 / 1.55, mtp:3 priced first as measured.
+  Three cells stay open, listed with their causes in the test (it fails when one closes): the 5070
+  Ti's mtp:5+head R_1 (+6.1 %: gb20x's one small-T eta at 6 rows), the 3060's mtp:3+head R_1 / R_C
+  at C2 (-8.6 %: the stand's plain C2 step above its C3's), the 2080 Ti's C1 pick (mtp:3 priced
+  first, mtp:4 4 % faster: the section mix's E, the audit's item 4).
+- The lab's own hold-outs (`fit_eta.py` item 3, the pair-removal check of
+  `test_spec_round_cost.cpp`) score a pick against the lab card's measurement; on the stale 9B
+  pairs that measurement carries the stale route (the RTX 5090 and 5070 Ti: mtp:3+head now picked,
+  their 30.10 tunes 6.6-10.6 % behind their best there, the stands 1.1 % and 2.7 %). Those cards are
+  examined by the stands' sweeps, not their stale tunes.
+
+**The automatic choice's cells** (`load_rows` of the exam: what `auto` ran under its build's table
+beside the forced configurations; a cell must not get slower than that, within 2 %):
+- RTX 2080 Ti, Qwen3.5-9B Q4_K_M + DFlash 16K (branch E1: `2:3,3:7,4:3,7:0`, plain rows at C8
+  346 tok/s against plain decode's 407 and dflash:3's 422): now `2:3,9:0`, dflash:3 at C8 (422).
+  The rows share of the plain step fixes it (Turing's two-row step 1.087), not the numerator.
+- RTX 4070 Ti, Qwen4-35B-A3B UD-IQ1_S 16K (`2:3,3:0`, plain rows at C4 421 against mtp:3's 556):
+  now `2:2,3:3,4:2,9:0`, mtp:2 at C4 (549).
+- RTX 2080 Ti, Qwen3.5-9B-MTP Q4_K_M 32K (`2:7,8:5,9:0`, mtp:3+head at every count): now
+  `2:3,3:4,4:3,5:2,6:3,7:2,9:0`; mtp:2 at C8 571 against 583 (-2.1 %, an open cell: the
+  numerator of 24-32 rows, step 2), C5 536 against 542.
+- Quadro GV100 (no small-T eta): unpriced as before; its start takes its class's measured table.
+
+**Plans** (`--plan --no-load`, 17b6e4d80 -> this rule):
+- Qwen3.5-9B-MTP Q4_K_M 32K x 8: RTX 5090 `2:2,3:4,4:3,5:2,6:3,7:2,9:0` -> `2:3,3:4,4:5,5:2,6:3,7:2,9:0`
+  (mtp:3 at C2, as measured; depth 5 at C4, 25 rows, the numerator's sawtooth: step 2), one-request
+  gains mtp:2..5+head 2.04 / 1.96 / 2.13 / 2.09 -> 2.19 / 2.26 / 2.20 / 2.12 (stand 1.95 / 2.15 /
+  2.13 / 2.17); RTX 3060 `2:2,...` -> `2:3,3:4,...` (2.03 / 2.04 / 2.20 / 2.14 -> 2.18 / 2.24 / 2.28 /
+  2.17, stand 1.98 / 2.12 / 2.16 / 2.21); RTX 4070 Ti unchanged (`2:3,3:4,4:3,5:2,6:3,7:2,9:0`).
+- Qwen4-35B-A3B UD-IQ1_S 16K x 8: RTX 4070 Ti plain -> mtp:3, `2:2,3:3,4:2,9:0`, mtp:2 / 3+head x1.70
+  / 1.70 (stand x1.62 / 1.67); RTX 3060 x1.22 -> x1.69 / 1.68 (stand x1.43 at C1, old sweep),
+  `2:3,7:0` -> `2:2,3:3,5:2,9:0`.
+
+**Not done here (step 2 of #1471).** The joint verify's numerator past 8 rows (whole 8-token tiles
+x kSmallTEta): its sign differs by generation (Ampere rounds 3-18 % dearer than priced, Blackwell
+3-26 % cheaper past a tile edge), and the load tables keep the tile sawtooth. The section mix of E
+(the audit's item 4) and the DFlash drafter's price (item 5).
+
+## 119. The joint verify past 8 rows: the exam of every count and of what the load table runs; the one law waits for the analyzer's trunk prices (#1471 step 2, #1474, epic E1, 08.12)
+
+**Question.** DECISIONS 118 examined R_1 / R_C only where the joint verify is at most 8 rows and the
+depth pick only among those depths; past them the price is whole 8-token tiles x kSmallTEta and the
+load tables keep its sawtooth. The #1474 audit (an1474) proposed one law for every pass: the plain
+step of C rows, the verify of C (k + 1), the drafter's passes and the 1-row anchor all read one
+trunk time S(T), the routes the selector runs at T. Its exam (R_1 / R_C at T 9-32, 19 cells a card)
+met 8 % with S measured (2 / 0 / 0 cells out on the RTX 2080 Ti / 3060 / 5090) and missed it with
+the analyzer's own S (19 / 17 / 0).
+
+**Exam** (`tests/test_spec_joint_exam.cpp`, `tools/fits/round_cost/joint_exam.py`):
+- The sweeps past 8 rows join the fixtures: the RC's DFlash sweeps (`pr1471d_*`: RTX 5090, 5070 Ti,
+  3090, 4090, 4070 Ti SUPER; dflash:3 / 5 / 7 at C 1-4, 6, 8) and the 08.12 branch sweeps (`f1*`:
+  RTX 5090 and 5070 Ti MTP, RTX 3090 and 4070 Ti SUPER DFlash, RTX 2080 Ti DFlash 16K as a load
+  row), the tail of fewer streams corrected as before. A sweep's label carries the proposal head
+  as its header says (`head 0/1`; before 08.12 MTP with it, DFlash without); the test takes the
+  profile's configuration of that depth with or without the head, whichever it prices.
+- R_1 / R_C is examined at every count (past 8 rows too), the depth pick among every depth the
+  profile prices, and a new check: **what the load table runs at each count** (its bound there for
+  a choice as deep as the sweep's deepest priced depth, at most that depth) within 3 % of the
+  fastest the stand measured there, plain decode among them; on the load rows too.
+- On 8e4a6c64d: R_1 / R_C out of 8 % in 1 of 29 cells within 8 rows and 116 of 270 past them (max
+  33.6 % on the RTX 2080 Ti, 24-25 % on the 3090 and 4070 Ti SUPER, 19.5 % on the 5090); the table
+  runs 27 cells of 101 more than 3 % behind the stand's fastest, among them the RTX 5090
+  Qwen3.5-9B-MTP C4 (bound 4:5: mtp:5 7.9-9.9 % behind mtp:3) and the 4070 Ti SUPER Qwen3.5-9B
+  DFlash C2 / C4 / C8 (dflash:7 / 3 / 3: 4.9 / 4.5 / 3.8 % behind). These cells are listed in the
+  test's known list with their cause (the R_1 / R_C cells past 8 rows as one family a row); a
+  cell that closes, or a family none of whose cells fails, fails the test.
+
+**The one law with the analyzer's S** (prototype, not committed:
+`few/rcref/an1471/s2b/one_law_analyzer_S.patch`; the route time query asks route_query for the
+route the selector runs on the board, at the analyzer's price_ns of it, graph launches):
+- R_1 / R_C out of 8 % in 21 of 29 cells within 8 rows and 200 of 270 past them (the analyzer's
+  cheapest route for S instead: 22 / 29 and 227 / 270); table runs more than 3 % behind: 23 of 101
+  (18 with the cheapest). Worse than the tip on R_1 / R_C everywhere, on the table runs a little
+  better but the RTX 5090 MTP table falls to 2:2 (mtp:2 at every count, 7-10 % behind mtp:3).
+- Cause, measured on the grids (`cvk*`, `m9b*`, copies; the analyzer's trunk S(T) / S(1) against
+  the measured best): GB202 1.16 / 1.24 / 1.26 priced at T 2 / 4 / 8 against 1.04 / 1.05 / 1.10;
+  TU102 and GA106 within 2-4 % at T <= 8, and past 8 rows the audit's mmq unit (-22 % TU102, -12 %
+  GA106, +10 % GB202) and rmma past 8 rows. The plain step's ratio S(C) / S(1) and the verify's
+  S(C (k + 1)) / S(1) carry those errors straight into R_1 / R_C.
+- The selector's route is not knowable at plan time where the engine tunes on the device (the dense
+  tuner: q6k 4096 x 12288 at T 2 on the 2080 Ti runs rmma by its measurement, the selector query
+  answers ggml_vec, priced 1.8x), and the round facts name no epilogue (SwiGLU and residual adds
+  are asked as stores). The route tables carry no times to read instead (evidence_us is sparse:
+  none on GB202's trunk past 8 rows).
+- So the law is right in form (the audit's exam with measured S) and its S is #1474's: the
+  analyzer's mmq unit, rmma past 8 rows, and its T 1-8 curve on GB20x. Step 2 waits for that.
+
+**Rule.** No price change. The exam of every count and of what the load table runs is the gate any
+law past 8 rows passes; its open cells are the list a law must shrink.

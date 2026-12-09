@@ -883,10 +883,13 @@ ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& pri
         // measured to shallow the 35B's (r1297 grids); where it would deepen (the 9B-MTP GGUF's
         // GA106 and GB202 pairs, 2:3 -> 2:7), the closest grid (RTX 3060, 9B) measured depth 3
         // 12 % faster at C2 than depth 7 (DECISIONS 109).
+        // The depth each table runs at `streams` streams, as the Engine reads it: the last bound at
+        // or below them (a table may deepen again, DECISIONS 117), at most the primary's depth.
         const auto depth_at = [&](const std::vector<spec::LoadBound>& table, std::int32_t streams) {
             std::int32_t depth = primary.k;
             for (const spec::LoadBound& bound : table) {
-                if (bound.lanes <= streams) { depth = std::min(depth, bound.depth); }
+                if (bound.lanes > streams) { break; }
+                depth = std::min(primary.k, bound.depth);
             }
             return depth;
         };
@@ -895,7 +898,7 @@ ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& pri
             depths.push_back(std::min(depth_at(*one, streams), depth_at(profile.load, streams)));
             if (depths.back() == 0) { break; }
         }
-        out.load              = spec::clipped_load(depths);
+        out.load              = spec::banded_load(depths);
         out.one_configuration = true;
     }
     return out;
@@ -988,16 +991,12 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         // The build sets the table it runs (head_pool), so the head is priced at those depths.
         const auto pool = head_pool(*head);
         out.weighed     = "the head " + head->menu.primary.config.label() +
-                      (pool ? " in " + std::to_string(pool->contexts) + " contexts"
+                      (pool ? " in " + std::to_string(pool->contexts) + " contexts" +
+                                  (pool->survival ? " (a survival rung)" : "")
                             : std::string(" does not fit"));
-        // A head the plan holds only on a survival rung where plain decode holds a floor-quality
-        // one gives way: the rule prices contexts, not the cached states and chunk that rung
-        // drops (#1337: RTX 3090, Qwen3.6-35B-A3B UD-Q4_K_M with DFlash, rung 66 of 68, 0 cached
-        // states, chunk 512: C8 550 tok/s against plain decode's 643).
-        if (pool && pool->survival && !plain.survival) {
-            out.weighed += " (a survival rung: gives way)";
-        }
-        if (pool && !(pool->survival && !plain.survival)) {
+        // A head on a survival rung is priced as any other (#1389): its pool by the requests its
+        // tokens hold, at every load the server runs.
+        if (pool) {
             // The profile that measured the model's MTP prices the head (served_head_fallback's).
             const HeadPrice price = pool_head_price(
                 concurrency, *pool, plain,
@@ -1024,8 +1023,8 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
     if (drafted != nullptr && drafted->menu.mode != spec::Mode::None && drafted_pool) {
         const std::string label = drafted->menu.primary.config.label();
         if (!out.weighed.empty()) { out.weighed += "; "; }
-        out.weighed +=
-            "the running " + label + " in " + std::to_string(drafted_pool->contexts) + " contexts";
+        out.weighed += "the running " + label + " in " + std::to_string(drafted_pool->contexts) +
+                       " contexts" + (drafted_pool->survival ? " (a survival rung)" : "");
         const spec::Profile& by_mode = drafter_priced_profile(subject, drafted->menu.mode);
         HeadPrice price              = pool_head_price(
             concurrency, *drafted_pool, plain,
@@ -1035,15 +1034,11 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         // drafter of another mode gives way, as it did before any drafter was priced (Opus on
         // #1341: a built-in DFlash's table is a literal, never a price).
         const bool literal = !price.over_plain && drafted->menu.mode != spec::Mode::Mtp;
-        // The drafter's plan on a survival rung beside plain decode's floor-quality one gives way,
-        // priced or not (as the head above).
-        const bool survival = drafted_pool->survival && !plain.survival;
-        if (literal || survival) { price.pays = false; }
-        out.weighed += survival           ? " (a survival rung: gives way)"
-                       : price.over_plain ? (price.pays ? " pays" : " does not pay")
-                       : literal          ? " (unpriced: gives way)"
-                                          : (price.pays ? " (unpriced, holds four fifths)"
-                                                        : " (unpriced, below four fifths)");
+        if (literal) { price.pays = false; }
+        out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+                       : literal        ? " (unpriced: gives way)"
+                                        : (price.pays ? " (unpriced, holds four fifths)"
+                                                      : " (unpriced, below four fifths)");
         if (price.pays) {
             out.keep       = PoolKeep::Drafter;
             out.head_price = price.over_plain;
@@ -1090,6 +1085,15 @@ std::uint32_t pool_slots(const PoolSize& pool) noexcept {
     return pool_slots(pool, std::uint64_t{choice::kRequestPrompt} + choice::kRequestAnswer);
 }
 
+std::vector<std::uint32_t> pool_loads(std::uint32_t concurrency) {
+    std::vector<std::uint32_t> out;
+    for (std::uint64_t load = 1; load < concurrency; load *= 2) {
+        out.push_back(static_cast<std::uint32_t>(load));
+    }
+    if (concurrency > 0) { out.push_back(concurrency); }
+    return out;
+}
+
 std::vector<MixPart> mix_parts(std::uint32_t concurrency, const PoolSize& head,
                                const PoolSize& plain) {
     const auto shorts = static_cast<std::uint32_t>(choice::kMixShortRequests);
@@ -1124,22 +1128,26 @@ constexpr std::uint64_t kUnpricedHeadOf    = 5;
 HeadPrice pool_head_price(std::uint32_t concurrency, const PoolSize& head, const PoolSize& plain,
                           const StreamPrice& head_gain, const StreamPrice& step) {
     HeadPrice out;
-    const std::vector<MixPart> parts = mix_parts(concurrency, head, plain);
     // The mix's time as DECISIONS 73 weighs its requests (choice::request_seconds): ln T the
     // parts' ln T weighted by their requests, so the head against plain decode is the weighted
-    // sum of each part's ln(T_head / T_plain).
-    double log_ratio = 0;
-    bool priced      = true;
-    for (const MixPart& part : parts) {
-        if (part.head == 0) { return out; }
-        const auto with_head = mix_steps(part.head, part.requests, head_gain, step);
-        const auto plainly =
-            mix_steps(part.plain, part.requests, [](std::uint32_t) { return 1.0; }, step);
-        if (!with_head || !plainly) {
-            priced = false;
-            break;
+    // sum of each part's ln(T_head / T_plain); at each load the server runs (pool_loads, #1389),
+    // the mix sent by that many clients, the loads weighing the same.
+    const std::vector<std::uint32_t> loads = pool_loads(concurrency);
+    double log_ratio                       = 0;
+    bool priced                            = !loads.empty();
+    for (const std::uint32_t load : loads) {
+        for (const MixPart& part : mix_parts(load, head, plain)) {
+            if (part.head == 0) { return out; }
+            const auto with_head = mix_steps(part.head, part.requests, head_gain, step);
+            const auto plainly =
+                mix_steps(part.plain, part.requests, [](std::uint32_t) { return 1.0; }, step);
+            if (!with_head || !plainly) {
+                priced = false;
+                break;
+            }
+            log_ratio += part.weight * std::log(*with_head / *plainly) / double(loads.size());
         }
-        log_ratio += part.weight * std::log(*with_head / *plainly);
+        if (!priced) { break; }
     }
     if (priced) {
         out.over_plain = std::exp(-log_ratio);
@@ -1201,6 +1209,19 @@ std::optional<double> plain_step_price(const spec::Profile& priced, std::uint32_
     const auto found = priced.plain_step_scale.find(static_cast<std::int32_t>(streams));
     if (found == priced.plain_step_scale.end()) { return std::nullopt; }
     return found->second;
+}
+
+std::optional<double> load_price(const spec::Profile& priced, const ServedSpeculation& served,
+                                 std::uint32_t concurrency) {
+    if (!served.drafts() || concurrency == 0) { return std::nullopt; }
+    // Both pools hold every request (as many contexts as streams): the price is the mix's at each
+    // load the server runs, the served table's depth and gain there against plain decode's.
+    const PoolSize full{.contexts = concurrency};
+    return pool_head_price(
+               concurrency, full, full,
+               [&](std::uint32_t streams) { return pool_head_gain(priced, served, streams); },
+               [&](std::uint32_t streams) { return plain_step_price(priced, streams); })
+        .over_plain;
 }
 
 void require_named_tune(const std::filesystem::path& artifact, int device,

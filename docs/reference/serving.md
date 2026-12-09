@@ -394,7 +394,9 @@ The profile therefore bounds speculation under load, in its `load` table.
 - **Pricing.** The server prices the table at startup, for every profile: the joint verify of C
   requests on this card's rates (its bandwidth, int8 rate and launch cost) from the artifact's own
   round facts (the bytes and parameters of the target, the drafter and the head it reads), then
-  the deepest depth that still gains at each count. A startup note gives the table and its
+  at each count the depth that gains most there, each count on its own: a deeper depth may serve
+  a higher count again (a verify that fills its tiles there: `2:2,4:3,...`), and from the first
+  count where no depth gains the rows decode plainly. A startup note gives the table and its
   numbers ("load bounds 2:3,5:2,9:0 from the joint verify's price on this card ..."). Where the
   facts price nothing at two requests for any choice the server runs (a DFlash drafter's block), the table measured for this GPU
   class bounds it, and the note says so. A GPU
@@ -405,13 +407,21 @@ The profile therefore bounds speculation under load, in its `load` table.
   Qwen3.5-9B, Gemma 4 26B and 31B, Nemotron 3.5 Lightning, Qwen4-35B-A3B), and a Tesla V100 runs
   them too; a model with no gv100 table speculates for one request only. `ninferno-serve spec-load-exam` prints the lab's measured
   tables beside the priced ones.
+- **The drafter under load.** A model with more than one drafter priced on the card (an MTP head
+  beside a DFlash drafter) serves, with `--max-concurrency` of 2 or more, the one that gains most
+  over the loads the server runs (1, 2, 4, ... requests and `--max-concurrency`), each at its own
+  table: the configuration choice's default drafter (`choice.drafter_default`, with each option's
+  `drafter_load_price` in the `--plan --json` output). One request at a time keeps the profile's
+  choice. The Engine runs one drafter for the whole server, so the load table bounds depths only.
 - **Measuring.** `ninferno spec-tune <artifact> --load 2,4,8` measures a table, loading the model
   once per candidate bound. A concurrency it cannot decide leaves the table marked
   `load_partial`. It decodes greedy with thinking off unless `--temperature` and `--thinking` say
   otherwise, times each cell over two corpus passes, takes the fastest bound per load and reports
   a load whose lead is inside the passes' spread. Its depth never rises with load: per-load
   choices that do are noise, and the table takes the non-increasing bounds with the least summed
-  loss instead (DECISIONS 115).
+  loss instead. At an unclear load a bound inside the passes' spread costs nothing, so the table
+  keeps the depth of the load before rather than step down on noise, and among equal losses the
+  table with the fewest depth changes wins (DECISIONS 115, revised for #1521).
 - **Local tunes.** A maintainer's own tune runs only when named: `--spec-profile TUNE.json` (one
   left beside the artifact is not read, and a startup note says so). A tune that measured its own
   table with `--load` runs under it; one without is priced as above.
@@ -2506,10 +2516,13 @@ whole contexts than `--max-concurrency` and plain decode holds more, the rule ha
 - **Priced**: where the head's gain and the plain step's price at every number of active streams
   come from the facts (its load table and the round-cost facts of the card's architecture), the
   MTP head runs if its pool decodes the benchmark's mix at least as fast as plain decode's. The mix
-  is DECISIONS 73's: 20 short requests (2048 + 512 tokens) from `--max-concurrency` clients, a pool
-  serving as many of them at once as its KV tokens hold (at least its whole contexts), and 6 long
-  requests at the asked context (DECISIONS 73's long prompt, at most 24,576 tokens, and the
-  answer: 25,088 tokens at 32K), held by KV tokens alike; the two are weighted 20 : 6. A joint
+  is DECISIONS 73's: 20 short requests (2048 + 512 tokens), a pool serving as many of them at once
+  as its KV tokens hold (at least its whole contexts), and 6 long requests at the asked context
+  (DECISIONS 73's long prompt, at most 24,576 tokens, and the answer: 25,088 tokens at 32K), held
+  by KV tokens alike; the two are weighted 20 : 6. It is sent at every load the server runs
+  (DECISIONS 116): from 1, 2, 4, ... clients below `--max-concurrency` and from `--max-concurrency`
+  clients, each load weighing the same. A pool on a survival rung is priced as any other; the
+  running drafter is priced the same way over its own pool. A joint
   verify of more than 8 rows is priced at the rows its tiles compute (16, 32 or 64; DECISIONS 81),
   up to 64 rows; on the RTX 4090 the price of the head is 1.11-1.12 of its measured speed at 4 and 8
   streams (0.55-0.67 before).
@@ -2668,6 +2681,7 @@ CHOICE:
 | `chunk_estimate` | with `carried_curve`: the chunk the carried curve predicts fastest on this board; an estimate for an A/B, the pick stays the default |
 | `kv_options` | every `--kv-dtype` codec as a start of this model takes it: `codec`, `allowed`, `why_code` (`""`, `family_codec`: the family keeps BF16 or FP8 only, `head_width`: the Qwen paged pool's layout takes another head width, `shape_unknown`), `why` (English), `slow_on_card` (FP8 codes widened in software: no E4M3 instructions below sm_89; the codec runs, slower). The engine's own rules; ninferno-ui's KV buttons are drawn from it |
 | `activations_allowed` | the `--activations` modes the model's family runs (`fast`, `exact`, and `int8` for Qwen), whatever is pinned: what ninferno-ui's selector offers |
+| `drafter_load_price`, `drafter_default`, `drafter_default_by_load` | each drafter option's price over the loads the server runs (its speed over plain decode's on DECISIONS 73's mix at 1, 2, 4, ... and `--max-concurrency` requests, every request held, each at its own load table; `null`: not priced), the drafter that stands where the worth does not decide the axis, and whether that is another than the profile's own (DECISIONS 117: at two streams or more, the best priced option) |
 | `chosen` | `null` when nothing fits (or a pinned `--activations` mode the family does not run: `why` says so); else `quant` (the quantization it was made at), `chunk` (the widest prefill chunk), `kv`, `ring`, `state`, `activations`, `depth` and `decode_tok_s_at_depth` (its decode at the quant table's depth), `drafter_gain` with a drafter (`one_request`: the gain one request measured; `at_concurrency`: the gain counted at the task's concurrency; `bounded_depth` and `depth_measured` where the load table bounds the depth there; `plain_from_streams` where it decodes plainly; `joint_verify_scale` where a computed price supplies the gain (the round cost's, not a measured loaded gain): R_1 / R_C at the count that supplies it, which is the task's own streams or, when `joint_priced_at_streams` is present, that smaller count the gain is held from (the field is that entry's scale, never a blend; absent where no price is counted: a single stream, plain decode (`plain_from_streams` reached), an unmeasured drafter, a bounded depth the profile did not measure (at the task's streams, or at the smaller count that would supply the price), a price above 1 (it would raise the gain), a count with no price at or below it); `note` under load: priced, held from a smaller count, or a ceiling where the joint verify is not priced), `quality_authority` (whether the quantization's accuracy term may decide between quantizations: `direct` (its own files measured), `transfer`, `estimate` (shown only), `unknown`), and ESTIMATES |
 | `alternatives` | every other value of each axis with the others kept (and, under a pick moved by the resolution rule, the best worth once, under the first axis it differs on, its `value` naming each differing value joined by ` + `): `axis` (`kv`, `activations`, `drafter`, `chunk`, `state`, `ring`: the choice is made at one quantization, the quantization table's row), `value`, `why_code` (`no_fit`, `lower_worth`, `within_resolution` (it loses by no more than the smaller of its own comparison's width with the chosen (#618: the band of the wider of the two estimates' bases, the full `own` band where it decides, else that band's floor, so not the choice's `resolution` where the best worth is `transferred`) and the two's speed difference: indistinguishable, the point estimate decides; the one exception is the best worth passed over for a strictly more accurate candidate inside its comparison's width (or for one no slower and more accurate than such a candidate: the text says so), and any other candidate inside its band, with a positive `worth_delta`), `outside_resolution` (a higher worth than the chosen, but slower than the best worth by more than its comparison's width: the rule does not weigh it), `tie_context` (the same worth: the chosen keeps more context), `tie_lighter_load` (the same worth at the asked streams: the chosen's drafter decodes faster at the most streams below them where the two differ), `tie_order` (the same in every respect: the listing order), `default` (a gate is closed: the family's default, the default chunk or the speculation profile's drafter stands), `unmeasured` (a drafter's gain is not measured on this card: the profile's drafter stands), `coupled`: the ring and state follow the KV codec and the activations), `why_not` (English), `worth_delta`, and ESTIMATES |
 
@@ -2713,7 +2727,7 @@ SPEC:
 | `ask` | `auto`, `none` or the explicit label |
 | `served`, `backend`, `depth` | what the start would serve (`plain`, `mtp:3`, `dflash2:7`, ...) |
 | `drafter`, `drafter_kind` | the drafter (`mtp`, `dflash`, `dflash2`, `gemma4_assistant`, `nemotron_h_mtp`) |
-| `basis`, `source` | where the choice came from: `own` (this GPU's profile), `similar` (another GPU's standing in), `generic` (the `*` profile), `builtin` (the built-in drafter's untuned default), `measured` (the lab's measurement of this target's weights with its drafters: a registry pair, spec/pairs.h), `preliminary` (no pair measured these weights: another quantization of the same repository at the same commit, the one nearest in bits per weight within its bit class (`source` "registry sibling ..."; another commit may hold other weights), else the choice of its group, pairs of the same family, drafter kind and bit class on two or more lab cards), `measured_plain` (a profile whose choice is plain decode: measured faster without speculation here), `explicit`, `none` (no profile) |
+| `basis`, `source` | where the choice came from: `own` (this GPU's profile), `similar` (another GPU's standing in), `generic` (the `*` profile), `builtin` (the built-in drafter's untuned default), `measured` (the lab's measurement of this target's weights with its drafters: a registry pair, spec/pairs.h), `preliminary` (no pair measured these weights: another quantization of the same repository, at the same commit first, else at the commit measured last (said "at the repository's commit ..."), the one nearest in bits per weight within its bit class (`source` "registry sibling ..."), else the choice of its group, pairs of the same family, drafter kind and bit class on two or more lab cards), `measured_plain` (a profile whose choice is plain decode: measured faster without speculation here), `explicit`, `none` (no profile) |
 | `depths`, `floor` | the depths the engine captures and the watchdog floor |
 | `load`, `load_label`, `load_basis` | the profile's load table (`[{lanes, depth}]`, after the stand-in cap); `load_basis` is `measured` (the profile's own measured table), `facts` (derived from the card's facts and the measured gain), `literal` (a built-in table, or a table cut for a shallower or fallback depth it was not checked at) or `none` |
 | `depth_at_concurrency` | the depth a step of `--max-concurrency` lanes runs at |

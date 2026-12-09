@@ -65,11 +65,11 @@ std::vector<spec::LoadBound> bounds_of(const std::vector<SpeculationLoad>& load)
 // A step of `lanes` rows under the load bounds (Engine: the last bound at or below the lanes).
 std::int32_t depth_at(const SpeculativeOptions& engine, std::uint32_t lanes) {
     if (engine.backend == SpeculativeBackend::None) { return 0; }
-    std::int32_t depth = static_cast<std::int32_t>(engine.draft_tokens);
+    const auto own     = static_cast<std::int32_t>(engine.draft_tokens);
+    std::int32_t depth = own;
     for (const SpeculationLoad& bound : engine.load) {
-        if (lanes >= bound.lanes) {
-            depth = std::min(depth, static_cast<std::int32_t>(bound.draft_tokens));
-        }
+        if (bound.lanes > lanes) { break; }
+        depth = std::min(own, static_cast<std::int32_t>(bound.draft_tokens));
     }
     return depth;
 }
@@ -657,9 +657,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                         why += "; " + pool.priced + "'s pool decodes the benchmark's mix at x" +
                                std::string(price) + " of plain decode's";
                     }
-                    if (pool.weighed.find("survival rung") != std::string::npos) {
-                        why += "; the drafter's plan holds only a survival rung";
-                    }
+                    if (!pool.weighed.empty()) { why += "; weighed " + pool.weighed; }
                     step("pool_plain", plain, *plain_plan, why);
                     served.reset();
                     serve(plain, std::move(*plain_plan));

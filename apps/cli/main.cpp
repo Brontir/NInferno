@@ -433,6 +433,10 @@ int main(int argc, char** argv) {
         if (cli.kv_cache) {
             ninferno::product::refuse_unrun_kv_at_start(cli.artifact_path, *cli.kv_cache);
         }
+        // An explicit --spec the model does not run: refused the same way.
+        if (cli.spec_explicit && cli.speculative.backend != ninferno::SpeculativeBackend::None) {
+            ninferno::product::refuse_unrun_spec_at_start(cli.artifact_path, cli.speculative);
+        }
         {
             const ninferno::product::ChoicePins pins{.kv          = cli.kv_cache.has_value(),
                                                      .activations = cli.activations_given,
