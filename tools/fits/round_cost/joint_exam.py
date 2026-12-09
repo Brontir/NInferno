@@ -162,21 +162,21 @@ def auto_table(path):
 
 def served_table(path):
     """The load table a server ran, from the graphs it built ("graphs depth 3 batches 6-8, depth 5
-    batches 4-5, depth 7 batches 1-3" -> "4:5,6:3"): from two streams, each range's first count
-    where the depth drops; "" where the log has no such line."""
+    batches 4-5, depth 7 batches 1-3" -> "4:5,6:3"): at each count of streams the deepest depth
+    built for it, a bound where it drops below the count before's; "" where the log has no such
+    line."""
     for line in open(path, encoding="utf-8", errors="replace"):
         m = re.search(r"graphs ((?:depth \d+ batches \d+-\d+(?:, )?)+)", line)
         if not m:
             continue
-        ranges = sorted((int(lo), int(hi), int(d)) for d, lo, hi in
-                        re.findall(r"depth (\d+) batches (\d+)-(\d+)", m.group(1)))
+        ranges = [(int(d), int(lo), int(hi)) for d, lo, hi in
+                  re.findall(r"depth (\d+) batches (\d+)-(\d+)", m.group(1))]
+        widest = max(hi for _, _, hi in ranges)
         bounds, last = [], None
-        for lo, _, d in ranges:
-            if lo < 2:
-                last = max(last or 0, d)
-                continue
-            if last is None or d < last:
-                bounds.append(f"{lo}:{d}")
+        for n in range(1, widest + 1):
+            d = max((d for d, lo, hi in ranges if lo <= n <= hi), default=0)
+            if last is not None and d < last:
+                bounds.append(f"{n}:{d}")
             last = d
         return ",".join(bounds)
     return ""
