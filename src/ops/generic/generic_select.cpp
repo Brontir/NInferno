@@ -297,9 +297,9 @@ namespace {
 // value into it, so its per-byte issue work is the larger of the two; where an SM has few cycles
 // per DRAM byte that work, not the stream, sets the time. Product A/B, C = 1, --spec none,
 // ABBA x3, --decode-route vec against auto (which forced the vector kernel on every format):
-// RTX 3090 (6.7 DRAM bytes an SM cycle) Qwen3.8-27B UD-IQ3_XXS 17.41 -> 14.55 ms a round (-16.4 %), Gemma 4
-// 31B UD-IQ3_XXS 21.29 -> 18.36 (-13.8 %); RTX 2080 Ti (5.9) Qwen3.8-27B UD-IQ2_XXS 21.05 ->
-// 20.03 (-4.8 %); RTX 5070 Ti (5.2) Qwen3.8-27B UD-IQ3_XXS 14.33 -> 14.22 (-0.8 %, within the
+// RTX 3090 (6.7 DRAM bytes an SM cycle) Qwen3.8-27B UD-IQ3_XXS 17.41 -> 14.55 ms a round (-16.4 %),
+// Gemma 4 31B UD-IQ3_XXS 21.29 -> 18.36 (-13.8 %); RTX 2080 Ti (5.9) Qwen3.8-27B UD-IQ2_XXS 21.05
+// -> 20.03 (-4.8 %); RTX 5070 Ti (5.2) Qwen3.8-27B UD-IQ3_XXS 14.33 -> 14.22 (-0.8 %, within the
 // noise: kept). The affine formats lost decode on the same cards (Qwen3.5-9B Q4_K_M: 2080 Ti
 // +8.5 %, 3090 +1.1 %; Gemma 4 12B Q4_K_M 2080 Ti +11.8 %) and stay on R8; the verify widths keep
 // vec_rule_max_tokens. The RTX 3090's route-tune grid, timed with each sample after ~5 ms of
