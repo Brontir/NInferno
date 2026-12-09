@@ -828,6 +828,31 @@ int test_load() {
                               load_label(decided_load_table(
                                   decide_load(iq2, {2, 4}, all_bounds, 0.03, 0.03), 7)) == "2:1",
                           "decide_load: tolerance 0 takes the fastest bound, not a shallower one");
+        // #1521: the #1516 tune of Qwen3.5-9B Q4_K_M (dflash:7) on an RTX 3060, two passes per cell
+        // (t=0, thinking off). C=4 and C=8 rank inside their passes' spread (bound 1 at C=4: 269.8
+        // and 230.0; at C=8 bound 2 leads 3 by 0.5 %). The fastest per C is 3, 7, 2, made monotone
+        // 2:3,5:2 before: depth 2 from five lanes on a tie, where the served mix ran depth 3 7 %
+        // faster at C=8. Inside the spread the depth before is kept: 3 at every load.
+        const auto two = [&](std::uint32_t c, std::uint32_t bound, double first, double second) {
+            LoadCell out{.concurrency = c, .bound = bound};
+            out.add_pass(cell(c, bound, first));
+            out.add_pass(cell(c, bound, second));
+            return out;
+        };
+        const std::vector<LoadCell> tie = {
+            two(2, 7, 175.117, 174.511), two(2, 5, 171.937, 171.918), two(2, 3, 194.094, 194.073),
+            two(2, 2, 181.487, 181.318), two(2, 1, 158.283, 158.262), two(2, 0, 102.991, 102.984),
+            two(4, 7, 257.038, 258.861), two(4, 5, 254.255, 252.148), two(4, 3, 255.365, 255.618),
+            two(4, 2, 232.951, 262.794), two(4, 1, 269.768, 229.989), two(4, 0, 189.951, 189.953),
+            two(8, 7, 336.612, 330.152), two(8, 5, 337.813, 334.858), two(8, 3, 366.646, 368.882),
+            two(8, 2, 370.701, 368.520), two(8, 1, 310.652, 346.148), two(8, 0, 317.528, 317.564),
+        };
+        const LoadDecision kept_depth = decide_load(tie, {2, 4, 8}, {0, 1, 2, 3, 5, 7}, 0.0, 0.03);
+        failures +=
+            check(load_label(decided_load_table(kept_depth, 7)) == "2:3" &&
+                      kept_depth.unclear == std::vector<std::uint32_t>{4, 8} &&
+                      kept_depth.preferred.size() == 3 && kept_depth.preferred[2].depth == 2,
+                  "decide_load: an unclear load keeps the depth before (#1521, RTX 3060)");
         // The noise of passes: bound 3 measured twice (100 and 110 tok/s, spread 9.5 %) leads 5 by
         // under 1 %: unclear. One pass each: the noise is unknown, nothing is flagged.
         LoadCell twice{.concurrency = 2, .bound = 3};
