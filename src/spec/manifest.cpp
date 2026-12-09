@@ -559,11 +559,11 @@ void resolve_other_kinds(const SpeculationManifest& manifest, const std::filesys
         ResolvedSpeculation alone;
         alone.fallback = out.fallback;
         if (!registry.pairs().empty() && manifest.source != "bundle") {
-            std::string origin;
+            std::string kind_origin;
             if (auto choice = pair_choice(registry.pairs(), weights, manifest.engine, {d.kind},
                                           label_bits(quant), gpu_generation(gpu), rows_of(label),
                                           attached_identities(manifest), repo, &gpu);
-                choice && !gives_way(*choice, manifest_profiles(manifest, label, origin), gpu,
+                choice && !gives_way(*choice, manifest_profiles(manifest, label, kind_origin), gpu,
                                      manifest.repo, {d.name}, quant)) {
                 attach_drafters(manifest, choice->profile, alone);
                 note_unmeasured(manifest, *choice, out.notes);

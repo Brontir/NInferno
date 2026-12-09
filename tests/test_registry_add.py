@@ -80,6 +80,45 @@ class RegistryAdd(unittest.TestCase):
         self.assertEqual([p["gpu_class"] for p in profiles], ["gb203", "ad102"])
         self.assertEqual(profiles[0]["default"]["config"], "mtp:4")
 
+    def test_profiles_name_their_quantization(self):
+        # #1508: a profile names the quantization it was measured on (--quant, else its
+        # measured_on's "REPO --quant LABEL"); a tune of another quantization of the same class,
+        # applies_to and requires is kept beside it, one of the same is replaced.
+        hub = lambda q, config: published(config, measured_on=f"org/model-GGUF --quant {q} --with-drafters "
+                                                              "artifact, RTX 5080, built-in corpus")
+        self.assertEqual(registry_add.quant_of(hub("UD-Q4_K_XL", "mtp:5")), "UD-Q4_K_XL")
+        self.assertEqual(registry_add.quant_of(published("mtp:5", measured_on="x.ninferno, RTX 5080")), "")
+        reg, _ = self.run_main(registry(), hub("UD-Q4_K_XL", "mtp:5"))
+        reg, _ = self.run_main(reg, hub("UD-IQ2_XXS", "mtp:3"))
+        reg, _ = self.run_main(reg, hub("UD-Q4_K_XL", "mtp:4"))
+        profiles = reg["models"][0]["profiles"]
+        self.assertEqual([(p["quant"], p["default"]["config"]) for p in profiles],
+                         [("UD-Q4_K_XL", "mtp:4"), ("UD-IQ2_XXS", "mtp:3")])
+        reg, _ = self.run_main(reg, published("mtp:2"), "--quant", "Q8_0")
+        self.assertEqual(reg["models"][0]["profiles"][-1]["quant"], "Q8_0")
+
+    def test_backfill_quant_keeps_the_measurement_date(self):
+        old = dict(published("mtp:5", measured_on="org/model-GGUF --quant Q4_K_M --with-drafters artifact"),
+                   measured_at="2026-12-01")
+        star = dict(published("mtp:5", measured_on="fallback for unmeasured GPUs: org/model-GGUF --quant Q4_K_M"),
+                    gpu_class="*", measured_at="2026-12-01")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "registry.json"
+            path.write_text(json.dumps(dict(registry(old, star), version=3)), encoding="utf-8")
+            argv = sys.argv
+            sys.argv = ["registry_add.py", "--backfill-quant", "--registry", str(path)]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    registry_add.main()
+            finally:
+                sys.argv = argv
+            reg = json.loads(path.read_text(encoding="utf-8"))
+        first, fallback = reg["models"][0]["profiles"]
+        self.assertEqual(first["quant"], "Q4_K_M")
+        self.assertEqual(first["measured_at"], "2026-12-01")
+        self.assertNotIn("quant", fallback)
+        self.assertEqual(reg["version"], 4)
+
     def test_fallback_keeps_the_old_star_load_of_the_same_kind(self):
         old_star = {"gpu_class": "*", "applies_to": [], "default": choice("mtp:7"), "load": STAR_LOAD,
                     "load_measured_on": "5090", "load_partial": True}
