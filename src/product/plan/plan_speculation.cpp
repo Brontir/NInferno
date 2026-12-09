@@ -378,6 +378,10 @@ bool uses_attached_drafter(const SpeculationSubject& subject, const SpeculationR
 bool start_attaches_drafters(const SpeculationSubject& subject, const SpeculationReport& with,
                              const SpeculationReport* alone) {
     if (uses_attached_drafter(subject, with)) { return true; }
+    // A profile a pair gave way to for its drafter (#1508), where that drafter does not run (it
+    // does not fit at the planned context): never downloaded nor attached; the start without it
+    // serves the profile's measured fit fallback (spec::own_class_published).
+    if (subject.resolved && subject.resolved->gave_way) { return false; }
     if (alone == nullptr || !with.engine.drafter.empty() ||
         with.engine.backend == SpeculativeBackend::None) {
         return false;

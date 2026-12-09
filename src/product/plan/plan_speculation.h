@@ -238,6 +238,9 @@ struct SpeculationReport {
 // speculates and `alone` (the same plan over PlannedSubjects::alone, what a start without them
 // serves) is another speculation: the profile resolved with them (a row measured on the artifact
 // that carries them, a lab pair measured with them) is reached only when they are there (#1462).
+// Never where a pair gave way to the class profile for its drafter (ResolvedSpeculation::
+// gave_way) and that drafter does not run (it does not fit at the planned context, #1508): a start
+// downloads no drafter it would not run, and without it serves the profile's measured fit fallback.
 // `alone` nullptr: a start has no other.
 [[nodiscard]] bool start_attaches_drafters(const SpeculationSubject& subject,
                                            const SpeculationReport& with,

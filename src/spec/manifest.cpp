@@ -507,8 +507,13 @@ std::string_view served_repo(std::string_view repo, const SpeculationManifest* m
 // `quant` (published_measured_here: a profile of another quantization, of a fine-tune's base or of
 // another publisher's file measured other weights), over the drafters `available`, every drafter
 // its choices name among them. nullptr when there is none.
+// `fit_fallback`: where no such profile has its drafters available, one whose measured fit
+// fallback (Profile::fit_fallback: what its tune measured running where its own drafter does not
+// fit) drafts with an available one: a start that does not attach the drafter (it would not
+// run there, #1508) still serves that measurement (fallback_served).
 const Json* own_class_published(const Json& profiles, const GpuKey& gpu, std::string_view repo,
-                                const std::vector<std::string>& available, std::string_view quant) {
+                                const std::vector<std::string>& available, std::string_view quant,
+                                bool fit_fallback = false) {
     if (!profiles.is_array() || gpu.chain.empty()) { return nullptr; }
     const std::size_t own = std::min(gpu.chain.size(), std::max<std::size_t>(gpu.own_keys, 1));
     const auto own_end    = gpu.chain.begin() + static_cast<std::ptrdiff_t>(own);
@@ -519,17 +524,54 @@ const Json* own_class_published(const Json& profiles, const GpuKey& gpu, std::st
             here.push_back(p);
         }
     }
+    const auto has = [&](const std::string& name) {
+        return std::find(available.begin(), available.end(), name) != available.end();
+    };
     const auto* published = select_published(here, gpu, repo, &available, quant);
-    if (published == nullptr) { return nullptr; }
     try {
-        for (const auto& name : referenced(profile_from_published(*published))) {
-            if (std::find(available.begin(), available.end(), name) == available.end()) {
-                return nullptr;
+        if (published != nullptr) {
+            for (const auto& name : referenced(profile_from_published(*published))) {
+                if (!has(name)) { return nullptr; }
             }
+        } else if (fit_fallback) {
+            Json runnable = Json::array();
+            for (const auto& p : here) {
+                const Profile parsed = profile_from_published(p);
+                if (parsed.fit_fallback && parsed.fit_fallback->config.enabled() &&
+                    has(parsed.fit_fallback->drafter)) {
+                    runnable.push_back(p);
+                }
+            }
+            published = select_published(runnable, gpu, repo, nullptr, quant);
         }
     } catch (const std::exception&) { return nullptr; }
+    if (published == nullptr) { return nullptr; }
     const auto it = std::find(profiles.begin(), profiles.end(), *published);
     return it == profiles.end() ? nullptr : &*it;
+}
+
+// Whether `published` is served by its measured fit fallback alone: a drafter it requires is
+// not among `available` (own_class_published's fit_fallback). Its choices become that fallback.
+bool fallback_served(const Json& published, const std::vector<std::string>& available) {
+    for (const auto& need : published.value("requires", Json::array())) {
+        if (need.is_string() && std::find(available.begin(), available.end(),
+                                          need.get<std::string>()) == available.end()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
+    if (!p.fit_fallback) { return; }
+    const Choice fallback = *p.fit_fallback;
+    notes.push_back("the profile's drafter is not attached (it would not run here): its measured "
+                    "fit fallback " +
+                    fallback.config.label() + " serves");
+    p.overall = p.thinking = p.non_thinking = fallback;
+    p.served.reset();
+    p.load.clear();
+    p.fit_fallback.reset();
 }
 
 // Whether a pair choice gives way to the published profile (#1508). A preliminary choice (a
@@ -546,11 +588,13 @@ const Json* own_class_published(const Json& profiles, const GpuKey& gpu, std::st
 // Returns that profile (an element of `profiles`), the one then served: selecting again over the
 // whole chain could take another (a level-1 profile of an earlier key before this one), nullptr
 // when the pair keeps its place.
+// `fit_fallback` as for own_class_published (the root's resolution; never a kind resolved alone).
 const Json* gives_way(const PairChoice& choice, const Json& profiles, const GpuKey& gpu,
                       std::string_view repo, const std::vector<std::string>& available,
-                      std::string_view quant) {
+                      std::string_view quant, bool fit_fallback = false) {
     if (choice.step == PairStep::Own || gpu.streams > 1) { return nullptr; }
-    const auto* published = own_class_published(profiles, gpu, repo, available, quant);
+    const auto* published =
+        own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
     if (published == nullptr) { return nullptr; }
     std::set<Mode> measured = drafting_modes(choice.profile);
     for (const auto& m : choice.profile.measurements) {
@@ -676,9 +720,9 @@ bool resolve_pair_profile(const SpeculationManifest& manifest,
     if (!choice) { return false; }
     {
         std::string origin;
-        gave_way_to =
-            gives_way(*choice, manifest_profiles(manifest, artifact, origin), gpu,
-                      served_repo(hub_repo_of_artifact(artifact), &manifest), available, quant);
+        gave_way_to = gives_way(*choice, manifest_profiles(manifest, artifact, origin), gpu,
+                                served_repo(hub_repo_of_artifact(artifact), &manifest), available,
+                                quant, true);
         if (gave_way_to != nullptr) { return false; }
     }
     attach_drafters(manifest, choice->profile, out);
@@ -721,7 +765,7 @@ bool resolve_entry_pair(const ModelEntry& entry, const std::set<std::string>& co
                               hub_repo_of_artifact(artifact), &gpu);
     if (!choice) { return false; }
     gave_way_to =
-        gives_way(*choice, entry.profiles, gpu, hub_repo_of_artifact(artifact), kinds, quant);
+        gives_way(*choice, entry.profiles, gpu, hub_repo_of_artifact(artifact), kinds, quant, true);
     if (gave_way_to != nullptr) { return false; }
     for (const auto& names : {referenced(choice->profile), measured_only(choice->profile)}) {
         for (const auto& name : names) {
@@ -759,6 +803,10 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
     }
     Profile p;
     if (!take_published(*profiles, *published, gpu, out, p)) { return; }
+    if (chosen != nullptr) {
+        out.gave_way = true;
+        if (fallback_served(*chosen, available)) { serve_fit_fallback(p, out.notes); }
+    }
     attach_drafters(manifest, p, out);
     out.source  = published_source(origin, *published);
     out.sha256  = std::move(digest);
@@ -810,6 +858,10 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     }
     Profile p;
     if (!take_published(entry.profiles, *published, gpu, out, p)) { return; }
+    if (chosen != nullptr) {
+        out.gave_way = true;
+        if (fallback_served(*chosen, available)) { serve_fit_fallback(p, out.notes); }
+    }
     // Only the drafters the artifact carries: a profile whose drafter ships as an artifact of
     // its own (gpt-oss-20b's DFlash) decodes plainly here rather than failing to load it.
     for (const auto& name : referenced(p)) {
@@ -1037,9 +1089,9 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
         auto choice = pair_choice(registry.pairs(), weights, family, kinds, label_bits(quant),
                                   gpu_generation(gpu), {}, attached, repo, &gpu);
         if (choice && profiles != nullptr) {
-            gave_way_to =
-                gives_way(*choice, *profiles, gpu,
-                          served_repo(repo, manifest ? &*manifest : nullptr), available, quant);
+            gave_way_to = gives_way(*choice, *profiles, gpu,
+                                    served_repo(repo, manifest ? &*manifest : nullptr), available,
+                                    quant, true);
             if (gave_way_to != nullptr) { choice.reset(); }
         }
         if (choice) {
