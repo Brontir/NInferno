@@ -205,6 +205,59 @@
   },
   {
    "auto_served": {
+    "1": "dflash:7+head",
+    "2": "dflash:7+head",
+    "4": "dflash:7+head",
+    "8": "dflash:7+head"
+   },
+   "auto_table": "4:5,6:3",
+   "board": "0x2504",
+   "build": "d6b9cc899",
+   "host": "l3060",
+   "model": {
+    "commit": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+    "engine": "qwen3_5",
+    "kinds": [
+     "mtp",
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+    "weights": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe"
+   },
+   "rates": {
+    "1": {
+     "auto": 124.95,
+     "dflash:3+head": 107.1,
+     "dflash:7+head": 124.8,
+     "mtp:4+head": 119.1,
+     "plain": 60.9
+    },
+    "2": {
+     "auto": 176.2,
+     "dflash:3+head": 188.4,
+     "dflash:7+head": 176.7,
+     "mtp:4+head": 170.6,
+     "plain": 109.4
+    },
+    "4": {
+     "auto": 243.9,
+     "dflash:3+head": 270.9,
+     "dflash:7+head": 248.6,
+     "mtp:4+head": 269.2,
+     "plain": 211.0
+    },
+    "8": {
+     "auto": 395.2,
+     "dflash:3+head": 406.6,
+     "dflash:7+head": 335.2,
+     "mtp:4+head": 365.0,
+     "plain": 382.2
+    }
+   }
+  },
+  {
+   "auto_served": {
     "1": "mtp:3+head",
     "2": "mtp:3+head",
     "4": "mtp:3+head"
@@ -244,6 +297,59 @@
      "mtp:2": 548.99,
      "mtp:3": 556.43,
      "plain": 426.365
+    }
+   }
+  },
+  {
+   "auto_served": {
+    "1": "mtp:5+head",
+    "2": "mtp:5+head",
+    "4": "mtp:5+head",
+    "8": "mtp:5+head"
+   },
+   "auto_table": "2:2",
+   "board": "0x2B85",
+   "build": "d6b9cc899",
+   "host": "l5090",
+   "model": {
+    "commit": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+    "engine": "qwen3_5",
+    "kinds": [
+     "mtp",
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+    "weights": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe"
+   },
+   "rates": {
+    "1": {
+     "auto": 489.9,
+     "dflash:3+head": 460.2,
+     "dflash:7+head": 497.3,
+     "mtp:4+head": 508.4,
+     "plain": 261.4
+    },
+    "2": {
+     "auto": 841.05,
+     "dflash:3+head": 770.8,
+     "dflash:7+head": 797.2,
+     "mtp:4+head": 822.7,
+     "plain": 494.2
+    },
+    "4": {
+     "auto": 1395.05,
+     "dflash:3+head": 1255.6,
+     "dflash:7+head": 1152.8,
+     "mtp:4+head": 1318.4,
+     "plain": 955.6
+    },
+    "8": {
+     "auto": 2079.15,
+     "dflash:3+head": 1858.5,
+     "dflash:7+head": 1712.3,
+     "mtp:4+head": 1917.1,
+     "plain": 1687.0
     }
    }
   },
