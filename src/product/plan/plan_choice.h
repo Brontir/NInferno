@@ -123,6 +123,11 @@ struct StartAxes {
     std::optional<RecurrentStateStorage> state;
     std::optional<ActivationMode> activations;
     std::optional<std::uint32_t> chunk; // the widest prefill chunk
+    // The choice decided `chunk` (choice::Choice::chunk_by_speed: an MoE's chunk on a generation
+    // whose shares it was measured on, Ada and GB20x): no wider automatic rung takes its place
+    // (EngineOptions::prefill_chunk_widens, #1483). Else `chunk` is the default that stood, and
+    // the ladder's widest automatic chunk still applies.
+    bool chunk_by_speed = false;
     // The speculation mode the choice took (None: plain decode), where it chose a drafter: a
     // --spec auto start serves its profile chosen again for that mode (subject_of_mode).
     std::optional<spec::Mode> drafter;

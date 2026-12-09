@@ -540,7 +540,17 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
             asked_for, [&](std::uint32_t widest, const std::vector<std::uint32_t>& asked) {
                 std::optional<Engine> engine;
                 try {
-                    engine.emplace(cell_options(widest, bound));
+                    EngineOptions options = cell_options(widest, bound);
+                    engine.emplace(options);
+                    // An automatic chunk of an MoE at one row starts wider (#1483): the cells run
+                    // the tune's chunk, never a wider one, so that engine is built again with it
+                    // pinned (it fits: the wider one did).
+                    if (options.prefill_chunk_automatic &&
+                        engine->memory_summary().prefill_chunk > options.prefill_chunk) {
+                        engine.reset();
+                        options.prefill_chunk_automatic = false;
+                        engine.emplace(options);
+                    }
                 } catch (const CapacityError& refused) {
                     std::fprintf(stderr,
                                  "spec-tune --load bound %s at C=%u does not fit (prefill chunk "

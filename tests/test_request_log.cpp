@@ -174,6 +174,10 @@ int main() {
     failures +=
         check(kRequestLogSchemaVersion >= 34 && server.at("decision").contains("route_evidence"),
               "schema 34: decision.route_evidence missing");
+    // Schema 35: plan.configured_rung, the first rung at the configured prefill chunk (#1483).
+    failures +=
+        check(kRequestLogSchemaVersion >= 35 && server.at("plan").contains("configured_rung"),
+              "schema 35: plan.configured_rung missing");
     failures += check(server.at("event") == "server_start", "server event mismatch");
     failures += check(server.at("server").at("public_model_id") == "deployment-alias",
                       "resolved public model id missing");
@@ -1045,6 +1049,24 @@ int main() {
                                               "without it") != std::string::npos &&
                 reserve_lines[1].message.find("--max-context 196,608") != std::string::npos,
             "a plan the class reserve limits does not name the reserve and the override");
+        // #1483: rungs 1-2 only widen an MoE's automatic chunk (4096, 2048), rung 3 is the first
+        // at the configured 1024. An asked context served at rung 3 gave nothing asked up: no
+        // warning; at rung 4 it did.
+        ninferno::MemorySummary wide = memory;
+        wide.plan.rung               = 3;
+        wide.plan.selected_rung      = 3;
+        wide.plan.configured_rung    = 3;
+        wide.plan.advice             = {};
+        const auto at_configured     = render_plan(wide, true, 1);
+        failures += check(
+            at_configured.size() == 1 && at_configured[0].severity == OperationalSeverity::Info,
+            "an asked context at the first rung of the configured chunk does not warn");
+        wide.plan.rung          = 4;
+        wide.plan.selected_rung = 4;
+        const auto below        = render_plan(wide, true, 1);
+        failures += check(below.size() == 2 && below[1].severity == OperationalSeverity::Warning &&
+                              below[1].message.find("below the top rung") != std::string::npos,
+                          "an asked context below the configured chunk's first rung warns");
         failures += check(render_plan(ninferno::MemorySummary{}, false, 1).empty(),
                           "a plan line without a ladder");
         ninferno::PlanSummary regions = plan;

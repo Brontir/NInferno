@@ -1,4 +1,5 @@
 #include "runtime/engine/model_instance.h"
+#include "runtime/engine/family_experts.h"
 
 #include "runtime/engine/hf_text_frontend.h"
 
@@ -46,6 +47,10 @@ FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
 
     StartupPhaseScope frontend(options.startup_observer, StartupPhase::FrontendInitialize);
     FamilyLoad out;
+    // The routed experts (family_experts.h), as the dry run reads them from the config.
+    const ExpertFacts experts     = expert_facts(config);
+    out.routed_experts            = experts.routed;
+    out.experts_per_token         = experts.per_token;
     const std::int32_t vocabulary = attach_hf_text_frontend(
         out, loaded->text, options, static_cast<std::size_t>(config.vocab_size), "inkling2");
     out.execution = models::inkling2::make_program_execution(model, device, vocabulary,

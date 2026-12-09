@@ -72,7 +72,11 @@
 // NINFERNO_DET_CONTEXT (each generation row's context, 12288); NINFERNO_DET_CHUNK_LENGTHS (the
 // chunks phase's prompt lengths); NINFERNO_DET_DRAFTER (the drafter artifact of a family that ships
 // it apart, e.g. Gemma 4's MTP assistant); NINFERNO_DET_POISON (a byte 1..255: each generation
-// Engine runs with MaintainerOptions::debug_poison, --debug-poison, set to it).
+// Engine runs with MaintainerOptions::debug_poison, --debug-poison, set to it);
+// NINFERNO_DET_CHUNK_REFERENCE (the chunks phase's reference chunk, 12288: unchunked; 1024 compares
+// a wider chunk with the one it replaces, #1483); NINFERNO_DET_SCORE_ACTIVATIONS exact|fast (the
+// divergence scorer's activations; default the probe's: exact judges which side the model
+// prefers, #1488).
 #include "ninferno/engine.h"
 #include "real_artifact.h"
 #include "runtime/engine/family_registry.h"
@@ -770,7 +774,9 @@ void phase_chunks(Probe& probe, Report& report) {
     // every run compares all kTokens.
     ninferno::RequestOptions greedy = request(kTokens, false);
     greedy.stop.include_model_defaults = false;
+    const std::uint32_t reference_chunk = env_u32("NINFERNO_DET_CHUNK_REFERENCE", 12288);
     for (const bool speculate : {false, true}) {
+        if (speculate && env_string("NINFERNO_DET_SPEC") == "off") { continue; } // the same runs
         const auto options = [&](std::uint32_t chunk) {
             ninferno::EngineOptions o = generation_options(probe.artifact, 1, false, speculate);
             o.prefill_chunk         = chunk;
@@ -779,7 +785,7 @@ void phase_chunks(Probe& probe, Report& report) {
         std::vector<Tokens> prompts;
         std::vector<Run> unchunked;
         {
-            ninferno::Engine engine(options(12288));
+            ninferno::Engine engine(options(reference_chunk));
             for (const std::size_t length : lengths) {
                 prompts.push_back(long_prompt(engine, length));
                 unchunked.push_back(generate(engine, prompts.back(), greedy));
@@ -797,8 +803,11 @@ void phase_chunks(Probe& probe, Report& report) {
                              {"check", label + " acceptance"},
                              {"unchunked_spec_rounds", unchunked[i].spec_rounds},
                              {"chunked_spec_rounds", chunked.spec_rounds}});
-                compare(report, "chunks", label + " vs unchunked", unchunked[i], chunked,
-                        exact_bytes());
+                compare(report, "chunks",
+                        label + " vs " +
+                            (reference_chunk == 12288 ? std::string("unchunked")
+                                                      : "chunk " + std::to_string(reference_chunk)),
+                        unchunked[i], chunked, exact_bytes());
             }
         }
     }
@@ -1405,7 +1414,7 @@ void phase_modes(Probe& probe, Report& report) {
         options.activations   = mode;
         options.max_context   = 12288;
         options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(12288);
-        options.prefill_chunk = 4096;
+        options.prefill_chunk = 1024; // the width its gaps were calibrated at (#1483)
         options.kv_cache      = generation_options(probe.artifact, 1, false).kv_cache;
         ninferno::Engine scorer(options);
         for (const Split& s : splits) {
@@ -1916,7 +1925,7 @@ void phase_gapdiag(Probe& probe, Report& report) {
         options.activations   = probe_activations();
         options.max_context   = 12288;
         options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(12288);
-        options.prefill_chunk = 4096;
+        options.prefill_chunk = 1024; // the width its gaps were calibrated at (#1483)
         if (generation_kv) { options.kv_cache = ninferno::KvCacheStorage::Int8Group64; }
         ninferno::Engine scorer(options);
         const auto score = [&](TokenId token) {
@@ -1945,14 +1954,20 @@ void score_divergences(const Probe& probe, Report& report) {
     options.purpose       = ninferno::EnginePurpose::CausalScoring;
     options.max_context   = 12288;
     options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(12288);
-    options.prefill_chunk = 4096;
+    options.prefill_chunk = 1024; // the width its gaps were calibrated at (#1483)
     // The gap is judged on the numerics that generated the tokens: the generation's KV codec. A
     // BF16 scorer against int8-KV outputs mistook a 0.375-nat int8 near-tie for a 2.0-nat BUG
     // (a batch of eight).
     options.kv_cache = generation_options(probe.artifact, 1, false).kv_cache;
     // And on its activation mode: a W4A4 prefill scorer judged A16-decoded tokens 1 nat apart from
-    // the path that chose them.
+    // the path that chose them. NINFERNO_DET_SCORE_ACTIVATIONS exact asks which side the model's
+    // exact numerics prefer instead (a fast scorer computes one side's own bytes, #1488).
     options.activations = probe_activations();
+    if (const std::string mode = env_string("NINFERNO_DET_SCORE_ACTIVATIONS"); mode == "exact") {
+        options.activations = ninferno::ActivationMode::Exact;
+    } else if (mode == "fast") {
+        options.activations = ninferno::ActivationMode::Fast;
+    }
     ninferno::Engine scorer(options);
     report.line({{"phase", "score"},
                  {"check", "scorer KV codec"},

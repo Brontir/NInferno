@@ -113,6 +113,9 @@ struct ServeOptions {
     // narrow it when the automatic context would stay below its floor
     // (EngineOptions::prefill_chunk_automatic).
     bool prefill_chunk_explicit        = false;
+    // The configuration choice set prefill_chunk (ninferno-serve's served axes): it is the widest,
+    // so no wider automatic rung takes its place (EngineOptions::prefill_chunk_widens).
+    bool prefill_chunk_by_choice       = false;
     std::uint32_t kv_lease_window      = 4096; // EngineOptions::kv_lease_window (--kv-lease-window)
     std::filesystem::path context_cost_presets;
     std::uint32_t log_stats_interval_ms    = 5000; // 0 disables periodic Engine throughput logs
