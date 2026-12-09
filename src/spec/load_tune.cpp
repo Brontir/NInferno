@@ -193,7 +193,8 @@ LoadDecision decide_load(const std::vector<LoadCell>& cells,
     if (monotone) { return out; }
 
     // Per decided concurrency (ascending) the measured bounds, deepest first, and each one's
-    // shortfall against the fastest cell there (plain at its min_gain handicap).
+    // shortfall against the fastest cell there (plain at its min_gain handicap) beyond the
+    // tolerance: a bound within it costs nothing, as in the choice per concurrency.
     struct Option {
         std::int32_t depth = 0;
         double shortfall   = 0;
@@ -214,8 +215,9 @@ LoadDecision decide_load(const std::vector<LoadCell>& cells,
         std::vector<Option> here;
         for (auto bound = ordered.rbegin(); bound != ordered.rend(); ++bound) {
             if (const LoadCell* cell = find(c, *bound)) {
-                here.push_back({.depth     = static_cast<std::int32_t>(*bound),
-                                .shortfall = 1.0 - score(*cell) / fastest});
+                here.push_back(
+                    {.depth     = static_cast<std::int32_t>(*bound),
+                     .shortfall = std::max(0.0, 1.0 - score(*cell) / fastest - tolerance)});
             }
         }
         options.push_back(std::move(here));

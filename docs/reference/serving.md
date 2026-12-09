@@ -404,7 +404,9 @@ The profile therefore bounds speculation under load, in its `load` table.
   tables beside the priced ones.
 - **Measuring.** `ninferno spec-tune <artifact> --load 2,4,8` measures a table, loading the model
   once per candidate bound. A concurrency it cannot decide leaves the table marked
-  `load_partial`.
+  `load_partial`. It decodes greedy with thinking off unless `--temperature` and `--thinking` say
+  otherwise, and its depth never rises with load: per-load choices that do are noise, and the
+  table takes the non-increasing bounds with the least summed loss instead (DECISIONS 114).
 - **Local tunes.** A maintainer's own tune runs only when named: `--spec-profile TUNE.json` (one
   left beside the artifact is not read, and a startup note says so). A tune that measured its own
   table with `--load` runs under it; one without is priced as above.
