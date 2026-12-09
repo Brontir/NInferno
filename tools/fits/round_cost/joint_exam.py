@@ -188,7 +188,10 @@ def parse_ab(path):
     speeds, served = {}, {}
     for f in sorted(glob.glob(os.path.join(path, "req_[0-9][0-9]*.txt"))):
         label = labels[os.path.basename(f)[4:6]]
-        cfg = "auto" if label == "def" else label
+        # Every arm drafts as the default start does, with the proposal head where the model has
+        # one; the exam names a run by its configuration and depth alone (run_label), as the lx
+        # sweeps do.
+        cfg = "auto" if label == "def" else label.removesuffix("+head")
         for line in open(f, encoding="utf-8", errors="replace"):
             if not line.startswith("{"):
                 continue

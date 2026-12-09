@@ -228,30 +228,30 @@
    "rates": {
     "1": {
      "auto": 163.4,
-     "dflash:3+head": 153.3,
-     "dflash:7+head": 163.1,
-     "mtp:4+head": 173.1,
+     "dflash:3": 153.3,
+     "dflash:7": 163.1,
+     "mtp:4": 173.1,
      "plain": 94.7
     },
     "2": {
      "auto": 253.3,
-     "dflash:3+head": 255.3,
-     "dflash:7+head": 232.6,
-     "mtp:4+head": 230.1,
+     "dflash:3": 255.3,
+     "dflash:7": 232.6,
+     "mtp:4": 230.1,
      "plain": 169.7
     },
     "4": {
      "auto": 360.35,
-     "dflash:3+head": 369.7,
-     "dflash:7+head": 296.3,
-     "mtp:4+head": 347.4,
+     "dflash:3": 369.7,
+     "dflash:7": 296.3,
+     "mtp:4": 347.4,
      "plain": 314.3
     },
     "8": {
      "auto": 470.6,
-     "dflash:3+head": 476.6,
-     "dflash:7+head": 390.3,
-     "mtp:4+head": 465.3,
+     "dflash:3": 476.6,
+     "dflash:7": 390.3,
+     "mtp:4": 465.3,
      "plain": 558.1
     }
    }
@@ -279,18 +279,18 @@
    "rates": {
     "4": {
      "auto": 354.8,
-     "dflash:1+head": 336.3,
-     "dflash:2+head": 330.0,
-     "mtp:1+head": 438.5,
-     "mtp:2+head": 385.2,
+     "dflash:1": 336.3,
+     "dflash:2": 330.0,
+     "mtp:1": 438.5,
+     "mtp:2": 385.2,
      "plain": 306.0
     },
     "8": {
      "auto": 475.35,
-     "dflash:1+head": 496.7,
-     "dflash:2+head": 455.4,
-     "mtp:1+head": 610.1,
-     "mtp:2+head": 551.7,
+     "dflash:1": 496.7,
+     "dflash:2": 455.4,
+     "mtp:1": 610.1,
+     "mtp:2": 551.7,
      "plain": 561.5
     }
    }
@@ -320,30 +320,30 @@
    "rates": {
     "1": {
      "auto": 124.95,
-     "dflash:3+head": 107.1,
-     "dflash:7+head": 124.8,
-     "mtp:4+head": 119.1,
+     "dflash:3": 107.1,
+     "dflash:7": 124.8,
+     "mtp:4": 119.1,
      "plain": 60.9
     },
     "2": {
      "auto": 176.2,
-     "dflash:3+head": 188.4,
-     "dflash:7+head": 176.7,
-     "mtp:4+head": 170.6,
+     "dflash:3": 188.4,
+     "dflash:7": 176.7,
+     "mtp:4": 170.6,
      "plain": 109.4
     },
     "4": {
      "auto": 243.9,
-     "dflash:3+head": 270.9,
-     "dflash:7+head": 248.6,
-     "mtp:4+head": 269.2,
+     "dflash:3": 270.9,
+     "dflash:7": 248.6,
+     "mtp:4": 269.2,
      "plain": 211.0
     },
     "8": {
      "auto": 395.2,
-     "dflash:3+head": 406.6,
-     "dflash:7+head": 335.2,
-     "mtp:4+head": 365.0,
+     "dflash:3": 406.6,
+     "dflash:7": 335.2,
+     "mtp:4": 365.0,
      "plain": 382.2
     }
    }
@@ -417,30 +417,30 @@
    "rates": {
     "1": {
      "auto": 221.0,
-     "dflash:3+head": 205.9,
-     "dflash:7+head": 232.3,
-     "mtp:4+head": 219.2,
+     "dflash:3": 205.9,
+     "dflash:7": 232.3,
+     "mtp:4": 219.2,
      "plain": 111.7
     },
     "2": {
      "auto": 391.1,
-     "dflash:3+head": 351.9,
-     "dflash:7+head": 359.3,
-     "mtp:4+head": 347.3,
+     "dflash:3": 351.9,
+     "dflash:7": 359.3,
+     "mtp:4": 347.3,
      "plain": 209.5
     },
     "4": {
      "auto": 617.9,
-     "dflash:3+head": 571.4,
-     "dflash:7+head": 567.7,
-     "mtp:4+head": 620.4,
+     "dflash:3": 571.4,
+     "dflash:7": 567.7,
+     "mtp:4": 620.4,
      "plain": 400.2
     },
     "8": {
      "auto": 999.9,
-     "dflash:3+head": 919.7,
-     "dflash:7+head": 899.9,
-     "mtp:4+head": 864.4,
+     "dflash:3": 919.7,
+     "dflash:7": 899.9,
+     "mtp:4": 864.4,
      "plain": 725.4
     }
    }
@@ -470,30 +470,30 @@
    "rates": {
     "1": {
      "auto": 489.9,
-     "dflash:3+head": 460.2,
-     "dflash:7+head": 497.3,
-     "mtp:4+head": 508.4,
+     "dflash:3": 460.2,
+     "dflash:7": 497.3,
+     "mtp:4": 508.4,
      "plain": 261.4
     },
     "2": {
      "auto": 841.05,
-     "dflash:3+head": 770.8,
-     "dflash:7+head": 797.2,
-     "mtp:4+head": 822.7,
+     "dflash:3": 770.8,
+     "dflash:7": 797.2,
+     "mtp:4": 822.7,
      "plain": 494.2
     },
     "4": {
      "auto": 1395.05,
-     "dflash:3+head": 1255.6,
-     "dflash:7+head": 1152.8,
-     "mtp:4+head": 1318.4,
+     "dflash:3": 1255.6,
+     "dflash:7": 1152.8,
+     "mtp:4": 1318.4,
      "plain": 955.6
     },
     "8": {
      "auto": 2079.15,
-     "dflash:3+head": 1858.5,
-     "dflash:7+head": 1712.3,
-     "mtp:4+head": 1917.1,
+     "dflash:3": 1858.5,
+     "dflash:7": 1712.3,
+     "mtp:4": 1917.1,
      "plain": 1687.0
     }
    }
