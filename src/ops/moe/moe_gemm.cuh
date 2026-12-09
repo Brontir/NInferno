@@ -31,6 +31,7 @@
 #include <cuda_bf16.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 #include <type_traits>
 
@@ -112,8 +113,11 @@ __global__ __launch_bounds__(Schedule::kThreads,
     // Under GemmArgs::pdl the producer (the previous stage, the router's normed input) may still
     // run: every global load comes after the wait. The trigger lets the next stage's CTAs take
     // the SMs this grid leaves, to wait there.
-    pdl::wait_for_dependencies();
-    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const bool early_mma = S == Stage::Down && (a.lab_hack & 256) != 0; // LAB
+    if (!early_mma) {
+        pdl::wait_for_dependencies();
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
     if constexpr (S == Stage::Router) {
         if (a.xq != nullptr) {
             const std::int64_t tasks = static_cast<std::int64_t>(a.tokens) * (a.xq_ld / 32);
@@ -224,6 +228,10 @@ __global__ __launch_bounds__(Schedule::kThreads,
     } else {
         Run ring[2][kSets][MT][2];
         if (warp_k < steps) load_step(ring[0], warp_k);
+        if (early_mma) {
+            pdl::wait_for_dependencies();
+            if (threadIdx.x == 0) pdl::trigger_dependents();
+        }
 #pragma unroll 1
         for (int step = warp_k; step < steps; step += 2 * WK) {
             if (step + WK < steps) load_step(ring[1], step + WK);
@@ -303,7 +311,10 @@ __global__ __launch_bounds__(Schedule::kThreads,
 }
 
 template <class Decoder, class Schedule, Stage S>
-void launch_moe_schedule(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
+void launch_moe_schedule(const GemmArgs& args0, dim3 grid, cudaStream_t stream) {
+    static const int hack = std::getenv("MOEK_HACK") ? std::atoi(std::getenv("MOEK_HACK")) : 0;
+    GemmArgs args = args0;
+    args.lab_hack = hack;
     CUDA_CHECK(pdl::launch({grid, dim3(Schedule::kThreads), 0, stream}, args.pdl != 0, false,
                            moe_gemm_kernel<Decoder, Schedule, S>, args));
 }
