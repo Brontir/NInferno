@@ -3962,11 +3962,14 @@ alone) when that profile drafts with a drafter the pair measured nothing of; its
 be available. That very profile is served (never selected again over the whole chain), and the
 pair's own kinds stay weighed beside it. The target's own pair, a sibling that measured the same
 drafter, another quantization's profile, a fine-tune's base model's and every start of several
-streams keep master's resolution. A start never downloads nor attaches a drafter the served
-speculation does not run: where the resolved profile drafts with it but it does not fit at the
-planned context (DFlash2 with the 27B UD-IQ4_XS on 16 GB), it is left out, and without it the
-profile measured on these weights serves its measured fit fallback (mtp:3, 125.8 tok/s on the
-RTX 5080), not the group's prior. Where attaching the drafter shrinks the automatic context, the
+streams keep master's resolution. At one stream a start never downloads nor attaches a drafter
+the served speculation does not run: where the resolved profile drafts with it, it does not fit
+at the planned context (DFlash2 with the 27B UD-IQ4_XS on 16 GB) and a start without it serves
+the same configuration, it is left out, and without it the profile measured on these weights
+serves its measured fit fallback (mtp:3, 125.8 tok/s on the RTX 5080), not the group's prior.
+Where a start without it serves another configuration (a choice reached only with it, as #1462,
+or ad103's non-thinking mtp:3+head of a profile whose thinking choice drafts with DFlash2), it is
+attached. Where attaching the drafter shrinks the automatic context, the
 plan and the start say so: `drafters | automatic context W with the drafter (N without)`, and
 `start_drafters_context` in `--plan --json`.
 

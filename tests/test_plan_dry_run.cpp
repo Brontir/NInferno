@@ -1356,6 +1356,98 @@ void test_start_attaches_drafters() {
     check(local.alone("UD-IQ3_XXS", "") == nullptr, "a local GGUF: no other subject");
 }
 
+// A start attaches no drafter it would not run (#1508), and still attaches one a flag's choice is
+// reached only with (#1462). Real plans of Qwen3.8-27B GGUF at one stream, the drafters attached
+// (`with`) and not (`alone`):
+// - RTX 5070 Ti, UD-IQ4_XS: the gb203 profile measured on these weights drafts with DFlash2, which
+//   does not fit 16 GB at the automatic context; the plan serves its measured fit fallback (the
+//   built-in MTP) either way, under the same bounds, so nothing is attached;
+// - RTX 4070 Ti SUPER (ad103), UD-IQ3_XXS, thinking off: the profile's non-thinking choice drafts
+//   with the built-in MTP (mtp:3+head) but is reached only with DFlash2 attached (its thinking
+//   choice drafts with it), so the drafter is attached.
+void test_start_attaches_only_drafters_it_runs() {
+    const std::string kQwen27bCommit      = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
+    constexpr std::uint64_t kDFlash2Bytes = 3850000000ULL;
+    // The separate drafter's weights a start with it plans beside the target (z-lab's DFlash2
+    // file for Qwen3.8-27B), none without it.
+    const auto plan_on = [](const pr::PlanSourceFacts& facts, const rt::PlanDeviceFacts& device,
+                            const pr::SpeculationSubject* subject, bool thinking,
+                            std::uint32_t streams, std::uint64_t drafter_bytes) {
+        pr::DryRunInputs inputs;
+        inputs.drafter_bytes          = drafter_bytes;
+        inputs.device                 = device;
+        inputs.gpu                    = pr::gpu_key_of(device);
+        inputs.gpu.streams            = streams;
+        const pr::LaunchPlanOptions o = pr::launch_options({});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        inputs.ask.thinking           = thinking;
+        inputs.subject                = subject;
+        return pr::plan_model(facts, inputs).speculation;
+    };
+    const auto facts_of = [](std::uint64_t weights) {
+        pr::PlanSourceFacts facts;
+        facts.model                   = qwen27b(weights);
+        facts.shape.hidden_size       = 5120;
+        facts.shape.num_hidden_layers = 64;
+        facts.shape.vocab_size        = 248320;
+        facts.shape.builtin_mtp       = true;
+        facts.shape.active_params     = 27e9;
+        return facts;
+    };
+
+    struct Case {
+        const char* board;
+        const char* quant;
+        std::uint64_t weights; // the GGUF's file size
+        bool thinking;
+        bool attaches;
+    };
+
+    for (const Case& c : {Case{"RTX 5070 Ti", "UD-IQ4_XS", 14252845984ULL, true, false},
+                          Case{"RTX 4070 Ti SUPER", "UD-IQ3_XXS", 10934860704ULL, false, true}}) {
+        std::string error;
+        const auto device = pr::plan_device_of_board(c.board, &error);
+        check(device.has_value(), std::string(c.board) + ": " + error);
+        if (!device) { continue; }
+        const std::string what           = std::string(c.board) + " " + c.quant;
+        const pr::PlanSourceFacts facts  = facts_of(c.weights);
+        const ninferno::spec::GpuKey gpu = pr::gpu_key_of(*device);
+        pr::PlannedSubjects subjects(pr::PlannedTarget{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                                                       .facts  = facts,
+                                                       .gguf   = true,
+                                                       .quant  = c.quant,
+                                                       .commit = kQwen27bCommit},
+                                     gpu, {});
+        const pr::SpeculationSubject& with  = subjects.of(c.quant, "");
+        const pr::SpeculationSubject* alone = subjects.alone(c.quant, "");
+        check(alone != nullptr, what + ": the start without the drafters is another subject");
+        if (alone == nullptr) { continue; }
+        const pr::SpeculationReport served =
+            plan_on(facts, *device, &with, c.thinking, 1, kDFlash2Bytes);
+        const pr::SpeculationReport fresh = plan_on(facts, *device, alone, c.thinking, 1, 0);
+        std::cout << what << (c.thinking ? "" : " thinking off") << ": with " << served.label
+                  << " (" << served.basis << ", " << served.source << "), alone " << fresh.label
+                  << " (" << fresh.basis << ", " << fresh.source << ")\n";
+        check(!pr::uses_attached_drafter(with, served),
+              what + ": the served " + served.label + " drafts with the built-in MTP");
+        check(pr::start_attaches_drafters(with, served, &fresh, 1) == c.attaches,
+              what +
+                  (c.attaches ? ": attached, its row is reached only with it ("
+                              : ": not attached, the same configuration without it (") +
+                  served.label + " / " + fresh.label + ")");
+        if (!c.attaches) {
+            check(served.label == fresh.label,
+                  what + ": without the drafter the same fit fallback serves");
+            // Here the bounds agree too (the fit fallback's own, the profile's table cleared on
+            // both), so several streams (#1462's comparison alone) leave it out as well; where
+            // they differ, test_plan_drafter_kinds checks the one-stream rule.
+            check(!pr::start_attaches_drafters(with, served, &fresh, 8),
+                  what + ": the same configuration and bounds: not attached at any streams");
+        }
+    }
+}
+
 // Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
 // largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
 // pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
@@ -3228,6 +3320,7 @@ int main() {
     test_auto_quant_unknown_and_worth();
     test_qwen4_speculation_subject();
     test_start_attaches_drafters();
+    test_start_attaches_only_drafters_it_runs();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();

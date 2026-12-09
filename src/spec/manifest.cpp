@@ -488,10 +488,11 @@ void attach_class_load(const Json& profiles, const GpuKey& gpu, std::string_view
 
 // 3. The published profile for this GPU (below); `chosen`, when given, is the one served (the
 //    profile a pair gave way to, gives_way), never selected again.
+// `fit_fallback`: as for own_class_published (the root's resolution; not a kind resolved alone).
 void resolve_manifest_profile(const SpeculationManifest& manifest,
                               const std::filesystem::path& artifact, const GpuKey& gpu,
                               ResolvedSpeculation& out, std::string_view quant = {},
-                              const Json* chosen = nullptr);
+                              const Json* chosen = nullptr, bool fit_fallback = true);
 
 // The repository served: the hub repository the target's weights come from (`repo`, its
 // "@commit" aside), else the one its manifest names.
@@ -515,14 +516,22 @@ const Json* own_class_published(const Json& profiles, const GpuKey& gpu, std::st
                                 const std::vector<std::string>& available, std::string_view quant,
                                 bool fit_fallback = false) {
     if (!profiles.is_array() || gpu.chain.empty()) { return nullptr; }
+    // The repository without its "@commit" (an artifact's hub path names it with one): the
+    // selection below compares it with a profile's applies_to, which names it bare.
+    repo                  = served_repo(repo, nullptr);
     const std::size_t own = std::min(gpu.chain.size(), std::max<std::size_t>(gpu.own_keys, 1));
     const auto own_end    = gpu.chain.begin() + static_cast<std::ptrdiff_t>(own);
     Json here             = Json::array();
     for (const auto& p : profiles) {
-        if (published_measured_here(p, repo, quant) &&
-            std::find(gpu.chain.begin(), own_end, p.value("gpu_class", std::string())) != own_end) {
-            here.push_back(p);
+        if (!published_measured_here(p, repo, quant) ||
+            std::find(gpu.chain.begin(), own_end, p.value("gpu_class", std::string())) == own_end) {
+            continue;
         }
+        // A profile that does not read is passed over alone, never the others with it.
+        try {
+            (void)profile_from_published(p);
+        } catch (const std::exception&) { continue; }
+        here.push_back(p);
     }
     const auto has = [&](const std::string& name) {
         return std::find(available.begin(), available.end(), name) != available.end();
@@ -565,11 +574,11 @@ bool fallback_served(const Json& published, const std::vector<std::string>& avai
 void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
     if (!p.fit_fallback) { return; }
     const Choice fallback = *p.fit_fallback;
-    notes.push_back("the profile's drafter is not attached (it would not run here): its measured "
-                    "fit fallback " +
+    notes.push_back("the profile's drafter is not attached: its measured fit fallback " +
                     fallback.config.label() + " serves");
     p.overall = p.thinking = p.non_thinking = fallback;
     p.served.reset();
+    p.portable.reset();
     p.load.clear();
     p.fit_fallback.reset();
 }
@@ -677,7 +686,7 @@ void resolve_other_kinds(const SpeculationManifest& manifest, const std::filesys
         if (!published) {
             published.emplace();
             published->fallback = out.fallback;
-            resolve_manifest_profile(manifest, label, gpu, *published, quant);
+            resolve_manifest_profile(manifest, label, gpu, *published, quant, nullptr, false);
         }
         if (published->found() && drafting_modes(published->profile).contains(*mode)) {
             out.other_kinds.push_back(*published);
@@ -765,7 +774,8 @@ bool resolve_entry_pair(const ModelEntry& entry, const std::set<std::string>& co
                               hub_repo_of_artifact(artifact), &gpu);
     if (!choice) { return false; }
     gave_way_to =
-        gives_way(*choice, entry.profiles, gpu, hub_repo_of_artifact(artifact), kinds, quant, true);
+        gives_way(*choice, entry.profiles, gpu,
+                  served_repo(hub_repo_of_artifact(artifact), nullptr), kinds, quant, true);
     if (gave_way_to != nullptr) { return false; }
     for (const auto& names : {referenced(choice->profile), measured_only(choice->profile)}) {
         for (const auto& name : names) {
@@ -782,8 +792,8 @@ bool resolve_entry_pair(const ModelEntry& entry, const std::set<std::string>& co
 
 void resolve_manifest_profile(const SpeculationManifest& manifest,
                               const std::filesystem::path& artifact, const GpuKey& gpu,
-                              ResolvedSpeculation& out, std::string_view quant,
-                              const Json* chosen) {
+                              ResolvedSpeculation& out, std::string_view quant, const Json* chosen,
+                              bool fit_fallback) {
     const std::string gpu_class = gpu.chain.empty() ? std::string("*") : gpu.chain.front();
     std::vector<std::string> available;
     for (const auto& d : manifest.drafters) {
@@ -793,12 +803,13 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
     std::string digest;
     const Json* profiles  = &manifest_profiles(manifest, artifact, origin, &digest);
     out.floor_sources     = *profiles; // also for a built-in default the caller falls to
-    // The profile measured on these very weights on one of the card's own classes comes first,
-    // whichever own key (a repository-wide profile of a nearer key never before it, #1508), its
-    // measured fit fallback where its own drafter is not attached.
-    if (chosen == nullptr) {
-        chosen =
-            own_class_published(*profiles, gpu, served_repo({}, &manifest), available, quant, true);
+    // At one stream (GpuKey::streams), the profile measured on these very weights on one of the
+    // card's own classes comes first, whichever own key (a repository-wide profile of a nearer key
+    // never before it, #1508), its measured fit fallback where its own drafter is not attached.
+    // Several streams keep the chain's selection.
+    if (chosen == nullptr && gpu.streams <= 1) {
+        chosen = own_class_published(*profiles, gpu, served_repo({}, &manifest), available, quant,
+                                     fit_fallback);
     }
     const auto* published =
         chosen != nullptr ? chosen
@@ -836,7 +847,7 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
         if (components.contains(name)) { available.emplace_back(name); }
     }
     out.floor_sources = entry.profiles;
-    if (chosen == nullptr && !repo.empty()) {
+    if (chosen == nullptr && !repo.empty() && gpu.streams <= 1) {
         chosen = own_class_published(entry.profiles, gpu, served_repo(repo, nullptr), available,
                                      quant, true);
     }
@@ -846,16 +857,26 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     // separate drafter not attached here is named, never a missing profile (#1459, #1462).
     // The same chain as `published` (own class on these weights first): a profile of another key
     // never named as missing a drafter (an empty list: "gb206 needs the drafter(s) ,", #1508).
-    const std::vector<std::string> every{"mtp", "dflash", "dflash2"};
+    // Every drafter the model's profiles name (Gemma 4's assistant ones too).
+    std::vector<std::string> every{"mtp", "dflash", "dflash2"};
+    for (const auto& p : entry.profiles) {
+        for (const auto& need : p.value("requires", Json::array())) {
+            if (need.is_string() &&
+                std::find(every.begin(), every.end(), need.get<std::string>()) == every.end()) {
+                every.push_back(need.get<std::string>());
+            }
+        }
+    }
     const auto* measured =
-        repo.empty()
+        repo.empty() || gpu.streams > 1
             ? nullptr
             : own_class_published(entry.profiles, gpu, served_repo(repo, nullptr), every, quant);
     if (measured == nullptr) {
         measured = select_published(entry.profiles, gpu, {}, nullptr, quant);
     }
+    // Also where it is the profile served by its fit fallback: the drafter it needs is named.
     std::string missing;
-    if (measured != nullptr && measured != published) {
+    if (measured != nullptr) {
         for (const auto& need : measured->value("requires", Json::array())) {
             if (need.is_string() && std::find(available.begin(), available.end(),
                                               need.get<std::string>()) == available.end()) {

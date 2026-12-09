@@ -376,25 +376,8 @@ bool uses_attached_drafter(const SpeculationSubject& subject, const SpeculationR
 }
 
 bool start_attaches_drafters(const SpeculationSubject& subject, const SpeculationReport& with,
-                             const SpeculationReport* alone) {
+                             const SpeculationReport* alone, std::uint32_t streams) {
     if (uses_attached_drafter(subject, with)) { return true; }
-    // A profile that drafts with an attached drafter where the speculation served does not run
-    // it (it does not fit at the planned context, #1508): never downloaded nor attached; the start
-    // without it serves the profile's measured fit fallback (spec::own_class_published). A row
-    // that drafts with a built-in drafter yet is reached only with the attached ones (#1462)
-    // still attaches them below.
-    if (subject.resolved) {
-        std::set<SpeculativeBackend> profile_kinds;
-        for (const spec::Mode mode : spec::drafting_modes(subject.resolved->profile)) {
-            profile_kinds.insert(backend_of_drafter_kind(spec::mode_name(mode)));
-        }
-        const bool drafts_attached =
-            std::any_of(subject.attached_drafters.begin(), subject.attached_drafters.end(),
-                        [&](const spec::DrafterDecl& d) {
-                            return profile_kinds.contains(backend_of_drafter_kind(d.kind));
-                        });
-        if (drafts_attached) { return false; }
-    }
     if (alone == nullptr || !with.engine.drafter.empty() ||
         with.engine.backend == SpeculativeBackend::None) {
         return false;
@@ -406,8 +389,28 @@ bool start_attaches_drafters(const SpeculationSubject& subject, const Speculatio
     const bool variants =
         with.per_request && (label(with.with_thinking) != label(alone->with_thinking) ||
                              label(with.without_thinking) != label(alone->without_thinking));
-    return with.label != alone->label || with.per_request != alone->per_request || variants ||
-           with.depths != alone->depths || with.load != alone->load;
+    const bool same_configurations =
+        with.label == alone->label && with.per_request == alone->per_request && !variants;
+    // At one stream (spec::GpuKey::streams), where the resolved profile drafts with an attached
+    // drafter that the speculation served does not run (it does not fit at the planned context,
+    // #1508) and a start without it serves the very same configurations (the profile's measured
+    // fit fallback, spec::own_class_published), it is neither downloaded nor attached: only the
+    // bounds of a profile whose drafter would not run differ. Where a start without it serves
+    // another configuration (a row reached only with it, #1462; a flag's choice of the profile
+    // drafting with the built-in MTP, as ad103's non-thinking mtp:3+head) it is attached below.
+    if (streams <= 1 && same_configurations && subject.resolved) {
+        std::set<SpeculativeBackend> profile_kinds;
+        for (const spec::Mode mode : spec::drafting_modes(subject.resolved->profile)) {
+            profile_kinds.insert(backend_of_drafter_kind(spec::mode_name(mode)));
+        }
+        const bool drafts_attached =
+            std::any_of(subject.attached_drafters.begin(), subject.attached_drafters.end(),
+                        [&](const spec::DrafterDecl& d) {
+                            return profile_kinds.contains(backend_of_drafter_kind(d.kind));
+                        });
+        if (drafts_attached) { return false; }
+    }
+    return !same_configurations || with.depths != alone->depths || with.load != alone->load;
 }
 
 ProposalHead planned_proposal_head(const runtime::PlanModelFacts& model,

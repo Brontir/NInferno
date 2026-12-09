@@ -474,16 +474,27 @@ void test_measured_class_profile_over_sibling() {
         }
         // A start never attaches a drafter the served speculation does not run: the profile
         // drafts with DFlash2, the served one (its fit fallback, as where DFlash2 does not fit)
-        // with the built-in MTP.
+        // with the built-in MTP, and the start without it serves that same configuration under
+        // other bounds (the fit fallback's own, the profile's table cleared). #1462's comparison
+        // alone would attach it for those bounds; at several streams it still does.
         if (expected.fit_fallback) {
             pr::SpeculationReport fallback;
             fallback.label = expected.fit_fallback->config.label();
             fallback.engine.backend =
                 pr::backend_of_drafter_kind(spec::mode_name(expected.fit_fallback->config.mode));
-            check(!pr::start_attaches_drafters(with, fallback, nullptr) &&
-                      !pr::start_attaches_drafters(with, fallback, &fallback),
+            fallback.depths            = {expected.fit_fallback->config.k};
+            fallback.load              = {spec::LoadBound{.lanes = 2, .depth = 1}};
+            pr::SpeculationReport bare = fallback;
+            bare.load.clear();
+            check(!pr::start_attaches_drafters(with, fallback, &bare, 1),
                   what + ": no drafter attached that the served " + fallback.label +
                       " does not run");
+            check(pr::start_attaches_drafters(with, fallback, &bare, 8),
+                  what + ": several streams keep the comparison");
+            pr::SpeculationReport other = bare;
+            other.label                 = "mtp:5";
+            check(pr::start_attaches_drafters(with, fallback, &other, 1),
+                  what + ": another configuration without it: attached (#1462)");
         }
         // A start of several streams keeps the pair (spec::GpuKey::streams): a load table bounds
         // one drafter's depth, and under load the pair's MTP measured faster on the RTX 3090.
@@ -568,11 +579,16 @@ void test_no_missing_drafter_named_where_all_are_built_in() {
         const char* quant;
     };
 
+    int fired = 0;
     for (const Case& c : {Case{"5070 Ti", "UD-IQ3_XXS"}, Case{"5070 Ti", "UD-IQ4_XS"},
                           Case{"4090", "UD-Q4_K_XL"}, Case{"3090", "UD-Q4_K_XL"}}) {
         const spec::GpuKey gpu = key_of(c.board);
         const auto* own        = own_measured("qwen3.8-27b", gpu, kRepo, c.quant);
-        if (own == nullptr) { continue; }
+        if (own == nullptr) {
+            std::cout << "note: no own profile for " << c.board << " " << c.quant << '\n';
+            continue;
+        }
+        ++fired;
         const std::string what            = std::string(c.board) + " " + c.quant;
         const spec::ResolvedSpeculation r = spec::resolve_planned_speculation(
             std::nullopt, spec::Registry::builtin().by_id("qwen3.8-27b"),
@@ -587,6 +603,7 @@ void test_no_missing_drafter_named_where_all_are_built_in() {
                   what + ": no drafter named missing: " + note);
         }
     }
+    check(fired > 0, "an own profile measured on these weights in the registry");
 }
 
 // --drafter-download off: no drafter of a repository of its own is planned, neither the GGUF's

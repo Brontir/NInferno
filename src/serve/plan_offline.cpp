@@ -922,8 +922,8 @@ bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInp
     if (alone != nullptr && !product::uses_attached_drafter(*at.subject, with.speculation)) {
         without = bare_plan();
     }
-    const bool attach = product::start_attaches_drafters(*at.subject, with.speculation,
-                                                         without ? &without->speculation : nullptr);
+    const bool attach = product::start_attaches_drafters(
+        *at.subject, with.speculation, without ? &without->speculation : nullptr, at.gpu.streams);
     if (attach && note != nullptr) { *note = drafter_gain_note(with.speculation); }
     // What attaching costs an automatic context (#1508): the drafter's weights and state take
     // memory the KV pool had, so the longest context the start plans may be shorter with it.
