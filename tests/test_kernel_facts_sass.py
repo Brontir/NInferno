@@ -1054,7 +1054,14 @@ class Check(unittest.TestCase):
             rows[Snapshot.KEY][4].mma += 1
 
         self.assertEqual(self.run_check(self.expected_text(bump)), 1)
-        self.assertEqual(self.run_check(self.expected_text(bump), nvcc="13.0.1"), 77)
+        # Another nvcc compares the kernel set alone: 77, never a pass, and the last line says
+        # so in the form a gate greps (#1509).
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.run_check(self.expected_text(bump), nvcc="13.0.1"), 77)
+        self.assertEqual(out.getvalue().splitlines()[-1],
+                         "KERNEL FACTS NOT CHECKED: build nvcc 13.0.1, snapshot nvcc 13.4.92 "
+                         "(sm_89): resources not compared")
         self.assertEqual(self.run_check(self.expected_text(bump), extra=["--no-sass"]), 0)
         text = self.expected_text()
         resources_only = [" ".join(l.split()[:14]) if l.startswith("rmma ") else
@@ -1448,7 +1455,14 @@ class Sections(unittest.TestCase):
         self.assertEqual(self.check(self.root / "changed.txt"), 1)
         other = changed.replace("family_nvcc 13.4.92", "family_nvcc 13.2.86")
         (self.root / "other.txt").write_text(other)
-        self.assertEqual(self.check(self.root / "other.txt"), 0)
+        # The register-MMA rows compared in full, the section by its set alone: not a pass
+        # either (#1509), the line names the section.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.check(self.root / "other.txt"), 77)
+        self.assertEqual(out.getvalue().splitlines()[-1],
+                         "KERNEL FACTS NOT CHECKED: build nvcc 13.4.92, snapshot nvcc 13.2.86 "
+                         "(sm_89, sections mmq): resources not compared")
         # A snapshot without the section does not check those kernels.
         self.assertEqual(self.check(self.root / "old.txt"), 0)
         # Malformed sections fail.
