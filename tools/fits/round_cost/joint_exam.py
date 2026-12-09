@@ -103,7 +103,9 @@ SWEEPS = [
 #   l3060 q9w_o1523:   RTX 3060, 8 x 8192, the default start with drafters (dflash:7+head on the
 #                      class's measured table 2:7,4:5,6:3,9:0) beside mtp:4+head, dflash:7+head,
 #                      dflash:3+head and plain (#1523, #1511): dflash:3+head +6.7 % at C2, +11.1 % at C4;
-#   l5090 q9w_o1523:   RTX 5090, the same arms (default mtp:5+head on 2:2,9:0).
+#   l5090 q9w_o1523:   RTX 5090, the same arms (default mtp:5+head on 2:2,9:0);
+#   l2080 q9w_o1523:   RTX 2080 Ti, the same arms (default dflash:7+head on 2:3,9:0): plain 558 at C8
+#                      against the default's 471.
 LOAD_SWEEPS = [
     ("l2080", "0x1E07", Q9D, "q9dflash16k", "e1q9c16k_l2080.e1"),
     ("l2080", "0x1E07", Q9, "q9mtp", "e1turrc_l2080.e1"),
@@ -113,6 +115,7 @@ LOAD_SWEEPS = [
     ("l2080", "0x1E07", Q9D, "q9dflash16k_f1", "f1q9c16k_l2080.f1"),
     ("l3060", "0x2504", Q9W, "q9w_o1523", "o1523_l3060/", "d6b9cc899"),
     ("l5090", "0x2B85", Q9W, "q9w_o1523", "o1523_l5090/", "d6b9cc899"),
+    ("l2080", "0x1E07", Q9W, "q9w_o1523", "o1523_l2080/", "d6b9cc899"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
