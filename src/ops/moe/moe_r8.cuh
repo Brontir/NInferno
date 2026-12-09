@@ -347,6 +347,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
 #pragma unroll
     for (int n = 0; n < NT; ++n) {
         src_token[n] = !kPre || n >= count ? 0
+                       : St == Stage::Down ? col0 + n
                        : per_slot          ? job / a.slot_top_k
                                            : a.packed_token[col0 + n];
     }
@@ -597,6 +598,19 @@ void launch_moe_r8_tokens(const GemmArgs& args, dim3 grid, cudaStream_t stream) 
     if constexpr (St != Stage::Down) {
         if (args.x_codes != nullptr)
             return launch_moe_r8_kernel<C, S, NT, St, true>(args, grid, 0, stream);
+    } else {
+        // LAB 128: the down stage reads codes as if quantized once (the L2-hot activation bytes
+        // themselves stand in for the codes: timing only).
+        static const int hack = std::getenv("MOEK_HACK") ? std::atoi(std::getenv("MOEK_HACK")) : 0;
+        if ((hack & 128) != 0) {
+            GemmArgs b  = args;
+            b.x_codes   = static_cast<const std::int8_t*>(args.x);
+            b.x_scales  = static_cast<const float*>(args.x);
+            b.x_sums    = static_cast<const float*>(args.x);
+            b.x_ld      = args.w.k;
+            b.x_group   = generic::w4a8_span<C>() * generic::w4a8_stride<C>();
+            return launch_moe_r8_kernel<C, S, NT, St, true>(b, grid, 0, stream);
+        }
     }
     const auto smem = static_cast<std::size_t>(generic::r8_smem_bytes(NT, args.w.k, C::kMin));
     launch_moe_r8_kernel<C, S, NT, St, false>(args, grid, smem, stream);
