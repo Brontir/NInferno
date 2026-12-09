@@ -222,6 +222,11 @@ struct Profile {
     // a profile file, so an empty table says only that nobody priced it: the one-request gain then
     // stands as a ceiling.
     std::map<std::string, std::map<std::int32_t, double>> joint_scale;
+    // One request's round price at each configuration and depth joint_scale prices (R_1:
+    // spec::joint_round_cost at one stream, on the same rates), by label. Only the ratio of two
+    // depths is read: a depth the profile did not measure is priced from a deeper one it did
+    // (priced_gain, #1486). Not written to a profile file; empty where nobody priced it.
+    std::map<std::string, double> round_price_one;
     // What the requests decoded together do to a plain decode step's price (#777), by number of
     // streams: the step of C streams over one stream's (spec::plain_step_cost, with the launches
     // of a plain step where joint_scale counts them), at C = 2..kPricedStreams, priced with
@@ -295,6 +300,20 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // nullopt when the configuration is not measured on one of them, or none is.
 [[nodiscard]] std::optional<double> measured_gain(const Profile& profile, const SpecConfig& config,
                                                   std::optional<bool> thinking);
+
+// measured_gain where the profile measured `config`, else, for a depth it did not measure (the
+// tune skips depth 1 on most pairs: 3 of 61 MTP pairs measured mtp:1, #1486), the gain derived
+// from the shallowest deeper depth k of the same configuration it measured on those sections:
+// per section, the drafts accepted as a geometric run (each with probability a while the ones
+// before it were, a fitted to k's measured tokens per round: (1 - a^(k+1)) / (1 - a)), so a
+// round at depth d yields (1 - a^(d+1)) / (1 - a) tokens, at the round price of d over k's
+// (Profile::round_price_one): a section's seconds per token at d = k's x tokens(k) / tokens(d)
+// x price(d) / price(k). nullopt where neither is known (no deeper measured depth, or either
+// depth unpriced). A geometric run is the acceptance's least-structured shape; measured runs
+// accept the first draft more often than the later ones, so the derived gain errs low at the
+// shallower depth (it favours the measured one).
+[[nodiscard]] std::optional<double> priced_gain(const Profile& profile, const SpecConfig& config,
+                                                std::optional<bool> thinking);
 
 // ---------------------------------------------------------------------------------------------
 // Published profiles: the "profiles" list of a registry model entry or a bundle declaration, one

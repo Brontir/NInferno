@@ -278,6 +278,7 @@ std::map<std::string, std::vector<RoundLaunches>> round_launches(const Profile& 
 void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const CardRates& lab,
                  const ProposalRows* head_rows) {
     p.joint_scale.clear();
+    p.round_price_one.clear();
     p.plain_step_scale.clear();
     if (!lab.known()) { return; }
     // A plain step of C streams over one stream's, on the same rates: the weights read once, the
@@ -338,6 +339,7 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
                     ? counted->second
                     : std::vector<RoundLaunches>{RoundLaunches{}};
             auto& by_streams = p.joint_scale[config.label()];
+            double one_price = 0; // R_1, the same at every stream count it is priced beside
             for (std::int32_t streams = 2; streams <= kPricedStreams; ++streams) {
                 double one   = 0;
                 double joint = 0;
@@ -355,9 +357,16 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
                     joint += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
                                                section, streams, lab.mma_tiles);
                 }
-                if (priced) { by_streams[streams] = one / joint; }
+                if (priced) {
+                    by_streams[streams] = one / joint;
+                    one_price           = one;
+                }
             }
-            if (by_streams.empty()) { p.joint_scale.erase(config.label()); }
+            if (by_streams.empty()) {
+                p.joint_scale.erase(config.label());
+            } else {
+                p.round_price_one[config.label()] = one_price;
+            }
         }
     }
 }
@@ -367,6 +376,7 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
                  const ProposalRows* head_rows = nullptr) {
     if (!pair.round_facts) {
         p.joint_scale.clear();
+        p.round_price_one.clear();
         p.plain_step_scale.clear();
         return;
     }
@@ -971,7 +981,9 @@ namespace {
 
 // One choice facts_load serves, judged on a group of sections (nullopt: every section).
 // `own_gain`: at its own depth the choice's own one-request gain (Choice::speedup), else the
-// profile's measurements of those sections at every depth (measured_gain).
+// profile's measurements of those sections at every depth, or a depth it did not measure derived
+// from a deeper one it did (priced_gain: the tune skips depth 1 on most pairs, which left the
+// 2080 Ti's gemma-4 12B at depth 2 from two streams where depth 1 gains more, #1486).
 struct LoadEntry {
     const Choice* choice;
     std::optional<bool> sections;
@@ -992,7 +1004,7 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
         const auto scale = priced->second.find(streams);
         if (scale == priced->second.end()) { return std::nullopt; }
         const auto gain = e.own_gain && at.k == c.config.k ? std::optional<double>(c.speedup())
-                                                           : measured_gain(p, at, e.sections);
+                                                           : priced_gain(p, at, e.sections);
         if (!gain) { return std::nullopt; }
         return *gain * scale->second;
     };
@@ -1090,6 +1102,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
         // No choice the Engine runs has its drafter's facts: nothing to price (an empty table
         // would bound nothing; no scales left from an earlier price).
         profile.joint_scale.clear();
+        profile.round_price_one.clear();
         profile.plain_step_scale.clear();
         set_unpriced_load(profile);
         return;
@@ -1097,6 +1110,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     price_joint(runnable, facts, tune, card, rows);
     profile.load             = facts_load(runnable); // before its scales move out
     profile.joint_scale      = std::move(runnable.joint_scale);
+    profile.round_price_one  = std::move(runnable.round_price_one);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
     profile.load_basis       = "facts";
 }

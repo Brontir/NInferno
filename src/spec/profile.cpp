@@ -598,6 +598,75 @@ std::optional<double> measured_gain(const Profile& profile, const SpecConfig& co
     return plain / at;
 }
 
+namespace {
+
+// Tokens a round yields at depth `depth` when each draft is accepted with probability `a` while
+// the ones before it were: (1 - a^(depth+1)) / (1 - a).
+double geometric_tokens(double a, std::int32_t depth) {
+    double out = 0, term = 1;
+    for (std::int32_t i = 0; i <= depth; ++i) {
+        out += term;
+        term *= a;
+    }
+    return out;
+}
+
+// The a in [0, 1] at which geometric_tokens(a, depth) is `tokens` (it rises with a), by bisection.
+double geometric_rate(double tokens, std::int32_t depth) {
+    if (tokens <= 1.0) { return 0.0; }
+    if (tokens >= double(depth) + 1.0) { return 1.0; }
+    double lo = 0, hi = 1;
+    for (int i = 0; i < 60; ++i) {
+        const double mid = 0.5 * (lo + hi);
+        (geometric_tokens(mid, depth) < tokens ? lo : hi) = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
+} // namespace
+
+std::optional<double> priced_gain(const Profile& profile, const SpecConfig& config,
+                                  std::optional<bool> thinking) {
+    if (const auto measured = measured_gain(profile, config, thinking)) { return measured; }
+    if (!config.enabled()) { return std::nullopt; }
+    const auto price = profile.round_price_one.find(config.label());
+    if (price == profile.round_price_one.end() || price->second <= 0) { return std::nullopt; }
+    // The shallowest deeper depth of the same configuration measured on these sections.
+    std::optional<SpecConfig> deeper;
+    for (const Measurement& m : profile.measurements) {
+        SpecConfig same = m.config;
+        same.k          = config.k;
+        if (!m.config.enabled() || m.config.k <= config.k || !(same == config) ||
+            (deeper && deeper->k <= m.config.k) || !measured_gain(profile, m.config, thinking)) {
+            continue;
+        }
+        deeper = m.config;
+    }
+    if (!deeper) { return std::nullopt; }
+    const auto deeper_price = profile.round_price_one.find(deeper->label());
+    if (deeper_price == profile.round_price_one.end() || deeper_price->second <= 0) {
+        return std::nullopt;
+    }
+    const double price_ratio = price->second / deeper_price->second;
+    const auto table         = aggregate(profile.measurements);
+    const std::vector<std::string> sections =
+        !thinking   ? std::vector<std::string>{"math", "code", "prose", "thinking"}
+        : *thinking ? std::vector<std::string>{"thinking"}
+                    : std::vector<std::string>{"math", "code", "prose"};
+    double plain = 0, at = 0;
+    for (const auto& f : sections) {
+        const auto p = table.find({"plain", f});
+        if (p == table.end() || p->second.tokens == 0) { continue; }
+        const Measurement& k = table.at({deeper->label(), f}); // measured_gain held it
+        const double tokens  = k.tokens_per_round();
+        const double shallow = geometric_tokens(geometric_rate(tokens, deeper->k), config.k);
+        plain += weighted_cost(p->second);
+        at += weighted_cost(k) * tokens / shallow * price_ratio;
+    }
+    if (plain <= 0 || at <= 0) { return std::nullopt; }
+    return plain / at;
+}
+
 bool memory_in_range(std::string_view range, std::uint64_t memory_bytes) {
     if (range.empty()) { return true; }
     if (memory_bytes == 0) { return false; }
