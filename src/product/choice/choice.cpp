@@ -2694,13 +2694,15 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         return out.by_worth && std::find(out.kv_not_decided.begin(), out.kv_not_decided.end(),
                                          kv) == out.kv_not_decided.end();
     };
-    // Set when the profile's own drafter holds no context at all (below): every other drafter is
-    // eligible then, as the start's fit fallbacks serve one that fits (never plain decode for it:
-    // speculation stays the default).
-    bool any_drafter    = false;
+    // Raised when the profile's own drafter holds no context at all (below): 1, the other
+    // drafters measured at these streams are eligible; 2, every other drafter, as the start's fit
+    // fallbacks serve one that fits. Never plain decode for it: speculation stays the default.
+    int widened         = 0;
     const auto eligible = [&](const Scored& s) {
         const bool chunk_ok   = out.chunk_by_speed || s.candidate.chunk == default_chunk;
-        const bool drafter_ok = (any_drafter && s.candidate.drafter != 0) ||
+        const bool wide       = s.candidate.drafter != 0 &&
+                          (widened >= 2 || (widened == 1 && weighable(s.candidate.drafter)));
+        const bool drafter_ok = wide ||
                                 s.candidate.drafter == default_drafter ||
                                 (out.drafter_by_worth && weighable(s.candidate.drafter));
         return chunk_ok && drafter_ok &&
@@ -2758,9 +2760,11 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     settle();
     // The profile's own drafter holds no context (a measured DFlash2 profile whose drafter leaves
     // too little memory for the asked streams, #1508) and the worth does not weigh the drafters:
-    // the choice is not left without a candidate; it takes the best that holds one.
-    if (!chosen && !pins.drafter && !out.drafter_by_worth && default_drafter != 0) {
-        any_drafter = true;
+    // the choice is not left without a candidate; it takes the best that holds one, a drafter
+    // measured at these streams before one never measured.
+    for (const int step : {1, 2}) {
+        if (chosen || pins.drafter || out.drafter_by_worth || default_drafter == 0) { break; }
+        widened = step;
         settle();
     }
     const Resolution& band =

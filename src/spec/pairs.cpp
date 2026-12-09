@@ -1422,37 +1422,8 @@ struct Siblings {
 // drafts (its quantization noise is larger), so its profile bounds the target's from below
 // (#1315: Gemma 4 31B UD-Q4_K_XL, whose Q3_K_S sibling was measured, took its group's fine-tune
 // gain of 1.45 at one request where it measures 2.83).
-// Whether `pair` left a drafter the query's target carries untested (spec-tune measured none of
-// its configurations: they did not fit its lab card, or ran out of time) on a lab board with less
-// memory than `gpu`, where that drafter may fit: there it measured nothing of what this card can
-// run, so it does not stand in as another quantization's measurement (#1508: an RTX 5070 Ti's
-// MTP-only tune, its DFlash2 skipped out of memory, served an RTX 5090 that runs DFlash2). A card
-// of the lab board's memory or less (nothing more fits there) and a board of unknown memory keep
-// it.
-bool untested_where_it_may_fit(const MeasuredPair& pair, const PairQuery& query,
-                               const GpuKey* gpu) {
-    // At one stream only, as a pair gives way to a class's profile (GpuKey::streams): under load
-    // its load-bounded drafter is still the measurement that stands.
-    if (gpu == nullptr || gpu->memory_bytes == 0 || pair.lab_board == 0 || gpu->streams > 1) {
-        return false;
-    }
-    const GpuFactsRow* lab = find_gpu_facts(pair.lab_board);
-    // A larger memory tier only: boards of one size report a little less or more than it.
-    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    if (lab == nullptr || lab->vram_gib <= 0 ||
-        static_cast<double>(gpu->memory_bytes) <= 1.1 * lab->vram_gib * kGiB) {
-        return false;
-    }
-    return std::any_of(
-        pair.tune.drafters.begin(), pair.tune.drafters.end(), [&](const DrafterRecord& d) {
-            return d.status == "untested" &&
-                   std::find(query.kinds.begin(), query.kinds.end(), d.kind) != query.kinds.end();
-        });
-}
-
 Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuery& query,
-                          std::string_view repo_at_commit, bool below = false,
-                          const GpuKey* gpu = nullptr) {
+                          std::string_view repo_at_commit, bool below = false) {
     std::vector<std::pair<const MeasuredPair*, MeasuredPair>> carried;
     double nearest = std::numeric_limits<double>::infinity();
     for (const auto& pair : pairs) {
@@ -1463,8 +1434,7 @@ Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuer
             !HubRevision::parse(revision).same_as(HubRevision::parse(repo_at_commit)) ||
             pair.engine != query.engine || pair.target == query.target ||
             (below ? !(pair.target_bits < 4 && query.target_bits >= 4)
-                   : !same_bit_class(pair.target_bits, query.target_bits)) ||
-            untested_where_it_may_fit(pair, query, gpu)) {
+                   : !same_bit_class(pair.target_bits, query.target_bits))) {
             continue;
         }
         if (auto p = carried_of(pair, query)) {
@@ -1548,9 +1518,9 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     // fine-tune's guard). Of the same repository revision only: another commit may hold other
     // weights (a new version of the model, not another quantization of it).
     if (const auto at = repo.find('@'); at != std::string_view::npos && at + 1 < repo.size()) {
-        auto siblings    = nearest_siblings(pairs, query, repo, false, gpu);
+        auto siblings    = nearest_siblings(pairs, query, repo);
         const bool below = siblings.cards.empty();
-        if (below) { siblings = nearest_siblings(pairs, query, repo, true, gpu); }
+        if (below) { siblings = nearest_siblings(pairs, query, repo, true); }
         if (!siblings.cards.empty()) {
             std::string named;
             for (const auto& q : siblings.quants) { named += (named.empty() ? "" : ", ") + q; }
