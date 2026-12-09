@@ -4,6 +4,7 @@
 #include "product/media_acquire/acquire.h"
 #include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
+#include "spec/gpu_identity.h"
 #include "serve/request_validation.h"
 #include "serve/translate.h"
 
@@ -459,8 +460,12 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
 
 const product::SpeculationSubject& GenerationService::speculation_subject() {
     if (!speculation_subject_) {
-        auto subject = product::speculation_subject(options_.artifact_path, options_.device,
-                                                    options_.spec_profile);
+        // The start's streams decide where a class's measured profile replaces a preliminary
+        // pair (spec::GpuKey::streams), as the plan before the start decided it.
+        spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
+        gpu.streams      = options_.max_concurrency;
+        auto subject =
+            product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
         if (options_.speculation_mode) {
             subject = product::subject_of_mode(std::move(subject), *options_.speculation_mode);
         }

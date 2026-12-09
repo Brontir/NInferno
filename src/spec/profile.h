@@ -302,6 +302,8 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 //
 //   {"gpu_class": "gb202", "gpu": "NVIDIA GeForce RTX 5090",
 //    "applies_to": ["RedHatAI/gemma-4-26B-A4B-it-NVFP4"],     // empty or absent: any variant
+//    "measured_repo": "org/X-GGUF",  // optional: the repository it was measured on
+//    "quant": "UD-Q4_K_XL",          // optional: the quantization it was measured on (ranks first)
 //    "measured_on": "...", "source": "...",
 //    "default": CHOICE, "non_thinking": CHOICE, "thinking": CHOICE,
 //    "fit_fallback": CHOICE,                           // optional: Profile::fit_fallback
@@ -335,6 +337,12 @@ struct GpuKey {
     // mma.sync without tensor cores (DeviceFeatures::mma_slow, board_mma_slow: the GTX 16 boards
     // of TU116, TU117 and TU106): the board's, from the facts table, never the host's.
     bool mma_slow = false;
+    // The streams the start serves at once (--max-concurrency; 0: not given, one). A profile of
+    // this class measured with a drafter a preliminary pair never measured replaces that pair at
+    // one stream only (#1508): a load table bounds one drafter's depth and never switches
+    // drafters, and under load the pair's load-bounded drafter measured faster (RTX 3090, Qwen3.8
+    // 27B UD-Q4_K_XL: DFlash2 +5 % at one stream, -7 % at two, -13 % at eight).
+    std::uint32_t streams = 0;
 };
 
 // Whether the published profile's class is one of the device's own keys, and if not, the note
@@ -351,15 +359,27 @@ void set_unpriced_load(Profile& profile);
 // Whether `memory_bytes` satisfies a "mem" range ("", ">=24gib", ">16gib", "<=12gib", "<16gib").
 [[nodiscard]] bool memory_in_range(std::string_view range, std::uint64_t memory_bytes);
 
+// Whether `published` was measured on `repo`'s quantization `quant` (a hub repository,
+// "org/name", its "@commit" aside; a label as "UD-Q4_K_XL", case aside): its "quant" is `quant`
+// and its "measured_repo" is `repo`, else (a profile that names none) its applies_to is `repo`
+// alone.
+// False when either is not given or the profile names no quantization: another variant's
+// measurement (a fine-tune's base model, another publisher's file of the label) is not this one.
+[[nodiscard]] bool published_measured_here(const nlohmann::json& published, std::string_view repo,
+                                           std::string_view quant);
+
 // The published profile for a device and a repository: the classes of its chain, closest first;
 // within a class, a profile naming the repository before one for any variant. A profile whose
 // "requires" names a drafter not in `available` (when given), or an NVFP4 drafter variant on a
 // device without NVFP4 (a profile published for "*" from a Blackwell tune), or whose "mem" range
 // excludes the device, is skipped. nullptr when none applies.
 // Among the profiles that apply at the first matching level, the one requiring the most drafters.
-[[nodiscard]] const nlohmann::json* select_published(const nlohmann::json& profiles,
-                                                     const GpuKey& gpu, std::string_view repo,
-                                                     const std::vector<std::string>* available = nullptr);
+// `quant`, when given (the quantization label served, "UD-Q4_K_XL"): within a class, a profile
+// measured on that quantization of `repo` (published_measured_here) comes before the
+// repository's own and any variant's.
+[[nodiscard]] const nlohmann::json*
+select_published(const nlohmann::json& profiles, const GpuKey& gpu, std::string_view repo,
+                 const std::vector<std::string>* available = nullptr, std::string_view quant = {});
 
 // The choices of a published profile as a Profile (its defaults; no measurements).
 [[nodiscard]] Profile profile_from_published(const nlohmann::json& published);

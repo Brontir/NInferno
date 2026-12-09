@@ -238,10 +238,15 @@ struct SpeculationReport {
 // speculates and `alone` (the same plan over PlannedSubjects::alone, what a start without them
 // serves) is another speculation: the profile resolved with them (a row measured on the artifact
 // that carries them, a lab pair measured with them) is reached only when they are there (#1462).
+// At one stream (`streams`, spec::GpuKey::streams: 0 is one), never where the resolved profile
+// drafts with an attached drafter, the speculation served does not run it (it does not fit at the
+// planned context, #1508) and `alone` serves the same configurations (the profile's measured fit
+// fallback): a start downloads no drafter it would not run. Several streams keep the comparison.
 // `alone` nullptr: a start has no other.
 [[nodiscard]] bool start_attaches_drafters(const SpeculationSubject& subject,
                                            const SpeculationReport& with,
-                                           const SpeculationReport* alone);
+                                           const SpeculationReport* alone,
+                                           std::uint32_t streams = 1);
 
 // The plan of a model with the speculation a start ends on, and the report of how it got there.
 struct PlannedSpeculation {

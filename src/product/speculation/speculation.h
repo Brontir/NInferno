@@ -157,7 +157,9 @@ struct ServedLoad {
 // Whether each request should run at its own thinking flag's choice (--spec-select thinking) rather
 // than every request at the server's default (`thinking`'s): where the profile's measurements say
 // the requests of the other flag gain more than kPerRequestMargin (spec::per_request_gain over the
-// configurations the Engine runs). A start without --spec-select, and the plan of one, take it.
+// configurations the Engine runs); for a published profile, which keeps no measurements, where
+// its two flags' choices draft with one drafter at different depths. A start without
+// --spec-select, and the plan of one, take it.
 // The margin is above the measurement's spread: tokens per round of one pair agree within 1.8 %
 // across cards and 2.3 % across quantizations of 4 bits or more.
 inline constexpr double kPerRequestMargin = 0.03;

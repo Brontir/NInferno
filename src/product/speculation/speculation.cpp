@@ -906,8 +906,22 @@ spec::Profile served_choices(const spec::Profile& profile) { return engine_choic
 bool per_request_pays(const SpeculationSubject& subject, bool thinking) {
     const auto& resolved = subject.resolved;
     if (!resolved || !resolved->found() || resolved->profile.disabled) { return false; }
-    return spec::per_request_gain(engine_choices(resolved->profile, nullptr), thinking) >=
-           1.0 + kPerRequestMargin;
+    const spec::Profile served = engine_choices(resolved->profile, nullptr);
+    // A published profile keeps its choices, not the measurements behind them: its tune chose
+    // each flag's configuration on that flag's own sections, so where the two draft with one
+    // drafter at different depths each request runs its own (#1508: the RTX 4090's Qwen3.8 27B
+    // UD-Q4_K_XL profile, DFlash2 11 with thinking and 7 without, served 11 to every request).
+    // Choices of two drafters stay one configuration: no measurement says the switch pays. A
+    // pair's choice (basis measured, or preliminary: a sibling's, the group's prior) is not a
+    // tune's own choice per flag, and keeps the measured rule.
+    const bool published =
+        resolved->basis == "own" || resolved->basis == "similar" || resolved->basis == "generic";
+    if (served.measurements.empty() && published) {
+        const spec::SpecConfig& fixed = spec::pick(served, thinking).config;
+        const spec::SpecConfig& own   = spec::pick(served, !thinking).config;
+        return fixed.enabled() && own.enabled() && fixed.mode == own.mode && fixed.k != own.k;
+    }
+    return spec::per_request_gain(served, thinking) >= 1.0 + kPerRequestMargin;
 }
 
 const char* fallback_step_name(FallbackStep step) noexcept {
