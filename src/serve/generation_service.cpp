@@ -374,7 +374,8 @@ std::uint32_t pool_contexts(const ninferno::MemorySummary& memory) {
 }
 
 // The pool as the pool rule reads it: its full contexts, its KV tokens, the asked context and the
-// prefill chunk the Program runs (none where pool_contexts has none).
+// prefill chunk of its plan's rung (the Program's where no plan says it: a plan read before its
+// build, pool_fit(PlanSummary), has no Program yet) (none where pool_contexts has none).
 product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
     const std::uint32_t contexts = pool_contexts(memory);
     if (contexts == 0) { return {}; }
@@ -382,7 +383,9 @@ product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
             .tokens   = memory.kv_capacity,
             .context  = static_cast<std::uint32_t>(memory.max_context),
             .survival = memory.plan.chosen.survival,
-            .chunk    = static_cast<std::uint32_t>(memory.prefill_chunk)};
+            .chunk    = memory.plan.chosen.prefill_chunk != 0
+                            ? memory.plan.chosen.prefill_chunk
+                            : static_cast<std::uint32_t>(memory.prefill_chunk)};
 }
 
 // What the pool rule reads of a build (serve/auto_pool.h): from the served Engine's memory, or from
