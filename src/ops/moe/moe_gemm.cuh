@@ -313,8 +313,8 @@ __global__ __launch_bounds__(Schedule::kThreads,
 template <class Decoder, class Schedule, Stage S>
 void launch_moe_schedule(const GemmArgs& args0, dim3 grid, cudaStream_t stream) {
     static const int hack = std::getenv("MOEK_HACK") ? std::atoi(std::getenv("MOEK_HACK")) : 0;
-    GemmArgs args = args0;
-    args.lab_hack = hack;
+    GemmArgs args         = args0;
+    args.lab_hack         = hack;
     CUDA_CHECK(pdl::launch({grid, dim3(Schedule::kThreads), 0, stream}, args.pdl != 0, false,
                            moe_gemm_kernel<Decoder, Schedule, S>, args));
 }
