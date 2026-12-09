@@ -567,9 +567,14 @@ void set_plan_workspace_query(PlanWorkspaceQuery query);
 // repeated rung from its memo, keyed by everything its planner reads that may differ inside the
 // scope (the described start, the sequence plan's members it reads, the device class and the route
 // profile), and lays out a new rung over the answers its Op capacity queries already gave for the
-// same start and context (the layers and the rungs repeat them); what holds for the whole scope it
-// does not key: the process-wide route tables, tuning and pins, which only an Engine's construction
-// changes, so a scope holds planning only (no Engine is constructed inside one). Nested scopes
+// same start and context (the layers and the rungs repeat them). What it does not key is the
+// process-wide route state: the route tables, the tuners' records and modes, and the pins. An
+// Engine's construction sets them, and a live Engine changes them lazily too: its first calls
+// load a board's table and record tuned routes. A scope's answers are the ones its first layout
+// of each rung saw; the planner's callers open one around planning alone (no Engine is
+// constructed inside it, and a choice runs before its start's Engine exists), and a scope beside
+// a live Engine that is still tuning may keep an answer that the Engine's later records would
+// change. Nested scopes
 // share the outermost one's memo; it is dropped when that scope ends. Outside any scope every query
 // is laid out afresh. Under NINFERNO_PLAN_MEMO_CHECK=1 every answer the memo gives is laid out
 // afresh too, and a difference aborts the process.

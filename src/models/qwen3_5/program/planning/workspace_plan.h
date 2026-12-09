@@ -116,6 +116,11 @@ struct CapacityQuery {
     bool operator==(const CapacityQuery&) const = default;
 };
 
+// The key of one capacity query asked now on this thread: `site` and `form`, the integer
+// arguments, and this thread's route profile (ops::prefill_routes_active, ops::round_lanes).
+[[nodiscard]] CapacityQuery capacity_query(int site, const void* form, std::int32_t a,
+                                           std::int32_t b, std::int32_t c);
+
 struct CapacityQueryHash {
     [[nodiscard]] std::size_t operator()(const CapacityQuery& q) const noexcept;
 };

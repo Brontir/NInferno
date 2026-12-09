@@ -272,11 +272,7 @@ std::size_t remembered(CapacitySite site, const void* form, std::int32_t a, std:
                        std::int32_t c, const Query& query) {
     CapacityMemo* memo = t_capacity_memo;
     if (memo == nullptr) { return query(); }
-    const CapacityQuery key{.site           = site,
-                            .form           = form,
-                            .args           = {a, b, c, 0},
-                            .prefill_routes = ops::prefill_routes_active(),
-                            .round_lanes    = ops::round_lanes()};
+    const CapacityQuery key = capacity_query(site, form, a, b, c);
     if (const auto it = memo->find(key); it != memo->end()) { return it->second; }
     const std::size_t bytes = query();
     memo->emplace(key, bytes);
@@ -284,6 +280,15 @@ std::size_t remembered(CapacitySite site, const void* form, std::int32_t a, std:
 }
 
 } // namespace
+
+CapacityQuery capacity_query(int site, const void* form, std::int32_t a, std::int32_t b,
+                             std::int32_t c) {
+    return {.site           = site,
+            .form           = form,
+            .args           = {a, b, c, 0},
+            .prefill_routes = ops::prefill_routes_active(),
+            .round_lanes    = ops::round_lanes()};
+}
 
 std::size_t CapacityQueryHash::operator()(const CapacityQuery& q) const noexcept {
     std::size_t h = std::hash<const void*>{}(q.form);

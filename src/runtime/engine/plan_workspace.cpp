@@ -4,6 +4,7 @@
 #include "artifact/reader.h"
 #include "artifact/schema.h"
 #include "core/device_class.h"
+#include "core/per_device.h"
 #include "core/weight_view.h"
 #include "models/dense/model.h"
 #include "models/dense/program_family.h"
@@ -420,8 +421,13 @@ struct ArenaContext {
     const detail::DescribedStart* start = nullptr;
     std::string board;
     int device     = 0;
+    int current    = -1; // the current CUDA device under a substitute of its own class
     bool foreign   = false;
     bool invariant = false;
+    // The route profile the call runs under (the planner sets its own inside; these are the
+    // caller's): a substitute's queries read them as a start's do.
+    bool prefill_routes = false;
+    int round_lanes     = 0;
 
     bool operator==(const ArenaContext&) const = default;
 };
@@ -489,12 +495,17 @@ bool memo_checked() {
 // `start`'s arenas for `plan` (DescribedStart::workspace_plan), from this thread's planning memo
 // where a scope is open. Laid out afresh outside one, under a process route pin (a pinned family
 // notes the calls it takes in the ledger a start's coverage check reads) and without a device class
-// (the capacity queries then throw as they would).
+// (the capacity queries then throw as they would). The memo holds `start` from its first ask on,
+// before any answer is keyed by its address: a layout that throws leaves no answer keyed by a
+// start the scope could free (described_start keeps only a few).
 detail::WorkspacePlan start_arenas(const std::shared_ptr<const detail::DescribedStart>& start,
                                    const detail::SequencePlanImpl& plan) {
     std::shared_ptr<void>* slot = plan_workspace_memo();
     if (slot == nullptr || ops::route_pins().any()) { return start->workspace_plan(plan); }
-    ArenaKey key{.context = {.start = start.get(), .invariant = ops::invariant_routes_active()},
+    ArenaKey key{.context = {.start          = start.get(),
+                             .invariant      = ops::invariant_routes_active(),
+                             .prefill_routes = ops::prefill_routes_active(),
+                             .round_lanes    = ops::round_lanes()},
                  .plan    = detail::workspace_plan_key(plan)};
     try {
         const DeviceClass& board       = device_class();
@@ -502,9 +513,17 @@ detail::WorkspacePlan start_arenas(const std::shared_ptr<const detail::Described
         key.context.board   = substituted != nullptr ? *substituted : device_class_key(board);
         key.context.device  = board.device;
         key.context.foreign = substituted_foreign_class();
+        // A substitute of the current device's own class reads that device's tuned routes and
+        // tables (route_table.cpp here()): which device is current is part of the answer.
+        if (substituted != nullptr && !key.context.foreign) {
+            key.context.current = current_device_ordinal_or_none();
+        }
     } catch (const std::exception&) { return start->workspace_plan(plan); }
     if (!*slot) { *slot = std::make_shared<ArenaMemo>(); }
-    ArenaMemo& memo    = *static_cast<ArenaMemo*>(slot->get());
+    ArenaMemo& memo = *static_cast<ArenaMemo*>(slot->get());
+    if (std::find(memo.starts.begin(), memo.starts.end(), start) == memo.starts.end()) {
+        memo.starts.push_back(start);
+    }
     const auto differs = [&](const detail::WorkspacePlan& answer, const char* what) {
         const detail::WorkspacePlan fresh = start->workspace_plan(plan);
         if (same_arenas(fresh, answer)) { return; }
@@ -536,9 +555,6 @@ detail::WorkspacePlan start_arenas(const std::shared_ptr<const detail::Described
         arenas = start->workspace_plan(plan);
     }
     if (memo_checked()) { differs(arenas, "capacity queries"); }
-    if (std::find(memo.starts.begin(), memo.starts.end(), start) == memo.starts.end()) {
-        memo.starts.push_back(start);
-    }
     memo.arenas.emplace(hash, std::make_pair(std::move(key), arenas));
     return arenas;
 }
