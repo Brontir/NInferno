@@ -61,7 +61,7 @@ void test_every_kind_carried() {
     facts.shape.num_hidden_layers = 64;
     facts.shape.vocab_size        = 248320;
     facts.shape.builtin_mtp       = true;
-    const spec::GpuKey gpu = pr::gpu_key_of(
+    const spec::GpuKey gpu        = pr::gpu_key_of(
         pr::plan_device_of_stats("NVIDIA GeForce RTX 5070", 12ULL << 30, 12, 0, false, 0x2F04, 48));
     const pr::SpeculationSubject subject = pr::planned_subject(
         pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
