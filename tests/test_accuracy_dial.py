@@ -30,7 +30,9 @@ class Rule(unittest.TestCase):
         base = arm(0.004, 0.985)
         self.assertEqual(dial.judge("act_fast", arm(0.004 * 1.25, 0.985), base)[0], "PASS")
         self.assertEqual(dial.judge("act_fast", arm(0.004 * 1.26, 0.985), base)[0], "FAIL")
-        self.assertEqual(dial.judge("act_fast", arm(0.004 * 0.74, 0.985), base)[0], "WARN")
+        self.assertEqual(dial.judge("act_fast", arm(0.004 * 0.81, 0.985), base)[0], "PASS")
+        # A knob that partly stopped applying: its KLD falls.
+        self.assertEqual(dial.judge("act_fast", arm(0.004 * 0.79, 0.985), base)[0], "FAIL")
         # The MMQ q8_1 bug of #1482: 7.6 x.
         self.assertEqual(dial.judge("act_fast", arm(0.0302, 0.958), base)[0], "FAIL")
 
@@ -68,7 +70,7 @@ class Rule(unittest.TestCase):
         missing = str(Path(tempfile.gettempdir()) / "no_such_artifact.ninferno")
         code = dial.main(["--bin", "/nonexistent", "--artifact", missing,
                           "--work", tempfile.mkdtemp()])
-        self.assertIn(code, (1, dial.SKIP))  # 77 only where no GPU answers nvidia-smi
+        self.assertEqual(code, 1)  # named: a missing file fails, with or without a GPU
 
 
 class Slice(unittest.TestCase):
@@ -100,7 +102,7 @@ class Tables(unittest.TestCase):
         if not dial.BASELINES.exists():
             self.skipTest("no baselines committed")
         data = json.loads(dial.BASELINES.read_text(encoding="utf-8"))
-        self.assertEqual(data["schema"], 2)
+        self.assertEqual(data["schema"], 3)
         with tempfile.TemporaryDirectory() as work:
             _, slice_sha = dial.corpus_slice(Path(work))
         scored = {a[0] for a in dial.ARMS} - {"ref_repeat"}
@@ -110,9 +112,12 @@ class Tables(unittest.TestCase):
             self.assertRegex(cell["commit"], r"^[0-9a-f]{40}$", f"{key}: a clean commit")
             self.assertEqual(cell["corpus_slice_sha256"], slice_sha, f"{key}: today's slice")
             self.assertEqual(set(cell["arms"]), scored, key)
-            self.assertEqual({n: set(f) for n, f in cell["needles"].items()}, needles, key)
-            self.assertTrue(all(v in ("PASS", "SKIP") for n in cell["needles"].values()
-                                for v in n.values()), key)
+            self.assertEqual({n: set(v["fixtures"]) for n, v in cell["needles"].items()}, needles,
+                             key)
+            for name, start in cell["needles"].items():
+                self.assertIsInstance(start["context"], int, f"{key} {name}")
+                self.assertTrue(all(v in ("PASS", "SKIP") for v in start["fixtures"].values()), key)
+            self.assertGreater(cell["free_mib"], 0, key)
             for name, values in cell["arms"].items():
                 self.assertGreater(values["kld_mean"], 0, f"{key} {name}")
                 self.assertLess(values["top1"], 1, f"{key} {name}")

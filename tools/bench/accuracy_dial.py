@@ -13,33 +13,37 @@ answer must be the manifest's oracle line.
 The rule (the 2026-12-09 dial on an RTX 4070 Ti: an arm against itself is bit-identical at one
 request under exact and fast, so the only noise is a change of build; six weeks of builds, two cards
 and an IQ3_XXS -> IQ2_XXS transfer moved the KV and activation terms within 0.88-1.12x):
-  - the reference: its scored tokens equal the cell's, its mean NLL within 0.002 nats of the cell's
-    (a change that degrades exact and fast together moves it), its prefill signature the cell's;
+  - the reference: its scored tokens equal the cell's, its mean NLL within 2e-4 nats of the cell's
+    (A-A gives 0; a change that degrades exact and fast together moves it), its prefill signature
+    the cell's; a kernel change that legitimately moves the exact numerics re-baselines;
   - the exact reference scored twice must be bit-identical: KLD 0, top-1 100 %, the same mean NLL;
-  - an arm fails above 1.25 x its baseline mean KLD, 0.3 points below its baseline top-1, on a
-    position count that is not the cell's, on a non-finite value, and when it equals the reference
-    (KLD 0 or top-1 100 %: the knob did not apply); it is reported (WARN, passes) below 0.75 x, the
-    plan's term for it is then too pessimistic;
+  - an arm fails above 1.25 x or below 0.8 x (= 1 / 1.25) its baseline mean KLD (build drift
+    measured 0.88-1.12x; a knob that partly stopped applying lowers its KLD), 0.3 points below its
+    baseline top-1, on a position count that is not the cell's, on a non-finite value, and when it
+    equals the reference (KLD 0 or top-1 100 %: the knob did not apply);
   - arms whose results are bit-identical to each other must be the cell's identical pairs (on
     K-quant weights `fast` takes the int8 path, so act_fast == act_int8 there); a pair that appears
     or disappears fails: a knob stopped applying or a path split;
   - every needle returns its oracle line; a start that does not come up fails; a fixture the start
-    cannot hold (context_length_exceeded) passes only where the cell says SKIP too.
+    cannot hold (context_length_exceeded) passes only where the cell says SKIP too. A start sizes its
+    own context from the free memory, so the card must be idle: the needles fail when less memory is
+    free than when the cell was written (less 256 MiB), and each start's context (/props n_ctx) must
+    be the cell's; writing a cell refuses a card with more than 512 MiB in use.
 
 A cell is one artifact (its name) on one card (its name); its key is "<artifact>@<card>". The run
 fails when the artifact named does not exist, has no cell for this card, or its corpus slice, token
-counts or prefill signature are not the cell's; it skips (exit 77) only when no artifact is named
-(no --artifact, the environment variable unset) or no GPU answers. A change that moves a baseline on
+counts or prefill signature are not the cell's, or no GPU answers; it skips (exit 77) only when no
+artifact is named (no --artifact, the environment variable unset). A change that moves a baseline on
 purpose (a new prefill path, a numerics change, a re-converted artifact) reruns `--write-baseline`
 on the cell's card, which runs the nightly set and rewrites the cell (the engine sources' commit,
 the card and the prefill signature with it), and says why in the commit; only this script writes
 the file.
 
 Sets: `gate` (merge gate, about 7 min for Qwen3.5-9B Q4_K_M on an RTX 4070 Ti) and `nightly` (the
-gate plus the rest). Several artifacts (joined by the path separator) are each judged; one failure
-fails the run.
+gate plus the rest). Several artifacts (joined by the path separator: ':' on Linux) are each
+judged; one failure fails the run.
 
-Exit: 0 pass, 1 fail, 77 skipped (no artifact named, no GPU), 2 tool error.
+Exit: 0 pass, 1 fail, 77 skipped (no artifact named), 2 tool error.
 """
 
 from __future__ import annotations
@@ -71,9 +75,11 @@ SLICE_FRACTION = 8  # the first 1/8 of the characters of each quick stream
 CONTEXT, STRIDE = 4096, 2048
 TOP_K = 64
 KLD_FAIL_RATIO = 1.25
-KLD_WARN_RATIO = 0.75
+KLD_LOW_RATIO = 0.8  # 1 / KLD_FAIL_RATIO
 TOP1_FAIL_POINTS = 0.3
-NLL_TOLERANCE = 0.002  # nats; the exact reference is bit-stable on one card and build
+NLL_TOLERANCE = 2e-4  # nats; the exact reference is bit-stable on one card and build (A-A: 0)
+IDLE_USED_MIB = 512  # writing a cell needs an idle card
+FREE_MARGIN_MIB = 256  # less free memory than the cell's start had, beyond this, fails
 START_SECONDS = 900
 
 REFERENCE = ("bf16", "f32", "exact")
@@ -206,16 +212,21 @@ def start_server(command: list[str], log: Path) -> tuple[subprocess.Popen | None
         with log.open("w") as stream:
             server = subprocess.Popen([*command, "--port", str(port)], stdin=subprocess.DEVNULL,
                                       stdout=stream, stderr=subprocess.STDOUT)
-        deadline = time.monotonic() + START_SECONDS
-        while time.monotonic() < deadline and server.poll() is None:
-            try:
-                HTTP.open(f"http://127.0.0.1:{port}/health", timeout=3).close()
-                return server, port, ""
-            except (urllib.error.URLError, OSError):
-                time.sleep(2)
-        if server.poll() is None:
-            stop_server(server)
-            return None, 0, f"no answer on /health within {START_SECONDS} s (see {log.name})"
+        up = False
+        try:
+            deadline = time.monotonic() + START_SECONDS
+            while time.monotonic() < deadline and server.poll() is None:
+                try:
+                    HTTP.open(f"http://127.0.0.1:{port}/health", timeout=3).close()
+                    up = True
+                    return server, port, ""
+                except (urllib.error.URLError, OSError):
+                    time.sleep(2)
+            if server.poll() is None:
+                return None, 0, f"no answer on /health within {START_SECONDS} s (see {log.name})"
+        finally:
+            if not up:  # an interrupt, a timeout or an HTTP error never leaves the server behind
+                stop_server(server)
         why = f"the start exited {server.returncode} (see {log.name})"
         # Only the serve's own bind failure (operational_log: "cannot bind HOST:PORT") is retried.
         if "cannot bind" not in log.read_text(errors="replace"):
@@ -224,6 +235,8 @@ def start_server(command: list[str], log: Path) -> tuple[subprocess.Popen | None
 
 
 def stop_server(server: subprocess.Popen) -> None:
+    if server.poll() is not None:
+        return
     server.terminate()
     try:
         server.wait(timeout=60)
@@ -232,10 +245,22 @@ def stop_server(server: subprocess.Popen) -> None:
         server.wait()
 
 
+def gpu_memory(device: int) -> tuple[int, int]:
+    """(used, free) MiB of the card, from nvidia-smi."""
+    try:
+        out = subprocess.run(["nvidia-smi", "-i", str(device), "--query-gpu=memory.used,memory.free",
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                             check=True, timeout=60).stdout.strip().splitlines()[0]
+        used, free = (int(x) for x in out.split(","))
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError) as error:
+        raise ToolError(f"nvidia-smi memory query on GPU {device}: {error}") from error
+    return used, free
+
+
 def needle_run(bin_dir: Path, artifact: Path, work: Path, name: str, flags: tuple[str, ...],
-               fixtures: tuple[str, ...], device: int) -> dict[str, Any]:
-    """Each fixture's PASS / FAIL / SKIP (the start cannot hold it) at one serve start; a start
-    that does not come up fails every fixture."""
+               fixtures: tuple[str, ...], device: int) -> tuple[int | None, dict[str, Any]]:
+    """(the start's context, each fixture's PASS / FAIL / SKIP (the start cannot hold it)) at one
+    serve start; a start that does not come up fails every fixture."""
     manifest = json.loads((EXAMPLES / "manifest.json").read_text(encoding="utf-8"))
     cases = {c["name"]: c for c in manifest["cases"]}
     log = work / f"needle_{name}.log"
@@ -243,9 +268,14 @@ def needle_run(bin_dir: Path, artifact: Path, work: Path, name: str, flags: tupl
                str(device), "--max-concurrency", "1", "--no-thinking", "--greedy", *flags]
     server, port, why = start_server(command, log)
     if server is None:
-        return {f: {"verdict": "FAIL", "why": why} for f in fixtures}
+        return None, {f: {"verdict": "FAIL", "why": why} for f in fixtures}
     results: dict[str, Any] = {}
     try:
+        try:  # the context the start sized for itself (llama.cpp's /props n_ctx)
+            with HTTP.open(f"http://127.0.0.1:{port}/props", timeout=30) as response:
+                context = json.loads(response.read())["n_ctx"]
+        except (urllib.error.URLError, OSError, ValueError, KeyError):
+            context = None
         for fixture in fixtures:
             messages = json.loads((EXAMPLES / cases[fixture]["messages"]).read_text("utf-8"))
             oracle = cases[fixture]["oracle"]["stdout"]
@@ -271,12 +301,12 @@ def needle_run(bin_dir: Path, artifact: Path, work: Path, name: str, flags: tupl
                                 "prompt_tokens": out.get("usage", {}).get("prompt_tokens")}
     finally:
         stop_server(server)
-    return results
+    return context, results
 
 
 def judge(name: str, measured: dict[str, Any], baseline: dict[str, Any] | None,
           reference: dict[str, Any] | None = None) -> tuple[str, str]:
-    """(PASS | WARN | FAIL, why) of one scored arm."""
+    """(PASS | FAIL, why) of one scored arm."""
     kld, top1 = measured["kld_mean"], measured["top1"]
     values = (kld, top1, measured.get("kld_p99", 0.0), measured.get("mean_nll", 0.0))
     if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
@@ -300,8 +330,8 @@ def judge(name: str, measured: dict[str, Any], baseline: dict[str, Any] | None,
            f"{100 * top1:.2f} % ({-drop:+.2f} pt)")
     if ratio > KLD_FAIL_RATIO or drop > TOP1_FAIL_POINTS:
         return "FAIL", why
-    if ratio < KLD_WARN_RATIO:
-        return "WARN", why + ": below 0.75 x, the plan's term is too pessimistic"
+    if ratio < KLD_LOW_RATIO:
+        return "FAIL", why + ": below 0.8 x, the knob applies less than it did (or re-baseline a meant change)"
     return "PASS", why
 
 
@@ -343,26 +373,32 @@ def git_commit() -> str:
 def load_baselines() -> dict[str, Any]:
     if BASELINES.exists():
         return json.loads(BASELINES.read_text(encoding="utf-8"))
-    return {"schema": 2, "written_by": "tools/bench/accuracy_dial.py --write-baseline",
+    return {"schema": 3, "written_by": "tools/bench/accuracy_dial.py --write-baseline",
             "cells": {}}
 
 
 def run(args: argparse.Namespace) -> int:
-    """Each artifact named, in turn: fail if one fails; skip only when none is named."""
+    """Each artifact named, in turn, each judged even when another errs: fail if one fails; skip
+    only when none is named. Once one is named, a GPU or driver error fails."""
     paths = [p for p in (args.artifact or "").split(os.pathsep) if p]
     if not paths:
         print(f"SKIP: no artifact named ({args.artifact_env} unset, no --artifact)")
         return SKIP
-    try:
-        gpu = card(args.device)
-    except ToolError as error:
-        print(f"SKIP: {error}")
-        return SKIP
     codes = []
+    gpu = None
     for index, path in enumerate(paths):
+        if not Path(path).is_file():
+            print(f"FAIL: {path} is named but is not a file")
+            codes.append(1)
+            continue
         sub = argparse.Namespace(**vars(args))
         sub.work = str(Path(args.work) / str(index)) if len(paths) > 1 else args.work
-        codes.append(run_one(sub, Path(path), gpu))
+        try:
+            gpu = gpu or card(args.device)
+            codes.append(run_one(sub, Path(path), gpu))
+        except (ToolError, KeyError, ValueError, OSError) as error:
+            print(f"FAIL {path}: {type(error).__name__}: {error}")
+            codes.append(2 if isinstance(error, ToolError) else 1)
     failed = [p for p, c in zip(paths, codes) if c != 0]
     if failed:
         print(f"FAIL: {len(failed)} of {len(paths)} artifacts: {', '.join(failed)}")
@@ -371,9 +407,6 @@ def run(args: argparse.Namespace) -> int:
 
 
 def run_one(args: argparse.Namespace, artifact: Path, gpu: dict[str, str]) -> int:
-    if not artifact.is_file():
-        print(f"FAIL: {artifact} is named but is not a file")
-        return 1
     baselines = load_baselines()
     stem = artifact.name.removesuffix(".ninferno")
     key = cell_key(stem, gpu["name"])
@@ -397,6 +430,7 @@ def run_one(args: argparse.Namespace, artifact: Path, gpu: dict[str, str]) -> in
         verdicts.append(verdict)
         print(f"  {verdict} {what}: {why}")
 
+    (work / "ref.kld").unlink(missing_ok=True)  # never score against an older run's reference
     ref = score(args.bin, artifact, corpus, work, "ref", *REFERENCE, 0,
                 ["--kld-out", str(work / "ref.kld"), "--kld-top-k", str(TOP_K)], args.device)
     print(f"  ref: mean NLL {ref['mean_nll']:.6f} over {ref['scored_tokens']} tokens, "
@@ -447,19 +481,35 @@ def run_one(args: argparse.Namespace, artifact: Path, gpu: dict[str, str]) -> in
     for pair in pairs:
         print(f"  note: {pair[0]} and {pair[1]} are bit-identical")
 
+    # A start sizes its context from the free memory: the needles need the card as idle as when
+    # the cell was written (a busy card would turn a PASS into a SKIP, or record one for good).
+    used, free = gpu_memory(args.device)
+    if args.write_baseline and used > IDLE_USED_MIB:
+        report("FAIL", "idle card", f"{used} MiB in use (another process?): a cell is written on "
+               f"an idle card (at most {IDLE_USED_MIB} MiB)")
+    elif not args.write_baseline and cell is not None and free < cell["free_mib"] - FREE_MARGIN_MIB:
+        report("FAIL", "idle card", f"{free} MiB free, the cell was written with {cell['free_mib']}: "
+               "another process holds the card, the needle starts would size other contexts")
     needles: dict[str, Any] = {}
     for name, which, flags, fixtures in NEEDLES:
         if which not in sets:
             continue
-        needles[name] = needle_run(args.bin, artifact, work, name, flags, fixtures, args.device)
-        for fixture, result in needles[name].items():
+        context, results = needle_run(args.bin, artifact, work, name, flags, fixtures, args.device)
+        needles[name] = {"context": context, "fixtures": results}
+        expected = (cell or {}).get("needles", {}).get(name, {})
+        if context is None:
+            report("FAIL", f"needle {name} context", "the start did not report its context (/props)")
+        elif not args.write_baseline and context != expected.get("context"):
+            report("FAIL", f"needle {name} context",
+                   f"the start sized {context} tokens, the cell's start {expected.get('context')}: "
+                   "other free memory or another plan (re-baseline if the plan change is meant)")
+        for fixture, result in results.items():
             shown = result.get("answer", result.get("why", ""))
             if args.write_baseline:
                 report(result["verdict"] if result["verdict"] != "SKIP" else "PASS",
-                       f"needle {name} {fixture}", f"{result['verdict']} {shown!r}")
+                       f"needle {name} {fixture}", f"{result['verdict']} at {context} {shown!r}")
                 continue
-            expected_verdict = (cell or {}).get("needles", {}).get(name, {}).get(fixture)
-            verdict, why = judge_needle(result["verdict"], expected_verdict)
+            verdict, why = judge_needle(result["verdict"], expected.get("fixtures", {}).get(fixture))
             report(verdict, f"needle {name} {fixture}", f"{why} {shown!r}".strip())
 
     failed = verdicts.count("FAIL")
@@ -468,7 +518,7 @@ def run_one(args: argparse.Namespace, artifact: Path, gpu: dict[str, str]) -> in
             print(f"FAIL {key}: {failed} checks failed; no baseline written")
             return 1
         baselines = load_baselines()  # another cell may have been written meanwhile
-        baselines["schema"] = 2
+        baselines["schema"] = 3
         baselines["cells"][key] = {
             "commit": git_commit(),  # the engine sources' last commit
             "written": datetime.date.today().isoformat(),
@@ -484,14 +534,16 @@ def run_one(args: argparse.Namespace, artifact: Path, gpu: dict[str, str]) -> in
             "arms": {name: {k: m[k] for k in ("kld_mean", "kld_p99", "top1", "positions")}
                      for name, m in arms.items() if name != "ref_repeat"},
             "identical_arms": pairs,
-            "needles": {name: {f: r["verdict"] for f, r in n.items()} for name, n in needles.items()},
+            "free_mib": free,
+            "needles": {name: {"context": n["context"],
+                               "fixtures": {f: r["verdict"] for f, r in n["fixtures"].items()}}
+                        for name, n in needles.items()},
         }
         baselines["cells"] = dict(sorted(baselines["cells"].items()))
         BASELINES.write_text(json.dumps(baselines, indent=2) + "\n", encoding="utf-8")
         print(f"wrote cell {key} to {BASELINES.relative_to(ROOT).as_posix()}")
         return 0
-    print(f"{'FAIL' if failed else 'PASS'} {key}: {len(verdicts)} checks, {failed} failed, "
-          f"{verdicts.count('WARN')} warned")
+    print(f"{'FAIL' if failed else 'PASS'} {key}: {len(verdicts)} checks, {failed} failed")
     return 1 if failed else 0
 
 
@@ -501,7 +553,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bin", type=Path, required=True,
                         help="directory holding ninferno-perplexity and ninferno-serve")
     parser.add_argument("--artifact", help="the .ninferno to measure (several: joined by the "
-                        "path separator, each its own cell)")
+                        "path separator, ':' on Linux, each its own cell)")
     parser.add_argument("--artifact-env", default="NINFERNO_TEST_ACCURACY_ARTIFACT",
                         help="environment variable naming the artifact when --artifact is absent")
     parser.add_argument("--set", choices=sorted(SETS), default="gate")

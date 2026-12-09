@@ -88,7 +88,8 @@ ninferno_label_tests(ninferno_accuracy_dial_test LABELS host)
 
 # The accuracy dial on a real artifact (tools/bench/accuracy_dial.py, #1482): the numerics knobs'
 # KLD against the exact reference and the NIAH fixtures, against tests/data/accuracy_dial_baselines.json.
-# The merge gate (label accuracy, not nightly: ctest -L accuracy -LE nightly) runs on one Ada stand
+# The merge gate (label accuracy, not nightly: ctest -L accuracy -LE nightly --no-tests=error, so a
+# build without the test fails instead of passing empty) runs on one Ada stand
 # with NINFERNO_TEST_ACCURACY_ARTIFACT (Qwen3.5-9B Q4_K_M), about 7 min on an RTX 4070 Ti; the nightly
 # set takes NINFERNO_TEST_ACCURACY_NIGHTLY_ARTIFACTS (several, joined by ':'), each judged. Both skip
 # (77) only when the variable is unset or no GPU answers; a named artifact that is missing or has no
