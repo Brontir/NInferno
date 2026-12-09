@@ -250,7 +250,8 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
         for (int r = 0; r < kRows; ++r) {
             const int l = local0 + r;
             if (l < a.rows && row_bytes > 0) {
-                const auto* base = a.w.codes + static_cast<std::int64_t>(weight_row(l, 0)) * row_bytes;
+                const auto* base =
+                    a.w.codes + static_cast<std::int64_t>(weight_row(l, 0)) * row_bytes;
                 for (std::int64_t o = static_cast<std::int64_t>(sl) * 128; o < row_bytes;
                      o += static_cast<std::int64_t>(lanes) * 128)
                     asm volatile("prefetch.global.L2 [%0];" ::"l"(base + o));
@@ -263,9 +264,10 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     // LAB xfirst: the first task's activation bytes are loaded before the weights.
     uint4 xraw[4] = {};
     if (xfirst && !kPre && tid < NT * blocks && tid / blocks < count) {
-        const auto* xs0 = reinterpret_cast<const uint4*>(static_cast<const __nv_bfloat16*>(a.x) +
-                                                         static_cast<std::int64_t>(col0 + tid / blocks) * a.ldx +
-                                                         (tid - (tid / blocks) * blocks) * 32);
+        const auto* xs0 =
+            reinterpret_cast<const uint4*>(static_cast<const __nv_bfloat16*>(a.x) +
+                                           static_cast<std::int64_t>(col0 + tid / blocks) * a.ldx +
+                                           (tid - (tid / blocks) * blocks) * 32);
 #pragma unroll
         for (int i = 0; i < 4; ++i) xraw[i] = xs0[i];
     }
