@@ -875,6 +875,14 @@ std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask
     return "";
 }
 
+void refuse_unrun_spec_at_start(const std::filesystem::path& artifact, const SpeculativeOptions& given) {
+    SpeculationAsk ask;
+    ask.automatic         = false;
+    ask.given             = given;
+    const std::string why = spec_refusal(plan_facts_of_artifact(artifact), ask);
+    if (!why.empty()) { throw std::invalid_argument(why); }
+}
+
 PinRefusal pin_refusal(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
     if (std::string why = spec_refusal(facts, inputs.ask); !why.empty()) {
         return {"spec_not_run", std::move(why)};

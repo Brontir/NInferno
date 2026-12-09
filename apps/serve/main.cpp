@@ -430,6 +430,12 @@ int main(int argc, char** argv) {
         if (options.kv_cache) {
             ninferno::product::refuse_unrun_kv_at_start(options.artifact_path, *options.kv_cache);
         }
+        // An explicit --spec the model does not run (its family's backends and depths, the
+        // proposal head --lm-head-draft names): refused the same way (product::spec_refusal).
+        if (!options.speculation_from_profile &&
+            options.speculative.backend != ninferno::SpeculativeBackend::None) {
+            ninferno::product::refuse_unrun_spec_at_start(options.artifact_path, options.speculative);
+        }
         // The axes the user left to the engine (--kv-dtype auto, no --activations, no
         // --state-dtype): the configuration choice for this artifact on this GPU
         // (product/choice/choice.h through serve/plan_offline.h).
