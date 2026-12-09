@@ -5,22 +5,34 @@
 // effects only: the Device memory the kernels' code takes once loaded (lazy module loading) and
 // the per-thread stack limit, which the driver raises to the largest frame launched. Both depend
 // on what runs, not on the free memory: the same binary, GPU, driver, model, plan and route data
-// launch the same kernels. A later start with the same inputs skips the loop and reserves the
-// selection's declared warm-up allowance for them instead (64 MiB; the loops measured 2-14 MiB),
-// never what an earlier start measured: the plan reads the free memory now and declared constants
-// only (docs/maintainer/deterministic-decisions.md). On an RTX 4090, Gemma 4 12B: a 22.9 s start
-// takes 14.0 s; the first requests then load the kernels' code and grow the stack limit. The
-// decode-graph probe still runs, and the plan is still checked on the memory free then.
+// launch the same kernels. A later start with the same inputs skips the loop (one decode request
+// still runs) and the rest of the code loads at first use, after the plan: so the plan reserves
+// what the loop keeps in a process that had loaded no kernel before (a cold one), the larger of
+// that and the declared allowance (64 MiB), from the selection on (PlanRungCost::warm_up_bytes):
+// the start that skips the loop serves the rung the loop would have left it (#1484: RTX 4070 Ti
+// SUPER, Qwen3.5-9B-MTP: a cold loop left 112 MiB once its probe was gone, the bytes recorded and
+// reserved (the start log's "kept 128 MiB" adds the decode graphs); one in a process whose earlier
+// Engine had loaded the code left 18 MiB, and a record of that let later starts serve a rung the
+// loop would have moved down). The decode-graph probe still runs, and the plan is still checked on
+// the memory free then.
 //
-// A record says only that loops with these inputs left no more than the allowance. The bytes are
-// a difference of the device's free memory, which another process on the GPU can move while the
-// loop runs, so one loop writes a candidate only: a record is used once a second loop with the
-// same inputs measured the same (warm_up_records_agree), and a loop that does not agree, or left
-// more than the allowance, replaces it or writes none.
+// Every completed loop writes the record. A loop in a warm process (an earlier Engine of this
+// process loaded kernels) records its bytes beside the cold measurement but never replaces it, and
+// a record without a confirmed cold measurement is not used: the start runs the loop. The bytes
+// are a difference of the device's free memory, which another process on the GPU can move while
+// the loop runs, so one cold loop writes a candidate only: the record is used once a second cold
+// loop with the same inputs measured the same (warm_up_records_agree), at the larger of the two;
+// one that does not agree is the new candidate. The record is a cold process's: a warm process
+// runs the loop (what it keeps depends on what an earlier Engine of the process loaded; with the
+// cold loop's bytes it reserved that code twice, RTX 4070 Ti SUPER, Qwen3.6-35B-A3B IQ2_XXS with
+// DFlash built again after plain decode's trial: rung 14 of 70 against the loop's 12, and with a
+// warm loop's bytes the decode request's own kept moved it to 13).
 //
 // The key is the SHA-256 of a text naming every such input (warm_up_key_text in
 // model_instance.cpp); one file per key under cache_dir()/warm-up. NINFERNO_WARMUP_CACHE=0 (off,
-// no, false) neither reads nor writes it. A record that cannot be read is a miss.
+// no, false) neither reads nor writes it. A record that cannot be read is a miss. The dry run with
+// the weights (plan_engine, ninferno-serve --plan) reads the same record as the start; the plan
+// without the weights (plan_dry_run.h, pure) keeps the declared allowance.
 
 #include <cstddef>
 #include <filesystem>
@@ -31,14 +43,29 @@
 namespace ninferno::runtime {
 
 struct WarmUpRecord {
-    std::size_t stack_limit_bytes = 0; // the stack limit after the width loop (reported only)
-    // The Device memory the warm-up left once its small probe was gone (the kernels' code, the
-    // stack's local memory, the graphs the driver keeps). A kept start, which builds the probe
-    // too, reserves what this exceeds its own by.
+    // The cold loop's measurement: the stack limit after it (reported only), the step that raised
+    // it last, and the Device memory it left once its small probe was gone (the kernels' code, the
+    // stack's local memory, the graphs the driver keeps). 0 bytes: no cold loop measured yet.
+    std::size_t stack_limit_bytes = 0;
     std::size_t loop_bytes        = 0;
-    std::string stack_limit_source; // the step that raised the stack limit last
-    bool confirmed = false;         // a second loop measured the same
+    std::string stack_limit_source;
+    bool confirmed = false; // a second cold loop measured the same
+    // What the last loop in a warm process left (reported only; 0: none ran).
+    std::size_t warm_loop_bytes = 0;
 };
+
+// The record after a loop with these inputs measured `loop_bytes` and `stack_limit_bytes` (its
+// last raise from `source`) in a cold process or not, over the record kept (nullopt: none).
+[[nodiscard]] WarmUpRecord merge_warm_up_loop(const std::optional<WarmUpRecord>& kept,
+                                              std::size_t loop_bytes, std::size_t stack_limit_bytes,
+                                              std::string source, bool cold);
+
+// What a start that skips the loop reserves for the warm-up: the larger of `allowance` and the
+// confirmed cold loop's bytes; nullopt where the record cannot be used (none, no confirmed cold
+// measurement, or a warm process: `cold` false): the start runs the loop and reserves the
+// allowance.
+[[nodiscard]] std::optional<std::size_t>
+warm_up_kept_reserve(const std::optional<WarmUpRecord>& kept, std::size_t allowance, bool cold);
 
 // False when NINFERNO_WARMUP_CACHE says 0, off, no or false.
 [[nodiscard]] bool warm_up_cache_enabled();
@@ -47,7 +74,7 @@ struct WarmUpRecord {
 // there is none, it cannot be read, or the cache is off.
 [[nodiscard]] std::optional<WarmUpRecord> read_warm_up_record(std::string_view key_text);
 
-// Two loops measured the same: the same stack limit, and bytes within max(32 MiB, 2 %).
+// Two cold loops measured the same: the same stack limit, and bytes within max(32 MiB, 2 %).
 [[nodiscard]] bool warm_up_records_agree(const WarmUpRecord& a, const WarmUpRecord& b);
 
 // Writes the record of `key_text`, best effort: a cache that cannot be written is skipped.

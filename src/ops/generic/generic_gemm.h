@@ -1302,6 +1302,9 @@ void clear_dense_tune();
 // is read only while --dense-tune times ("absent" when it does not exist yet). Each value
 // is "<file name> sha256:<hex of its bytes>". Empty while the tuner is off.
 [[nodiscard]] std::map<std::string, std::string> dense_tune_sources();
+// The same files whether or not the tuner is enabled yet: what a started engine's tuner reads
+// (the kernel warm-up record's key, which the dry run, whose tuner stays off, names the same).
+[[nodiscard]] std::map<std::string, std::string> dense_tune_file_sources();
 
 // What a call guarantees the route it runs on, beside its weight (#298): its activation's
 // alignment and stride, its tokens, rows, output segments and epilogue, and the workspace free to

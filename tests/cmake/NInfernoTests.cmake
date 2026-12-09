@@ -30,6 +30,12 @@ function(ninferno_label_tests)
     endif()
   endforeach()
   set_tests_properties(${arg_UNPARSED_ARGUMENTS} PROPERTIES LABELS "${arg_LABELS}")
+  # A test that runs the GPU never reads or writes the user's kernel warm-up records
+  # (runtime/engine/warmup_cache.h): a record one run confirmed would let the next skip the loop
+  # and reserve another allowance, and two runs could plan different rungs (#1484).
+  if("gpu" IN_LIST arg_LABELS OR "real" IN_LIST arg_LABELS)
+    set_property(TEST ${arg_UNPARSED_ARGUMENTS} APPEND PROPERTY ENVIRONMENT "NINFERNO_WARMUP_CACHE=0")
+  endif()
 endfunction()
 
 # A member archive a test names (ninferno_core, ninferno_ops, ...: NINFERNO_SHARED_MEMBERS) is linked
