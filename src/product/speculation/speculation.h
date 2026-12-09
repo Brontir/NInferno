@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <functional>
 #include <optional>
 #include <set>
@@ -104,12 +105,17 @@ struct SpeculationSubject {
 [[nodiscard]] SpeculationSubject
 speculation_subject(const std::filesystem::path& artifact, int device,
                     const std::filesystem::path& local_profile = {});
+// `verify`: the target's linears priced by the route analyzer at each verify width on the board
+// (product::verify_linears_of, #1526), which the joint verify's price past 8 rows reads; null: the
+// tiles' price.
 [[nodiscard]] SpeculationSubject
 speculation_subject(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
-                    const std::filesystem::path& local_profile = {});
+                    const std::filesystem::path& local_profile = {},
+                    std::shared_ptr<const spec::VerifyLinears> verify = {});
 // A subject whose profile was not found takes its built-in drafter's default (MTP 3, else
 // DFlash2 or DFlash 7), as speculation_subject does for an artifact.
-void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu);
+void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu,
+                           std::shared_ptr<const spec::VerifyLinears> verify = {});
 
 // The subject with its profile chosen again for one speculation mode (the configuration choice's
 // drafter axis, product/choice/choice.h): a mode the profile does not draft with takes its own

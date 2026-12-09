@@ -5,6 +5,7 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/paged_kv_storage.h"
+#include "ops/generic/route_analyzer.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 #include "product/speculation/speculation.h"
 #include "spec/engine_support.h"
@@ -291,6 +292,66 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
             }
         }
     }
+    return out;
+}
+
+std::shared_ptr<const spec::VerifyLinears> verify_linears_of(const PlanSourceFacts& facts,
+                                                             const spec::GpuKey& gpu) {
+    namespace ra = ops::route_analyzer;
+    const auto card = ra::card_of(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz * 1e-3,
+                                  gpu.dram_gbps);
+    if (!card) { return nullptr; }
+    struct Shape {
+        QType qtype;
+        ops::detail::generic::Epilogue epilogue;
+        std::int32_t n = 0, k = 0;
+        double count = 0;
+    };
+    // The dense linears' weights by their named format: the most common one stands for a linear
+    // the file does not name and for the head.
+    std::map<std::string, double> by_format;
+    for (const runtime::PlanLinear& l : facts.model.linears) {
+        if (!l.expert && l.per_token > 0 && find_format(l.format)) {
+            by_format[l.format] += l.n * l.k * l.per_token;
+        }
+    }
+    if (by_format.empty()) { return nullptr; }
+    const QType common = *find_format(
+        std::max_element(by_format.begin(), by_format.end(), [](const auto& a, const auto& b) {
+            return a.second < b.second;
+        })->first);
+    std::vector<Shape> shapes;
+    for (const runtime::PlanLinear& l : facts.model.linears) {
+        if (l.expert || l.per_token <= 0) { continue; }
+        // A gated FFN's gate and up: one SwiGLU call of n / 2 gate rows.
+        shapes.push_back({find_format(l.format).value_or(common),
+                          l.gated ? ops::detail::generic::Epilogue::SwiGlu
+                                  : ops::detail::generic::Epilogue::Store,
+                          static_cast<std::int32_t>(l.gated ? l.n / 2 : l.n),
+                          static_cast<std::int32_t>(l.k), l.per_token});
+    }
+    if (facts.shape.vocab_size > 0 && facts.shape.hidden_size > 0) {
+        shapes.push_back({common, ops::detail::generic::Epilogue::Store,
+                          static_cast<std::int32_t>(facts.shape.vocab_size),
+                          static_cast<std::int32_t>(facts.shape.hidden_size), 1});
+    }
+    auto out              = std::make_shared<spec::VerifyLinears>();
+    out->dram_bytes_per_s = gpu.dram_gbps * 1e9;
+    out->seconds.assign(spec::kVerifyColumnRows, 0.0);
+    for (std::int32_t t = 1; t <= spec::kVerifyColumnRows; ++t) {
+        double ns = 0;
+        bool priced = true;
+        for (const Shape& sh : shapes) {
+            const auto ranked = ra::rank(*card, ra::Call{sh.qtype, sh.epilogue, sh.n, sh.k, t});
+            if (ranked.empty()) {
+                priced = false;
+                break;
+            }
+            ns += sh.count * ranked.front().ns;
+        }
+        if (priced) { out->seconds[t - 1] = ns * 1e-9; }
+    }
+    if (out->seconds[0] <= 0 || out->seconds[spec::kPricedVerifyRows - 1] <= 0) { return nullptr; }
     return out;
 }
 
@@ -997,8 +1058,8 @@ ArtifactPlan plan_artifact(const std::filesystem::path& artifact, DryRunInputs i
                            const std::filesystem::path& spec_profile) {
     ArtifactPlan out;
     out.facts         = plan_facts_of_artifact(artifact);
-    out.subject       = std::make_unique<SpeculationSubject>(
-        speculation_subject(artifact, inputs.gpu, spec_profile));
+    out.subject       = std::make_unique<SpeculationSubject>(speculation_subject(
+        artifact, inputs.gpu, spec_profile, verify_linears_of(out.facts, inputs.gpu)));
     inputs.subject    = out.subject.get();
     inputs.subject_of = {};
     out.inputs        = inputs;
@@ -1152,7 +1213,8 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
-        const SpeculationSubject subject = speculation_subject(artifact, inputs.gpu, spec_profile);
+        const SpeculationSubject subject = speculation_subject(
+            artifact, inputs.gpu, spec_profile, verify_linears_of(facts, inputs.gpu));
         inputs.subject                    = &subject;
         return choose_at_weights(facts, inputs, pins);
     } catch (const std::exception& e) {

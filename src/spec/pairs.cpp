@@ -346,14 +346,17 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
                     // load_gain holds the bounds of a priced joint round (the verify's rows, the
                     // drafter's pass); where it prices one, both rounds below are priced.
                     if (!load_gain(facts, config, lab.kappa(), 1.0, streams, rows,
-                                   lab.launch_bytes(), section, lab.mma_tiles, lab.generation)) {
+                                   lab.launch_bytes(), section, lab.mma_tiles, lab.generation,
+                                   lab.verify.get())) {
                         priced = false;
                         break;
                     }
                     one += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
-                                             section, 1, lab.mma_tiles, lab.generation);
+                                             section, 1, lab.mma_tiles, lab.generation,
+                                             lab.verify.get());
                     joint += *joint_round_cost(facts, config, lab.kappa(), rows, lab.launch_bytes(),
-                                               section, streams, lab.mma_tiles, lab.generation);
+                                               section, streams, lab.mma_tiles, lab.generation,
+                                               lab.verify.get());
                 }
                 if (priced) { by_streams[streams] = one / joint; }
             }

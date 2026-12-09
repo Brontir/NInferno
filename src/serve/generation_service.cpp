@@ -2,6 +2,7 @@
 #include "serve/auto_pool.h"
 
 #include "product/media_acquire/acquire.h"
+#include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
 #include "spec/gpu_identity.h"
@@ -464,8 +465,14 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         // pair (spec::GpuKey::streams), as the plan before the start decided it.
         spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
         gpu.streams      = options_.max_concurrency;
-        auto subject =
-            product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
+        // The joint verify's price past 8 rows from the route analyzer on this board (#1526).
+        std::shared_ptr<const spec::VerifyLinears> verify;
+        try {
+            verify = product::verify_linears_of(product::plan_facts_of_artifact(options_.artifact_path),
+                                                gpu);
+        } catch (const std::exception&) {}
+        auto subject = product::speculation_subject(options_.artifact_path, gpu,
+                                                    options_.spec_profile, std::move(verify));
         if (options_.speculation_mode) {
             subject = product::subject_of_mode(std::move(subject), *options_.speculation_mode);
         }
