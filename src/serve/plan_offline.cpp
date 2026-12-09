@@ -901,15 +901,35 @@ bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInp
                  AttachContexts* contexts) {
     // A drafter file given (--drafter) drafts in place of the model's own.
     if (at.subject == nullptr || !options.speculative.drafter.empty()) { return false; }
+    // The drafters are fetched for the start that follows, and it plans at the free memory it
+    // reads (#1530). The idle card of the class plans less: 10.08 GiB on a headless 2080 Ti
+    // that had 10.49 GiB free, where Gemma-12B's assistant serves at 8 x 8192 on the survival
+    // rung (3.61 of 3.62 GiB after the weights). There it did not fit, and a start that drafts
+    // at 2.1x plain decode for one request was served plain at every load. A card that cannot
+    // be read now (busy, or a board named by --plan-device) keeps the idle card's plan.
+    product::DryRunInputs at_start = at;
+    if (!at.device.free_bytes && at.device.cuda_device >= 0) {
+        try {
+            at_start.device.free_bytes =
+                product::plan_device_of_cuda(at.device.cuda_device, true,
+                                             runtime::plan_automatic_fit(at.options))
+                    .free_bytes;
+        } catch (const std::exception&) {}
+    }
     const auto served_at = [&](const product::DryRunInputs& in,
                                const product::PlannedSpeculation& p) {
         const auto served = product::choose_at_weights(facts, in, pins_of(options), label);
         return served ? product::plan_at_choice(facts, in, *served, pins_of(options), p) : p;
     };
-    const product::PlannedSpeculation with = served_at(at, planned);
+    // `planned` is the caller's, at the idle card: planned again where the free memory read now
+    // differs (the choice may hold no candidate at the asked streams, and then the plan decides).
+    const product::PlannedSpeculation with =
+        served_at(at_start, at_start.device.free_bytes == at.device.free_bytes
+                                ? planned
+                                : product::plan_model(facts, at_start));
     // As the start without them plans: no separate drafter's weights beside the target.
     const auto bare_plan = [&] {
-        product::DryRunInputs bare  = at;
+        product::DryRunInputs bare  = at_start;
         bare.subject                = alone;
         bare.subject_of             = nullptr;
         bare.drafter_bytes          = 0;
