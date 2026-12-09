@@ -308,6 +308,7 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
         .final_draft_window    = request.draft_depth,
     };
     request.step_down = speculative ? speculation.step_down : std::vector<SpeculationStep>{};
+    request.caps_drafts      = speculative && speculation.caps_drafts;
     request.judged_rounds    = 0;
     request.judged_accepted  = 0;
     request.drafting_stopped = false;
@@ -1104,14 +1105,16 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         const std::uint32_t max_by_budget = part.budgets[row].generated_tokens_remaining > 1
                                                 ? part.budgets[row].generated_tokens_remaining - 1
                                                 : 0;
-        // Every row drafts at the launch's width: the columns are verified for the whole batch
-        // anyway, and a longer accepted run only saves rounds. A row's own depth decides only how
-        // wide a launch it needs.
+        // A row drafts at the launch's width: the columns are verified for the whole batch
+        // anyway, and a longer accepted run only saves rounds. A row's own depth decides how wide
+        // a launch it needs, and caps its drafts only where it caps them (caps_drafts; a copy
+        // round verifies its copy).
+        const std::uint32_t depth =
+            request.caps_drafts && !request.copy_round ? request.draft_depth : k;
         const std::uint32_t extent =
-            request.drafting_stopped
-                ? 0U
-                : std::min({sequence.mtp_draft_count, k, max_by_budget,
-                            capacity - sequence.execution_frontier - 1});
+            request.drafting_stopped ? 0U
+                                     : std::min({sequence.mtp_draft_count, k, depth, max_by_budget,
+                                                 capacity - sequence.execution_frontier - 1});
         mtp_host_ingress->anchors[row]        = sequence.ledger.back();
         mtp_host_ingress->base_frontiers[row] = checked_i32(frontier, "MTP batch frontier");
         mtp_host_ingress->remaining_budgets[row] = checked_i32(
@@ -1183,14 +1186,16 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
     const std::uint32_t width           = k + 1U;
     std::uint32_t maximum_frontier      = 0;
     // The drafts a row may verify: none once its drafting stopped, else the window's, its budget's
-    // and the capacity's least.
+    // and the capacity's least, and its depth where its depth caps its drafts (caps_drafts).
     const auto drafts_of = [&](std::size_t row, const SequenceState& sequence) {
+        const RequestControl& request     = requests[part.lanes[row]];
         const std::uint32_t max_by_budget = part.budgets[row].generated_tokens_remaining > 1
                                                 ? part.budgets[row].generated_tokens_remaining - 1U
                                                 : 0U;
-        return requests[part.lanes[row]].drafting_stopped
-                   ? 0U
-                   : std::min({k, max_by_budget, capacity - sequence.execution_frontier - 1U});
+        const std::uint32_t depth         = request.caps_drafts ? request.draft_depth : k;
+        return request.drafting_stopped ? 0U
+                                        : std::min({k, depth, max_by_budget,
+                                                    capacity - sequence.execution_frontier - 1U});
     };
     // DFlash drafts appear on the host only mid-round: a constrained row drafts when its masks
     // follow the drafts (fill_dflash_draft_masks), else it runs with a zero draft extent, its

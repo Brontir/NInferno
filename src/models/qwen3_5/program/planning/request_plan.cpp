@@ -273,10 +273,11 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
             throw std::invalid_argument(
                 "request step_down depths must descend below its draft depth, down to 1");
         }
-        base->speculation = RequestSpeculationPlan{
-            .draft_depth      = options.speculation->draft_tokens,
-            .acceptance_floor = options.speculation->acceptance_floor,
-            .step_down        = options.speculation->step_down};
+        base->speculation =
+            RequestSpeculationPlan{.draft_depth      = options.speculation->draft_tokens,
+                                   .acceptance_floor = options.speculation->acceptance_floor,
+                                   .step_down        = options.speculation->step_down,
+                                   .caps_drafts      = options.speculation->caps_drafts};
     }
     base->allow_prefix_reuse             = options.allow_prefix_reuse;
     base->summary.publish_continuation =

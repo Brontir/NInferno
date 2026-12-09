@@ -420,6 +420,62 @@ int exercise_request_depths(const char* artifact, ninferno::SpeculativeBackend b
     return 0;
 }
 
+// A depth the request names (RequestSpeculation::caps_drafts: the server's ninferno.draft_tokens)
+// caps its drafts in every round (#1503): in an engine that captured only its default depth, a
+// shallower request runs in that wider launch (every round wide) yet drafts at most its depth a
+// round, alone and beside a request at the default depth, so its counters are those of its depth.
+// The old engine drafted at the launch's width: depth 1 in a DFlash window of 7 counted 7 drafts a
+// round, the counters of a depth-7 request.
+int exercise_named_depths(const char* artifact, ninferno::SpeculativeBackend backend,
+                          std::uint32_t window, std::vector<std::uint32_t> depths, const char* name,
+                          const std::vector<ninferno::TokenId>& plain_96) {
+    ninferno::EngineOptions options = engine_options(artifact, backend, window);
+    options.max_concurrency         = 2;
+    ninferno::Engine engine(options);
+    const auto named = [](std::uint32_t outputs, std::uint32_t depth) {
+        ninferno::RequestOptions request           = depth_options(outputs, depth, 0.0);
+        request.execution.speculation->caps_drafts = true;
+        return request;
+    };
+    const auto outputs = static_cast<std::uint32_t>(plain_96.size());
+    for (const std::uint32_t depth : depths) {
+        const std::string what = std::string(name) + " window " + std::to_string(window) +
+                                 " named depth " + std::to_string(depth);
+        const ninferno::GenerationResult alone =
+            engine.generate(engine.prepare_tokens(kPrompt), named(outputs, depth));
+        compare_near(plain_96, alone.generated_token_ids, what + " alone");
+        const ninferno::SpeculativeStats& s = alone.speculative;
+        // check_counters at the depth itself: drafted <= rounds x depth.
+        if (check_counters(alone, what + " alone", backend, depth, true) != 0 ||
+            s.wide_rounds != s.rounds) {
+            std::cerr << what << " alone: drafted " << s.drafted_tokens << " in " << s.rounds
+                      << " rounds (" << s.wide_rounds << " wide), more than " << depth
+                      << " a round or not in the window's launch\n";
+            return 1;
+        }
+        ninferno::GenerationHandle shallow =
+            engine.submit(engine.prepare_tokens(kPrompt), named(outputs, depth));
+        ninferno::GenerationHandle deep =
+            engine.submit(engine.prepare_tokens(kPrompt), greedy_options(outputs));
+        const ninferno::GenerationResult shallow_result = shallow.wait();
+        const ninferno::GenerationResult deep_result    = deep.wait();
+        compare_near(plain_96, shallow_result.generated_token_ids, what + " batched");
+        compare_near(plain_96, deep_result.generated_token_ids, what + " batched default");
+        if (check_counters(shallow_result, what + " batched", backend, depth, true) != 0 ||
+            check_counters(deep_result, what + " batched default", backend, window, true) != 0 ||
+            shallow_result.speculative.wide_rounds == 0) {
+            std::cerr << what << " batched: drafted " << shallow_result.speculative.drafted_tokens
+                      << " in " << shallow_result.speculative.rounds << " rounds\n";
+            return 1;
+        }
+        std::cout << "ok " << what << ": drafted " << s.drafted_tokens << " in " << s.rounds
+                  << " rounds, accepted " << s.accepted_tokens << "; batched drafted "
+                  << shallow_result.speculative.drafted_tokens << " in "
+                  << shallow_result.speculative.rounds << " rounds\n";
+    }
+    return 0;
+}
+
 // Load bounds (SpeculativeOptions::load) of {2 rows: the shallowest depth, 3 rows: plain}: two
 // requests at the widest depth decoding together verify at the shallowest (capped rounds, lossless
 // against plain decode); three together turn plain for the rest of their requests. The three are
@@ -747,6 +803,8 @@ int main() {
                               plain_reference) != 0 ||
             exercise_request_depths(artifact, ninferno::SpeculativeBackend::Mtp, 3, {1, 5}, "MTP",
                                     plain_96, plain_reference) != 0 ||
+            exercise_named_depths(artifact, ninferno::SpeculativeBackend::Mtp, 5, {1, 3}, "MTP",
+                                  plain_96) != 0 ||
             exercise_load_bounds(artifact, ninferno::SpeculativeBackend::Mtp, 3, {1, 5}, "MTP",
                                  plain_reference) != 0 ||
             exercise_shared_trips(artifact, ninferno::SpeculativeBackend::Mtp, 3, "MTP",
@@ -773,8 +831,9 @@ int main() {
                     (exercise_watchdog(artifact, backend, k, name, plain_reference) != 0 ||
                      exercise_request_depths(artifact, backend, k, {3, 11}, name, plain_96,
                                              plain_reference) != 0 ||
-                     exercise_load_bounds(artifact, backend, k, {3, 11}, name,
-                                          plain_reference) != 0 ||
+                     exercise_named_depths(artifact, backend, k, {1, 3}, name, plain_96) != 0 ||
+                     exercise_load_bounds(artifact, backend, k, {3, 11}, name, plain_reference) !=
+                         0 ||
                      exercise_shared_trips(artifact, backend, k, name, plain_reference) != 0)) {
                     return 1;
                 }

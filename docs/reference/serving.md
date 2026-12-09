@@ -348,7 +348,8 @@ external entry replaced entirely is not).
   requests without it lose 2 % at 15 (fixed serves), with it off those with it lose 16 % at 7 (per
   request serves).
 - Requests of different depths share batches. A step verifies at the deepest request's depth, each
-  request drafting at that launch's width.
+  request drafting at that launch's width (a request that names its depth drafts at most that
+  depth, below).
 - A choice that needs another drafter runs the default configuration, and the startup log says so.
 - A request may name its own draft depth in the `"ninferno"` extension object (Chat Completions,
   Responses and Messages alike), under `--spec auto` and an explicit `--spec` alike:
@@ -362,8 +363,10 @@ external entry replaced entirely is not).
     K, else interpolated between the measured depths around it); a tripped request steps down
     through the profile's shallower depths. Without a profile it takes the engine's floor and the
     explicit `--spec`'s step-down depths below K.
-  - A K the server did not capture drafts and verifies at the next captured depth above it, as a
-    mixed batch does. `--spec-load` bounds still cap the depth of a busy step, and a prompt past
+  - The request drafts at most K tokens a round, in a mixed batch too, so the K it reports is the K
+    that ran (`timings.draft_n` is at most K times `rounds`). A K the server did not capture verifies
+    in the next captured window above it (`wide_rounds`): its speed is not that of a server started
+    at K. `--spec-load` bounds still cap the depth of a busy step, and a prompt past
     the profile's `context_limit` still decodes plainly.
   - Under greedy `exact` decoding the output is the same as without it (the target verifies every
     token); only the speed changes. The request record and `timings.speculation` show

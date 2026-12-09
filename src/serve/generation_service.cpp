@@ -1210,6 +1210,9 @@ void GenerationService::choose_speculation(bool thinking, std::optional<std::uin
             speculation.acceptance_floor = 0.0;
             speculation.step_down.clear();
         }
+        // The client named K: it drafts at most K a round even in a wider launch (#1503), so the
+        // K its label and counters report is the K that ran.
+        speculation.caps_drafts = true;
         // The label in the form the rest of the server's requests take: the profile's config at
         // depth K under --spec auto, the explicit --spec's otherwise.
         std::string config = "plain";

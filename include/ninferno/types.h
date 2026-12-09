@@ -739,6 +739,13 @@ struct RequestSpeculation {
     std::uint32_t draft_tokens = 0;
     double acceptance_floor    = 0.0;
     std::vector<SpeculationStep> step_down; // as SpeculativeOptions::step_down, below draft_tokens
+    // The depth caps the request's drafts in every round (the server's ninferno.draft_tokens, a
+    // depth the client named): in a launch wider than it (a batch with a deeper request, or a
+    // depth the engine captured no window of its own for) it still drafts at most its depth (after
+    // a step-down, that step's), so the depth it reports is the depth that ran. False (a depth the
+    // server chose for it): such a round drafts at the launch's width, whose columns are verified
+    // anyway (SpeculativeStats::wide_rounds). An MTP copy round verifies its copy either way.
+    bool caps_drafts = false;
 };
 
 struct ExecutionOptions {
@@ -1431,8 +1438,10 @@ struct SpeculativeStats {
     bool enabled                  = false;
     std::uint32_t draft_window    = 0; // the request's draft depth
     // Rounds this request verified in a launch wider than its depth (a batch with a deeper
-    // request). The row then drafts at the launch's width (its columns are verified anyway), so
-    // accepted_per_position may grow past draft_window.
+    // request, or a depth the engine captured no window of its own for). The row then drafts at
+    // the launch's width (its columns are verified anyway), so accepted_per_position may grow past
+    // draft_window; a request whose depth caps its drafts (RequestSpeculation::caps_drafts) drafts
+    // at most its depth.
     std::uint64_t wide_rounds     = 0;
     // Rounds whose DFlash drafter computed only the anchor and its drafts, not its whole block
     // (DFlashDraftWidth::Drafts, SpeculativeOptions::draft_width).
