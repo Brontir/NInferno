@@ -325,15 +325,25 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
             // The kernels a round's graphs launch are one round's whatever the streams (a joint
             // verify is wider, not longer in launches), so both R_1 and R_C carry the same launch
             // term, priced as round_cost_estimate prices them: a configuration's round is its
-            // sections' rounds averaged, each with its own counts (none for a depth the lab did
-            // not count), so the scale is the averaged R_1 over the averaged R_C, not the
-            // sections' ratios averaged. The launches count where `lab` (the card both rounds are
-            // priced on) has a launch time, whatever the measuring card's: round_cost_estimate
-            // needs both cards' because it raises the bytes by the measuring card's measured
-            // excess, which holds the launches where that card has no launch time (counting them
-            // again would count them twice); this ratio is of two rounds priced on one card and
-            // carries no measured excess, so its launches are counted on that card or not at all.
-            const auto counted = launches.find(config.label());
+            // sections' rounds averaged, each with its own counts (a depth the lab did not
+            // count takes a deeper one's, below), so the scale is the averaged R_1 over the
+            // averaged R_C, not the sections' ratios averaged. The launches count where `lab` (the
+            // card both rounds are priced on) has a launch time, whatever the measuring card's:
+            // round_cost_estimate needs both cards' because it raises the bytes by the measuring
+            // card's measured excess, which holds the launches where that card has no launch time
+            // (counting them again would count them twice); this ratio is of two rounds priced on
+            // one card and carries no measured excess, so its launches are counted on that card or
+            // not at all. A depth the tune did not count (it skipped the depth) takes the counts of
+            // the shallowest deeper depth it counted, of the same mode and head: priced without
+            // any, its round looked cheaper than the counted ones beside it by every launch, and
+            // priced_gain made depth 1 a winner it is not (RTX 4070 Ti, gemma-4 12B: 2:1 ran
+            // 21 % slower at C=2 than master's depth 3, #1486). The deeper depth's counts are an
+            // upper bound (one draft pass fewer): its price errs high, towards the measured depth.
+            auto counted = launches.find(config.label());
+            for (SpecConfig deeper = config; counted == launches.end() && deeper.k < deepest;) {
+                ++deeper.k;
+                counted = launches.find(deeper.label());
+            }
             const std::vector<RoundLaunches> sections =
                 counted != launches.end() && lab.launch_bytes() > 0
                     ? counted->second
