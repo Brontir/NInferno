@@ -1484,6 +1484,7 @@ void phase_tails(Probe& probe, Report& report) {
         report.line({{"phase", "tails"}, {"result", "skipped: no debug prefill cuts here"}});
         return;
     }
+
     struct Case {
         std::uint32_t base;  // where the cut run ends its call
         std::uint32_t width; // the prefix's tokens past it: a remainder call of width - 1 rows
