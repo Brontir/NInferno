@@ -648,6 +648,16 @@ int widest_chunk() {
     failures += check(rt::plan_first_configured_rung(widened, 1024) == 2 &&
                           rt::plan_first_configured_rung(standard, 1024) == 0,
                       "the first rung at the configured chunk is the third of a 4096 ladder");
+    // A context no wider than the configured chunk (--max-context 1024 on an MoE): the ladder keeps
+    // one rung of each min(chunk, context), so the top (4096 wide, 1024 run) is the configured one.
+    {
+        PlanLadderInputs short_context      = wide;
+        short_context.context_ceiling       = 1024;
+        short_context.context_pinned        = true;
+        const std::vector<PlanRung> clipped = rt::plan_ladder(short_context);
+        failures += check(!clipped.empty() && rt::plan_first_configured_rung(clipped, 1024) == 0,
+                          "a 1024-token context: the top rung is the configured one");
+    }
     failures += check(rt::plan_widest_chunk(32, 4) == 1024, "gpt-oss-20b: 1024 saturates");
     failures += check(rt::plan_widest_chunk(128, 8) == 2048, "Gemma 4 26B-A4B: 2048");
     failures += check(rt::plan_widest_chunk(256, 8) == 4096, "Qwen3.6-35B-A3B: 4096");

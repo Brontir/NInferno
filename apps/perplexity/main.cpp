@@ -179,8 +179,8 @@ Options parse_options(int argc, char** argv) {
             out.step_tokens = parse_count(value("--step-tokens"), "step-tokens");
         } else if (option == "--prefill-chunk") {
             out.prefill_chunk = parse_count(value("--prefill-chunk"), "prefill-chunk");
-            if (out.prefill_chunk % 128 != 0) {
-                usage_error("--prefill-chunk must be a multiple of 128");
+            if (out.prefill_chunk == 0 || out.prefill_chunk % 128 != 0) {
+                usage_error("--prefill-chunk must be a positive multiple of 128");
             }
         } else if (option == "--kld-top-k") {
             out.kld_top_k   = parse_count(value("--kld-top-k"), "kld-top-k");

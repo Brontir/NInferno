@@ -1409,7 +1409,7 @@ void phase_modes(Probe& probe, Report& report) {
         options.activations   = mode;
         options.max_context   = 12288;
         options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(12288);
-        options.prefill_chunk = 4096;
+        options.prefill_chunk = 1024; // the width its gaps were calibrated at (#1483)
         options.kv_cache      = generation_options(probe.artifact, 1, false).kv_cache;
         ninferno::Engine scorer(options);
         for (const Split& s : splits) {
@@ -1674,7 +1674,7 @@ void phase_gapdiag(Probe& probe, Report& report) {
         options.activations   = probe_activations();
         options.max_context   = 12288;
         options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(12288);
-        options.prefill_chunk = 4096;
+        options.prefill_chunk = 1024; // the width its gaps were calibrated at (#1483)
         if (generation_kv) { options.kv_cache = ninferno::KvCacheStorage::Int8Group64; }
         ninferno::Engine scorer(options);
         const auto score = [&](TokenId token) {
@@ -1703,7 +1703,7 @@ void score_divergences(const Probe& probe, Report& report) {
     options.purpose       = ninferno::EnginePurpose::CausalScoring;
     options.max_context   = 12288;
     options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(12288);
-    options.prefill_chunk = 4096;
+    options.prefill_chunk = 1024; // the width its gaps were calibrated at (#1483)
     // The gap is judged on the numerics that generated the tokens: the generation's KV codec. A
     // BF16 scorer against int8-KV outputs mistook a 0.375-nat int8 near-tie for a 2.0-nat BUG
     // (a batch of eight).

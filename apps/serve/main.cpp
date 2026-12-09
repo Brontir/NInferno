@@ -439,9 +439,10 @@ int main(int argc, char** argv) {
             if (axes->activations) { options.activations = *axes->activations; }
             if (axes->state) { options.recurrent_state = axes->state; }
             if (axes->ring) { options.sliding_kv_cache = *axes->ring; }
-            if (axes->chunk) { // the widest; not explicit, and no wider automatic rung (#1483)
-                options.prefill_chunk           = *axes->chunk;
-                options.prefill_chunk_by_choice = true;
+            if (axes->chunk) { // the widest; not explicit (product::apply_start_axes)
+                options.prefill_chunk = *axes->chunk;
+                // Decided by the choice: no wider automatic rung (#1483).
+                options.prefill_chunk_by_choice = axes->chunk_by_speed;
             }
             // The drafter the choice weighed for --spec auto: plain decode, or the profile chosen
             // again for its mode.

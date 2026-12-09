@@ -113,6 +113,7 @@ Json plan_summary_json(const ninferno::PlanSummary& plan, bool ladder) {
     Json out{{"rung", plan.rung},
              {"rungs", plan.rungs},
              {"selected_rung", plan.selected_rung},
+             {"configured_rung", plan.configured_rung},
              {"reserve", plan.reserve},
              {"chosen", rung_json(plan.chosen)},
              {"device_total_bytes", plan.device_total_bytes},

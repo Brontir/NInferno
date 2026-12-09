@@ -110,7 +110,7 @@ HostTierSpec resolve_host_tier_spec(const ContextCacheOptions& cache, std::uint3
 
 PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                    bool host_states_configured, std::uint64_t class_reserve, std::uint32_t experts,
-                   std::uint32_t experts_per_token) {
+                   std::uint32_t experts_per_token, std::string_view model_type) {
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
@@ -124,7 +124,9 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     axes.prefill_chunk   = options.prefill_chunk;
     axes.chunk_automatic = options.prefill_chunk_automatic;
     // The choice's chunk (prefill_chunk_widens false) is the widest already: no wider rung.
-    axes.widest_chunk       = options.prefill_chunk_automatic && options.prefill_chunk_widens
+    // A family not yet started wide (plan_family_widens) keeps its configured chunk too.
+    axes.widest_chunk       = options.prefill_chunk_automatic && options.prefill_chunk_widens &&
+                                plan_family_widens(model_type)
                                   ? plan_widest_chunk(experts, experts_per_token)
                                   : 0U;
     axes.class_reserve      = class_reserve;
@@ -685,7 +687,7 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     const std::uint64_t class_reserve = plan_class_reserve(
         device.total_bytes, device.paravirtual, device.drives_display, device.integrated);
     out.axes = plan_axes(options, model.native_context, host_states, class_reserve, model.experts,
-                         model.experts_used);
+                         model.experts_used, model.model_type);
     out.margins = plan_margins(out.axes);
 
     // The Host tier's pinning (2 MiB of page tables per pinned GiB), from a rung's StateImage as

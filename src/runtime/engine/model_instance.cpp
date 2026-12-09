@@ -867,7 +867,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // The ladder's axes and margins (plan_dry_run.h): the seams the dry run without the weights
     // (ninferno-serve --plan --no-load) shares with a start.
     const PlanAxes axes = plan_axes(unfitted, context.native, host_states_configured, class_reserve,
-                                    loaded.routed_experts, loaded.experts_per_token);
+                                    loaded.routed_experts, loaded.experts_per_token,
+                                    artifact_model_type(unfitted.artifact_path));
     if (axes.round_tokens != round_tokens || axes.kv_automatic != kv_automatic ||
         axes.states_pinned != configured_states || axes.states_minimum != states_minimum ||
         plan_margins(axes).allowance != (automatic_fit ? kPlanWarmUpAllowanceBytes : 0)) {
@@ -1125,12 +1126,18 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                  " limits " + limit + "; " + override_options +
                                  " gives it up, and " + reserve_risk);
         } else if (chosen.rung > configured && out.next_shortfall_bytes != 0) {
+            // The farthest rung worth naming is the first at the configured chunk: the ones above
+            // it only widen the prefill (#1483).
+            const std::string farthest = configured == 0
+                                             ? std::string("the top rung")
+                                             : "rung " + std::to_string(configured + 1U) +
+                                                   ", the first at the configured chunk";
             out.advice.push_back(
                 gib_text(out.next_shortfall_bytes) + " more free memory would serve rung " +
                 std::to_string(chosen.rung) + " (" +
                 describe_plan_rung(served.rungs[chosen.rung - 1U], resolved.max_concurrency) +
-                "), " + gib_text(out.top_shortfall_bytes) + " the top rung (" +
-                describe_plan_rung(served.rungs[0], resolved.max_concurrency) + ")");
+                "), " + gib_text(shortfall(configured)) + " " + farthest + " (" +
+                describe_plan_rung(served.rungs[configured], resolved.max_concurrency) + ")");
         }
         if (chosen.reserve != PlanReserve::Kept && margins.reserve > margins.base) {
             out.advice.push_back("the " + gib_text(margins.reserve) + " this GPU keeps for " +

@@ -81,6 +81,11 @@ inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
 // kPlanSaturatedTokensPerExpert tokens on average, at most kPlanWidestAutomaticChunk.
 [[nodiscard]] std::uint32_t plan_widest_chunk(std::uint32_t experts,
                                               std::uint32_t experts_per_token) noexcept;
+
+// Whether a family's MoE takes the widest automatic chunk: every family whose wide prefill a real
+// start has run. Nemotron-H (nemotron_h) and Inkling 2 (inkling2_text) report their experts since
+// #1483 but have not been started at 4096 yet: their configured chunk stays the top until one is.
+[[nodiscard]] bool plan_family_widens(std::string_view model_type) noexcept;
 // What the kernel warm-up takes for good after the selection's measurement besides the planned
 // graphs: kernel code loaded at first launch and the per-thread stack (6-40 MiB measured on an RTX
 // 5080; master kept 64 MiB for it in its refusal advice). Declared, not measured.

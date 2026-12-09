@@ -90,10 +90,18 @@ std::uint32_t plan_widest_chunk(std::uint32_t experts, std::uint32_t experts_per
     return chunk;
 }
 
+bool plan_family_widens(std::string_view model_type) noexcept {
+    return model_type != "nemotron_h" && model_type != "inkling2_text";
+}
+
 std::size_t plan_first_configured_rung(const std::vector<PlanRung>& rungs,
                                        std::uint32_t chunk) noexcept {
+    // The chunk a rung runs is its context's at most: plan_ladder keeps one rung of equal
+    // min(chunk, context) (a 1024-token context's 4096 rung is its 1024 one).
     for (std::size_t index = 0; index < rungs.size(); ++index) {
-        if (rungs[index].prefill_chunk <= chunk) { return index; }
+        if (std::min(rungs[index].prefill_chunk, rungs[index].max_context) <= chunk) {
+            return index;
+        }
     }
     return 0;
 }
