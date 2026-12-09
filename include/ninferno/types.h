@@ -507,6 +507,10 @@ struct EngineOptions {
     // tokens (runtime/engine/plan_ladder.h plan_widest_chunk), where the memory has room.
     // Engine::options() reports the chunk chosen.
     bool prefill_chunk_automatic       = false;
+    // false: an automatic prefill_chunk is already the widest the plan may take (the configuration
+    // choice's chunk, ninferno-serve), so the top rungs start at it and never at the MoE's wider
+    // one; it may still narrow as above.
+    bool prefill_chunk_widens = true;
     // Output tokens of KV a request reserves past its prompt at admission (0: its whole output
     // budget). A request then extends its reservation as it decodes, releasing idle cached
     // context when the pool is short; when that frees no page, the request admitted last leaves
@@ -1662,6 +1666,10 @@ struct PlanSummary {
     // The rung the measurement before the kernel warm-up picked; the warm-up may only move the
     // plan to a lower rung, recorded here (equal to `rung` when it did not).
     std::uint32_t selected_rung = 0;
+    // 1-based: the first rung at the configured prefill chunk. The rungs above it only widen an
+    // MoE's automatic chunk (#1483), so a rung between them gives up no asked context, pool, state
+    // or drafter (0: no ladder).
+    std::uint32_t configured_rung = 0;
     // How the rung was admitted: "kept" (every margin), "soft" (without the class reserve of a GPU
     // Windows shares), "warm_up" (on the warm-up's measured graphs).
     std::string reserve;

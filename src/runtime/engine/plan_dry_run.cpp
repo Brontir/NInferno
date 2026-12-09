@@ -123,8 +123,10 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     axes.states_minimum  = host_states_configured ? 0U : 1U;
     axes.prefill_chunk   = options.prefill_chunk;
     axes.chunk_automatic = options.prefill_chunk_automatic;
-    axes.widest_chunk =
-        options.prefill_chunk_automatic ? plan_widest_chunk(experts, experts_per_token) : 0U;
+    // The choice's chunk (prefill_chunk_widens false) is the widest already: no wider rung.
+    axes.widest_chunk       = options.prefill_chunk_automatic && options.prefill_chunk_widens
+                                  ? plan_widest_chunk(experts, experts_per_token)
+                                  : 0U;
     axes.class_reserve      = class_reserve;
     axes.round_tokens       = plan_round_tokens(options.speculative);
     return axes;

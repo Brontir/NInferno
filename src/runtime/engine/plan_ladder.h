@@ -75,8 +75,9 @@ inline constexpr std::uint32_t kPlanFloorQualityChunk = 1024;
 inline constexpr std::uint32_t kPlanSaturatedTokensPerExpert = 128;
 inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
 
-// The widest automatic chunk of a model: the floor quality's for a dense model (experts 0), else
-// the narrowest power of two from it at which every routed expert takes
+// The widest automatic chunk of a model: none (0) for a dense model (experts 0), whose configured
+// chunk stays the top; else the narrowest power of two from the floor quality's chunk at which
+// every routed expert takes
 // kPlanSaturatedTokensPerExpert tokens on average, at most kPlanWidestAutomaticChunk.
 [[nodiscard]] std::uint32_t plan_widest_chunk(std::uint32_t experts,
                                               std::uint32_t experts_per_token) noexcept;
@@ -141,6 +142,12 @@ struct PlanLadderInputs {
 
 // The ladder's candidates, top first. Pure: they depend only on `inputs`.
 [[nodiscard]] std::vector<PlanRung> plan_ladder(const PlanLadderInputs& inputs);
+
+// The first rung at the configured chunk `chunk` (0 when the top is): the rungs above it differ
+// from it in their wider automatic chunk alone (#1483), so the warnings and advice that weigh what
+// a lower rung gave up count from it.
+[[nodiscard]] std::size_t plan_first_configured_rung(const std::vector<PlanRung>& rungs,
+                                                     std::uint32_t chunk) noexcept;
 
 // The ladder: the candidates that take fewer bytes than every rung kept above them (a narrower
 // chunk's longer context only where it is cheaper than the floor at the wider chunk; an axis step

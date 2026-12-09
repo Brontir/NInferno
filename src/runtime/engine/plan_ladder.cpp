@@ -78,14 +78,24 @@ std::uint32_t plan_scaled(std::uint32_t x, std::uint32_t step) noexcept {
 }
 
 std::uint32_t plan_widest_chunk(std::uint32_t experts, std::uint32_t experts_per_token) noexcept {
+    // A dense model takes no widest: its configured chunk stays the top (a configured 512 is not
+    // widened to 1024).
+    if (experts == 0 || experts_per_token == 0) { return 0; }
     std::uint32_t chunk = kPlanFloorQualityChunk;
-    if (experts == 0 || experts_per_token == 0) { return chunk; }
     // Every expert's tokens: chunk x experts_per_token / experts >= the saturated count.
     const std::uint64_t needed =
         (std::uint64_t{kPlanSaturatedTokensPerExpert} * experts + experts_per_token - 1) /
         experts_per_token;
     while (chunk < needed && chunk < kPlanWidestAutomaticChunk) { chunk *= 2; }
     return chunk;
+}
+
+std::size_t plan_first_configured_rung(const std::vector<PlanRung>& rungs,
+                                       std::uint32_t chunk) noexcept {
+    for (std::size_t index = 0; index < rungs.size(); ++index) {
+        if (rungs[index].prefill_chunk <= chunk) { return index; }
+    }
+    return 0;
 }
 
 std::vector<PlanRung> plan_ladder(const PlanLadderInputs& in) {

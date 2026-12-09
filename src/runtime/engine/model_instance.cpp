@@ -10,6 +10,7 @@
 #include "artifact/reader.h"
 #include "artifact/formats.h"
 #include "artifact/routed_experts.h"
+#include "runtime/engine/family_experts.h"
 #include "artifact/source_identity.h"
 #include "core/arena.h"
 #include "core/device_class.h"
@@ -378,7 +379,10 @@ EngineOptions normalize_engine_options(EngineOptions options) {
         }
         options.max_concurrency      = 1;
         options.max_pending_requests = 1;
-        options.prefill_chunk        = 1024;
+        // The caller's chunk (1024 by default): a score at the chunk a server prefills with
+        // (ninferno-perplexity --prefill-chunk, #1483). It was held at 1024, so a scorer asked for
+        // 4096 ran 1024-token calls.
+        options.prefill_chunk_automatic = false;
         options.kv_capacity          = KvCapacityPolicy::explicit_capacity(options.max_context);
         options.speculative          = {};
         options.enable_vision        = false;
@@ -495,10 +499,9 @@ FamilyLoad load_qwen3_5(const EngineOptions& options, DeviceContext& device) {
     device.synchronize();
     const models::qwen3_5::Model& model = *loaded->model;
     FamilyLoad out;
-    if (const auto* moe = std::get_if<models::qwen3_5::MoeConfig>(&model.config().text.ffn)) {
-        out.routed_experts    = moe->num_experts;
-        out.experts_per_token = moe->num_experts_per_tok;
-    }
+    const ExpertFacts experts = expert_facts(model.config()); // family_experts.h
+    out.routed_experts        = experts.routed;
+    out.experts_per_token     = experts.per_token;
     out.execution = models::qwen3_5::detail::make_qwen3_5_execution(loaded->parameters);
     const models::qwen3_5::FrontendOptions frontend_options{
         .chat_template_path       = options.chat_template_path,
@@ -1045,6 +1048,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.rung               = static_cast<std::uint32_t>(chosen.rung + 1U);
         out.rungs              = static_cast<std::uint32_t>(served.rungs.size());
         out.selected_rung      = static_cast<std::uint32_t>(selected_index + 1U);
+        // The rungs above the first one at the configured chunk only widen an MoE's automatic
+        // chunk (#1483): what a lower rung gave up, and the advice to get it back, count from it.
+        const std::size_t configured =
+            plan_first_configured_rung(served.rungs, unfitted.prefill_chunk);
+        out.configured_rung       = static_cast<std::uint32_t>(configured + 1U);
         out.reserve            = std::string(plan_reserve_name(chosen.reserve));
         out.chosen             = rung_summary(chosen.rung, cost);
         out.device_total_bytes = device.props.totalGlobalMem;
@@ -1066,15 +1074,16 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         };
         // The rungs above that fit without the class reserve (the floor admitted Soft and below
         // never keep it): the first is the longest context the reserve alone holds back.
+        // A rung above the configured one gains prefill width alone: never worth the reserve.
         std::optional<std::size_t> reserve_limited;
-        if (chosen.rung > 0 && chosen.reserve == PlanReserve::Kept && !after_warm_up &&
+        if (chosen.rung > configured && chosen.reserve == PlanReserve::Kept && !after_warm_up &&
             margins.reserve > margins.base) {
             const auto fits_soft = [&](std::size_t index) {
                 const std::optional<PlanRungCost> c = cost(index);
                 return c && plan_needed_bytes(*c, margins, PlanReserve::Soft) <= free_bytes;
             };
             if (fits_soft(chosen.rung - 1U)) {
-                for (std::size_t index = 0; index < chosen.rung; ++index) {
+                for (std::size_t index = configured; index < chosen.rung; ++index) {
                     if (fits_soft(index)) {
                         reserve_limited = index;
                         break;
@@ -1115,7 +1124,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             out.advice.push_back("the " + gib_text(margins.reserve) + " kept for " + reserve_for +
                                  " limits " + limit + "; " + override_options +
                                  " gives it up, and " + reserve_risk);
-        } else if (chosen.rung > 0 && out.next_shortfall_bytes != 0) {
+        } else if (chosen.rung > configured && out.next_shortfall_bytes != 0) {
             out.advice.push_back(
                 gib_text(out.next_shortfall_bytes) + " more free memory would serve rung " +
                 std::to_string(chosen.rung) + " (" +

@@ -607,9 +607,47 @@ int widest_chunk() {
     failures += check(rt::plan_ladder(moe).front().prefill_chunk == 4096 &&
                           rt::plan_ladder(moe)[1].prefill_chunk == 4096,
                       "a configured chunk as wide as the widest steps nothing first");
-    // The widest of a model: a dense model keeps the floor quality's chunk; an MoE widens until
-    // each routed expert takes 128 tokens, at most 4096.
-    failures += check(rt::plan_widest_chunk(0, 0) == 1024, "a dense model is not widened");
+    // Free memory between the configured chunk's cost and the 2048 rung's, under an asked context:
+    // the configured chunk is served with the top's context, pool and cached states (the width is
+    // the first thing given back, nothing else), and a byte more than the 2048 rung needs serves
+    // 2048.
+    {
+        ByteModel model;
+        PlanLadderInputs asked            = automatic(16384, 1);
+        asked.context_pinned              = true;
+        asked.widest_chunk                = 4096;
+        const std::vector<PlanRung> rungs = rt::plan_ladder(asked);
+        const auto cost                   = model.cost_fn(rungs);
+        const rt::PlanMargins margins{.base = 32 * kMiB, .reserve = 0, .allowance = 64 * kMiB};
+        const std::size_t configured = rt::plan_first_configured_rung(rungs, 1024);
+        const std::uint64_t at_1024 =
+            rt::plan_needed_bytes(*cost(configured), margins, PlanReserve::Kept);
+        const std::uint64_t at_2048 =
+            rt::plan_needed_bytes(*cost(configured - 1), margins, PlanReserve::Kept);
+        const auto between = rt::select_plan_rung(rungs, cost, (at_1024 + at_2048) / 2, margins);
+        failures += check(between && between->rung == configured &&
+                              rungs[configured].prefill_chunk == 1024 &&
+                              rungs[configured].max_context == rungs[0].max_context &&
+                              rungs[configured].kv_pages == rungs[0].kv_pages &&
+                              rungs[configured].cached_states == rungs[0].cached_states,
+                          "between the 1024 and 2048 costs: the configured chunk, with the top's "
+                          "context, pool and cached states");
+        const auto wider = rt::select_plan_rung(rungs, cost, at_2048, margins);
+        failures += check(wider && rungs[wider->rung].prefill_chunk == 2048,
+                          "at the 2048 rung's need: 2048");
+    }
+    // The widest of a model: a dense model has none (a configured 512 stays 512); an MoE widens
+    // until each routed expert takes 128 tokens, at most 4096.
+    failures += check(rt::plan_widest_chunk(0, 0) == 0, "a dense model is not widened");
+    PlanLadderInputs narrow = automatic(262144, 1);
+    narrow.prefill_chunk    = 512;
+    narrow.widest_chunk     = rt::plan_widest_chunk(0, 0);
+    failures += check(rt::plan_ladder(narrow).front().prefill_chunk == 512,
+                      "a dense model's configured 512 stays its top chunk");
+    // The first rung at the configured chunk: the warnings and advice count from it.
+    failures += check(rt::plan_first_configured_rung(widened, 1024) == 2 &&
+                          rt::plan_first_configured_rung(standard, 1024) == 0,
+                      "the first rung at the configured chunk is the third of a 4096 ladder");
     failures += check(rt::plan_widest_chunk(32, 4) == 1024, "gpt-oss-20b: 1024 saturates");
     failures += check(rt::plan_widest_chunk(128, 8) == 2048, "Gemma 4 26B-A4B: 2048");
     failures += check(rt::plan_widest_chunk(256, 8) == 4096, "Qwen3.6-35B-A3B: 4096");

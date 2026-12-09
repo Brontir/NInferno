@@ -413,6 +413,7 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     engine_options.concurrent_prefill      = options.concurrent_prefill;
     engine_options.prefill_chunk           = options.prefill_chunk;
     engine_options.prefill_chunk_automatic = !options.prefill_chunk_explicit;
+    engine_options.prefill_chunk_widens    = !options.prefill_chunk_by_choice;
     engine_options.kv_lease_window         = options.kv_lease_window;
     engine_options.kv_cache                = options.kv_cache.value_or(KvCacheStorage::BFloat16);
     engine_options.kv_cache_automatic      = !options.kv_cache.has_value();

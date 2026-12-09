@@ -389,6 +389,19 @@ void test_seams() {
         check(top_chunk(moe, pinned) == 1024, "an explicit chunk is kept");
         check(top_chunk(qwen27b(15 * kGiB), serve_like(32768, 1)) == 1024,
               "a dense model keeps 1024");
+        // The configuration choice's chunk (ninferno-serve on Ada and GB20x: automatic, but the
+        // choice's widest) takes no wider rung: 2048 stays the top.
+        EngineOptions chosen           = serve_like(32768, 1);
+        chosen.prefill_chunk           = 2048;
+        chosen.prefill_chunk_widens    = false;
+        const rt::DryRunPlan by_choice = rt::dry_run_plan(moe, device, chosen);
+        check(by_choice.planned && by_choice.axes.widest_chunk == 0 &&
+                  top_chunk(moe, chosen) == 2048,
+              "the choice's 2048 is not widened to 4096");
+        // A dense model's configured 512 is not widened to 1024.
+        EngineOptions narrow = serve_like(32768, 1);
+        narrow.prefill_chunk = 512;
+        check(top_chunk(qwen27b(15 * kGiB), narrow) == 512, "a dense model keeps a 512 chunk");
     }
 }
 
