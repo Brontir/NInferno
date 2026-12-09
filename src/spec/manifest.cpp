@@ -847,12 +847,17 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
         if (components.contains(name)) { available.emplace_back(name); }
     }
     out.floor_sources = entry.profiles;
-    if (chosen == nullptr && !repo.empty() && gpu.streams <= 1) {
-        chosen = own_class_published(entry.profiles, gpu, served_repo(repo, nullptr), available,
-                                     quant, true);
+    // The hub repository the weights come from, without its "@commit": a profile scoped to it
+    // (applies_to) is this artifact's as well when no manifest names the repository (#1517: an
+    // artifact converted without its manifest lost every repository-scoped profile and fell to
+    // another class's, plain at 8 streams on an RTX 5070 Ti).
+    const std::string_view served = served_repo(repo, nullptr);
+    if (chosen == nullptr && !served.empty() && gpu.streams <= 1) {
+        chosen = own_class_published(entry.profiles, gpu, served, available, quant, true);
     }
-    const auto* published =
-        chosen != nullptr ? chosen : select_published(entry.profiles, gpu, {}, &available, quant);
+    const auto* published = chosen != nullptr
+                                ? chosen
+                                : select_published(entry.profiles, gpu, served, &available, quant);
     // The profile the same chain gives with every drafter of the model: one that needs a
     // separate drafter not attached here is named, never a missing profile (#1459, #1462).
     // The same chain as `published` (own class on these weights first): a profile of another key
@@ -867,12 +872,11 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
             }
         }
     }
-    const auto* measured =
-        repo.empty() || gpu.streams > 1
-            ? nullptr
-            : own_class_published(entry.profiles, gpu, served_repo(repo, nullptr), every, quant);
+    const auto* measured = served.empty() || gpu.streams > 1
+                               ? nullptr
+                               : own_class_published(entry.profiles, gpu, served, every, quant);
     if (measured == nullptr) {
-        measured = select_published(entry.profiles, gpu, {}, nullptr, quant);
+        measured = select_published(entry.profiles, gpu, served, nullptr, quant);
     }
     // Also where it is the profile served by its fit fallback: the drafter it needs is named.
     std::string missing;
@@ -918,7 +922,7 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     out.source  = published_source("registry " + entry.id + " by the artifact's shape", *published);
     out.sha256  = Registry::builtin().source_sha256();
     out.profile = std::move(p);
-    attach_class_load(entry.profiles, gpu, {}, out, quant, chosen);
+    attach_class_load(entry.profiles, gpu, served, out, quant, chosen);
 }
 
 } // namespace
@@ -1068,7 +1072,8 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
                const auto* entry = entry_by_shape(artifact, components)) {
         shape_entry = entry;
         if (resolve_entry_pair(*entry, components, artifact, gpu, out, gave_way_to)) {
-            attach_class_load(entry->profiles, gpu, {}, out, quant);
+            const std::string hub = hub_repo_of_artifact(artifact);
+            attach_class_load(entry->profiles, gpu, served_repo(hub, nullptr), out, quant);
             return out;
         }
         resolve_entry_profile(*entry, components, gpu, out, quant, gave_way_to,
@@ -1165,7 +1170,7 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
                 attach_class_load(manifest_profiles(*manifest, label, origin), gpu, manifest->repo,
                                   out, quant);
             } else if (entry != nullptr) {
-                attach_class_load(entry->profiles, gpu, {}, out, quant);
+                attach_class_load(entry->profiles, gpu, served_repo(repo, nullptr), out, quant);
             }
             if (manifest) { resolve_other_kinds(*manifest, label, gpu, weights, quant, repo, out); }
             return out;

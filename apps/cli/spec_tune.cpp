@@ -176,9 +176,15 @@ std::string artifact_id_or_path(const std::filesystem::path& artifact) {
     } catch (const std::exception&) { return artifact.string(); }
 }
 
-// ninferno spec-tune <artifact> --load 2,4,8 [--load-depths 1,2,3,5] [--temperature 1.0]
-//   [--top-p 0.95] [--thinking on|off|corpus] [--max-tokens N] [--repeat R] [--min-gain 0.03]
-//   [--tolerance 0.03] [--draft-width block|drafts]
+// --load's defaults (#1514): greedy, thinking off, the measured fastest bound, two passes a cell.
+constexpr const char* kLoadTemperature = "0";
+constexpr const char* kLoadThinking    = "off";
+constexpr const char* kLoadTolerance   = "0";
+constexpr const char* kLoadPasses      = "2";
+
+// ninferno spec-tune <artifact> --load 2,4,8 [--load-depths 1,2,3,5] [--temperature 0]
+//   [--top-p 0.95] [--thinking off|on|corpus] [--max-tokens N] [--repeat R] [--min-gain 0.03]
+//   [--tolerance 0] [--passes 2] [--draft-width block|drafts]
 //   [--max-context N] [--prefill-chunk N] [--kv-dtype bf16] [--corpus FILE] [--out FILE.json]
 //   [--resume FILE.json] [--profile TUNE.json (default: the tune beside the artifact)]
 //   [--publish FILE --gpu-class CLASS --applies-to REPO,... --requires a,b --measured-on TEXT]
@@ -199,23 +205,29 @@ std::string artifact_id_or_path(const std::filesystem::path& artifact) {
 // renamed over it) with the settings the cells were measured with, and --resume takes an earlier
 // --out's cells when every setting is the same and measures only the rest. For each
 // concurrency C, every candidate bound runs the corpus with C requests in flight, each request
-// routed as the server routes it (the profile's default for every request; the prompt's thinking
-// flag on, unless --thinking off or corpus: each prompt's own flag) and capped at the bound. Per C
-// the shallowest bound within --tolerance of the fastest wins (a deeper bound that measures the
-// same only risks the depths this mix did not exercise, and served answers, longer than the
-// corpus's, accept less: Qwen3.6 35B-A3B at C=8 on an RTX 5090 measured bounds 3, 5 and 7
-// within 1.3 % here, while ninferno-serve gained over plain decode at 5 and lost with rows at 7
-// and 11), speculation only when it beats plain decode by --min-gain (spec::decide_load); a C
-// without plain decode, or without any speculative bound, measured is not decided, and the table
-// says it is partial ("load_partial"). Bounds apply to steps of at least the lanes they are
-// measured at; between two measured concurrencies a step takes the higher one's (lanes = the
-// lower + 1), so a step never speculates deeper than measured for its load, and above the
-// widest decided C, when a wider one was not decided, no deeper than the shallowest decided
-// (spec::decided_load_table). One request is never bounded. --draft-width runs every cell's DFlash
-// rounds at that width (SpeculativeOptions::draft_width; refused when the served speculation does
-// not run it, product::fit_draft_widths) and pins it on the table's speculating bounds, so a
-// server runs the width the bounds were measured at; without it every launch drafts at the
-// Engine's default and the table names none.
+// routed as the server routes it (the profile's default for every request; thinking off, unless
+// --thinking on or corpus: each prompt's own flag) and capped at the bound, at --temperature 0 by
+// default, --passes times in a row on the same engine (the cell pools them; their spread is the
+// cell's noise). Per C the shallowest bound within --tolerance of the fastest wins, speculation
+// only when it beats plain decode by --min-gain (spec::decide_load). The tolerance is 0 by default:
+// the fastest wins. #1514: with one pass at temperature 1, thinking on, and a 3 % tolerance, the
+// tables of six lab cells (#1511) picked a bound inside the noise and lost up to 9 % served (RTX
+// 3090, Qwen3.8-27B mtp:5, 2:2,3:1,5:3); at temperature 0 the 3 % tolerance still picked bound 1
+// within 0.7 % of 3 on an RTX 2080 Ti (27B IQ2_XXS dflash2:7), which served 10-13 % slower. A C
+// whose fastest cell leads the next by no more than the widest spread of passes is reported as
+// unclear (stderr, "load_unclear" in --out, the measured-on text). A C without plain decode, or
+// without any speculative bound, measured is not decided, and the table says it is partial
+// ("load_partial"). Choices whose depth rises with load are replaced by the non-increasing ones
+// with the least summed shortfall beyond the tolerance (spec::decide_load); the tune says so, --out
+// keeps the replaced choices ("load_preferred") and the measured-on text names them. Bounds apply
+// to steps of at least the lanes they are measured at; between two measured concurrencies a step
+// takes the higher one's (lanes = the lower + 1), so a step never speculates deeper than measured
+// for its load, and above the widest decided C, when a wider one was not decided, no deeper than
+// the shallowest decided (spec::decided_load_table). One request is never bounded. --draft-width
+// runs every cell's DFlash rounds at that width (SpeculativeOptions::draft_width; refused when the
+// served speculation does not run it, product::fit_draft_widths) and pins it on the table's
+// speculating bounds, so a server runs the width the bounds were measured at; without it every
+// launch drafts at the Engine's default and the table names none.
 int run_spec_tune_load(const std::string& artifact, const std::map<std::string, std::string>& flags,
                        const TuneEngine& engine) {
     const std::string decode_wait = decode_wait_name(engine.pacing.wait);
@@ -237,19 +249,20 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
         flags.contains("device") ? parse_device_option(flags.at("device")) : DeviceSelector{});
     const auto concurrency  = numbers("load", "2,4,8");
     const auto wanted       = numbers("load-depths", "1,2,3,5");
-    const float temperature = parse_float_in(text("temperature", "1.0").c_str(), "temperature",
-                                             static_cast<float>(kTemperatureRange.low),
-                                             static_cast<float>(kTemperatureRange.high));
+    const float temperature = parse_float_in(
+        text("temperature", kLoadTemperature).c_str(), "temperature",
+        static_cast<float>(kTemperatureRange.low), static_cast<float>(kTemperatureRange.high));
     const float top_p       = parse_float_in(text("top-p", "0.95").c_str(), "top-p", 0.0F, 1.0F);
     const int repeat        = static_cast<int>(parse_u32(text("repeat", "1").c_str(), "repeat"));
     const double min_gain =
         parse_float_in(text("min-gain", "0.03").c_str(), "min-gain", 0.0F, 1.0F);
     const double tolerance =
-        parse_float_in(text("tolerance", "0.03").c_str(), "tolerance", 0.0F, 1.0F);
+        parse_float_in(text("tolerance", kLoadTolerance).c_str(), "tolerance", 0.0F, 1.0F);
+    const auto passes = parse_u32(text("passes", kLoadPasses).c_str(), "passes");
     if (!(tolerance >= 0 && tolerance < 1) || !(min_gain >= 0)) {
         throw std::invalid_argument("spec-tune --load: --tolerance in [0,1), --min-gain >= 0");
     }
-    const std::string thinking_mode = text("thinking", "on");
+    const std::string thinking_mode = text("thinking", kLoadThinking);
     if (thinking_mode != "on" && thinking_mode != "off" && thinking_mode != "corpus") {
         throw std::invalid_argument("spec-tune --load: --thinking on|off|corpus");
     }
@@ -328,7 +341,7 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
                             {"default", served->menu.primary.config.label()},
                             {"window", window},
                             {"bounds", bound_names},
-                            {"temperature", text("temperature", "1.0")},
+                            {"temperature", text("temperature", kLoadTemperature)},
                             {"top_p", text("top-p", "0.95")},
                             {"thinking", thinking_mode},
                             {"corpus", own ? flags.at("corpus") : std::string("built-in")},
@@ -344,6 +357,8 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
     if (width != spec::DraftWidth::Default) {
         settings["draft_width"] = std::string(spec::draft_width_name(width));
     }
+    // The passes are part of what a resumed --out must match (no older format is read).
+    settings["passes"] = passes;
     name_tune_engine(settings, engine);
 
     // The cells measured so far (--resume: those of an earlier --out measured with the same
@@ -507,11 +522,16 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
         return cell;
     };
 
+    // Set once decided: the choices the monotone rule replaced, the concurrencies ranked inside
+    // the noise (spec::decide_load).
+    std::string preferred, unclear;
     const auto write_out = [&](const std::string& load, const std::string& measured_on,
                                bool partial) {
         if (!flags.contains("out")) { return; }
         nlohmann::json doc  = spec::load_cells_json(state, load, measured_on);
         doc["load_partial"] = partial;
+        if (!preferred.empty()) { doc["load_preferred"] = preferred; }
+        if (!unclear.empty()) { doc["load_unclear"] = unclear; }
         spec::write_json_file(flags.at("out"), doc);
     };
     const auto find_cell = [&](std::uint32_t c, std::uint32_t bound) -> const spec::LoadCell* {
@@ -618,13 +638,16 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
                 // A cell that fails is settled as unheld; the rest still run.
                 for (const std::uint32_t c : held) {
                     try {
-                        const spec::LoadCell cell = run_cell(*engine, c, bound, 0);
+                        spec::LoadCell cell{.concurrency = c, .bound = bound};
+                        for (std::uint32_t pass = 0; pass < passes; ++pass) {
+                            cell.add_pass(run_cell(*engine, c, bound, 0));
+                        }
                         state.cells.push_back(cell);
                         std::fprintf(stderr,
-                                     "spec-tune --load C=%u bound %-5s %8.1f tok/s  %5.2f "
-                                     "tok/round  plain steps %llu  trips %llu  kernels per graph "
-                                     "launch %.1f over %llu launches\n",
-                                     c, name(bound).c_str(), cell.tok_s(),
+                                     "spec-tune --load C=%u bound %-5s %8.1f tok/s (spread "
+                                     "%.1f %%)  %5.2f tok/round  plain steps %llu  trips %llu  "
+                                     "kernels per graph launch %.1f over %llu launches\n",
+                                     c, name(bound).c_str(), cell.tok_s(), 100.0 * cell.spread(),
                                      cell.rounds
                                          ? double(cell.accepted + cell.rounds) / double(cell.rounds)
                                          : 1.0,
@@ -670,6 +693,26 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
                      "not measured\n",
                      c);
     }
+    // The choices that deepened with load, replaced by the monotone rule (spec::decide_load).
+    for (const spec::LoadChoice& choice : decision.preferred) {
+        preferred += (preferred.empty() ? "C" : " C") + std::to_string(choice.concurrency) + ":" +
+                     name(static_cast<std::uint32_t>(choice.depth));
+    }
+    if (!preferred.empty()) {
+        std::fprintf(stderr,
+                     "spec-tune --load: the choices per C (%s) deepen with load: noise, not a law; "
+                     "the table takes the non-increasing bounds with the least summed loss\n",
+                     preferred.c_str());
+    }
+    for (const std::uint32_t c : decision.unclear) {
+        unclear += (unclear.empty() ? "" : ",") + std::to_string(c);
+    }
+    if (!unclear.empty()) {
+        std::fprintf(stderr,
+                     "spec-tune --load: at C %s the fastest bound leads by no more than the spread "
+                     "of passes: the ranking is inside the noise (more --passes or --repeat)\n",
+                     unclear.c_str());
+    }
     if (decision.choices.empty()) {
         throw std::runtime_error("spec-tune --load: no concurrency measured with plain decode and "
                                  "a speculative bound");
@@ -692,13 +735,16 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
     if (partial) { widths_text += " (partial: C " + undecided + " not measured)"; }
     const std::string measured_on =
         text("measured-on", std::filesystem::path(artifact).filename().string()) + ", " + gpu.name +
-        ", C " + widths_text + ", temperature " + text("temperature", "1.0") + ", thinking " +
-        thinking_mode + ", " + (own ? flags.at("corpus") : "built-in corpus") + " x" +
-        std::to_string(repeat) +
+        ", C " + widths_text + ", temperature " + text("temperature", kLoadTemperature) +
+        ", thinking " + thinking_mode + ", " + (own ? flags.at("corpus") : "built-in corpus") +
+        " x" + std::to_string(repeat) + ", " + std::to_string(passes) + " passes" +
         (width != spec::DraftWidth::Default
              ? ", draft width " + std::string(spec::draft_width_name(width))
              : std::string()) +
-        ", wait " + decode_wait + ", " + ninferno::utc_now();
+        ", wait " + decode_wait +
+        (preferred.empty() ? std::string() : ", made monotone from " + preferred) +
+        (unclear.empty() ? std::string() : ", ranking inside the noise at C " + unclear) + ", " +
+        ninferno::utc_now();
     write_out(spec::load_label(merged), measured_on, partial);
     if (flags.contains("publish")) {
         // What tools/spec/registry_add.py --load merges into the profile with the same GPU class,
@@ -733,9 +779,10 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
         }
         spec::write_json_file(flags.at("publish"), published);
     }
-    std::printf("{\"load\":\"%s\",\"window\":%u,\"partial\":%s,\"seconds\":%.1f,"
-                "\"gpu_class\":\"%s\"}\n",
+    std::printf("{\"load\":\"%s\",\"window\":%u,\"partial\":%s,\"made_monotone\":%s,"
+                "\"unclear\":\"%s\",\"seconds\":%.1f,\"gpu_class\":\"%s\"}\n",
                 spec::load_label(merged).c_str(), window, partial ? "true" : "false",
+                preferred.empty() ? "false" : "true", unclear.c_str(),
                 ninferno::seconds_since(started), gpu.id.c_str());
     return 0;
 }
@@ -763,8 +810,9 @@ int run_spec_tune(int argc, char** argv) {
         "decode-wait", "device",         "draft-width", "drafter-registry", "gpu-class",
         "kv-dtype",    "load",           "load-depths", "max-context",      "max-tokens",
         "measured-on", "min-gain",       "out",         "prefill-chunk",    "profile",
-        "publish",     "repeat",         "requires",    "resume",           "route-dir",
-        "route-table", "temperature",    "thinking",    "tolerance",        "top-p"};
+        "passes",      "publish",        "repeat",      "requires",         "resume",
+        "route-dir",   "route-table",    "temperature", "thinking",         "tolerance",
+        "top-p"};
     for (const auto& [key, value] : flags) {
         if (!kKnown.contains(key)) {
             throw std::invalid_argument("spec-tune: unknown flag --" + key);
