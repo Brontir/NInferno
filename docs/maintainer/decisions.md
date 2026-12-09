@@ -3941,3 +3941,45 @@ that drafts there (UD-IQ3_XXS) is below the quality floor, another tier.
 which may leave its drafter out (#1428); the rule then reads it as plain. #1416 / #1429 / #1389
 make speculation unknown on many large quantizations; fixed there, the largest drafts itself and
 this rule leaves it in place.
+
+## 114. spec-tune --load: greedy, the fastest bound over two timed passes, a depth that never rises with load (#1514, 09.12, measured)
+
+**Question.** `spec-tune --load` timed one corpus pass per cell (temperature 1, thinking on) and took
+per load the shallowest bound within 3 % of the fastest. Its tables rose and fell with load
+(2:2,3:1,5:3 on an RTX 3090 for Qwen3.8-27B UD-Q4_K_XL mtp:5) and lost up to 9 % against the best
+fixed depth (#1511). Is the rule or the sampling at fault, and what makes a table follow the load?
+
+**Evidence** (#1511's six lab cells; regret against the best fixed depth of the table's backend,
+the fixed arms 12 prompts x 256 tokens, temperature 0, thinking off, two passes):
+- The 3 % rule fires on noise at any temperature: at temperature 0 it took bound 1 within 0.7 %
+  of 3 on an RTX 2080 Ti (27B UD-IQ2_XXS dflash2:7: 2:1, served 10-13 % slower) and 2 within 3 %
+  of 3 at C=4 on an RTX 3060 (Qwen3.5-9B Q4_K_M dflash:7: 2:3,3:2,5:3, 7.8 % slower there).
+- At temperature 1 with thinking on the ranking itself moves (9B: depth 7 measured fastest at
+  C=4, 2.6 % slower served; the corpus's thinking family is math-like, #1367).
+- At temperature 0 a cell's two passes agree within 0.0-0.5 % (RTX 3090, 27B).
+
+**Rule** (`spec::decide_load`, `apps/cli/spec_tune.cpp`).
+- Defaults `--temperature 0`, `--thinking off`, `--tolerance 0` (the fastest bound),
+  `--passes 2` (pooled; their spread is the cell's noise; a load whose fastest cell leads the
+  next by no more than the widest spread there is reported unclear).
+- The depth never rises with load: a verify of more rows costs more per draft. Choices that rise
+  are replaced by the non-increasing sequence of measured bounds with the least summed shortfall
+  beyond the tolerance (plain at its min_gain handicap), ties to the shallower; the tune names the
+  replaced choices.
+
+**Effect.** Replayed on the #1511 cells measured at temperature 0, every table is within 0.3 % of
+the best fixed configuration at C=2/4/8 where a fixed arm ran its depth (9B/3060 2:3,3:2,5:3 ->
+2:3; 27B IQ2_XXS/2080 Ti 2:1 -> 2:3; 35B-A3B/4070 Ti 2:2,5:3 -> none; 27B Q4_K_XL/3090 and 27B
+IQ3_XXS/5070 Ti mtp:3+head unchanged), but one: 35B-A3B at C=8, 2.5 % behind plain decode, where
+the corpus measured dflash:3 20 % ahead of it (a workload gap, not the rule).
+On the RTX 3090 (27B UD-Q4_K_XL, mtp:5, master c63aafff0 against this rule): the old tune wrote
+2:3,3:1,5:3 again (bound 1 at C=4, 1.9 % behind 3), the new one 2:3 (C=4 reported unclear: bound 3
+leads "none" by 0.5 %), in 1,447 s against 1,015. Served ABBA x3 (`--spec mtp --draft-tokens 5
+--spec-load T`), regret against the best fixed depth (mtp:3) at C=2/4/8: old 0.3 / 6.9 / 0.5 %,
+new 0.3 / 1.7 / 0.4 %; new/old 0.999 / 1.055 / 1.001 (the passes within 1 %). Replayed on the old
+tune's own cells (temperature 1, one pass) the new rule also gives 2:3.
+
+**Not changed.** The shipped tables (26 of 91 rise with load somewhere) wait for a re-measure on
+each card. A tune without the lab manifest measures the registry's speculation by the artifact's
+shape, which may not be what a start serves (#1511: dflash2:7 on the 5070 Ti, whose start serves
+mtp:3+head or plain).
