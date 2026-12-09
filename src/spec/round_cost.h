@@ -128,7 +128,9 @@ struct RoundFacts {
 // registry's spec-tune rounds of Qwen targets that verify 5-8 rows (k 4..7, the depths profiles
 // choose; tools/fits/round_cost/fit_eta.py), as kappa = BW / (eta peak). A generation
 // constant rests on two lab cards of the generation or more (AGENTS.md); each card's rounds are
-// predicted from the generation's other cards' fit before a row is added (fit_eta.py, item 3):
+// predicted from the generation's other cards' fit before a row is added (fit_eta.py, item 3).
+// A generation whose every board in the facts table is one card (one chip at one SM count) rests
+// on that card: its one card is the whole generation, and no second card can come (#1527):
 //   ada    0.160  RTX 4060 Ti, RTX 4070 Ti and RTX 4090 (each card's rounds predicted from the
 //                 other two's fit, R measured / R facts on average: -3.9 %, +2.0 %, +1.2 %; the
 //                 plan's pick on another card's pairs is the held-out card's measured best or
@@ -147,16 +149,20 @@ struct RoundFacts {
 //                 Qwen3.5-9B and 4B MTP pairs are beta.2 spec-tunes of 2026-12-05 (the 2080 Ti's
 //                 9B one replaced its 30.10 pair); the 2080 Ti's Qwen3.5-9B DFlash pair is the
 //                 26.10 one, without which the fit is 0.180 (0.148 without the 4B pairs).
+//   volta  0.534  Quadro GV100, the generation's one card (every Volta board of the facts table
+//                 is GV100 at 80 SMs: V100 and Quadro GV100 alike; #1331). No hold-out: R measured
+//                 / R facts on its own rounds +3.7 % on average for Qwen (rms 9.8 %), +6.1 % for
+//                 Gemma, -1.7 % for Q8_0 (fit_eta.py item 2). Without it Volta priced nothing and
+//                 a start without a class table ran the literal 2:0: Qwen3.5-9B-MTP Q4_K_M on the
+//                 GV100 at 8 x 8192 served plain from two streams, mtp:1+head +61 % at C2 (#1527).
 // The ada and gb20x rows follow the registry's pairs as of #244 (fresh Qwen3.5 9B and Gemma 4 12B
 // pairs and the RTX 4060 Ti's): they were 0.148 (RTX 4070 Ti and RTX 4090) and 0.165 before.
 // DECISIONS 53 and 56 hold the older hold-out figures of those rows. fit_eta.py prints the rows,
 // and tests/test_round_cost_eta_fit.py fails when they differ from this table. Each other
-// generation needs a second lab card's registry pairs before it gets a row; until then it has no
-// estimate, and its cards keep the lab-measured profiles (as before the facts). Its one-card fit,
-// for when the second card comes (DECISIONS 53 had volta 0.179; on the registry as of #244,
-// fit_eta.py prints): volta 0.534 (Quadro GV100; every Volta board is GV100 at 80 SMs, one card,
-// #1331). Turing's one-card fit was 0.135 (RTX 2080 Ti, DECISIONS 53 0.099) before the RTX 2070
-// SUPER came. The RTX 2080 Ti's and RTX 3060's two boards of one chip are one card each. The
+// generation of several cards needs a second lab card's registry pairs before it gets a row; until
+// then it has no estimate, and its cards keep the lab-measured profiles (as before the facts).
+// DECISIONS 53 had volta 0.179. Turing's one-card fit was 0.135 (RTX 2080 Ti, DECISIONS 53 0.099)
+// before the RTX 2070 SUPER came. The RTX 2080 Ti's and RTX 3060's two boards of one chip are one card each. The
 // rounds are the registry's after #156 (Gemma 4 assistants and DFlash drafters attached q8): their
 // q8 drafters' block passes are compute-bound enough that eta fell from 0.54 (Ada, BF16 drafters)
 // to 0.15.
@@ -171,6 +177,7 @@ inline constexpr SmallTEta kSmallTEta[] = {
     {"gb20x", 0.157, 2},
     {"ga10x", 0.258, 2},
     {"turing", 0.162, 2},
+    {"volta", 0.534, 1},
 };
 
 // A kernel's launch time inside a graph replay (t0: ninferno::launch_node_seconds, the one launch

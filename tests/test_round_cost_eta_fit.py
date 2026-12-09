@@ -23,7 +23,7 @@ import fit_eta  # noqa: E402
 
 HEADER = (ROOT / "src" / "spec" / "round_cost.h").read_text(encoding="utf-8")
 ROW = re.compile(r'^\s*\{"(\w+)",\s*([0-9.]+),\s*(\d+)\},?\s*$', re.M)
-COMMENT = re.compile(r"^//   (\w+)\s+([0-9.]+)\s+RTX", re.M)
+COMMENT = re.compile(r"^//   (\w+)\s+([0-9.]+)\s+(?:RTX|Quadro)", re.M)
 
 
 def header_rows() -> dict[str, tuple[float, int]]:
@@ -63,7 +63,13 @@ class EtaFitAgreement(unittest.TestCase):
             self.assertEqual(cards, tool_cards, f"{gen}: kSmallTEta rests on {cards} cards, the registry has {tool_cards}")
 
     def test_a_row_rests_on_two_cards_or_more(self):
+        # Or on the generation's one card, where every board of the facts table is that card (one
+        # chip at one SM count: Volta's GV100, #1527); a second card cannot come there.
         for gen, (_, cards) in header_rows().items():
+            if cards == 1:
+                boards = {(b["chip"], b["sms"]) for b in fit_eta.BOARDS.values() if fit_eta.GEN.get(b["cc"]) == gen}
+                self.assertEqual(len(boards), 1, f"{gen}: one lab card, but the facts table has {len(boards)} cards")
+                continue
             self.assertGreaterEqual(cards, 2, f"{gen}: a generation constant rests on two lab cards or more")
 
     def test_comment_lists_the_same_etas(self):
