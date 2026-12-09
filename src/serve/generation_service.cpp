@@ -373,15 +373,16 @@ std::uint32_t pool_contexts(const ninferno::MemorySummary& memory) {
     return memory.kv_capacity / memory.max_context;
 }
 
-// The pool as the pool rule reads it: its full contexts, its KV tokens and the asked context (none
-// where pool_contexts has none).
+// The pool as the pool rule reads it: its full contexts, its KV tokens, the asked context and the
+// prefill chunk the Program runs (none where pool_contexts has none).
 product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
     const std::uint32_t contexts = pool_contexts(memory);
     if (contexts == 0) { return {}; }
     return {.contexts = contexts,
             .tokens   = memory.kv_capacity,
             .context  = static_cast<std::uint32_t>(memory.max_context),
-            .survival = memory.plan.chosen.survival};
+            .survival = memory.plan.chosen.survival,
+            .chunk    = static_cast<std::uint32_t>(memory.prefill_chunk)};
 }
 
 // What the pool rule reads of a build (serve/auto_pool.h): from the served Engine's memory, or from

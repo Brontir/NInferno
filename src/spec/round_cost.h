@@ -272,6 +272,20 @@ struct CardRates {
 [[nodiscard]] double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams,
                                      std::string_view generation = {});
 
+// One prompt token prefilled in chunks of `chunk` tokens, over one plain decode step of one request
+// (plain_step_cost at one stream), on the same rates (#1531): the target's pass over `chunk` rows
+// (its weights read once a chunk, a MoE's routed experts as those rows read them) shared by its
+// `chunk` tokens. A narrower chunk reads the weights more often a token: a survival rung's chunk of
+// 128 against the top rung's 1024. The prompt's attention, which grows with the prompt and not with
+// the chunk, is left out (alike for every chunk). nullopt for no chunk or a step of no cost.
+// The prefill chunks a profile's prefill_token_scale prices: every power of two the plan ladders
+// run (runtime plan_ladder: a survival rung's 128, the halvings down from the widest automatic
+// chunk's 4096).
+inline constexpr std::int32_t kPrefillPricedChunks[] = {32, 64, 128, 256, 512, 1024, 2048, 4096};
+
+[[nodiscard]] std::optional<double> prefill_token_cost(const RoundFacts& facts, double kappa,
+                                                       std::int32_t chunk);
+
 // The verify rows within which the round cost was measured against the cards (DECISIONS 53, and
 // kSmallTEta's fit): one MMA token tile (kVerifyTokenTile). Within them a pass's operations are
 // counted by its rows; a joint verify of more rows is priced at its tiles' rows

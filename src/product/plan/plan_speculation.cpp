@@ -87,8 +87,8 @@ std::uint32_t pool_contexts_of(const runtime::DryRunPlan& plan, const EngineOpti
 }
 
 // The pool as the pool rule reads it: its whole contexts (pool_contexts_of), its KV tokens, pages
-// of one grain each, the asked context and whether the rung is a survival one, as the server's
-// pool_size reads it (none where pool_contexts_of has none).
+// of one grain each, the asked context, whether the rung is a survival one and its prefill chunk,
+// as the server's pool_size reads it (none where pool_contexts_of has none).
 PoolSize pool_size_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
     const std::uint32_t contexts = pool_contexts_of(plan, options);
     if (contexts == 0) { return {}; }
@@ -96,7 +96,8 @@ PoolSize pool_size_of(const runtime::DryRunPlan& plan, const EngineOptions& opti
             .tokens   = static_cast<std::uint64_t>(plan.chosen()->rung.kv_pages) *
                       runtime::kAutomaticContextGrain,
             .context  = static_cast<std::uint32_t>(plan.chosen()->rung.max_context),
-            .survival = plan.chosen()->rung.survival};
+            .survival = plan.chosen()->rung.survival,
+            .chunk    = plan.chosen()->rung.prefill_chunk};
 }
 
 std::string label_of(const SpeculativeOptions& speculative) {
