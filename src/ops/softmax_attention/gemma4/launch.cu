@@ -59,8 +59,17 @@ struct PrefillConfig<512> {
 // base 0 (31B T 768 1.04, T 512 1.26; 26B T 512 1.58) though it wins from base 4096 (0.90-0.96):
 // the host does not know a call's base, so it takes 1024 tokens and more. Measured for group 8
 // (Gemma 4 31B, 26B) on BF16 planes only; a 64-row block of group 1 or of a runtime group would
-// fold other key tiles than the 32-row one, and those keep it.
-using WideGemma4Geometry                       = Gemma4Geometry<512, 8, 256>;
+// fold other key tiles than the 32-row one, and those keep it. Group 16 (Gemma 4 12B's full layer,
+// one KV head: 4 tokens a 64-row block, inside one key tile) keeps the bytes the same way (#1494):
+// op bench T 1024, time against the 32-row tile, RTX 4070 Ti SUPER 0.90 / 0.88 / 0.88 at base
+// 0 / 16K / 30K; RTX 3090 0.98 / 1.00 / 1.02. The wide tile does the same work in 0.88x the SM
+// time on both (ncu, RTX 3090: 24.1M vs 27.5M SM-active cycles), but its 257 CTAs are 3.13 waves on
+// the 3090's 82 SMs (the 4th 13 % full) against 3.89 on the 4070 Ti SUPER's 66.
+template <int G>
+using WideGemma4GeometryOf = Gemma4Geometry<512, G, 256>;
+template <class Geo>
+inline constexpr bool kWideGroup               = Geo::D == 512 && Geo::Pow2 && Geo::G >= 8;
+using WideGemma4Geometry                       = WideGemma4GeometryOf<8>;
 constexpr int kWidePrefillWR                   = 4;
 constexpr std::int32_t kWidePrefillMinTokens   = 1024;
 std::atomic<Gemma4PrefillSlices> g_prefill_slices{Gemma4PrefillSlices::Auto};
@@ -534,15 +543,16 @@ template <int Arch = kGemma4BuildArch, class Body>
 void with_prefill_tile(std::int32_t head_dim, std::int32_t q_heads, std::int32_t kv_heads,
                        std::int32_t tokens, bool fp8, Body&& body) {
     with_geometry(head_dim, q_heads, kv_heads, [&]<class Geo>() {
-        if constexpr (std::is_same_v<Geo, Gemma4Geometry<512, 8>>) {
+        if constexpr (kWideGroup<Geo>) {
+            using Wide = WideGemma4GeometryOf<Geo::G>;
             if (wide_prefill<Arch>(tokens, fp8)) {
                 if constexpr (gemma4_arch_facts(Arch).fp8_hardware) {
                     if (fp8) {
-                        body.template operator()<Geo, WideGemma4Geometry, kWidePrefillWR, false>();
+                        body.template operator()<Geo, Wide, kWidePrefillWR, false>();
                         return;
                     }
                 }
-                body.template operator()<Geo, WideGemma4Geometry, kWidePrefillWR, true>();
+                body.template operator()<Geo, Wide, kWidePrefillWR, true>();
                 return;
             }
         }

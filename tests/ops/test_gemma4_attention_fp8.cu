@@ -51,6 +51,7 @@ struct Geometry {
 constexpr Geometry kGeometries[] = {
     {"D512 16q/2kv full", 512, 16, 2, 0},
     {"D512 12q/2kv full (group 6)", 512, 12, 2, 0},
+    {"D512 16q/1kv full (group 16, Gemma 4 12B)", 512, 16, 1, 0},
     {"D256 16q/8kv W1024", 256, 16, 8, 1024},
     {"D256 12q/4kv W1024 (group 3)", 256, 12, 4, 1024},
     {"D128 32q/8kv full", 128, 32, 8, 0},
@@ -64,7 +65,9 @@ struct Call {
     int base;
 };
 
-constexpr Call kCalls[] = {{1, 0}, {1, 777}, {5, 1234}, {16, 2000}, {37, 0}, {300, 1100}, {129, 3001}};
+// 1100 tokens: the D512 layers of groups 8 and 16 take the wide prefill tile (64 rows) from 1024.
+constexpr Call kCalls[] = {{1, 0},  {1, 777},    {5, 1234},   {16, 2000},
+                           {37, 0}, {300, 1100}, {129, 3001}, {1100, 2560}};
 
 float bf16_round(float value) { return bf16_to_f32(f32_to_bf16(value)); }
 

@@ -670,8 +670,8 @@ int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts) {
     return differ != 0 ? 1 : 0;
 }
 
-// The prefill tile of a 512-wide group-8 layer (32 rows on 128-column warp slices, or 64 rows on
-// 256-column slices, per device and T) must not change a byte: the same call under each.
+// The prefill tile of a 512-wide group-8 or group-16 layer (32 rows on 128-column warp slices, or
+// 64 rows on 256-column slices, per device and T) must not change a byte: the same call under each.
 int run_slice_width_invariance(const CallSpec& spec) {
     const Logical data    = make_logical(spec);
     const Storage storage = make_storage(data);
@@ -909,7 +909,7 @@ int main() {
                                              {27, 380});
         }
 
-        std::printf("prefill tile of the 512-wide group-8 layers (wide slices forced: oracle; "
+        std::printf("prefill tile of the 512-wide group-8/16 layers (wide slices forced: oracle; "
                     "narrow vs wide: bytes)\n");
         {
             using ops::detail::Gemma4PrefillSlices;
@@ -917,8 +917,10 @@ int main() {
             failures += run_call({&kFull31, 1100, 2560, 0, 0, 0, 1.0F, -1, seed++});
             failures += run_call({&kFull26, 300, 0, 0, 0, 0, 0.125F, -1, seed++});
             failures += run_call({&kFull31, 37, 1000, 3, 0, 0, 1.0F, -1, seed++});
+            failures += run_call({&kFull12, 1100, 2560, 0, 0, 0, 1.0F, -1, seed++});
+            failures += run_call({&kFull12, 37, 1001, 3, 0, 0, 1.0F, -1, seed++});
             ops::detail::gemma4_attention_set_prefill_slices(Gemma4PrefillSlices::Auto);
-            for (const Geometry* geometry : {&kFull31, &kFull26}) {
+            for (const Geometry* geometry : {&kFull31, &kFull26, &kFull12}) {
                 // On the row grid, off it (a call starting 3 tokens into a block), short and long.
                 failures += run_slice_width_invariance({geometry, 1100, 2560, 0, 0, 0, 1.0F, -1,
                                                         seed++});
