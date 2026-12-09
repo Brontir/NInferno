@@ -765,6 +765,36 @@ int test_load() {
                               decision.choices[1].depth == 0 &&
                               decision.undecided == std::vector<std::uint32_t>{4, 6},
                           "decide_load: shallowest within tolerance, gaps undecided");
+        failures += check(decision.preferred.empty(), "decide_load: monotone choices are kept");
+        // #1514: a noisy middle load. The cells spec-tune --load measured for Qwen3.8-27B
+        // UD-Q4_K_XL (mtp:5, window 5) on an RTX 3090 at temperature 1, thinking on: inside the 3 %
+        // tolerance C=2 picks bound 2 and C=4 bound 1, C=8 bound 3 (2:2,3:1,5:3, -9 % at C=4
+        // served). Depth that rises with load is noise: the table takes 3 at every load.
+        const std::vector<LoadCell> noisy = {
+            cell(2, 0, 80.3),  cell(2, 1, 110.5), cell(2, 2, 126.5), cell(2, 3, 129.9),
+            cell(2, 4, 115.2), cell(2, 5, 116.8), cell(4, 0, 132.9), cell(4, 1, 184.6),
+            cell(4, 2, 181.8), cell(4, 3, 189.2), cell(4, 4, 187.2), cell(4, 5, 180.0),
+            cell(8, 0, 215.4), cell(8, 1, 256.0), cell(8, 2, 272.2), cell(8, 3, 287.8),
+            cell(8, 4, 260.2), cell(8, 5, 244.5),
+        };
+        const LoadDecision repaired = decide_load(noisy, {2, 4, 8}, {0, 1, 2, 3, 4, 5}, 0.03, 0.03);
+        failures +=
+            check(load_label(decided_load_table(repaired, 5)) == "2:3" &&
+                      repaired.preferred.size() == 3 && repaired.preferred[0].depth == 2 &&
+                      repaired.preferred[1].depth == 1 && repaired.preferred[2].depth == 3,
+                  "decide_load: a noisy middle load yields a monotone table and is flagged");
+        // The rule keeps a real fall with load: C=2 deep (5 by 5 %), C=4's pick of 1 is noise
+        // within 1 % of 3, C=8 at 3. The least summed shortfall over non-increasing bounds is 5,
+        // 3, 3.
+        const std::vector<LoadCell> falling = {
+            cell(2, 0, 100), cell(2, 1, 150), cell(2, 3, 190), cell(2, 5, 200),
+            cell(4, 0, 150), cell(4, 1, 230), cell(4, 3, 228), cell(4, 5, 200),
+            cell(8, 0, 250), cell(8, 1, 280), cell(8, 3, 320), cell(8, 5, 260),
+        };
+        const LoadDecision fell = decide_load(falling, {2, 4, 8}, {0, 1, 3, 5}, 0.03, 0.03);
+        failures +=
+            check(load_label(decided_load_table(fell, 7)) == "2:5,3:3" && !fell.preferred.empty(),
+                  "decide_load: the monotone rule keeps a depth that falls with load");
         failures += check(rejects([&] { (void)decide_load(measured, {2}, {0, 3}, -0.1, 0.03); }) &&
                               rejects([&] { (void)decide_load(measured, {2}, {0, 3}, 0.03, -1); }),
                           "decide_load refuses a negative tolerance or gain");

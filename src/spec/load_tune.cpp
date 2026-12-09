@@ -187,6 +187,67 @@ LoadDecision decide_load(const std::vector<LoadCell>& cells,
                                .depth       = static_cast<std::int32_t>(speculate ? best->bound
                                                                                   : 0U)});
     }
+    const bool monotone =
+        std::is_sorted(out.choices.begin(), out.choices.end(),
+                       [](const LoadChoice& a, const LoadChoice& b) { return a.depth > b.depth; });
+    if (monotone) { return out; }
+
+    // Per decided concurrency (ascending) the measured bounds, deepest first, and each one's
+    // shortfall against the fastest cell there (plain at its min_gain handicap).
+    struct Option {
+        std::int32_t depth = 0;
+        double shortfall   = 0;
+    };
+
+    std::vector<std::vector<Option>> options;
+    for (const LoadChoice& choice : out.choices) {
+        const auto c     = static_cast<std::uint32_t>(choice.concurrency);
+        const auto score = [&](const LoadCell& cell) {
+            return cell.bound == 0 ? cell.tok_s() * (1.0 + min_gain) : cell.tok_s();
+        };
+        double fastest = 0;
+        for (const std::uint32_t bound : ordered) {
+            if (const LoadCell* cell = find(c, bound)) {
+                fastest = std::max(fastest, score(*cell));
+            }
+        }
+        std::vector<Option> here;
+        for (auto bound = ordered.rbegin(); bound != ordered.rend(); ++bound) {
+            if (const LoadCell* cell = find(c, *bound)) {
+                here.push_back({.depth     = static_cast<std::int32_t>(*bound),
+                                .shortfall = 1.0 - score(*cell) / fastest});
+            }
+        }
+        options.push_back(std::move(here));
+    }
+    // Every non-increasing sequence (at most 7 concurrencies of 2..8 and a handful of bounds), the
+    // least summed shortfall kept; a later sequence replaces it only when strictly less (beyond
+    // rounding) or equal and shallower from the lowest concurrency. Plain is measured at every
+    // decided concurrency, so the all-plain sequence always exists.
+    constexpr double kEqual = 1e-12;
+    std::vector<std::int32_t> current(options.size()), kept;
+    double kept_sum = std::numeric_limits<double>::infinity();
+    const std::function<void(std::size_t, std::int32_t, double)> walk =
+        [&](std::size_t i, std::int32_t ceiling, double sum) {
+            if (i == options.size()) {
+                if (sum < kept_sum - kEqual ||
+                    (sum <= kept_sum + kEqual &&
+                     std::lexicographical_compare(current.begin(), current.end(), kept.begin(),
+                                                  kept.end()))) {
+                    kept_sum = sum;
+                    kept     = current;
+                }
+                return;
+            }
+            for (const Option& option : options[i]) {
+                if (option.depth > ceiling) { continue; }
+                current[i] = option.depth;
+                walk(i + 1, option.depth, sum + option.shortfall);
+            }
+        };
+    walk(0, std::numeric_limits<std::int32_t>::max(), 0.0);
+    out.preferred = out.choices;
+    for (std::size_t i = 0; i < out.choices.size(); ++i) { out.choices[i].depth = kept[i]; }
     return out;
 }
 

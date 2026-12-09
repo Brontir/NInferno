@@ -83,10 +83,20 @@ struct LoadCells {
 // The choice per concurrency over the cells measured there: the shallowest bound within `tolerance`
 // of the fastest, speculation only when it beats plain decode by `min_gain`. A concurrency without
 // plain decode, or without any speculative bound, measured is undecided: nothing to compare.
+//
+// The bound never deepens with load (#1514): a verify of more rows costs more per draft, so the
+// depth that pays falls or stays as the load rises. Choices that deepen with load (2:2,3:1,5:3 from
+// a corpus pass at temperature 1 on an RTX 3090, which lost 9 % at C=4) are noise inside the
+// tolerance, not a law. Then the choices are replaced by the non-increasing sequence of measured
+// bounds whose summed shortfall against each concurrency's fastest cell is least (plain decode
+// counted at its min_gain handicap: tok/s x (1 + min_gain)); among equal sums the shallower
+// sequence, compared from the lowest concurrency. `preferred` keeps the per-concurrency choices
+// the rule replaced (empty when they were already monotone).
 // Throws std::invalid_argument unless 0 <= tolerance < 1 and min_gain >= 0.
 struct LoadDecision {
     std::vector<LoadChoice> choices; // ascending concurrency
     std::vector<std::uint32_t> undecided;
+    std::vector<LoadChoice> preferred; // the non-monotone choices replaced, else empty
 };
 [[nodiscard]] LoadDecision decide_load(const std::vector<LoadCell>& cells,
                                        const std::vector<std::uint32_t>& concurrency,
