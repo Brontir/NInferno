@@ -92,7 +92,13 @@ logical decoding.
 A test that cannot run one case on this build or GPU (for example NVFP4 below the `120a` build, FP8
 MMA below `sm_89`) prints `SKIP <case>: <reason>` and still passes; a test skipped as a whole exits
 77, which CTest reports as skipped. A full pass on an older card is therefore not full coverage:
-`tools/audit/ctest_skips.sh build` counts the last run's skipped cases by reason and by test.
+`tools/audit/ctest_skips.sh build` counts the last run's skipped cases by reason and by test. A
+check that runs but cannot compare what it guards prints a line with `NOT CHECKED: `
+(`ninferno_kernel_facts_test` built with another nvcc than its snapshot's: `KERNEL FACTS NOT
+CHECKED: build nvcc X, snapshot nvcc Y (sm_NN): resources not compared`, #1509). CTest shows that
+test only as `***Skipped` inside `100% tests passed` (and `LastTest.log` as `Test Passed.`), so
+`ctest_skips.sh` lists those lines with their tests and exits 1: a merge gate runs it after the full
+ctest and counts them as not run, not as passed.
 
 ## Opt-in tests
 
