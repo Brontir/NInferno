@@ -1459,7 +1459,7 @@ void phase_modes(Probe& probe, Report& report) {
 // 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact, and a fast
 // scorer computes one side's own bytes, so it always takes that side (#1488). The tails phase
 // therefore scores every row of the remainder instead of one greedy trajectory. Only the Qwen 3.5
-// family honours the debug prefill cuts: on another family the phase is skipped.
+// program (Qwen 3.5, Qwen4) honours the debug prefill cuts: on another family the phase is skipped.
 constexpr std::uint32_t kTailWidths[]     = {2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 33, 65};
 constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
 constexpr std::uint32_t kTailChunk        = 1024;
@@ -1476,9 +1476,11 @@ struct TailBand {
 constexpr TailBand kTailBands[] = {{"1-8", 1, 8}, {"15-16", 15, 16}, {"17+", 17, 0xFFFFFFFFU}};
 
 void phase_tails(Probe& probe, Report& report) {
-    if (!ninferno::runtime::artifact_model_type(probe.artifact).starts_with("qwen3_5")) {
+    // The Qwen 3.5 program's types (family_registry.cpp: Qwen 3.5 dense and MoE, Qwen4).
+    if (const std::string type = ninferno::runtime::artifact_model_type(probe.artifact);
+        !type.starts_with("qwen3_5") && !type.starts_with("qwen4")) {
         ninferno::test::skip_case("tails",
-                                  "only the Qwen 3.5 family honours the debug prefill cuts");
+                                  "only the Qwen 3.5 program honours the debug prefill cuts");
         report.line({{"phase", "tails"}, {"result", "skipped: no debug prefill cuts here"}});
         return;
     }
