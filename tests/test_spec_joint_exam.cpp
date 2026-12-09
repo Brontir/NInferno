@@ -86,6 +86,9 @@ constexpr Known kKnown[] = {
      "the one-request pick: the price puts mtp:4 (gain 2.20) first on the RTX 3060, where the "
      "served oracle runs dflash:7 4.7 % faster (125.0 against 119.1 tok/s); #1523, a 4-6 % "
      "one-stream near-tie that goes either way by card"},
+    {"l4070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 load",
+     "the one-stream depth: the price runs mtp:4 on the RTX 4070 Ti, where mtp:3 served 2.5 % "
+     "faster (174.1 against 169.8 tok/s); #1523, the same near-tie"},
     // #1471 step 2 (DECISIONS 119): past kPricedVerifyRows the joint verify is priced as whole
     // 8-token tiles x the small-T eta and the plain step by the rows share. The one law (every
     // pass from the trunk's route time S(T)) meets the stands only with S measured (#1474's
