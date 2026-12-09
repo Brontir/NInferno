@@ -433,8 +433,8 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
 template <class C, class S, int NT, Stage St, bool kPre>
 void launch_moe_r8_kernel(const GemmArgs& args0, dim3 grid, std::size_t smem, cudaStream_t stream) {
     static const int hack = std::getenv("MOEK_HACK") ? std::atoi(std::getenv("MOEK_HACK")) : 0;
-    GemmArgs args = args0;
-    args.lab_hack = hack;
+    GemmArgs args         = args0;
+    args.lab_hack         = hack;
     CUDA_CHECK(pdl::launch({grid, dim3(S::kThreads), smem, stream}, args.pdl != 0, false,
                            moe_r8_kernel<C, S, NT, St, kPre>, args));
 }
