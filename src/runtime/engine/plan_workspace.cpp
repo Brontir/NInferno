@@ -33,12 +33,18 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ninferno::runtime {
@@ -401,6 +407,142 @@ described_start(const std::shared_ptr<const artifact::Directory>& directory,
     return entry.start;
 }
 
+// A planning scope's memo of the described starts' arenas (ScopedPlanWorkspaceMemo, #1505): by
+// the start, the members of the sequence plan its planner reads (detail::WorkspacePlanKey) and what
+// the Op capacity queries read beside them that may differ inside a scope: this thread's device
+// class (its content, device_class_key, and its ordinal), whether it is a substitute other than the
+// current device's own class (a tuned route or a loaded table is not a foreign class's:
+// substituted_foreign_class) and the route profile (--activations exact). The arenas of a plan not
+// laid out yet take the capacity queries' answers of the same start under the same context
+// (detail::CapacityMemo). The memo holds every start it keys by, so no other start takes one's
+// address, and its forms stay as they are, while the scope lasts.
+struct ArenaContext {
+    const detail::DescribedStart* start = nullptr;
+    std::string board;
+    int device     = 0;
+    bool foreign   = false;
+    bool invariant = false;
+
+    bool operator==(const ArenaContext&) const = default;
+};
+
+struct ArenaKey {
+    ArenaContext context;
+    detail::WorkspacePlanKey plan;
+
+    bool operator==(const ArenaKey&) const = default;
+};
+
+struct ArenaMemo {
+    std::vector<std::shared_ptr<const detail::DescribedStart>> starts;
+    std::unordered_multimap<std::size_t, std::pair<ArenaKey, detail::WorkspacePlan>> arenas;
+    std::vector<std::pair<ArenaContext, std::unique_ptr<detail::CapacityMemo>>> capacities;
+};
+
+std::size_t hash_of(const ArenaKey& k) {
+    std::size_t h = std::hash<const void*>{}(k.context.start);
+    for (const std::size_t v :
+         {std::size_t{k.plan.capacity}, std::size_t{k.plan.prefill_chunk},
+          std::size_t{k.plan.max_concurrency}, std::size_t{k.plan.draft_window},
+          static_cast<std::size_t>(k.plan.kv_storage),
+          static_cast<std::size_t>(k.context.invariant),
+          std::hash<std::string>{}(k.context.board)}) {
+        h ^= v + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+    }
+    return h;
+}
+
+// Every arena, the Vision region and the prefill regions alike.
+bool same_arenas(const detail::WorkspacePlan& a, const detail::WorkspacePlan& b) {
+    const auto same_region = [](const WorkspaceRegion& x, const WorkspaceRegion& y) {
+        return x.op == y.op && x.offset == y.offset && x.bytes == y.bytes && x.scratch == y.scratch;
+    };
+    const auto same_vision = [](const detail::VisionWorkspacePlan& x,
+                                const detail::VisionWorkspacePlan& y) {
+        return x.output_hidden == y.output_hidden && x.max_merged_tokens == y.max_merged_tokens &&
+               x.general_capacity_bytes == y.general_capacity_bytes &&
+               x.encode_peak_bytes == y.encode_peak_bytes &&
+               x.handoff_offset_bytes == y.handoff_offset_bytes &&
+               x.handoff_capacity_bytes == y.handoff_capacity_bytes &&
+               x.capacity_bytes == y.capacity_bytes;
+    };
+    return a.text_prefill == b.text_prefill && a.ordinary_round == b.ordinary_round &&
+           a.mtp_prefill == b.mtp_prefill && a.mtp_round == b.mtp_round &&
+           a.dflash_context == b.dflash_context && a.dflash_round == b.dflash_round &&
+           a.dflash_round_append == b.dflash_round_append && a.causal_score == b.causal_score &&
+           a.general_capacity == b.general_capacity && a.capacity == b.capacity &&
+           a.vision.has_value() == b.vision.has_value() &&
+           (!a.vision || same_vision(*a.vision, *b.vision)) &&
+           std::equal(a.text_prefill_regions.begin(), a.text_prefill_regions.end(),
+                      b.text_prefill_regions.begin(), b.text_prefill_regions.end(), same_region);
+}
+
+// NINFERNO_PLAN_MEMO_CHECK=1: every answer of the memo laid out again and compared.
+bool memo_checked() {
+    static const bool on = [] {
+        const char* value = std::getenv("NINFERNO_PLAN_MEMO_CHECK");
+        return value != nullptr && std::string_view(value) == "1";
+    }();
+    return on;
+}
+
+// `start`'s arenas for `plan` (DescribedStart::workspace_plan), from this thread's planning memo
+// where a scope is open. Laid out afresh outside one, under a process route pin (a pinned family
+// notes the calls it takes in the ledger a start's coverage check reads) and without a device class
+// (the capacity queries then throw as they would).
+detail::WorkspacePlan start_arenas(const std::shared_ptr<const detail::DescribedStart>& start,
+                                   const detail::SequencePlanImpl& plan) {
+    std::shared_ptr<void>* slot = plan_workspace_memo();
+    if (slot == nullptr || ops::route_pins().any()) { return start->workspace_plan(plan); }
+    ArenaKey key{.context = {.start = start.get(), .invariant = ops::invariant_routes_active()},
+                 .plan    = detail::workspace_plan_key(plan)};
+    try {
+        const DeviceClass& board       = device_class();
+        const std::string* substituted = substituted_device_class_key();
+        key.context.board   = substituted != nullptr ? *substituted : device_class_key(board);
+        key.context.device  = board.device;
+        key.context.foreign = substituted_foreign_class();
+    } catch (const std::exception&) { return start->workspace_plan(plan); }
+    if (!*slot) { *slot = std::make_shared<ArenaMemo>(); }
+    ArenaMemo& memo    = *static_cast<ArenaMemo*>(slot->get());
+    const auto differs = [&](const detail::WorkspacePlan& answer, const char* what) {
+        const detail::WorkspacePlan fresh = start->workspace_plan(plan);
+        if (same_arenas(fresh, answer)) { return; }
+        std::fprintf(stderr,
+                     "FATAL: the plan's workspace memo (%s) answered %zu bytes where the start's "
+                     "planner lays out %zu (capacity %u, chunk %u, concurrency %u): an input it "
+                     "reads is not in its key\n",
+                     what, answer.capacity, fresh.capacity, plan.capacity, plan.prefill_chunk,
+                     plan.max_concurrency);
+        std::abort();
+    };
+    const std::size_t hash   = hash_of(key);
+    const auto [first, last] = memo.arenas.equal_range(hash);
+    for (auto it = first; it != last; ++it) {
+        if (it->second.first != key) { continue; }
+        if (memo_checked()) { differs(it->second.second, "arenas"); }
+        return it->second.second;
+    }
+    // Not laid out yet: the planner, under the capacity queries' memo of this start and context.
+    auto capacities = std::find_if(memo.capacities.begin(), memo.capacities.end(),
+                                   [&](const auto& c) { return c.first == key.context; });
+    if (capacities == memo.capacities.end()) {
+        memo.capacities.emplace_back(key.context, std::make_unique<detail::CapacityMemo>());
+        capacities = std::prev(memo.capacities.end());
+    }
+    detail::WorkspacePlan arenas;
+    {
+        const detail::ScopedCapacityMemo remembered(*capacities->second);
+        arenas = start->workspace_plan(plan);
+    }
+    if (memo_checked()) { differs(arenas, "capacity queries"); }
+    if (std::find(memo.starts.begin(), memo.starts.end(), start) == memo.starts.end()) {
+        memo.starts.push_back(start);
+    }
+    memo.arenas.emplace(hash, std::make_pair(std::move(key), arenas));
+    return arenas;
+}
+
 // Qwen 3.5's arena (models/qwen3_5/program/planning/startup.cpp qwen3_5_workspace_plan) by the
 // start's own three steps over the artifact's directory (described_start.h): the weights bound as
 // plan_load binds them, the forms prepare_parameters gives them, the planner the start runs over
@@ -446,7 +588,7 @@ PlanWorkspaceAnswer qwen3_5_start_workspace(const PlanModelFacts& m, const Engin
     }
     // --activations exact: the invariant route profile, as Qwen35Execution::workspace_plan sizes.
     const ops::ScopedInvariantRoutes routes(options.activations == ActivationMode::Exact);
-    detail::WorkspacePlan arenas = start->workspace_plan(planned);
+    detail::WorkspacePlan arenas = start_arenas(start, planned);
     return {arenas.capacity, "the start's planner over the artifact's bindings",
             std::move(arenas.text_prefill_regions)};
 }

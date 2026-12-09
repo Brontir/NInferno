@@ -387,6 +387,23 @@ PlanWorkspaceQuery& workspace_query() {
 void set_plan_workspace_query(PlanWorkspaceQuery query) { workspace_query() = std::move(query); }
 
 namespace {
+thread_local std::shared_ptr<void>* t_workspace_memo = nullptr; // the outermost scope's
+} // namespace
+
+ScopedPlanWorkspaceMemo::ScopedPlanWorkspaceMemo() {
+    if (t_workspace_memo == nullptr) {
+        t_workspace_memo = &memo_;
+        outermost_       = true;
+    }
+}
+
+ScopedPlanWorkspaceMemo::~ScopedPlanWorkspaceMemo() {
+    if (outermost_) { t_workspace_memo = nullptr; }
+}
+
+std::shared_ptr<void>* plan_workspace_memo() noexcept { return t_workspace_memo; }
+
+namespace {
 PlanTokenizerQuery& tokenizer_query() {
     static PlanTokenizerQuery query;
     return query;
@@ -825,6 +842,9 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
 
 DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& device,
                         EngineOptions options) {
+    // Its ladders, the fits-instead advice's and both host table placements lay out many rungs
+    // alike (#1505).
+    const ScopedPlanWorkspaceMemo memo;
     if (model.host_table_bytes == 0 || model.host_table_bytes > model.weight_bytes) {
         return dry_run_plan_placed(model, device, std::move(options));
     }

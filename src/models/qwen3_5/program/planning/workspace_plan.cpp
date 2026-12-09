@@ -26,6 +26,7 @@
 #include "ninferno/ops/speculative_round.h"
 
 #include <algorithm>
+#include <functional>
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
@@ -247,6 +248,91 @@ std::size_t qwen4_context_workspace_bytes(const TextConfig& config, const Sequen
     return out;
 }
 
+namespace {
+
+thread_local CapacityMemo* t_capacity_memo = nullptr;
+
+// The queries the memo answers (CapacityQuery::site).
+enum CapacitySite : int {
+    kLinear = 1,
+    kLinearAdd,
+    kHcMix,
+    kAttentionProjection,
+    kGdnControl,
+    kGdnSnapshot,
+    kGdnRecord,
+    kGdnProjection,
+    kFfn,
+    kMtpFfn,
+};
+
+// `query()`'s bytes, from this thread's capacity memo where one is installed.
+template <class Query>
+std::size_t remembered(CapacitySite site, const void* form, std::int32_t a, std::int32_t b,
+                       std::int32_t c, const Query& query) {
+    CapacityMemo* memo = t_capacity_memo;
+    if (memo == nullptr) { return query(); }
+    const CapacityQuery key{.site           = site,
+                            .form           = form,
+                            .args           = {a, b, c, 0},
+                            .prefill_routes = ops::prefill_routes_active(),
+                            .round_lanes    = ops::round_lanes()};
+    if (const auto it = memo->find(key); it != memo->end()) { return it->second; }
+    const std::size_t bytes = query();
+    memo->emplace(key, bytes);
+    return bytes;
+}
+
+} // namespace
+
+std::size_t CapacityQueryHash::operator()(const CapacityQuery& q) const noexcept {
+    std::size_t h = std::hash<const void*>{}(q.form);
+    for (const std::size_t v :
+         {static_cast<std::size_t>(q.site), static_cast<std::size_t>(q.args[0]),
+          static_cast<std::size_t>(q.args[1]), static_cast<std::size_t>(q.args[2]),
+          static_cast<std::size_t>(q.args[3]), static_cast<std::size_t>(q.prefill_routes),
+          static_cast<std::size_t>(q.round_lanes)}) {
+        h ^= v + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+    }
+    return h;
+}
+
+ScopedCapacityMemo::ScopedCapacityMemo(CapacityMemo& memo) noexcept : previous_(t_capacity_memo) {
+    t_capacity_memo = &memo;
+}
+
+ScopedCapacityMemo::~ScopedCapacityMemo() { t_capacity_memo = previous_; }
+
+WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
+    // Every member by name: one added to SequencePlanImpl breaks this binding until it is placed
+    // in the key (the planner reads it) or among the members the planner leaves (the rest).
+    [[maybe_unused]] const auto& [model, capacity, kv_capacity, main_page_groups, max_concurrency,
+                                  prefill_chunk, draft_window, launch_windows,
+                                  launch_window_min_batch, launch_window_batches,
+                                  speculative_batch_limit, default_draft_depth, speculative_backend,
+                                  kv_storage, ring_storage, recurrent_state_dtype, proposal_head,
+                                  draft_width, acceptance_floor, step_down, load, context_limit,
+                                  watchdog_window, watchdog_min_rounds, shared_trip_floor,
+                                  ngram_draft_tokens, ngram_min_match, kv_lease_window,
+                                  decode_pacing, features, use_cuda_graph, causal_scoring, device,
+                                  multiprocessor_count, context_cache, persistent, workspace,
+                                  graph_allowance_bytes, launch_window_graph_bytes,
+                                  device_reservation_bytes] = plan;
+    return {.capacity                = capacity,
+            .max_concurrency         = max_concurrency,
+            .prefill_chunk           = prefill_chunk,
+            .draft_window            = draft_window,
+            .launch_windows          = launch_windows,
+            .launch_window_batches   = launch_window_batches,
+            .speculative_batch_limit = speculative_batch_limit,
+            .speculative_backend     = speculative_backend,
+            .kv_storage              = kv_storage,
+            .proposal_head           = proposal_head,
+            .features                = features,
+            .causal_scoring          = causal_scoring,
+            .multiprocessor_count    = multiprocessor_count};
+}
+
 WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const SequencePlanImpl& plan) {
     const DeviceExecutionView device_execution{nullptr, plan.multiprocessor_count};
     const auto& config = inputs.config;
@@ -295,12 +381,16 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
     };
     const auto linear_scratch = [&](WorkspaceLayoutBuilder& layout,
                                     const execution::LinearParameters& p, int first, int last) {
-        scratch(layout, ops::linear_workspace_capacity_bytes(p, first, last));
+        scratch(layout, remembered(kLinear, &p, first, last, 0, [&] {
+                    return ops::linear_workspace_capacity_bytes(p, first, last);
+                }));
     };
     const auto add_scratch = [&](WorkspaceLayoutBuilder& layout,
                                  const execution::LinearParameters& p, int first, int last) {
-        scratch(layout, ops::linear_add_workspace_capacity_bytes(
-                            p.weight.qtype, p.weight.n, p.weight.k, p.policy, first, last));
+        scratch(layout, remembered(kLinearAdd, &p, first, last, 0, [&] {
+                    return ops::linear_add_workspace_capacity_bytes(
+                        p.weight.qtype, p.weight.n, p.weight.k, p.policy, first, last);
+                }));
     };
     const auto target_body = [&](WorkspaceLayoutBuilder& layout, std::int32_t first,
                                  std::int32_t last, TextPhase phase, GdnWorkspacePath path,
@@ -319,9 +409,10 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             qwen4_trunk_roots(layout, config, last);
             std::size_t mix_bytes  = 0;
             const auto mix_scratch = [&](const execution::Qwen4HcMixParameters& m) {
-                mix_bytes =
-                    std::max(mix_bytes, ops::qwen4_hc_mix_workspace_bytes(
-                                            h, m.weights.down, m.weights.up, m.policy, last));
+                mix_bytes = std::max(mix_bytes, remembered(kHcMix, &m, h, last, 0, [&] {
+                                         return ops::qwen4_hc_mix_workspace_bytes(
+                                             h, m.weights.down, m.weights.up, m.policy, last);
+                                     }));
             };
             mix_scratch(inputs.qwen4->head);
             for (const auto& b : inputs.qwen4->layers) {
@@ -356,8 +447,11 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                         std::get_if<execution::AttentionParameters>(&block.mixer)) {
                     at("attention.projection");
                     (void)workspace::text_attention_projection(layout, config, last);
-                    scratch(layout, execution::attention_projection_workspace_bytes(*attention,
-                                                                                    first, last));
+                    scratch(layout,
+                            remembered(kAttentionProjection, attention, first, last, 0, [&] {
+                                return execution::attention_projection_workspace_bytes(*attention,
+                                                                                       first, last);
+                            }));
                     at("attention.core");
                     (void)workspace::text_attention_results(layout, config, last);
                     scratch(layout, ops::causal_softmax_attention_workspace_capacity_bytes(
@@ -383,21 +477,31 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                     const auto& gdn = std::get<execution::GdnParameters>(block.mixer);
                     at("gdn.control");
                     (void)workspace::gdn_control(layout, config, last);
-                    scratch(layout,
-                            execution::gdn_control_workspace_bytes(
-                                gdn, *config.gdn, dimension(config.hidden_size), first, last));
+                    scratch(layout, remembered(kGdnControl, &gdn, first, last, 0, [&] {
+                                return execution::gdn_control_workspace_bytes(
+                                    gdn, *config.gdn, dimension(config.hidden_size), first, last);
+                            }));
                     at("gdn.projection");
                     (void)workspace::gdn_projection(layout, config, last);
                     if (path == GdnWorkspacePath::Snapshot) {
-                        scratch(layout, execution::gdn_snapshot_workspace_bytes(
-                                            gdn, *config.gdn, batch_size, min_width, max_width));
+                        scratch(
+                            layout,
+                            remembered(kGdnSnapshot, &gdn, batch_size, min_width, max_width, [&] {
+                                return execution::gdn_snapshot_workspace_bytes(
+                                    gdn, *config.gdn, batch_size, min_width, max_width);
+                            }));
                     } else if (path == GdnWorkspacePath::ReplayRecord) {
-                        scratch(layout, execution::gdn_record_workspace_bytes(
-                                            gdn, *config.gdn, batch_size, min_width, max_width));
+                        scratch(layout,
+                                remembered(kGdnRecord, &gdn, batch_size, min_width, max_width, [&] {
+                                    return execution::gdn_record_workspace_bytes(
+                                        gdn, *config.gdn, batch_size, min_width, max_width);
+                                }));
                     } else {
                         (void)workspace::gdn_prefill_conv(layout, config, last);
-                        scratch(layout,
-                                execution::gdn_projection_workspace_bytes(gdn, first, last));
+                        scratch(layout, remembered(kGdnProjection, &gdn, first, last, 0, [&] {
+                                    return execution::gdn_projection_workspace_bytes(gdn, first,
+                                                                                     last);
+                                }));
                     }
                     at("gdn.recurrence");
                     (void)workspace::gdn_recurrent_output(layout, config, last);
@@ -415,7 +519,9 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             auto stage = layout.scope();
             at("ffn");
             (void)workspace::post_mixer_hidden(layout, config, last);
-            scratch(layout, execution::ffn_workspace_bytes(block.ffn, first, last));
+            scratch(layout, remembered(kFfn, &block.ffn, first, last, 0, [&] {
+                        return execution::ffn_workspace_bytes(block.ffn, first, last);
+                    }));
         }
         if (!plan.causal_scoring) {
             // A prefill chunk projects only its last column through the head
@@ -427,7 +533,9 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
     };
     const auto mtp_post_mixer = [&](WorkspaceLayoutBuilder& layout, int first, int last) {
         linear_scratch(layout, inputs.mtp->output, first, last);
-        scratch(layout, execution::ffn_workspace_bytes(inputs.mtp->ffn, first, last, true));
+        scratch(layout, remembered(kMtpFfn, &inputs.mtp->ffn, first, last, 0, [&] {
+                    return execution::ffn_workspace_bytes(inputs.mtp->ffn, first, last, true);
+                }));
     };
     const auto proposal_scratch = [&](WorkspaceLayoutBuilder& layout, std::int32_t columns) {
         if (plan.proposal_head == ProposalHead::Optimized) {

@@ -34,6 +34,10 @@ struct Slot {
     std::unique_ptr<DeviceClass> value;
     std::once_flag image_once;
     bool image = false;
+    // device_class_key of the probed class, built once: substituted_foreign_class compares it on
+    // every route a substituted board's query resolves (#1505).
+    std::once_flag key_once;
+    std::string key;
 };
 
 std::array<Slot, kMaxDevices>& slots() {
@@ -300,7 +304,11 @@ bool substituted_foreign_class() noexcept {
         return true;
     }
     try {
-        return device_class_key(device_class(device)) != *substituted_key;
+        if (device < 0 || device >= kMaxDevices) { return true; }
+        auto& slot             = slots()[static_cast<std::size_t>(device)];
+        const DeviceClass& own = device_class(device);
+        std::call_once(slot.key_once, [&] { slot.key = device_class_key(own); });
+        return slot.key != *substituted_key;
     } catch (const std::exception&) {
         return true;
     }
