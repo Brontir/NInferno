@@ -1445,16 +1445,19 @@ void phase_modes(Probe& probe, Report& report) {
 // document's own next token (a probability, so the rare tokens whose log-probability is noisy under
 // any codec weigh what they are worth). Under exact every error is 0 (B: the invariant routes).
 // Under fast a call's width moves bytes by design (a call under 17 tokens takes the speed routes;
-// MMQ's stream-k follows the slice), so the contract is the fast mode's accuracy, per band of the
-// remainder r (kTailBands: 1-8, 9-14 and 15-16, the calls the default run never makes; 17 and more,
-// where the two runs make the same calls, the control): the default run's mean error over the rows
-// past the base stays within kTailBodyRatio of its error over the rows before it plus
-// kTailBodyFloor (the rows past it are other text, so the ratio leaves room: Qwen3.5-9B 2.9x pooled
-// on the RTX 3060), and the cut run's error over those rows within kTailCutRatio of the default
-// run's plus kTailCutFloor (pooled: Qwen3.6-35B-A3B 0.97x, Qwen3.5-9B 0.69x). A remainder path that
-// loses its rows takes the probability of the confident tokens with it: remainder calls under 17
-// tokens that skip their MoE (a sabotage run, 35B-A3B) raised the pooled cut error to 0.155 against
-// a bound of 0.102. The greedy chunks phase cannot hold fast to a gap bound: at a token where the
+// MMQ's stream-k follows the slice), so the contract is the fast mode's accuracy. Per band of the
+// remainder r (kTailBands: 1-8, 9-14 and 15-16, the calls the default run never makes; 17 and
+// more, where the two runs make the same calls, the control), each with at least
+// kTailBandMinTargets targets, the cut run's error over the rows past the base stays within
+// kTailCutRatio of the default run's over the same rows plus kTailCutFloor (RTX 3060:
+// Qwen3.6-35B-A3B 0.94x / 0.56x / 0.82x / 1.0x by band, Qwen3.5-9B 0.40x / 0.49x / 0.49x / 1.0x).
+// Pooled over the bands, the default run's mean error over the rows past the base stays within
+// kTailBodyRatio of its error over the rows before it plus kTailBodyFloor: those rows are other
+// text, so per band that ratio is only reported (Qwen3.5-9B 4.7x / 6.9x / 5.1x / 2.5x, the 35B at
+// most 1.3x). A remainder path that loses its rows takes the probability of the confident tokens
+// with it: remainder calls under 17 tokens that skip their MoE (a sabotage run, 35B-A3B, at the
+// pooled verdict of bcecadebc) raised the cut error to 0.155 against a bound of 0.102; the band
+// bounds that sabotage meets are tighter (35B: 0.039 for 1-8, 0.064 for 9-14, 0.094 for 15-16). The greedy chunks phase cannot hold fast to a gap bound: at a token where the
 // model weighs ending its turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B
 // on the RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact,
 // and a fast scorer computes one side's own bytes, so it always takes that side (#1488). The tails
@@ -1621,34 +1624,48 @@ void phase_tails(Probe& probe, Report& report) {
     }
     if (mode == ninferno::ActivationMode::Exact) { return; }
     const auto mean = [](double sum, std::size_t n) { return sum / std::max<std::size_t>(1, n); };
+    // A verdict line; without a bound it reports the ratio only (a band's default check).
+    const auto verdict = [&](const std::string& check, const std::string& rows, double error,
+                             double baseline, std::optional<double> bound, std::size_t targets) {
+        const bool enough = targets >= kTailBandMinTargets;
+        const bool ok     = !bound || (enough && error <= *bound);
+        if (!ok) { ++report.bugs; }
+        report.line({{"phase", "tails"},
+                     {"check", check},
+                     {"remainder_rows", rows},
+                     {"mean_error", error},
+                     {"baseline", baseline},
+                     {"ratio", error / std::max(baseline, 1e-12)},
+                     {"bound", bound ? nlohmann::ordered_json(*bound) : nlohmann::ordered_json()},
+                     {"tail_targets", targets},
+                     {"result", !bound    ? "reported (judged pooled)"
+                                : !enough ? "BUG: too few targets in the band"
+                                : ok      ? "within the fast mode's error"
+                                          : "BUG: remainder rows lose accuracy"}});
+    };
+    // The cut against the default run, per band: the same rows, so the ratio is the remainder
+    // path's alone. The default run's rows past the base against the rows before it: other text,
+    // so per band it is reported (Qwen3.5-9B 2.5x-6.9x by band on the RTX 3060) and judged pooled.
+    Sums all;
     for (const TailBand& band : kTailBands) {
-        const Sums& one       = pooled[band.name]["default"];
-        const Sums& split     = pooled[band.name]["cut"];
+        const Sums& one   = pooled[band.name]["default"];
+        const Sums& split = pooled[band.name]["cut"];
+        all.body += one.body;
+        all.body_n += one.body_n;
+        all.tail += one.tail;
+        all.tail_n += one.tail_n;
         const double one_body = mean(one.body, one.body_n);
         const double one_tail = mean(one.tail, one.tail_n);
-        const double cut_tail = mean(split.tail, split.tail_n);
-        const auto verdict    = [&](const std::string& check, double error, double baseline,
-                                 double bound) {
-            const bool enough = one.tail_n >= kTailBandMinTargets;
-            const bool ok     = enough && error <= bound;
-            if (!ok) { ++report.bugs; }
-            report.line({{"phase", "tails"},
-                         {"check", check},
-                         {"remainder_rows", band.name},
-                         {"mean_error", error},
-                         {"baseline", baseline},
-                         {"ratio", error / std::max(baseline, 1e-12)},
-                         {"bound", bound},
-                         {"tail_targets", one.tail_n},
-                         {"result", !enough ? "BUG: too few targets in the band"
-                                       : ok    ? "within the fast mode's error"
-                                               : "BUG: remainder rows lose accuracy"}});
-        };
-        verdict("default: rows past the base against the rows before it", one_tail, one_body,
-                kTailBodyRatio * one_body + kTailBodyFloor);
-        verdict("cut: remainder calls against the default run's rows", cut_tail, one_tail,
-                kTailCutRatio * one_tail + kTailCutFloor);
+        verdict("default: rows past the base against the rows before it", band.name, one_tail,
+                one_body, std::nullopt, one.tail_n);
+        verdict("cut: remainder calls against the default run's rows", band.name,
+                mean(split.tail, split.tail_n), one_tail, kTailCutRatio * one_tail + kTailCutFloor,
+                split.tail_n);
     }
+    const double all_body = mean(all.body, all.body_n);
+    verdict("default: rows past the base against the rows before it", "all",
+            mean(all.tail, all.tail_n), all_body, kTailBodyRatio * all_body + kTailBodyFloor,
+            all.tail_n);
 }
 
 // speed (explicit only): decode throughput of C concurrent greedy requests (NINFERNO_DET_SPEED_C,
