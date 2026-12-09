@@ -1453,17 +1453,19 @@ void phase_modes(Probe& probe, Report& report) {
 // Qwen3.6-35B-A3B 0.94x / 0.56x / 0.82x / 1.0x by band, Qwen3.5-9B 0.40x / 0.49x / 0.49x / 1.0x).
 // Pooled over the bands, the default run's mean error over the rows past the base stays within
 // kTailBodyRatio of its error over the rows before it plus kTailBodyFloor: those rows are other
-// text, so per band that ratio is only reported (Qwen3.5-9B 4.7x / 6.9x / 5.1x / 2.5x, the 35B at
-// most 1.3x). A remainder path that loses its rows takes the probability of the confident tokens
-// with it: remainder calls under 17 tokens that skip their MoE (a sabotage run, 35B-A3B, at the
-// pooled verdict of bcecadebc) raised the cut error to 0.155 against a bound of 0.102; the band
-// bounds that sabotage meets are tighter (35B: 0.039 for 1-8, 0.064 for 9-14, 0.094 for 15-16). The
-// greedy chunks phase cannot hold fast to a gap bound: at a token where the model weighs ending its
-// turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B on the RTX 3060: KLD
-// 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact, and a fast scorer
-// computes one side's own bytes, so it always takes that side (#1488). The tails phase therefore
-// scores every row of the remainder instead of one greedy trajectory. Only the Qwen 3.5 program
-// (Qwen 3.5, Qwen4) honours the debug prefill cuts: on another family the phase is skipped.
+// text, so in the bands under 17 that ratio is only reported (Qwen3.5-9B 4.7x / 6.9x / 5.1x, the
+// 35B at most 0.9x); the 17+ band is judged on its own as well (9B 2.5x, 35B 1.3x), since pooled a
+// defect of its calls would be diluted. A remainder path that loses its rows takes the probability
+// of the confident tokens with it: remainder calls under 17 tokens that skip their MoE (a sabotage
+// run, 35B-A3B, at the pooled verdict of bcecadebc) raised the cut error to 0.155 against a bound
+// of 0.102; the band bounds that sabotage meets are tighter (35B: 0.039 for 1-8, 0.064 for 9-14,
+// 0.094 for 15-16). The greedy chunks phase cannot hold fast to a gap bound: at a token where the
+// model weighs ending its turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B
+// on the RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact,
+// and a fast scorer computes one side's own bytes, so it always takes that side (#1488). The tails
+// phase therefore scores every row of the remainder instead of one greedy trajectory. Only the
+// Qwen 3.5 program (Qwen 3.5, Qwen4) honours the debug prefill cuts: on another family the phase is
+// skipped.
 constexpr std::uint32_t kTailWidths[]     = {2,  3,  4,  5,  6,  7,  8,  9,  10, 11,
                                              12, 13, 14, 15, 16, 17, 18, 33, 65};
 constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
@@ -1483,6 +1485,9 @@ struct TailBand {
 constexpr TailBand kTailBands[] = {
     {"1-8", 1, 8}, {"9-14", 9, 14}, {"15-16", 15, 16}, {"17+", 17, 0xFFFFFFFFU}};
 constexpr std::size_t kTailBandMinTargets = 30;
+// The rows from which the default run makes the cut run's calls (prefill_calls.h
+// kPrefillMinTokens).
+constexpr std::uint32_t kPrefillMinRows = 17;
 
 void phase_tails(Probe& probe, Report& report) {
     // The Qwen 3.5 program's families (its loader in family_registry.cpp: Qwen 3.5 dense and MoE,
@@ -1645,7 +1650,8 @@ void phase_tails(Probe& probe, Report& report) {
     };
     // The cut against the default run, per band: the same rows, so the ratio is the remainder
     // path's alone. The default run's rows past the base against the rows before it: other text,
-    // so per band it is reported (Qwen3.5-9B 2.5x-6.9x by band on the RTX 3060) and judged pooled.
+    // so in the bands under 17 it is reported (Qwen3.5-9B up to 6.9x on the RTX 3060) and judged
+    // pooled and in the 17+ band.
     Sums all;
     for (const TailBand& band : kTailBands) {
         const Sums& one   = pooled[band.name]["default"];
@@ -1656,8 +1662,14 @@ void phase_tails(Probe& probe, Report& report) {
         all.tail_n += one.tail_n;
         const double one_body = mean(one.body, one.body_n);
         const double one_tail = mean(one.tail, one.tail_n);
+        // The control band (both runs make the same calls) is judged on its own too: pooled, a
+        // defect of the 17-64-row calls would be diluted by the shorter bands' rows.
+        const bool control = band.lowest >= kPrefillMinRows;
         verdict("default: rows past the base against the rows before it", band.name, one_tail,
-                one_body, std::nullopt, one.tail_n);
+                one_body,
+                control ? std::optional<double>(kTailBodyRatio * one_body + kTailBodyFloor)
+                        : std::nullopt,
+                one.tail_n);
         verdict("cut: remainder calls against the default run's rows", band.name,
                 mean(split.tail, split.tail_n), one_tail, kTailCutRatio * one_tail + kTailCutFloor,
                 split.tail_n);
