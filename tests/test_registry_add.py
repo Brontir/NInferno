@@ -218,6 +218,22 @@ class RegistryAdd(unittest.TestCase):
         return {"gpu_class": gpu_class, "gpu": "Quadro GV100", "applies_to": [], "load_partial": False,
                 "load": [{"lanes": 2, "depth": 1}, {"lanes": 3, "depth": 0}], "load_measured_on": "cells"}
 
+    def test_load_lands_on_its_quantization_only(self):
+        # Codex on #1510: profiles of one class and requires that differ by quantization each take
+        # only a table measured on theirs; a class with no profile of it, the one naming none.
+        xl = dict(published("dflash2:7"), gpu_class="gv100", quant="UD-Q4_K_XL")
+        iq = dict(published("mtp:3"), gpu_class="gv100", quant="UD-IQ3_XXS")
+        old = dict(published("mtp:4"), gpu_class="gv100")
+        load = dict(self.load_file(), load_measured_on="org/X-GGUF --quant UD-IQ3_XXS, cells")
+        reg, _ = self.run_main(registry(xl, iq, old), load, "--load")
+        tables = [(p.get("quant"), "load" in p) for p in reg["models"][0]["profiles"]]
+        self.assertEqual(tables, [("UD-Q4_K_XL", False), ("UD-IQ3_XXS", True), (None, False)])
+        reg, _ = self.run_main(registry(xl, iq, old), self.load_file(), "--load", "--quant", "Q8_0")
+        tables = [(p.get("quant"), "load" in p) for p in reg["models"][0]["profiles"]]
+        self.assertEqual(tables, [("UD-Q4_K_XL", False), ("UD-IQ3_XXS", False), (None, True)])
+        with self.assertRaises(SystemExit):  # neither its quantization nor one naming none
+            self.run_main(registry(xl, iq), self.load_file(), "--load", "--quant", "Q8_0")
+
     def test_create_takes_the_star_choices(self):
         star = {"gpu_class": "*", "applies_to": [], "measured_on": "5090", "default": choice("mtp:3")}
         reg, _ = self.run_main(registry(star), self.load_file(), "--load", "--create")

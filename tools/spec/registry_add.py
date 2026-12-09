@@ -31,7 +31,8 @@ from its saved profile (spec-tune --out) without measuring again: `ninferno spec
 --load merges instead what `ninferno spec-tune <artifact> --load C,... --publish FILE` wrote: the
 bounds under decode load (src/spec/profile.h, "load") measured for one GPU class. They go into
 every profile of the entry with that gpu_class and requires (and applies_to, when the file names
-repositories), replacing an earlier table; --fallback also puts them into the "*" profile with the
+repositories) measured on the table's quantization (--quant, else its load_measured_on's; a class
+with no profile of it: those that name none), replacing an earlier table; --fallback also puts them into the "*" profile with the
 same requires. A table spec-tune marked "load_partial" (a concurrency it could not decide) is
 merged with a warning, and the profiles keep the mark (so does a re-tune, and the "*" profile
 --fallback derives). Before merging a table for a class that borrows one today, A/B the server's
@@ -272,17 +273,25 @@ def check_load(table: list[dict]) -> None:
         lanes, plain = bound["lanes"], bound["depth"] == 0
 
 
-def merge_load(profiles: list[dict], load: dict, fallback: bool) -> int:
-    """Puts `load`'s bounds into the matching profiles; returns how many it changed."""
+def merge_load(profiles: list[dict], load: dict, fallback: bool, quant: str = "") -> int:
+    """Puts `load`'s bounds into the matching profiles; returns how many it changed. Of the class's
+    profiles, those measured on `quant` (the quantization the table was measured on), else those
+    that name no quantization (published before it was recorded): a table measured on one
+    quantization never lands on another's profile."""
     check_load(load["load"])
     requires = sorted(load.get("requires") or [])
     applies = sorted(load.get("applies_to") or [])
+    measured = lambda p: (p.get("quant") or "").lower()
+    of_class = [p for p in profiles if p.get("gpu_class") == load["gpu_class"] and
+                sorted(p.get("requires") or []) == requires and
+                (not applies or sorted(p.get("applies_to") or []) == applies)]
+    scope = quant.lower() if quant and any(measured(p) == quant.lower() for p in of_class) else ""
     changed = 0
     for p in profiles:
         cls = p.get("gpu_class")
         if sorted(p.get("requires") or []) != requires:
             continue
-        if cls == load["gpu_class"] and (not applies or sorted(p.get("applies_to") or []) == applies):
+        if any(p is q for q in of_class) and measured(p) == scope:
             p["load"] = load["load"]
             p["load_measured_on"] = load.get("load_measured_on", "")
         elif fallback and cls == "*":
@@ -643,23 +652,29 @@ def main() -> int:
             profile["requires"] = [r for r in args.requires.split(",") if r]
         profiles = entry.get("profiles", [])
         template = args.create_from or "*"
+        # The quantization the table was measured on (--quant, else its measured_on's): only that
+        # quantization's profile takes it (merge_load).
+        quant = args.quant or quant_of({"measured_on": profile.get("load_measured_on") or
+                                        profile.get("measured_on", "")})
         if (args.create or args.create_from) and not any(
                 p.get("gpu_class") == profile["gpu_class"] and
                 sorted(p.get("requires") or []) == sorted(profile.get("requires") or []) and
                 (not profile.get("applies_to") or
-                 sorted(p.get("applies_to") or []) == sorted(profile["applies_to"]))
+                 sorted(p.get("applies_to") or []) == sorted(profile["applies_to"])) and
+                (p.get("quant") or "").lower() in ("", quant.lower())
                 for p in profiles):
             made = created_profile(args.model, profiles, registry.get("pairs", []), template,
                                    f"{args.target} {args.quant}".strip(), profile)
-            entry["profiles"] = profiles = put(profiles, made)
+            entry["profiles"] = profiles = put(profiles, with_measured(made, "", quant))
         if profile.get("load_partial"):
             print(f"warning: {args.published} is a partial load table (a concurrency spec-tune "
                   f"could not decide: {profile.get('load_measured_on', '')}); the profiles keep "
                   f"\"load_partial\": true", file=sys.stderr)
-        changed = merge_load(profiles, profile, args.fallback)
+        changed = merge_load(profiles, profile, args.fallback, quant)
         if changed == 0:
             raise SystemExit(f"{args.model}: no profile for {profile['gpu_class']} with requires "
-                             f"{profile.get('requires') or []}")
+                             f"{profile.get('requires') or []} measured on {quant or 'no named'} "
+                             "quantization (--quant LABEL names it)")
         write_registry(registry, before, args.registry)
         print(f"{args.model}: load {profile['load']} in {changed} profile(s)")
         return 0
