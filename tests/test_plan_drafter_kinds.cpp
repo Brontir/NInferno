@@ -405,19 +405,20 @@ void test_measured_class_profile_over_sibling() {
                   pr::per_request_of(ask, &subject),
               "RTX 4090: each request runs its own flag's choice of the published profile (" +
                   source_of(subject) + ")");
-        // A preliminary pair choice (here the group's prior at 8 streams, mtp:5 thinking and
-        // mtp:4 without, no measurements kept) is no tune's choice per flag: one configuration.
+        // A preliminary pair choice (here the group's prior at 8 streams, for a revision no lab
+        // pair measured: mtp:5 thinking and mtp:4 without, no measurements kept) is no tune's
+        // choice per flag: one configuration.
         spec::GpuKey loaded = key_of("5090");
         loaded.streams      = 8;
-        const pr::SpeculationSubject busy =
-            pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
-                                                  .facts         = qwen27b_facts(),
-                                                  .gguf          = true,
-                                                  .with_drafters = true,
-                                                  .quant         = "UD-Q4_K_XL",
-                                                  .commit        = kQwen27bCommit},
-                                loaded);
-        check(busy.resolved && busy.resolved->basis == "preliminary" &&
+        const pr::SpeculationSubject busy = pr::planned_subject(
+            pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
+                              .facts         = qwen27b_facts(),
+                              .gguf          = true,
+                              .with_drafters = true,
+                              .quant         = "UD-Q4_K_XL",
+                              .commit        = "0000000000000000000000000000000000000000"},
+            loaded);
+        check(busy.resolved && source_of(busy).find("registry group") == 0 &&
                   !pr::per_request_of(ask, &busy),
               "RTX 5090 at 8 streams: a preliminary choice runs one configuration (" +
                   source_of(busy) + ")");
