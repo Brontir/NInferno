@@ -325,8 +325,9 @@ pr::SpeculationSubject qwen27b_on(const char* board) {
 // #1508: the Qwen3.8-27B GGUF's UD-Q4_K_XL, planned with its drafters on the boards the lab tuned
 // exactly it on with DFlash2 (the registry's gb202, ad102 and ga102 profiles: dflash2:7), takes the
 // measured profile of its own class and quantization, never the RTX 5070 Ti sibling's MTP-only tune
-// (the UD-Q4_K_S pair, whose DFlash2 configurations were all skipped out of memory on 16 GB). Without
-// its drafters that profile is out of reach: the two plans differ, so a start attaches them.
+// (the UD-Q4_K_S pair, whose DFlash2 configurations were all skipped out of memory on 16 GB).
+// Without its drafters that profile is out of reach: the two plans differ, so a start attaches
+// them.
 void test_measured_class_profile_over_sibling() {
     const auto key_of = [](const char* board) {
         std::string error;
@@ -343,8 +344,8 @@ void test_measured_class_profile_over_sibling() {
                                  .with_drafters = true,
                                  .quant         = "UD-Q4_K_XL",
                                  .commit        = kQwen27bCommit};
-        const pr::SpeculationSubject with = pr::planned_subject(target, gpu);
-        target.with_drafters             = false;
+        const pr::SpeculationSubject with  = pr::planned_subject(target, gpu);
+        target.with_drafters               = false;
         const pr::SpeculationSubject alone = pr::planned_subject(target, gpu);
         const std::string source = with.resolved ? with.resolved->source : std::string("none");
         check(with.resolved && with.resolved->profile.overall.config.label() == "dflash2:7" &&
@@ -361,9 +362,9 @@ void test_measured_class_profile_over_sibling() {
     // The sibling itself: on a card with more memory than its 16 GB lab board it does not stand in
     // for a target that carries the DFlash2 drafter it left untested; on a card of its size it
     // does, and for the MTP layers it measured it does everywhere.
-    const auto& pairs      = spec::Registry::builtin().pairs();
-    const double bits      = spec::label_bits("UD-Q4_K_XL");
-    const std::string repo = "unsloth/Qwen3.8-27B-GGUF@" + kQwen27bCommit;
+    const auto& pairs            = spec::Registry::builtin().pairs();
+    const double bits            = spec::label_bits("UD-Q4_K_XL");
+    const std::string repo       = "unsloth/Qwen3.8-27B-GGUF@" + kQwen27bCommit;
     const spec::GpuKey rtx5090   = key_of("5090");
     const spec::GpuKey rtx5070ti = key_of("5070 Ti");
     const auto at = [&](const std::vector<std::string>& kinds, const spec::GpuKey& gpu) {
