@@ -1031,7 +1031,10 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             RequestControl& request = requests[part.lanes[row]];
             SequenceState& sequence = active_sequence(part.lanes[row]);
             request.copy_round      = false;
-            if (request.drafting_stopped || sequence.execution_frontier + 1 >= capacity) {
+            // A request whose depth caps its drafts (caps_drafts: a depth the client named) takes
+            // no copy round: a copy verifies up to the copy window's tokens, past its depth.
+            if (request.drafting_stopped || request.caps_drafts ||
+                sequence.execution_frontier + 1 >= capacity) {
                 continue;
             }
             const std::uint32_t remaining = part.budgets[row].generated_tokens_remaining;
@@ -1107,10 +1110,9 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
                                                 : 0;
         // A row drafts at the launch's width: the columns are verified for the whole batch
         // anyway, and a longer accepted run only saves rounds. A row's own depth decides how wide
-        // a launch it needs, and caps its drafts only where it caps them (caps_drafts; a copy
-        // round verifies its copy).
-        const std::uint32_t depth =
-            request.caps_drafts && !request.copy_round ? request.draft_depth : k;
+        // a launch it needs, and caps its drafts only where it caps them (caps_drafts, which also
+        // keeps the row out of copy rounds).
+        const std::uint32_t depth = request.caps_drafts ? request.draft_depth : k;
         const std::uint32_t extent =
             request.drafting_stopped ? 0U
                                      : std::min({sequence.mtp_draft_count, k, depth, max_by_budget,

@@ -744,7 +744,9 @@ struct RequestSpeculation {
     // depth the engine captured no window of its own for) it still drafts at most its depth (after
     // a step-down, that step's), so the depth it reports is the depth that ran. False (a depth the
     // server chose for it): such a round drafts at the launch's width, whose columns are verified
-    // anyway (SpeculativeStats::wide_rounds). An MTP copy round verifies its copy either way.
+    // anyway (SpeculativeStats::wide_rounds). Such a request takes no MTP copy round either (a copy
+    // verifies up to ngram_draft_tokens tokens). Not a load bound (SpeculationLoad), which caps
+    // the launch's depth for every row of a busy step (SpeculativeStats::capped_rounds).
     bool caps_drafts = false;
 };
 
@@ -1457,7 +1459,9 @@ struct SpeculativeStats {
     std::uint64_t constraint_fallback_steps = 0;
     std::vector<std::uint64_t> accepted_per_position;
     // Rounds this request verified below its depth because the step's load bound capped it
-    // (SpeculativeOptions::load); they do not feed its watchdog.
+    // (SpeculativeOptions::load); they do not feed its watchdog. A request's own named depth
+    // (RequestSpeculation::caps_drafts) caps its drafts at that depth instead and counts no
+    // capped round: its rounds are at its depth.
     std::uint64_t capped_rounds = 0;
     // Rounds this request verified a copy proposal in (SpeculativeOptions::ngram_draft_tokens), and
     // the drafts they accepted; both are also counted in rounds and accepted_tokens.

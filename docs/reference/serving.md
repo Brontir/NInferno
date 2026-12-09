@@ -355,19 +355,19 @@ external entry replaced entirely is not).
   Responses and Messages alike), under `--spec auto` and an explicit `--spec` alike:
   `"ninferno": {"draft_tokens": K}`.
   - `0` decodes that request plainly. `1` up to the deepest depth the server captured at startup
-    drafts K tokens a round (an MTP copy round, `--ngram-draft-tokens`, still verifies its copy
-    window). A deeper K, or any K above 0 on a plain server, is HTTP 400
-    (`draft_depth_out_of_range`) before any work; K outside 0..15 or another member is HTTP 400
-    (`invalid_draft_tokens`, `unknown_parameter`).
+    drafts K tokens a round and takes no MTP copy round (`--ngram-draft-tokens`). A deeper K, or
+    any K above 0 on a plain server, is HTTP 400 (`draft_depth_out_of_range`) before any work; K
+    outside 0..15 or another member is HTTP 400 (`invalid_draft_tokens`, `unknown_parameter`).
   - Its watchdog floor is the one measured at depth K (the highest among the profile's entries at
     K, else interpolated between the measured depths around it); a tripped request steps down
     through the profile's shallower depths. Without a profile it takes the engine's floor and the
     explicit `--spec`'s step-down depths below K.
   - The request drafts at most K tokens a round, in a mixed batch too, so the K it reports is the K
     that ran (`timings.draft_n` is at most K times `rounds`). A K the server did not capture verifies
-    in the next captured window above it (`wide_rounds`): its speed is not that of a server started
-    at K. `--spec-load` bounds still cap the depth of a busy step, and a prompt past
-    the profile's `context_limit` still decodes plainly.
+    in the next captured window above it, and so does a K that shares a step with a deeper request:
+    `wide_rounds` counts those rounds, in which the request still drafted only K. Its speed is not
+    that of a server started at K. `--spec-load` bounds still cap the depth of a busy step, and a
+    prompt past the profile's `context_limit` still decodes plainly.
   - Under greedy `exact` decoding the output is the same as without it (the target verifies every
     token); only the speed changes. The request record and `timings.speculation` show
     `selection: request`.
