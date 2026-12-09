@@ -3968,8 +3968,12 @@ plan and the start say so: `drafters | automatic context W with the drafter (N w
 
 **Measured** (ABBA, C = 1, 12 chat prompts x 256 tokens, greedy, manifest set aside per arm):
 RTX 3090 dflash2:7 105.2 tok/s against the sibling's mtp:5 99.2 (+6.0 %), automatic context
-131072 with the drafter (162752 without); RTX 5090 209.8 against 202.1 (+3.8 %); RTX 4090 (master
-already attached DFlash2 there): see the A/B lines below. Under load the pair's load-bounded MTP
+131072 with the drafter (162752 without); RTX 5090 209.8 against 202.1 (+3.8 %); RTX 4090 (its
+profile: dflash2:11 thinking, dflash2:7 without, run per request) 132.4 against 120.5 with
+thinking on (+9.9 %; 28.6 ms a round at depth 11 against 26.3, 4.01 tokens a round against 3.33)
+and 132.8 against 120.7 with it off (+10.0 %), master c63aafff0's start serving the sibling's
+mtp:5 without the drafter. The 4090's automatic context, 65536, is depth 11's (81344 without
+the drafter; dflash2:7 planned 68416). Under load the pair's load-bounded MTP
 measured faster (RTX 3090, the rule at every concurrency: -7.3 % at C = 2, -12.8 % at C = 8), so
 the rule stops at one stream: a load table bounds one drafter's depth and cannot switch kinds.
 
