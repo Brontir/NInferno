@@ -468,8 +468,8 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         // The joint verify's price past 8 rows from the route analyzer on this board (#1526).
         std::shared_ptr<const spec::VerifyLinears> verify;
         try {
-            verify = product::verify_linears_of(product::plan_facts_of_artifact(options_.artifact_path),
-                                                gpu);
+            verify = product::verify_linears_of(
+                product::plan_facts_of_artifact(options_.artifact_path), gpu);
         } catch (const std::exception&) {}
         auto subject = product::speculation_subject(options_.artifact_path, gpu,
                                                     options_.spec_profile, std::move(verify));

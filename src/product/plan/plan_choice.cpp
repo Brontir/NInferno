@@ -298,15 +298,17 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
 std::shared_ptr<const spec::VerifyLinears> verify_linears_of(const PlanSourceFacts& facts,
                                                              const spec::GpuKey& gpu) {
     namespace ra = ops::route_analyzer;
-    const auto card = ra::card_of(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz * 1e-3,
-                                  gpu.dram_gbps);
+    const auto card =
+        ra::card_of(gpu.compute_capability, gpu.sms, gpu.sm_clock_khz * 1e-3, gpu.dram_gbps);
     if (!card) { return nullptr; }
+
     struct Shape {
         QType qtype;
         ops::detail::generic::Epilogue epilogue;
         std::int32_t n = 0, k = 0;
         double count = 0;
     };
+
     // The dense linears' weights by their named format: the most common one stands for a linear
     // the file does not name and for the head.
     std::map<std::string, double> by_format;
@@ -339,7 +341,7 @@ std::shared_ptr<const spec::VerifyLinears> verify_linears_of(const PlanSourceFac
     out->dram_bytes_per_s = gpu.dram_gbps * 1e9;
     out->seconds.assign(spec::kVerifyColumnRows, 0.0);
     for (std::int32_t t = 1; t <= spec::kVerifyColumnRows; ++t) {
-        double ns = 0;
+        double ns   = 0;
         bool priced = true;
         for (const Shape& sh : shapes) {
             const auto ranked = ra::rank(*card, ra::Call{sh.qtype, sh.epilogue, sh.n, sh.k, t});
@@ -1213,7 +1215,7 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
-        const SpeculationSubject subject = speculation_subject(
+        const SpeculationSubject subject  = speculation_subject(
             artifact, inputs.gpu, spec_profile, verify_linears_of(facts, inputs.gpu));
         inputs.subject                    = &subject;
         return choose_at_weights(facts, inputs, pins);

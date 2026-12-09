@@ -355,10 +355,10 @@ std::int32_t verify_tile_rows(std::int32_t rows) noexcept {
 
 double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                          const VerifyLinears& verify) noexcept {
-    const double row     = kappa * 2.0 * p.params; // a row's dense operations at the small-T rate
-    const double anchor  = verify.seconds[kPricedVerifyRows - 1];
-    const double slope   = verify.dram_bytes_per_s * (anchor - verify.seconds[0]) /
-                         double(kPricedVerifyRows - 1);
+    const double row    = kappa * 2.0 * p.params; // a row's dense operations at the small-T rate
+    const double anchor = verify.seconds[kPricedVerifyRows - 1];
+    const double slope =
+        verify.dram_bytes_per_s * (anchor - verify.seconds[0]) / double(kPricedVerifyRows - 1);
     const double outside = std::max(0.0, row - slope);
     return row * double(kPricedVerifyRows) +
            verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +

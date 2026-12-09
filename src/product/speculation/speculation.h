@@ -110,7 +110,7 @@ speculation_subject(const std::filesystem::path& artifact, int device,
 // tiles' price.
 [[nodiscard]] SpeculationSubject
 speculation_subject(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
-                    const std::filesystem::path& local_profile = {},
+                    const std::filesystem::path& local_profile        = {},
                     std::shared_ptr<const spec::VerifyLinears> verify = {});
 // A subject whose profile was not found takes its built-in drafter's default (MTP 3, else
 // DFlash2 or DFlash 7), as speculation_subject does for an artifact.

@@ -1374,9 +1374,9 @@ std::optional<Card> card_of(const GpuFactsRow& row) {
                      row.chip);
 }
 
-std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz,
-                            double dram_gb_s) {
-    if (compute_capability <= 0 || sms <= 0 || clock_mhz <= 0 || dram_gb_s <= 0) return std::nullopt;
+std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz, double dram_gb_s) {
+    if (compute_capability <= 0 || sms <= 0 || clock_mhz <= 0 || dram_gb_s <= 0)
+        return std::nullopt;
     return card_from(compute_capability, sms, clock_mhz, dram_gb_s,
                      gpu_chip(0, compute_capability / 10, compute_capability % 10, sms));
 }
