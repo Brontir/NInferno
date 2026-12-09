@@ -271,6 +271,13 @@ std::int32_t vec_rule_max_tokens(QType qtype) {
     // vec_max_tokens() reaches past eight columns only without tensor mma.sync.
     const std::int32_t widest = vec_max_tokens();
     if (widest > ggml_mmq::kVecMaxColumns) return widest;
+    // EXPERIMENT #1182: the grid codebooks (IQ1, IQ2, IQ3) keep the vector kernel through its
+    // columns: the register MMA's dequant looks every value up per token tile (RTX 5070 Ti,
+    // Qwen3.8-27B UD-IQ3_XXS plain decode C4 228.0, C5 219.1 tok/s on the register MMA).
+    if (format_traits(qtype).sched_iq2 || qtype == QType::GGML_IQ3_XXS ||
+        qtype == QType::GGML_IQ3_S) {
+        return ggml_mmq::kVecMaxColumns;
+    }
     std::int32_t cap = kVecRuleMaxTokens;
     try {
         const ArchFacts facts = current_arch_facts();
