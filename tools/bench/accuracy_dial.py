@@ -25,10 +25,11 @@ and an IQ3_XXS -> IQ2_XXS transfer moved the KV and activation terms within 0.88
     K-quant weights `fast` takes the int8 path, so act_fast == act_int8 there); a pair that appears
     or disappears fails: a knob stopped applying or a path split;
   - every needle returns its oracle line; a start that does not come up fails; a fixture the start
-    cannot hold (context_length_exceeded) passes only where the cell says SKIP too. A start sizes its
-    own context from the free memory, so the card must be idle: the needles fail when less memory is
-    free than when the cell was written (less 256 MiB), and each start's context (/props n_ctx) must
-    be the cell's; writing a cell refuses a card with more than 512 MiB in use.
+    cannot hold (its /props n_ctx below the fixture's prompt and answer) passes only where the cell
+    says SKIP too. A start sizes its own context from the free memory, so the card must be idle: the
+    needles fail when less memory is free than when the cell was written (less 256 MiB) or a start
+    sizes less than 0.9 x the cell's context (identical idle starts differ by one ladder rung,
+    0.958); writing a cell refuses a card with more than 512 MiB in use.
 
 A cell is one artifact (its name) on one card (its name); its key is "<artifact>@<card>". The run
 fails when the artifact named does not exist, has no cell for this card, or its corpus slice, token
@@ -80,6 +81,10 @@ TOP1_FAIL_POINTS = 0.3
 NLL_TOLERANCE = 2e-4  # nats; the exact reference is bit-stable on one card and build (A-A: 0)
 IDLE_USED_MIB = 512  # writing a cell needs an idle card
 FREE_MARGIN_MIB = 256  # less free memory than the cell's start had, beyond this, fails
+# A start's own context moves by a ladder rung (2^(-1/16) = 0.958) between identical idle starts
+# (the 9B's default start sized 220416 and then 230144 tokens on an idle RTX 4070 Ti): a start
+# fails only below 0.9 x the cell's context, two rungs.
+CONTEXT_TOLERANCE = 0.9
 START_SECONDS = 900
 
 REFERENCE = ("bf16", "f32", "exact")
@@ -277,6 +282,11 @@ def needle_run(bin_dir: Path, artifact: Path, work: Path, name: str, flags: tupl
         except (urllib.error.URLError, OSError, ValueError, KeyError):
             context = None
         for fixture in fixtures:
+            need = cases[fixture]["prompt_tokens"] + cases[fixture]["max_new"]
+            if context is not None and context < need:
+                results[fixture] = {"verdict": "SKIP",
+                                    "why": f"the start holds {context} tokens, the fixture needs {need}"}
+                continue
             messages = json.loads((EXAMPLES / cases[fixture]["messages"]).read_text("utf-8"))
             oracle = cases[fixture]["oracle"]["stdout"]
             body = {"model": "m", "messages": messages, "temperature": 0,
@@ -499,10 +509,10 @@ def run_one(args: argparse.Namespace, artifact: Path, gpu: dict[str, str]) -> in
         expected = (cell or {}).get("needles", {}).get(name, {})
         if context is None:
             report("FAIL", f"needle {name} context", "the start did not report its context (/props)")
-        elif not args.write_baseline and context != expected.get("context"):
+        elif not args.write_baseline and context < CONTEXT_TOLERANCE * expected.get("context", 0):
             report("FAIL", f"needle {name} context",
-                   f"the start sized {context} tokens, the cell's start {expected.get('context')}: "
-                   "other free memory or another plan (re-baseline if the plan change is meant)")
+                   f"the start sized {context} tokens, below 0.9 x the cell's {expected.get('context')}: "
+                   "less free memory or another plan (re-baseline if the plan change is meant)")
         for fixture, result in results.items():
             shown = result.get("answer", result.get("why", ""))
             if args.write_baseline:
