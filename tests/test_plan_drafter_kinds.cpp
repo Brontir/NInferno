@@ -458,6 +458,33 @@ void test_measured_class_profile_over_sibling() {
         const pr::SpeculationSubject alone = planned(gpu, kRepo, c.quant, kQwen27bCommit, false);
         check(alone.resolved && !drafts_with(alone.resolved->profile, spec::Mode::DFlash2),
               what + ": without its drafters no DFlash2 profile serves");
+        // Without them (a start that would not run them: they do not fit), that profile's
+        // measured fit fallback serves where it drafts with what the target carries (#1508).
+        // The resolution a start without them makes (no manifest: the registry entry of the
+        // model's shape, over its built-in MTP layers).
+        if (expected.fit_fallback && expected.fit_fallback->config.mode == spec::Mode::Mtp) {
+            const spec::ResolvedSpeculation bare = spec::resolve_planned_speculation(
+                std::nullopt, spec::Registry::builtin().by_id("qwen3.8-27b"), {"text", "mtp"}, gpu,
+                kRepo, "", c.quant, "qwen3_5", kRepo + "@" + kQwen27bCommit);
+            check(bare.profile.overall.config.label() == expected.fit_fallback->config.label() &&
+                      bare.basis == "own" && bare.source.ends_with(at),
+                  what + ": without its drafters, the profile's measured fit fallback " +
+                      expected.fit_fallback->config.label() + " (" +
+                      bare.profile.overall.config.label() + " from " + bare.source + ")");
+        }
+        // A start never attaches a drafter the served speculation does not run: the profile
+        // drafts with DFlash2, the served one (its fit fallback, as where DFlash2 does not fit)
+        // with the built-in MTP.
+        if (expected.fit_fallback) {
+            pr::SpeculationReport fallback;
+            fallback.label = expected.fit_fallback->config.label();
+            fallback.engine.backend =
+                pr::backend_of_drafter_kind(spec::mode_name(expected.fit_fallback->config.mode));
+            check(!pr::start_attaches_drafters(with, fallback, nullptr) &&
+                      !pr::start_attaches_drafters(with, fallback, &fallback),
+                  what + ": no drafter attached that the served " + fallback.label +
+                      " does not run");
+        }
         // A start of several streams keeps the pair (spec::GpuKey::streams): a load table bounds
         // one drafter's depth, and under load the pair's MTP measured faster on the RTX 3090.
         spec::GpuKey loaded               = gpu;

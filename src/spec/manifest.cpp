@@ -528,13 +528,13 @@ const Json* own_class_published(const Json& profiles, const GpuKey& gpu, std::st
         return std::find(available.begin(), available.end(), name) != available.end();
     };
     const auto* published = select_published(here, gpu, repo, &available, quant);
+    Json runnable         = Json::array(); // outlives `published`, which may point into it
     try {
         if (published != nullptr) {
             for (const auto& name : referenced(profile_from_published(*published))) {
                 if (!has(name)) { return nullptr; }
             }
         } else if (fit_fallback) {
-            Json runnable = Json::array();
             for (const auto& p : here) {
                 const Profile parsed = profile_from_published(p);
                 if (parsed.fit_fallback && parsed.fit_fallback->config.enabled() &&
@@ -822,10 +822,12 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
 
 // 3. No manifest: the registry entry of the model the artifact is (by its shape), over the
 //    drafters it carries as components.
-// `chosen`, when given: the profile a pair gave way to (gives_way), served as it is.
+// `chosen`, when given: the profile a pair gave way to (gives_way), served as it is; else the one
+// measured on `repo`'s (the hub repository served) very weights on one of the card's own keys
+// first, as resolve_manifest_profile takes it.
 void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>& components,
                            const GpuKey& gpu, ResolvedSpeculation& out, std::string_view quant = {},
-                           const Json* chosen = nullptr) {
+                           const Json* chosen = nullptr, std::string_view repo = {}) {
     const std::string gpu_class = gpu.chain.empty() ? std::string("*") : gpu.chain.front();
     // A GGUF converted with its MTP layers or DFlash drafter built in, never attached: the
     // entry's profile rather than the built-in drafter's untuned default.
@@ -833,7 +835,11 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     for (const char* name : {"mtp", "dflash", "dflash2"}) {
         if (components.contains(name)) { available.emplace_back(name); }
     }
-    out.floor_sources     = entry.profiles;
+    out.floor_sources = entry.profiles;
+    if (chosen == nullptr && !repo.empty()) {
+        chosen = own_class_published(entry.profiles, gpu, served_repo(repo, nullptr), available,
+                                     quant, true);
+    }
     const auto* published =
         chosen != nullptr ? chosen : select_published(entry.profiles, gpu, {}, &available, quant);
     // The profile the same chain gives with every drafter of the model: one that needs a
@@ -1033,7 +1039,8 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
             attach_class_load(entry->profiles, gpu, {}, out, quant);
             return out;
         }
-        resolve_entry_profile(*entry, components, gpu, out, quant, gave_way_to);
+        resolve_entry_profile(*entry, components, gpu, out, quant, gave_way_to,
+                              hub_repo_of_artifact(artifact));
     }
     if (!out.found() && missing) {
         const std::string name = manifest_path(artifact).filename().string();
@@ -1140,7 +1147,7 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
             resolve_other_kinds(*manifest, label, gpu, weights, quant, repo, out);
         }
     } else if (entry != nullptr) {
-        resolve_entry_profile(*entry, components, gpu, out, quant, gave_way_to);
+        resolve_entry_profile(*entry, components, gpu, out, quant, gave_way_to, repo);
     } else {
         out.notes.push_back("no drafter manifest would be written and no registry entry has this "
                             "model's shape");

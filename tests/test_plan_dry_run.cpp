@@ -1323,38 +1323,6 @@ void test_start_attaches_drafters() {
     pr::SpeculationReport plain;
     check(!pr::start_attaches_drafters(with, plain, &fresh), "a plain row attaches nothing");
 
-    // #1508: UD-IQ4_XS on the same card. The gb203 profile measured on these weights drafts with
-    // DFlash2 (before the gb203:70sm UD-IQ3_XXS row: measured on these very weights), but DFlash2
-    // does not fit 16 GB at the planned context: the start never attaches a drafter it would not
-    // run, and without it serves that profile's measured fit fallback, the row the plan with the
-    // drafter ends on too.
-    pr::PlanSourceFacts iq4                 = facts;
-    iq4.model                               = qwen27b(14 * kGiB);
-    const pr::SpeculationSubject& iq4_with  = subjects.of("UD-IQ4_XS", "");
-    const pr::SpeculationSubject* iq4_alone = subjects.alone("UD-IQ4_XS", "");
-    const auto drafts_dflash2               = [](const pr::SpeculationSubject& s) {
-        return s.resolved && ninferno::spec::drafting_modes(s.resolved->profile)
-                                 .contains(ninferno::spec::Mode::DFlash2);
-    };
-    if (iq4_alone != nullptr && drafts_dflash2(iq4_with)) {
-        const pr::SpeculationReport iq4_measured = plan_on(iq4, *ti, &iq4_with);
-        const pr::SpeculationReport iq4_fresh    = plan_on(iq4, *ti, iq4_alone);
-        if (!pr::uses_attached_drafter(iq4_with, iq4_measured)) {
-            check(!pr::start_attaches_drafters(iq4_with, iq4_measured, &iq4_fresh),
-                  "UD-IQ4_XS: the DFlash2 it would not run is not attached (" + iq4_measured.label +
-                      ")");
-            check(iq4_fresh.label == iq4_measured.label && iq4_fresh.basis == "own" &&
-                      !drafts_dflash2(*iq4_alone),
-                  "UD-IQ4_XS without the drafter: the profile's measured fit fallback, " +
-                      iq4_fresh.label + " " + iq4_fresh.basis + " (with it: " + iq4_measured.label +
-                      ")");
-        } else {
-            std::cout << "note: UD-IQ4_XS: DFlash2 fits here (" << iq4_measured.label << ")\n";
-        }
-    } else {
-        std::cout << "note: UD-IQ4_XS: no class profile replaces the pair in this registry\n";
-    }
-
     // Control: Qwen4-35B-A3B on an RTX 4090, whose profiles there need only its MTP block (the
     // ad102 row, the lab's MTP pairs): with or without the DFlash2 drafter the same speculation,
     // so nothing is attached.
