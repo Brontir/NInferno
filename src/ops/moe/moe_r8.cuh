@@ -157,6 +157,67 @@ __device__ __forceinline__ void fused_combine_tail(const GemmArgs& a, int r0, in
     }
 }
 
+// One 32-value activation block quantized by L lanes (aligned within the warp), lane j holding
+// values [j * 32 / L, (j + 1) * 32 / L) and producing words [j * 8 / L, (j + 1) * 8 / L) of
+// w4a8_quantize_block's eight: the same arithmetic (the block's |max| and its code sum are exact
+// in any order), so the bytes are the one-lane quantizer's. Every lane of the warp calls it (the
+// butterflies); a lane with live false contributes zeros.
+template <int L>
+__device__ __forceinline__ void r8_quantize_part(const __nv_bfloat16* block, bool live, int j,
+                                                 unsigned (&words)[8 / L], float& scale,
+                                                 int& qsum) {
+    constexpr int V = 32 / L;
+    float v[V];
+    if (live) {
+        const auto* src = block + j * V;
+        if constexpr (V == 4) {
+            const uint2 w       = *reinterpret_cast<const uint2*>(src);
+            const unsigned u[2] = {w.x, w.y};
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                v[2 * i]     = __uint_as_float(u[i] << 16);
+                v[2 * i + 1] = __uint_as_float(u[i] & 0xffff0000U);
+            }
+        } else {
+#pragma unroll
+            for (int h = 0; h < V / 8; ++h) {
+                const uint4 w       = reinterpret_cast<const uint4*>(src)[h];
+                const unsigned u[4] = {w.x, w.y, w.z, w.w};
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    v[8 * h + 2 * i]     = __uint_as_float(u[i] << 16);
+                    v[8 * h + 2 * i + 1] = __uint_as_float(u[i] & 0xffff0000U);
+                }
+            }
+        }
+    } else {
+#pragma unroll
+        for (int i = 0; i < V; ++i) v[i] = 0.0F;
+    }
+    float amax = 0.0F;
+#pragma unroll
+    for (int i = 0; i < V; ++i) amax = fmaxf(amax, fabsf(v[i]));
+#pragma unroll
+    for (int m = L / 2; m > 0; m >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffU, amax, m));
+    const float inv = amax > 0.0F ? 127.0F / amax : 0.0F;
+    int sum         = 0;
+#pragma unroll
+    for (int i = 0; i < V / 4; ++i) {
+        unsigned w = 0;
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const int q = max(-127, min(127, __float2int_rn(v[4 * i + k] * inv)));
+            w |= (static_cast<unsigned>(q) & 0xffU) << (8 * k);
+            sum += q;
+        }
+        words[i] = w;
+    }
+#pragma unroll
+    for (int m = L / 2; m > 0; m >>= 1) sum += __shfl_xor_sync(0xffffffffU, sum, m);
+    qsum  = sum;
+    scale = amax / 127.0F;
+}
+
 template <class C, class S, int NT, Stage St, bool kPre = false>
 __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     static_assert(St != Stage::Router, "the router runs on the register MMA");
@@ -289,7 +350,54 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
                        : per_slot          ? job / a.slot_top_k
                                            : a.packed_token[col0 + n];
     }
-    for (int task = tid; !kPre && !skipq && task < NT * blocks; task += S::kThreads) {
+    // LAB 16: the block's quantize spread over L lanes when the CTA has the threads.
+    const auto spread = [&]<int L>() {
+        const int task  = tid / L;
+        const int j     = tid & (L - 1);
+        const int n     = task / blocks;
+        const int b     = task - n * blocks;
+        const bool here = task < NT * blocks;
+        const bool live = here && n < count;
+        int src         = col0 + (live ? n : 0);
+        if constexpr (kFirst) {
+            if (live) src = per_slot ? job / a.slot_top_k : a.packed_token[src];
+        }
+        unsigned w[8 / L] = {};
+        float scale       = 0.0F;
+        int qsum          = 0;
+        r8_quantize_part<L>(x + static_cast<std::int64_t>(src) * a.ldx + b * 32, live, j, w, scale,
+                            qsum);
+        if (here) {
+            auto* words = reinterpret_cast<unsigned*>(x_lo + task);
+            auto* high  = reinterpret_cast<unsigned*>(x_hi + task);
+#pragma unroll
+            for (int i = 0; i < 8 / L; ++i) {
+                const int k                      = j * (8 / L) + i;
+                (k < 4 ? words[k] : high[k - 4]) = w[i];
+            }
+            if (j == 0) {
+                x_scale[task] = scale;
+                if constexpr (C::kMin) x_sum[task] = scale * static_cast<float>(qsum);
+            }
+        }
+    };
+    bool spread_done = false;
+    if constexpr (!kPre) {
+        const int tasks = NT * blocks;
+        if ((a.lab_hack & 16) != 0 && !skipq) {
+            spread_done = true;
+            if (tasks * 8 <= S::kThreads)
+                spread.template operator()<8>();
+            else if (tasks * 4 <= S::kThreads)
+                spread.template operator()<4>();
+            else if (tasks * 2 <= S::kThreads)
+                spread.template operator()<2>();
+            else
+                spread_done = false;
+        }
+    }
+    for (int task = tid; !kPre && !skipq && !spread_done && task < NT * blocks;
+         task += S::kThreads) {
         const int n = task / blocks;
         const int b = task - n * blocks;
         unsigned words[8] = {};
