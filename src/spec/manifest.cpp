@@ -528,7 +528,7 @@ const Json* own_class_published(const Json& profiles, const GpuKey& gpu, std::st
 // sibling quantization's tune, mostly on another card, or the group's prior) speaks only for the
 // drafters it measured: where the profile published for this GPU's own class (measured with this
 // model on this card's class) drafts with a drafter the pair measured nothing of (the RTX 5070 Ti
-// sibling of the Qwen3.8-27B GGUF tuned MTP alone, its DFlash2 out of memory), that profile is
+// sibling of the Qwen3.8-27B GGUF tuned MTP alone, its DFlash2 untested), that profile is
 // served, and the pair's own kinds stay weighed beside it (resolve_other_kinds). `repo` and
 // `quant`: the hub repository and quantization served (a profile of other weights never
 // replaces a pair, own_class_published). At one stream
