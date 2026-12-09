@@ -12,6 +12,7 @@
 #include "ops/route_pins.h"
 
 #include <charconv>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -19,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace ninferno::ops::detail::generic {
 
@@ -124,6 +126,38 @@ std::optional<RouteAnswer> volta_tiled(const Ask& ask, const Problem& problem,
 // route, the automatic choice of that band, so an A/B can pin vec or
 // R8 against it.
 std::optional<RouteAnswer> route_pin(const Ask& ask, const Problem& problem, const Weight& weight) {
+    // kdial lab A/B (#1479, never merged): KD_VEC_T1=fmt[,fmt] puts T = 1 calls of those formats
+    // (route-table names, qtype_name) on ggml's vector kernel ahead of the analyzer.
+    if (ask.tokens == 1 && !ask.prefill()) {
+        static const std::string kd_vec_t1 = [] {
+            const char* e = std::getenv("KD_VEC_T1");
+            return std::string(e != nullptr ? e : "");
+        }();
+        if (!kd_vec_t1.empty() && vec_call(weight, problem.policy, 1)) {
+            const std::string name = std::string(",") + qtype_name(problem.qtype) + ",";
+            if ((std::string(",") + kd_vec_t1 + ",").find(name) != std::string::npos) {
+                return by_pin(Route{Family::GgmlVec, 0}, "route-pin");
+            }
+        }
+        // KD_A16_T1=fmt[,fmt]: the analyzer's best register-MMA (A16) route for T = 1 calls of those
+        // formats, ahead of its R8 pick.
+        static const std::string kd_a16_t1 = [] {
+            const char* e = std::getenv("KD_A16_T1");
+            return std::string(e != nullptr ? e : "");
+        }();
+        if (!kd_a16_t1.empty()) {
+            const std::string name = std::string(",") + qtype_name(problem.qtype) + ",";
+            if ((std::string(",") + kd_a16_t1 + ",").find(name) != std::string::npos) {
+                std::vector<Route> rmma;
+                for (const Route r : route_analyzer::device_routes(problem, 1)) {
+                    if (r.family == Family::RegisterMma) rmma.push_back(r);
+                }
+                if (const auto r = analyzer_walk(rmma, ask, problem, weight)) {
+                    return by_pin(*r, "route-pin");
+                }
+            }
+        }
+    }
     if (const auto r = pinned_route(problem, weight, ask.tokens, ask.prefill())) {
         return by_pin(*r, "route-pin");
     }
