@@ -250,6 +250,16 @@ set_tests_properties(
   ninferno_qwen3_5_warmup_record_real_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+# EngineOptions::plan_gate on NINFERNO_TEST_ARTIFACT (#1480): the gate sees the dry run's plan before
+# the warm-up, a declined plan leaves nothing behind, the built memory reads as the plan.
+ninferno_add_test(ninferno_qwen3_5_plan_gate_real_test LABELS real gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_plan_gate_real.cpp"
+  LIBRARIES ninferno_engine)
+
+set_tests_properties(
+  ninferno_qwen3_5_plan_gate_real_test
+  PROPERTIES SKIP_RETURN_CODE 77)
+
 # Determinism contracts (solo, sampling parameters, batch composition, A->B->A with the prefix
 # cache, process restarts) on NINFERNO_TEST_ARTIFACT; skipped without it.
 ninferno_add_test(ninferno_qwen3_5_determinism_real_test LABELS real gpu slow

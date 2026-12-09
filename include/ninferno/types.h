@@ -346,6 +346,9 @@ enum class StartupStatus : std::uint8_t {
     Progress,
     Complete,
     Failed,
+    // The caller's EngineOptions::plan_gate declined the plan: the phases left open end here, the
+    // construction stopped before its kernel warm-up (not a refusal).
+    Declined,
 };
 
 enum class StartupProgressUnit : std::uint8_t {
@@ -473,6 +476,15 @@ struct MaintainerOptions {
 // the host cannot pin it, gathered on the host a step).
 enum class HostTablePlacement : std::uint8_t { Auto, Device, Host };
 
+struct PlanSummary;
+
+// Called once the free memory picked the plan's rung, before the kernel warm-up (and the Program):
+// true builds on; false stops the construction there with PlanDeclined, which leaves nothing
+// allocated behind (as a CapacityError does). A caller that weighs several options against each
+// other (ninferno-serve's --spec auto: a drafter's pool against plain decode's) reads each plan
+// this way and builds once, warming up only the one it serves (#1480).
+using PlanGate = std::function<bool(const PlanSummary& plan)>;
+
 struct EngineOptions {
     std::filesystem::path artifact_path;
     std::filesystem::path chat_template_path;
@@ -552,6 +564,9 @@ struct EngineOptions {
     DecodePacingOptions pacing;
     MaintainerOptions maintainer;
     StartupObserver startup_observer;
+    // Empty: every plan the free memory picks is built. For the construction only: the Engine
+    // drops it (Engine::options() reports it empty).
+    PlanGate plan_gate;
 };
 
 enum class SamplingMode : std::uint8_t {
@@ -1158,6 +1173,13 @@ enum class RequestErrorKind : std::uint8_t {
 class CapacityError final : public std::invalid_argument {
 public:
     explicit CapacityError(const std::string& message) : std::invalid_argument(message) {}
+};
+
+// EngineOptions::plan_gate declined the plan the free memory picked: the construction stopped
+// before its kernel warm-up and left nothing allocated behind.
+class PlanDeclined final : public std::runtime_error {
+public:
+    explicit PlanDeclined(const std::string& message) : std::runtime_error(message) {}
 };
 
 class RequestError final : public std::invalid_argument {

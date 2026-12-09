@@ -16,6 +16,7 @@ add_library(ninferno_serve STATIC
   anthropic_messages_http.cpp
   openai_responses_store.cpp
   translate.cpp
+  auto_pool.cpp
   generation_service.cpp
   request_events.cpp
   operational_log.cpp
