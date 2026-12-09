@@ -417,6 +417,9 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
                         v[8 * i + 2 * j + 1] = __uint_as_float(u[j] & 0xffff0000U);
                     }
                 }
+            } else if ((a.lab_hack & 64) != 0) {
+#pragma unroll
+                for (int i = 0; i < 32; ++i) v[i] = static_cast<float>((i * 7 + b) % 13) - 6.0F;
             } else {
                 generic::w4a8_load_block(x + static_cast<std::int64_t>(src) * a.ldx + b * 32, v);
             }
@@ -428,7 +431,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
         if constexpr (C::kMin) x_sum[task] = scale * static_cast<float>(qsum);
     }
     if constexpr (!kPre) {
-        if (!skipq) __syncthreads();
+        if (!skipq && (a.lab_hack & 32) == 0) __syncthreads();
     }
 
     float acc[kSets][kRows][NT];
