@@ -58,6 +58,9 @@ constexpr Geometry kGeometries[] = {
     {"26B-full", 512, 16, 2, 0},
     {"31B-sliding", 256, 32, 16, 1024},
     {"31B-full", 512, 32, 4, 0},
+    // Gemma 4 12B: its sliding layers are 26B-sliding's geometry; the full layer has one KV head
+    // (group 16).
+    {"12B-full", 512, 16, 1, 0},
     {"26B-draft-sliding", 128, 32, 8, 2048},
     {"26B-draft-full", 128, 32, 8, 0},
     {"31B-draft-sliding", 128, 64, 8, 2048},
@@ -97,15 +100,15 @@ struct Options {
 bool g_fp8 = false;
 
 [[noreturn]] void usage(const char* message) {
-    std::fprintf(
-        stderr,
-        "error: %s\nusage: ninferno_gemma4_attention_bench [--mode decode|prefill|all] "
-        "[--geometry 26B-sliding|26B-full|31B-sliding|31B-full|26B-draft-sliding|"
-        "26B-draft-full|31B-draft-sliding|31B-draft-full|oss-sliding|oss-full] [--mask "
-        "causal|block|both] "
-        "[--decode-tokens 1,4] [--contexts 1024,...] [--prefill-tokens 512,...] "
-        "[--bases 0,3000] [--slices auto|narrow|wide] [--kv bf16|fp8] [--envelope N] [--warmup N] [--rounds N]\n",
-        message);
+    std::fprintf(stderr,
+                 "error: %s\nusage: ninferno_gemma4_attention_bench [--mode decode|prefill|all] "
+                 "[--geometry 26B-sliding|26B-full|31B-sliding|31B-full|12B-full|26B-draft-sliding|"
+                 "26B-draft-full|31B-draft-sliding|31B-draft-full|oss-sliding|oss-full] [--mask "
+                 "causal|block|both] "
+                 "[--decode-tokens 1,4] [--contexts 1024,...] [--prefill-tokens 512,...] "
+                 "[--bases 0,3000] [--slices auto|narrow|wide] [--kv bf16|fp8] [--envelope N] "
+                 "[--warmup N] [--rounds N]\n",
+                 message);
     std::exit(2);
 }
 

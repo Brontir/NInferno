@@ -2702,9 +2702,15 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         return out.by_worth && std::find(out.kv_not_decided.begin(), out.kv_not_decided.end(),
                                          kv) == out.kv_not_decided.end();
     };
+    // Raised when the profile's own drafter holds no context at all (below): 1, the other
+    // drafters measured at these streams are eligible; 2, every other drafter, as the start's fit
+    // fallbacks serve one that fits. Never plain decode for it: speculation stays the default.
+    int widened         = 0;
     const auto eligible = [&](const Scored& s) {
         const bool chunk_ok   = out.chunk_by_speed || s.candidate.chunk == default_chunk;
-        const bool drafter_ok = s.candidate.drafter == default_drafter ||
+        const bool wide       = s.candidate.drafter != 0 &&
+                          (widened >= 2 || (widened == 1 && weighable(s.candidate.drafter)));
+        const bool drafter_ok = wide || s.candidate.drafter == default_drafter ||
                                 (out.drafter_by_worth && weighable(s.candidate.drafter));
         return chunk_ok && drafter_ok &&
                (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv) &&
@@ -2725,67 +2731,81 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     bool resolved         = false;
     std::size_t anchor    = 0;
     Task priced           = task;
-    for (const std::uint32_t context : task.contexts) {
-        Task at     = task;
-        at.contexts = {context};
-        if (at.long_prompt() != priced.long_prompt()) {
-            for (Scored& s : out.scored) {
-                s = score(model, reference_model, card, ref, quant, s.candidate, at, own_context);
+    const auto settle     = [&] {
+        for (const std::uint32_t context : task.contexts) {
+            Task at     = task;
+            at.contexts = {context};
+            if (at.long_prompt() != priced.long_prompt()) {
+                for (Scored& s : out.scored) {
+                    s = score(model, reference_model, card, ref, quant, s.candidate, at,
+                                  own_context);
+                }
+                priced = at;
             }
-            priced = at;
-        }
-        std::vector<std::size_t> holding;
-        for (std::size_t i = 0; i < out.scored.size(); ++i) {
-            const Scored& s = out.scored[i];
-            if (!eligible(s) || !held_of(s).holds(context)) { continue; }
-            holding.push_back(i);
-            if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
-        }
-        // Among the drafters that beat plain decode here by worth (its memory priced), the one
-        // the load price ranks first (ModelFacts::drafter_load_price, DECISIONS 115): the worth
-        // prices a drafter at the task's streams alone, the server runs every load up to them.
-        if (chosen && out.drafter_by_worth && out.scored[*chosen].candidate.drafter != 0 &&
-            model.drafter_load_price.size() == model.drafters.size()) {
-            std::optional<std::size_t> plain_best;
-            std::vector<std::optional<std::size_t>> best_of(model.drafters.size() + 1);
-            for (const std::size_t i : holding) {
-                auto& best = best_of[out.scored[i].candidate.drafter];
-                if (!best || better(out.scored[i], i, out.scored[*best], *best)) { best = i; }
+            std::vector<std::size_t> holding;
+            for (std::size_t i = 0; i < out.scored.size(); ++i) {
+                const Scored& s = out.scored[i];
+                if (!eligible(s) || !held_of(s).holds(context)) { continue; }
+                holding.push_back(i);
+                if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
             }
-            plain_best       = best_of[0];
-            std::size_t pick = out.scored[*chosen].candidate.drafter;
-            for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
-                const bool beats_plain =
-                    best_of[d] && (!plain_best || better(out.scored[*best_of[d]], *best_of[d],
-                                                         out.scored[*plain_best], *plain_best));
-                if (beats_plain &&
-                    model.drafter_load_price[d - 1] > model.drafter_load_price[pick - 1]) {
-                    pick = d;
+            // Among the drafters that beat plain decode here by worth (its memory priced), the one
+            // the load price ranks first (ModelFacts::drafter_load_price, DECISIONS 117): the worth
+            // prices a drafter at the task's streams alone, the server runs every load up to them.
+            if (chosen && out.drafter_by_worth && out.scored[*chosen].candidate.drafter != 0 &&
+                model.drafter_load_price.size() == model.drafters.size()) {
+                std::optional<std::size_t> plain_best;
+                std::vector<std::optional<std::size_t>> best_of(model.drafters.size() + 1);
+                for (const std::size_t i : holding) {
+                    auto& best = best_of[out.scored[i].candidate.drafter];
+                    if (!best || better(out.scored[i], i, out.scored[*best], *best)) { best = i; }
+                }
+                plain_best       = best_of[0];
+                std::size_t pick = out.scored[*chosen].candidate.drafter;
+                for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+                    const bool beats_plain =
+                        best_of[d] && (!plain_best || better(out.scored[*best_of[d]], *best_of[d],
+                                                             out.scored[*plain_best], *plain_best));
+                    if (beats_plain &&
+                        model.drafter_load_price[d - 1] > model.drafter_load_price[pick - 1]) {
+                        pick = d;
+                    }
+                }
+                for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+                    if (d != pick && best_of[d]) { out.drafter_by_load_out.push_back(d); }
+                }
+                if (pick != out.scored[*chosen].candidate.drafter) {
+                    chosen = best_of[pick];
+                    std::erase_if(holding, [&](std::size_t i) {
+                        const std::size_t d = out.scored[i].candidate.drafter;
+                        return d != 0 && d != pick;
+                    });
                 }
             }
-            for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
-                if (d != pick && best_of[d]) { out.drafter_by_load_out.push_back(d); }
-            }
-            if (pick != out.scored[*chosen].candidate.drafter) {
-                chosen = best_of[pick];
-                std::erase_if(holding, [&](std::size_t i) {
-                    const std::size_t d = out.scored[i].candidate.drafter;
-                    return d != 0 && d != pick;
-                });
+            if (chosen) {
+                const std::size_t best = *chosen;
+                chosen   = resolve_within_resolution(out.scored, holding, best, bands);
+                resolved = *chosen != best;
+                anchor   = best;
+                settled  = context;
+                for (const std::size_t i : holding) {
+                    out.scored[i].weighed_at = resolution_width(
+                        resolution_for(bands, widest(out.scored[best].decision_basis,
+                                                         out.scored[i].decision_basis)));
+                }
+                break;
             }
         }
-        if (chosen) {
-            const std::size_t best = *chosen;
-            chosen                 = resolve_within_resolution(out.scored, holding, best, bands);
-            resolved = *chosen != best;
-            anchor   = best;
-            settled  = context;
-            for (const std::size_t i : holding) {
-                out.scored[i].weighed_at = resolution_width(resolution_for(
-                    bands, widest(out.scored[best].decision_basis, out.scored[i].decision_basis)));
-            }
-            break;
-        }
+    };
+    settle();
+    // The profile's own drafter holds no context (a measured DFlash2 profile whose drafter leaves
+    // too little memory for the asked streams, #1508) and the worth does not weigh the drafters:
+    // the choice is not left without a candidate; it takes the best that holds one, a drafter
+    // measured at these streams before one never measured.
+    for (const int step : {1, 2}) {
+        if (chosen || pins.drafter || out.drafter_by_worth || default_drafter == 0) { break; }
+        widened = step;
+        settle();
     }
     const Resolution& band =
         resolution_for(bands, chosen ? out.scored[anchor].decision_basis : SpeedBasis::Own);

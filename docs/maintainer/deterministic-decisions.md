@@ -337,7 +337,12 @@ the poorest plan admitted with the class reserve kept: the context F (or the pin
 Host tier, none with one. From the top:
 
 1. **top:** N tokens for every lane, a pool of C whole contexts, two cached states per lane, the
-   configured chunk;
+   configured chunk; at C = 1 an MoE's automatic chunk starts at its widest (`plan_widest_chunk`,
+   #1483: the narrowest power of two from 1024 at which each routed expert takes 128 tokens, at
+   most 4096; a dense model's prefill does not grow past 1024, so it keeps it) and halves down to
+   the configured one before any other axis steps: the width is prefill speed alone, worth less
+   than the context, the pool, the cached states and the drafter (at C > 1 a wider call would also
+   stall the other lanes' decode longer);
 2. **extra states:** the second cached state of each lane gives way, one at a time, down to one per
    lane, min(C, default) (an agent's turn closure goes before any KV);
 3. **pool:** the pool steps down by g from C contexts to one;
@@ -408,7 +413,7 @@ allowance and a margin:
 | Weights | not in the need: the free memory is read after the target's and a separate drafter's weights are uploaded, and the plan reports their sum | the family load |
 | Base margin | 32 MiB (`--kv-auto-headroom-mib`), 0 with an explicit `--kv-capacity` | option |
 | Class reserve | under WDDM (native Windows, WSL 2) an 8th of the VRAM class, at most 4 GiB, on a card driving the display, a 32nd, at most 1 GiB, headless; an 8th, at least 4 GiB, on a GPU sharing the host's memory; else 0. The VRAM class is the total memory rounded down to 256 MiB | driver model, display, integrated: discrete facts |
-| Warm-up allowance | 64 MiB (kernel code and the per-thread stack, measured at 6-40 MiB on an RTX 5080), 0 when nothing is automatic | declared |
+| Warm-up allowance | 64 MiB (kernel code and the per-thread stack, measured at 6-40 MiB on an RTX 5080), 0 when nothing is automatic; on a rung whose warm-up record lets the start skip the width loop, the larger of that and what a cold process's loop left once its probe was gone (112 MiB on an RTX 4070 Ti SUPER, Qwen3.5-9B-MTP auto; 158 MiB with mtp:4; 220 MiB for Qwen3.6-35B-A3B with dflash:3), so the start that skips the loop serves the rung the loop would have left it (#1484) | declared; the record's cold measurement (`src/runtime/engine/warmup_cache.h`), read the same by the selection, the warm-up and `ninferno-serve --plan`; `--plan --no-load` keeps the declared allowance |
 
 - The class reserve covers what Windows will add beyond what the free memory shows. Under WDDM
   `cudaMemGetInfo` may not see the desktop's use at all (the driver pages the card's memory), so

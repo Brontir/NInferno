@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
+#include <vector>
 
 namespace ninferno::models::qwen3_5::detail {
 
@@ -65,6 +67,76 @@ workspace_inputs(const Config& config, std::int32_t public_tokens,
 // calls this inside ops::ScopedInvariantRoutes, Qwen35Execution::workspace_plan).
 [[nodiscard]] WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs,
                                                  const SequencePlanImpl& plan);
+
+// The members of a SequencePlanImpl that build_workspace_plan and prepared_workspace_plan read,
+// directly or through speculative_round_batches and speculative_round_window: two plans equal here
+// lay out the same arenas over the same inputs, under the same device class and route profile.
+// The plan without the weights memoizes its rungs' arenas by it (#1505,
+// runtime/engine/plan_workspace.cpp). A planner that reads another member of the plan adds it here
+// (workspace_plan_key names every member, so a member added to SequencePlanImpl does not compile
+// until it is placed); the test of the workspace inputs changes every member left out and checks
+// the arenas do not move.
+struct WorkspacePlanKey {
+    std::uint32_t capacity        = 0;
+    std::uint32_t max_concurrency = 0;
+    std::uint32_t prefill_chunk   = 0;
+    std::uint32_t draft_window    = 0;
+    std::vector<std::uint32_t> launch_windows;
+    std::vector<std::uint32_t> launch_window_batches;
+    std::uint32_t speculative_batch_limit  = 0;
+    SpeculativeBackend speculative_backend = SpeculativeBackend::None;
+    KvCacheStorage kv_storage              = KvCacheStorage::BFloat16;
+    ProposalHead proposal_head             = ProposalHead::Full;
+    models::LoadOptions features;
+    bool causal_scoring               = false;
+    std::int32_t multiprocessor_count = 0;
+
+    bool operator==(const WorkspacePlanKey&) const = default;
+};
+
+[[nodiscard]] WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan);
+
+// The answers of the Op capacity queries build_workspace_plan asks of one start's forms (#1505):
+// the layers repeat the same forms' queries over the same token intervals, and the plan without
+// the weights lays out the same forms at many rungs. A query is keyed by which one it is, the form
+// object it reads (an address inside the forms, which must outlive the memo and stay unchanged),
+// its integer arguments and the route profile of the call (ops::prefill_routes_active,
+// ops::round_lanes). What else the queries read (the device class, the invariant route profile,
+// the start's text config, the process's route tables and pins) must be the same for every build
+// that uses one memo: the caller keeps one memo per start and board (runtime/engine/
+// plan_workspace.cpp). Installed on this thread by ScopedCapacityMemo; none outside it, as at a
+// start.
+struct CapacityQuery {
+    int site             = 0;
+    const void* form     = nullptr;
+    std::int32_t args[4] = {};
+    bool prefill_routes  = false;
+    int round_lanes      = 0;
+
+    bool operator==(const CapacityQuery&) const = default;
+};
+
+// The key of one capacity query asked now on this thread: `site` and `form`, the integer
+// arguments, and this thread's route profile (ops::prefill_routes_active, ops::round_lanes).
+[[nodiscard]] CapacityQuery capacity_query(int site, const void* form, std::int32_t a,
+                                           std::int32_t b, std::int32_t c);
+
+struct CapacityQueryHash {
+    [[nodiscard]] std::size_t operator()(const CapacityQuery& q) const noexcept;
+};
+
+using CapacityMemo = std::unordered_map<CapacityQuery, std::size_t, CapacityQueryHash>;
+
+class ScopedCapacityMemo {
+public:
+    explicit ScopedCapacityMemo(CapacityMemo& memo) noexcept;
+    ~ScopedCapacityMemo();
+    ScopedCapacityMemo(const ScopedCapacityMemo&)            = delete;
+    ScopedCapacityMemo& operator=(const ScopedCapacityMemo&) = delete;
+
+private:
+    CapacityMemo* previous_;
+};
 
 // Qwen4's arena terms that read no weight, laid out as build_workspace_plan lays them out (the same
 // functions: #1386), over a Qwen4 text config's geometry alone (its residual width, the

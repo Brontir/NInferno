@@ -430,6 +430,13 @@ int main(int argc, char** argv) {
         if (options.kv_cache) {
             ninferno::product::refuse_unrun_kv_at_start(options.artifact_path, *options.kv_cache);
         }
+        // An explicit --spec the model does not run (its family's backends and depths, the
+        // proposal head --lm-head-draft names): refused the same way (product::spec_refusal).
+        if (!options.speculation_from_profile &&
+            options.speculative.backend != ninferno::SpeculativeBackend::None) {
+            ninferno::product::refuse_unrun_spec_at_start(options.artifact_path,
+                                                          options.speculative);
+        }
         // The axes the user left to the engine (--kv-dtype auto, no --activations, no
         // --state-dtype): the configuration choice for this artifact on this GPU
         // (product/choice/choice.h through serve/plan_offline.h).
@@ -439,7 +446,11 @@ int main(int argc, char** argv) {
             if (axes->activations) { options.activations = *axes->activations; }
             if (axes->state) { options.recurrent_state = axes->state; }
             if (axes->ring) { options.sliding_kv_cache = *axes->ring; }
-            if (axes->chunk) { options.prefill_chunk = *axes->chunk; } // the widest; not explicit
+            if (axes->chunk) { // the widest; not explicit (product::apply_start_axes)
+                options.prefill_chunk = *axes->chunk;
+                // Decided by the choice: no wider automatic rung (#1483).
+                options.prefill_chunk_by_choice = axes->chunk_by_speed;
+            }
             // The drafter the choice weighed for --spec auto: plain decode, or the profile chosen
             // again for its mode.
             if (axes->drafter && options.speculation_from_profile) {
@@ -504,6 +515,7 @@ int main(int argc, char** argv) {
             !warning.empty()) {
             logger->warn("{}", warning);
         }
+        logger->info("{}", ninferno::serve::remote_media_notice(options));
         // A newer release, said once in the log; off the serving path (a dead network costs
         // nothing but this thread's few seconds).
         std::thread([logger] {

@@ -77,6 +77,86 @@ ninferno::PromptInput prompt(const GenerationRequest& request) {
     });
 }
 
+// --remote-media at the protocol boundary: every media part of a parsed request reaches the
+// acquirer through require_remote_media_allowed, as GenerationService acquires it. "passed" when
+// the gate lets the part through (the acquirer is reached), else the ApiError's code (its status
+// and message checked here too).
+struct GatePassed {};
+
+std::string media_gate(const GenerationRequest& request, const ServeOptions& server) {
+    try {
+        (void)to_prompt_input(request, resolve_prompt_semantics(request, server),
+                              [&](const ContentPart& part) -> ninferno::OwnedMedia {
+                                  require_remote_media_allowed(part, server);
+                                  throw GatePassed{};
+                              });
+    } catch (const GatePassed&) { return "passed"; } catch (const ApiException& exception) {
+        const ApiError& error = exception.error();
+        const bool says_how   = error.status == 400 &&
+                              error.message.find("data: URI") != std::string::npos &&
+                              error.message.find("--remote-media on") != std::string::npos;
+        return error.code + (says_how ? "" : " (without status 400 or the way out)");
+    }
+    return "no media acquired";
+}
+
+// The servers the gate is judged on: off; auto beyond loopback; auto on loopback; on beyond it.
+struct GateServers {
+    ServeOptions off, open_auto, local_auto, open_on;
+
+    GateServers() {
+        off.remote_media     = RemoteMedia::Off;
+        open_auto.host       = "0.0.0.0";
+        open_on.host         = "0.0.0.0";
+        open_on.remote_media = RemoteMedia::On;
+    }
+};
+
+// A URL part: refused with off and with auto beyond loopback, fetched with auto on loopback and
+// with on. An inline part: accepted by every server.
+int check_gate(const GenerationRequest& remote, const GenerationRequest& inline_part,
+               const std::string& what) {
+    const GateServers s;
+    int failures = 0;
+    failures += check(media_gate(remote, s.off) == "remote_media_disabled",
+                      what + " URL with --remote-media off: " + media_gate(remote, s.off));
+    failures += check(media_gate(remote, s.open_auto) == "remote_media_disabled",
+                      what + " URL with auto beyond loopback: " + media_gate(remote, s.open_auto));
+    failures += check(media_gate(remote, s.local_auto) == "passed" &&
+                          media_gate(remote, s.open_on) == "passed",
+                      what + " URL refused with auto on loopback or with on");
+    for (const ServeOptions* server : {&s.off, &s.open_auto, &s.local_auto, &s.open_on}) {
+        failures += check(media_gate(inline_part, *server) == "passed",
+                          what + " inline data: refused: " + media_gate(inline_part, *server));
+    }
+    return failures;
+}
+
+int test_remote_media_gate() {
+    const auto message = [](Json block) {
+        Json body                      = base_request();
+        body["messages"][0]["content"] = Json::array({std::move(block)});
+        return parse(body).generation;
+    };
+    int failures = 0;
+    failures += check_gate(
+        message(Json{{"type", "image"},
+                     {"source", Json{{"type", "url"}, {"url", "https://example.test/a.png"}}}}),
+        message(Json{
+            {"type", "image"},
+            {"source", Json{{"type", "base64"}, {"media_type", "image/png"}, {"data", "AA=="}}}}),
+        "Messages image");
+    failures += check_gate(
+        message(Json{{"type", "document"},
+                     {"source", Json{{"type", "url"}, {"url", "https://example.test/a.pdf"}}}}),
+        message(
+            Json{{"type", "document"},
+                 {"source",
+                  Json{{"type", "base64"}, {"media_type", "application/pdf"}, {"data", "JVBE"}}}}),
+        "Messages PDF document");
+    return failures;
+}
+
 Json parse_event(const std::string& value) {
     const std::size_t newline = value.find('\n');
     if (!value.starts_with("event: ") || newline == std::string::npos || !value.ends_with("\n\n")) {
@@ -1287,6 +1367,7 @@ int main() {
     failures += test_hidden_thinking_round_trip();
     failures += test_converter_block_sequence();
     failures += test_tool_result_image_and_redacted_thinking();
+    failures += test_remote_media_gate();
     if (failures != 0) {
         std::cerr << failures << " Anthropic adapter checks failed\n";
         return 1;

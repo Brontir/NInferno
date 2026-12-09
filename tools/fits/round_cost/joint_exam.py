@@ -67,7 +67,7 @@ SWEEPS = [
     ("l4070s", "0x2705", Q9, "q9b", "pr1471_l4070s.txt", "l4070s_"),
     ("l2080", "0x1E07", Q9, "q9b", "pr1471_l2080.txt", "l2080_lx_pr1471_"),
     ("l4070", "0x2782", Q4, "q4iq1", "pr1471q4_l4070.txt", "l4070_lx_pr1471q4_"),
-    # Step 2 of #1471, the joint verify past 8 rows (DECISIONS 117): the RC's DFlash sweeps (dflash:3,
+    # Step 2 of #1471, the joint verify past 8 rows (DECISIONS 119): the RC's DFlash sweeps (dflash:3,
     # 5, 7 at C 1-4, 6, 8) and the branch sweeps of 08.12 (C 1, 2, 4, 8, or 1-4, 6, 8): the RTX 5090's
     # and 5070 Ti's MTP (mtp:2, 3 and 5), the RTX 3090's and 4070 Ti SUPER's DFlash (dflash:3 and 7;
     # the SUPER's dflash:1 too). No logs: the rates alone (the DFlash logs count drafts otherwise than

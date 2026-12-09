@@ -27,7 +27,7 @@
 // estimate is made conservative and says so (round_cost_estimate): the lab card's own measurement
 // of the pair, where it found rounds dearer than their bytes (Gemma 4's verify, Nemotron's MTP,
 // Q8_0 targets, gpt-oss: +10-25 %), scales the estimate up, never down, unless those rounds are a
-// stale engine's (spec::stale_rounds, DECISIONS 116: their kernels a round fall with the depth;
+// stale engine's (spec::stale_rounds, DECISIONS 118: their kernels a round fall with the depth;
 // they are the facts' exam then, on the lab card itself too); rounds of more than
 // kPortableDepth drafts (from 12 rows verify kernels change tiles: up to +60 %) are not estimated
 // away from the lab card at all.
@@ -265,7 +265,7 @@ struct CardRates {
 // load. With the card's `generation` (CardRates::generation), from two streams on, the weights'
 // bytes at the share of the DRAM rate that many rows reach on the plain decode law's routes
 // (product/choice kRowsEta, the law choice::speed_of prices plain decode by) where that is dearer
-// than the facts' pass of those rows (DECISIONS 116, #1471: one share at every row count put a
+// than the facts' pass of those rows (DECISIONS 118, #1471: one share at every row count put a
 // step of two requests 1.03-1.05 one-request steps where the stands measure 1.05-1.12, the
 // joint verify's R_1 / R_C at two streams 3-11 % low on every card); without one, the facts'
 // pass of those rows (one share at any rows, as round_cost).

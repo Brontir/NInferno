@@ -41,7 +41,7 @@ nearest sibling by bits per weight predicts a new quant within 0-4 % (Q4_K_S, Q5
 families the error is -7..+4 %, mostly on the low side. Rule: between "own pair" and "group" sits the sibling
 pair: same repository and commit, same bit class (< 4 / >= 4 bits), nearest bits per weight, measured with
 the same drafter version. A sibling counts only from the same commit, since another commit may hold other
-weights. (Since DECISIONS 116: the same commit first, else the repository's other commits, the one measured
+weights. (Since DECISIONS 118: the same commit first, else the repository's other commits, the one measured
 last; a commit changes the repository's files, not its model.)
 
 ## 49. Unmeasured is not plain: the group's gain at a fine-tune's acceptance (26.10)
@@ -3939,11 +3939,101 @@ fits each stream's 32,768 by its tensors, the better tier, where it decodes plai
 that drafts there (UD-IQ3_XXS) is below the quality floor, another tier.
 
 **Not changed.** One stream at an automatic context: a row's plan takes the longest context,
-which may leave its drafter out (#1428); the rule then reads it as plain. #1416 / #1429 / #1389
+which may leave its drafter out (#1428); the rule then reads it as plain. (Superseded for a
+measured profile by 114: a one-stream start attaches the drafter its class's profile measured on
+these weights, and says what that costs the automatic context.) #1416 / #1429 / #1389
 make speculation unknown on many large quantizations; fixed there, the largest drafts itself and
 this rule leaves it in place.
 
-## 114. Plain decode against a drafter at the same context: priced at every load, on any rung (#1389, #1459, 08.12, plan matrix; oracle pending)
+## 114. A pair gives way to the profile measured on these very weights, at one stream; the drafter's context cost is said (#1508, 09.12, measured)
+
+**Question.** A GGUF hub start resolves its speculation through the lab's pairs first. For
+`unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL` the pair is preliminary: the RTX 5070 Ti tune of
+the UD-Q4_K_S sibling (MTP only, its DFlash2 untested) or the `qwen3_5 + mtp` group prior. The
+lab measured exactly this repository and quantization with DFlash2 on the 5090, 4090 and 3090
+(the registry's gb202, ad102 and ga102 profiles), yet those served only as another kind for the
+configuration choice to weigh, and on the 3090 the start served the sibling's MTP without the
+drafter. Which measurement should a start serve, and what may the drafter cost?
+
+**Rule** (`spec::gives_way`, `own_class_published`, `published_measured_here`). At one stream
+(`GpuKey::streams` <= 1, from `--max-concurrency`), a sibling's or the group's choice gives way to
+the profile published for one of the card's own class keys measured on the served repository's
+very quantization (its `quant` and `measured_repo`, else an `applies_to` naming that repository
+alone) when that profile drafts with a drafter the pair measured nothing of; its drafters must
+be available. That very profile is served (never selected again over the whole chain), and the
+pair's own kinds stay weighed beside it. The target's own pair, a sibling that measured the same
+drafter, another quantization's profile, a fine-tune's base model's and every start of several
+streams keep master's resolution. At one stream a start never downloads nor attaches a drafter
+the served speculation does not run: where the resolved profile drafts with it, it does not fit
+at the planned context (DFlash2 with the 27B UD-IQ4_XS on 16 GB) and a start without it serves
+the same configuration, it is left out, and without it the profile measured on these weights
+serves its measured fit fallback (mtp:3, 125.8 tok/s on the RTX 5080), not the group's prior.
+Where a start without it serves another configuration (a choice reached only with it, as #1462,
+or ad103's non-thinking mtp:3+head of a profile whose thinking choice drafts with DFlash2), it is
+attached. Where attaching the drafter shrinks the automatic context, the
+plan and the start say so: `drafters | automatic context W with the drafter (N without)`, and
+`start_drafters_context` in `--plan --json`.
+
+**Measured** (ABBA, C = 1, 12 chat prompts x 256 tokens, greedy, manifest set aside per arm):
+RTX 3090 dflash2:7 105.2 tok/s against the sibling's mtp:5 99.2 (+6.0 %), automatic context
+131072 with the drafter (162752 without); RTX 5090 209.8 against 202.1 (+3.8 %); RTX 4090 (its
+profile: dflash2:11 thinking, dflash2:7 without, run per request) 132.4 against 120.5 with
+thinking on (+9.9 %; 28.6 ms a round at depth 11 against 26.3, 4.01 tokens a round against 3.33)
+and 132.8 against 120.7 with it off (+10.0 %), master c63aafff0's start serving the sibling's
+mtp:5 without the drafter. The 4090's automatic context, 65536, is depth 11's (81344 without
+the drafter; dflash2:7 planned 68416). Under load the pair's load-bounded MTP
+measured faster (RTX 3090, the rule at every concurrency: -7.3 % at C = 2, -12.8 % at C = 8), so
+the rule stops at one stream: a load table bounds one drafter's depth and cannot switch kinds.
+
+**Context.** The drafter's weights and its state take memory the KV pool had. On the RTX 3090 a
+one-stream start of the 27B UD-Q4_K_XL plans 131072 tokens with DFlash2 instead of 162752: the
+measured faster drafter at one stream, still 128K. This replaces 113's "Not changed" note for a
+measured profile (#1428): the start no longer leaves the measured drafter out to keep the longest
+context; it says the cost.
+
+## 115. spec-tune --load: greedy, the fastest bound over two timed passes, a depth that never rises with load (#1514, 09.12, measured)
+
+**Question.** `spec-tune --load` timed one corpus pass per cell (temperature 1, thinking on) and took
+per load the shallowest bound within 3 % of the fastest. Its tables rose and fell with load
+(2:2,3:1,5:3 on an RTX 3090 for Qwen3.8-27B UD-Q4_K_XL mtp:5) and lost up to 9 % against the best
+fixed depth (#1511). Is the rule or the sampling at fault, and what makes a table follow the load?
+
+**Evidence** (#1511's six lab cells; regret against the best fixed depth of the table's backend,
+the fixed arms 12 prompts x 256 tokens, temperature 0, thinking off, two passes):
+- The 3 % rule fires on noise at any temperature: at temperature 0 it took bound 1 within 0.7 %
+  of 3 on an RTX 2080 Ti (27B UD-IQ2_XXS dflash2:7: 2:1, served 10-13 % slower) and 2 within 3 %
+  of 3 at C=4 on an RTX 3060 (Qwen3.5-9B Q4_K_M dflash:7: 2:3,3:2,5:3, 7.8 % slower there).
+- At temperature 1 with thinking on the ranking itself moves (9B: depth 7 measured fastest at
+  C=4, 2.6 % slower served; the corpus's thinking family is math-like, #1367).
+- At temperature 0 a cell's two passes agree within 0.0-0.5 % (RTX 3090, 27B).
+
+**Rule** (`spec::decide_load`, `apps/cli/spec_tune.cpp`).
+- Defaults `--temperature 0`, `--thinking off`, `--tolerance 0` (the fastest bound),
+  `--passes 2` (pooled; their spread is the cell's noise; a load whose fastest cell leads the
+  next by no more than the widest spread there is reported unclear).
+- The depth never rises with load: a verify of more rows costs more per draft. Choices that rise
+  are replaced by the non-increasing sequence of measured bounds with the least summed shortfall
+  beyond the tolerance (plain at its min_gain handicap), ties to the shallower; the tune names the
+  replaced choices.
+
+**Effect.** Replayed on the #1511 cells measured at temperature 0, every table is within 0.3 % of
+the best fixed configuration at C=2/4/8 where a fixed arm ran its depth (9B/3060 2:3,3:2,5:3 ->
+2:3; 27B IQ2_XXS/2080 Ti 2:1 -> 2:3; 35B-A3B/4070 Ti 2:2,5:3 -> none; 27B Q4_K_XL/3090 and 27B
+IQ3_XXS/5070 Ti mtp:3+head unchanged), but one: 35B-A3B at C=8, 2.5 % behind plain decode, where
+the corpus measured dflash:3 20 % ahead of it (a workload gap, not the rule).
+On the RTX 3090 (27B UD-Q4_K_XL, mtp:5, master c63aafff0 against this rule): the old tune wrote
+2:3,3:1,5:3 again (bound 1 at C=4, 1.9 % behind 3), the new one 2:3 (C=4 reported unclear: bound 3
+leads "none" by 0.5 %), in 1,447 s against 1,015. Served ABBA x3 (`--spec mtp --draft-tokens 5
+--spec-load T`), regret against the best fixed depth (mtp:3) at C=2/4/8: old 0.3 / 6.9 / 0.5 %,
+new 0.3 / 1.7 / 0.4 %; new/old 0.999 / 1.055 / 1.001 (the passes within 1 %). Replayed on the old
+tune's own cells (temperature 1, one pass) the new rule also gives 2:3.
+
+**Not changed.** The shipped tables (26 of 91 rise with load somewhere) wait for a re-measure on
+each card. A tune without the lab manifest measures the registry's speculation by the artifact's
+shape, which may not be what a start serves (#1511: dflash2:7 on the 5070 Ti, whose start serves
+mtp:3+head or plain).
+
+## 116. Plain decode against a drafter at the same context: priced at every load, on any rung (#1389, #1459, 08.12, plan matrix; oracle pending)
 
 **Question.** With an explicit `--max-context`, `--spec auto` served plain decode where the oracle
 sweeps (master 8be6cb806, short_chat_20req, forward and reversed) measured a drafter that fits
@@ -4017,7 +4107,7 @@ conflict). The cells are listed in the pull request. Not measured on the stands:
 measures the evidence cells, the #1337 cell and one RedHatAI Qwen3.6-35B-A3B-NVFP4 C8 cell (dflash:7
 in one survival context) before this lands.
 
-## 115. Under load: each count ranks every depth, and the server's drafter is the one that gains most over its loads (#1412, epic E1, 08.12, oracle and plan matrix)
+## 117. Under load: each count ranks every depth, and the server's drafter is the one that gains most over its loads (#1412, epic E1, 08.12, oracle and plan matrix)
 
 **Question.** `--spec auto` with several requests (C > 1) ran the wrong depth or the wrong drafter in
 the oracle sweeps (short_chat_20req, forward and reversed pass, 32K x 8 unless noted):
@@ -4028,7 +4118,7 @@ the oracle sweeps (short_chat_20req, forward and reversed pass, 32K x 8 unless n
   depth 2 at C4 where the price itself ranks depth 3 first and depth 3 measured 8 % faster. RTX
   4090, Gemma 4 26B UD-Q4_K_XL (`2:3,5:2,9:0`): depth 2 at C8, 1041 against mtp:3's 1107.
 
-**Causes** (base b758d95a3, the pool law of DECISIONS 114):
+**Causes** (base b758d95a3, the pool law of DECISIONS 116):
 - `spec::load_over` took the counts in order, each within the bound of the count before (a table
   never rose). The depth that serves a count best is the one whose C x (depth + 1) rows fill the
   verify's tiles there, and that need not fall as C grows: once a shallower depth won a count, a
@@ -4050,7 +4140,7 @@ the oracle sweeps (short_chat_20req, forward and reversed pass, 32K x 8 unless n
   as written; `served_load` and the plan's `depth_at_concurrency` read it the same way.
 - **The drafter over the server's loads.** The drafter axis's default (what stands where the worth
   does not decide) is, at two streams or more, the option with the highest `product::load_price`:
-  DECISIONS 114's price over `pool_loads(C)` (1, 2, 4, ... and C, each load weighing the same in ln,
+  DECISIONS 116's price over `pool_loads(C)` (1, 2, 4, ... and C, each load weighing the same in ln,
   DECISIONS 73's mix) with both pools holding every request, so only the gains decide: at each load
   the depth the option's own served table runs there, that depth's one-request gain over every
   section (the pool rule's basis) times R_1 / R_C. This holds where every option is priced at every
@@ -4069,7 +4159,7 @@ the oracle sweeps (short_chat_20req, forward and reversed pass, 32K x 8 unless n
 - The plan shows each option's price and the default (`choice.drafter_load_price`,
   `drafter_default`, `drafter_default_by_load`).
 
-No constant is added: the loads, the mix and its weights are DECISIONS 114's and 73's, the gains and
+No constant is added: the loads, the mix and its weights are DECISIONS 116's and 73's, the gains and
 R_1 / R_C the price's own.
 
 **Not done here: a drafter per load band.** The Engine runs one drafter for the whole server (one
@@ -4083,7 +4173,7 @@ reads the target's features of every token it has not ingested), an Engine chang
 depth it runs at C, read from the forced run of that configuration at C; regret against the best
 configuration measured at C. 173 (cell, C) pairs both plans map (24 run a configuration the sweep
 did not force): median 0.83 % -> 0.72 %, mean 6.71 % -> 6.47 %, the worst tenth 33.5 % both (it is
-plain decode against a drafter, DECISIONS 114's cells, not moved here). 21 (cell, C) move, none to
+plain decode against a drafter, DECISIONS 116's cells, not moved here). 21 (cell, C) move, none to
 a worse measured configuration: the RTX 3090 9B-MTP C4 9.4 -> 0 % (C2 / C8 9.2 / 9.7 -> 8.3 / 8.8 %:
 mtp:2 where mtp:3 is best), the RTX 3060 9B-MTP and RTX 5090 9B-MTP C4 7.7 / 7.8 -> 0 %, the RTX 4090
 Gemma 4 26B C8 6.1 -> 1.7 %, Gemma 4 31B 16K x 4 C4 9.8 -> 0 %, the RTX 2080 Ti Qwen3.5-4B-MTP from
@@ -4118,7 +4208,7 @@ streams), 1 another drafter (the same NVFP4 cell at 32K), 4 another quantization
 **Not measured yet.** The evidence cells at C1 / C2 / C4 / C8 on the stands (predictions in the
 pull request), and one odd count (C3) on a table that rises there.
 
-## 116. The round's price from the facts on every card; the same model at another commit; the plain step's rows share (#1471, epic E1, 08.12, stand exam)
+## 118. The round's price from the facts on every card; the same model at another commit; the plain step's rows share (#1471, epic E1, 08.12, stand exam)
 
 **Question.** The fact audit of #1471 held the speculation price E(k) / R_C(k) to the stands
 (short_chat_20req, 32K x 8, Qwen3.5-9B-MTP Q4_K_M, mtp:2..5 on the RTX 5090, 5070 Ti, 3090, 3060,
@@ -4214,9 +4304,9 @@ x kSmallTEta): its sign differs by generation (Ampere rounds 3-18 % dearer than 
 3-26 % cheaper past a tile edge), and the load tables keep the tile sawtooth. The section mix of E
 (the audit's item 4) and the DFlash drafter's price (item 5).
 
-## 117. The joint verify past 8 rows: the exam of every count and of what the load table runs; the one law waits for the analyzer's trunk prices (#1471 step 2, #1474, epic E1, 08.12)
+## 119. The joint verify past 8 rows: the exam of every count and of what the load table runs; the one law waits for the analyzer's trunk prices (#1471 step 2, #1474, epic E1, 08.12)
 
-**Question.** DECISIONS 116 examined R_1 / R_C only where the joint verify is at most 8 rows and the
+**Question.** DECISIONS 118 examined R_1 / R_C only where the joint verify is at most 8 rows and the
 depth pick only among those depths; past them the price is whole 8-token tiles x kSmallTEta and the
 load tables keep its sawtooth. The #1474 audit (an1474) proposed one law for every pass: the plain
 step of C rows, the verify of C (k + 1), the drafter's passes and the 1-row anchor all read one

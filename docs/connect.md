@@ -1,5 +1,10 @@
 # Serving a router from behind NAT: ninferno-connect
 
+> **Experimental, for maintainers.** `ninferno-connect` needs a router of your own to dial, and that
+> router is not published; the tool is built from source only and is not in the release package.
+> To reach your server from other machines, see
+> [beyond your machine](serving.md#beyond-your-machine).
+
 `ninferno-connect` lets an engine with no public address serve a router. This covers a worker
 behind NAT, or on a rented machine with no inbound ports. Instead of the router calling the
 worker, the worker dials the router. The router then sends its requests back over that same

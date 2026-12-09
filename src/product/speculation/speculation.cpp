@@ -884,7 +884,7 @@ ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& pri
         // GA106 and GB202 pairs, 2:3 -> 2:7), the closest grid (RTX 3060, 9B) measured depth 3
         // 12 % faster at C2 than depth 7 (DECISIONS 109).
         // The depth each table runs at `streams` streams, as the Engine reads it: the last bound at
-        // or below them (a table may deepen again, DECISIONS 115), at most the primary's depth.
+        // or below them (a table may deepen again, DECISIONS 117), at most the primary's depth.
         const auto depth_at = [&](const std::vector<spec::LoadBound>& table, std::int32_t streams) {
             std::int32_t depth = primary.k;
             for (const spec::LoadBound& bound : table) {
@@ -909,8 +909,22 @@ spec::Profile served_choices(const spec::Profile& profile) { return engine_choic
 bool per_request_pays(const SpeculationSubject& subject, bool thinking) {
     const auto& resolved = subject.resolved;
     if (!resolved || !resolved->found() || resolved->profile.disabled) { return false; }
-    return spec::per_request_gain(engine_choices(resolved->profile, nullptr), thinking) >=
-           1.0 + kPerRequestMargin;
+    const spec::Profile served = engine_choices(resolved->profile, nullptr);
+    // A published profile keeps its choices, not the measurements behind them: its tune chose
+    // each flag's configuration on that flag's own sections, so where the two draft with one
+    // drafter at different depths each request runs its own (#1508: the RTX 4090's Qwen3.8 27B
+    // UD-Q4_K_XL profile, DFlash2 11 with thinking and 7 without, served 11 to every request).
+    // Choices of two drafters stay one configuration: no measurement says the switch pays. A
+    // pair's choice (basis measured, or preliminary: a sibling's, the group's prior) is not a
+    // tune's own choice per flag, and keeps the measured rule.
+    const bool published =
+        resolved->basis == "own" || resolved->basis == "similar" || resolved->basis == "generic";
+    if (served.measurements.empty() && published) {
+        const spec::SpecConfig& fixed = spec::pick(served, thinking).config;
+        const spec::SpecConfig& own   = spec::pick(served, !thinking).config;
+        return fixed.enabled() && own.enabled() && fixed.mode == own.mode && fixed.k != own.k;
+    }
+    return spec::per_request_gain(served, thinking) >= 1.0 + kPerRequestMargin;
 }
 
 const char* fallback_step_name(FallbackStep step) noexcept {
@@ -1398,6 +1412,28 @@ RequestSpeculation request_speculation_at(const spec::SpeculationMenu& menu, std
         out.step_down.push_back(SpeculationStep{.draft_tokens = static_cast<std::uint32_t>(step.depth),
                                                 .acceptance_floor = watchdog_floor(step.floor)});
     }
+    return out;
+}
+
+RequestSpeculation named_request_speculation(const spec::SpeculationMenu* menu,
+                                             const SpeculativeOptions& engine,
+                                             std::uint32_t depth) {
+    RequestSpeculation out = menu != nullptr
+                                 ? request_speculation_at(*menu, depth, engine.acceptance_floor)
+                                 : RequestSpeculation{.draft_tokens     = depth,
+                                                      .acceptance_floor = engine.acceptance_floor};
+    if (menu == nullptr) {
+        // An explicit --spec: its own step-down depths below the request's, as the default path's
+        // (the Engine's SpeculativeOptions::step_down).
+        for (const SpeculationStep& step : engine.step_down) {
+            if (step.draft_tokens < depth) { out.step_down.push_back(step); }
+        }
+    }
+    if (depth == 0) {
+        out.acceptance_floor = 0.0;
+        out.step_down.clear();
+    }
+    out.caps_drafts = true;
     return out;
 }
 

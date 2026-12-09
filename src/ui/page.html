@@ -71,6 +71,7 @@ tbody tr:hover{background:var(--soft)}
 .i-vision{background:var(--warn-soft);color:var(--warn)}.i-spec{background:var(--accent-soft);color:var(--accent)}.i-run{background:var(--ok-soft);color:var(--ok)}
 .acts{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
 .split{display:grid;grid-template-columns:minmax(260px,380px) 1fr;gap:12px;align-items:start}
+.split>*{min-width:0}
 @media (max-width:820px){.split{grid-template-columns:1fr}}
 .list{max-height:70vh;overflow:auto}
 .item{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;padding:9px 12px}
@@ -98,10 +99,34 @@ input[type=range]:active{cursor:grabbing}
 ul.why{margin:5px 0 6px;padding-left:18px;font-size:12px;color:var(--fg)}
 .pick.none{border-color:var(--bad);background:var(--bad-soft)}
 .qwrap{border:1px solid var(--line);border-radius:10px;overflow-x:auto}
-.quants{min-width:560px}
-.quants.multi{min-width:640px}
-.quants.multi .q{grid-template-columns:12px minmax(140px,2fr) 40px 70px minmax(96px,1fr) 72px 80px 80px}
-.q{display:grid;grid-template-columns:12px minmax(140px,2fr) 40px 70px minmax(96px,1fr) 72px 80px;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--line);cursor:pointer}
+.quants{min-width:720px}
+.quants.multi{min-width:800px}
+.quants.multi .q{grid-template-columns:minmax(130px,2fr) 70px 44px 74px 70px minmax(90px,1fr) 72px 80px 80px}
+.q{display:grid;grid-template-columns:minmax(130px,2fr) 70px 44px 74px 70px minmax(90px,1fr) 72px 80px;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--line);cursor:pointer}
+.q .fit{display:inline-flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}
+.q .fit.ok{background:none}.q .fit.warn{background:none}.q .fit.bad{background:none}
+.q .disk{text-align:center;color:var(--ok);font-weight:700}
+.projline{font-size:12px;color:var(--muted);margin:6px 2px 0}
+.legend{display:flex;gap:14px;flex-wrap:wrap;align-items:center;padding:8px 12px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.legend .icon{margin-right:5px;vertical-align:middle}
+.explain{font-size:11px;color:var(--muted);line-height:1.35;flex-basis:100%}
+.gated{border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);background:var(--warn-soft);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:13px}
+.gated b{display:block;margin-bottom:4px}
+.gated .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.gated input{flex:1;min-width:160px;font:12px var(--mono);padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel)}
+.tunebox{margin-top:4px;font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.tunebox .pbar{flex:1 1 120px;min-width:80px;margin:0}
+.tunebox button{padding:2px 8px;font-size:12px}
+.dlinfo{padding:10px 12px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--line);word-break:break-all}
+.dlrecent{padding:8px 12px 12px}.dlrecent div{font-size:13px;padding:3px 0}
+@media (max-width:960px){.hide-narrow{display:none}th,td{padding:8px 8px}}
+.choicet{display:block;max-width:100%;overflow-x:auto}.accel .qwrap{max-width:100%}
+#mine td{overflow-wrap:anywhere}#mine .acts{min-width:0}
+/* A phone: each model is a card (its cells stacked), no table wider than the screen. */
+@media (max-width:600px){#tab-models table,#tab-models tbody,#tab-models tr,#tab-models td{display:block;width:100%}
+  #tab-models thead{display:none}#tab-models tr{border-bottom:1px solid var(--line);padding:6px 0}
+  #tab-models td{border:0;padding:3px 12px}#tab-models td.num{text-align:left}#tab-models td.hide-narrow{display:none}#tab-models .acts{justify-content:flex-start}}
+@media (max-width:520px){.tabs{margin-left:0;flex-wrap:wrap}.tabs button{padding:6px 9px}.brand{font-size:17px}}
 .q:last-child{border-bottom:0}.q:hover{background:var(--soft)}.q.sel{background:var(--accent-soft)}
 .q.head{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);font-weight:700;background:var(--soft);cursor:default;padding-block:6px}
 .q.head span{cursor:default;line-height:1.25}
@@ -193,9 +218,10 @@ a.btnlink:hover{background:var(--soft)}
 .update.required{background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn) 40%,transparent)}
 .update .msg{flex:1;min-width:200px}
 .update a{color:var(--accent)}
-#mvdlg{border:1px solid var(--line);border-radius:12px;padding:16px 18px;max-width:32em;background:var(--panel);color:var(--fg)}
-#mvdlg::backdrop{background:#0006}
-#mvdlg .acts{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:14px}
+#mvdlg,#cfdlg{border:1px solid var(--line);border-radius:12px;padding:16px 18px;max-width:min(34em,calc(100vw - 32px));background:var(--panel);color:var(--fg)}
+#mvdlg::backdrop,#cfdlg::backdrop{background:#0006}
+#mvdlg .acts,#cfdlg .acts{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:14px}
+#cfbody p{margin:8px 0}
 .choicet{border-collapse:collapse;font-size:12px;margin-top:4px}.choicet th,.choicet td{padding:2px 8px;text-align:left;border-bottom:1px solid var(--line, #8883)}.choicet td.num{text-align:right}.choicet .cgood{color:#2e9e5b}.choicet .cbad{color:#d14b4b}.choicet td.sub{max-width:240px}
 </style>
 </head>
@@ -230,6 +256,12 @@ a.btnlink:hover{background:var(--soft)}
   <div class="acts"><button class="ghost" id="mvlater"></button><button class="ghost" id="mvkeep"></button><button class="primary" id="mvget"></button></div>
 </dialog>
 
+<dialog id="cfdlg">
+  <b id="cftitle"></b>
+  <div id="cfbody"></div>
+  <div class="acts"><button class="ghost" id="cfno"></button><button class="primary" id="cfyes"></button></div>
+</dialog>
+
 <div class="gpus" id="gpus"></div>
 
 <section id="tab-models">
@@ -240,9 +272,10 @@ a.btnlink:hover{background:var(--soft)}
       <span id="origline" class="muted"></span>
     </div>
     <div class="tablewrap"><table>
-      <thead><tr><th data-t="arch"></th><th data-t="params"></th><th data-t="publisher"></th><th data-t="model"></th>
-        <th data-t="quant"></th><th class="num" data-t="size"></th><th data-t="modified"></th><th></th></tr></thead>
+      <thead><tr><th data-t="familyCol"></th><th class="hide-narrow" data-t="params"></th><th class="hide-narrow" data-t="publisher"></th><th data-t="model"></th>
+        <th data-t="quant"></th><th class="num" data-t="size"></th><th class="hide-narrow" data-t="modified"></th><th></th></tr></thead>
       <tbody id="mine"></tbody></table></div>
+    <div class="legend" id="legend"></div>
     <div class="bar-line diskline"><b data-t="diskLabel"></b>
       <input type="text" id="diskpath" autocomplete="off" spellcheck="false">
       <button id="diskrun" data-t="run"></button><span class="muted" id="disknote"></span></div>
@@ -303,7 +336,7 @@ const T = {
     capShort:"One request with up to {ctx} tokens\nless than the model's own {native}: the weights leave no more room",
     ctxTip:"How long one conversation may grow: prompt, history and answer together",
     parTip:"How many requests the server answers at the same time\neach takes its own cache; the total speed grows slower than the count",
-    accel:"Generation speed-up",accelAuto:"Auto (recommended)",accelOff:"Off",accelManual:"Manual",accelTip:"A small drafter guesses tokens ahead and the model checks them in one step: the answer is the same, only faster. Auto runs what was measured fastest for this model and GPU",accelByTask:"by task",famCode:"code",famMath:"math",famProse:"prose",famThinking:"reasoning",accelWeighted:"weighted",passSampled:"at the model's temperature",passGreedy:"greedy",accelWeightedTip:"Mean gain over the task mix: code 25 %, math 20 %, prose 30 %, reasoning 25 %; sampled at the model's temperature",accelGoals:"What to expect",goalOne:"one request",goalLoad:"{n} requests at once",goalLong:"long context (~{depth})",goalOffBetter:"plain decoding is faster here",autoPlainNote:"Auto starts without speed-up here: {n} at once at ~{depth} of context measured faster without it (speed-up ×{k})",accelDrafters:"Drafters for this model",drKind:"drafter",drWhere:"where",drEngine:"NInferno",drPrecision:"drafter precision",drResult:"result",drYes:"runs",drNo:"not yet",drNoTip:"NInferno does not run this kind of drafter yet",drOwn:"model's own",drOfficial:"official",drCommunity:"community",drOurs:"★ measured by us",drOthers:"≈ others measured",drNone:"not measured",drInCkpt:"inside the model: nothing to download",drOnDownload:"converted when downloaded",precTitle:"Drafter precision",precText:"The drafter only proposes tokens and the model checks every one, so its precision changes speed, never the answer. A lower-precision drafter costs less per round and guesses nearly as often: gpt-oss-20b on an RTX 4090 at temperature 1: bf16 ×1.19, q8 ×1.29, q4 ×1.36. NInferno takes the precision measured fastest for the model; without a measurement, q4 beside a model of 8 bits or fewer and bf16 beside an exact one",manualPick:"run with",manualNote:"runs as chosen even where auto would turn it off",
+    accel:"Generation speed-up",accelAuto:"Auto (recommended)",accelOff:"Off",accelManual:"Manual",accelTip:"A small drafter guesses tokens ahead and the model checks them in one step: the answer is the same, only faster. Auto runs what was measured fastest for this model and GPU",accelByTask:"by task",famCode:"code",famMath:"math",famProse:"prose",famThinking:"reasoning",accelWeighted:"weighted",passSampled:"at the model's temperature",passGreedy:"greedy",accelWeightedTip:"Mean gain over the task mix: code 25 %, math 20 %, prose 30 %, reasoning 25 %; sampled at the model's temperature",accelGoals:"What to expect",goalOne:"one request",goalLoad:"{n} requests at once",goalLong:"long context (~{depth})",goalOffBetter:"plain decoding is faster here",autoPlainNote:"Auto starts without speed-up here: {n} at once at ~{depth} of context measured faster without it (speed-up ×{k})",accelDrafters:"Drafters for this model",drKind:"drafter",drWhere:"where",drEngine:"NInferno",drPrecision:"drafter precision",drResult:"result",drYes:"runs",drNo:"not yet",drNoTip:"NInferno does not run this kind of drafter yet",drOwn:"model's own",drOfficial:"official",drCommunity:"community",drOurs:"★ measured by us",drOthers:"≈ others measured",drNone:"not measured",drInCkpt:"inside the model: nothing to download",drOnDownload:"converted when downloaded",precTitle:"Drafter precision",precText:"The drafter only proposes tokens and the model checks every one, so its precision changes speed, never the answer. A lower-precision drafter costs less per round and guesses nearly as often: gpt-oss-20b on an RTX 4090 at temperature 1: bf16 ×1.19, q8 ×1.29, q4 ×1.36. NInferno takes the precision measured fastest for the model; without a measurement, q4 beside a model of 8 bits or fewer and bf16 beside an exact one",manualPick:"run with",manualNote:"runs as chosen even where auto would turn it off",accelOther:"another drafter",otherHint:"org/name of a drafter (DFlash, DFlash2, Gemma 4 assistant; a GGUF-only one: org/name:FILE)",otherCheck:"Check",otherFits:"fits: a {kind} drafter; not measured on this model, so Auto prices it at its kind's prior",otherRefused:"does not fit: {why}",otherNeedCheck:"check the drafter first",
     specTip:"A small drafter guesses several tokens ahead and the model checks them in one step: the same answer, faster\n×N is the gain measured on this GPU class",
     kvType:"KV cache",kvTip:"How the context cache is stored\nfewer bytes hold more context and more requests, at a small cost in accuracy on long texts",
     kv_bf16:"BF16: 2 bytes, exact",kv_int8:"INT8: half the memory, nearly exact",kv_fp8:"FP8: half the memory, RTX 40/50",
@@ -340,7 +373,7 @@ const T = {
     capShort:"Один запрос с контекстом до {ctx} токенов\nменьше, чем умеет модель ({native}): больше не даёт память после весов",
     ctxTip:"Насколько может вырасти один диалог: промпт, история и ответ вместе",
     parTip:"Сколько запросов сервер обслуживает одновременно\nу каждого свой кеш; суммарная скорость растёт медленнее числа запросов",
-    accel:"Ускорение генерации",accelAuto:"Авто (рекомендуем)",accelOff:"Выкл",accelManual:"Вручную",accelTip:"Маленький черновик угадывает токены вперёд, модель проверяет их за один шаг: ответ тот же, только быстрее. Авто запускает то, что замерено самым быстрым для этой модели и карты",accelByTask:"по задачам",famCode:"код",famMath:"математика",famProse:"проза",famThinking:"рассуждения",accelWeighted:"взвешенно",passSampled:"при температуре модели",passGreedy:"жадно",accelWeightedTip:"Средний выигрыш по смеси задач: код 25 %, математика 20 %, проза 30 %, рассуждения 25 %; при выборке с температурой модели",accelGoals:"Чего ждать",goalOne:"один запрос",goalLoad:"{n} запросов сразу",goalLong:"длинный контекст (~{depth})",goalOffBetter:"здесь быстрее без ускорения",autoPlainNote:"Авто запустит без ускорения: {n} сразу и ~{depth} контекста — без него замерено быстрее (ускорение ×{k})",accelDrafters:"Черновики для этой модели",drKind:"черновик",drWhere:"где",drEngine:"NInferno",drPrecision:"точность черновика",drResult:"результат",drYes:"работает",drNo:"пока нет",drNoTip:"NInferno пока не запускает черновики этого вида",drOwn:"своя у модели",drOfficial:"официальный",drCommunity:"сообщество",drOurs:"★ наш замер",drOthers:"≈ замеры других",drNone:"не замерено",drInCkpt:"внутри модели: качать нечего",drOnDownload:"конвертируется при скачивании",precTitle:"Точность черновика",precText:"Черновик только предлагает токены, а модель проверяет каждый, поэтому его точность меняет скорость, но не ответ. Черновик пониже точностью дешевле на раунд и угадывает почти так же: gpt-oss-20b на RTX 4090 при температуре 1 — bf16 ×1,19, q8 ×1,29, q4 ×1,36. NInferno берёт точность, замеренную самой быстрой для модели; без замера — q4 к модели в 8 бит и меньше и bf16 к точной",manualPick:"запускать с",manualNote:"работает как выбрано, даже там, где авто выключило бы ускорение",
+    accel:"Ускорение генерации",accelAuto:"Авто (рекомендуем)",accelOff:"Выкл",accelManual:"Вручную",accelTip:"Маленький черновик угадывает токены вперёд, модель проверяет их за один шаг: ответ тот же, только быстрее. Авто запускает то, что замерено самым быстрым для этой модели и карты",accelByTask:"по задачам",famCode:"код",famMath:"математика",famProse:"проза",famThinking:"рассуждения",accelWeighted:"взвешенно",passSampled:"при температуре модели",passGreedy:"жадно",accelWeightedTip:"Средний выигрыш по смеси задач: код 25 %, математика 20 %, проза 30 %, рассуждения 25 %; при выборке с температурой модели",accelGoals:"Чего ждать",goalOne:"один запрос",goalLoad:"{n} запросов сразу",goalLong:"длинный контекст (~{depth})",goalOffBetter:"здесь быстрее без ускорения",autoPlainNote:"Авто запустит без ускорения: {n} сразу и ~{depth} контекста — без него замерено быстрее (ускорение ×{k})",accelDrafters:"Черновики для этой модели",drKind:"черновик",drWhere:"где",drEngine:"NInferno",drPrecision:"точность черновика",drResult:"результат",drYes:"работает",drNo:"пока нет",drNoTip:"NInferno пока не запускает черновики этого вида",drOwn:"своя у модели",drOfficial:"официальный",drCommunity:"сообщество",drOurs:"★ наш замер",drOthers:"≈ замеры других",drNone:"не замерено",drInCkpt:"внутри модели: качать нечего",drOnDownload:"конвертируется при скачивании",precTitle:"Точность черновика",precText:"Черновик только предлагает токены, а модель проверяет каждый, поэтому его точность меняет скорость, но не ответ. Черновик пониже точностью дешевле на раунд и угадывает почти так же: gpt-oss-20b на RTX 4090 при температуре 1 — bf16 ×1,19, q8 ×1,29, q4 ×1,36. NInferno берёт точность, замеренную самой быстрой для модели; без замера — q4 к модели в 8 бит и меньше и bf16 к точной",manualPick:"запускать с",manualNote:"работает как выбрано, даже там, где авто выключило бы ускорение",accelOther:"другой черновик",otherHint:"org/name черновика (DFlash, DFlash2, ассистент Gemma 4; только GGUF: org/name:ФАЙЛ)",otherCheck:"Проверить",otherFits:"подходит: черновик {kind}; на этой модели не замерен, Авто считает его по оценке его вида",otherRefused:"не подходит: {why}",otherNeedCheck:"сначала проверьте черновик",
     specTip:"Маленькая модель-черновик угадывает несколько токенов вперёд, основная проверяет их за один шаг: ответ тот же, быстрее\n×N — выигрыш, измеренный на картах этого класса",
     kvType:"KV-кеш",kvTip:"Как хранится кеш контекста\nменьше байт — больше контекста и потоков, ценой небольшой точности на длинных текстах",
     kv_bf16:"BF16: 2 байта, без потерь",kv_int8:"INT8: вдвое меньше памяти, почти без потерь",kv_fp8:"FP8: вдвое меньше памяти, RTX 40/50",
@@ -1113,6 +1146,105 @@ for (const [code, words] of Object.entries({
       firstStartFree:"свободно {free}",firstStartShort:"мало места на диске: свободно {free}, нужно ≈ {need}",
       firstStartTip:"Конвертация пишется рядом с загрузкой, поэтому диск держит примерно вдвое больше (пока загрузка не удалена, или насовсем с --keep-originals)"},
 })) { if (T[code]) Object.assign(T[code], words); }
+// The owner's review of 08.12 (#UI): plain words for the settings, the calibration, the originals,
+// the gated repositories, the quantization table and the downloads. English and Russian; the other
+// languages show the English ones.
+for (const [code, words] of Object.entries({
+  en:{familyCol:"Family",familyTip:"The model family, as its makers name it",
+      legVision:"takes images",legSpec:"has a speed-up drafter: answers come faster, the text is the same",legRun:"running",
+      specIcon:"Has a speed-up drafter\nanswers come faster, the text is the same",
+      tuneBtn:"Calibrate speed-up…",tuneTip:"Measure the speed-up on this GPU: a few minutes, the GPU is busy meanwhile",
+      tuneTitle:"Calibrate the speed-up of {m}?",
+      tuneBody1:"Measures how much the drafter speeds up this model on {gpu}: it loads the model and writes answers to a fixed set of prompts, with and without the drafter.",
+      tuneBody2:"Takes about {min} minutes on this GPU. Meanwhile the GPU is busy: other models on it answer slower, and one that leaves too little memory may make it fail.",
+      tuneBody3:"The result is saved beside the model and used by its next start. Stop ends it at any time; the previous result then stays.",
+      tuneBusy:"{models} runs on this GPU now: stop it first for a clean measurement.",
+      tuneGo:"Calibrate",cancelBtn:"Cancel",
+      tuneRunning:"Calibrating on GPU #{gpu}",tuneLoading:"loading the model…",tuneStep:"step {n}: {stage}",tuneElapsed:"{el} of ~{est}",
+      tuneStop:"Stop",tuneStopping:"stopping…",tuneDoneFrom:"Speed-up ×{a} → ×{b}, saved; used by the next start",tuneDone:"Speed-up ×{b} on this GPU, saved; used by the next start",
+      tuneStopped:"Calibration stopped; the previous result is kept",tuneFailed:"Calibration failed: {e}",
+      tuneSaved:"calibrated: ×{b}, used at start",tuneSavedTip:"Measured on this machine ({gpu}), {when}\n{tok} tok/s with the speed-up ({cfg}), {plain} without",
+      dismiss:"Dismiss",
+      origTip:"The original: the downloaded source files kept beside the converted model\nThe model runs without them: deleting frees this space. After an engine update that needs a new conversion, its start downloads them again",
+      origDel:"Delete…",delOrigTitle:"Delete the downloaded originals?",
+      delOrigOne:"Deletes the downloaded source files of {repo}: {files} files, {gib} GiB.",
+      delOrigAll:"Deletes the downloaded source files of {n} models: {files} files, {gib} GiB.",
+      delOrigWhat:"These are the files the model was downloaded as; the converted model beside them is what runs, and it still runs after this. If an engine update needs a new conversion, its start downloads them again.",
+      delOrigGo:"Delete {gib} GiB",delOriginalsBtn:"Delete originals…",
+      hfOpen:"Open models need no Hugging Face token.",hfSignedIn:"Hugging Face token: {account}",
+      gatedHead:"This model's owner requires accepting its license on Hugging Face and a read token",
+      gatedSteps:"Accept the license on the model's page with your account, then give a read token here.",
+      gatedLicense:"Open the license page ↗",gatedCopy:"Open the accepted copy by unsloth: {repo}",gatedNoCopy:"No open copy by unsloth was found.",
+      gatedLooking:"Looking for an open copy by unsloth…",
+      gatedTokenSet:"A token ({account}) is set: if this still fails, accept the license on the model's page with that account.",
+      colDisk:"On disk",colDiskTip:"✓: already downloaded here",
+      colFits:"Fits",colFitsTip:"Whether it fits this card at the chosen context × requests\nyes, tight (one shared cache, or the memory kept for the desktop) or no",
+      fitYes:"yes",fitTight:"tight",fitNo:"no",fitUnk:"?",
+      colQuality:"Quality loss",colQualityTip:"KLD: how far the answers move from the original model, by the plan's estimate\nlower is better; about 0.001 is hard to notice. Shown once the quantization is planned on its own (select its row)",
+      projLine:"Image support: projector {file} ({gib}), downloaded with the model when needed",
+      dlFolder:"Download folder: {path}",dlFree:"{free} free on that disk",dlNone:"No downloads running.",dlRecent:"Recently downloaded",
+      prelim:"First estimate; the engine's own planner refines it… {s}",
+      prelimFailed:"Unconfirmed first estimate: the engine's own planner could not plan it",
+      kvx_auto:"Auto (recommended): the engine picks the cache format for this model and card.",
+      kvx_bf16:"BF16: exact, but takes the most memory: less context and fewer requests at once.",
+      kvx_int8:"INT8: half the memory, about twice the context; answers almost unchanged.",
+      kvx_fp8:"FP8: half the memory, about twice the context; fastest on RTX 40/50; answers almost unchanged.",
+      kvx_nvfp4:"NVFP4: a quarter of the memory, the most context; long texts lose some accuracy.",
+      kvx_k8v4:"K8V4: keys 8-bit, values 4-bit, about 40 % of BF16's memory; a small accuracy cost on long texts.",
+      actx_auto:"Auto (recommended): the engine picks for this model and card.",
+      actx_exact:"16-bit: closest to the original model; reads prompts slowest.",
+      actx_fast:"Mixed: 8-bit while reading the prompt, 16-bit while writing: faster prompts, answers nearly unchanged.",
+      actx_int8:"8-bit everywhere: the fastest, slightly less accurate; Qwen models only.",
+      specChipWord:"speed-up",
+      specChipTip:"Speed-up (speculation)\nA small drafter guesses a few tokens ahead and the model checks them in one step: the same answer, faster.\nmtp: the model's own built-in drafter; dflash: a separate small drafter model.\nProfile: own = measured on this GPU; similar = on a GPU like it; generic = a general estimate, not measured on this card."},
+  ru:{familyCol:"Семейство",familyTip:"Семейство модели, как его называют авторы",
+      legVision:"понимает картинки",legSpec:"есть черновик-ускоритель: ответы быстрее, текст тот же",legRun:"работает",
+      specIcon:"Есть черновик-ускоритель\nответы быстрее, текст тот же",
+      tuneBtn:"Калибровать ускорение…",tuneTip:"Замерить ускорение на этой видеокарте: несколько минут, карта всё это время занята",
+      tuneTitle:"Калибровать ускорение {m}?",
+      tuneBody1:"Замеряет, насколько черновик ускоряет эту модель на {gpu}: загружает модель и пишет ответы на постоянный набор промптов, с черновиком и без.",
+      tuneBody2:"Займёт около {min} минут на этой карте. Всё это время карта занята: другие модели на ней отвечают медленнее, а если памяти останется мало, замер может не пройти.",
+      tuneBody3:"Результат сохраняется рядом с моделью и используется при её следующем запуске. «Стоп» прерывает замер в любой момент; тогда остаётся прежний результат.",
+      tuneBusy:"На этой карте сейчас работает {models}: для чистого замера сначала остановите.",
+      tuneGo:"Калибровать",cancelBtn:"Отмена",
+      tuneRunning:"Калибровка на GPU #{gpu}",tuneLoading:"загружаю модель…",tuneStep:"шаг {n}: {stage}",tuneElapsed:"{el} из ~{est}",
+      tuneStop:"Стоп",tuneStopping:"останавливаю…",tuneDoneFrom:"Ускорение ×{a} → ×{b}, сохранено; будет использовано при следующем запуске",tuneDone:"Ускорение ×{b} на этой карте, сохранено; будет использовано при следующем запуске",
+      tuneStopped:"Калибровка остановлена; прежний результат сохранён",tuneFailed:"Калибровка не удалась: {e}",
+      tuneSaved:"откалибровано: ×{b}, используется при запуске",tuneSavedTip:"Замер на этой машине ({gpu}), {when}\n{tok} ток/с с ускорением ({cfg}), {plain} без",
+      dismiss:"Скрыть",
+      origTip:"Оригинал — скачанные исходные файлы, которые лежат рядом со сконвертированной моделью\nМодель работает без них: удаление освобождает это место. После обновления движка, которому нужна новая конвертация, запуск скачает их снова",
+      origDel:"Удалить…",delOrigTitle:"Удалить скачанные оригиналы?",
+      delOrigOne:"Удаляет скачанные исходные файлы {repo}: файлов — {files}, {gib} ГиБ.",
+      delOrigAll:"Удаляет скачанные исходные файлы {n} моделей: файлов — {files}, {gib} ГиБ.",
+      delOrigWhat:"Это файлы, в которых модель была скачана; работает сконвертированная модель рядом с ними, и после удаления она работает. Если обновлению движка понадобится новая конвертация, запуск скачает их снова.",
+      delOrigGo:"Удалить {gib} ГиБ",delOriginalsBtn:"Удалить оригиналы…",
+      hfOpen:"Открытым моделям токен Hugging Face не нужен.",hfSignedIn:"Токен Hugging Face: {account}",
+      gatedHead:"Автор этой модели требует принять лицензию на Hugging Face и токен для чтения",
+      gatedSteps:"Примите лицензию на странице модели своим аккаунтом, затем вставьте сюда токен для чтения.",
+      gatedLicense:"Открыть страницу лицензии ↗",gatedCopy:"Открыть принятую копию от unsloth: {repo}",gatedNoCopy:"Открытой копии от unsloth не нашлось.",
+      gatedLooking:"Ищу открытую копию от unsloth…",
+      gatedTokenSet:"Токен ({account}) задан: если всё равно не открывается, примите лицензию на странице модели этим аккаунтом.",
+      colDisk:"На диске",colDiskTip:"✓ — уже скачан сюда",
+      colFits:"Влезет",colFitsTip:"Влезет ли на эту карту при выбранных контексте × числе запросов\nда, впритык (общий кеш или память, оставленная рабочему столу) или нет",
+      fitYes:"да",fitTight:"впритык",fitNo:"нет",fitUnk:"?",
+      colQuality:"Потеря качества",colQualityTip:"KLD — насколько ответы отходят от исходной модели, по оценке плана\nменьше — лучше; около 0,001 почти незаметно. Показывается, когда квант посчитан отдельно (выберите строку)",
+      projLine:"Картинки: проектор {file} ({gib}), скачивается вместе с моделью, когда нужен",
+      dlFolder:"Папка загрузок: {path}",dlFree:"свободно на этом диске: {free}",dlNone:"Сейчас ничего не скачивается.",dlRecent:"Недавно скачанные",
+      prelim:"Первая оценка; собственный планировщик движка уточняет её… {s}",
+      prelimFailed:"Первая оценка не подтверждена: собственный планировщик движка не смог посчитать",
+      kvx_auto:"Авто (рекомендуем): движок сам выбирает формат кеша для этой модели и карты.",
+      kvx_bf16:"BF16: без потерь, но занимает больше всего памяти: меньше контекста и одновременных запросов.",
+      kvx_int8:"INT8: вдвое меньше памяти, примерно вдвое больше контекста; ответы почти не меняются.",
+      kvx_fp8:"FP8: вдвое меньше памяти, примерно вдвое больше контекста; быстрее всего на RTX 40/50; ответы почти не меняются.",
+      kvx_nvfp4:"NVFP4: вчетверо меньше памяти, больше всего контекста; на длинных текстах точность немного падает.",
+      kvx_k8v4:"K8V4: ключи 8 бит, значения 4 бита, около 40 % памяти BF16; на длинных текстах небольшая потеря точности.",
+      actx_auto:"Авто (рекомендуем): движок сам выбирает для этой модели и карты.",
+      actx_exact:"16 бит: ближе всего к исходной модели; промпт читается медленнее всего.",
+      actx_fast:"Смешанный: 8 бит при чтении промпта, 16 бит при генерации: промпт быстрее, ответы почти не меняются.",
+      actx_int8:"8 бит везде: быстрее всего, чуть менее точно; только модели Qwen.",
+      specChipWord:"ускорение",
+      specChipTip:"Ускорение (спекуляция)\nМаленький черновик угадывает несколько токенов вперёд, модель проверяет их за один шаг: ответ тот же, быстрее.\nmtp — встроенный черновик самой модели; dflash — отдельная маленькая модель-черновик.\nПрофиль: свой — замерен на этой карте; похожий — на похожей карте; общий — общая оценка, на этой карте не замерялся."},
+})) { if (T[code]) Object.assign(T[code], words); }
 const LANGS = [
   ["en", "English", '<svg viewBox="0 0 60 30"><rect width="60" height="30" fill="#012169"/><path d="M0,0L60,30M60,0L0,30" stroke="#fff" stroke-width="6"/><path d="M0,0L60,30M60,0L0,30" stroke="#C8102E" stroke-width="2"/><path d="M30,0V30M0,15H60" stroke="#fff" stroke-width="10"/><path d="M30,0V30M0,15H60" stroke="#C8102E" stroke-width="6"/></svg>'],
   ["uk", "Українська", '<svg viewBox="0 0 3 2"><rect width="3" height="1" fill="#0057B7"/><rect y="1" width="3" height="1" fill="#FFD700"/></svg>'],
@@ -1276,7 +1408,8 @@ async function refreshState() {
   // An update on Windows restarts the page itself (NInferno.exe): gone while one runs counts too.
   const updating = S.update && S.update.job && live({state: S.update.job_state});
   const before = new Map((S.processes || []).map(p => [p.id, p.state]));
-  try { S = await api("/api/state"); } catch (e) { if (restarting || updating) restarting = "down"; return; }
+  try { S = await api("/api/state"); } catch (e) { if (restarting || updating) restarting = "down"; schedulePoll(); return; }
+  schedulePoll();
   // A start or a download that settled (ready, exited, failed) may have left a model here: the
   // models on disk again, so a pick card stops offering its first start (#1375).
   if (S.processes.some(p => before.has(p.id) && before.get(p.id) !== p.state && ["ready", "exited", "failed"].includes(p.state)))
@@ -1308,6 +1441,8 @@ async function refreshState() {
       ${runs}</div>`;
   }).join("");
   renderDownloads();
+  // A calibration's progress on its model's row, by every poll.
+  if ((S.processes || []).some(p => p.kind === "tune")) renderMine();
   refreshPlanNow();
   if (logId) refreshLog();
 }
@@ -1397,7 +1532,7 @@ function setTab(name) {
 }
 
 // ---- my models ------------------------------------------------------------------------------
-let mine = [];
+let mine = [], mineRoot = "";
 // A start again from My models that the plan for this card and load changes or refuses: what it
 // says, by artifact, until the user answers.
 const replayNotes = {};
@@ -1409,10 +1544,12 @@ async function replayPlanned(m, saved, el) {
   try {
     doc = await api(artifactPlanQuery(m.artifact, {gpu, ctx: saved.ctx, par: saved.par, kv: saved.kv || "auto",
                                                    spec: planSpecOf(saved.spec), act: saved.act || "auto"}));
-  } catch (e) { replayNotes[m.artifact] = {refused: null, nofit: e.message, changes: [], cap: 0, saved}; refreshMine(); return; }
+  } catch (e) { replayNotes[m.artifact] = {refused: null, nofit: e.message, changes: [], cap: 0, saved}; mineSig = ""; refreshMine(); return; }
   const r = replayDiff(saved, doc, planTr);
   if (!r.refused && !r.nofit && !r.changes.length) { launch(m.artifact, "", el, {...saved, cap: r.cap}, [m.artifact]); return; }
   replayNotes[m.artifact] = {...r, saved};
+  // Redrawn even where the note reads as before: the button pressed says "planning" until then.
+  mineSig = "";
   refreshMine();
 }
 const confirming = new Set();
@@ -1479,16 +1616,75 @@ $("mvget").onclick = () => { $("mvdlg").close(); if (movedAsked) answerMoved(mov
 async function refreshMine() {
   let j;
   try { j = await api("/api/local"); } catch (e) { setTimeout(refreshMine, 2000); return; }  // ninferno-ui restarting
-  mine = j.models;
-  $("mysum").textContent = mine.length ? `· ${mine.length} · ${j.total_gib.toFixed(1)} GiB` : "";
-  $("origline").innerHTML = j.originals_gib > 0
-    ? `${t("originalsKept")}: ${j.originals_gib.toFixed(1)} GiB <button class="ghost danger" data-delorig="*">${t("delOriginals")}</button>` : "";
+  mine = j.models; mineRoot = j.root || "";
+  renderMine();
+  renderDownloads();
+  refreshMoved();
+}
+// The originals kept beside converted models, once per repository (two quantizations of one
+// repository share its download).
+function originalsOf(models) {
+  const by = new Map();
+  for (const m of models) if (m.original_gib > 0 && m.repo && !by.has(m.repo)) by.set(m.repo, {repo: m.repo, gib: m.original_gib, files: m.original_files || 0});
+  return [...by.values()];
+}
+// A calibration of `m` (spec-tune, a process of kind "tune"): the newest one, unless dismissed.
+// Matched by the artifact's full path: two conversions of one file name (other cache revisions or
+// epochs) are listed apart.
+const tuneDismissed = new Set(), tuneBefore = {}, tuneStopping = new Set();
+function tuneOf(m) {
+  const all = (S.processes || []).filter(p => p.kind === "tune" && p.tune_artifact === m.artifact && !tuneDismissed.has(p.id));
+  return all.length ? all.reduce((a, b) => b.id > a.id ? b : a) : null;
+}
+const TUNE_BUDGET_S = 120, TUNE_EST_S = 180;  // spec-tune --budget-seconds 120, plus the loads
+const mmss = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+function tuneLine(m, i) {
+  const p = tuneOf(m);
+  if (!p) {
+    const tu = m.tune;
+    return tu && tu.speedup > 0 ? `<div class="sub" data-tip="${esc(fill(t("tuneSavedTip"), {gpu: tu.gpu || "", when: ago(tu.created), tok: rate(tu.tok_s || 0), plain: rate(tu.plain_tok_s || 0), cfg: tu.config || ""}))}">⚡ ${esc(fill(t("tuneSaved"), {b: tu.speedup.toFixed(2)}))}</div>` : "";
+  }
+  if (live(p)) {
+    const el = p.elapsed_s || 0, frac = Math.min(0.97, el / TUNE_EST_S);
+    const stage = p.tune_steps > 0 ? fill(t("tuneStep"), {n: p.tune_steps, stage: p.tune_stage}) : t("tuneLoading");
+    const stopping = tuneStopping.has(p.id) || p.state === "stopping";
+    return `<div class="tunebox"><b>${esc(fill(t("tuneRunning"), {gpu: p.gpu}))}</b><span class="pbar"><i style="width:${(frac * 100).toFixed(0)}%"></i></span>
+      <span class="mono">${esc(fill(t("tuneElapsed"), {el: mmss(el), est: mmss(TUNE_EST_S)}))}</span>
+      <button class="danger" data-tunestop="${p.id}" ${stopping ? "disabled" : ""}>${stopping ? t("tuneStopping") : t("tuneStop")}</button>
+      <button class="ghost" data-log="${p.id}">${t("log")}</button><span class="muted" style="flex-basis:100%">${esc(stage)}</span></div>`;
+  }
+  const before = tuneBefore[p.id];
+  // Stopped: by this page's Stop, or ended by a signal (128 + SIGTERM / SIGKILL; also after a reload).
+  const stopped = tuneStopping.has(p.id) || [143, 137, -15, -9].includes(p.exit_code);
+  const ok = p.state === "exited" && p.exit_code === 0 && p.tune_speedup > 0;
+  const text = ok ? fill(t(before > 0 ? "tuneDoneFrom" : "tuneDone"), {a: (before || 0).toFixed(2), b: p.tune_speedup.toFixed(2)})
+    : stopped ? t("tuneStopped") : fill(t("tuneFailed"), {e: p.last_line || ("exit " + p.exit_code)});
+  return `<div class="tunebox"><span class="${ok ? "" : stopped ? "muted" : "err"}">${ok ? "⚡ " : ""}${esc(text)}</span>
+    <button class="ghost" data-log="${p.id}">${t("log")}</button><button class="ghost" data-tunedismiss="${p.id}">${t("dismiss")}</button></div>`;
+}
+const ICON_VISION = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const ICON_SPEC = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>`;
+let mineSig = "";
+function renderMine() {
+  const origs = originalsOf(mine), origGib = origs.reduce((a, o) => a + o.gib, 0);
+  $("mysum").textContent = mine.length ? `· ${mine.length} · ${mine.reduce((a, m) => a + m.size_gib, 0).toFixed(1)} GiB` : "";
+  $("origline").innerHTML = origGib > 0
+    ? `<span data-tip="${esc(t("origTip"))}">${t("originalsKept")}: ${origGib.toFixed(1)} GiB ${info(t("origTip"))}</span> <button class="ghost danger" data-delorig="*">${t("delOriginalsBtn")}</button>` : "";
+  $("legend").innerHTML = mine.some(m => m.vision || m.mtp || m.running)
+    ? `<span><span class="icon i-vision">${ICON_VISION}</span>${esc(t("legVision"))}</span><span><span class="icon i-spec">${ICON_SPEC}</span>${esc(t("legSpec"))}</span><span><span class="icon i-run">▶︎</span>${esc(t("legRun"))}</span>` : "";
+  $("legend").hidden = !$("legend").innerHTML;
   if (!mine.length) { $("mine").innerHTML = `<tr><td colspan="8" class="empty">${t("noModels")}</td></tr>`; return; }
+  // Redrawn by every state poll while a calibration shows: only when something changed (a click
+  // between two polls keeps its button). The replay notes count by their content: a note replaced
+  // by another (Start with Auto planned again) is drawn.
+  const sig = JSON.stringify([mine, (S.processes || []).filter(p => p.kind === "tune").map(p => [p.id, p.state, p.tune_steps, Math.round(p.elapsed_s || 0)]),
+                              [...confirming], replayNotes, moved, updates, [...tuneDismissed], [...tuneStopping], lang]);
+  if (sig === mineSig) return;
+  mineSig = sig;
   $("mine").innerHTML = mine.map((m, i) => {
-    const icons = (m.vision ? `<span class="icon i-vision" role="img" title="${t("vision")}" aria-label="${t("vision")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></span>` : "") +
-                  (m.mtp ? `<span class="icon i-spec" role="img" title="${t("spec")}" aria-label="${t("spec")}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg></span>` : "") +
-                  (m.running ? `<span class="icon i-run" title="${t("running")}">▶︎</span>` : "");
-    const key = "d" + i;
+    const icons = (m.vision ? `<span class="icon i-vision" role="img" data-tip="${esc(t("vision"))}" aria-label="${t("vision")}">${ICON_VISION}</span>` : "") +
+                  (m.mtp ? `<span class="icon i-spec" role="img" data-tip="${esc(t("specIcon"))}" aria-label="${esc(t("legSpec"))}">${ICON_SPEC}</span>` : "") +
+                  (m.running ? `<span class="icon i-run" data-tip="${esc(t("running"))}">▶︎</span>` : "");
     const mv = moved[m.artifact], up = mv && updates[mv.repo + "@" + mv.ref];
     const pct = up ? up.prepares.filter(p => p >= 0) : [];
     const upLine = !up ? "" : updating(up)
@@ -1500,15 +1696,17 @@ async function refreshMine() {
     const del = confirming.has(m.artifact)
       ? `<span class="confirm">${t("delq")} <button class="danger" data-delyes="${i}">${t("yes")}</button><button data-delno="${i}">${t("no")}</button></span>`
       : `<button class="ghost danger" data-del="${i}" title="${t("del")}" aria-label="${t("del")}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg></button>`;
+    const family = modelFamily(m.title + " " + m.name, m.arch);
+    const tuning = tuneOf(m), tuneLive = !!tuning && live(tuning);
     return `<tr>
-      <td>${m.arch ? `<span class="chip">${esc(m.arch)}</span>` : ""}</td>
-      <td>${m.params ? `<span class="chip">${esc(m.params)}</span>` : ""}</td>
-      <td class="muted">${esc(m.publisher)}</td>
+      <td>${family ? `<span class="chip" data-tip="${esc(t("familyTip") + (m.arch ? "\n" + t("archLabel") + ": " + m.arch : ""))}">${esc(family)}</span>` : ""}</td>
+      <td class="hide-narrow">${m.params ? `<span class="chip">${esc(m.params)}</span>` : ""}</td>
+      <td class="muted hide-narrow">${esc(m.publisher)}</td>
       <td><span class="title">${esc(m.title)}</span><span class="icons">${icons}</span>
-        ${m.original_gib > 0 ? `<div class="sub">${t("original")}: ${m.original_gib.toFixed(1)} GiB · <a href="#" data-delorig="${esc(m.repo)}">${t("del")}</a></div>` : ""}${movedLine}</td>
+        ${m.original_gib > 0 ? `<div class="sub"><span data-tip="${esc(t("origTip"))}">${t("original")}: ${m.original_gib.toFixed(1)} GiB ${info(t("origTip"))}</span> · <a href="#" data-delorig="${esc(m.repo)}">${t("origDel")}</a></div>` : ""}${movedLine}${tuneLine(m, i)}</td>
       <td>${m.quant ? `<span class="chip">${esc(m.quant)}</span>` : ""}</td>
       <td class="num">${m.size_gib.toFixed(1)} GiB</td>
-      <td class="muted">${esc(ago(m.modified))}</td>
+      <td class="muted hide-narrow">${esc(ago(m.modified))}</td>
       <td>${(() => { const n = replayNotes[m.artifact]; if (!n) return "";
           const lines = n.refused ? [n.refused.why] : n.nofit ? [n.busy ? n.nofit : fill(t("replayNoFit"), {why: n.nofit})]
             : n.changes.map(c => fill(t("replayContext"), {was: c.was ? planTok(c.was) : t("ctxAutoWord"), now: c.now ? planTok(c.now) : t("ctxAutoWord")}));
@@ -1516,9 +1714,22 @@ async function refreshMine() {
             (n.refused ? `<button class="primary" data-runauto="${esc(m.artifact)}">${t("replayAuto")}</button>` : `<button class="primary" data-runnow="${esc(m.artifact)}">${t(n.nofit ? "replayAnyway" : "replayRun")}</button>`) +
             `<button class="ghost" data-runno="${esc(m.artifact)}">${t("no")}</button></div>`; })()}
         <div class="acts">${m.running || replayNotes[m.artifact] ? "" : `<button class="primary" data-run="${i}">${t("run")}</button>`}
-        <button class="ghost" data-tune="${i}" title="${t("calibrate")}">⚙︎</button>${del}</div></td></tr>`;
+        <button data-tune="${i}" data-tip="${esc(t("tuneTip"))}" ${tuneLive ? "disabled" : ""}>${t("tuneBtn")}</button>${del}</div></td></tr>`;
   }).join("");
-  refreshMoved();
+}
+// One confirmation dialog for what costs time or data (a calibration, deleting originals): the
+// title, the lines and the confirming button's words; resolves true on yes.
+function confirmDialog(title, lines, yes, danger) {
+  return new Promise(resolve => {
+    $("cftitle").textContent = title;
+    $("cfbody").innerHTML = lines.filter(Boolean).map(l => `<p>${esc(l)}</p>`).join("");
+    $("cfyes").textContent = yes; $("cfno").textContent = t("cancelBtn");
+    $("cfyes").className = danger ? "danger" : "primary";
+    const done = v => { $("cfdlg").close(); $("cfyes").onclick = $("cfno").onclick = null; resolve(v); };
+    $("cfyes").onclick = () => done(true); $("cfno").onclick = () => done(false);
+    $("cfdlg").oncancel = () => resolve(false);
+    $("cfdlg").showModal();
+  });
 }
 
 // ---- find -------------------------------------------------------------------------------------
@@ -1542,8 +1753,10 @@ async function search(q) {
   if (!found.hub.length) $("results").innerHTML = `<div class="empty">${t("loading")}</div>`;
   try {
     const j = await api(`/api/search?q=${encodeURIComponent(q)}&sort=${sortBy}&hub=${hubName}`);
-    await ensureCatalog();
     if (seq !== searchSeq) return;
+    // The list is drawn at once; the catalog (its stars and "tested" marks, planned per GPU) is
+    // drawn into it when it comes.
+    ensureCatalog().then(() => { if (seq === searchSeq) renderResults(found.error); });
     for (const h of j.hub) {
       const known = archKnown[hubName + ":" + h.id];
       if (known) Object.assign(h, known);
@@ -1567,14 +1780,41 @@ async function ensureCatalog() {
   // The list's "fits" follows the user's context × streams: the context of the model in view (Auto
   // for none) and the streams asked.
   const q = catalogQuery(gpu, selected ? ctxOfRepo(selected.repo) : 0, parallel);
-  const have = catalogCache[gpu];
+  const have = catalogCache[gpu], g = gpu;
   if (!have || have.query !== q) {
-    let doc = null;
-    try { doc = await api(q); } catch (e) { doc = have ? have.doc : {models:[]}; }
-    catalogCache[gpu] = {query: q, doc};
+    // One request a query at a time (the list and the detail both ask for it).
+    if (!catalogAsked[q]) {
+      catalogAsked[q] = api(q).catch(() => have ? have.doc : {models:[]})
+        .then(doc => { catalogCache[g] = {query: q, doc}; if (doc && doc.from_disk) recheckCatalog(g, q, 0); return doc; })
+        .finally(() => { delete catalogAsked[q]; });
+    }
+    return catalogAsked[q];
   }
-  return catalogCache[gpu].doc;
+  return have.doc;
 }
+// A catalog answered from an earlier session's disk copy ("from_disk") is replaced by this
+// session's own plan when the server has it: asked again every 15 s (for up to 10 minutes) while
+// the answer is still the disk copy, and drawn in when it is not.
+function recheckCatalog(g, q, n) {
+  if (n >= 40) return;
+  setTimeout(async () => {
+    const was = catalogCache[g];
+    if (!was || was.query !== q || !was.doc.from_disk) return;
+    let doc = null;
+    try { doc = await api(q); } catch (e) {}
+    const now = catalogCache[g];
+    if (!now || now.query !== q || !now.doc.from_disk) return;
+    if (!doc || doc.from_disk) { recheckCatalog(g, q, n + 1); return; }
+    catalogCache[g] = {query: q, doc};
+    if (g !== gpu) return;
+    if (found.hub.length) renderResults(found.error);
+    if (selected) {
+      const cat = catalogFor(selected.repo);
+      if (cat !== selected.catalog) { selected.catalog = cat; renderDetail(); }
+    }
+  }, 15000);
+}
+var catalogAsked = {};
 function catalogFor(repo) {
   const c = catalogCache[gpu] && catalogCache[gpu].doc;
   return c && hubName === "huggingface" ? c.models.find(m => m.sources.some(s => s.repo === repo)) || null : null;
@@ -1685,33 +1925,56 @@ function hfChanged() {
   const q = $("q").value.trim();
   if (found.hub.length || q) search(q);
 }
-// The Hugging Face token gated models need (/api/hf): whose it is, or a field to give one.
+// The Hugging Face token gated models need (/api/hf): open models need none, so the Find screen
+// only says so (and whose token is set); the field to give one shows where a repository asks for
+// it (gatedBox).
+let hfState = null;
 async function refreshHf() {
   let j;
   try { j = await api("/api/hf"); } catch (e) { return; }
+  hfState = j;
   const line = $("hfline");
-  const get = `<a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">${esc(t("hfGet"))}</a>`;
   // A token from the environment is changed there: saving a file would not replace it.
   const env = j.token && (j.source === "HF_TOKEN" || j.source === "HUGGING_FACE_HUB_TOKEN");
-  if (env && j.error) {
-    line.innerHTML = `<span>${esc(fill(t("hfBad"), {error: j.error}) + " — " + fill(t("hfEnv"), {source: j.source}))}</span> ${get}`;
-    return;
-  }
-  if (j.token && !j.error) {
-    line.innerHTML = `<span data-tip="${esc(env ? fill(t("hfEnv"), {source: j.source}) : fill(t("hfFile"), {path: j.path}))}">${esc(fill(t("hfAs"), {account: j.account || "…"}))}</span>`
-      + (env ? "" : ` <button id="hfremove">${esc(t("hfRemove"))}</button>`);
-    if (!env) $("hfremove").onclick = async () => { await api("/api/hf", {token: ""}).catch(() => {}); hfChanged(); };
-    return;
-  }
-  line.innerHTML = `<span>${esc(j.error ? fill(t("hfBad"), {error: j.error}) : t("hfNone"))}</span>`
-    + `<input type="password" id="hftoken" placeholder="${esc(t("hfPlace"))}" autocomplete="off" spellcheck="false">`
-    + `<button id="hfsave">${esc(t("hfSave"))}</button> ${get}`;
-  $("hfsave").onclick = async () => {
-    const token = $("hftoken").value.trim();
-    if (!token) return;
-    try { await api("/api/hf", {token}); hfChanged(); }
-    catch (e) { line.querySelector("span").textContent = fill(t("hfBad"), {error: e.message}); }
-  };
+  const open = `<span class="muted">${esc(t("hfOpen"))}</span>`;
+  if (j.token && j.error) {
+    line.innerHTML = `${open} <span class="err">${esc(fill(t("hfBad"), {error: j.error}) + (env ? " — " + fill(t("hfEnv"), {source: j.source}) : ""))}</span>`
+      + (env ? "" : ` <button class="ghost" data-hfremove>${esc(t("hfRemove"))}</button>`);
+  } else if (j.token) {
+    line.innerHTML = `${open} <span data-tip="${esc(env ? fill(t("hfEnv"), {source: j.source}) : fill(t("hfFile"), {path: j.path}))}">${esc(fill(t("hfSignedIn"), {account: j.account || "…"}))}</span>`
+      + (env ? "" : ` <button class="ghost" data-hfremove>${esc(t("hfRemove"))}</button>`);
+  } else line.innerHTML = open;
+  if (selected) renderBody();
+}
+// A gated repository (gatedOf): what it asks for, the field for a token where none works, and an
+// open copy by unsloth when one exists (looked up once per repository).
+const openCopies = {};
+function lookupCopy(repo) {
+  if (repo in openCopies) return;
+  openCopies[repo] = undefined;
+  const name = repo.split("/")[1] || "";
+  if (/^unsloth\//i.test(repo) || !name) { openCopies[repo] = null; return; }
+  const want = ["unsloth/" + name, "unsloth/" + name + "-GGUF"].map(x => x.toLowerCase());
+  api(`/api/search?q=${encodeURIComponent(name)}&sort=downloads&hub=huggingface`).then(j => {
+    const hit = (j.hub || []).find(h => want.includes(String(h.id).toLowerCase()) && h.support !== "token");
+    openCopies[repo] = hit ? hit.id : null;
+  }).catch(() => { openCopies[repo] = null; }).finally(() => { if (selected && selected.repo === repo) renderBody(); });
+}
+function gatedBox(sel, h) {
+  if (!sel.gated && !gatedOf(h, sel.error)) return "";
+  lookupCopy(sel.repo);
+  const hf = hfState || {}, ok = hf.token && !hf.error;
+  const env = hf.token && (hf.source === "HF_TOKEN" || hf.source === "HUGGING_FACE_HUB_TOKEN");
+  const copy = openCopies[sel.repo];
+  const field = ok ? `<span>${esc(fill(t("gatedTokenSet"), {account: hf.account || "…"}))}</span>`
+    : env ? `<span class="err">${esc(fill(t("hfEnv"), {source: hf.source}))}</span>`
+    : `<input type="password" id="gtoken" placeholder="${esc(t("hfPlace"))}" autocomplete="off" spellcheck="false"><button class="primary" data-hfsave>${esc(t("hfSave"))}</button>
+       <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">${esc(t("hfGet"))} ↗</a>`;
+  return `<div class="gated"><b>${esc(t("gatedHead"))}</b><div>${esc(t("gatedSteps"))}</div>
+    <div class="row"><a href="${esc(repoUrl(sel))}" target="_blank" rel="noopener noreferrer">${esc(t("gatedLicense"))}</a></div>
+    <div class="row">${field}</div>
+    <div class="row">${copy === undefined ? `<span class="muted">${esc(t("gatedLooking"))}</span>`
+      : copy ? `<button data-opencopy="${esc(copy)}">${esc(fill(t("gatedCopy"), {repo: copy}))}</button>` : `<span class="muted">${esc(t("gatedNoCopy"))}</span>`}</div></div>`;
 }
 refreshHf();
 $("q").oninput = () => {
@@ -1772,7 +2035,9 @@ function ctxNoteText(note, native, tr) {
 }
 // The speed-up mode as the plan's and the launch's spec: off is none, Auto is the server's own
 // choice (auto), a manual kind as it is.
-function planSpecOf(mode) { return mode === "off" ? "none" : mode || "auto"; }
+function planSpecOf(mode) { return mode === "off" ? "none" : mode === "other" ? "auto" : mode || "auto"; }
+// "Another drafter…": the repository typed and what /api/drafter-check said of it (null: not checked).
+let specDrafter = "", specDrafterCheck = null;
 const clampPar = n => Math.min(PLAN_MAX_PAR, Math.max(1, Math.round(n || 1)));
 // The /api/plan request of an ask {repo, hub, gpu, quant, ctx (0: auto), par, kv, spec, precision,
 // act (auto | exact | fast | int8: --activations)}.
@@ -2054,7 +2319,7 @@ function launchSettingsOf(saved) {
   // Under Auto, the planned own context the launch kept as the automatic context's ceiling.
   return {ctx, cap: ctx > 0 ? 0 : (s.cap > 0 ? Math.round(s.cap) : 0), par: clampPar(s.par),
           kv: typeof s.kv === "string" ? s.kv : "", spec: typeof s.spec === "string" && s.spec ? s.spec : "auto",
-          act: ACT_MODES.includes(s.act) ? s.act : ""};
+          act: ACT_MODES.includes(s.act) ? s.act : "", drafter: typeof s.drafter === "string" ? s.drafter : ""};
 }
 // Why a start right now does not fit, in words with its numbers (the now plan's code and params).
 function nowReasonText(n, tr) {
@@ -2307,6 +2572,52 @@ function hostRamOf(hostTable, limit) {
   if (!hostTable || hostTable.placement !== "host" || !(hostTable.host_bytes > 0) || typeof limit !== "number" || !(limit >= 0)) return null;
   return {need: hostTable.host_bytes, limit, short: hostTable.host_bytes > limit};
 }
+// The family a person knows a model by, from its name ("Qwen3.8-27B" -> Qwen3.8, "gpt-oss-20b"
+// -> gpt-oss, "gemma-4-26B-A4B-it" -> Gemma 4), not the engine's architecture id (qwen3_5 serves
+// Qwen3.5 to 3.8); the architecture id only where the name says nothing.
+const FAMILIES = [[/\bqwen[-_ ]?(\d+(?:\.\d+)?)/i, m => "Qwen" + m[1]], [/\bqwq\b/i, () => "QwQ"], [/\bgpt-oss\b/i, () => "gpt-oss"],
+  [/\bgemma[-_ ]?(\d+(?:\.\d+)?)/i, m => "Gemma " + m[1]], [/\bllama[-_ ]?(\d+(?:\.\d+)?)/i, m => "Llama " + m[1]],
+  [/\bnemotron/i, () => "Nemotron"], [/\bmistral/i, () => "Mistral"], [/\bglm[-_ ]?(\d+(?:\.\d+)?)/i, m => "GLM-" + m[1]],
+  [/\bdeepseek/i, () => "DeepSeek"], [/\bphi[-_ ]?(\d+(?:\.\d+)?)/i, m => "Phi-" + m[1]], [/\bgranite/i, () => "Granite"]];
+function modelFamily(name, arch) {
+  for (const [re, f] of FAMILIES) { const m = re.exec(String(name || "")); if (m) return f(m); }
+  return arch ? String(arch) : "";
+}
+// How long the page waits before it asks /api/state again: null in a hidden tab (it asks at once
+// when shown again), 1 s while a job runs (a start, a download, a calibration, a stop, an update),
+// 5 s otherwise (a model that serves is not a job).
+function pollDelay(processes, hidden, update) {
+  if (hidden) return null;
+  const busy = (processes || []).some(p => ["starting", "running", "stopping"].includes(p.state)) ||
+               !!(update && update.job && !["exited", "failed"].includes(update.job_state));
+  return busy ? 1000 : 5000;
+}
+// A repository's listing split into the quantizations shown as rows and its image projectors
+// (mmproj-*.gguf), which the start downloads with the model when it needs them: one line names
+// the smallest.
+function splitProjectors(quants) {
+  const isProj = x => /mmproj/i.test(String(x.quant || "") + " " + (x.files || []).join(" "));
+  const projectors = (quants || []).filter(isProj).slice().sort((a, b) => (a.size_gib || 0) - (b.size_gib || 0));
+  return {rows: (quants || []).filter(x => !isProj(x)), projector: projectors[0] || null, projectors: projectors.length};
+}
+// The quantization selected before the user picks one: the one already on disk (the largest of
+// them), else the plan's pick (★), else the listing's recommended one; never merely the largest.
+// `onDisk(x)`: whether x is downloaded here; `planPick(x)`: whether the plan picks x.
+function defaultQuantOf(usable, onDisk, planPick) {
+  const here = usable.filter(onDisk);
+  if (here.length) return here.reduce((a, b) => (b.size_gib || 0) > (a.size_gib || 0) ? b : a);
+  return usable.find(planPick) || usable.find(x => x.recommended) || null;
+}
+// Whether the repository asks for a license and a token: the hub says it is gated (support
+// "token"), or reading it answered 401 / 403.
+function gatedOf(hub, error) {
+  return !!(hub && hub.support === "token") || /\b(401|403)\b|gated|restricted|access to model/i.test(String(error || ""));
+}
+// The fit column's word and class for a row's plan state (planRowState's cls).
+function fitWordOf(cls) {
+  return cls === "full" ? {word: "fitYes", cls: "ok"} : cls === "tight" || cls === "desk" ? {word: "fitTight", cls: "warn"}
+       : cls === "no" ? {word: "fitNo", cls: "bad"} : {word: "fitUnk", cls: ""};
+}
 // ---- end plan helpers ----
 
 // Detail: one hub repository; the catalog's model when it lists the repository.
@@ -2328,7 +2639,7 @@ function setCtx(v, note) {
 let launchSaved = {};
 try { launchSaved = JSON.parse(localStorage.getItem("ninferno-launch-settings") || "{}") || {}; } catch (e) { launchSaved = {}; }
 function saveLaunch(keys, s) {
-  for (const k of keys) if (k) launchSaved[k] = {ctx: s.ctx, cap: s.cap || 0, par: s.par, kv: s.kv, spec: s.spec, act: s.act || ""};
+  for (const k of keys) if (k) launchSaved[k] = {ctx: s.ctx, cap: s.cap || 0, par: s.par, kv: s.kv, spec: s.spec, act: s.act || "", drafter: s.drafter || ""};
   try { localStorage.setItem("ninferno-launch-settings", JSON.stringify(launchSaved)); } catch (e) {}
 }
 const savedLaunchOf = m => launchSettingsOf(launchSaved[m.artifact] || (m.repo ? launchSaved[m.repo + ":" + (m.quant || "")] : null));
@@ -2338,6 +2649,7 @@ let specMode = "auto";
 function openRepo(repo, hub) {
   selected = {key:"h:" + repo, hub, repo, hubName, catalog: catalogFor(repo)};
   ctxNote = ""; ctxBad = false;
+  specDrafterCheck = null; // a drafter checked against another model says nothing of this one
   renderResults(); loadRepo();
 }
 const repoUrl = sel => sel.hubName === "modelscope" ? `https://modelscope.cn/models/${sel.repo}` : `https://huggingface.co/${sel.repo}`;
@@ -2351,13 +2663,20 @@ async function loadRepo() {
     const el = $("readsec");
     if (el) el.textContent = Math.round((Date.now() - started) / 1000) + " s";
   }, 1000);
-  await ensureCatalog();
+  // The repository's own listing does not wait for the catalog (planned per GPU, slow on a first
+  // start): the catalog's measured facts are drawn in when they come.
   sel.catalog = catalogFor(sel.repo);
+  ensureCatalog().then(() => {
+    const cat = catalogFor(sel.repo);
+    if (sel === selected && cat && cat !== sel.catalog) { sel.catalog = cat; renderDetail(); }
+  });
   renderDetail();
   try {
     const j = await api(`/api/quants?repo=${encodeURIComponent(sel.repo)}&gpu=${gpu}&hub=${sel.hubName}`);
     if (sel === selected) {
       sel.quants = j.quants; sel.kv = j.kv;
+      // The listing's own word that the repository is gated (its note), whatever the search said.
+      sel.gated = j.support === "token" || /gated/i.test(j.note || "");
       // The architecture read from the weights themselves outranks the hub's word.
       if (j.architecture) {
         const h = sel.hub || found.hub.find(x => x.id === sel.repo);
@@ -2389,7 +2708,9 @@ const choiceFetching = new Set();
 // The fit of every quantization, the star and the memory come from the server's planner (the same
 // one a start runs, without the weights). Fetched 300 ms after the ask settles; a small cache by
 // the request; a reply for an ask no longer shown is dropped.
-const planDocs = new Map(), PLAN_CACHE = 48;
+// Kept for the session (a few hundred asks: every repository, quantization, context and number of
+// requests looked at), so going back to one answers at once.
+const planDocs = new Map(), PLAN_CACHE = 400;
 let planTimer = 0;
 function planAsk(sel, quant) {
   return {repo: sel.repo, hub: sel.hubName, gpu, quant: quant || "", ctx: ctxValue, par: parallel,
@@ -2402,19 +2723,34 @@ function schedulePlan() {
   if (q === sel.planQ) return;
   sel.planQ = q; clearTimeout(planTimer);
   if (planDocs.has(q)) { sel.plan = cachedPlan(q, sel); sel.planErr = ""; sel.planBusy = false; accelAfterPlan(); return; }
-  sel.planBusy = true;
+  sel.planBusy = true; sel.planFull = false;
   planTimer = setTimeout(async () => {
     let doc = null, err = "";
     const gen = nowGen;
+    sel.planAskedAt = Date.now();
+    // ninferno-serve's plan of a whole table takes tens of seconds: this server's own plan of it
+    // (fast=1, a second or two) fills every row first, marked preliminary, and serve's replaces it.
+    api(q + "&fast=1").then(fast => {
+      if (sel !== selected || sel.planQ !== q || sel.planFull) return;
+      sel.plan = fast; sel.planBusy = false; sel.planErr = "";
+      renderBody(); accelAfterPlan();
+    }).catch(() => {});
     try { doc = await api(q); } catch (e) { err = e.message || String(e); }
     if (doc) { keepPlan(q, doc, gen); if (doc.now === undefined) askNow(q, sel); }
     if (sel !== selected || sel.planQ !== q) return;
+    sel.planFull = true;
+    // The preliminary pick is not "the pick changed": serve's plan is the first word on it.
+    if (sel.plan && sel.plan.preliminary) sel.followedPlan = false;
     sel.planBusy = false; sel.planErr = err;
-    if (doc) sel.plan = doc; else sel.plan = null;
+    if (doc) sel.plan = doc; else if (!(sel.plan && sel.plan.preliminary)) sel.plan = null;
     renderBody();
     accelAfterPlan();
   }, 300);
 }
+setInterval(() => {
+  const el = $("prelimsec");
+  if (el && selected && selected.planAskedAt) el.textContent = Math.round((Date.now() - selected.planAskedAt) / 1000) + " s";
+}, 1000);
 // The plan row of a quantization of the selected repository (null: no plan, or none for it).
 function rowPlan(x) {
   const sel = selected;
@@ -2671,6 +3007,16 @@ function renderDetail() {
   const setMode = m => { specMode = m; renderDetail(); };
   el.querySelectorAll("[data-specmode]").forEach(b => { b.onclick = () => setMode(b.dataset.specmode); });
   const sm = $("specmanual"); if (sm) sm.onchange = () => { if (sm.value) setMode(sm.value); };
+  const sd = $("specdrafter"); if (sd) sd.oninput = () => { specDrafter = sd.value.trim(); specDrafterCheck = null; };
+  const sc = $("specdraftercheck");
+  if (sc) sc.onclick = async () => {
+    if (!selected || !specDrafter) return;
+    sc.disabled = true;
+    try {
+      specDrafterCheck = await api(`/api/drafter-check?repo=${encodeURIComponent(selected.repo)}&hub=${encodeURIComponent(selected.hubName || "huggingface")}&drafter=${encodeURIComponent(specDrafter)}`);
+    } catch (e) { specDrafterCheck = {compatible: false, error: e.message}; }
+    renderDetail();
+  };
   const dg = $("dgpu"); if (dg) dg.onchange = () => { gpu = +dg.value; refreshState(); loadRepo(); };
   renderBody();
 }
@@ -2707,7 +3053,9 @@ function renderKv() {
     // for and refuses): never silently replaced.
     const on = kvChosen && k === kvType;
     return `<span data-tip="${esc(tip)}"><button data-kv="${k}" class="${on ? (usable ? "on" : "on err") : ""}" ${usable || on ? "" : "disabled"}>${k.toUpperCase()}${o && o.slow ? " ⚠︎" : ""}</button></span>`;
-  }).join("") + (pinned ? `<div class="sub err">${esc(fill(t("kvPinRefused"), {kv: kvType.toUpperCase(), why: kvWhyText(pinned, planTr)}))} <button data-kv="auto">${esc(t("kvUseAuto"))}</button></div>` : "");
+  }).join("") + (pinned ? `<div class="sub err">${esc(fill(t("kvPinRefused"), {kv: kvType.toUpperCase(), why: kvWhyText(pinned, planTr)}))} <button data-kv="auto">${esc(t("kvUseAuto"))}</button></div>` : "")
+    // What the value shown means, in plain words (what it gains and costs); Auto first, recommended.
+    + `<div class="explain">${esc(t("kvx_" + (kvChosen ? kvType : "auto")))}</div>`;
 }
 // The activation selector: Auto (the mode the choice takes) and each mode the model runs, with what it
 // would change against Auto (the choice's estimates of the last plan under Auto).
@@ -2736,7 +3084,8 @@ function renderAct() {
     const badge = !x.allowed || !d ? "" : !d.fits ? ` <small class="err">${esc(t("actNoFit"))}</small>`
                 : d.dtime !== null ? ` <small>${esc(t("actTime"))} ${esc(pct(d.dtime))}</small>` : "";
     return `<span data-tip="${esc(tip)}"><button data-act="${x.value}" class="${x.on && x.allowed ? "on" : ""}" ${x.allowed ? "" : "disabled"}>${esc(t("act_" + x.value))}${badge}</button></span>`;
-  }).join("") + (dropped ? `<div class="sub lowq">${esc(fill(t("actDropped"), {m: t("act_" + actMode)}))}</div>` : "");
+  }).join("") + (dropped ? `<div class="sub lowq">${esc(fill(t("actDropped"), {m: t("act_" + actMode)}))}</div>` : "")
+    + `<div class="explain">${esc(t("actx_" + actAsk(selected)))}</div>`;
 }
 // What the plan says of speculation for the selected quantization: one line under the speed-up
 // choice (the server's resolved choice), the measured gain only when it is of the same config, and
@@ -2781,16 +3130,18 @@ function renderBody() {
     if (quantSel && !sel.quants.includes(quantSel)) { quantSel = null; quantPicked = false; }
     if (!quantPicked) {
       const usable = sel.quants.filter(x => !x.drafter && x.supported);
+      const onDisk = x => !!localFor(sel.repo, x.quant);
       if (sel.plan && !stale) {
         const prev = sel.followedPlan ? quantSel : null;
-        quantSel = usable.find(x => { const r = rowPlan(x); return r && r.largest; }) || null;
+        // The one on disk first (it starts now, nothing to download), else the plan's pick.
+        quantSel = defaultQuantOf(usable, onDisk, x => { const r = rowPlan(x); return !!(r && r.largest); });
         if (prev !== quantSel) {
           quantNote = prev ? quantChangeNotice({quant: quantLabel(prev, sel.repo), bytes: prev.size_gib},
                                                quantSel && {quant: quantLabel(quantSel, sel.repo), bytes: quantSel.size_gib},
                                                {ctx: ctxValue, par: parallel, rule: sel.plan.rule_code}, planTr) : "";
         }
         sel.followedPlan = true;
-      } else if (!quantSel) quantSel = usable.find(x => x.recommended) || null;
+      } else if (!quantSel) quantSel = defaultQuantOf(usable, onDisk, () => false);
     }
   }
   const selRow = quantSel ? rowPlan(quantSel) : null;
@@ -2815,7 +3166,7 @@ function renderBody() {
   renderKv();
   renderAct();
   renderPlanSpec();
-  let html = "";
+  let html = gatedBox(sel, sel.hub || found.hub.find(x => x.id === sel.repo));
   if (sel.error) html += `<p class="err">${esc(sel.error)}</p>`;
   else if (!sel.quants) html += `<p class="muted"><span class="sup spin">…</span> ${t("readingRepo")} <span id="readsec"></span></p>`;
   else {
@@ -2827,6 +3178,9 @@ function renderBody() {
     const depth = estAny ? estAny.depth : Math.max(SHORT, Math.round(ctxNow * DEPTH));
     const asked = {ctx: ctxValue > 0 ? ctxLabel(ctxValue) : t("ctxAutoWord"), par: parallel};
     if (stale) html += `<div class="note"><span class="sup spin">…</span> ${t("planning")}</div>`;
+    else if (sel.plan && sel.plan.preliminary && !sel.planErr) html += `<div class="note"><span class="sup spin">…</span> ${esc(fill(t("prelim"), {s: ""}))}<span id="prelimsec"></span></div>`;
+    // serve's plan failed after the first estimate was drawn: that estimate stays, said unconfirmed.
+    else if (sel.planErr && sel.plan && sel.plan.preliminary) html += `<div class="note err">${esc(t("prelimFailed"))}: ${esc(sel.planErr)}</div>`;
     else if (sel.planErr) html += `<div class="note err">${esc(t("planFailed"))}: ${esc(sel.planErr)}</div>`;
     if (quantNote && !quantPicked) html += `<div class="note lowq">${esc(quantNote)}</div>`;
     if (q) {
@@ -2871,7 +3225,20 @@ function renderBody() {
     } else if (sel.plan && !stale) {
       html += `<div class="pick none"><ul class="why"><li>${esc(ruleText(sel.plan, {ctx: ctxValue, par: parallel, native: nativeCtx()}, planTr) || fill(t("recNone"), asked))}</li></ul></div>`;
     }
-    const head = `<div class="q head"><span></span><span>${t("quant")}${info(t("quantTip"))}</span><span>${t("bits")}</span><span class="num">${t("size")}${info(t("sizeTip"))}</span>
+    // The table: no bits column (the name says it); on disk, the fit at this context × requests,
+    // the quality loss where a plan of the row gives it (its choice's KLD), then context and speeds.
+    // The image projectors (mmproj) are one line under it, not rows.
+    const split = splitProjectors(sel.quants);
+    const kldOf = x => {
+      if (stale || x.drafter) return null;
+      const doc = choiceFor(sel.plan, x.quant) ? sel.plan : planDocs.get(planQuery(planAsk(sel, x.quant)));
+      const c = doc && doc.choice && doc.choice.chosen;
+      return c && c.quant === x.quant && typeof c.kld === "number" ? c.kld : null;
+    };
+    const head = `<div class="q head"><span>${t("quant")}${info(t("quantTip"))}</span><span class="num">${t("size")}${info(t("sizeTip"))}</span>
+      <span>${t("colDisk")}${info(t("colDiskTip"))}</span>
+      <span>${t("colFits")}<small>${esc(fill(t("ctxTimes"), asked))}</small>${info(t("colFitsTip"))}</span>
+      <span class="num">${t("colQuality")}${info(t("colQualityTip"))}</span>
       <span class="num">${t("ctxReq")}${info(t("ctxPlanTip"))}</span>
       <span class="num">${t("prefillCol")}${info(t("promptTip"))}</span>
       <span class="num">${t("decodeCol")}<small>${parallel > 1 ? t("decodeOne") : ""}</small>${info(fill(t("genTip2"), {depth: ctxLabel(depth), ctx: ctxLabel(ctxNow)}) + "\n" + t("estBasis"))}</span>
@@ -2888,27 +3255,31 @@ function renderBody() {
     }));
     const anySpec = [...served.values()].some(v => v && v !== "plain");
     html += `<div class="qwrap"><div class="quants ${parallel > 1 ? "multi" : ""} ${stale ? "stale" : ""}">${head}${sel.quants.map((x, i) => {
+      if (!split.rows.includes(x)) return "";
       const st = x.drafter ? null : rowStateOf(x);
-      const name = `${st && st.star ? '<span class="star">★</span> ' : ""}${esc(quantLabel(x, sel.repo))}${localFor(sel.repo, x.quant) ? " ✓" : ""}`;
-      const bits = x.bits ? x.bits : "";
-      if (!st || !x.supported || st.cls === "off") return `<div class="q off" data-qi="${i}"><span></span><span class="mono">${name}</span><span class="muted">${bits}</span>
-        <span class="num">${x.size_gib.toFixed(1)} GiB</span><span class="sub" style="grid-column:span ${parallel > 1 ? 4 : 3}">${x.drafter ? t(/mmproj/i.test(x.quant + " " + (x.files || []).join(" ")) ? "visionProj" : "drafter") : esc(st.why || t("over8"))}</span></div>`;
+      const name = `${st && st.star ? '<span class="star">★</span> ' : ""}${esc(quantLabel(x, sel.repo))}`;
+      const disk = localFor(sel.repo, x.quant) ? `<span class="disk" data-tip="${esc(t("colDiskTip"))}">✓</span>` : "<span></span>";
+      if (!st || !x.supported || st.cls === "off") return `<div class="q off" data-qi="${i}"><span class="mono">${name}</span>
+        <span class="num">${x.size_gib.toFixed(1)} GiB</span>${disk}<span class="sub" style="grid-column:span ${parallel > 1 ? 6 : 5}">${x.drafter ? t("drafter") : esc(st.why || t("over8"))}</span></div>`;
       const e = stale ? null : rowEstimate(rowPlan(x)), gen = e ? e.decode_tok_s : 0, pre = e ? e.prefill_tok_s : 0;
       const r = rowPlan(x), mem = stale ? null : planMemory(r && r.plan);
       const dotTip = stale ? t("planning") : st.label + "\n" + st.tip;
+      const fw = fitWordOf(st.cls), kld = kldOf(x);
       const instead = !stale && st.instead.length ? `<div class="fitalt">${t("fitsInstead")}: ${st.instead.map(f => `<button data-fitctx="${f.ctx}" data-fitpar="${f.par}" data-tip="${esc(t("fitsInsteadTip"))}">${esc(f.text)}</button>`).join("")}</div>` : "";
       const why = stale ? "" : (st.why ? `<div class="why">${esc(st.why)}</div>` : "") + (st.lowq ? `<div class="why lowq">${esc(st.lowTip)}</div>` : "") +
                   (st.state === "desktop" ? `<div class="why lowq">${esc(st.label)}</div>` : "") +
                   (anySpec && served.get(x) === "plain" ? `<div class="why">${esc(t("noSpec"))}</div>` : "");
       return `<div class="q ${x === quantSel ? "sel" : ""} ${stale ? "" : st.cls === "no" ? "no" : st.cls === "desk" ? "desk" : st.cls === "unknown" ? "unknown" : ""}" data-qi="${i}">
-        <span><span class="dot d-${st.cls}" data-tip="${esc(dotTip)}"></span></span>
         <span><span class="mono qn">${name}</span>${why}${instead}</span>
-        <span class="muted">${bits}</span><span class="num">${x.size_gib.toFixed(1)} GiB</span>
+        <span class="num">${x.size_gib.toFixed(1)} GiB</span>${disk}
+        <span class="fit ${fw.cls}" data-tip="${esc(dotTip)}"><span class="dot d-${st.cls}"></span>${stale ? "…" : esc(t(fw.word))}</span>
+        <span class="num est" data-tip="${esc(t("colQualityTip"))}">${kld === null ? "—" : "≈ " + kld.toFixed(4)}</span>
         <span class="num mono" data-tip="${esc(t("ctxPlanTip") + (st.ctxTip ? "\n" + st.ctxTip : ""))}">${stale ? "…" : esc(st.ctxText)}</span>
         <span class="num est" data-tip="${esc(t("promptTip"))}">${pre ? "≈ " + rate(pre) : "—"}</span>
         <span class="num est" data-tip="${esc(mem ? memTipOf(mem) : t("genTip2").split("\n")[0])}">${gen ? "≈ " + rate(gen) : "—"}</span>
         ${parallel > 1 ? `<span class="num est" data-tip="${esc(t("decodeAllTip"))}">${gen ? "≈ " + rate(gen * parallel) : "—"}</span>` : ""}</div>`;
     }).join("")}</div></div>`;
+    if (split.projector) html += `<div class="projline">${esc(fill(t("projLine"), {file: split.projector.quant || (split.projector.files || [])[0] || "mmproj", gib: split.projector.size_gib.toFixed(1) + " GiB"}))}</div>`;
     const rule = sel.plan && !stale ? ruleText(sel.plan, {ctx: ctxValue, par: parallel, native: nativeCtx()}, planTr) : "";
     if (rule && q) html += `<div class="note">${esc(t("ruleLabel"))}: ${esc(rule)}</div>`;
     html += `<div class="note">${t("planEstNote")} ${t("estNote")}</div>`;
@@ -2982,14 +3353,15 @@ function accelBlock(sel) {
   const runnable = drafters.filter(d => d.engine === "yes" && KIND_SPEC[d.kind])
     .filter((d, i, all) => all.findIndex(x => KIND_SPEC[x.kind] === KIND_SPEC[d.kind]) === i);
   const manualKinds = runnable.map(d => KIND_SPEC[d.kind]);
-  if (!["auto", "off"].includes(specMode) && !manualKinds.includes(specMode)) specMode = "auto";
+  if (!["auto", "off", "other"].includes(specMode) && !manualKinds.includes(specMode)) specMode = "auto";
   let html = `<div class="accel"><div class="row"><b>${t("accel")}</b>${info(t("accelTip"))}
     <span class="seg">
       <button data-specmode="auto" class="${specMode === "auto" ? "primary" : ""}">${t("accelAuto")}</button>
       <button data-specmode="off" class="${specMode === "off" ? "primary" : ""}">${t("accelOff")}</button>
-      ${manualKinds.length ? `<select id="specmanual" class="${!["auto", "off"].includes(specMode) ? "primary" : ""}">
+      <select id="specmanual" class="${!["auto", "off"].includes(specMode) ? "primary" : ""}">
         <option value="">${t("accelManual")}…</option>
-        ${manualKinds.map(k => `<option value="${k}" ${specMode === k ? "selected" : ""}>${t("manualPick")} ${esc(KIND_LABEL[k] || k)}</option>`).join("")}</select>` : ""}
+        ${manualKinds.map(k => `<option value="${k}" ${specMode === k ? "selected" : ""}>${t("manualPick")} ${esc(KIND_LABEL[k] || k)}</option>`).join("")}
+        <option value="other" ${specMode === "other" ? "selected" : ""}>${t("accelOther")}…</option></select>
     </span></div>
     <div class="sub" id="planspec"></div>`;
   // One Auto line: the plan's resolved choice (#planspec), and the measured gain of that same
@@ -3005,6 +3377,11 @@ function accelBlock(sel) {
     }
     if (long) goals.push(`${fill(t("goalLong"), {depth: capLabel(long.tokens)})} ×${long.k.toFixed(2)}${long.k < 0.97 ? ` <span class="err">(${t("goalOffBetter")})</span>` : ""}`);
     if (goals.length) html += `<div class="sub">${t("accelGoals")}: ${goals.join(" · ")} <span class="muted">· ${esc(loadOf().gpu)}, ${esc(loadOf().run || "")}</span></div>`;
+  } else if (specMode === "other") {
+    const c = specDrafterCheck;
+    html += `<div class="row"><input id="specdrafter" class="mono" size="40" placeholder="${esc(t("otherHint"))}" value="${esc(specDrafter)}">
+      <button id="specdraftercheck">${t("otherCheck")}</button></div>
+      <div class="sub" id="specdrafterres">${c ? (c.compatible ? esc(fill(t("otherFits"), {kind: c.kind})) : `<span class="err">${esc(fill(t("otherRefused"), {why: c.reason || c.error || ""}))}</span>`) : ""}</div>`;
   } else if (!["auto", "off"].includes(specMode)) {
     html += `<div class="sub muted">${t("manualNote")}</div>`;
   }
@@ -3036,7 +3413,7 @@ function specChip(s) {
   const d = s.drafters.length ? s.drafters.join(", ") : "—";
   const cls = {own:"ok", similar:"warn", generic:"warn", none:"bad"}[s.profile] || "";
   const what = {own:t("profOwn"), similar:t("profSimilar") + " " + s.profile_class, generic:t("profGeneric"), none:t("profNone")}[s.profile] || "";
-  return `<span class="pill ${cls}">${t("speculation")}: ${esc(d)} · ${esc(what)}</span>`;
+  return `<span class="pill ${cls}" data-tip="${esc(t("specChipTip"))}">${t("specChipWord")}: ${esc(d)} · ${esc(what)}</span>${info(t("specChipTip"))}`;
 }
 
 // ---- chat -------------------------------------------------------------------------------------
@@ -3067,14 +3444,20 @@ function renderDownloads() {
   const list = S.processes.filter(p => p.kind === "prepare" || (p.kind === "serve" && p.percent >= 0 && p.state === "starting"));
   const active = list.filter(live).length;
   $("dlcount").hidden = !active; $("dlcount").textContent = active;
-  $("downloads").innerHTML = list.length ? list.slice().reverse().map(p => {
+  // Where downloads go and the room left there, always; with nothing running, the models
+  // downloaded last (the converted ones this page lists).
+  const info = `<div class="dlinfo">${mineRoot ? esc(fill(t("dlFolder"), {path: mineRoot})) : ""}${S.hub_free_bytes > 0 ? (mineRoot ? " · " : "") + esc(fill(t("dlFree"), {free: gib(S.hub_free_bytes)})) : ""}</div>`;
+  const recent = mine.slice().sort((a, b) => String(b.modified).localeCompare(String(a.modified))).slice(0, 5);
+  const empty = `<div class="empty" style="padding:18px 12px 8px">${t("dlNone")}</div>` + (recent.length
+    ? `<div class="dlrecent"><b>${t("dlRecent")}</b>${recent.map(m => `<div>${esc(m.title)} <span class="chip">${esc(m.quant || "")}</span> <span class="muted">${m.size_gib.toFixed(1)} GiB · ${esc(ago(m.modified))}</span></div>`).join("")}</div>` : "");
+  $("downloads").innerHTML = info + (list.length ? list.slice().reverse().map(p => {
     const st = live(p) ? "" : p.state === "exited" && p.exit_code === 0 ? `<span class="pill ok">${t("done")}</span>` : `<span class="pill bad">${t("failed")}</span>`;
     return `<div style="padding:10px 12px;border-bottom:1px solid var(--line)">
       <div style="display:flex;gap:8px;align-items:center"><b>${esc(p.model)}</b>${st}<span style="flex:1"></span>
         <button class="ghost" data-log="${p.id}">${t("log")}</button>${live(p) ? `<button class="ghost danger" data-stop="${p.id}">${t("cancel")}</button>` : ""}</div>
       ${live(p) && p.percent >= 0 ? `<div class="pbar"><i style="width:${p.percent}%"></i></div><div class="sub mono">${esc(p.progress_file)} · ${esc(p.progress)}</div>`
         : `<div class="sub">${esc(p.last_line).slice(0, 160)}</div>`}</div>`;
-  }).join("") : `<div class="empty">${t("noDl")}</div>`;
+  }).join("") : empty);
 }
 
 // ---- actions ----------------------------------------------------------------------------------
@@ -3087,7 +3470,13 @@ function detailLaunchSettings() {
   return {ctx: ctxValue > 0 ? planned : 0, cap: ctxValue > 0 ? 0 : planned,
           par: Math.min(Math.max(parallel, 1), MAX_PAR),
           kv: kvChosen ? kvType : "", spec: specMode,
-          act: selected && actAsk(selected) !== "auto" ? actAsk(selected) : ""};
+          act: selected && actAsk(selected) !== "auto" ? actAsk(selected) : "",
+          drafter: specMode === "other" && specDrafterCheck && specDrafterCheck.compatible ? specDrafter : ""};
+}
+// The drafter "Another drafter…" launches with: only one the check found to fit.
+function specDrafterOf() {
+  if (!specDrafterCheck || !specDrafterCheck.compatible) throw new Error(t("otherNeedCheck"));
+  return specDrafter;
 }
 async function launch(model, quant, button, settings, keys) {
   if (button) { button.disabled = true; button.textContent = t("launching"); }
@@ -3096,7 +3485,7 @@ async function launch(model, quant, button, settings, keys) {
     const j = await api("/api/launch", {model, quant, gpu, max_context: s.ctx || 0,
       max_context_cap: s.ctx > 0 ? 0 : (s.cap || 0), max_concurrency: s.par,
       hub: selected && model === selected.repo ? selected.hubName : "", spec: planSpecOf(s.spec), kv_dtype: s.kv,
-      activations: s.act || ""});
+      activations: s.act || "", use_tune: true, drafter: s.spec === "other" ? (s.drafter || specDrafterOf()) : ""});
     saveLaunch(keys || [], s);
     openLog(j.id, shortName(model)); refreshState(); setTimeout(refreshMine, 1500);
   } catch (e) {
@@ -3109,7 +3498,7 @@ async function prepare(model, quant) {
   catch (e) { showError(e.message); }
 }
 document.addEventListener("click", async ev => {
-  const el = ev.target.closest("[data-fitctx],[data-tab],[data-gpu],[data-log],[data-stop],[data-chat],[data-run],[data-runnow],[data-runauto],[data-runno],[data-tune],[data-del],[data-delyes],[data-delno],[data-delorig],[data-mvkeep],[data-mvget],[data-hub],[data-repo],[data-kv],[data-act],[data-qi],[data-get],[data-go],[data-sort],[data-ctx],[data-hubsel],[data-rts]");
+  const el = ev.target.closest("[data-fitctx],[data-tab],[data-gpu],[data-log],[data-stop],[data-chat],[data-run],[data-runnow],[data-runauto],[data-runno],[data-tune],[data-tunestop],[data-tunedismiss],[data-opencopy],[data-hfsave],[data-hfremove],[data-del],[data-delyes],[data-delno],[data-delorig],[data-mvkeep],[data-mvget],[data-hub],[data-repo],[data-kv],[data-act],[data-qi],[data-get],[data-go],[data-sort],[data-ctx],[data-hubsel],[data-rts]");
   if (!el || el.disabled) return;
   const d = el.dataset;
   if (d.fitctx !== undefined) {
@@ -3155,7 +3544,36 @@ document.addEventListener("click", async ev => {
                             act: n.refused.code === "activations_not_run" ? "" : n.saved.act}, el);
   }
   else if (d.runno !== undefined) { delete replayNotes[d.runno]; refreshMine(); }
-  else if (d.tune !== undefined) { try { const j = await api("/api/tune", {artifact: mine[+d.tune].artifact, gpu}); openLog(j.id, t("calibrate")); } catch (e) { showError(e.message); } }
+  else if (d.tune !== undefined) {
+    // A calibration takes the GPU for minutes: said first, started only on a yes; its progress,
+    // Stop and result are on the model's row (tuneLine).
+    const m = mine[+d.tune], g = gpuOf(), others = busyGpuModels(S.processes, gpu);
+    const yes = await confirmDialog(fill(t("tuneTitle"), {m: m.title + (m.quant ? " " + m.quant : "")}),
+      [fill(t("tuneBody1"), {gpu: (g ? g.name.replace("NVIDIA GeForce ", "") : "GPU") + " #" + gpu}),
+       fill(t("tuneBody2"), {min: "2–4"}), t("tuneBody3"),
+       others.length ? fill(t("tuneBusy"), {models: others.join(", ")}) : ""], t("tuneGo"));
+    if (!yes) return;
+    try {
+      const j = await api("/api/tune", {artifact: m.artifact, gpu});
+      tuneBefore[j.id] = m.tune && m.tune.speedup > 0 ? m.tune.speedup : 0;
+      await refreshState(); renderMine();
+    } catch (e) { showError(e.message); }
+  }
+  else if (d.tunestop !== undefined) {
+    // Stop: the job ends (its group is signalled); the tune before it stays, as spec-tune writes
+    // its result only at the end.
+    tuneStopping.add(+d.tunestop); renderMine();
+    api("/api/stop", {id: +d.tunestop}).then(refreshState).catch(e => showError(e.message));
+  }
+  else if (d.tunedismiss !== undefined) { tuneDismissed.add(+d.tunedismiss); renderMine(); }
+  else if (d.opencopy !== undefined) { $("q").value = d.opencopy; openRepo(d.opencopy, null); search(d.opencopy); }
+  else if (d.hfremove !== undefined) { await api("/api/hf", {token: ""}).catch(() => {}); hfChanged(); }
+  else if (d.hfsave !== undefined) {
+    const box = $("gtoken"), token = box ? box.value.trim() : "";
+    if (!token) return;
+    try { await api("/api/hf", {token}); hfChanged(); if (selected) loadRepo(); }
+    catch (e) { showError(fill(t("hfBad"), {error: e.message})); }
+  }
   else if (d.del !== undefined) { confirming.add(mine[+d.del].artifact); refreshMine(); }
   else if (d.delno !== undefined) { confirming.delete(mine[+d.delno].artifact); refreshMine(); }
   else if (d.delyes !== undefined) {
@@ -3165,8 +3583,16 @@ document.addEventListener("click", async ev => {
   }
   else if (d.delorig !== undefined) {
     ev.preventDefault();
-    const repos = d.delorig === "*" ? [...new Set(mine.filter(m => m.original_gib > 0).map(m => m.repo))] : [d.delorig];
-    for (const repo of repos) { try { await api("/api/delete_original", {repo}); } catch (e) { showError(e.message); } }
+    // What an original is and exactly what goes (size, file count), confirmed first.
+    const all = originalsOf(mine), origs = d.delorig === "*" ? all : all.filter(o => o.repo === d.delorig);
+    if (!origs.length) return;
+    const gibs = origs.reduce((a, o) => a + o.gib, 0).toFixed(1), files = origs.reduce((a, o) => a + o.files, 0);
+    const yes = await confirmDialog(t("delOrigTitle"),
+      [origs.length === 1 ? fill(t("delOrigOne"), {repo: origs[0].repo, files, gib: gibs}) : fill(t("delOrigAll"), {n: origs.length, files, gib: gibs}),
+       ...(origs.length > 1 ? [origs.map(o => `${o.repo}: ${o.gib.toFixed(1)} GiB`).join(" · ")] : []),
+       t("delOrigWhat")], fill(t("delOrigGo"), {gib: gibs}), true);
+    if (!yes) return;
+    for (const o of origs) { try { await api("/api/delete_original", {repo: o.repo}); } catch (e) { showError(e.message); } }
     refreshMine();
   }
   else if (d.mvkeep !== undefined || d.mvget !== undefined) {
@@ -3206,8 +3632,21 @@ document.addEventListener("mouseover", ev => {
 });
 renderSortBar();
 refreshState(); refreshMine();
-setInterval(refreshState, 2000);
-setInterval(() => { if (tab === "models") refreshMine(); }, 15000);
+// The state at a sane rate (pollDelay): every second while a job runs, every 5 s otherwise, and
+// not at all in a hidden tab (asked again at once when it is shown). One timer: a slow answer
+// never stacks requests.
+var pollTimer = 0;
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  const wait = pollDelay(S.processes, document.hidden, S.update);
+  if (wait !== null) pollTimer = setTimeout(refreshState, wait);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { clearTimeout(pollTimer); return; }
+  refreshState();
+  if (tab === "models") refreshMine();
+});
+setInterval(() => { if (tab === "models" && !document.hidden) refreshMine(); }, 15000);
 </script>
 </body>
 </html>

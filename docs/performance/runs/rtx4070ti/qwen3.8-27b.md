@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 115 tok/s:
+One stream, 114 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --spec dflash2 --draft-tokens 7
 ```
 
-4 concurrent chats, 244 tok/s over all streams:
+4 concurrent chats, 246 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters --max-concurrency 4
@@ -22,8 +22,8 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8/k8v4) | fast | 1,683 | 118 | 115 | 244 | – | 2026-12-07 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto (int8/k8v4) | fast | 1,695 | 55.3 | 59.1 | 193 | 240 | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | dflash2 ×7 | auto (int8/k8v4) | fast | 1,680 | 118 | 114 | 246 | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-IQ2_XXS | off | auto (int8/k8v4) | fast | 1,690 | 54.5 | 58.9 | 191 | 238 | 2026-12-07 |
 
 ## Against other engines
 
@@ -80,13 +80,13 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4070ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4070 Ti: driver 615.71.09, power limit 285 W.
-- NInferno 0.1.0-beta.2-rc, 0f2804439.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1
+--max-context 32768 --max-concurrency 1 --spec dflash2 --draft-tokens 7
 --max-context 32768 --max-concurrency 1 --spec none
 --max-context 32768 --max-concurrency 4 
 --max-context 32768 --max-concurrency 4 --spec none

@@ -129,6 +129,17 @@ int main() {
         acquire::Source{.kind = acquire::SourceKind::Url, .value = base + "/ok"}, policy);
     failures += check(std::string(bytes.begin(), bytes.end()) == "abc",
                       "an HTTP 200 media URL returns its bytes");
+    // --remote-media off (or auto beyond loopback): the URL is refused before any request.
+    {
+        acquire::Policy closed = policy;
+        closed.allow_remote    = false;
+        bool refused           = false;
+        try {
+            (void)acquire::acquire_bytes(
+                acquire::Source{.kind = acquire::SourceKind::Url, .value = base + "/ok"}, closed);
+        } catch (const std::invalid_argument&) { refused = true; }
+        failures += check(refused, "a media URL was fetched with allow_remote off");
+    }
 
     // The guard refuses every form that reaches a private IPv4 address and nothing public.
     for (const char* address : {"127.0.0.1",

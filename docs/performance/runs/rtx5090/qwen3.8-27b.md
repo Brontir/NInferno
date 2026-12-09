@@ -7,10 +7,10 @@
 One stream, 216 tok/s:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --spec dflash2 --draft-tokens 7
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters
 ```
 
-8 concurrent chats, 649 tok/s over all streams:
+8 concurrent chats, 620 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters --max-concurrency 8
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (int8) | fast | 4,184 | 224 | 216 | 511 | 649 | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | 4,217 | 214 | 186 | 455 | – | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | 4,218 | 212 | 192 | 456 | 609 | 2026-12-02 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | fast | 4,283 | 86.2 | 86.9 | 272 | 413 | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (int8) | fast | 4,288 | 225 | 216 | 519 | 620 | 2026-12-08 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | 4,246 | 214 | 186 | 461 | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | 4,252 | 219 | 189 | 445 | 609 | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | fast | 4,270 | 86.2 | 86.9 | 275 | 419 | 2026-12-07 |
 
 ## Against other engines
 
@@ -164,13 +164,13 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx5090.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 5090: driver 615.71.09, power limit 575 W.
-- NInferno 0.1.0-beta.1, 0.1.0-beta.2-rc.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:
 
 ```
---max-context 32768 --max-concurrency 1 --spec dflash2 --draft-tokens 7
+--max-context 32768 --max-concurrency 1 
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 3
 --max-context 32768 --max-concurrency 1 --spec mtp --draft-tokens 5
 --max-context 32768 --max-concurrency 1 --spec none

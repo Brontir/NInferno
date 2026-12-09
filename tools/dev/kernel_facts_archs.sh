@@ -106,12 +106,15 @@ for a in "${ARCHS[@]}"; do
   # ctest reports a skipped test as passed: the check's own line says what it compared.
   (cd "$B" && CUDA_VISIBLE_DEVICES= $LOW ctest -R '^ninferno_kernel_facts_test$' -V > "$L/kfa_check_$a.log" 2>&1) && rc=0 || rc=$?
   line=$(grep -m1 -oE "kernel_facts: [0-9]+ kernels of sm_$a equal .*" "$L/kfa_check_$a.log" || true)
-  if [ $rc = 0 ] && [ -n "$line" ] && [[ $line != *"(resources only)"* ]]; then
+  # A family compared by its kernel set alone (another nvcc than the snapshot or a section records)
+  # is not checked, whatever else equalled (#1509).
+  unchecked=$(grep -m1 -oE "KERNEL FACTS NOT CHECKED: .*" "$L/kfa_check_$a.log" || true)
+  if [ -n "$unchecked" ]; then
+    RESULT[$a]="${unchecked} ($L/kfa_check_$a.log)"; worst 3
+  elif [ $rc = 0 ] && [ -n "$line" ] && [[ $line != *"(resources only)"* ]]; then
     RESULT[$a]="ok: ${line#kernel_facts: }"
   elif [ $rc = 0 ] && [ -n "$line" ]; then
     RESULT[$a]="resources only: sm_$a.txt has no loop counts (schema 1), regenerate it"; worst 1
-  elif grep -q "kernel_facts: SKIPPED" "$L/kfa_check_$a.log"; then
-    RESULT[$a]="skipped by the check ($L/kfa_check_$a.log)"; worst 3
   elif grep -q "differ from" "$L/kfa_check_$a.log"; then
     grep -E "^[0-9]+: .*(rmma|build:|missing in|not in the snapshot|kernel_facts:)" "$L/kfa_check_$a.log" | head -24 || true
     RESULT[$a]="DIFFERS from sm_$a.txt ($L/kfa_check_$a.log)"; worst 1

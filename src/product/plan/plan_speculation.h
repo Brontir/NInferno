@@ -22,6 +22,7 @@
 //                   decode's contexts, else plain; product::pool_rule). Each step names
 //                   whether it fits; the first that does is what the start serves.
 
+#include "convert/drafters.h"
 #include "product/plan/plan_facts.h"
 #include "product/speculation/speculation.h"
 #include "runtime/engine/plan_dry_run.h"
@@ -48,6 +49,10 @@ struct PlannedTarget {
     PlanSourceFacts facts;
     bool gguf          = true;  // converted from a GGUF
     bool with_drafters = false; // --with-drafters (a GGUF's separate drafters are attached)
+    // False (ninferno-serve --drafter-download off): no drafter from a repository of its own is
+    // downloaded, so none is planned (a checkpoint's companion and separate drafters included); a
+    // conversion kept here with drafters still carries its own.
+    bool drafter_downloads = true;
     // The weights planned (spec::weights_identity of the listing's digests, "" unknown) and their
     // quantization label: the key of the lab's speculation pairs and the target's bit class.
     std::string weights;
@@ -55,7 +60,19 @@ struct PlannedTarget {
     // The commit the listing was read at ("" unknown): a sibling quantization's measurement of the
     // same commit first, then of the repository's other commits (spec::pair_choice).
     std::string commit;
+    // The drafter the user named (--drafter REPO), checked against the model once
+    // (convert::check_named_drafter): planned in place of the registry's of its kind
+    // (convert::add_named_drafter); one that does not fit is not planned.
+    std::optional<convert::PlannedDrafter> named_drafter;
+    // The vocabulary fingerprint its conversion will carry (convert::hub_vocab_fingerprint; ""
+    // unread): a drafter's tokenizer is compared with it, not only its vocabulary size.
+    std::string vocab_fingerprint;
 };
+
+// The target as the converter's drafter plan sees it (convert::describe_checkpoint and
+// describe_gguf_artifact): repository, lineage (the base models its facts name), engine, shape,
+// built-in MTP and components.
+[[nodiscard]] convert::DrafterTarget drafter_target_of(const PlannedTarget& target);
 
 // A hub quantization's subject: with `cached`, the conversion kept here that carries drafters
 // (convert::cached_conversion_with_drafters), resolved as the start resolves it (its manifest, its
@@ -221,10 +238,15 @@ struct SpeculationReport {
 // speculates and `alone` (the same plan over PlannedSubjects::alone, what a start without them
 // serves) is another speculation: the profile resolved with them (a row measured on the artifact
 // that carries them, a lab pair measured with them) is reached only when they are there (#1462).
+// At one stream (`streams`, spec::GpuKey::streams: 0 is one), never where the resolved profile
+// drafts with an attached drafter, the speculation served does not run it (it does not fit at the
+// planned context, #1508) and `alone` serves the same configurations (the profile's measured fit
+// fallback): a start downloads no drafter it would not run. Several streams keep the comparison.
 // `alone` nullptr: a start has no other.
 [[nodiscard]] bool start_attaches_drafters(const SpeculationSubject& subject,
                                            const SpeculationReport& with,
-                                           const SpeculationReport* alone);
+                                           const SpeculationReport* alone,
+                                           std::uint32_t streams = 1);
 
 // The plan of a model with the speculation a start ends on, and the report of how it got there.
 struct PlannedSpeculation {

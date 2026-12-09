@@ -11,7 +11,7 @@
 //     (spec/round_cost.h: the bytes each pass reads, the card's memory and tensor rates) while a
 //     round verifies at most kPortableDepth drafts of one request, on every card whose rates are
 //     known, the lab card itself included, never below what the lab card measured over its own
-//     facts unless those rounds are a stale engine's (round_cost_estimate, DECISIONS 116: then they
+//     facts unless those rounds are a stale engine's (round_cost_estimate, DECISIONS 118: then they
 //     are the law's exam, not its price); deeper drafts are measured only, on the lab card itself,
 //     and rounds of several requests are priced by the joint verify (price_load). A pair
 //     without facts, or a card whose rates are unknown, takes its own measurement, or the median
@@ -93,7 +93,7 @@ struct MeasuredPair {
 // disabled with the reason.
 [[nodiscard]] Profile profile_for_pair(const MeasuredPair& pair, const SelectOptions& options = {});
 
-// Whether a tune's rounds are a stale engine's (DECISIONS 116, #1471): the kernels a round's graphs
+// Whether a tune's rounds are a stale engine's (DECISIONS 118, #1471): the kernels a round's graphs
 // launched (Measurement::graph_kernels over its rounds, pooled over the sections) fall somewhere as
 // the depth grows within one drafter mode and head. The engine's rounds grow with the depth (each
 // draft adds its pass's kernels: the 05.12 tunes 377 / 403 / 428 / 452 at mtp:2..5+head on the
@@ -117,7 +117,7 @@ struct RoundCostRatios {
 // steps, raised to the lab card's measured R(k) x R_facts(card) / R_facts(lab card) where the lab
 // card measured rounds more than kRoundCostAgreement dearer than their facts (a cost the bytes do
 // not show: Gemma 4's verify, Q8_0's; conservative, said in `note`), but never by a stale engine's
-// rounds (their graph kernels falling with the depth, DECISIONS 116: the facts alone there, on the
+// rounds (their graph kernels falling with the depth, DECISIONS 118: the facts alone there, on the
 // lab card itself too); with `own` (the card is the pair's lab board), the configurations past
 // kPortableDepth at the lab card's own measurement. `known` false when the pair has no facts, the
 // card's rates are unknown, or no configuration of at most kPortableDepth drafts is priced.
@@ -144,7 +144,7 @@ struct RoundCostEstimate {
 // A load table from the depth in force at 2, 3, ... streams, as the Engine reads one (the last
 // bound at or below a step's rows): a bound wherever the depth changes, up to the first 0 (a row
 // turned plain does not resume). Depths 3, 3, 2, 0 give 2:3,4:2,5:0; 2, 2, 3, 2 give 2:2,4:3,5:2
-// (a deeper depth may serve a higher count: a verify that fills its tiles there, DECISIONS 115).
+// (a deeper depth may serve a higher count: a verify that fills its tiles there, DECISIONS 117).
 [[nodiscard]] std::vector<LoadBound> banded_load(const std::vector<std::int32_t>& depths);
 
 // The load table of a profile priced for another card, from its joint verify's price
@@ -154,7 +154,7 @@ struct RoundCostEstimate {
 // its own)) gains, its one-request gain times R_1 / R_C above 1; among those the one whose sorted
 // gains are greatest least first (leximin, the shallower on a full tie), plain decode where none
 // serves them all, and from there on (banded_load writes it). Each count ranks every priced depth
-// (DECISIONS 115), not only those at or below the count before's. An unpriced count runs plain
+// (DECISIONS 117), not only those at or below the count before's. An unpriced count runs plain
 // decode, so the table ends at plain decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);
 
@@ -215,7 +215,7 @@ class Registry;
 // content):
 //   1. With `gpu`, the card prices its rounds by the facts (round_cost_estimate) where they are
 //      known, a lab card its own record's too (its tokens a round, its rounds by the facts as that
-//      estimate raises them, past kPortableDepth its own measured ones: DECISIONS 116); `note`
+//      estimate raises them, past kPortableDepth its own measured ones: DECISIONS 118); `note`
 //      says so.
 //   2. Two or more lab cards of the card's generation (the card itself among them or not): their
 //      median round cost per configuration, on the record that measured the most configurations
@@ -272,7 +272,7 @@ class Registry;
 // measurements of the sibling quantization of that revision nearest in bits per weight within its
 // bit class (DECISIONS 48) with basis "preliminary", else of the same repository's quantizations
 // measured at another commit (its last measured one: the repository is the model, a commit its
-// files, DECISIONS 116; no sibling without a commit); else the best of its groups' choices (one
+// files, DECISIONS 118; no sibling without a commit); else the best of its groups' choices (one
 // per kind, the fastest overall, at a fine-tune's acceptance: another model) with basis
 // "preliminary"; else nullopt. `source` names where it came from (and,
 // with `gpu`, how its rounds were priced on that card: profile_for_target). `step` says which of

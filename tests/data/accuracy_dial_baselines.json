@@ -1,0 +1,228 @@
+{
+  "schema": 3,
+  "written_by": "tools/bench/accuracy_dial.py --write-baseline",
+  "cells": {
+    "Qwen3.5-9B-Q4_K_M.qwen3_5_bf16@NVIDIA GeForce RTX 4070 Ti": {
+      "commit": "8c1006a9e38f4732a19b7fed3e6f01f1d4b1b334",
+      "written": "2026-12-09",
+      "card": {
+        "name": "NVIDIA GeForce RTX 4070 Ti",
+        "compute_capability": "8.9",
+        "generation": "ada"
+      },
+      "artifact": "Qwen3.5-9B-Q4_K_M.qwen3_5_bf16",
+      "prefill_signature": "d1fa54736797f485c0a6c76bac4fadf39fed76aad92f6dadea0a8c3b622c3ddb",
+      "corpus_slice": "eval/corpora/perplexity-1m/manifest.json, quick streams, first 1/8 of the characters, context 4096, stride 2048",
+      "corpus_slice_sha256": "dc85058815e4d8b3683126f5a316356ef17dac9f28f8a5d13dd6317f2d6757f6",
+      "reference": {
+        "kv": "bf16",
+        "state": "f32",
+        "activations": "exact",
+        "mean_nll": 1.7106927199024322,
+        "scored_tokens": 32004
+      },
+      "arms": {
+        "kv_int8": {
+          "kld_mean": 0.0004911873326222382,
+          "kld_p99": 0.0026906850039675363,
+          "top1": 0.9912510936132983,
+          "positions": 32004
+        },
+        "kv_fp8": {
+          "kld_mean": 0.0022364038770602964,
+          "kld_p99": 0.006150088331810735,
+          "top1": 0.9869703787026621,
+          "positions": 32004
+        },
+        "act_fast": {
+          "kld_mean": 0.00138812296076697,
+          "kld_p99": 0.007526788596959535,
+          "top1": 0.9848456442944632,
+          "positions": 32004
+        },
+        "state_f16_fast": {
+          "kld_mean": 0.001551576954161384,
+          "kld_p99": 0.0074210979389843475,
+          "top1": 0.9851893513310837,
+          "positions": 32004
+        },
+        "kv_int8_state_f16_fast": {
+          "kld_mean": 0.001540008064948087,
+          "kld_p99": 0.007469903632015887,
+          "top1": 0.9854393200849894,
+          "positions": 32004
+        },
+        "verify8_kv_int8_state_f16_fast": {
+          "kld_mean": 0.001193153688571176,
+          "kld_p99": 0.0034328812216172897,
+          "top1": 0.9902824646919135,
+          "positions": 32004
+        },
+        "kv_k8v4": {
+          "kld_mean": 0.0032194764858989207,
+          "kld_p99": 0.0160906689426153,
+          "top1": 0.9784714410698663,
+          "positions": 32004
+        },
+        "kv_nvfp4": {
+          "kld_mean": 0.005671016614607399,
+          "kld_p99": 0.03265891416895243,
+          "top1": 0.9704099487564054,
+          "positions": 32004
+        },
+        "act_int8": {
+          "kld_mean": 0.00138812296076697,
+          "kld_p99": 0.007526788596959535,
+          "top1": 0.9848456442944632,
+          "positions": 32004
+        },
+        "state_bf16_fast": {
+          "kld_mean": 0.0016925232004052042,
+          "kld_p99": 0.007507650712396778,
+          "top1": 0.9854705661792276,
+          "positions": 32004
+        }
+      },
+      "identical_arms": [
+        [
+          "act_fast",
+          "act_int8"
+        ]
+      ],
+      "free_mib": 11925,
+      "needles": {
+        "default_start": {
+          "context": 230144,
+          "fixtures": {
+            "long_niah_8k": "PASS",
+            "long_niah_64k": "PASS"
+          }
+        },
+        "exact_preset": {
+          "context": 120192,
+          "fixtures": {
+            "long_niah_8k": "PASS",
+            "long_niah_64k": "PASS"
+          }
+        },
+        "plain_128k": {
+          "context": 131072,
+          "fixtures": {
+            "long_niah_128k": "PASS"
+          }
+        }
+      }
+    },
+    "Qwen3.6-35B-A3B-UD-IQ2_XXS.qwen3_6_35b_a3b@NVIDIA GeForce RTX 4070 Ti": {
+      "commit": "8c1006a9e38f4732a19b7fed3e6f01f1d4b1b334",
+      "written": "2026-12-09",
+      "card": {
+        "name": "NVIDIA GeForce RTX 4070 Ti",
+        "compute_capability": "8.9",
+        "generation": "ada"
+      },
+      "artifact": "Qwen3.6-35B-A3B-UD-IQ2_XXS.qwen3_6_35b_a3b",
+      "prefill_signature": "e45b45f9a59d4d67699787b879217895c51a46d5a434c80358d4f88044c53b5c",
+      "corpus_slice": "eval/corpora/perplexity-1m/manifest.json, quick streams, first 1/8 of the characters, context 4096, stride 2048",
+      "corpus_slice_sha256": "dc85058815e4d8b3683126f5a316356ef17dac9f28f8a5d13dd6317f2d6757f6",
+      "reference": {
+        "kv": "bf16",
+        "state": "f32",
+        "activations": "exact",
+        "mean_nll": 1.6519442466346117,
+        "scored_tokens": 32004
+      },
+      "arms": {
+        "kv_int8": {
+          "kld_mean": 0.0034560412798904402,
+          "kld_p99": 0.03672368647844017,
+          "top1": 0.9763467066616673,
+          "positions": 32004
+        },
+        "kv_fp8": {
+          "kld_mean": 0.004524617341875417,
+          "kld_p99": 0.044247458861721295,
+          "top1": 0.973190851143607,
+          "positions": 32004
+        },
+        "act_fast": {
+          "kld_mean": 0.005635508013407517,
+          "kld_p99": 0.05800615126963684,
+          "top1": 0.9697537807774028,
+          "positions": 32004
+        },
+        "state_f16_fast": {
+          "kld_mean": 0.005413169475041779,
+          "kld_p99": 0.058949138052874744,
+          "top1": 0.9712848393950756,
+          "positions": 32004
+        },
+        "kv_int8_state_f16_fast": {
+          "kld_mean": 0.00518358010368645,
+          "kld_p99": 0.05633809331602507,
+          "top1": 0.9698475190601175,
+          "positions": 32004
+        },
+        "verify8_kv_int8_state_f16_fast": {
+          "kld_mean": 0.00452037651969639,
+          "kld_p99": 0.04198297275891109,
+          "top1": 0.9734720659917511,
+          "positions": 32004
+        },
+        "kv_k8v4": {
+          "kld_mean": 0.0072948968430215965,
+          "kld_p99": 0.06853322437133595,
+          "top1": 0.9633795775528059,
+          "positions": 32004
+        },
+        "kv_nvfp4": {
+          "kld_mean": 0.009678315716873017,
+          "kld_p99": 0.08851992158910668,
+          "top1": 0.9575678040244969,
+          "positions": 32004
+        },
+        "act_int8": {
+          "kld_mean": 0.005635508013407517,
+          "kld_p99": 0.05800615126963684,
+          "top1": 0.9697537807774028,
+          "positions": 32004
+        },
+        "state_bf16_fast": {
+          "kld_mean": 0.005840169546701787,
+          "kld_p99": 0.05723516507986202,
+          "top1": 0.9699100112485939,
+          "positions": 32004
+        }
+      },
+      "identical_arms": [
+        [
+          "act_fast",
+          "act_int8"
+        ]
+      ],
+      "free_mib": 11925,
+      "needles": {
+        "default_start": {
+          "context": 115072,
+          "fixtures": {
+            "long_niah_8k": "PASS",
+            "long_niah_64k": "PASS"
+          }
+        },
+        "exact_preset": {
+          "context": 57536,
+          "fixtures": {
+            "long_niah_8k": "PASS",
+            "long_niah_64k": "SKIP"
+          }
+        },
+        "plain_128k": {
+          "context": 131072,
+          "fixtures": {
+            "long_niah_128k": "PASS"
+          }
+        }
+      }
+    }
+  }
+}

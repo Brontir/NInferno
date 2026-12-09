@@ -31,7 +31,8 @@ from its saved profile (spec-tune --out) without measuring again: `ninferno spec
 --load merges instead what `ninferno spec-tune <artifact> --load C,... --publish FILE` wrote: the
 bounds under decode load (src/spec/profile.h, "load") measured for one GPU class. They go into
 every profile of the entry with that gpu_class and requires (and applies_to, when the file names
-repositories), replacing an earlier table; --fallback also puts them into the "*" profile with the
+repositories) measured on the table's quantization (--quant, else its load_measured_on's; a class
+with no profile of it: those that name none), replacing an earlier table; --fallback also puts them into the "*" profile with the
 same requires. A table spec-tune marked "load_partial" (a concurrency it could not decide) is
 merged with a warning, and the profiles keep the mark (so does a re-tune, and the "*" profile
 --fallback derives). Before merging a table for a class that borrows one today, A/B the server's
@@ -48,6 +49,16 @@ published profile drafts as it does. Either way the choices keep only their conf
 and floor (no speeds measured on another card), and the profile names the copied floors'
 "floors_from", which the engine counts in no floor ceiling or median: the record they came from is
 counted where it was measured (a pair never), so a made profile moves no other GPU's watchdog.
+
+A profile names the repository and quantization it was measured on ("measured_repo", "quant":
+src/spec/profile.h; a start serving that very quantization of that repository takes it first within
+its class, #1508): --quant LABEL, else the label and the "org/name" its measured_on names ("unsloth/
+X-GGUF --quant UD-Q4_K_XL --with-drafters artifact, ...", "X-UD-Q4_K_XL-dflash2.ninferno"; nothing for
+a profile made from another's choices). Profiles of one class, applies_to and requires but of two
+measurements are both kept; one that names none is replaced by a re-tune. --backfill-quant names
+them in every profile that does not yet:
+
+    python tools/spec/registry_add.py --backfill-quant [--registry PATH]
 
 Every write stamps the registry (write_registry): a profile that is new or changed gets
 "measured_at" (today, UTC), every profile its "revision" (a hash of its content), and the registry,
@@ -127,14 +138,16 @@ def stamped(profile: dict, measured_at: str) -> dict:
 def stamp_registry(registry: dict, before: dict | None, today: str) -> bool:
     """Stamps `registry` against `before` (its content when read; None: nothing to compare, so only
     missing stamps are added). Returns whether anything changed."""
+    # What was measured: naming its quantization ("quant", --backfill-quant) measures nothing again.
+    measured = lambda p: revision_of({k: v for k, v in p.items() if k not in ("measured_at", "quant", "measured_repo")})
     old = {}
     for m in (before or {}).get("models", []):
         for p in m.get("profiles", []):
-            old.setdefault(m.get("id"), set()).add(revision_of({k: v for k, v in p.items() if k != "measured_at"}))
+            old.setdefault(m.get("id"), set()).add(measured(p))
     for m in registry.get("models", []):
         profiles = []
         for p in m.get("profiles", []):
-            unchanged = revision_of({k: v for k, v in p.items() if k != "measured_at"}) in old.get(m.get("id"), set())
+            unchanged = measured(p) in old.get(m.get("id"), set())
             date = p.get("measured_at") if (unchanged or before is None) and p.get("measured_at") else today
             profiles.append(stamped(p, date))
         m["profiles"] = profiles
@@ -260,17 +273,29 @@ def check_load(table: list[dict]) -> None:
         lanes, plain = bound["lanes"], bound["depth"] == 0
 
 
-def merge_load(profiles: list[dict], load: dict, fallback: bool) -> int:
-    """Puts `load`'s bounds into the matching profiles; returns how many it changed."""
+def merge_load(profiles: list[dict], load: dict, fallback: bool, quant: str = "",
+               repo: str = "") -> int:
+    """Puts `load`'s bounds into the matching profiles; returns how many it changed. Of the class's
+    profiles, those measured on `quant` (the quantization the table was measured on), else those
+    that name no quantization (published before it was recorded): a table measured on one
+    quantization never lands on another's profile. A profile that names another measured
+    repository than `repo` (when given) never takes it either."""
     check_load(load["load"])
     requires = sorted(load.get("requires") or [])
     applies = sorted(load.get("applies_to") or [])
+    measured = lambda p: (p.get("quant") or "").lower()
+    bare = lambda r: r.split("@")[0].lower()
+    of_class = [p for p in profiles if p.get("gpu_class") == load["gpu_class"] and
+                sorted(p.get("requires") or []) == requires and
+                (not applies or sorted(p.get("applies_to") or []) == applies) and
+                (not repo or not p.get("measured_repo") or bare(p["measured_repo"]) == bare(repo))]
+    scope = quant.lower() if quant and any(measured(p) == quant.lower() for p in of_class) else ""
     changed = 0
     for p in profiles:
         cls = p.get("gpu_class")
         if sorted(p.get("requires") or []) != requires:
             continue
-        if cls == load["gpu_class"] and (not applies or sorted(p.get("applies_to") or []) == applies):
+        if any(p is q for q in of_class) and measured(p) == scope:
             p["load"] = load["load"]
             p["load_measured_on"] = load.get("load_measured_on", "")
         elif fallback and cls == "*":
@@ -289,9 +314,62 @@ def merge_load(profiles: list[dict], load: dict, fallback: bool) -> int:
     return changed
 
 
+# A hub repository and the quantization label beside it ("unsloth/X-GGUF --quant UD-Q4_K_XL",
+# "unsloth/X-GGUF UD-Q4_K_XL"), and a quantization label alone (a file name's "X-UD-Q4_K_XL-dflash2",
+# "X UD-IQ3_XXS GGUF"; never a KV codec such as "BF16 KV").
+QUANT = r"(?:UD-)?I?Q[1-8](?:_[A-Z0-9]+)+"
+REPO_QUANT = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*)\s+(?:--quant\s+)?(" + QUANT +
+                        r"|BF16|F16|MXFP4(?:_MOE)?)(?![\w.])")
+QUANT_LABEL = re.compile(r"(?<![\w.])(" + QUANT + r")(?!\w|\.\d)")
+
+
+def measured_of(profile: dict) -> tuple[str, str]:
+    """The repository and the quantization `profile` was measured on ("measured_repo", "quant"),
+    else what its measured_on names ("" for either it does not). Nothing for the "*" fallback nor
+    for a profile made from another's choices (created_profile: "choices: ..."), whose speeds were
+    not measured on it."""
+    on = profile.get("measured_on", "")
+    if profile.get("gpu_class") == "*" or on.startswith(("choices:", "fallback")):
+        return profile.get("measured_repo", ""), profile.get("quant", "")
+    pair = REPO_QUANT.search(on)
+    repo = profile.get("measured_repo") or (pair.group(1) if pair else "")
+    quant = profile.get("quant") or (pair.group(2) if pair else next(iter(QUANT_LABEL.findall(on)), ""))
+    return repo, quant
+
+
+def quant_of(profile: dict) -> str:
+    """The quantization `profile` was measured on (measured_of)."""
+    return measured_of(profile)[1]
+
+
+def with_measured(profile: dict, repo: str, quant: str) -> dict:
+    """`profile` naming the repository and quantization it was measured on ("measured_repo" and
+    "quant" after "applies_to", else last); a field with nothing to name is left out."""
+    named = {k: v for k, v in (("measured_repo", repo), ("quant", quant)) if v}
+    if all(profile.get(k) == v for k, v in named.items()):
+        return profile
+    out = {}
+    for k, v in profile.items():
+        if k in named:
+            continue
+        out[k] = v
+        if k == "applies_to":
+            out.update(named)
+    for k, v in named.items():
+        out.setdefault(k, v)
+    return out
+
+
+def same_measurement(old: dict, new: dict) -> bool:
+    """Whether a profile `new` of the same class, applies_to and requires replaces `old`: measured
+    on the same repository and quantization, or `old` names none (a profile published before they
+    were recorded)."""
+    return all(not old.get(k) or old.get(k) == new.get(k) for k in ("measured_repo", "quant"))
+
+
 def put(profiles: list[dict], profile: dict) -> list[dict]:
-    same = lambda p: (p.get("gpu_class"), sorted(p.get("applies_to") or []), sorted(p.get("requires") or [])) == \
-        (profile.get("gpu_class"), sorted(profile.get("applies_to") or []), sorted(profile.get("requires") or []))
+    ident = lambda p: (p.get("gpu_class"), sorted(p.get("applies_to") or []), sorted(p.get("requires") or []))
+    same = lambda p: ident(p) == ident(profile) and same_measurement(p, profile)
     # A profile it replaces keeps its place (a re-tune changes one entry, not the order).
     at = next((i for i, p in enumerate(profiles) if same(p)), None)
     profiles = [p for p in profiles if not same(p)]
@@ -507,6 +585,7 @@ def main() -> int:
     parser.add_argument("--create", action="store_true")
     parser.add_argument("--create-from", default="")
     parser.add_argument("--restamp", action="store_true")
+    parser.add_argument("--backfill-quant", action="store_true")
     parser.add_argument("--pair", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--target", default="")
@@ -522,6 +601,21 @@ def main() -> int:
     if args.restamp:
         write_registry(registry, before, args.registry)
         print(f"{args.registry}: version {registry.get('version')}")
+        return 0
+    if args.backfill_quant:
+        named = 0
+        for m in registry.get("models", []):
+            out = []
+            for p in m.get("profiles", []):
+                # Named again from measured_on: a name read wrongly before is corrected.
+                bare = {k: v for k, v in p.items() if k not in ("measured_repo", "quant")}
+                repo, q = measured_of(bare)
+                fixed = with_measured(bare, repo, q)
+                named += fixed != p
+                out.append(fixed)
+            m["profiles"] = out
+        write_registry(registry, before, args.registry)
+        print(f"{args.registry}: {named} profile(s) renamed their measured repository and quantization, version {registry.get('version')}")
         return 0
     if args.from_user_run is not None:
         if not args.accept_user:
@@ -562,28 +656,40 @@ def main() -> int:
             profile["requires"] = [r for r in args.requires.split(",") if r]
         profiles = entry.get("profiles", [])
         template = args.create_from or "*"
+        # The quantization the table was measured on (--quant, else its measured_on's): only that
+        # quantization's profile takes it (merge_load).
+        load_repo, load_quant = measured_of({"measured_on": profile.get("load_measured_on") or
+                                             profile.get("measured_on", "")})
+        quant = args.quant or load_quant
         if (args.create or args.create_from) and not any(
                 p.get("gpu_class") == profile["gpu_class"] and
                 sorted(p.get("requires") or []) == sorted(profile.get("requires") or []) and
                 (not profile.get("applies_to") or
-                 sorted(p.get("applies_to") or []) == sorted(profile["applies_to"]))
+                 sorted(p.get("applies_to") or []) == sorted(profile["applies_to"])) and
+                (p.get("quant") or "").lower() in ("", quant.lower())
                 for p in profiles):
             made = created_profile(args.model, profiles, registry.get("pairs", []), template,
                                    f"{args.target} {args.quant}".strip(), profile)
+            # Made from another's choices: it names no measurement of its own (quant,
+            # measured_repo); merge_load gives it the table as a profile that names none.
             entry["profiles"] = profiles = put(profiles, made)
         if profile.get("load_partial"):
             print(f"warning: {args.published} is a partial load table (a concurrency spec-tune "
                   f"could not decide: {profile.get('load_measured_on', '')}); the profiles keep "
                   f"\"load_partial\": true", file=sys.stderr)
-        changed = merge_load(profiles, profile, args.fallback)
+        changed = merge_load(profiles, profile, args.fallback, quant, load_repo)
         if changed == 0:
             raise SystemExit(f"{args.model}: no profile for {profile['gpu_class']} with requires "
-                             f"{profile.get('requires') or []}")
+                             f"{profile.get('requires') or []} measured on {quant or 'no named'} "
+                             "quantization (--quant LABEL names it)")
         write_registry(registry, before, args.registry)
         print(f"{args.model}: load {profile['load']} in {changed} profile(s)")
         return 0
     if args.requires:
         profile["requires"] = [r for r in args.requires.split(",") if r]
+    if profile.get("gpu_class") != "*":
+        repo, quant = measured_of(profile)
+        profile = with_measured(profile, repo, args.quant or quant)
     entry = next((m for m in registry["models"] if m["id"] == args.model), None)
     if entry is None:
         raise SystemExit(f"no registry entry {args.model}")
@@ -609,7 +715,8 @@ def main() -> int:
     key = lambda p: (p.get("gpu_class"), sorted(p.get("applies_to") or []),
                      sorted(p.get("requires") or []))
     for old in entry.get("profiles", []):
-        if "load" in old and "load" not in profile and key(old) == key(profile):
+        if ("load" in old and "load" not in profile and key(old) == key(profile)
+                and same_measurement(old, profile)):
             if kind(old) == kind(profile):
                 profile.update({k: old[k] for k in LOAD_KEYS if k in old})
             else:

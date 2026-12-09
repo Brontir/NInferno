@@ -4,16 +4,16 @@
 
 ## Best launch
 
-One stream, 54.3 tok/s:
+One stream, 54.5 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec mtp --draft-tokens 3
 ```
 
-8 concurrent chats, 108 tok/s over all streams:
+8 concurrent chats, 107 tok/s over all streams:
 
 ```bash
-ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --max-concurrency 8
+ninferno-serve unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --spec none --max-concurrency 8
 ```
 
 ## Every setting measured
@@ -22,10 +22,10 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=4 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (int8) | fast | 803 | 50.6 | 51.0 | – | – | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | 823 | 61.1 | 54.3 | 97.1 | – | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | 823 | 59.9 | 53.1 | 77.2 | 108 | 2026-12-04 |
-| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | fast | 825 | 30.1 | 29.9 | 77.2 | 107 | 2026-12-04 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | dflash2 ×7 | auto (int8) | fast | 807 | 50.5 | 50.9 | – | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×3 | auto (int8) | fast | 815 | 61.2 | 54.5 | 96.3 | – | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | mtp ×5 | auto (int8) | fast | 823 | 59.9 | 53.1 | 104 | 107 | 2026-12-07 |
+| `unsloth/Qwen3.8-27B-GGUF` UD-Q4_K_XL | off | auto (int8) | fast | 827 | 30.0 | 29.8 | 76.5 | 107 | 2026-12-07 |
 
 ## Against other engines
 
@@ -98,7 +98,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/quadro-gv100.md).
 ## Measurement
 
 - Quadro GV100: driver 580.178.04, CUDA 13.0, power limit 250 W.
-- NInferno 0.1.0-beta.2.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

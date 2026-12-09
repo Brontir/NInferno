@@ -364,6 +364,111 @@ void test_seams() {
         const rt::DryRunPlan d = rt::dry_run_plan(make(15 * kGiB), device, o);
         check(d.planned && d.axes.round_tokens == 4, "MTP with an explicit copy window plans");
     }
+    // #1483: an MoE at one stream starts at its widest automatic chunk (each of 256 experts takes
+    // 128 tokens of 4096 at 8 a token) and serves it where the memory has room after the context;
+    // at two streams, with --prefill-chunk, or a dense model, the top keeps the configured 1024.
+    {
+        rt::PlanModelFacts moe = moe35b(10 * kGiB);
+        moe.experts            = 256;
+        moe.experts_used       = 8;
+        const auto top_chunk   = [&](const rt::PlanModelFacts& m, const EngineOptions& o) {
+            const rt::DryRunPlan d = rt::dry_run_plan(m, device, o);
+            check(d.planned && !d.ladder.empty(), "the widest-chunk cases plan");
+            return d.ladder.empty() ? 0U : d.ladder.front().rung.prefill_chunk;
+        };
+        const rt::DryRunPlan wide = rt::dry_run_plan(moe, device, serve_like(32768, 1));
+        check(wide.planned && wide.axes.widest_chunk == 4096 && !wide.ladder.empty() &&
+                  wide.ladder.front().rung.prefill_chunk == 4096,
+              "an MoE at one stream starts at 4096");
+        check(wide.fits && wide.ladder[wide.rung].rung.prefill_chunk == 4096 &&
+                  wide.ladder[wide.rung].rung.max_context == 32768,
+              "a 24 GB card serves the asked context at 4096");
+        check(top_chunk(moe, serve_like(32768, 2)) == 1024, "two streams keep 1024");
+        EngineOptions pinned           = serve_like(32768, 1);
+        pinned.prefill_chunk_automatic = false;
+        check(top_chunk(moe, pinned) == 1024, "an explicit chunk is kept");
+        check(top_chunk(qwen27b(15 * kGiB), serve_like(32768, 1)) == 1024,
+              "a dense model keeps 1024");
+        // Nemotron-H (128 experts, 6 a token: 4096 by the shares) has not been started wide yet:
+        // its configured chunk stays the top (plan_family_widens).
+        rt::PlanModelFacts nemotron = nemotron30b(10 * kGiB);
+        nemotron.experts            = 128;
+        nemotron.experts_used       = 6;
+        check(rt::plan_widest_chunk(128, 6) == 4096 &&
+                  top_chunk(nemotron, serve_like(32768, 1)) == 1024 &&
+                  !rt::plan_family_widens("inkling2_text") &&
+                  rt::plan_family_widens("qwen3_5_moe_text") &&
+                  rt::plan_family_widens("gemma4_text"),
+              "Nemotron-H and Inkling 2 keep their configured chunk until started wide");
+        // A dense model's configured 512 is not widened to 1024.
+        EngineOptions narrow = serve_like(32768, 1);
+        narrow.prefill_chunk = 512;
+        check(top_chunk(qwen27b(15 * kGiB), narrow) == 512, "a dense model keeps a 512 chunk");
+    }
+}
+
+// #1483: the configuration choice's chunk through the dry run of the choice (plan_at_choice, as
+// ninferno-serve --plan, the hub's and the UI's plans read it). Where the choice decided the chunk
+// (chunk_by_speed: an MoE on Ada, the generation its shares were measured on) the top rung is that
+// chunk, never the ladder's wider automatic one; where the default chunk stood (Ampere) the top
+// still widens to the MoE's 4096.
+void test_choice_chunk() {
+    struct Board {
+        const char* name;
+        std::uint32_t pci;
+        int cc, sms;
+        bool decides;
+    };
+
+    for (const Board& board :
+         {Board{"RTX 4090", 0x2684, 89, 128, true}, Board{"RTX 3090", 0x2204, 86, 82, false}}) {
+        rt::PlanDeviceFacts device = card(24, board.cc);
+        device.pci_device_id       = board.pci;
+        device.sms                 = board.sms;
+        pr::PlanSourceFacts facts;
+        facts.model                      = moe35b(9 * kGiB);
+        facts.model.experts              = 256;
+        facts.model.experts_used         = 8;
+        facts.shape.experts              = 256;
+        facts.shape.experts_per_token    = 8;
+        facts.shape.routed_expert_params = 32e9;
+        const pr::LaunchPlanOptions o    = pr::launch_options(
+            {.max_context = 32768, .max_concurrency = 1, .spec = "none", .activations = "exact"});
+        pr::DryRunInputs inputs;
+        inputs.device           = device;
+        inputs.gpu              = pr::gpu_key_of(device);
+        inputs.options          = o.options;
+        inputs.ask              = o.ask;
+        inputs.pins.activations = true;
+        const std::string what  = std::string(board.name) + ": ";
+        const auto served       = pr::choose_at_weights(facts, inputs, inputs.pins);
+        check(served && served->choice.chosen, what + "the MoE is chosen for");
+        if (!served || !served->choice.chosen) { continue; }
+        const pr::StartAxes axes = pr::start_axes(*served, inputs.pins);
+        check(axes.chunk.has_value() && axes.chunk_by_speed == served->choice.chunk_by_speed &&
+                  served->choice.chunk_by_speed == board.decides,
+              what + "the choice decides the chunk only where its shares were measured");
+        const pr::PlannedSpeculation planned =
+            pr::plan_at_choice(facts, inputs, *served, inputs.pins, pr::plan_model(facts, inputs));
+        const rt::DryRunPlan& plan = planned.plan;
+        check(plan.planned && !plan.ladder.empty(), what + "the choice's dry run plans");
+        if (!plan.planned || plan.ladder.empty()) { continue; }
+        const std::uint32_t top = plan.ladder.front().rung.prefill_chunk;
+        if (board.decides) {
+            check(top == *axes.chunk && plan.axes.widest_chunk == 0,
+                  what + "the choice's chunk " + std::to_string(*axes.chunk) +
+                      " is the top, not widened (top " + std::to_string(top) + ")");
+        } else {
+            check(top == 4096 && plan.axes.widest_chunk == 4096,
+                  what + "a default chunk that stood still widens to 4096 (top " +
+                      std::to_string(top) + ")");
+        }
+        // The start's options are the dry run's: apply_start_axes sets the same flag.
+        EngineOptions start = inputs.options;
+        pr::apply_start_axes(start, axes);
+        check(start.prefill_chunk == *axes.chunk && start.prefill_chunk_widens == !board.decides,
+              what + "a start widens exactly where the dry run does");
+    }
 }
 
 // Every family the Engine serves (family_registry.cpp) has its storages in the one table the dry
@@ -387,6 +492,15 @@ void test_family_table() {
         }
     }
     check(!rt::plan_family_storage("llama", 89).has_value(), "no family for llama");
+    // The families kept at their configured chunk (#1483) are named as the registry names them: a
+    // renamed family would otherwise widen again unchecked.
+    for (const std::string_view name : rt::kPlanUnwidenedFamilies) {
+        const auto all = rt::families();
+        check(std::any_of(all.begin(), all.end(),
+                          [&](const rt::FamilyEntry& f) { return f.model_type == name; }) &&
+                  !rt::plan_family_widens(name),
+              std::string(name) + " is a registered family kept at its configured chunk");
+    }
 }
 
 // ninferno-ui's launch options are ninferno-serve's for the same flags.
@@ -1240,6 +1354,98 @@ void test_start_attaches_drafters() {
     // A local GGUF (no hub id) plans none attached: no other subject.
     pr::PlannedSubjects local(pr::PlannedTarget{.facts = facts, .gguf = true}, gpu, {});
     check(local.alone("UD-IQ3_XXS", "") == nullptr, "a local GGUF: no other subject");
+}
+
+// A start attaches no drafter it would not run (#1508), and still attaches one a flag's choice is
+// reached only with (#1462). Real plans of Qwen3.8-27B GGUF at one stream, the drafters attached
+// (`with`) and not (`alone`):
+// - RTX 5070 Ti, UD-IQ4_XS: the gb203 profile measured on these weights drafts with DFlash2, which
+//   does not fit 16 GB at the automatic context; the plan serves its measured fit fallback (the
+//   built-in MTP) either way, under the same bounds, so nothing is attached;
+// - RTX 4070 Ti SUPER (ad103), UD-IQ3_XXS, thinking off: the profile's non-thinking choice drafts
+//   with the built-in MTP (mtp:3+head) but is reached only with DFlash2 attached (its thinking
+//   choice drafts with it), so the drafter is attached.
+void test_start_attaches_only_drafters_it_runs() {
+    const std::string kQwen27bCommit      = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
+    constexpr std::uint64_t kDFlash2Bytes = 3850000000ULL;
+    // The separate drafter's weights a start with it plans beside the target (z-lab's DFlash2
+    // file for Qwen3.8-27B), none without it.
+    const auto plan_on = [](const pr::PlanSourceFacts& facts, const rt::PlanDeviceFacts& device,
+                            const pr::SpeculationSubject* subject, bool thinking,
+                            std::uint32_t streams, std::uint64_t drafter_bytes) {
+        pr::DryRunInputs inputs;
+        inputs.drafter_bytes          = drafter_bytes;
+        inputs.device                 = device;
+        inputs.gpu                    = pr::gpu_key_of(device);
+        inputs.gpu.streams            = streams;
+        const pr::LaunchPlanOptions o = pr::launch_options({});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        inputs.ask.thinking           = thinking;
+        inputs.subject                = subject;
+        return pr::plan_model(facts, inputs).speculation;
+    };
+    const auto facts_of = [](std::uint64_t weights) {
+        pr::PlanSourceFacts facts;
+        facts.model                   = qwen27b(weights);
+        facts.shape.hidden_size       = 5120;
+        facts.shape.num_hidden_layers = 64;
+        facts.shape.vocab_size        = 248320;
+        facts.shape.builtin_mtp       = true;
+        facts.shape.active_params     = 27e9;
+        return facts;
+    };
+
+    struct Case {
+        const char* board;
+        const char* quant;
+        std::uint64_t weights; // the GGUF's file size
+        bool thinking;
+        bool attaches;
+    };
+
+    for (const Case& c : {Case{"RTX 5070 Ti", "UD-IQ4_XS", 14252845984ULL, true, false},
+                          Case{"RTX 4070 Ti SUPER", "UD-IQ3_XXS", 10934860704ULL, false, true}}) {
+        std::string error;
+        const auto device = pr::plan_device_of_board(c.board, &error);
+        check(device.has_value(), std::string(c.board) + ": " + error);
+        if (!device) { continue; }
+        const std::string what           = std::string(c.board) + " " + c.quant;
+        const pr::PlanSourceFacts facts  = facts_of(c.weights);
+        const ninferno::spec::GpuKey gpu = pr::gpu_key_of(*device);
+        pr::PlannedSubjects subjects(pr::PlannedTarget{.repo   = "unsloth/Qwen3.8-27B-GGUF",
+                                                       .facts  = facts,
+                                                       .gguf   = true,
+                                                       .quant  = c.quant,
+                                                       .commit = kQwen27bCommit},
+                                     gpu, {});
+        const pr::SpeculationSubject& with  = subjects.of(c.quant, "");
+        const pr::SpeculationSubject* alone = subjects.alone(c.quant, "");
+        check(alone != nullptr, what + ": the start without the drafters is another subject");
+        if (alone == nullptr) { continue; }
+        const pr::SpeculationReport served =
+            plan_on(facts, *device, &with, c.thinking, 1, kDFlash2Bytes);
+        const pr::SpeculationReport fresh = plan_on(facts, *device, alone, c.thinking, 1, 0);
+        std::cout << what << (c.thinking ? "" : " thinking off") << ": with " << served.label
+                  << " (" << served.basis << ", " << served.source << "), alone " << fresh.label
+                  << " (" << fresh.basis << ", " << fresh.source << ")\n";
+        check(!pr::uses_attached_drafter(with, served),
+              what + ": the served " + served.label + " drafts with the built-in MTP");
+        check(pr::start_attaches_drafters(with, served, &fresh, 1) == c.attaches,
+              what +
+                  (c.attaches ? ": attached, its row is reached only with it ("
+                              : ": not attached, the same configuration without it (") +
+                  served.label + " / " + fresh.label + ")");
+        if (!c.attaches) {
+            check(served.label == fresh.label,
+                  what + ": without the drafter the same fit fallback serves");
+            // Here the bounds agree too (the fit fallback's own, the profile's table cleared on
+            // both), so several streams (#1462's comparison alone) leave it out as well; where
+            // they differ, test_plan_drafter_kinds checks the one-stream rule.
+            check(!pr::start_attaches_drafters(with, served, &fresh, 8),
+                  what + ": the same configuration and bounds: not attached at any streams");
+        }
+    }
 }
 
 // Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
@@ -2481,6 +2687,27 @@ void test_spec_not_run() {
               !pr::spec_refusal(gemma, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
               !pr::spec_refusal(gptoss, with_head(SpeculativeBackend::DFlash, 7)).empty(),
           "the proposal head is judged as the start judges it");
+    // An artifact whose proposal head serves MTP and DFlash only (the converter's default head;
+    // #1473): --spec dflash2 --lm-head-draft is refused naming what the head serves, never left
+    // to the load's missing Use; MTP with the head still runs, DFlash2 without it too. A head not
+    // read (no proposal bytes: a hub plan before its conversion) is not judged.
+    pr::PlanSourceFacts headed       = qwen;
+    headed.model.proposal_bytes      = 64ULL << 20;
+    headed.model.proposal_serves_mtp = headed.model.proposal_serves_dflash = true;
+    const std::string dflash2_head =
+        pr::spec_refusal(headed, with_head(SpeculativeBackend::DFlash2, 3));
+    check(
+        dflash2_head.find("--lm-head-draft is not available with --spec dflash2") !=
+                std::string::npos &&
+            dflash2_head.find("serves mtp, dflash") != std::string::npos &&
+            pr::spec_refusal(headed, with_head(SpeculativeBackend::Mtp, 3)).empty() &&
+            pr::spec_refusal(headed, ask(SpeculativeBackend::DFlash2, 3)).empty() &&
+            pr::spec_refusal(qwen, with_head(SpeculativeBackend::DFlash2, 3)).empty(),
+        "--lm-head-draft with a drafter the artifact's proposal head does not serve is refused (" +
+            dflash2_head + ")");
+    headed.model.proposal_serves_dflash2 = true;
+    check(pr::spec_refusal(headed, with_head(SpeculativeBackend::DFlash2, 3)).empty(),
+          "a proposal head that serves DFlash2 runs it with --lm-head-draft");
     pr::SpeculationAsk deeper         = ask(SpeculativeBackend::Mtp, 3);
     deeper.given.request_draft_tokens = {7};
     check(!pr::spec_refusal(qwen, deeper).empty(), "a per-request depth is judged too");
@@ -3104,6 +3331,7 @@ int main() {
     }
     test_host_tier_spec();
     test_seams();
+    test_choice_chunk();
     test_family_table();
     test_launch_options_match_serve();
     test_device_facts();
@@ -3113,6 +3341,7 @@ int main() {
     test_auto_quant_unknown_and_worth();
     test_qwen4_speculation_subject();
     test_start_attaches_drafters();
+    test_start_attaches_only_drafters_it_runs();
     test_properties();
     test_rows_at_choice();
     test_exact_reads_no_continuous_fact();

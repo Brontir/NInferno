@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 121 tok/s:
+One stream, 135 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters
 ```
 
-8 concurrent chats, 299 tok/s over all streams:
+8 concurrent chats, 300 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters --max-concurrency 8
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×7 | auto (int8) | fast | 2,787 | 109 | 121 | 299 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-Q4_K_M | dflash ×3 | auto (int8) | fast | 2,841 | 116 | 135 | 300 | 2026-12-07 |
 
 ## Against other engines
 
@@ -80,7 +80,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/quadro-gv100.md).
 ## Measurement
 
 - Quadro GV100: driver 580.178.04, CUDA 13.0, power limit 250 W.
-- NInferno 0f2804439.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

@@ -1,4 +1,4 @@
-// The speculation price against the stands (#1471, DECISIONS 116 and 117): the lab registry's
+// The speculation price against the stands (#1471, DECISIONS 118 and 117): the lab registry's
 // pairs priced for each stand's card as a plan prices them (spec::pair_choice on the card's key,
 // the joint verify by spec::price_load on its rates), beside what the stand measured
 // (tests/fixtures/spec_load/joint_exam.json, written by tools/fits/round_cost/joint_exam.py from
@@ -6,7 +6,7 @@
 //   - a round's price at one request R_1 within 5 % of the stand's (E x plain decode's tok/s a
 //     request over the configuration's);
 //   - the joint verify's R_1 / R_C within 8 % of the stand's at every count the sweep ran (C x
-//     (k + 1) rows: past kPricedVerifyRows too, DECISIONS 117);
+//     (k + 1) rows: past kPricedVerifyRows too, DECISIONS 119);
 //   - at each count the depth the price ranks first (plain decode among them) runs within 3 % of
 //     the fastest the stand measured among the depths the card's profile prices;
 //   - at each count from two streams what the priced load table runs (the depth of its bound
@@ -63,7 +63,7 @@ struct Known {
     const char* cause;
 };
 
-// The cells #1471 step 2 leaves open (DECISIONS 117).
+// The cells #1471 step 2 leaves open (DECISIONS 119).
 constexpr const char* kStep2 =
     "R_1 / R_C past 8 rows priced as whole 8-token tiles x the small-T eta (#1471 step 2: the one "
     "law waits for the analyzer's trunk prices, #1474)";
@@ -82,7 +82,7 @@ constexpr Known kKnown[] = {
      "the joint verify of 24-32 rows (8 x (k + 1)) priced as whole 8-token tiles x the small-T "
      "eta: on Turing those rounds are dearer than priced, so mtp:2 (24 rows) runs at C8 where the "
      "sweep's table ran mtp:3 (571 against 583 tok/s): step 2 of #1471, the numerator past 8 rows"},
-    // #1471 step 2 (DECISIONS 117): past kPricedVerifyRows the joint verify is priced as whole
+    // #1471 step 2 (DECISIONS 119): past kPricedVerifyRows the joint verify is priced as whole
     // 8-token tiles x the small-T eta and the plain step by the rows share. The one law (every
     // pass from the trunk's route time S(T)) meets the stands only with S measured (#1474's
     // audit: 2 / 0 / 0 of 19 cells out of 8 % on the RTX 2080 Ti / 3060 / 5090); the analyzer's S
@@ -359,7 +359,7 @@ int main() {
                           << (priced ? std::to_string(*priced) : "-") << " stand "
                           << stand.get<double>()
                           << (priced ? " " + pct(*priced, stand.get<double>()) : "");
-                // Past kPricedVerifyRows the verify's rows are #1471 step 2's (DECISIONS 117).
+                // Past kPricedVerifyRows the verify's rows are #1471 step 2's (DECISIONS 119).
                 const bool wide = streams * (config.k + 1) > sp::kPricedVerifyRows;
                 check(priced && std::abs(*priced / stand.get<double>() - 1) <= kJointTolerance,
                       name + " " + label + " C" + c + (wide ? " R1/RC past 8 rows" : " R1/RC"),

@@ -10,6 +10,7 @@
 #include "artifact/reader.h"
 #include "artifact/formats.h"
 #include "artifact/routed_experts.h"
+#include "runtime/engine/family_experts.h"
 #include "artifact/source_identity.h"
 #include "core/arena.h"
 #include "core/device_class.h"
@@ -32,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -72,6 +74,11 @@ std::size_t current_stack_limit_bytes() {
     CUDA_CHECK(cudaDeviceGetLimit(&bytes, cudaLimitStackSize));
     return bytes;
 }
+
+// Whether a kernel warm-up or a Program of this process launched kernels already: a later warm-up's
+// loop then runs warm (the code its kernels share is loaded) and measures less than a cold one
+// keeps (warmup_cache.h, #1484).
+std::atomic<bool> g_kernels_launched{false};
 
 // The kernel warm-up's prompts repeat this text's tokens to each width.
 constexpr std::string_view kWarmUpText =
@@ -176,7 +183,9 @@ std::string warm_up_key_text(const EngineOptions& probe, std::uint32_t round_tok
                                                ? std::string()
                                                : " + moe pick " + routes.moe_predicted_sha256)
                                     : "none");
-    add("sources", ops::detail::generic::dense_tune_sources());
+    // The files a started engine's tuner reads, named the same by the dry run (whose tuner stays
+    // off), so that `ninferno-serve --plan` reads the record the start reads.
+    add("sources", ops::detail::generic::dense_tune_file_sources());
     return text;
 }
 
@@ -378,7 +387,10 @@ EngineOptions normalize_engine_options(EngineOptions options) {
         }
         options.max_concurrency      = 1;
         options.max_pending_requests = 1;
-        options.prefill_chunk        = 1024;
+        // The caller's chunk (1024 by default): a score at the chunk a server prefills with
+        // (ninferno-perplexity --prefill-chunk, #1483). It was held at 1024, so a scorer asked for
+        // 4096 ran 1024-token calls.
+        options.prefill_chunk_automatic = false;
         options.kv_capacity          = KvCapacityPolicy::explicit_capacity(options.max_context);
         options.speculative          = {};
         options.enable_vision        = false;
@@ -495,10 +507,9 @@ FamilyLoad load_qwen3_5(const EngineOptions& options, DeviceContext& device) {
     device.synchronize();
     const models::qwen3_5::Model& model = *loaded->model;
     FamilyLoad out;
-    if (const auto* moe = std::get_if<models::qwen3_5::MoeConfig>(&model.config().text.ffn)) {
-        out.routed_experts    = moe->num_experts;
-        out.experts_per_token = moe->num_experts_per_tok;
-    }
+    const ExpertFacts experts = expert_facts(model.config()); // family_experts.h
+    out.routed_experts        = experts.routed;
+    out.experts_per_token     = experts.per_token;
     out.execution = models::qwen3_5::detail::make_qwen3_5_execution(loaded->parameters);
     const models::qwen3_5::FrontendOptions frontend_options{
         .chat_template_path       = options.chat_template_path,
@@ -846,12 +857,112 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         if (cost && !with_pin) { cost->pin_bytes = 0; }
         return cost;
     };
+
+    // The kernel warm-up's inputs on a rung of the served ladder (its context and chunk on the
+    // unfitted options): the probe Program's options at the probe's context, the prefill widths
+    // the loop runs, and the key of its record (warmup_cache.h; empty where none is kept: a
+    // maintainer option that steers what runs (any but --artifact-io), or a build from a changed
+    // tree or from no checkout, whose commit does not name the kernels it holds).
+    struct WarmUpInputs {
+        std::uint32_t probe_context = 0;
+        std::uint32_t widths        = 0;
+        std::vector<std::uint32_t> width_set;
+        std::string key_text;
+    };
+
+    const bool warm_up_cacheable = [&] {
+        MaintainerOptions steering = options.maintainer;
+        steering.artifact_io       = MaintainerOptions{}.artifact_io; // how the file is read
+        const std::string commit   = build_of()["git_commit"];
+        return steering == MaintainerOptions{} && !commit.ends_with("-dirty") &&
+               commit != "unknown";
+    }();
+    // The probe Program's options at `max_context` on options `base` whose rung is applied: the
+    // rung's concurrency, speculation, KV formats and prefill chunk, one request's KV, no cached
+    // states or Host tier.
+    const auto probe_options_on = [&](const EngineOptions& base, std::uint32_t max_context) {
+        const std::uint32_t kv_tokens = std::max(
+            max_context, base.max_concurrency * static_cast<std::uint32_t>(kPagedKVPageSize));
+        EngineOptions probe = base;
+        probe.kv_capacity   = KvCapacityPolicy::explicit_capacity(kv_tokens);
+        probe.max_context   = max_context;
+        probe.context_cache = ContextCacheOptions{.enabled = false};
+        return normalize_engine_options(std::move(probe));
+    };
+    const auto warm_up_inputs = [&](const EngineOptions& base) {
+        WarmUpInputs in;
+        in.probe_context = std::min(base.max_context, base.prefill_chunk + round_tokens + 1U);
+        if (in.probe_context <= round_tokens + 1U) { return in; } // refused at the warm-up
+        in.widths = std::min(base.prefill_chunk, in.probe_context - round_tokens - 1U);
+        // One request per kernel class, not per width: at 1..48 every T is its own class (the
+        // per-exact-T schedules); above that the band edges, the full- and partial-tile widths
+        // inside each band and the exported plans' classes cover every kernel variant the plan
+        // can launch at any width in 1..chunk (warmup_widths.h).
+        if (in.widths <= detail::kWarmUpExactWidths) {
+            in.width_set.resize(in.widths);
+            for (std::uint32_t w = 1; w <= in.widths; ++w) { in.width_set[w - 1] = w; }
+        } else {
+            in.width_set = detail::kernel_warm_up_widths(in.widths);
+        }
+        if (warm_up_cacheable) {
+            in.key_text = warm_up_key_text(probe_options_on(base, in.probe_context), round_tokens,
+                                           in.width_set);
+        }
+        return in;
+    };
+    // The record of each warm-up key, read once a construction: the selection and the warm-up
+    // read the same (and plan_engine's dry run reads it as the start does).
+    std::map<std::string, std::optional<WarmUpRecord>> warm_up_records;
+    const auto warm_up_record = [&](const std::string& key_text) -> std::optional<WarmUpRecord> {
+        if (key_text.empty()) { return std::nullopt; }
+        const auto [at, added] = warm_up_records.try_emplace(key_text);
+        if (added) { at->second = read_warm_up_record(key_text); }
+        return at->second;
+    };
+
+    // What a rung of the served ladder reserves for the warm-up beyond the allowance where its
+    // record lets the start skip the loop (the cold loop's bytes: PlanRungCost::warm_up_bytes), and
+    // its record's key. Keyed as the warm-up's inputs are: the probe's context and the chunk.
+    struct WarmUpAt {
+        std::string key_text;
+        std::uint64_t bytes = 0;
+    };
+
+    std::map<std::pair<std::uint32_t, std::uint32_t>, WarmUpAt> warm_up_at_rung;
+    // Whether this process launched no kernel before (warmup_cache.h): read once, so the selection
+    // and the warm-up reserve the same.
+    const bool process_cold = !g_kernels_launched.load();
+    const auto warm_up_at   = [&](const PlanRung& rung) -> const WarmUpAt& {
+        static const WarmUpAt none;
+        if (!automatic_fit || !warm_up_cacheable) { return none; }
+        const auto [at, added] = warm_up_at_rung.try_emplace(
+            std::pair{std::min(rung.max_context, rung.prefill_chunk + round_tokens + 1U),
+                      rung.prefill_chunk});
+        if (added) {
+            EngineOptions base  = unfitted;
+            base.max_context    = rung.max_context;
+            base.prefill_chunk  = rung.prefill_chunk;
+            at->second.key_text = warm_up_inputs(base).key_text;
+            if (!at->second.key_text.empty()) {
+                at->second.bytes = warm_up_kept_reserve(warm_up_record(at->second.key_text),
+                                                          kPlanWarmUpAllowanceBytes, process_cold)
+                                       .value_or(0);
+            }
+        }
+        return at->second;
+    };
     const auto cost_of = [&](const Ladder& ladder, bool graphs_held, bool with_pin) {
         return PlanRungCostFn([&, graphs_held, with_pin, ladder_ptr = &ladder](
                                   std::size_t index) -> std::optional<PlanRungCost> {
-            return rung_cost(*ladder_ptr, ladder_ptr->rungs.at(index), graphs_held, with_pin,
-                             ladder_ptr->main && index == 0,
-                             index + 1U == ladder_ptr->rungs.size());
+            std::optional<PlanRungCost> cost =
+                rung_cost(*ladder_ptr, ladder_ptr->rungs.at(index), graphs_held, with_pin,
+                          ladder_ptr->main && index == 0, index + 1U == ladder_ptr->rungs.size());
+            // The served ladder's rungs (the advice's ladders at other concurrencies key other
+            // warm-ups, none recorded).
+            if (cost && ladder_ptr->main) {
+                cost->warm_up_bytes = warm_up_at(ladder_ptr->rungs.at(index)).bytes;
+            }
+            return cost;
         });
     };
     // What the selection keeps beside a rung (plan_ladder.h, PlanMargins). The class reserve of a
@@ -863,8 +974,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         device.props.totalGlobalMem, paravirtual, with_display, device.props.integrated != 0);
     // The ladder's axes and margins (plan_dry_run.h): the seams the dry run without the weights
     // (ninferno-serve --plan --no-load) shares with a start.
-    const PlanAxes axes =
-        plan_axes(unfitted, context.native, host_states_configured, class_reserve);
+    const PlanAxes axes = plan_axes(unfitted, context.native, host_states_configured, class_reserve,
+                                    loaded.routed_experts, loaded.experts_per_token,
+                                    artifact_model_type(unfitted.artifact_path));
     if (axes.round_tokens != round_tokens || axes.kv_automatic != kv_automatic ||
         axes.states_pinned != configured_states || axes.states_minimum != states_minimum ||
         plan_margins(axes).allowance != (automatic_fit ? kPlanWarmUpAllowanceBytes : 0)) {
@@ -1045,6 +1157,11 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.rung               = static_cast<std::uint32_t>(chosen.rung + 1U);
         out.rungs              = static_cast<std::uint32_t>(served.rungs.size());
         out.selected_rung      = static_cast<std::uint32_t>(selected_index + 1U);
+        // The rungs above the first one at the configured chunk only widen an MoE's automatic
+        // chunk (#1483): what a lower rung gave up, and the advice to get it back, count from it.
+        const std::size_t configured =
+            plan_first_configured_rung(served.rungs, unfitted.prefill_chunk);
+        out.configured_rung    = static_cast<std::uint32_t>(configured + 1U);
         out.reserve            = std::string(plan_reserve_name(chosen.reserve));
         out.chosen             = rung_summary(chosen.rung, cost);
         out.device_total_bytes = device.props.totalGlobalMem;
@@ -1052,7 +1169,13 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.free_bytes         = free_bytes;
         out.base_margin_bytes  = margins.base;
         out.reserve_bytes      = margins.reserve;
-        out.allowance_bytes    = margins.allowance;
+        // What the warm-up was given on the chosen rung: the allowance, or the cold loop's
+        // recorded bytes where they are larger and the start skips the loop.
+        const std::optional<PlanRungCost> chosen_cost = cost(chosen.rung);
+        out.allowance_bytes                           = margins.allowance == 0 || !chosen_cost
+                                                            ? margins.allowance
+                                                            : std::max(margins.allowance, chosen_cost->warm_up_bytes);
+        out.warm_up_key           = warm_up_at(served.rungs[chosen.rung]).key_text;
         out.planning_milliseconds = static_cast<std::uint32_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(planning_time).count());
         const auto shortfall = [&](std::size_t index) -> std::uint64_t {
@@ -1066,15 +1189,16 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         };
         // The rungs above that fit without the class reserve (the floor admitted Soft and below
         // never keep it): the first is the longest context the reserve alone holds back.
+        // A rung above the configured one gains prefill width alone: never worth the reserve.
         std::optional<std::size_t> reserve_limited;
-        if (chosen.rung > 0 && chosen.reserve == PlanReserve::Kept && !after_warm_up &&
+        if (chosen.rung > configured && chosen.reserve == PlanReserve::Kept && !after_warm_up &&
             margins.reserve > margins.base) {
             const auto fits_soft = [&](std::size_t index) {
                 const std::optional<PlanRungCost> c = cost(index);
                 return c && plan_needed_bytes(*c, margins, PlanReserve::Soft) <= free_bytes;
             };
             if (fits_soft(chosen.rung - 1U)) {
-                for (std::size_t index = 0; index < chosen.rung; ++index) {
+                for (std::size_t index = configured; index < chosen.rung; ++index) {
                     if (fits_soft(index)) {
                         reserve_limited = index;
                         break;
@@ -1115,13 +1239,19 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             out.advice.push_back("the " + gib_text(margins.reserve) + " kept for " + reserve_for +
                                  " limits " + limit + "; " + override_options +
                                  " gives it up, and " + reserve_risk);
-        } else if (chosen.rung > 0 && out.next_shortfall_bytes != 0) {
+        } else if (chosen.rung > configured && out.next_shortfall_bytes != 0) {
+            // The farthest rung worth naming is the first at the configured chunk: the ones above
+            // it only widen the prefill (#1483).
+            const std::string farthest = configured == 0
+                                             ? std::string("the top rung")
+                                             : "rung " + std::to_string(configured + 1U) +
+                                                   ", the first at the configured chunk";
             out.advice.push_back(
                 gib_text(out.next_shortfall_bytes) + " more free memory would serve rung " +
                 std::to_string(chosen.rung) + " (" +
                 describe_plan_rung(served.rungs[chosen.rung - 1U], resolved.max_concurrency) +
-                "), " + gib_text(out.top_shortfall_bytes) + " the top rung (" +
-                describe_plan_rung(served.rungs[0], resolved.max_concurrency) + ")");
+                "), " + gib_text(shortfall(configured)) + " " + farthest + " (" +
+                describe_plan_rung(served.rungs[configured], resolved.max_concurrency) + ")");
         }
         if (chosen.reserve != PlanReserve::Kept && margins.reserve > margins.base) {
             out.advice.push_back("the " + gib_text(margins.reserve) + " this GPU keeps for " +
@@ -1214,6 +1344,20 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         return {};
     }
     if (!selected) { refuse(free_after_weights); }
+    // The caller's gate reads the plan the free memory picked before anything warms up
+    // (EngineOptions::plan_gate): a declined plan unwinds from here as a refusal would.
+    if (options.plan_gate &&
+        !options.plan_gate(
+            plan_summary(*selected, selected->rung, free_after_weights, false, std::nullopt))) {
+        if (automatic_fit) {
+            CUDA_CHECK(cudaDeviceSetLimit(cudaLimitStackSize, stack_limit_at_load));
+        }
+        throw PlanDeclined("the plan's rung " + std::to_string(selected->rung + 1U) +
+                           " was declined before the kernel warm-up");
+    }
+    // The gate is the construction's: the served options keep none (EngineOptions::plan_gate).
+    resolved.plan_gate   = nullptr;
+    unfitted.plan_gate   = nullptr;
     PlanSelection chosen = *selected;
     // A WarmUp admission was made on the held bytes: the plan holds the graphs from here on, and
     // the warm-up's probe measures them (plan_ladder.h, plan_graphs_held). Otherwise every check
@@ -1360,15 +1504,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             }
         };
         std::size_t probe_buffer_bytes   = 0;
-        const auto probe_options = [&](std::uint32_t max_context) {
-            const std::uint32_t kv_tokens = std::max(
-                max_context,
-                resolved.max_concurrency * static_cast<std::uint32_t>(kPagedKVPageSize));
-            EngineOptions probe = planned_at(max_context, 0, resolved.max_concurrency,
-                                             resolved.prefill_chunk,
-                                             KvCapacityPolicy::explicit_capacity(kv_tokens));
-            probe.context_cache = ContextCacheOptions{.enabled = false};
-            return normalize_engine_options(std::move(probe));
+        const auto probe_options         = [&](std::uint32_t max_context) {
+            return probe_options_on(resolved, max_context);
         };
         const auto probe_program = [&](std::uint32_t max_context) {
             EngineOptions probe = probe_options(max_context);
@@ -1381,8 +1518,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                                    device, unobserved);
         };
         {
-            const std::uint32_t probe_context =
-                std::min(resolved.max_context, resolved.prefill_chunk + round_tokens + 1U);
+            // Whether this process launched kernels before: the loop then runs warm.
+            warm_up.cold                      = process_cold;
+            const WarmUpInputs in             = warm_up_inputs(resolved);
+            const std::uint32_t probe_context = in.probe_context;
             if (probe_context <= round_tokens + 1U) {
                 // The rung left too short a context for the widest round: plain decode (or a
                 // shallower speculation) needs less, so this is a capacity refusal.
@@ -1391,52 +1530,39 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     " tokens does not hold one prompt token and one decode round of " +
                     std::to_string(round_tokens) + " tokens");
             }
-            const std::uint32_t widths =
-                std::min(resolved.prefill_chunk, probe_context - round_tokens - 1U);
-            // One request per kernel class, not per width: at 1..48 every T is its own class
-            // (the per-exact-T schedules); above that the band edges, the full- and partial-tile
-            // widths inside each band and the exported plans' classes cover every kernel variant
-            // the plan can launch at any width in 1..chunk (warmup_widths.h).
-            const std::vector<std::uint32_t> width_set =
-                widths <= detail::kWarmUpExactWidths
-                    ? [&] {
-                          std::vector<std::uint32_t> all(widths);
-                          for (std::uint32_t w = 1; w <= widths; ++w) { all[w - 1] = w; }
-                          return all;
-                      }()
-                    : detail::kernel_warm_up_widths(widths);
+            const std::uint32_t widths                  = in.widths;
+            const std::vector<std::uint32_t>& width_set = in.width_set;
             // What the loop leaves (the kernels' code, the stack limit) is kept from an earlier
-            // start with the same inputs (warmup_cache.h). A maintainer option that steers what
-            // runs (any but --artifact-io) always runs it, and so does a build from a changed tree
-            // or from no checkout: its commit does not name the kernels it holds.
-            MaintainerOptions steering = options.maintainer;
-            steering.artifact_io       = MaintainerOptions{}.artifact_io; // how the file is read
-            const std::string commit   = build_of()["git_commit"];
-            const bool cacheable       = steering == MaintainerOptions{} &&
-                                   !commit.ends_with("-dirty") && commit != "unknown";
-            const std::string key_text =
-                cacheable ? warm_up_key_text(probe_options(probe_context), round_tokens, width_set)
-                          : std::string();
-            const std::optional<WarmUpRecord> kept =
-                cacheable ? read_warm_up_record(key_text) : std::nullopt;
+            // start with the same inputs (warmup_cache.h), read as the selection read it.
+            warm_up.key_text                       = in.key_text;
+            const std::optional<WarmUpRecord> kept = warm_up_record(in.key_text);
+            const std::optional<std::size_t> kept_reserve =
+                warm_up_kept_reserve(kept, kPlanWarmUpAllowanceBytes, process_cold);
             // The small probe is built either way. What the warm-up left in Device memory once the
             // probe is gone (the kernels' code, the stack's local memory, the graphs the driver
             // keeps), measured from before the probe, is what a record compares against the
             // allowance; memory the probe takes and gives back counts on neither path.
             const std::size_t free_before_probe = current_free_device_bytes();
+            // From the probe's first launch on the process is warm, whatever happens after (a probe
+            // or a check that throws leaves the code loaded for the next construction). The loads
+            // and the route tuner before the selection launch kernels in every construction, the
+            // warm-up's planned ones (ninferno-serve's --spec auto, #1480) too, before the free
+            // memory is read: they are part of the cold loop's measurement, so they leave the
+            // process cold.
+            g_kernels_launched                                = true;
             std::unique_ptr<models::qwen3_5::Program> program = probe_program(probe_context);
             note_stack_limit("the decode graphs at a " + std::to_string(probe_context) +
                              "-token context");
             device.synchronize();
-            // The warm-up is priced at the selection's declared allowance (plan_ladder.h,
-            // kPlanWarmUpAllowanceBytes) on both paths, never at the bytes an earlier start
-            // measured: a loop that ran tops what it left up to the allowance, a kept one reserves
-            // the allowance less what its probe left, so the plan reads the same free memory and
-            // declared constants whether or not a record was confirmed. A record is written only
-            // for a loop that left no more than the allowance, and the stack limit grows from zero
-            // at the first launch of each larger frame, inside the same allowance.
-            const bool use_kept = kept && kept->confirmed &&
-                                  kept->loop_bytes <= kPlanWarmUpAllowanceBytes;
+            // The warm-up is priced at what the selection reserved for it: a loop that runs at the
+            // declared allowance (plan_ladder.h, kPlanWarmUpAllowanceBytes), topping what it left
+            // up to it (more is measured, and the check below moves the plan down); a kept one at
+            // the larger of the allowance and the cold loop's recorded bytes
+            // (PlanRungCost::warm_up_bytes), less what its probe left: the rung the loop would
+            // have left the start (#1484). The stack limit grows from zero at the first launch of
+            // each larger frame, inside the same reserve.
+            const bool use_kept   = kept_reserve.has_value();
+            warm_up.reserve_bytes = kept_reserve.value_or(kPlanWarmUpAllowanceBytes);
             if (use_kept) {
                 warm_up.from_cache = true;
                 // One decode request still runs (#1299): it loads the decode kernels' modules
@@ -1479,19 +1605,14 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             const std::size_t left =
                 free_before_probe > free_after_probe ? free_before_probe - free_after_probe : 0;
             warm_up.allowance_reserve_bytes =
-                kPlanWarmUpAllowanceBytes - std::min<std::size_t>(kPlanWarmUpAllowanceBytes, left);
-            if (!use_kept && cacheable && left <= kPlanWarmUpAllowanceBytes) {
-                WarmUpRecord measured{.stack_limit_bytes  = current_stack_limit_bytes(),
-                                      .loop_bytes         = left,
-                                      .stack_limit_source = warm_up.stack_limit_source};
-                // Kept once a second loop measured the same (another process can move the free
-                // memory during one), at the larger of the two: one that does not agree is the
-                // new candidate.
-                if (kept && warm_up_records_agree(*kept, measured)) {
-                    measured.confirmed  = true;
-                    measured.loop_bytes = std::max(kept->loop_bytes, measured.loop_bytes);
-                }
-                write_warm_up_record(key_text, measured);
+                warm_up.reserve_bytes - std::min<std::size_t>(warm_up.reserve_bytes, left);
+            // Every completed loop writes the record: a cold one its measurement (confirmed once
+            // a second cold loop measured the same, at the larger of the two), a warm one its
+            // bytes beside the cold measurement, which it never replaces (warmup_cache.h).
+            if (!use_kept && !in.key_text.empty()) {
+                write_warm_up_record(in.key_text,
+                                     merge_warm_up_loop(kept, left, current_stack_limit_bytes(),
+                                                        warm_up.stack_limit_source, warm_up.cold));
             }
         }
         std::optional<std::pair<std::size_t, std::size_t>> pinned_sizes;
@@ -1627,6 +1748,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     instance->kernel_warm_up         = warm_up;
     instance->plan                   = std::move(plan);
     StartupPhaseScope program(options.startup_observer, StartupPhase::ProgramInitialize);
+    g_kernels_launched = true; // the served Program's kernels (warmup_cache.h)
     instance->program =
         models::qwen3_5::create_program(*instance->execution, std::move(sequence), device,
                                         options.startup_observer, std::move(host_pins));

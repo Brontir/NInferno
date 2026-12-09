@@ -929,7 +929,7 @@ int main() {
                                       !pr::pool_head_gain(p, stand_in, 1).has_value() &&
                                       !pr::pool_head_gain(p, stand_in, 2).has_value(),
                                   "a stand-in head table is no price at any count");
-                // The price over a server's loads (load_price, DECISIONS 115): every request held,
+                // The price over a server's loads (load_price, DECISIONS 117): every request held,
                 // so at one stream the mix's 20 short requests run one after another (time ratio
                 // 1 / g1) and at two streams in ten turns of two (1 / g2, the step prices the same
                 // on both sides): over the loads 1 and 2, exp of minus the mean log ratio,
@@ -1962,6 +1962,75 @@ int main() {
             break;
         }
         failures += check(entry_served, "no registry entry of an MTP shape resolved a profile");
+
+        // A hub start's artifact (its directory names the repository and commit) without its
+        // manifest, on an RTX 5070 Ti: the lab's pair for it is a sibling's, and the profile
+        // measured on its very quantization on the card's own class (gb203, UD-IQ4_XS, drafting
+        // with DFlash2, not carried here) gives way to that profile's measured fit fallback (the
+        // built-in MTP) (#1508). The repository arrives with its "@commit" from the artifact's
+        // path: the profile's own measured_repo names it bare.
+        const auto* qwen = sp::Registry::builtin().by_id("qwen3.8-27b");
+        if (qwen != nullptr) {
+            const std::string commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
+            fx::Fixture fixture;
+            const std::filesystem::path root = fixture.directory;
+            fixture.directory = root / "models--unsloth--Qwen3.8-27B-GGUF" / "ninferno" / commit;
+            std::filesystem::create_directories(fixture.directory);
+            fixture.entry = fixture.directory / "Qwen3.8-27B-UD-IQ4_XS.qwen3_5_bf16.ninferno";
+            fixture.root["provenance"]["quant"] = "UD-IQ4_XS";
+            const auto artifact                 = artifact_of(
+                fixture,
+                {{"architectures", nlohmann::json::array({"Qwen3_5ForConditionalGeneration"})},
+                                 {"hidden_size", qwen->geometry.hidden_size},
+                                 {"num_hidden_layers", qwen->geometry.num_hidden_layers},
+                                 {"vocab_size", qwen->geometry.vocab_size}});
+            sp::GpuKey ti{{"gb203:70sm", "gb203", "sm120", "*"}, 16ULL << 30};
+            ti.own_keys  = 3;
+            ti.streams   = 1;
+            const auto r = sp::resolve_speculation(artifact, sp::artifact_id_hex(artifact), ti);
+            failures += check(r.found() && r.basis == "own" &&
+                                  r.source.find("(gb203,") != std::string::npos &&
+                                  r.profile.overall.config.mode == sp::Mode::Mtp,
+                              "a hub artifact without its manifest: the gb203 UD-IQ4_XS "
+                              "profile's fit fallback, not the sibling (" +
+                                  r.profile.overall.config.label() + " from " + r.source + ")");
+            std::error_code ec;
+            std::filesystem::remove_all(fixture.directory, ec);
+            fixture.directory = root;
+        }
+        // The same hub layout, UD-IQ3_XXS with its MTP head and DFlash2 drafter built in and no
+        // manifest, at 8 streams on an RTX 5070 Ti (#1517): the profiles scoped to the repository
+        // (applies_to) are this artifact's too. Without the repository the lookup skipped them
+        // all and fell to another class's (gb206 dflash2:7, plain at 8 streams); the class's own
+        // measured mtp:3+head serves.
+        if (qwen != nullptr) {
+            const std::string commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
+            fx::Fixture fixture;
+            const std::filesystem::path root = fixture.directory;
+            fixture.directory = root / "models--unsloth--Qwen3.8-27B-GGUF" / "ninferno" / commit;
+            std::filesystem::create_directories(fixture.directory);
+            fixture.entry = fixture.directory / "Qwen3.8-27B-UD-IQ3_XXS.qwen3_5_bf16.ninferno";
+            fixture.root["provenance"]["quant"]   = "UD-IQ3_XXS";
+            fixture.root["components"]["dflash2"] = {{"config", nlohmann::json::object()}};
+            const auto artifact                   = artifact_of(
+                fixture,
+                {{"architectures", nlohmann::json::array({"Qwen3_5ForConditionalGeneration"})},
+                                   {"hidden_size", qwen->geometry.hidden_size},
+                                   {"num_hidden_layers", qwen->geometry.num_hidden_layers},
+                                   {"vocab_size", qwen->geometry.vocab_size}});
+            sp::GpuKey ti{{"gb203:70sm", "gb203", "sm120", "*"}, 16ULL << 30};
+            ti.own_keys  = 3;
+            ti.streams   = 8;
+            const auto r = sp::resolve_speculation(artifact, sp::artifact_id_hex(artifact), ti);
+            failures += check(r.found() && r.source.find("(gb203:70sm,") != std::string::npos &&
+                                  r.profile.overall.config.mode == sp::Mode::Mtp,
+                              "a hub artifact without its manifest at 8 streams: the repository's "
+                              "gb203:70sm mtp profile, not another class's (" +
+                                  r.profile.overall.config.label() + " from " + r.source + ")");
+            std::error_code ec;
+            std::filesystem::remove_all(fixture.directory, ec);
+            fixture.directory = root;
+        }
     }
 
     std::filesystem::remove_all(dir);

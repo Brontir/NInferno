@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 330 tok/s:
+One stream, 343 tok/s:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters
 ```
 
-8 concurrent chats, 747 tok/s over all streams:
+8 concurrent chats, 840 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters --max-concurrency 8
@@ -22,12 +22,12 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-IQ3_XXS | dflash ×7 | auto (int8/k8v4) | fast | 8,688 | 306 | 330 | 747 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-IQ3_XXS | dflash ×3 | auto (int8/k8v4) | fast | 8,719 | 314 | 343 | 840 | 2026-12-07 |
 
 ## Measurement
 
 - NVIDIA GeForce RTX 4070 Ti SUPER: driver 615.71.09, power limit 285 W.
-- NInferno 0f2804439.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

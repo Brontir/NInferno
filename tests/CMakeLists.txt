@@ -94,6 +94,38 @@ add_test(NAME ninferno_kit_validate_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_kit_validate.py)
 ninferno_label_tests(ninferno_kit_validate_test LABELS host)
 
+# tools/bench/accuracy_dial.py (#1482): its rule, corpus slice and committed baselines, no GPU.
+add_test(NAME ninferno_accuracy_dial_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_accuracy_dial.py)
+ninferno_label_tests(ninferno_accuracy_dial_test LABELS host)
+
+# The accuracy dial on a real artifact (tools/bench/accuracy_dial.py, #1482): the numerics knobs'
+# KLD against the exact reference and the NIAH fixtures, against tests/data/accuracy_dial_baselines.json.
+# The merge gate (label accuracy, not nightly: ctest -L accuracy -LE nightly --no-tests=error, so a
+# build without the test fails instead of passing empty) runs on one Ada stand
+# with NINFERNO_TEST_ACCURACY_ARTIFACT (Qwen3.5-9B Q4_K_M), about 7 min on an RTX 4070 Ti; the nightly
+# set takes NINFERNO_TEST_ACCURACY_NIGHTLY_ARTIFACTS (several, joined by ':'), each judged. Both skip
+# (77) only when the variable is unset or no GPU answers; a named artifact that is missing or has no
+# cell for this card fails.
+if(TARGET ninferno-perplexity AND TARGET ninferno-serve)
+  add_test(NAME ninferno_accuracy_gate_real_test
+    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/accuracy_dial.py --set gate
+      --bin $<TARGET_FILE_DIR:ninferno-perplexity>
+      --artifact-env NINFERNO_TEST_ACCURACY_ARTIFACT
+      --work ${CMAKE_CURRENT_BINARY_DIR}/accuracy_gate)
+  ninferno_label_tests(ninferno_accuracy_gate_real_test LABELS real gpu accuracy slow)
+  add_test(NAME ninferno_accuracy_nightly_real_test
+    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/accuracy_dial.py --set nightly
+      --bin $<TARGET_FILE_DIR:ninferno-perplexity>
+      --artifact-env NINFERNO_TEST_ACCURACY_NIGHTLY_ARTIFACTS
+      --work ${CMAKE_CURRENT_BINARY_DIR}/accuracy_nightly)
+  ninferno_label_tests(ninferno_accuracy_nightly_real_test LABELS real gpu accuracy nightly slow)
+  set_tests_properties(ninferno_accuracy_gate_real_test PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 1800 RUN_SERIAL TRUE)
+  set_tests_properties(ninferno_accuracy_nightly_real_test PROPERTIES
+    SKIP_RETURN_CODE 77 TIMEOUT 7200 RUN_SERIAL TRUE)
+endif()
+
 # The validation protocol of user measurements (docs/maintainer/validation-protocol.md): the size
 # cap, JSON only, known schema versions and keys, the build held to the release manifest, the
 # switch-factor and KLD runs, and every file under docs/performance/user-runs/, no GPU.

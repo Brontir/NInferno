@@ -106,7 +106,10 @@ keeps runs comparable, but a heavily quantized model can fall into a repetition 
 ## Long context
 
 Prompt lengths include the chat template with thinking disabled. Each input is one long document
-with the same retrieval needle at 50 % depth. The document is Federal Register rules and proposed
+with the same three records at 25, 50 and 75 % depth (the ORCHID, OSPREY and ORCHARD relays'
+recovery codes) and a decoy at 90 % (ORCHIS, a code one transposition from ORCHID's). The question
+names the answer's form, not its values, so only a model that reads the three records back passes.
+The document is Federal Register rules and proposed
 rules published between 15 September and 16 October 2026: public-domain works of the United States
 Government, newer than any model's training data, so a model can neither recall the text nor spot
 the needle as a change to a text it knows. Run the four lengths `8k`, `64k`, `128k` and `256k`:
@@ -122,8 +125,10 @@ done
 All four must output:
 
 ```text
-ORCHID=493817; COLOR=COBALT
+ORCHARD=349718; ORCHID=493817; OSPREY=815302
 ```
+
+(the manifest's `oracle`, which the build script writes from its records).
 
 [`tools/bench/build_text_examples.py`](../../tools/bench/build_text_examples.py) builds the
 long-context and long-decode files; its `--check` verifies them against the manifest without a

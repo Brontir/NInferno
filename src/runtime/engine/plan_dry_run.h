@@ -74,6 +74,8 @@ struct PlanAxes {
     std::uint32_t states_minimum = 1;           // 0 when a Host tier keeps StateImages
     std::uint32_t prefill_chunk  = 1024;
     bool chunk_automatic         = true;
+    // An automatic chunk's widest (plan_widest_chunk of the model's routed experts; 0: none).
+    std::uint32_t widest_chunk   = 0;
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1
 };
@@ -125,8 +127,13 @@ struct HostTierSpec {
                                                   std::uint32_t concurrency, bool integrated);
 
 // The axes of `options` (normalized: normalize_engine_options) for a model of `native_context`.
+// `experts`, `experts_per_token`: the model's routed experts and how many a token selects (0:
+// dense), for the widest automatic chunk (plan_ladder.h plan_widest_chunk); `model_type`, the
+// family's (plan_family_widens).
 [[nodiscard]] PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
-                                 bool host_states_configured, std::uint64_t class_reserve);
+                                 bool host_states_configured, std::uint64_t class_reserve,
+                                 std::uint32_t experts = 0, std::uint32_t experts_per_token = 0,
+                                 std::string_view model_type = {});
 
 // The ladder inputs of a concurrency: `pins` false gives an advice ladder (every sizing axis
 // automatic but the chunk, which `chunk_pinned` keeps).
@@ -363,9 +370,11 @@ struct PlanModelFacts {
     // a run drafts with it (ProposalHead::Optimized; MTP and DFlash promote to it, product::
     // model_draft_head). 0: none or unknown.
     std::uint64_t proposal_bytes = 0;
-    // The drafters it serves (a Use on mtp/final_hidden, dflash/final_hidden).
-    bool proposal_serves_mtp    = false;
-    bool proposal_serves_dflash = false;
+    // The drafters it serves (a Use on mtp/final_hidden, dflash/final_hidden, dflash2/final_hidden;
+    // the converter's default head serves MTP and DFlash, never DFlash2).
+    bool proposal_serves_mtp     = false;
+    bool proposal_serves_dflash  = false;
+    bool proposal_serves_dflash2 = false;
     // The output head's stored bytes (a whole GGUF tensor table's output.weight, or the token
     // table it is tied to), 0 when unknown: what a proposal head gathered from it is priced by.
     std::uint64_t head_bytes = 0;
@@ -559,6 +568,40 @@ using PlanWorkspaceQuery = std::function<PlanWorkspaceAnswer(
     const PlanModelFacts& model, const PlanRung& rung, const EngineOptions& options,
     std::uint32_t concurrency, const models::qwen3_5::detail::SequencePlanImpl* plan)>;
 void set_plan_workspace_query(PlanWorkspaceQuery query);
+
+// A planning scope in which a family's workspace query may keep its answers (#1505): one choice
+// lays out the same rung's arenas many times (every candidate, every speculation step, both host
+// table placements, the ladders of the fits-instead advice), and an artifact's arenas walk every
+// Op of every layer. Inside the outermost scope of this thread the registered query answers a
+// repeated rung from its memo, keyed by everything its planner reads that may differ inside the
+// scope (the described start, the sequence plan's members it reads, the device class and the route
+// profile), and lays out a new rung over the answers its Op capacity queries already gave for the
+// same start and context (the layers and the rungs repeat them). What it does not key is the
+// process-wide route state: the route tables, the tuners' records and modes, and the pins. An
+// Engine's construction sets them, and a live Engine changes them lazily too: its first calls
+// load a board's table and record tuned routes. A scope's answers are the ones its first layout
+// of each rung saw; the planner's callers open one around planning alone (no Engine is
+// constructed inside it, and a choice runs before its start's Engine exists), and a scope beside
+// a live Engine that is still tuning may keep an answer that the Engine's later records would
+// change. Nested scopes
+// share the outermost one's memo; it is dropped when that scope ends. Outside any scope every query
+// is laid out afresh. Under NINFERNO_PLAN_MEMO_CHECK=1 every answer the memo gives is laid out
+// afresh too, and a difference aborts the process.
+class ScopedPlanWorkspaceMemo {
+public:
+    ScopedPlanWorkspaceMemo();
+    ~ScopedPlanWorkspaceMemo();
+    ScopedPlanWorkspaceMemo(const ScopedPlanWorkspaceMemo&)            = delete;
+    ScopedPlanWorkspaceMemo& operator=(const ScopedPlanWorkspaceMemo&) = delete;
+
+private:
+    std::shared_ptr<void> memo_; // the outermost scope's: the query's own type
+    bool outermost_ = false;
+};
+
+// The memo of this thread's outermost ScopedPlanWorkspaceMemo, for the registered query to fill
+// (empty until it does), or nullptr outside any scope.
+[[nodiscard]] std::shared_ptr<void>* plan_workspace_memo() noexcept;
 
 // The public ids of an artifact's tokenizer (PlanModelFacts::tokenizer_tokens), read from the
 // resources of the artifact `reader` has open, as a start reads them; nullopt where they cannot be

@@ -338,6 +338,32 @@ int selection() {
         failures += check(at == rt::select_plan_rung(ladder, cost, need, margins),
                           "the selection is deterministic");
     }
+    // A rung whose record names a cold loop's residency above the allowance needs that instead of
+    // the allowance (#1484); below it, the allowance; with no allowance (nothing automatic),
+    // neither; the warm-up's own tier needs neither.
+    {
+        rt::PlanRungCost recorded = *cost(5);
+        const std::uint64_t base  = rt::plan_needed_bytes(recorded, margins, PlanReserve::Kept);
+        recorded.warm_up_bytes    = 128 * kMiB;
+        failures +=
+            check(rt::plan_needed_bytes(recorded, margins, PlanReserve::Kept) == base + 64 * kMiB,
+                  "a recorded cold loop of 128 MiB replaces the 64 MiB allowance");
+        failures +=
+            check(rt::plan_needed_bytes(recorded, margins, PlanReserve::Soft) ==
+                      rt::plan_needed_bytes(*cost(5), margins, PlanReserve::Soft) + 64 * kMiB,
+                  "the same on a Soft admission");
+        failures += check(rt::plan_needed_bytes(recorded, margins, PlanReserve::WarmUp) ==
+                              rt::plan_needed_bytes(*cost(5), margins, PlanReserve::WarmUp),
+                          "the WarmUp tier reserves no allowance");
+        rt::PlanMargins none = margins;
+        none.allowance       = 0;
+        failures += check(rt::plan_needed_bytes(recorded, none, PlanReserve::Kept) ==
+                              rt::plan_needed_bytes(*cost(5), none, PlanReserve::Kept),
+                          "no allowance, no recorded residency either");
+        recorded.warm_up_bytes = 20 * kMiB;
+        failures += check(rt::plan_needed_bytes(recorded, margins, PlanReserve::Kept) == base,
+                          "a recorded loop under the allowance keeps the allowance");
+    }
     // Monotone in the free memory: more never picks a lower rung.
     std::size_t previous = ladder.size();
     for (std::uint64_t free = 256 * kMiB; free <= 20 * kGiB; free += 37 * kMiB) {
@@ -570,6 +596,98 @@ int pins() {
     all.states_pinned    = 1;
     all.chunk_pinned     = true;
     failures += check(rt::plan_ladder(all).size() == 1, "every axis pinned: one rung");
+    return failures;
+}
+
+// #1483: an automatic chunk's widest takes the top rung and halves down to the configured chunk
+// before any other axis steps; below it the ladder is the one without a widest, rung for rung.
+int widest_chunk() {
+    int failures                         = 0;
+    PlanLadderInputs wide                = automatic(262144, 1);
+    wide.widest_chunk                    = 4096;
+    const std::vector<PlanRung> widened  = rt::plan_ladder(wide);
+    const std::vector<PlanRung> standard = rt::plan_ladder(automatic(262144, 1));
+    failures += check(widened.size() == standard.size() + 2 && widened[0].prefill_chunk == 4096 &&
+                          widened[0].step == PlanStep::Top && widened[1].prefill_chunk == 2048 &&
+                          widened[1].step == PlanStep::Chunk && widened[2].prefill_chunk == 1024,
+                      "the widest chunk halves down to the configured one first");
+    for (std::size_t i = 0; i < 3; ++i) {
+        PlanRung top      = standard[0];
+        top.prefill_chunk = widened[i].prefill_chunk;
+        top.step          = widened[i].step;
+        failures += check(widened[i] == top, "the wide rungs keep every other axis at the top");
+    }
+    failures += check(std::equal(standard.begin() + 1, standard.end(), widened.begin() + 3),
+                      "below the configured chunk the ladder is unchanged");
+    for (std::size_t i = 1; i < widened.size(); ++i) {
+        failures += check(content_at_most(widened[i], widened[i - 1]),
+                          "the content grows at " + std::to_string(i));
+    }
+    // A pinned chunk takes no widest; a configured chunk as wide or wider keeps its own.
+    PlanLadderInputs pinned = wide;
+    pinned.chunk_pinned     = true;
+    failures += check(rt::plan_ladder(pinned).front().prefill_chunk == 1024,
+                      "a pinned chunk is not widened");
+    PlanLadderInputs moe = wide;
+    moe.prefill_chunk    = 4096;
+    failures += check(rt::plan_ladder(moe).front().prefill_chunk == 4096 &&
+                          rt::plan_ladder(moe)[1].prefill_chunk == 4096,
+                      "a configured chunk as wide as the widest steps nothing first");
+    // Free memory between the configured chunk's cost and the 2048 rung's, under an asked context:
+    // the configured chunk is served with the top's context, pool and cached states (the width is
+    // the first thing given back, nothing else), and a byte more than the 2048 rung needs serves
+    // 2048.
+    {
+        ByteModel model;
+        PlanLadderInputs asked            = automatic(16384, 1);
+        asked.context_pinned              = true;
+        asked.widest_chunk                = 4096;
+        const std::vector<PlanRung> rungs = rt::plan_ladder(asked);
+        const auto cost                   = model.cost_fn(rungs);
+        const rt::PlanMargins margins{.base = 32 * kMiB, .reserve = 0, .allowance = 64 * kMiB};
+        const std::size_t configured = rt::plan_first_configured_rung(rungs, 1024);
+        const std::uint64_t at_1024 =
+            rt::plan_needed_bytes(*cost(configured), margins, PlanReserve::Kept);
+        const std::uint64_t at_2048 =
+            rt::plan_needed_bytes(*cost(configured - 1), margins, PlanReserve::Kept);
+        const auto between = rt::select_plan_rung(rungs, cost, (at_1024 + at_2048) / 2, margins);
+        failures += check(between && between->rung == configured &&
+                              rungs[configured].prefill_chunk == 1024 &&
+                              rungs[configured].max_context == rungs[0].max_context &&
+                              rungs[configured].kv_pages == rungs[0].kv_pages &&
+                              rungs[configured].cached_states == rungs[0].cached_states,
+                          "between the 1024 and 2048 costs: the configured chunk, with the top's "
+                          "context, pool and cached states");
+        const auto wider = rt::select_plan_rung(rungs, cost, at_2048, margins);
+        failures += check(wider && rungs[wider->rung].prefill_chunk == 2048,
+                          "at the 2048 rung's need: 2048");
+    }
+    // The widest of a model: a dense model has none (a configured 512 stays 512); an MoE widens
+    // until each routed expert takes 128 tokens, at most 4096.
+    failures += check(rt::plan_widest_chunk(0, 0) == 0, "a dense model is not widened");
+    PlanLadderInputs narrow = automatic(262144, 1);
+    narrow.prefill_chunk    = 512;
+    narrow.widest_chunk     = rt::plan_widest_chunk(0, 0);
+    failures += check(rt::plan_ladder(narrow).front().prefill_chunk == 512,
+                      "a dense model's configured 512 stays its top chunk");
+    // The first rung at the configured chunk: the warnings and advice count from it.
+    failures += check(rt::plan_first_configured_rung(widened, 1024) == 2 &&
+                          rt::plan_first_configured_rung(standard, 1024) == 0,
+                      "the first rung at the configured chunk is the third of a 4096 ladder");
+    // A context no wider than the configured chunk (--max-context 1024 on an MoE): the ladder keeps
+    // one rung of each min(chunk, context), so the top (4096 wide, 1024 run) is the configured one.
+    {
+        PlanLadderInputs short_context      = wide;
+        short_context.context_ceiling       = 1024;
+        short_context.context_pinned        = true;
+        const std::vector<PlanRung> clipped = rt::plan_ladder(short_context);
+        failures += check(!clipped.empty() && rt::plan_first_configured_rung(clipped, 1024) == 0,
+                          "a 1024-token context: the top rung is the configured one");
+    }
+    failures += check(rt::plan_widest_chunk(32, 4) == 1024, "gpt-oss-20b: 1024 saturates");
+    failures += check(rt::plan_widest_chunk(128, 8) == 2048, "Gemma 4 26B-A4B: 2048");
+    failures += check(rt::plan_widest_chunk(256, 8) == 4096, "Qwen3.6-35B-A3B: 4096");
+    failures += check(rt::plan_widest_chunk(512, 10) == 4096, "Qwen3.5-397B: capped at 4096");
     return failures;
 }
 
@@ -977,7 +1095,7 @@ int scenarios() {
 int main() {
     int failures = scaled_grid() + ladder_shape() + bytes_never_grow() + selection() +
                    warm_up_only_moves_down() + select_then_check_pass_zero() + pins() +
-                   content_monotone_in_free_memory() + scenarios();
+                   widest_chunk() + content_monotone_in_free_memory() + scenarios();
     if (failures == 0) { std::cout << "plan ladder OK\n"; }
     return failures == 0 ? 0 : 1;
 }

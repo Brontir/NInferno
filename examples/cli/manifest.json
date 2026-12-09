@@ -273,65 +273,93 @@
     {
       "name": "long_niah_8k",
       "messages": "messages/long_niah_8k.json",
-      "messages_sha256": "6346e159c35a8a2b9f3ae6141d5415c9b1e23cb230ac8915dba4a2bdd6de22a6",
+      "messages_sha256": "bd34046b434606b184b920f6271696ab534336b637e48154d15351a2bd530c62",
       "kind": "long_context_niah",
       "thinking": false,
       "prompt_tokens": 7680,
-      "needle_depth_percent": 50,
+      "needle_depth_percent": [
+        25,
+        50,
+        75
+      ],
+      "decoy_depth_percent": [
+        90
+      ],
       "max_context": 262144,
       "max_new": 128,
       "kv_dtype": "int8",
       "oracle": {
         "mode": "exact",
-        "stdout": "ORCHID=493817; COLOR=COBALT"
+        "stdout": "ORCHARD=349718; ORCHID=493817; OSPREY=815302"
       }
     },
     {
       "name": "long_niah_64k",
       "messages": "messages/long_niah_64k.json",
-      "messages_sha256": "af052962e75309193291629d96e215547f65f427b65808ae1f775e636e2b7644",
+      "messages_sha256": "82b43aa9699dc1849b4e326bc8bf3a5feed2374a932ed1509e66dbdc4bfa1c08",
       "kind": "long_context_niah",
       "thinking": false,
       "prompt_tokens": 64512,
-      "needle_depth_percent": 50,
+      "needle_depth_percent": [
+        25,
+        50,
+        75
+      ],
+      "decoy_depth_percent": [
+        90
+      ],
       "max_context": 262144,
       "max_new": 128,
       "kv_dtype": "int8",
       "oracle": {
         "mode": "exact",
-        "stdout": "ORCHID=493817; COLOR=COBALT"
+        "stdout": "ORCHARD=349718; ORCHID=493817; OSPREY=815302"
       }
     },
     {
       "name": "long_niah_128k",
       "messages": "messages/long_niah_128k.json",
-      "messages_sha256": "e41336d66f8de3fb492d619a0a1c9b1d1a8a15b567319176139ec2141dbaf3df",
+      "messages_sha256": "df70536ffd1a7ae1d888104f4db3f364c57c202cd2c075223e3e6993f6644450",
       "kind": "long_context_niah",
       "thinking": false,
       "prompt_tokens": 130048,
-      "needle_depth_percent": 50,
+      "needle_depth_percent": [
+        25,
+        50,
+        75
+      ],
+      "decoy_depth_percent": [
+        90
+      ],
       "max_context": 262144,
       "max_new": 128,
       "kv_dtype": "int8",
       "oracle": {
         "mode": "exact",
-        "stdout": "ORCHID=493817; COLOR=COBALT"
+        "stdout": "ORCHARD=349718; ORCHID=493817; OSPREY=815302"
       }
     },
     {
       "name": "long_niah_256k",
       "messages": "messages/long_niah_256k.json",
-      "messages_sha256": "9a3699907bccbd6c694cc8521eb0c2253937c38d870d16e864d8b2e39d784168",
+      "messages_sha256": "2f5711de3457abc8b8dd97c6f8488924c2c36f18bb358f5662d94403228ebe2c",
       "kind": "long_context_niah",
       "thinking": false,
       "prompt_tokens": 260096,
-      "needle_depth_percent": 50,
+      "needle_depth_percent": [
+        25,
+        50,
+        75
+      ],
+      "decoy_depth_percent": [
+        90
+      ],
       "max_context": 262144,
       "max_new": 128,
       "kv_dtype": "int8",
       "oracle": {
         "mode": "exact",
-        "stdout": "ORCHID=493817; COLOR=COBALT"
+        "stdout": "ORCHARD=349718; ORCHID=493817; OSPREY=815302"
       }
     },
     {
@@ -622,7 +650,7 @@
     "tokenizer": "Qwen3.6 tokenizer (Qwen/Qwen3.6-27B) supplied by --tokenizer",
     "niah": {
       "haystack": "Federal Register rules and proposed rules of 2026-09-15 to 2026-10-16 of at least 4 pages, at even steps across the window, each cut at 28000 characters; works of the United States Government (17 U.S.C. 105), without tables, email and web addresses and telephone numbers",
-      "excerpt": "the documents joined by blank lines; a token prefix that makes the exact prompt length, the needle as its own paragraph near the middle",
+      "excerpt": "the documents joined by blank lines; a token prefix that makes the exact prompt length; the three asked records at 25/50/75 % depth and the decoy at 90 %, each its own paragraph; the question names the answer's form, not its values",
       "haystack_sha256": "851ecf40f4e559ef44af2e8b02de4714cddc0bc84a23dce85e48d105fb73ec09",
       "documents": [
         {

@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 88.6 tok/s:
+One stream, 88.4 tok/s:
 
 ```bash
 ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M
 ```
 
-8 concurrent chats, 252 tok/s over all streams:
+8 concurrent chats, 249 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M --max-concurrency 8
@@ -22,12 +22,12 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `unsloth/Inkling-2-Mini-GGUF` UD-Q4_K_M | off | auto (bf16) | fast | 801 | 70.3 | 88.6 | 252 | 2026-12-07 |
+| `unsloth/Inkling-2-Mini-GGUF` UD-Q4_K_M | off | auto (bf16) | fast | 797 | 70.1 | 88.4 | 249 | 2026-12-07 |
 
 ## Measurement
 
 - NVIDIA GeForce RTX 3090: driver 615.71.09, power limit 390 W.
-- NInferno 0f2804439.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

@@ -401,7 +401,7 @@ ModelFacts model_of(const json& j) {
         m.drafters.push_back(std::move(o));
     }
     read(m.default_drafter, j.at("default_drafter"));
-    // Records before DECISIONS 115 carry none: the drafters were weighed among themselves.
+    // Records before DECISIONS 117 carry none: the drafters were weighed among themselves.
     if (j.contains("drafter_load_price")) {
         read(m.drafter_load_price, j.at("drafter_load_price"));
     }

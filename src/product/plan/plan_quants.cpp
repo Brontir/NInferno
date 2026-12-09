@@ -757,6 +757,9 @@ const QuantRow* cached_quant_to_keep(const QuantPlan& plan,
 
 QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListing>& listing,
                       const DryRunInputs& inputs) {
+    // Every row's choice, speculation steps and own-context probes lay out many rungs alike: one
+    // memo of their arenas (#1505).
+    const runtime::ScopedPlanWorkspaceMemo memo;
     QuantPlan out;
     const runtime::QuantAsk ask = quant_ask_of(inputs, shape.model.native_context);
     std::vector<runtime::QuantCandidate> candidates;
@@ -864,7 +867,7 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
             }
         }
         if (row.candidate.supported) {
-            // The row's tier as before DECISIONS 114: a drafter only the start admits (below the
+            // The row's tier as before DECISIONS 116: a drafter only the start admits (below the
             // floor quality, one stream's plan) does not move the row; the row chosen is planned
             // at the start's choice below.
             served = choose_at_weights(row_facts(shape, row), inputs_for(inputs, q), inputs.pins,
@@ -1058,7 +1061,7 @@ QuantPlan plan_quants(const PlanSourceFacts& shape, const std::vector<QuantListi
         out.chosen                        = out.pick->index;
         out.rows[out.pick->index].largest = true;
     }
-    // The row chosen, planned at the choice its start makes (DECISIONS 114): at an explicit
+    // The row chosen, planned at the choice its start makes (DECISIONS 116): at an explicit
     // context that choice may admit a drafter on a rung the rule's tiers do not count (below the
     // floor quality, or one stream's plan); the row keeps its tier, and the plan shown is the
     // start's.

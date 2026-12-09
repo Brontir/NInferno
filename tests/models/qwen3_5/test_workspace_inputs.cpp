@@ -25,6 +25,12 @@
 //   by the start's planner, equal to prepared_workspace_plan to the byte at three contexts, plain
 //   and under mtp:2+head; the same model from a hub GGUF's header adds Qwen4's context-dependent
 //   terms to the formula, growing exactly as the start's above the crossover.
+// - the planning memo (#1505, rt::ScopedPlanWorkspaceMemo): every member of the sequence plan its
+//   key leaves out moves no arena, every member it holds changes the key, a capacity query's key
+//   follows the route profile, a layout that throws midway leaves the memo's next layout equal to
+//   a fresh one, and inside a scope every rung (repeated, or differing in the context, the chunk,
+//   the KV pages, the streams, the board, the KV codec, the activations or the speculation) is the
+//   one the start's planner lays out afresh.
 // The capacity queries answer for a substituted board (the RTX 5090, the RTX 4060 Ti), and for
 // every target board of gpu_facts.json with every CUDA device hidden from the process (#615 W4:
 // a device read the substitute does not answer throws), the same in either board order.
@@ -43,7 +49,9 @@
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/planning/workspace_plan.h"
 #include "models/qwen3_5/program/qwen3_5_execution.h"
+#include "runtime/engine/family_experts.h"
 #include "ninferno/ops/moe.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/weight_input.h"
 #include "ops/generic/scratch_lifetime.h"
 #include "ops/route_pins.h"
@@ -856,6 +864,239 @@ struct Case {
     std::string forms; // the layout branches the case takes (forms(), above)
 };
 
+// The members of the sequence plan the planning memo's key leaves out (detail::WorkspacePlanKey,
+// #1505) move no arena: each changed alone, the planner lays out `expected` again and the key is
+// the same. A member the planner reads belongs in the key.
+void unread_members(const std::string& name, const detail::WorkspaceInputs& view,
+                    const detail::SequencePlanImpl& plan, const detail::WorkspacePlan& expected) {
+    const auto unchanged = [&](const std::string& member, const auto& change) {
+        detail::SequencePlanImpl other = plan;
+        change(other);
+        check(detail::workspace_plan_key(other) == detail::workspace_plan_key(plan),
+              name + ": " + member + " is not in the memo's key");
+        check(same(detail::build_workspace_plan(view, other), expected),
+              name + ": " + member + " moves no arena (the memo's key leaves it out)");
+    };
+    using P = detail::SequencePlanImpl;
+    unchanged("model", [](P& p) {
+        p.model = reinterpret_cast<const detail::ModelExecution*>(std::uintptr_t{1} << 36);
+    });
+    unchanged("kv_capacity", [](P& p) { p.kv_capacity = p.kv_capacity * 2 + 64; });
+    unchanged("main_page_groups", [](P& p) { p.main_page_groups += 3; });
+    unchanged("launch_window_min_batch", [](P& p) {
+        for (auto& b : p.launch_window_min_batch) { b += 1; }
+        p.launch_window_min_batch.push_back(7);
+    });
+    unchanged("default_draft_depth", [](P& p) { p.default_draft_depth += 1; });
+    unchanged("ring_storage", [](P& p) { p.ring_storage = KvCacheStorage::Int8Group64; });
+    unchanged("recurrent_state_dtype", [](P& p) { p.recurrent_state_dtype = DType::BF16; });
+    unchanged("draft_width", [](P& p) { p.draft_width = DFlashDraftWidth::Block; });
+    unchanged("acceptance_floor", [](P& p) { p.acceptance_floor = 0.75; });
+    unchanged("step_down", [](P& p) { p.step_down.push_back({1, 0.5}); });
+    unchanged("load", [](P& p) { p.load.push_back({2, 1, DFlashDraftWidth::Drafts}); });
+    unchanged("context_limit", [](P& p) { p.context_limit = 4096; });
+    unchanged("watchdog_window", [](P& p) { p.watchdog_window += 9; });
+    unchanged("watchdog_min_rounds", [](P& p) { p.watchdog_min_rounds += 5; });
+    unchanged("shared_trip_floor", [](P& p) { p.shared_trip_floor = 2.5; });
+    unchanged("ngram_draft_tokens", [](P& p) { p.ngram_draft_tokens += 6; });
+    unchanged("ngram_min_match", [](P& p) { p.ngram_min_match += 2; });
+    unchanged("kv_lease_window", [](P& p) { p.kv_lease_window += 128; });
+    unchanged("decode_pacing", [](P& p) { p.decode_pacing.steps = 4; });
+    unchanged("use_cuda_graph", [](P& p) { p.use_cuda_graph = !p.use_cuda_graph; });
+    unchanged("device", [](P& p) { p.device += 1; });
+    unchanged("context_cache", [](P& p) {
+        p.context_cache.enabled            = !p.context_cache.enabled;
+        p.context_cache.device_state_slots = 11;
+    });
+    unchanged("persistent", [](P& p) {
+        p.persistent.bytes += 4096;
+        p.persistent.kv_payload_bytes += 1024;
+    });
+    unchanged("workspace", [](P& p) { p.workspace.capacity += 4096; });
+    unchanged("graph_allowance_bytes", [](P& p) { p.graph_allowance_bytes += 4096; });
+    unchanged("launch_window_graph_bytes",
+              [](P& p) { p.launch_window_graph_bytes.push_back(4096); });
+    unchanged("device_reservation_bytes", [](P& p) { p.device_reservation_bytes += 4096; });
+}
+
+// The memo's keys tell apart what the planner reads (#1505): every member of the sequence plan
+// the key holds, changed alone, changes the key (the multiprocessor count apart from the board),
+// and a capacity query's key follows the route profile of the call.
+void keyed_members(const std::string& name, const detail::SequencePlanImpl& plan) {
+    const detail::WorkspacePlanKey base = detail::workspace_plan_key(plan);
+    const auto differs                  = [&](const std::string& member, const auto& change) {
+        detail::SequencePlanImpl other = plan;
+        change(other);
+        check(!(detail::workspace_plan_key(other) == base),
+                               name + ": " + member + " is in the memo's key");
+    };
+    using P = detail::SequencePlanImpl;
+    differs("capacity", [](P& p) { p.capacity += 64; });
+    differs("max_concurrency", [](P& p) { p.max_concurrency += 1; });
+    differs("prefill_chunk", [](P& p) { p.prefill_chunk /= 2; });
+    differs("draft_window", [](P& p) { p.draft_window += 1; });
+    differs("launch_windows", [](P& p) { p.launch_windows.push_back(9); });
+    differs("launch_window_batches", [](P& p) { p.launch_window_batches.push_back(1); });
+    differs("speculative_batch_limit", [](P& p) { p.speculative_batch_limit += 1; });
+    differs("speculative_backend", [](P& p) {
+        p.speculative_backend = p.speculative_backend == SpeculativeBackend::Mtp
+                                    ? SpeculativeBackend::None
+                                    : SpeculativeBackend::Mtp;
+    });
+    differs("kv_storage", [](P& p) {
+        p.kv_storage = p.kv_storage == KvCacheStorage::Int8Group64 ? KvCacheStorage::BFloat16
+                                                                   : KvCacheStorage::Int8Group64;
+    });
+    differs("proposal_head", [](P& p) {
+        p.proposal_head = p.proposal_head == ProposalHead::Optimized ? ProposalHead::Full
+                                                                     : ProposalHead::Optimized;
+    });
+    differs("features", [](P& p) {
+        p.features.activations = p.features.activations == ActivationMode::Exact
+                                     ? ActivationMode::Fast
+                                     : ActivationMode::Exact;
+    });
+    differs("causal_scoring", [](P& p) { p.causal_scoring = !p.causal_scoring; });
+    differs("multiprocessor_count", [](P& p) { p.multiprocessor_count += 2; });
+
+    int form         = 0;
+    const auto query = [&] { return detail::capacity_query(1, &form, 1, 64, 0); };
+    detail::CapacityQuery prefill, verify, lanes;
+    {
+        const ops::ScopedPrefillRoutes profile(true);
+        prefill = query();
+    }
+    {
+        const ops::ScopedPrefillRoutes profile(false);
+        verify = query();
+        const ops::ScopedRoundLanes rows(4);
+        lanes = query();
+    }
+    check(!(prefill == verify), name + ": a capacity query's key holds the prefill route profile");
+    check(!(lanes == verify), name + ": a capacity query's key holds the round's lanes");
+    check(detail::capacity_query(2, &form, 1, 64, 0) != query() &&
+              detail::capacity_query(1, &lanes, 1, 64, 0) != query() &&
+              detail::capacity_query(1, &form, 2, 64, 0) != query() &&
+              detail::capacity_query(1, &form, 1, 65, 0) != query() &&
+              detail::capacity_query(1, &form, 1, 64, 1) != query(),
+          name + ": a capacity query's key holds its site, form and arguments");
+}
+
+// A layout that throws midway (#1505 review): an MTP round whose widest launch window does not
+// fit a column count throws after the prefill's and the ordinary rounds' queries were answered.
+// The capacity memo keeps only whole answers, so the next layout over it is the one laid out
+// afresh.
+detail::SequencePlanImpl overflowing(const detail::SequencePlanImpl& plan) {
+    detail::SequencePlanImpl bad = plan;
+    bad.launch_window_batches.resize(bad.launch_windows.size(), 0xFFFFFFFFU);
+    bad.launch_windows.push_back(0x80000000U);
+    bad.launch_window_batches.push_back(0xFFFFFFFFU);
+    return bad;
+}
+
+void throw_mid_layout(const std::string& name, const detail::WorkspaceInputs& view,
+                      const detail::SequencePlanImpl& plan, const detail::WorkspacePlan& expected) {
+    if (plan.speculative_backend != SpeculativeBackend::Mtp) { return; }
+    detail::CapacityMemo memo;
+    const detail::ScopedCapacityMemo remembered(memo);
+    bool threw = false;
+    try {
+        (void)detail::build_workspace_plan(view, overflowing(plan));
+    } catch (const std::exception&) { threw = true; }
+    check(threw && !memo.empty(),
+          name + ": the overflowing round throws after some queries were answered (" +
+              std::to_string(memo.size()) + ")");
+    check(same(detail::build_workspace_plan(view, plan), expected),
+          name + ": after a layout threw, the memo's next layout is the one laid out afresh");
+}
+
+// A planning scope's memo (rt::ScopedPlanWorkspaceMemo, #1505) answers every rung as the start's
+// planner lays it out afresh: rungs repeated inside the scope, rungs differing in the context, the
+// chunk, the KV pages or the streams, under another board's class, another KV codec, the exact
+// activations and another speculation backend, all by the start's planner (not the formula), and
+// a rung asked after a layout of the same start threw inside the scope.
+void memo_answers(const std::string& name, const rt::PlanModelFacts& facts,
+                  const EngineOptions& options, const rt::PlanRung& rung, const DeviceClass& device,
+                  const detail::SequencePlanImpl* plan = nullptr) {
+    struct Ask {
+        rt::PlanRung rung;
+        std::uint32_t concurrency = 1;
+        bool other_board          = false;
+        EngineOptions options;
+    };
+
+    DeviceClass other    = device;
+    other.sms            = device.sms / 2;
+    rt::PlanRung chunk   = rung;
+    chunk.prefill_chunk  = std::max<std::uint32_t>(rung.prefill_chunk / 2, 256);
+    rt::PlanRung context = rung;
+    context.max_context  = rung.max_context / 2;
+    rt::PlanRung pages   = rung;
+    pages.kv_pages       = rung.max_context / 64 * 2;
+    EngineOptions codec  = options;
+    codec.kv_cache      = options.kv_cache == KvCacheStorage::Int8Group64 ? KvCacheStorage::BFloat16
+                                                                          : KvCacheStorage::Int8Group64;
+    EngineOptions exact = options;
+    exact.activations   = ActivationMode::Exact;
+    EngineOptions backend = options;
+    if (options.speculative.backend == SpeculativeBackend::Mtp) {
+        backend.speculative = SpeculativeOptions{};
+    } else {
+        backend.speculative.backend      = SpeculativeBackend::Mtp;
+        backend.speculative.draft_tokens = 2;
+    }
+    std::vector<Ask> asks;
+    for (const rt::PlanRung& r : {rung, chunk, context, pages}) {
+        for (const std::uint32_t c : {std::uint32_t{1}, options.max_concurrency}) {
+            asks.push_back({r, c, false, options});
+        }
+    }
+    asks.push_back({rung, options.max_concurrency, true, options});
+    for (const EngineOptions& o : {codec, exact, backend}) {
+        asks.push_back({rung, options.max_concurrency, false, o});
+    }
+    const auto at = [&](const Ask& a) {
+        std::optional<ScopedDeviceClass> board;
+        if (a.other_board) { board.emplace(other); }
+        return rt::plan_rung_bytes(facts, a.rung, a.options, a.concurrency, false);
+    };
+    std::vector<rt::PlanRungBytes> fresh;
+    for (const Ask& a : asks) {
+        fresh.push_back(at(a));
+        // An MTP ask of a plain case may name a layer its packing cannot describe (a GGUF's
+        // segmented MTP input): the formula stands there, and every other ask is the start's.
+        const bool may_decline =
+            &a == &asks.back() && options.speculative.backend == SpeculativeBackend::None;
+        check(may_decline || fresh.back().workspace_basis.rfind("start", 0) == 0,
+              name + ": ask " + std::to_string(fresh.size() - 1) +
+                  " is sized by the start's planner (" + fresh.back().workspace_basis + ")");
+    }
+    const rt::ScopedPlanWorkspaceMemo memo;
+    if (plan != nullptr && plan->speculative_backend == SpeculativeBackend::Mtp) {
+        // The same start's layout throwing inside the scope (the registered query answers the
+        // formula and says why); the rungs after it are still the ones laid out afresh.
+        const detail::SequencePlanImpl bad = overflowing(*plan);
+        std::string basis;
+        (void)rt::plan_workspace_estimate(facts, rung, options, options.max_concurrency, &bad,
+                                          &basis);
+        check(basis.find("refused") != std::string::npos,
+              name + ": the overflowing layout throws inside the scope (" + basis + ")");
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        for (std::size_t i = 0; i < asks.size(); ++i) {
+            const rt::PlanRungBytes scoped = at(asks[i]);
+            check(scoped.workspace == fresh[i].workspace &&
+                      scoped.workspace_basis == fresh[i].workspace_basis &&
+                      same_regions(scoped.workspace_regions, fresh[i].workspace_regions) &&
+                      scoped.total() == fresh[i].total(),
+                  name + ": the memo's rung " + std::to_string(i) + " (pass " +
+                      std::to_string(pass) + ") is the one laid out afresh (" +
+                      std::to_string(scoped.workspace) + " against " +
+                      std::to_string(fresh[i].workspace) + ")");
+        }
+    }
+}
+
 void run(const Case& k) {
     const ScopedDeviceClass substitute(k.device);
     const qwen::Config config = k.config();
@@ -895,6 +1136,9 @@ void run(const Case& k) {
                                        .proposal =
                                            described_proposal ? &*described_proposal : nullptr};
     const auto described = detail::build_workspace_plan(view, plan);
+    unread_members(k.name, view, plan, described);
+    keyed_members(k.name, plan);
+    throw_mid_layout(k.name, view, plan, described);
 
     std::cout << k.name << " (" << forms(text) << "): " << bytes(start) << '\n';
     check(forms(text) == k.forms, k.name + ": the forms are " + forms(text) + ", not " + k.forms);
@@ -1030,6 +1274,9 @@ void run(const Case& k) {
     // facts as --plan reads them, the dry run's rung at the case's options and context.
     const art::Directory directory = DirectoryOf(config, k.layout).build(kProposalRows);
     rt::PlanModelFacts facts       = product::plan_facts_of_directory(directory, k.name).model;
+    // The experts a start reports (FamilyLoad, family_experts.h) are the dry run's (#1483).
+    check(rt::expert_facts(config) == rt::ExpertFacts{facts.experts, facts.experts_used},
+          k.name + ": the start's routed experts are the dry run's");
     check(facts.offline_bytes && facts.artifact_directory != nullptr,
           k.name + ": the artifact's facts lay out its state and keep its directory (" +
               facts.offline_reason + ")");
@@ -1047,6 +1294,7 @@ void run(const Case& k) {
     // As plan_facts_of_artifact reads them from the file's resources.
     facts.tokenizer_tokens = static_cast<std::uint32_t>(public_tokens);
     const auto dry         = at(facts);
+    memo_answers(k.name, facts, k.options, rung, k.device, &plan);
     // Every arena of the described start, the sampler's and the accept step's domain included.
     const auto described_start  = detail::describe_start(directory, models::load_options(k.options),
                                                          static_cast<std::uint32_t>(public_tokens));
@@ -1291,6 +1539,20 @@ void qwen4(const DeviceClass& device, const Layout& layout, const std::string& n
             rung.max_context   = context;
             rung.prefill_chunk = kChunk;
             const auto dry     = rt::plan_rung_bytes(facts, rung, options, 1, false);
+            if (context == 32768U) {
+                // The planning memo's key and answers over Qwen4's inputs (#1505).
+                const detail::WorkspaceInputs view = detail::workspace_inputs(
+                    config, static_cast<std::int32_t>(kPublicTokens), described->forms.text,
+                    described->forms.mtp, described->forms.proposal, described->forms.draft,
+                    described->forms.qwen4);
+                const detail::WorkspacePlan laid = detail::build_workspace_plan(view, plan);
+                unread_members(at, view, plan, laid);
+                keyed_members(at, plan);
+                throw_mid_layout(at, view, plan, laid);
+                EngineOptions streams   = options;
+                streams.max_concurrency = 4;
+                memo_answers(at, facts, streams, rung, device, &plan);
+            }
             check(dry.workspace_basis.rfind("start", 0) == 0,
                   at + ": the dry run sizes the workspace by the start's planner (" +
                       dry.workspace_basis + ")");

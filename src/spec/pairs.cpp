@@ -752,7 +752,7 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
         // What the bytes do not show, as the lab card measured it (Gemma 4's verify, Q8_0 targets,
         // gpt-oss, Qwen4's MoE rounds of 07.12: +10-30 % at every depth): scales the estimate up
         // only, and only where the lab's rounds are the engine's own (not stale_rounds: a stale
-        // engine's extra kernels are no cost of the round now; DECISIONS 116, #1471). Before, the
+        // engine's extra kernels are no cost of the round now; DECISIONS 118, #1471). Before, the
         // 9B MTP pairs of 30.10 raised every card's price by their stale verify route: R 3-17 %
         // over the stands' on gb20x and ga10x, the facts within +-4 % on six cards (RTX 5090
         // mtp:3+head: 1.533 priced, 1.322 measured, 1.332 by the facts).
@@ -841,7 +841,7 @@ const MeasuredPair* own_lab_pair(const std::vector<const MeasuredPair*>& home, c
 
 // A record priced for this card by the facts: its tokens a round (the pair's, on any card), its
 // rounds the facts' (round_cost_estimate). The card's own record first (`own_pair`, DECISIONS
-// 116: its every measured depth kept, past kPortableDepth at its measured rounds), then the
+// 118: its every measured depth kept, past kPortableDepth at its measured rounds), then the
 // others'. A pair with facts is taken over another card's measurement without them even of this
 // generation: R is computed for this card either way, and a raw measurement of another card is the
 // very transfer the facts replace. This generation's records first (every one of them, a card's
@@ -861,7 +861,7 @@ std::optional<Profile> priced_by_facts_for(const std::vector<const MeasuredPair*
     };
     std::vector<const MeasuredPair*> order = current;
     std::stable_sort(order.begin(), order.end(), [&](const MeasuredPair* a, const MeasuredPair* b) {
-        // The card's own record first (its tokens a round: DECISIONS 116).
+        // The card's own record first (its tokens a round: DECISIONS 118).
         if ((a == own_pair) != (b == own_pair)) { return a == own_pair; }
         const bool ha = a->generation == generation, hb = b->generation == generation;
         if (ha != hb) { return ha; }
@@ -1013,7 +1013,7 @@ bool prices_two_streams(const Profile& p) {
 // with one choice is that choice's best depth. Plain decode where no depth serves them all. The
 // cost of serving every choice: one that loses, even slightly, at every depth makes the count
 // decode plainly for all of them, forgoing another choice's gain however large. Each count ranks
-// every priced depth on its own (DECISIONS 115, #1412): the depth that serves a count best is the
+// every priced depth on its own (DECISIONS 117, #1412): the depth that serves a count best is the
 // one whose C x (depth + 1) rows fill the verify's tiles there, which need not fall as C grows (RTX
 // 3060, Qwen3.5-9B-MTP, forced: mtp:2 best at C2, mtp:3 8 % ahead of it at C4). The greedy order
 // before it (each count within the bound of the count before: a table never rose) ran depth 2 at
@@ -1164,7 +1164,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
 }
 
 // The steps in order: a record priced by the facts on this card (priced_by_facts_for: the card's
-// own record first, DECISIONS 116), else this generation's lab cards (generation_median, or the one
+// own record first, DECISIONS 118), else this generation's lab cards (generation_median, or the one
 // there is: a card whose rates or whose own record's facts are unknown), else a transfer from other
 // generations (transferred).
 Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
@@ -1185,7 +1185,7 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
         return ordered.empty() ? Profile{} : not_current(*ordered.front());
     }
     const MeasuredPair* own_pair = gpu != nullptr ? own_lab_pair(home, *gpu) : nullptr;
-    // A lab card prices its own record by the facts too (DECISIONS 116, #1471): its measured
+    // A lab card prices its own record by the facts too (DECISIONS 118, #1471): its measured
     // rounds are the facts' exam. An own record without facts keeps its measurement (another
     // card's record would price it, but its tokens a round are this card's own).
     if (gpu != nullptr && (own_pair == nullptr || own_pair->round_facts)) {
@@ -1489,7 +1489,7 @@ struct Siblings {
 // (#1315: Gemma 4 31B UD-Q4_K_XL, whose Q3_K_S sibling was measured, took its group's fine-tune
 // gain of 1.45 at one request where it measures 2.83).
 // `any_commit`: the repository's quantizations measured at another commit (the model is the
-// repository's, a commit only its files: DECISIONS 116, #1471), those of the commit measured last
+// repository's, a commit only its files: DECISIONS 118, #1471), those of the commit measured last
 // (the latest tune among the nearest in bits) where several commits measured siblings as near.
 Siblings nearest_siblings(const std::vector<MeasuredPair>& pairs, const PairQuery& query,
                           std::string_view repo_at_commit, bool below = false,
@@ -1609,7 +1609,7 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     // 2. Not measured, but another quantization of the same model was: the sibling nearest in
     // bits (the weights the same and quantized otherwise, so its drafters are accepted alike: no
     // fine-tune's guard). Of the same repository revision first; else of the same repository at
-    // another commit (DECISIONS 116, #1471): a quantizer's repository holds one model's
+    // another commit (DECISIONS 118, #1471): a quantizer's repository holds one model's
     // quantizations, and a commit changes its files (a script, a README, a re-upload of a
     // quantization, an updated MTP layer), not the model. A fine-tune is another repository and
     // keeps the group's fine-tune guard (step 3). Until then a script fix (unsloth's

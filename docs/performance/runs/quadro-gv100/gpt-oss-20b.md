@@ -4,13 +4,13 @@
 
 ## Best launch
 
-One stream, 117 tok/s:
+One stream, 120 tok/s:
 
 ```bash
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters
 ```
 
-8 concurrent chats, 274 tok/s over all streams:
+8 concurrent chats, 275 tok/s over all streams:
 
 ```bash
 ninferno-serve ggml-org/gpt-oss-20b-GGUF --with-drafters --max-concurrency 8
@@ -22,9 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (bf16) | fast | 2,816 | 68.6 | 117‡ | 274 | 2026-12-07 |
-
-‡ auto picks DFlash ×5; plain is about 20 % faster here ([#1367](https://github.com/Brontir/NInferno/issues/1367))
+| `ggml-org/gpt-oss-20b-GGUF` | dflash ×5 | auto (bf16) | fast | 2,985 | 68.7 | 120 | 275 | 2026-12-07 |
 
 ## Against other engines
 
@@ -56,7 +54,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/quadro-gv100.md).
 ## Measurement
 
 - Quadro GV100: driver 580.178.04, CUDA 13.0, power limit 250 W.
-- NInferno 0f2804439.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

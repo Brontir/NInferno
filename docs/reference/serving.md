@@ -47,13 +47,24 @@ published; `--recipe NAME`, or `--quant LABEL` for a GGUF, names another) into
 declares are converted with it. Later starts reuse the result. Nothing else on the machine is
 searched.
 
-- `$HF_TOKEN` authorizes gated and private models.
+- `$HF_TOKEN` authorizes gated and private models; it is sent only to the hub.
 - `HF_HUB_OFFLINE=1` uses the cache only.
+- A branch or tag's commit and files and its model card (the hub's API) are kept in
+  `<cache>/.ninferno-revisions/`
+  for a day (`NINFERNO_HUB_REVISION_TTL` seconds; `0` keeps none): a start within it asks nothing.
+  An older answer is asked again with 3 s to connect and start answering, and stays in use (one
+  `hub | ...` line, then no wait for an hour) when the hub is slow or unreachable; a refusal
+  (401, 404) is never covered by it. A commit's answer is kept for good. `--refetch` and
+  ninferno-ui's moved-branch check ask the hub past a kept answer.
 - The served model id is the hub id.
 - `--prepare-only` fetches and converts, then exits (no GPU).
 - A GGUF hub model's separate drafters (a separate download: Gemma 4's assistant, a Qwen DFlash
-  drafter) are an axis of the configuration choice: a start attaches them when the choice on this
-  GPU drafts with one (the plan before the download), and not otherwise. `--with-drafters` always
+  drafter) are an axis of the configuration choice: a start attaches them when the speculation on
+  this GPU rests on one (the plan before the download): the choice drafts with it, or the profile
+  measured for this card was tuned with it attached (#1462); not otherwise. The `drafters | ...`
+  line names that speculation and its measured speed-up, and the attach logs the drafter's
+  repository and size before the download. `--drafter-download off` downloads none (a checkpoint's
+  included), recorded in the manifest so that a later start that may download fetches it. `--with-drafters` always
   attaches them, and so does `--spec dflash` or `dflash2`; both require every drafter: one that
   cannot be fetched, converted or attached (offline with no copy in the cache, say) stops the
   start. When only the choice drafts, such a drafter is a `WARN` line instead. It names the
@@ -337,23 +348,26 @@ external entry replaced entirely is not).
   requests without it lose 2 % at 15 (fixed serves), with it off those with it lose 16 % at 7 (per
   request serves).
 - Requests of different depths share batches. A step verifies at the deepest request's depth, each
-  request drafting at that launch's width.
+  request drafting at that launch's width (a request that names its depth drafts at most that
+  depth, below).
 - A choice that needs another drafter runs the default configuration, and the startup log says so.
 - A request may name its own draft depth in the `"ninferno"` extension object (Chat Completions,
   Responses and Messages alike), under `--spec auto` and an explicit `--spec` alike:
   `"ninferno": {"draft_tokens": K}`.
   - `0` decodes that request plainly. `1` up to the deepest depth the server captured at startup
-    drafts K tokens a round (an MTP copy round, `--ngram-draft-tokens`, still verifies its copy
-    window). A deeper K, or any K above 0 on a plain server, is HTTP 400
-    (`draft_depth_out_of_range`) before any work; K outside 0..15 or another member is HTTP 400
-    (`invalid_draft_tokens`, `unknown_parameter`).
+    drafts K tokens a round and takes no MTP copy round (`--ngram-draft-tokens`). A deeper K, or
+    any K above 0 on a plain server, is HTTP 400 (`draft_depth_out_of_range`) before any work; K
+    outside 0..15 or another member is HTTP 400 (`invalid_draft_tokens`, `unknown_parameter`).
   - Its watchdog floor is the one measured at depth K (the highest among the profile's entries at
     K, else interpolated between the measured depths around it); a tripped request steps down
     through the profile's shallower depths. Without a profile it takes the engine's floor and the
     explicit `--spec`'s step-down depths below K.
-  - A K the server did not capture drafts and verifies at the next captured depth above it, as a
-    mixed batch does. `--spec-load` bounds still cap the depth of a busy step, and a prompt past
-    the profile's `context_limit` still decodes plainly.
+  - The request drafts at most K tokens a round, in a mixed batch too, so the K it reports is the K
+    that ran (`timings.draft_n` is at most K times `rounds`). A K the server did not capture verifies
+    in the next captured window above it, and so does a K that shares a step with a deeper request:
+    `wide_rounds` counts those rounds, in which the request still drafted only K. Its speed is not
+    that of a server started at K. `--spec-load` bounds still cap the depth of a busy step, and a
+    prompt past the profile's `context_limit` still decodes plainly.
   - Under greedy `exact` decoding the output is the same as without it (the target verifies every
     token); only the speed changes. The request record and `timings.speculation` show
     `selection: request`.
@@ -401,7 +415,11 @@ The profile therefore bounds speculation under load, in its `load` table.
   choice. The Engine runs one drafter for the whole server, so the load table bounds depths only.
 - **Measuring.** `ninferno spec-tune <artifact> --load 2,4,8` measures a table, loading the model
   once per candidate bound. A concurrency it cannot decide leaves the table marked
-  `load_partial`.
+  `load_partial`. It decodes greedy with thinking off unless `--temperature` and `--thinking` say
+  otherwise, times each cell over two corpus passes, takes the fastest bound per load and reports
+  a load whose lead is inside the passes' spread. Its depth never rises with load: per-load
+  choices that do are noise, and the table takes the non-increasing bounds with the least summed
+  loss instead (DECISIONS 115).
 - **Local tunes.** A maintainer's own tune runs only when named: `--spec-profile TUNE.json` (one
   left beside the artifact is not read, and a startup note says so). A tune that measured its own
   table with `--load` runs under it; one without is priced as above.
@@ -702,7 +720,7 @@ effective `max_model_len` (the `--max-context` ceiling) and a `meta` object in t
 | `size` | encoded weight payload bytes of the registered artifact |
 | `ftype` | encoded tensor formats of the artifact, joined with `+` when mixed |
 | `plan_level` | the plan ladder's rung the free memory picked at startup (1 is the top) |
-| `plan` | that rung: `rung`, `rungs`, `selected_rung` (before the kernel warm-up), `reserve` (`kept`, `soft`, `warm_up`), `step`, `survival`, `max_context`, `kv_tokens`, `cached_device_states`, `prefill_chunk`, `bytes`, `free_bytes`, `weight_bytes`, `device_total_bytes`, `top_shortfall_bytes`, `next_shortfall_bytes`, `reserve_limited_context` and `reserve_limited_kv_tokens` (the longest context, and its pool, that fits without the class reserve when the reserve alone limits the plan; 0 otherwise), `advice` ([automatic context selection](#automatic-context-selection)) |
+| `plan` | that rung: `rung`, `rungs`, `selected_rung` (before the kernel warm-up), `configured_rung` (the first rung at the configured prefill chunk; the rungs above it only widen an MoE's automatic chunk), `reserve` (`kept`, `soft`, `warm_up`), `step`, `survival`, `max_context`, `kv_tokens`, `cached_device_states`, `prefill_chunk`, `bytes`, `free_bytes`, `weight_bytes`, `device_total_bytes`, `top_shortfall_bytes`, `next_shortfall_bytes`, `reserve_limited_context` and `reserve_limited_kv_tokens` (the longest context, and its pool, that fits without the class reserve when the reserve alone limits the plan; 0 otherwise), `advice` ([automatic context selection](#automatic-context-selection)) |
 | `decision_fingerprint` | the engine's [decision fingerprint](../maintainer/deterministic-decisions.md#fingerprint), `nf1-` and 16 hex digits |
 | `decision_manifest` | its plan manifest, `nm1-` and 16 hex digits |
 | `speculation` | what the server runs since startup: `config`, `selection`, `reason`, `fallback` ([per-request record](#per-request-record)) |
@@ -937,6 +955,10 @@ request may carry only one of them.
 
 - Malformed protocol values return field-specific HTTP 400 errors.
 - Invalid media sources, bytes, or decoded content use `invalid_media`.
+- A media URL on a server that does not fetch them (`--remote-media off`, or `auto` with the server
+  listening beyond loopback) is a 400 `remote_media_disabled`, before anything is asked of the
+  network; the message says to send the media inline as a `data:` URI or start with
+  `--remote-media on`.
 - A media URL that is itself wrong (a host that does not exist, an HTTP 4xx answer, a redirect
   without a location or past the limit) is a 400 `invalid_media_url`. A remote server that cannot be
   reached or answers 5xx is a 502 `media_fetch_failed`. A fetch that runs out of time is a 504
@@ -1897,7 +1919,8 @@ contract.
 | `--plan-device NAME` | with `--plan --no-load`: plan for a named board of the PCI-ID table (`"RTX 4090"`, `0x2684`, then `,headless`/`,display`, `,linux`/`,wddm`) instead of the CUDA device | the CUDA device |
 | `--plan-idle` | with `--plan --no-load`: plan the idle card, and put what a start right now would get at the free memory beside it (`now`); ninferno-ui plans a model converted here this way. The exit code then says whether the idle card fits (0) or not (2); `now.fits_now` says whether a start right now would | the free memory now |
 | `--plan-free-now BYTES` | with `--plan --no-load --plan-idle`: the card's free memory as the caller reads it (NVML), for `now` where serve cannot read it itself: a card too busy to open a context still names its board. ninferno-ui passes it. Refused without `--plan-idle` or with `--plan-device` | none (serve's own reading) |
-| `--with-drafters` | always attach the drafters of a GGUF hub model (a separate download), and fail the start when one cannot be had | attached when the choice drafts with one |
+| `--with-drafters` | always attach the drafters of a GGUF hub model (a separate download), and fail the start when one cannot be had | attached when the speculation rests on one |
+| `--drafter-download auto\|off` | `off`: never download a separate drafter (the model's own MTP layers still draft); refused with `--with-drafters` or `--spec dflash`/`dflash2` without `--drafter` | `auto` |
 | `--model-id ID` | override the public OpenAI model alias | the artifact's `metadata.name`, else its file name; a Hugging Face id when serving one |
 | `--chat-template FILE` | local Jinja chat template | the artifact's |
 | `--device N\|pci:BUSID\|GPU-UUID` | the GPU: N counts GPUs in PCI bus order, as nvidia-smi does (0 first); `pci:0000:01:00.0` or `GPU-<uuid>` (`nvidia-smi -L`) names one board. | `0` |
@@ -1911,6 +1934,7 @@ contract.
 | `--api-key KEY` | required bearer or `x-api-key` value | unset |
 | `--api-key-file PATH` | the same key read from a file (one line) | unset; `NINFERNO_API_KEY` when neither is given |
 | `--cors` | permissive browser CORS headers | off |
+| `--remote-media auto\|on\|off` | whether http(s) media URLs in requests (images, videos, PDF documents) are fetched, never from private or loopback addresses; `auto` fetches only while `--host` is loopback (it sees only that address: behind a proxy or tunnel to a loopback server, pass `off`; ninferno-ui does when it listens beyond loopback). A URL not fetched is HTTP 400 `remote_media_disabled`; the start logs one `remote media \| ...` line | `auto` |
 | `--max-request-mib N` | body-size limit before JSON parsing (a body nesting arrays and objects deeper than 128 levels is refused with HTTP 400) | `384` |
 | `--request-body-min-kib-per-sec N` | a request body must grow by at least N KiB/s over every 10 seconds, else the read stops with HTTP 408 `request_body_too_slow` and the connection closes; `0` off | `16` |
 | `--max-request-json-values N` | most JSON values (scalars, arrays, objects, object keys) a request body may hold; more is HTTP 400 `request_json_too_large`, stopped while the body is parsed. Each value costs about 100 bytes of memory whatever its text size, so this, not `--max-request-mib`, bounds the parse | `1000000` |
@@ -1928,7 +1952,7 @@ contract.
 | `--max-concurrency N` | maximum admitted requests; valid range `1..8` | `1` |
 | `--max-pending-requests N` | additional requests allowed to wait for admission | `16` |
 | `--pending-timeout-ms N` | maximum preparation-plus-admission wait | `600000` |
-| `--prefill-chunk N` | text-prefill chunk; omitted, an MoE on a GPU generation with lab constants (Ada) takes the configuration choice's widest chunk (2048 or 4096 where the prompt fills it: an MoE's prefill grows with the tokens each expert takes) | `1024` (halved down to 128 when needed; an explicit value is kept) |
+| `--prefill-chunk N` | text-prefill chunk; omitted, an MoE on a GPU generation with lab constants (Ada) takes the configuration choice's widest chunk (2048 or 4096 where the prompt fills it: an MoE's prefill grows with the tokens each expert takes) | `1024`; an MoE with `--max-concurrency 1` up to 4096 where the memory has room after the context ([automatic context selection](#automatic-context-selection)); halved down to 128 when needed; an explicit value is kept |
 | `--kv-lease-window N` | KV a request reserves past its prompt at admission, in output tokens (at least one speculative round); it extends the reservation as it decodes, releasing idle cached context when the pool is short. When a reservation still cannot grow, the request admitted last leaves its lane (recompute preemption, as in vLLM: the older requests keep running), its conversation cached like a cancelled one's, and queues again at the head to resume from its text once another request has finished, recomputing only what the cache lost; its stream does not break. Requests that cannot resume from their text (a media prompt, presence or frequency penalties, an output constraint; a thinking budget resumes where it was, never while its closing tokens are pending) wait instead, their KV kept and no request admitted meanwhile, while the others run and free pages; only when every running request waits does the one furthest into its answer end with its output limit. An agent client asking `max_tokens` 32000 no longer holds a whole context while it answers in a few hundred tokens. Where the pool does not bind it costs nothing measurable (RTX 4090, RTX 5090, A100: decode at 24K and C1/C4 within noise); `0` reserves the whole output budget | `4096` |
 | `--concurrent-prefill` | admit waiting requests while others prefill: the prefilling requests take chunks in turn (a later request's first token comes sooner, an earlier long prompt's later); output unchanged | off |
 | `--kv-dtype auto\|bf16\|int8\|fp8\|nvfp4\|k8v4` | KV-cache storage; see below. `auto`: the [configuration choice](#the-plan-without-the-weights) for the model on this GPU (the family's codec where the GPU generation has no lab constants) | `auto` |
@@ -2092,11 +2116,11 @@ Serve writes human-readable operational records to stderr as
 
 | Event | Contents |
 |---|---|
-| `server_start` | artifact path, architecture, public name, actual formats and prefill signature; the decision fingerprint (`decision`: fingerprint, manifest, taint and canonical text); the plan ladder's rung (`plan`: `rung`, `rungs`, `selected_rung`, `reserve`, `chosen` with the
+| `server_start` | artifact path, architecture, public name, actual formats and prefill signature; the decision fingerprint (`decision`: fingerprint, manifest, taint and canonical text); the plan ladder's rung (`plan`: `rung`, `rungs`, `selected_rung`, `configured_rung`, `reserve`, `chosen` with the
 rung's `max_context`, `kv_tokens`, `cached_device_states`, `prefill_chunk`, `step`, `survival`,
 `bytes` and `needed_bytes`, the device, weight and free bytes, the margins `base_margin_bytes`,
 `reserve_bytes` and `allowance_bytes`, `top_shortfall_bytes`, `next_shortfall_bytes`,
-`reserve_limited_context`, `reserve_limited_kv_tokens` and `advice`); resolved Engine and context-cache capacities, the decode pacing (`engine.decode_pacing`: `steps` as `auto` or an integer, `wait`, `cuda_sync`) and the maintainer options (`engine.maintainer`: `route_table`, `route_dir`, `dense_tune`, `moe_tune`, `tune_cache`, `debug_prefill_cuts`, `debug_poison`, `debug_poison_skip`, `artifact_io`, `drafter_registry`; [maintainer options](../maintainer/environment.md)), thinking/non-thinking sampler defaults plus process overrides, thinking-history and thinking-budget defaults, Device arenas, the optional non-additive Vision layout inside the unified workspace, Host State/KV capacity and occupancy, KV sizing ledger, CUDA Graph allowance, CUDA/GPU environment (GPU name, `gpu_pci_bus_id`, `gpu_uuid`; schema 33 added environment.gpu_pci_bus_id; schema 34 added decision.route_evidence), and redacted argv |
+`reserve_limited_context`, `reserve_limited_kv_tokens` and `advice`); resolved Engine and context-cache capacities, the decode pacing (`engine.decode_pacing`: `steps` as `auto` or an integer, `wait`, `cuda_sync`) and the maintainer options (`engine.maintainer`: `route_table`, `route_dir`, `dense_tune`, `moe_tune`, `tune_cache`, `debug_prefill_cuts`, `debug_poison`, `debug_poison_skip`, `artifact_io`, `drafter_registry`; [maintainer options](../maintainer/environment.md)), thinking/non-thinking sampler defaults plus process overrides, thinking-history and thinking-budget defaults, Device arenas, the optional non-additive Vision layout inside the unified workspace, Host State/KV capacity and occupancy, KV sizing ledger, CUDA Graph allowance, CUDA/GPU environment (GPU name, `gpu_pci_bus_id`, `gpu_uuid`; schema 33 added environment.gpu_pci_bus_id; schema 34 added decision.route_evidence; schema 35 added plan.configured_rung), and redacted argv |
 | `request_start` | protocol, resolved sampler and seed, the plan ladder's rung (`plan_level`), requested reasoning effort, actual initial thinking mode and optional budget, Responses semantic-change flag, output budget, stream/message/tool shape, and `notes`: what the server accepted but did not use as sent (a reasoning Item without text left out, say) |
 | `request_rejected` | parsed request shape, requested reasoning effort, media-item count, `phase: "prepare"`, and the exact HTTP status/type/code/parameter/message for a synchronous preparation rejection |
 | `request_done` | finish reason, prompt/completion/cache/computed-prefill tokens, prefix reuse path, tool-call parse diagnostics, request-owned materialization cost/search diagnostics, thinking-budget application counters, unrounded request-stage seconds, per-request Engine Host exposure, and complete speculative-decoding counters |
@@ -2301,7 +2325,11 @@ model's own context (under an explicit `--kv-capacity`), C the concurrency, and 
 about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
 
 1. the top: N tokens for every slot, a pool of C whole contexts, two cached states per slot, the
-   configured chunk;
+   configured chunk; with one slot (C = 1) and `--prefill-chunk` omitted, an MoE's chunk starts
+   wider, where each routed expert takes 128 tokens of a chunk (at most 4096: Qwen3.6-35B-A3B
+   4096, Gemma 4 26B-A4B 2048), and halves down to the configured one before anything else gives
+   way (a wider chunk only makes an MoE's prefill faster; with more slots it would also pause the
+   other slots' decode longer; a dense model's prefill does not grow past 1024);
 2. the second cached state of each slot gives way, one at a time, down to one per slot;
 3. the pool steps down to one context;
 4. with a Host tier, the cached Device states step down to none (checkpoints are then captured to
@@ -2490,7 +2518,7 @@ whole contexts than `--max-concurrency` and plain decode holds more, the rule ha
   as its KV tokens hold (at least its whole contexts), and 6 long requests at the asked context
   (DECISIONS 73's long prompt, at most 24,576 tokens, and the answer: 25,088 tokens at 32K), held
   by KV tokens alike; the two are weighted 20 : 6. It is sent at every load the server runs
-  (DECISIONS 114): from 1, 2, 4, ... clients below `--max-concurrency` and from `--max-concurrency`
+  (DECISIONS 116): from 1, 2, 4, ... clients below `--max-concurrency` and from `--max-concurrency`
   clients, each load weighing the same. A pool on a survival rung is priced as any other; the
   running drafter is priced the same way over its own pool. A joint
   verify of more than 8 rows is priced at the rows its tiles compute (16, 32 or 64; DECISIONS 81),
@@ -2651,7 +2679,7 @@ CHOICE:
 | `chunk_estimate` | with `carried_curve`: the chunk the carried curve predicts fastest on this board; an estimate for an A/B, the pick stays the default |
 | `kv_options` | every `--kv-dtype` codec as a start of this model takes it: `codec`, `allowed`, `why_code` (`""`, `family_codec`: the family keeps BF16 or FP8 only, `head_width`: the Qwen paged pool's layout takes another head width, `shape_unknown`), `why` (English), `slow_on_card` (FP8 codes widened in software: no E4M3 instructions below sm_89; the codec runs, slower). The engine's own rules; ninferno-ui's KV buttons are drawn from it |
 | `activations_allowed` | the `--activations` modes the model's family runs (`fast`, `exact`, and `int8` for Qwen), whatever is pinned: what ninferno-ui's selector offers |
-| `drafter_load_price`, `drafter_default`, `drafter_default_by_load` | each drafter option's price over the loads the server runs (its speed over plain decode's on DECISIONS 73's mix at 1, 2, 4, ... and `--max-concurrency` requests, every request held, each at its own load table; `null`: not priced), the drafter that stands where the worth does not decide the axis, and whether that is another than the profile's own (DECISIONS 115: at two streams or more, the best priced option) |
+| `drafter_load_price`, `drafter_default`, `drafter_default_by_load` | each drafter option's price over the loads the server runs (its speed over plain decode's on DECISIONS 73's mix at 1, 2, 4, ... and `--max-concurrency` requests, every request held, each at its own load table; `null`: not priced), the drafter that stands where the worth does not decide the axis, and whether that is another than the profile's own (DECISIONS 117: at two streams or more, the best priced option) |
 | `chosen` | `null` when nothing fits (or a pinned `--activations` mode the family does not run: `why` says so); else `quant` (the quantization it was made at), `chunk` (the widest prefill chunk), `kv`, `ring`, `state`, `activations`, `depth` and `decode_tok_s_at_depth` (its decode at the quant table's depth), `drafter_gain` with a drafter (`one_request`: the gain one request measured; `at_concurrency`: the gain counted at the task's concurrency; `bounded_depth` and `depth_measured` where the load table bounds the depth there; `plain_from_streams` where it decodes plainly; `joint_verify_scale` where a computed price supplies the gain (the round cost's, not a measured loaded gain): R_1 / R_C at the count that supplies it, which is the task's own streams or, when `joint_priced_at_streams` is present, that smaller count the gain is held from (the field is that entry's scale, never a blend; absent where no price is counted: a single stream, plain decode (`plain_from_streams` reached), an unmeasured drafter, a bounded depth the profile did not measure (at the task's streams, or at the smaller count that would supply the price), a price above 1 (it would raise the gain), a count with no price at or below it); `note` under load: priced, held from a smaller count, or a ceiling where the joint verify is not priced), `quality_authority` (whether the quantization's accuracy term may decide between quantizations: `direct` (its own files measured), `transfer`, `estimate` (shown only), `unknown`), and ESTIMATES |
 | `alternatives` | every other value of each axis with the others kept (and, under a pick moved by the resolution rule, the best worth once, under the first axis it differs on, its `value` naming each differing value joined by ` + `): `axis` (`kv`, `activations`, `drafter`, `chunk`, `state`, `ring`: the choice is made at one quantization, the quantization table's row), `value`, `why_code` (`no_fit`, `lower_worth`, `within_resolution` (it loses by no more than the smaller of its own comparison's width with the chosen (#618: the band of the wider of the two estimates' bases, the full `own` band where it decides, else that band's floor, so not the choice's `resolution` where the best worth is `transferred`) and the two's speed difference: indistinguishable, the point estimate decides; the one exception is the best worth passed over for a strictly more accurate candidate inside its comparison's width (or for one no slower and more accurate than such a candidate: the text says so), and any other candidate inside its band, with a positive `worth_delta`), `outside_resolution` (a higher worth than the chosen, but slower than the best worth by more than its comparison's width: the rule does not weigh it), `tie_context` (the same worth: the chosen keeps more context), `tie_lighter_load` (the same worth at the asked streams: the chosen's drafter decodes faster at the most streams below them where the two differ), `tie_order` (the same in every respect: the listing order), `default` (a gate is closed: the family's default, the default chunk or the speculation profile's drafter stands), `unmeasured` (a drafter's gain is not measured on this card: the profile's drafter stands), `coupled`: the ring and state follow the KV codec and the activations), `why_not` (English), `worth_delta`, and ESTIMATES |
 
@@ -2841,6 +2869,7 @@ Compatible prefixes are reused for both text and multimodal histories unless the
 |---|---|---|
 | 400 | `vision_disabled` | media or media token count without `--vision` |
 | 400 | `invalid_media`, `invalid_media_url` | bad media bytes/content; bad media URL |
+| 400 | `remote_media_disabled` | a media URL on a server that does not fetch them (`--remote-media`) |
 | 400 | `invalid_prompt` | failure in the normalized prompt contract |
 | 400 | `context_length_exceeded` | expanded prompt beyond `--max-context` |
 | 400 | `media_budget_exceeded` | media preprocessing resource rejection |

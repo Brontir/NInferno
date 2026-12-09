@@ -43,11 +43,18 @@ struct Gemma4AttentionLaunch {
     const Tensor* v_scale = nullptr;
 };
 
-// Which prefill tile a 512-wide, group-8 call takes: 32 rows on 2 x 4 warps of 128 columns
+// Which prefill tile a 512-wide call of group 8 or 16 takes: 32 rows on 2 x 4 warps of 128 columns
 // (Narrow), 64 rows on 4 x 2 warps of 256 columns (Wide), or the device's choice (Auto). Both give
 // the same bytes; the override is for tests.
 enum class Gemma4PrefillSlices : std::uint8_t { Auto, Narrow, Wide };
 void gemma4_attention_set_prefill_slices(Gemma4PrefillSlices slices) noexcept;
+// Whether a prefill call of this shape takes the wide tile in this build under the current
+// override: a narrow-vs-wide comparison proves something only where it does (a build whose shared
+// memory does not hold the wide tile, or FP8 planes without FP8 hardware, runs the narrow one
+// either way).
+[[nodiscard]] bool gemma4_attention_prefill_wide(std::int32_t head_dim, std::int32_t q_heads,
+                                                 std::int32_t kv_heads, std::int32_t window,
+                                                 std::int32_t tokens, bool fp8);
 
 // Whether a prefill call of a full causal layer runs chained (spans of key tiles handed between
 // CTAs, gemma4_attention_kernel) when its workspace fits: Auto and On do, Off never. Both give the

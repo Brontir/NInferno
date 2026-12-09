@@ -346,6 +346,9 @@ enum class StartupStatus : std::uint8_t {
     Progress,
     Complete,
     Failed,
+    // The caller's EngineOptions::plan_gate declined the plan: the phases left open end here, the
+    // construction stopped before its kernel warm-up (not a refusal).
+    Declined,
 };
 
 enum class StartupProgressUnit : std::uint8_t {
@@ -473,6 +476,15 @@ struct MaintainerOptions {
 // the host cannot pin it, gathered on the host a step).
 enum class HostTablePlacement : std::uint8_t { Auto, Device, Host };
 
+struct PlanSummary;
+
+// Called once the free memory picked the plan's rung, before the kernel warm-up (and the Program):
+// true builds on; false stops the construction there with PlanDeclined, which leaves nothing
+// allocated behind (as a CapacityError does). A caller that weighs several options against each
+// other (ninferno-serve's --spec auto: a drafter's pool against plain decode's) reads each plan
+// this way and builds once, warming up only the one it serves (#1480).
+using PlanGate = std::function<bool(const PlanSummary& plan)>;
+
 struct EngineOptions {
     std::filesystem::path artifact_path;
     std::filesystem::path chat_template_path;
@@ -502,9 +514,15 @@ struct EngineOptions {
     // floor (runtime/engine/kv_capacity.h: 8192 tokens, or the model's own when smaller) with it
     // is sized again with half the chunk, then a quarter (not below 256): a narrower chunk takes
     // less workspace and, on a model with sliding-window layers, less StateImage per state. The
-    // first chunk that reaches the floor is kept, else the one with the longest context.
+    // first chunk that reaches the floor is kept, else the one with the longest context. At
+    // max_concurrency 1 the plan ladder's top rungs take an MoE's wider chunk first, up to 4096
+    // tokens (runtime/engine/plan_ladder.h plan_widest_chunk), where the memory has room.
     // Engine::options() reports the chunk chosen.
     bool prefill_chunk_automatic       = false;
+    // false: an automatic prefill_chunk is already the widest the plan may take (the configuration
+    // choice's chunk, ninferno-serve), so the top rungs start at it and never at the MoE's wider
+    // one; it may still narrow as above.
+    bool prefill_chunk_widens = true;
     // Output tokens of KV a request reserves past its prompt at admission (0: its whole output
     // budget). A request then extends its reservation as it decodes, releasing idle cached
     // context when the pool is short; when that frees no page, the request admitted last leaves
@@ -552,6 +570,9 @@ struct EngineOptions {
     DecodePacingOptions pacing;
     MaintainerOptions maintainer;
     StartupObserver startup_observer;
+    // Empty: every plan the free memory picks is built. For the construction only: the Engine
+    // drops it (Engine::options() reports it empty).
+    PlanGate plan_gate;
 };
 
 enum class SamplingMode : std::uint8_t {
@@ -718,6 +739,15 @@ struct RequestSpeculation {
     std::uint32_t draft_tokens = 0;
     double acceptance_floor    = 0.0;
     std::vector<SpeculationStep> step_down; // as SpeculativeOptions::step_down, below draft_tokens
+    // The depth caps the request's drafts in every round (the server's ninferno.draft_tokens, a
+    // depth the client named): in a launch wider than it (a batch with a deeper request, or a
+    // depth the engine captured no window of its own for) it still drafts at most its depth (after
+    // a step-down, that step's), so the depth it reports is the depth that ran. False (a depth the
+    // server chose for it): such a round drafts at the launch's width, whose columns are verified
+    // anyway (SpeculativeStats::wide_rounds). Such a request takes no MTP copy round either (a copy
+    // verifies up to ngram_draft_tokens tokens). Not a load bound (SpeculationLoad), which caps
+    // the launch's depth for every row of a busy step (SpeculativeStats::capped_rounds).
+    bool caps_drafts = false;
 };
 
 struct ExecutionOptions {
@@ -1160,6 +1190,13 @@ public:
     explicit CapacityError(const std::string& message) : std::invalid_argument(message) {}
 };
 
+// EngineOptions::plan_gate declined the plan the free memory picked: the construction stopped
+// before its kernel warm-up and left nothing allocated behind.
+class PlanDeclined final : public std::runtime_error {
+public:
+    explicit PlanDeclined(const std::string& message) : std::runtime_error(message) {}
+};
+
 class RequestError final : public std::invalid_argument {
 public:
     RequestError(RequestErrorKind kind, std::string message)
@@ -1403,8 +1440,10 @@ struct SpeculativeStats {
     bool enabled                  = false;
     std::uint32_t draft_window    = 0; // the request's draft depth
     // Rounds this request verified in a launch wider than its depth (a batch with a deeper
-    // request). The row then drafts at the launch's width (its columns are verified anyway), so
-    // accepted_per_position may grow past draft_window.
+    // request, or a depth the engine captured no window of its own for). The row then drafts at
+    // the launch's width (its columns are verified anyway), so accepted_per_position may grow past
+    // draft_window; a request whose depth caps its drafts (RequestSpeculation::caps_drafts) drafts
+    // at most its depth.
     std::uint64_t wide_rounds     = 0;
     // Rounds whose DFlash drafter computed only the anchor and its drafts, not its whole block
     // (DFlashDraftWidth::Drafts, SpeculativeOptions::draft_width).
@@ -1420,7 +1459,9 @@ struct SpeculativeStats {
     std::uint64_t constraint_fallback_steps = 0;
     std::vector<std::uint64_t> accepted_per_position;
     // Rounds this request verified below its depth because the step's load bound capped it
-    // (SpeculativeOptions::load); they do not feed its watchdog.
+    // (SpeculativeOptions::load); they do not feed its watchdog. A request's own named depth
+    // (RequestSpeculation::caps_drafts) caps its drafts at that depth instead and counts no
+    // capped round: its rounds are at its depth.
     std::uint64_t capped_rounds = 0;
     // Rounds this request verified a copy proposal in (SpeculativeOptions::ngram_draft_tokens), and
     // the drafts they accepted; both are also counted in rounds and accepted_tokens.
@@ -1660,6 +1701,10 @@ struct PlanSummary {
     // The rung the measurement before the kernel warm-up picked; the warm-up may only move the
     // plan to a lower rung, recorded here (equal to `rung` when it did not).
     std::uint32_t selected_rung = 0;
+    // 1-based: the first rung at the configured prefill chunk. The rungs above it only widen an
+    // MoE's automatic chunk (#1483), so a rung between them gives up no asked context, pool, state
+    // or drafter (0: no ladder).
+    std::uint32_t configured_rung = 0;
     // How the rung was admitted: "kept" (every margin), "soft" (without the class reserve of a GPU
     // Windows shares), "warm_up" (on the warm-up's measured graphs).
     std::string reserve;
@@ -1669,7 +1714,12 @@ struct PlanSummary {
     std::uint64_t free_bytes         = 0; // free after the weights, as the selection read it
     std::uint64_t base_margin_bytes  = 0;
     std::uint64_t reserve_bytes      = 0; // the class reserve (includes the base margin)
-    std::uint64_t allowance_bytes    = 0; // the kernel warm-up's declared allowance
+    // The kernel warm-up's allowance: the declared one, or the larger residency a cold loop kept
+    // where the record lets the start skip the loop.
+    std::uint64_t allowance_bytes = 0;
+    // The key of the warm-up record the selection read for the chosen rung (warmup_cache.h; empty
+    // where none is kept): the dry run and the start name the same.
+    std::string warm_up_key;
     // How much more free memory the top rung, and the rung above the chosen one, would need (0:
     // the chosen rung is the top).
     std::uint64_t top_shortfall_bytes  = 0;
@@ -1775,6 +1825,14 @@ struct MemorySummary {
     // is the allowance less what the loop (or, when kept, the probe) left.
     bool kernel_warm_up_from_cache                = false;
     std::size_t kernel_warm_up_allowance_reserve_bytes = 0;
+    // What the plan reserved for the warm-up: the allowance, or the larger bytes a cold loop kept
+    // where the record let the start skip the loop (#1484); and whether the loop that ran was the
+    // process's first launch of kernels (a cold one, the one a record keeps).
+    std::size_t kernel_warm_up_reserve_bytes = 0;
+    bool kernel_warm_up_cold                 = false;
+    // The key of the record the warm-up read (the text the record's file is the SHA-256 of; empty
+    // where none is kept): PlanSummary::warm_up_key names the selection's.
+    std::string kernel_warm_up_key;
     std::size_t stack_limit_before_bytes          = 0;
     std::size_t stack_limit_bytes                 = 0;
     std::string stack_limit_source;

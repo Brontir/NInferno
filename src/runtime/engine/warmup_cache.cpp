@@ -14,7 +14,9 @@
 namespace ninferno::runtime {
 namespace {
 
-constexpr std::string_view kSchema = "ninferno-warm-up/4";
+// /5: the cold loop's bytes apart from a warm one's (#1484); /4 records were written by warm
+// loops too and are misses.
+constexpr std::string_view kSchema = "ninferno-warm-up/5";
 
 std::filesystem::path record_path(std::string_view key_text) {
     const auto dir = warm_up_cache_dir();
@@ -50,6 +52,7 @@ std::optional<WarmUpRecord> read_warm_up_record(std::string_view key_text) {
         record.loop_bytes         = json.at("loop_bytes").get<std::size_t>();
         record.confirmed          = json.value("confirmed", false);
         record.stack_limit_source = json.value("stack_limit_source", std::string());
+        record.warm_loop_bytes    = json.value("warm_loop_bytes", std::size_t{0});
         return record;
     } catch (const std::exception&) { return std::nullopt; }
 }
@@ -60,6 +63,33 @@ bool warm_up_records_agree(const WarmUpRecord& a, const WarmUpRecord& b) {
         return gap <= std::max<std::size_t>(std::size_t{32} << 20, std::max(x, y) / 50);
     };
     return a.stack_limit_bytes == b.stack_limit_bytes && close(a.loop_bytes, b.loop_bytes);
+}
+
+WarmUpRecord merge_warm_up_loop(const std::optional<WarmUpRecord>& kept, std::size_t loop_bytes,
+                                std::size_t stack_limit_bytes, std::string source, bool cold) {
+    WarmUpRecord out = kept.value_or(WarmUpRecord{});
+    if (!cold) {
+        out.warm_loop_bytes = loop_bytes;
+        return out;
+    }
+    // A cold loop keeps at least what a warm one did (the warm process had loaded some of its code
+    // already): one below is a measurement another process moved, never kept.
+    if (out.warm_loop_bytes != 0 && loop_bytes < out.warm_loop_bytes) { return out; }
+    const WarmUpRecord measured{.stack_limit_bytes  = stack_limit_bytes,
+                                .loop_bytes         = loop_bytes,
+                                .stack_limit_source = std::move(source)};
+    const bool agrees     = kept && kept->loop_bytes != 0 && warm_up_records_agree(*kept, measured);
+    out.stack_limit_bytes = measured.stack_limit_bytes;
+    out.stack_limit_source = measured.stack_limit_source;
+    out.loop_bytes         = agrees ? std::max(kept->loop_bytes, loop_bytes) : loop_bytes;
+    out.confirmed          = agrees;
+    return out;
+}
+
+std::optional<std::size_t> warm_up_kept_reserve(const std::optional<WarmUpRecord>& kept,
+                                                std::size_t allowance, bool cold) {
+    if (!cold || !kept || !kept->confirmed || kept->loop_bytes == 0) { return std::nullopt; }
+    return std::max(allowance, kept->loop_bytes);
 }
 
 void write_warm_up_record(std::string_view key_text, const WarmUpRecord& record) {
@@ -74,7 +104,8 @@ void write_warm_up_record(std::string_view key_text, const WarmUpRecord& record)
                                      {"stack_limit_bytes", record.stack_limit_bytes},
                                      {"loop_bytes", record.loop_bytes},
                                      {"confirmed", record.confirmed},
-                                     {"stack_limit_source", record.stack_limit_source}};
+                                     {"stack_limit_source", record.stack_limit_source},
+                                     {"warm_loop_bytes", record.warm_loop_bytes}};
         // Written beside under a name of its own, then renamed: a concurrent start reads the old
         // record or the new one, and two writers never share the partial file.
         auto partial = path;

@@ -103,7 +103,9 @@ linked binary, the SASS pass included: minutes per engine; on a GPU of the gener
 `ninferno-serve selector-facts`, the running kernels' attributes against it). A mismatch (another
 flag, source or compiler build) stops the release. Before that, a test build whose nvcc is the
 snapshot's checks its own architecture's snapshot when the slow tests run
-(`ninferno_kernel_facts_test`; under another nvcc it skips), and `tools/dev/kernel_facts_archs.sh`
+(`ninferno_kernel_facts_test`; under another nvcc it compares the kernel set alone and skips,
+its last line `KERNEL FACTS NOT CHECKED: ...`, which `tools/audit/ctest_skips.sh` counts as not
+run), and `tools/dev/kernel_facts_archs.sh`
 checks those of the release architectures that no test machine builds (sm_80, sm_90, sm_100),
 on a CPU. After a kernel change, regenerate the snapshot
 of each architecture from a build of it (`ninja ninferno_kernel_facts_update` in a test tree, or

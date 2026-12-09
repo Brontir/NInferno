@@ -393,6 +393,7 @@ int main(int argc, char** argv) {
                 gpu    = ninferno::spec::gpu_identity(cli.device).key;
             }
             product::DryRunInputs inputs;
+            gpu.streams                = engine_options.max_concurrency;
             inputs.device              = device;
             inputs.gpu                 = gpu;
             inputs.options             = engine_options;
@@ -431,6 +432,10 @@ int main(int argc, char** argv) {
         // --kv-dtype given that the model does not take: refused the same way.
         if (cli.kv_cache) {
             ninferno::product::refuse_unrun_kv_at_start(cli.artifact_path, *cli.kv_cache);
+        }
+        // An explicit --spec the model does not run: refused the same way.
+        if (cli.spec_explicit && cli.speculative.backend != ninferno::SpeculativeBackend::None) {
+            ninferno::product::refuse_unrun_spec_at_start(cli.artifact_path, cli.speculative);
         }
         {
             const ninferno::product::ChoicePins pins{.kv          = cli.kv_cache.has_value(),

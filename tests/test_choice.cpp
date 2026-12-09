@@ -2567,7 +2567,7 @@ void weighs_the_drafters(const json& fixture) {
         }
     }
     check(lost == 2, "plain and MTP explained beside DFlash");
-    // Each drafter's price over the server's loads (DECISIONS 115): the worth decides plain decode
+    // Each drafter's price over the server's loads (DECISIONS 117): the worth decides plain decode
     // against drafting, and among the drafters that beat plain decode the load price decides. Both
     // beat plain here; MTP prices higher over the loads, so MTP, DFlash said lower over the loads.
     // At two streams plain decode beats both by worth: the load price brings no drafter back.

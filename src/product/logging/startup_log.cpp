@@ -257,6 +257,15 @@ struct StartupLogRenderer::Impl {
             }
             return;
         }
+        case StartupStatus::Declined:
+            // The caller weighed the plan and builds another (ninferno-serve's --spec auto, #1480).
+            progress->clear();
+            if (event.phase == StartupPhase::EngineStartup) {
+                logger->info(
+                    "engine plan weighed | stopped before the kernel warm-up | {}",
+                    format_pretty_duration(static_cast<double>(event.elapsed_ns) * 1.0e-9));
+            }
+            return;
         case StartupStatus::Failed:
             progress->clear();
             if (failure_logged) { return; }

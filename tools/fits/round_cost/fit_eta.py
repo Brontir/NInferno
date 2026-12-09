@@ -218,7 +218,7 @@ def cross(rows):
                             continue
                         # spec/pairs.cpp round_cost_estimate: the other card's measured excess
                         # over its own R(facts) raises the estimate (only up, beyond 5 %), unless
-                        # its rounds are a stale engine's (stale_rounds, DECISIONS 116).
+                        # its rounds are a stale engine's (stale_rounds, DECISIONS 118).
                         qb = board(q["lab_board"]); qm = measured(q).get(c)
                         if qm and not stale_rounds(q):
                             excess = qm / R(q["round_facts"], mode, k, kappa(qb, eta),
@@ -239,7 +239,7 @@ def cross(rows):
 
 def stale_rounds(pair):
     """spec/pairs.cpp stale_rounds: the kernels a round launched fall somewhere as the depth grows
-    within one drafter mode and head (a stale engine's rounds, DECISIONS 116)."""
+    within one drafter mode and head (a stale engine's rounds, DECISIONS 118)."""
     by = collections.defaultdict(lambda: [0, 0])
     for m in pair["tune"]["measurements"]:
         if m["config"] != "plain" and m.get("graph_kernels", 0) > 0 and m.get("graph_rounds", 0) > 0:

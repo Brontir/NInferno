@@ -1,6 +1,8 @@
+#include "product/speculation/speculation.h"
 #include "serve/generation_service.h"
 #include "serve/openai_chat.h"
 #include "serve/openai_common.h"
+#include "serve/openai_responses.h"
 #include "serve/translate.h"
 
 #include <nlohmann/json.hpp>
@@ -8,6 +10,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -69,6 +72,103 @@ Json parse_sse(const std::string& event) {
         throw std::runtime_error("invalid SSE framing");
     }
     return Json::parse(event.substr(prefix.size(), event.size() - prefix.size() - 2));
+}
+
+// --remote-media at the protocol boundary: every media part of a parsed request reaches the
+// acquirer through require_remote_media_allowed, as GenerationService acquires it. "passed" when
+// the gate lets the part through (the acquirer is reached), else the ApiError's code (its status
+// and message checked here too).
+struct GatePassed {};
+
+std::string media_gate(const GenerationRequest& request, const ServeOptions& server) {
+    try {
+        (void)to_prompt_input(request, resolve_prompt_semantics(request, server),
+                              [&](const ContentPart& part) -> ninferno::OwnedMedia {
+                                  require_remote_media_allowed(part, server);
+                                  throw GatePassed{};
+                              });
+    } catch (const GatePassed&) { return "passed"; } catch (const ApiException& exception) {
+        const ApiError& error = exception.error();
+        const bool says_how   = error.status == 400 &&
+                              error.message.find("data: URI") != std::string::npos &&
+                              error.message.find("--remote-media on") != std::string::npos;
+        return error.code + (says_how ? "" : " (without status 400 or the way out)");
+    }
+    return "no media acquired";
+}
+
+// The servers the gate is judged on: off; auto beyond loopback; auto on loopback; on beyond it.
+struct GateServers {
+    ServeOptions off, open_auto, local_auto, open_on;
+
+    GateServers() {
+        off.remote_media     = RemoteMedia::Off;
+        open_auto.host       = "0.0.0.0";
+        open_on.host         = "0.0.0.0";
+        open_on.remote_media = RemoteMedia::On;
+    }
+};
+
+// A URL part: refused with off and with auto beyond loopback, fetched with auto on loopback and
+// with on. An inline part: accepted by every server.
+int check_gate(const GenerationRequest& remote, const GenerationRequest& inline_part,
+               const std::string& what) {
+    const GateServers s;
+    int failures = 0;
+    failures += check(media_gate(remote, s.off) == "remote_media_disabled",
+                      what + " URL with --remote-media off: " + media_gate(remote, s.off));
+    failures += check(media_gate(remote, s.open_auto) == "remote_media_disabled",
+                      what + " URL with auto beyond loopback: " + media_gate(remote, s.open_auto));
+    failures += check(media_gate(remote, s.local_auto) == "passed" &&
+                          media_gate(remote, s.open_on) == "passed",
+                      what + " URL refused with auto on loopback or with on");
+    for (const ServeOptions* server : {&s.off, &s.open_auto, &s.local_auto, &s.open_on}) {
+        failures += check(media_gate(inline_part, *server) == "passed",
+                          what + " inline data: refused: " + media_gate(inline_part, *server));
+    }
+    return failures;
+}
+
+int test_remote_media_gate() {
+    int failures    = 0;
+    const auto chat = [](Json part) {
+        Json body                      = base_request();
+        body["messages"][0]["content"] = Json::array({std::move(part)});
+        return parse(body).generation;
+    };
+    failures += check_gate(chat(Json{{"type", "image_url"},
+                                     {"image_url", Json{{"url", "https://example.test/a.png"}}}}),
+                           chat(Json{{"type", "image_url"},
+                                     {"image_url", Json{{"url", "data:image/png;base64,AA=="}}}}),
+                           "Chat image");
+    const GenerationRequest pdf = chat(Json{
+        {"type", "file"},
+        {"file", Json{{"file_data", "data:application/pdf;base64,JVBE"}, {"filename", "a.pdf"}}}});
+    const GateServers servers;
+    failures += check(media_gate(pdf, servers.off) == "passed" &&
+                          media_gate(pdf, servers.open_auto) == "passed",
+                      "a Chat inline PDF refused by --remote-media");
+    const auto responses = [](Json part) {
+        const Json body{
+            {"model", "qwen"},
+            {"input",
+             Json::array({Json{{"role", "user"}, {"content", Json::array({std::move(part)})}}})}};
+        // The served conversation is the input's turns (appended to any previous response's).
+        const OpenAIResponsesCreateRequest parsed =
+            parse_openai_responses_create_request(body, limits());
+        GenerationRequest request = parsed.prompt.generation;
+        request.messages          = parsed.prompt.input_turns;
+        return request;
+    };
+    failures += check_gate(
+        responses(Json{{"type", "input_image"}, {"image_url", "https://example.test/a.png"}}),
+        responses(Json{{"type", "input_image"}, {"image_url", "data:image/png;base64,AA=="}}),
+        "Responses image");
+    failures += check_gate(
+        responses(Json{{"type", "input_file"}, {"file_url", "https://example.test/a.pdf"}}),
+        responses(Json{{"type", "input_file"}, {"file_data", "data:application/pdf;base64,JVBE"}}),
+        "Responses PDF");
+    return failures;
 }
 
 int test_request_envelope_and_sampling() {
@@ -1262,6 +1362,36 @@ int test_reasoning_and_extensions() {
         failures += check(parse(body).generation.draft_tokens == static_cast<std::uint32_t>(depth),
                           "ninferno.draft_tokens " + std::to_string(depth) + " is the request's depth");
     }
+    // The depth a request names is the speculation the server hands the Engine for it
+    // (GenerationService::choose_speculation): that depth, capping its drafts in every round, so a
+    // wider launch does not draft past it (#1503); an explicit --spec's step-down depths below it.
+    {
+        ninferno::SpeculativeOptions engine;
+        engine.backend          = ninferno::SpeculativeBackend::DFlash;
+        engine.draft_tokens     = 7;
+        engine.acceptance_floor = 1.5;
+        engine.step_down        = {{.draft_tokens = 3, .acceptance_floor = 1.3},
+                                   {.draft_tokens = 1, .acceptance_floor = 1.1}};
+        for (const int depth : {1, 3, 7}) {
+            body["ninferno"]                         = Json{{"draft_tokens", depth}};
+            const std::optional<std::uint32_t> named = parse(body).generation.draft_tokens;
+            const ninferno::RequestSpeculation speculation =
+                ninferno::product::named_request_speculation(nullptr, engine, named.value_or(0));
+            const std::string what = "ninferno.draft_tokens " + std::to_string(depth);
+            failures += check(speculation.draft_tokens == static_cast<std::uint32_t>(depth),
+                              what + " runs at that depth");
+            failures += check(speculation.caps_drafts, what + " caps its drafts at that depth");
+            failures += check(speculation.acceptance_floor == 1.5, what + " keeps the floor");
+            bool below = true;
+            for (const ninferno::SpeculationStep& step : speculation.step_down) {
+                below = below && step.draft_tokens < static_cast<std::uint32_t>(depth);
+            }
+            failures += check(below && speculation.step_down.size() == (depth == 7   ? 2U
+                                                                        : depth == 3 ? 1U
+                                                                                     : 0U),
+                              what + " steps down only below its depth");
+        }
+    }
     body["ninferno"] = Json{{"draft_tokens", nullptr}};
     failures += check(!parse(body).generation.draft_tokens, "a null draft_tokens names no depth");
     for (const Json& bad :
@@ -1772,6 +1902,7 @@ int main() {
     failures += test_tools();
     failures += test_tool_name_diagnostics();
     failures += test_messages_and_media();
+    failures += test_remote_media_gate();
     failures += test_tool_result_order();
     failures += test_reasoning_and_extensions();
     failures += test_stops_and_ranges();

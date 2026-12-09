@@ -542,7 +542,7 @@ int main() {
         const auto home     = sp::profile_for_target({&lab, &second}, "sm89");
         const double kappa  = sp::card_rates_of_board(lab.lab_board).kappa();
         // The plain step of C streams at the rows share of the lab board's generation (DECISIONS
-        // 116).
+        // 118).
         const std::string generation = sp::card_rates_of_board(lab.lab_board).generation;
         expect(!home.joint_scale.empty(), "a home profile prices its joint verify");
         const auto direct_at = [&](const sp::SpecConfig& at, std::int32_t streams) {
@@ -629,7 +629,7 @@ int main() {
     }
     // Under the generation median the profile is selected on the record that measured the most
     // configurations, which may be another card's. A card with a lab record of its own is priced
-    // by the facts on that record (DECISIONS 116), its joint verify on its own board's rates: here
+    // by the facts on that record (DECISIONS 118), its joint verify on its own board's rates: here
     // an RTX 4090 asks, its record measured one configuration fewer than the RTX 4070 Ti's, and
     // every priced entry is load_gain's at the RTX 4090's rates, not the RTX 4070 Ti's.
     {
@@ -700,7 +700,7 @@ int main() {
         expect(on_base, "with no card named the selected record's board prices the joint verify");
         // An own record without facts prices nothing (its measurement stands, not the other
         // record's board's price); one without a board is priced by the facts on the asking
-        // card's own rates (they are known: the record's board is not needed, DECISIONS 116).
+        // card's own rates (they are known: the record's board is not needed, DECISIONS 118).
         auto no_facts = own;
         no_facts.round_facts.reset();
         expect(sp::profile_for_target({&wide, &no_facts}, "sm89", {}, &rtx4090).joint_scale.empty(),
@@ -1150,7 +1150,7 @@ int main() {
         // A lab card that measured its rounds dearer than their bytes raises the estimate and says
         // so (the fresh 4070 Ti pair measures them at their bytes: a copy made 50 % dearer).
         // Its counts erased: the registry's tune is a stale engine's (its kernels a round fall from
-        // mtp:3 to mtp:4), whose rounds raise nothing (DECISIONS 116).
+        // mtp:3 to mtp:4), whose rounds raise nothing (DECISIONS 118).
         auto dearer = gemma;
         for (auto& m : dearer.tune.measurements) {
             if (m.config.enabled()) { m.seconds *= 1.5; }
@@ -1192,7 +1192,7 @@ int main() {
     // card's rates, not from its multiprocessors: at C streams the depth (of those measured, up to
     // each choice's) that gains most over plain decode, its one-request gain times R_1 / R_C, plain
     // where none gains, the shallowest of the choices' (one table serves them all), each count on
-    // its own and recorded where the depth changes (DECISIONS 115). From theory, not read back from
+    // its own and recorded where the depth changes (DECISIONS 117). From theory, not read back from
     // the product's tables: C x (k + 1) verify rows are priced at C = 2..kPricedStreams (8)
     // streams up to kVerifyColumnRows (64), past 8 rows at their tiles' rows (#795); a DFlash
     // choice is priced from 2 streams at its k + 1 columns a stream (DECISIONS 107; before it, its
@@ -1206,7 +1206,7 @@ int main() {
     // (2:3,3:4,4:5,6:3,...): the greedy order held depth 3 there and hid that near tie. The 9B's
     // 2:3,3:7,4:3,9:0: depth 7's 24 rows fill three tiles at 3 streams. Rows past 8 are priced
     // below what they cost on the cards #1412 profiled (its second tile), so this 3:7 is the
-    // price's error showing, which the greedy order hid (DECISIONS 115).
+    // price's error showing, which the greedy order hid (DECISIONS 117).
     {
         const auto no_counts = [](sp::MeasuredPair pair) {
             for (auto& m : pair.tune.measurements) { m.graph_kernels = m.graph_rounds = 0; }
@@ -1420,7 +1420,7 @@ int main() {
                    sp::load_label(sp::facts_load(p)) + ")");
         // The overall default alone, depth 1 best at two streams (1.2012 x 0.95 against
         // 2 x 0.55) and losing at three (x 0.5), while depth 3 gains at three (2 x 0.6): each
-        // count ranks every priced depth (DECISIONS 115), so three streams run depth 3, not plain
+        // count ranks every priced depth (DECISIONS 117), so three streams run depth 3, not plain
         // decode under the bound of two streams (the greedy order before it gave 2:1,3:0). Four
         // streams are not priced: plain from there. These R_1 / R_C are synthetic, chosen for the
         // rule: R_1 / R_3 above R_1 / R_2 (a joint verify of three streams cheaper per round than
@@ -1571,7 +1571,7 @@ int main() {
     expect(sp::load_label(sp::banded_load({2, 2, 3, 2})) == "2:2,4:3,5:2", "a rise is recorded");
     expect(sp::load_label(sp::banded_load({2, 0, 3})) == "2:2,3:0", "nothing after a 0");
     expect(sp::load_label(sp::banded_load({})) == "none", "no count: no table");
-    // A verify that fills its tiles at a higher count (#1412, DECISIONS 115): mtp:3 (x2 at one
+    // A verify that fills its tiles at a higher count (#1412, DECISIONS 117): mtp:3 (x2 at one
     // request) and its depth 2 (x1/0.55 = 1.818 on every section), R_1 / R_C at 2, 3, 4 streams
     // 0.9, 0.8, 0.6 for depth 2 and 0.8, 0.75, 0.65 for depth 3. Depth 2 serves two streams
     // (1.636 against 1.6), depth 3 three and four (1.5 against 1.455, 1.3 against 1.091); five
@@ -1595,7 +1595,7 @@ int main() {
                    ")");
     }
     // The card that measured a pair prices its own record (its tune keyed by class id or chip) by
-    // the facts (DECISIONS 116): its tokens a round, its rounds the facts', past kPortableDepth its
+    // the facts (DECISIONS 118): its tokens a round, its rounds the facts', past kPortableDepth its
     // own measured ones; without the card's rates (a GpuKey of none) its measurement stands.
     {
         const auto rtx4070ti = card("ad104:60sm", "ad104", "sm89", 89, 60, 2610, 504);
@@ -1719,7 +1719,7 @@ int main() {
             }
             expect(same, "the priced profile's round costs are the facts' estimate");
         }
-        // A lab board itself: its own record by the facts (DECISIONS 116), every measured depth
+        // A lab board itself: its own record by the facts (DECISIONS 118), every measured depth
         // kept (past kPortableDepth at its measured rounds), the median no more.
         const auto rtx4070ti = card("ad104:60sm", "ad104", "sm89", 89, 60, 2610, 504);
         std::string own_note;
@@ -1813,7 +1813,7 @@ int main() {
         expect(same && orders == 720, "all 720 orders of the records give the same plans");
         // Two boards of one class (an RTX 4500 Ada's tune beside the 4070 Ti's, both ad104:60sm)
         // are two cards, each finding its own record, priced by the facts on its own rates
-        // (DECISIONS 116: no median of the two).
+        // (DECISIONS 118: no median of the two).
         const std::vector<sp::MeasuredPair> boards = {tuned(mtp, 1.0, 1.0, 0x2782),
                                                       tuned(mtp, 1.0, 1.3, 0x27B1)};
         const auto rtx4500 = card("ad104:60sm", "ad104", "sm89", 89, 60, 2580, 432);
@@ -1887,7 +1887,7 @@ int main() {
                 if (p.tune.key.gpu == h.gpu) { own_only.push_back(p); }
             }
             // Its measured rounds (no card asked: a lab card's own record is priced by the facts
-            // since DECISIONS 116).
+            // since DECISIONS 118).
             const auto measured  = sp::pair_choice(own_only, own_pair.target, "qwen3_5", kinds, 4.0,
                                                    generation, {}, own_pair.drafters, {}, nullptr);
             const auto predicted = sp::pair_choice(without, own_pair.target, "qwen3_5", kinds, 4.0,
@@ -1918,7 +1918,7 @@ int main() {
             const double kept = mix_gain(measured->profile, predicted->profile.overall.config);
             std::printf("  its pick measured x%.3f (%+.1f %% of the best)\n", kept,
                         100 * (kept / m - 1));
-            // A card whose own tune is a stale engine's (sp::stale_rounds, DECISIONS 116: the 9B
+            // A card whose own tune is a stale engine's (sp::stale_rounds, DECISIONS 118: the 9B
             // pairs of 30.10 and 18.11, a verify of up to 4 rows ~100 kernels a round dearer than
             // now) measured rounds the price no longer holds: the stands' sweeps are its exam
             // (test_spec_joint_exam.cpp), not this measurement.

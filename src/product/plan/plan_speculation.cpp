@@ -123,10 +123,9 @@ spec::Geometry geometry_of(const PlanSourceFacts& facts) {
     return {facts.shape.hidden_size, facts.shape.num_hidden_layers, facts.shape.vocab_size};
 }
 
-// The target as the converter's drafter plan sees it (convert::describe_checkpoint and
-// describe_gguf_artifact): repository, lineage (the target's, then the base models its facts
-// name), engine, shape, built-in MTP and components.
-convert::DrafterTarget drafter_target(const PlannedTarget& target) {
+} // namespace
+
+convert::DrafterTarget drafter_target_of(const PlannedTarget& target) {
     const PlanSourceFacts& facts = target.facts;
     convert::DrafterTarget t;
     t.repo    = target.repo;
@@ -140,8 +139,11 @@ convert::DrafterTarget drafter_target(const PlannedTarget& target) {
     t.gguf_source = target.gguf;
     // A conversion by this build records its mapping's version (never a stale target).
     t.gguf_mapper = target.gguf ? "planned" : "";
+    t.fingerprint = target.vocab_fingerprint;
     return t;
 }
+
+namespace {
 
 // The drafters the converter declares for a target (convert/acquire.cpp: a checkpoint's by default,
 // a GGUF's with --with-drafters): the manifest it writes, each drafter the target's engine runs
@@ -155,13 +157,20 @@ struct DeclaredDrafters {
 };
 
 DeclaredDrafters declared_drafters(const PlannedTarget& target) {
-    const convert::DrafterPlan plan = convert::plan_drafters(drafter_target(target));
+    convert::DrafterPlan plan = convert::plan_drafters(drafter_target_of(target));
+    if (target.named_drafter) { convert::add_named_drafter(plan, *target.named_drafter); }
     Json doc                        = plan.to_json();
     DeclaredDrafters out;
     for (std::size_t i = 0; i < plan.drafters.size() && i < doc["drafters"].size(); ++i) {
         const convert::PlannedDrafter& d = plan.drafters[i];
         Json& item                       = doc["drafters"][i];
         if (!d.supported || !d.reason.empty()) { continue; }
+        // A drafter of a repository of its own is a download (--drafter-download off: none), but
+        // the one named with --drafter (or the registry's own it is), which is asked for by name.
+        if (!target.drafter_downloads && d.decl.kind != "mtp" && !d.decl.repo.empty() && !d.named &&
+            !d.required) {
+            continue;
+        }
         if (d.decl.kind == "mtp") {
             if (target.facts.shape.builtin_mtp) { item["status"] = "embedded"; }
         } else if (!d.decl.component.empty()) {
@@ -255,7 +264,10 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
     if (!cached) { return planned_subject(target, gpu); }
     SpeculationSubject out = speculation_subject(*cached, gpu, spec_profile);
     try {
-        out.attached_drafters = declared_drafters(target).attached;
+        // The conversion carries its drafters already: nothing is downloaded for them.
+        PlannedTarget present     = target;
+        present.drafter_downloads = true;
+        out.attached_drafters     = declared_drafters(present).attached;
     } catch (const std::exception&) {} // the drafters not planned: none counted
     return out;
 }
@@ -267,7 +279,10 @@ PlannedSubjects::PlannedSubjects(PlannedTarget model, spec::GpuKey gpu, Conversi
       conversion_of_(std::move(conversion_of)),
       spec_profile_(std::move(spec_profile)),
       mtp_of_(std::move(mtp_of)) {
-    model_.with_drafters = !model_.repo.empty(); // a hub model's start attaches them, a local one's not
+    // A hub model's start attaches them, a local one's not, nor one that downloads none (a
+    // drafter named with --drafter is downloaded all the same: declared_drafters keeps it alone).
+    model_.with_drafters =
+        !model_.repo.empty() && (model_.drafter_downloads || model_.named_drafter.has_value());
 }
 
 PlannedTarget PlannedSubjects::target_of(const std::string& quant,
@@ -361,7 +376,7 @@ bool uses_attached_drafter(const SpeculationSubject& subject, const SpeculationR
 }
 
 bool start_attaches_drafters(const SpeculationSubject& subject, const SpeculationReport& with,
-                             const SpeculationReport* alone) {
+                             const SpeculationReport* alone, std::uint32_t streams) {
     if (uses_attached_drafter(subject, with)) { return true; }
     if (alone == nullptr || !with.engine.drafter.empty() ||
         with.engine.backend == SpeculativeBackend::None) {
@@ -374,8 +389,28 @@ bool start_attaches_drafters(const SpeculationSubject& subject, const Speculatio
     const bool variants =
         with.per_request && (label(with.with_thinking) != label(alone->with_thinking) ||
                              label(with.without_thinking) != label(alone->without_thinking));
-    return with.label != alone->label || with.per_request != alone->per_request || variants ||
-           with.depths != alone->depths || with.load != alone->load;
+    const bool same_configurations =
+        with.label == alone->label && with.per_request == alone->per_request && !variants;
+    // At one stream (spec::GpuKey::streams), where the resolved profile drafts with an attached
+    // drafter that the speculation served does not run (it does not fit at the planned context,
+    // #1508) and a start without it serves the very same configurations (the profile's measured
+    // fit fallback, spec::own_class_published), it is neither downloaded nor attached: only the
+    // bounds of a profile whose drafter would not run differ. Where a start without it serves
+    // another configuration (a row reached only with it, #1462; a flag's choice of the profile
+    // drafting with the built-in MTP, as ad103's non-thinking mtp:3+head) it is attached below.
+    if (streams <= 1 && same_configurations && subject.resolved) {
+        std::set<SpeculativeBackend> profile_kinds;
+        for (const spec::Mode mode : spec::drafting_modes(subject.resolved->profile)) {
+            profile_kinds.insert(backend_of_drafter_kind(spec::mode_name(mode)));
+        }
+        const bool drafts_attached =
+            std::any_of(subject.attached_drafters.begin(), subject.attached_drafters.end(),
+                        [&](const spec::DrafterDecl& d) {
+                            return profile_kinds.contains(backend_of_drafter_kind(d.kind));
+                        });
+        if (drafts_attached) { return false; }
+    }
+    return !same_configurations || with.depths != alone->depths || with.load != alone->load;
 }
 
 ProposalHead planned_proposal_head(const runtime::PlanModelFacts& model,

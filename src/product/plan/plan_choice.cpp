@@ -273,7 +273,7 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
     }
     out.profile_drafter = out.default_drafter;
     // A server of several streams runs every load up to them: the drafter it gains most with over
-    // those loads is its default (#1412, DECISIONS 115). RTX 3090, Qwen3.5-9B-MTP Q4_K_M, 32K x 8:
+    // those loads is its default (#1412, DECISIONS 117). RTX 3090, Qwen3.5-9B-MTP Q4_K_M, 32K x 8:
     // the profile's dflash:7+head is best at one stream (330 tok/s against mtp:4's 312) and 8-13 %
     // behind mtp:3 at 2-8 streams; priced over the loads 1, 2, 4, 8 the MTP option gains more. At
     // one stream the profile's one-request choice stands (its measurement decides there).
@@ -582,6 +582,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
                                               const std::string& label, OwnContext memory,
                                               bool row_tier) {
     if (!facts.model.known()) { return std::nullopt; }
+    // Its candidates' dry runs lay out many rungs alike: one memo of their arenas (#1505).
+    const runtime::ScopedPlanWorkspaceMemo memo;
     // The KV codec, activations and state change the output bytes: the choice reads an idle card of
     // the device's class, never the free memory now (another process's share); the start's ladder
     // still takes the rung the free memory allows (docs/maintainer/deterministic-decisions.md).
@@ -676,7 +678,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         const bool one = again.options.max_concurrency <= 1;
         if (contexts == 0 && !one) { return {}; }
         // The quantization rule's row (choose_at_weights): only an automatic pool above the floor
-        // quality admits the drafter there, as before DECISIONS 114, so the rule's tiers do not
+        // quality admits the drafter there, as before DECISIONS 116, so the rule's tiers do not
         // move for a drafter only the start admits.
         if (row_tier && (contexts == 0 || rung->rung.survival)) { return {}; }
         choice::OwnContext held(contexts == 0 ? rung->rung.max_context : 0);
@@ -895,7 +897,40 @@ std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask
                " is deeper than this model's Engine family runs (" + name + " up to " +
                std::to_string(deepest) + " draft tokens)";
     }
+    // --lm-head-draft with a drafter the artifact's proposal head does not serve (#1473): the
+    // head binds a Use on that drafter's final hidden state, absent from a converted artifact
+    // whose head serves others (the converter's default head serves MTP and DFlash, never
+    // DFlash2), so the load would fail on the missing Use. Refused here, naming what runs. Only
+    // where the artifact's head is read (proposal_bytes): a hub plan before its conversion
+    // carries none and is judged at the start.
+    if (given.proposal_head == ProposalHead::Optimized && facts.model.proposal_bytes > 0) {
+        const runtime::PlanModelFacts& m = facts.model;
+        const bool serves                = mode == spec::Mode::Mtp      ? m.proposal_serves_mtp
+                                           : mode == spec::Mode::DFlash ? m.proposal_serves_dflash
+                                                                        : m.proposal_serves_dflash2;
+        if (!serves) {
+            std::string served;
+            for (const auto& [on, kind] : {std::pair{m.proposal_serves_mtp, "mtp"},
+                                           std::pair{m.proposal_serves_dflash, "dflash"},
+                                           std::pair{m.proposal_serves_dflash2, "dflash2"}}) {
+                if (on) { served += (served.empty() ? "" : ", ") + std::string(kind); }
+            }
+            return "--lm-head-draft is not available with --spec " + name +
+                   " for this artifact: its proposal head serves " +
+                   (served.empty() ? std::string("no drafter") : served) + " (--spec " + name +
+                   " without --lm-head-draft runs)";
+        }
+    }
     return "";
+}
+
+void refuse_unrun_spec_at_start(const std::filesystem::path& artifact,
+                                const SpeculativeOptions& given) {
+    SpeculationAsk ask;
+    ask.automatic         = false;
+    ask.given             = given;
+    const std::string why = spec_refusal(plan_facts_of_artifact(artifact), ask);
+    if (!why.empty()) { throw std::invalid_argument(why); }
 }
 
 PinRefusal pin_refusal(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
@@ -992,11 +1027,12 @@ DryRunInputs inputs_at_choice(const DryRunInputs& inputs, const ServedChoice& se
                               const ChoicePins& pins) {
     const StartAxes axes = start_axes(served, pins);
     DryRunInputs out     = inputs;
-    apply_start_axes(out.options, StartAxes{.kv          = axes.kv,
-                                            .ring        = axes.ring,
-                                            .state       = axes.state,
-                                            .activations = axes.activations,
-                                            .chunk       = axes.chunk});
+    apply_start_axes(out.options, StartAxes{.kv             = axes.kv,
+                                            .ring           = axes.ring,
+                                            .state          = axes.state,
+                                            .activations    = axes.activations,
+                                            .chunk          = axes.chunk,
+                                            .chunk_by_speed = axes.chunk_by_speed});
     return out;
 }
 
@@ -1004,6 +1040,8 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
                                   const ServedChoice& served, const ChoicePins& pins,
                                   PlannedSpeculation planned) {
     if (!served.choice.chosen) { return planned; }
+    // Its probes lay out the choice's rungs again (#1505).
+    const runtime::ScopedPlanWorkspaceMemo memo;
     const StartAxes axes = start_axes(served, pins);
     // The storages a start runs (apply_start_axes: the KV codec, the state, the rings and the
     // activations the choice took for the axes left automatic): the plan shown is of them, its
@@ -1015,7 +1053,8 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
         (axes.state && *axes.state != planned.plan.recurrent) ||
         (axes.ring && *axes.ring != was.sliding_kv_cache) ||
         (axes.activations && *axes.activations != was.activations) ||
-        (axes.chunk && *axes.chunk != was.prefill_chunk);
+        (axes.chunk && (*axes.chunk != was.prefill_chunk ||
+                        inputs.options.prefill_chunk_widens != was.prefill_chunk_widens));
     if (!inputs.ask.automatic || inputs.subject == nullptr) {
         return storages_differ ? plan_model(facts, inputs) : planned;
     }
@@ -1070,7 +1109,10 @@ StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins) {
     if (!pins.activations) { out.activations = s.candidate.activations; }
     if (!pins.state && has(choice::Axis::State)) { out.state = s.candidate.state; }
     if (!pins.ring && has(choice::Axis::Ring)) { out.ring = s.candidate.ring; }
-    if (!pins.chunk) { out.chunk = s.candidate.chunk; }
+    if (!pins.chunk) {
+        out.chunk          = s.candidate.chunk;
+        out.chunk_by_speed = served.choice.chunk_by_speed;
+    }
     if (!served.drafters.empty()) {
         out.drafter = s.candidate.drafter == 0 ? spec::Mode::None
                                                : served.drafters[s.candidate.drafter - 1].menu.mode;
@@ -1089,7 +1131,13 @@ void apply_start_axes(EngineOptions& options, const StartAxes& axes) {
         options.recurrent_state_automatic = false;
     }
     if (axes.ring) { options.sliding_kv_cache = *axes.ring; }
-    if (axes.chunk) { options.prefill_chunk = *axes.chunk; } // the widest; still automatic
+    // The choice's chunk is the widest (still automatic: it may narrow). Where the choice decided
+    // it, no wider automatic rung takes its place (#1483), at a start and in every dry run of the
+    // choice alike; a default chunk that stood still widens.
+    if (axes.chunk) {
+        options.prefill_chunk        = *axes.chunk;
+        options.prefill_chunk_widens = !axes.chunk_by_speed;
+    }
 }
 
 std::optional<ServedChoice>
@@ -1099,8 +1147,9 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
     try {
         DryRunInputs inputs;
         inputs.device  = plan_device_of_cuda(device, true, runtime::plan_automatic_fit(options));
-        inputs.gpu     = spec::gpu_identity(device).key;
-        inputs.options = options;
+        inputs.gpu         = spec::gpu_identity(device).key;
+        inputs.gpu.streams = options.max_concurrency;
+        inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
         const SpeculationSubject subject = speculation_subject(artifact, inputs.gpu, spec_profile);
@@ -1171,7 +1220,7 @@ Json choice_json(const ServedChoice& served) {
     }
     out["kv_options"] = kv;
     out["activations_allowed"] = modes;
-    // The drafter axis's default (DrafterAxis, DECISIONS 115): each option's price over the loads
+    // The drafter axis's default (DrafterAxis, DECISIONS 117): each option's price over the loads
     // the server runs (null: not priced), the default it gives and whether that moved it from the
     // profile's own.
     Json by_load = Json::object();

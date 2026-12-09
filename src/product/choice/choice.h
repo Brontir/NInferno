@@ -271,7 +271,7 @@ struct ModelFacts {
     std::vector<DrafterOption> drafters;
     std::size_t default_drafter = 0;
     // Each drafter's price over the loads the server runs, beside `drafters` (product DrafterAxis,
-    // DECISIONS 115); empty where they are not all priced (or at one stream). Where it is given,
+    // DECISIONS 117); empty where they are not all priced (or at one stream). Where it is given,
     // the worth decides plain decode against drafting (it prices their memory), and among the
     // drafters that beat plain decode this price decides: the worth prices a drafter at the task's
     // streams alone, while the server runs every load up to them. The default drafter is the one
@@ -883,7 +883,7 @@ struct Choice {
     // the task's streams: the profile's choice stands against them, #1330), by option index.
     std::vector<std::size_t> drafter_not_measured;
     // Under ModelFacts::drafter_load_price, the drafters that beat plain decode by worth and that
-    // the load price ranked below the chosen one, by option index (DECISIONS 115).
+    // the load price ranked below the chosen one, by option index (DECISIONS 117).
     std::vector<std::size_t> drafter_by_load_out;
     // The speed estimate's resolution wherever a reference exists (#301; the chunk axis needs it
     // where the worth does not decide): the error of the best worth's estimate (resolution_of;

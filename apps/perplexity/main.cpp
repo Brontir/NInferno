@@ -78,6 +78,9 @@ struct Options {
     std::uint32_t kld_top_k = ninferno::perplexity::kKldDefaultTopK;
     // --step-tokens N: the scored targets run N tokens per call (ScoreDetailRequest::step_tokens).
     std::uint32_t step_tokens = 0;
+    // --prefill-chunk N: the widest prefill call (a multiple of 128; 1024 by default), so a window
+    // is scored at the chunk a server prefills it with (#1483: 4096 for an MoE at one stream).
+    std::uint32_t prefill_chunk = 1024;
     ninferno::DecodePacingOptions pacing;   // --cuda-sync (the decode flags do not apply: scoring)
     ninferno::MaintainerOptions maintainer; // --route-table ... --debug-poison-skip
 };
@@ -89,7 +92,7 @@ std::string usage_text() {
            "       [--context N] [--stride N] [--device N|pci:BUSID|GPU-UUID]\n"
            "       [--rope-yarn-factor F]\n"
            "       [--kv-dtype bf16|int8|fp8|nvfp4|k8v4] [--activations exact|fast|int8]\n"
-           "       [--state-dtype f32|bf16|f16] [--step-tokens N]\n"
+           "       [--state-dtype f32|bf16|f16] [--step-tokens N] [--prefill-chunk N]\n"
            "       [--output <directory>]\n"
            "       [--kld-out <file> [--kld-top-k N] | --kld <file>] [--reference-model NAME]\n"
            "       [--log-level trace|debug|info|warning|error|critical|off]\n" +
@@ -100,6 +103,8 @@ std::string usage_text() {
            "  --reference-model  (not with --kld) check this Q8_0 reference's mean NLL against\n"
            "             the measured model's recorded one (the curves' protocol; exit 3 beyond\n"
            "             the tolerance)\n"
+           "  --prefill-chunk  the widest prefill call (a multiple of 128, default 1024), as a\n"
+           "             server's chunk prefills a prompt\n"
            "  --step-tokens  run the scored targets N tokens per call, as decode (1) or a\n"
            "             speculative round (N) runs them\n"
            "  --device   N counts GPUs in PCI bus order, as nvidia-smi does\n";
@@ -172,6 +177,11 @@ Options parse_options(int argc, char** argv) {
             out.kld = std::filesystem::path(value("--kld"));
         } else if (option == "--step-tokens") {
             out.step_tokens = parse_count(value("--step-tokens"), "step-tokens");
+        } else if (option == "--prefill-chunk") {
+            out.prefill_chunk = parse_count(value("--prefill-chunk"), "prefill-chunk");
+            if (out.prefill_chunk == 0 || out.prefill_chunk % 128 != 0) {
+                usage_error("--prefill-chunk must be a positive multiple of 128");
+            }
         } else if (option == "--kld-top-k") {
             out.kld_top_k   = parse_count(value("--kld-top-k"), "kld-top-k");
             kld_top_k_given = true;
@@ -213,13 +223,14 @@ Options parse_options(int argc, char** argv) {
             out.stride != choice::kQuantKldStride || out.kld ||
             out.kv != ninferno::KvCacheStorage::BFloat16 ||
             ninferno::product::activation_mode_name(out.activations) != std::string_view("exact") ||
-            out.step_tokens != 0 || out.state != ninferno::RecurrentStateStorage::FP32 ||
-            out.rope_yarn_factor != 1.0F || !(pins == ninferno::MaintainerOptions{})) {
+            out.step_tokens != 0 || out.prefill_chunk != 1024 ||
+            out.state != ninferno::RecurrentStateStorage::FP32 || out.rope_yarn_factor != 1.0F ||
+            !(pins == ninferno::MaintainerOptions{})) {
             usage_error("--reference-model scores under the curves' protocol: --corpus "
                         "eval/corpora/perplexity-1m/manifest.json --quick --context 4096 --stride "
                         "2048 --activations exact --kv-dtype bf16, without --kld, --step-tokens, "
-                        "--state-dtype, --rope-yarn-factor or any maintainer flag but "
-                        "--artifact-io");
+                        "--prefill-chunk, --state-dtype, --rope-yarn-factor or any maintainer "
+                        "flag but --artifact-io");
         }
     }
     if (out.kld_top_k == 0 || out.kld_top_k > 64) { usage_error("--kld-top-k must be 1..64"); }
@@ -312,6 +323,7 @@ int run(const Options& options, const std::shared_ptr<spdlog::logger>& logger,
     engine_options.purpose          = ninferno::EnginePurpose::CausalScoring;
     engine_options.device           = options.device;
     engine_options.max_context      = options.context;
+    engine_options.prefill_chunk    = options.prefill_chunk;
     engine_options.kv_cache         = options.kv;
     engine_options.activations      = options.activations;
     engine_options.recurrent_state  = options.state;
@@ -603,7 +615,7 @@ int run(const Options& options, const std::shared_ptr<spdlog::logger>& logger,
           {"device", options.device},
           {"context_tokens", options.context},
           {"stride_tokens", options.stride},
-          {"prefill_chunk_tokens", 1024},
+          {"prefill_chunk_tokens", options.prefill_chunk},
           {"step_tokens", options.step_tokens},
           {"score_tile_tokens", 1024},
           {"window_start_token", document_start ? json(*document_start) : json(nullptr)},

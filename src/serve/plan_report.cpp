@@ -74,8 +74,9 @@ std::vector<OperationalRecord> render_plan(const ninferno::MemorySummary& memory
 
     std::vector<std::string> why;
     // An asked context keeps its length: a lower rung there gave up pool contexts, states or
-    // prefill width the options asked for.
-    if (context_explicit && plan.rung > 1) {
+    // prefill width the options asked for. The rungs above the first one at the configured chunk
+    // only widen an MoE's automatic chunk (#1483): below them nothing asked is given up.
+    if (context_explicit && plan.rung > std::max<std::uint32_t>(1U, plan.configured_rung)) {
         why.push_back("below the top rung of the asked --max-context " +
                       product::format_pretty_count(plan.chosen.max_context));
     }
@@ -112,6 +113,7 @@ Json plan_summary_json(const ninferno::PlanSummary& plan, bool ladder) {
     Json out{{"rung", plan.rung},
              {"rungs", plan.rungs},
              {"selected_rung", plan.selected_rung},
+             {"configured_rung", plan.configured_rung},
              {"reserve", plan.reserve},
              {"chosen", rung_json(plan.chosen)},
              {"device_total_bytes", plan.device_total_bytes},

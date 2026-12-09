@@ -17,6 +17,7 @@
 #include "core/device.h"
 #include "ninferno/ops/gemma4_attention.h"
 #include "ops/op_tester.h"
+#include "ops/softmax_attention/gemma4/launch.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <cuda_fp16.h>
@@ -51,6 +52,7 @@ struct Geometry {
 constexpr Geometry kGeometries[] = {
     {"D512 16q/2kv full", 512, 16, 2, 0},
     {"D512 12q/2kv full (group 6)", 512, 12, 2, 0},
+    {"D512 16q/1kv full (group 16, Gemma 4 12B)", 512, 16, 1, 0},
     {"D256 16q/8kv W1024", 256, 16, 8, 1024},
     {"D256 12q/4kv W1024 (group 3)", 256, 12, 4, 1024},
     {"D128 32q/8kv full", 128, 32, 8, 0},
@@ -64,7 +66,9 @@ struct Call {
     int base;
 };
 
-constexpr Call kCalls[] = {{1, 0}, {1, 777}, {5, 1234}, {16, 2000}, {37, 0}, {300, 1100}, {129, 3001}};
+// 1100 tokens: the D512 layers of groups 8 and 16 take the wide prefill tile (64 rows) from 1024.
+constexpr Call kCalls[] = {{1, 0},  {1, 777},    {5, 1234},   {16, 2000},
+                           {37, 0}, {300, 1100}, {129, 3001}, {1100, 2560}};
 
 float bf16_round(float value) { return bf16_to_f32(f32_to_bf16(value)); }
 
@@ -156,6 +160,57 @@ int run(const Geometry& g, const Call& call) {
     ops::gemma4_attention(Tensor(dq.p, DType::BF16, {D, Hq, T}), Tensor(dpos.p, DType::I32, {T}),
                           layer, 1.0F, envelope, workspace, out, nullptr);
     cuda_synchronize();
+    // A D512 prefill call: the 32-row and the 64-row (wide) tile must give the same bytes (the
+    // appended rows are already in the planes; the attention alone runs again under each). Only
+    // where this build runs the wide tile for the call (FP8 hardware, a tile that fits, group 8 or
+    // 16, a full layer): elsewhere both runs would be the narrow tile, and the row says so.
+    std::int64_t slices_differ = 0;
+    const char* slices_note    = "";
+    if (D == 512 && T > 16) {
+        using ops::detail::Gemma4PrefillSlices;
+
+        // The override back to Auto on every exit, an exception's too.
+        struct SlicesOverride {
+            explicit SlicesOverride(Gemma4PrefillSlices slices) {
+                ops::detail::gemma4_attention_set_prefill_slices(slices);
+            }
+
+            ~SlicesOverride() {
+                ops::detail::gemma4_attention_set_prefill_slices(Gemma4PrefillSlices::Auto);
+            }
+
+            SlicesOverride(const SlicesOverride&)            = delete;
+            SlicesOverride& operator=(const SlicesOverride&) = delete;
+        };
+
+        const auto wide_runs = [&](Gemma4PrefillSlices slices) {
+            const SlicesOverride scope(slices);
+            return ops::detail::gemma4_attention_prefill_wide(D, Hq, Hkv, W, T, true);
+        };
+        const auto under = [&](Gemma4PrefillSlices slices) {
+            const SlicesOverride scope(slices);
+            DeviceBuffer o(dout.bytes);
+            Tensor ot(o.p, DType::BF16, {D, Hq, T});
+            ops::gemma4_attention(Tensor(dq.p, DType::BF16, {D, Hq, T}),
+                                  Tensor(dpos.p, DType::I32, {T}), layer, 1.0F, envelope, workspace,
+                                  ot, nullptr);
+            cuda_synchronize();
+            return from_device<std::uint16_t>(o, o.bytes / 2);
+        };
+        if (wide_runs(Gemma4PrefillSlices::Narrow)) {
+            slices_differ = -1; // the Narrow override ran the wide tile: a failure of its own
+            slices_note   = " (Narrow ran the wide tile)";
+        } else if (!wide_runs(Gemma4PrefillSlices::Wide)) {
+            slices_note = " (skipped: no wide tile for this call in this build)";
+        } else {
+            const auto narrow = under(Gemma4PrefillSlices::Narrow);
+            const auto wide   = under(Gemma4PrefillSlices::Wide);
+            for (std::size_t i = 0; i < narrow.size(); ++i) {
+                slices_differ += narrow[i] != wide[i];
+            }
+            slices_note = " (wide tile ran)";
+        }
+    }
 
     // Represented rows of the positions the ring holds, and the codec check against the source.
     const auto codes_k  = from_device<std::uint8_t>(ck, ck.bytes);
@@ -258,9 +313,12 @@ int run(const Geometry& g, const Call& call) {
         }
     }
     const double rel_l2 = std::sqrt(double(err_sq)) / std::max(std::sqrt(double(ideal_sq)), 1e-300);
-    const bool pass     = bad == 0 && non_finite == 0 && rel_l2 <= kRelL2Max && codec_bad == 0;
-    std::printf("  %-32s T=%-4d base=%-5d C=%-5d worst=%.3f rel_l2=%.2e codec_bad=%d%s\n", g.label,
-                T, p0, capacity, worst, rel_l2, codec_bad, pass ? "" : "  FAIL");
+    const bool pass =
+        bad == 0 && non_finite == 0 && rel_l2 <= kRelL2Max && codec_bad == 0 && slices_differ == 0;
+    std::printf("  %-32s T=%-4d base=%-5d C=%-5d worst=%.3f rel_l2=%.2e codec_bad=%d "
+                "narrow_vs_wide_differ=%lld%s%s\n",
+                g.label, T, p0, capacity, worst, rel_l2, codec_bad,
+                static_cast<long long>(slices_differ), slices_note, pass ? "" : "  FAIL");
     return pass ? 0 : 1;
 }
 

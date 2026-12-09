@@ -261,7 +261,10 @@ ninferno_add_op_test(ninferno_selector_real_device_test
 # - ninferno_kernel_facts_test: this build's register-MMA kernels, read off the linked binary with
 #   cuobjdump (tools/kernel_facts/kernel_facts.py), equal the committed snapshot of its
 #   architecture; no GPU. Skips (77) where this nvcc is not the snapshot's (ptxas then allocates
-#   other registers by construction; the price reads the snapshot either way). A mismatch names
+#   other registers by construction; the price reads the snapshot either way), and then its last
+#   line is `KERNEL FACTS NOT CHECKED: build nvcc X, snapshot nvcc Y (sm_NN): resources not
+#   compared` (#1509): a skip is not a pass, tools/audit/ctest_skips.sh lists the line after the
+#   run and exits 1 on it, so a gate reading it counts the check as not run. A mismatch names
 #   the kernels and the command that regenerates the file. Where the snapshot carries loop counts
 #   and the nvcc is its own, the check disassembles every register-MMA kernel (about 2400), which
 #   takes minutes (560 s in one sm_120a build); a snapshot without loop counts (schema 1: sm_70

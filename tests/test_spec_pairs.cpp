@@ -426,7 +426,7 @@ int main() {
                                          {{"mtp", "org/m-GGUF@c0ffee"}}, "org/m-GGUF@c0ffee");
         expect(q6x && q6x->source.find("sibling org/m-GGUF Q8_0 (") != std::string::npos,
                "a nearer sibling of another drafter: the next one of the attached drafter");
-        // Another commit of the repository is the same model (DECISIONS 116, #1471: a commit
+        // Another commit of the repository is the same model (DECISIONS 118, #1471: a commit
         // changes the repository's files, a fine-tune is another repository): its siblings
         // answer where the target's own commit measured none, said so, never the group's
         // fine-tune guard. Where the target's commit is not known: no sibling.

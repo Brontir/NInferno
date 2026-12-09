@@ -541,10 +541,17 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                           product::format_pretty_count(memory.max_context), engine.max_concurrency,
                           fits);
         }
-        if (engine.prefill_chunk != service.options().prefill_chunk) {
+        if (engine.prefill_chunk < service.options().prefill_chunk) {
             logger_->info("prefill | chunk {} tokens (auto: the plan rung's; with {} no rung at "
                           "this context fits, and a narrower chunk takes less workspace and "
                           "StateImage)",
+                          product::format_pretty_count(engine.prefill_chunk),
+                          product::format_pretty_count(service.options().prefill_chunk));
+        } else if (engine.prefill_chunk > service.options().prefill_chunk) {
+            // #1483: an MoE at one stream, where the memory has room after the context.
+            logger_->info("prefill | chunk {} tokens (auto: the plan rung's; wider than {}: "
+                          "each routed expert takes more tokens of a call, and the memory has "
+                          "room after the context)",
                           product::format_pretty_count(engine.prefill_chunk),
                           product::format_pretty_count(service.options().prefill_chunk));
         }
@@ -602,9 +609,14 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
             "{:.1f}s | kept {} ({}) | stack {} B per thread "
             "(driver default {} B{}) | Host tier pinning takes {} | graphs given back {}",
             memory.kernel_warm_up_prefill_widths,
-            (memory.kernel_warm_up_from_cache ? "kept from an earlier start (" : "ran (") +
+            (memory.kernel_warm_up_from_cache ? "kept from an earlier start ("
+             : memory.kernel_warm_up_cold     ? "ran cold ("
+                                              : "ran warm (") +
                 product::format_pretty_bytes(memory.kernel_warm_up_allowance_reserve_bytes) +
-                " reserved up to its allowance)" + (memory.kernel_warm_up_from_cache ? ":" : ""),
+                " reserved up to its " +
+                product::format_pretty_bytes(memory.kernel_warm_up_reserve_bytes) +
+                (memory.kernel_warm_up_from_cache ? ", the cold loop's or the allowance):"
+                                                  : " allowance)"),
             memory.kernel_warm_up_from_cache
                 ? std::string("one decode request run, its widths not")
                 : warm_up_widths_summary(memory.kernel_warm_up_widths_run,

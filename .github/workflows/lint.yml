@@ -34,6 +34,14 @@ jobs:
         run: python3 -B tests/test_board_literal_lint.py
       - name: Tracked Python files compile
         run: git ls-files -z '*.py' | xargs -0 python3 -m compileall -q
+      # The NIAH / long-decode examples and the TTFT fixtures against their manifests (no tokenizer):
+      # a hand-edited fixture or a stale hash fails here, not on a stand (#1497).
+      - name: Text examples match their manifest
+        run: python3 -B tools/bench/build_text_examples.py --check
+      - name: TTFT fixtures match their manifest
+        run: python3 -B tools/bench/ttft/build_fixtures.py --check
+      - name: Accuracy dial rule and baselines
+        run: python3 -B tests/test_accuracy_dial.py
       # The version the maintainers format with; vendored code under third_party/ keeps its own.
       - name: Changed C++ and CUDA lines follow .clang-format
         if: github.event_name == 'pull_request'

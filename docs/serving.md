@@ -51,7 +51,18 @@ For a hub id:
 - The cache is `$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `$XDG_CACHE_HOME/huggingface/hub`, else `~/.cache/huggingface/hub`. The converted
   model goes to `<cache>/models--org--name/ninferno/<commit>/`, with the drafters the model
   declares. Nothing else on the machine is searched.
-- `$HF_TOKEN` authorizes gated and private models. `HF_HUB_OFFLINE=1` uses the cache only.
+- `$HF_TOKEN` authorizes gated and private models; it is sent only to Hugging Face. `HF_HUB_OFFLINE=1`
+  uses the cache only.
+- A branch or tag (`main`, `@v2`) is looked up through the Hugging Face API to learn its commit and
+  files, and its model card is read. Both answers are kept beside the cache
+  (`<cache>/.ninferno-revisions/`, no token in them) for a day: a start within the day asks nothing. An older answer is asked again with 3 s to answer; a
+  hub that is slow or unreachable leaves the kept answer in use, said in one log line
+  (`hub | ...: no answer in 3 s ...`; 3 s to connect and to start answering, then no wait for an
+  hour). A first lookup, with nothing kept, waits as before. A commit's answer (`org/name@<sha>`,
+  a drafter the registry pins) never changes and is kept for good. A plain start notices a moved
+  branch within a day; `--refetch` and the local page's check ask the hub directly. Name the
+  commit to take it at once, or set `NINFERNO_HUB_REVISION_TTL` (seconds; `0` keeps nothing and
+  asks every time).
 - The served model id is the hub id, without an `@revision`.
 - `--prepare-only` downloads and converts, then exits.
 - `--plan` prints the memory plan these options give on this GPU now (the plan ladder, every rung's
@@ -91,7 +102,8 @@ For a hub id:
     engine serves 8 bits or fewer, so a repository without Q8_0 gets a K-quant, not BF16.
 - A model already here, whether its download was converted and removed (ninferno-ui removes it
   once the model loads) or is still in the cache, is served from the commit it came from. The hub
-  is asked whether its branch still names that commit. If the branch moved, the start says so and
+  is asked (through the day-long answer above) whether its branch still names that commit. If the
+  branch moved, the start says so and
   serves the weights here anyway, after a 10-second count-down on a terminal (a new download is
   many gigabytes); with the download still in the cache the start runs pinned to its commit.
   - `--accept-converted` keeps them from now on without the notice, until the branch moves again.
@@ -176,10 +188,12 @@ remove a repository that way): the converted model is inside it.
 | `--kv-dtype auto\|bf16\|int8\|fp8\|nvfp4\|k8v4` | `auto` | KV-cache storage; `auto` is chosen for the model on your GPU ([configuration choice](maintainer/configuration-choice.md); the start logs it on a `choice \|` line) |
 | `--activations exact\|fast\|int8` | chosen (`fast`) | `exact` makes answers independent of load, but is slower; `int8` is for Qwen models (other families refuse it). Omitted, the configuration choice picks it (`fast` unless `exact` costs little) |
 | `--spec mtp\|dflash\|dflash2\|auto\|none` | `auto` | speculative decoding backend; keep `auto` unless you measured better ([below](#speculative-decoding)) |
-| `--with-drafters` | off: a GGUF hub model's separate drafter is fetched only when the automatic choice drafts with it on this GPU | always fetch and convert a GGUF model's separate drafters (DFlash, DFlash2, the Gemma 4 assistant, Nemotron's MTP file), and fail the start if one cannot be attached; MTP layers inside the model (Qwen3.5 to Qwen4) need no flag ([separate drafters](#separate-drafters)) |
+| `--with-drafters` | off: a GGUF hub model's separate drafter is fetched when the speculation on this GPU rests on it (the automatic choice drafts with it, or the setting measured for this card was tuned with it attached) | always fetch and convert a GGUF model's separate drafters (DFlash, DFlash2, the Gemma 4 assistant, Nemotron's MTP file), and fail the start if one cannot be attached; MTP layers inside the model (Qwen3.5 to Qwen4) need no flag ([separate drafters](#separate-drafters)) |
+| `--drafter-download auto\|off` | `auto` | `off` never downloads a separate drafter, a checkpoint's included; the model's own MTP layers still draft, and the start serves what runs without it. The plan (`--plan`, the quantization a start picks, the fit check before a download) counts no such drafter either, only one already in a conversion here or given with `--drafter`. Not with `--with-drafters`, nor with `--spec dflash`/`dflash2` without `--drafter` |
 | `--host-table auto\|device\|host` | `auto` | where a model's host table lives (today Qwen4's 11.5 GB engram table): `auto` keeps it in GPU memory when a 32K context still fits beside it, else in pinned system RAM the GPU reads over PCIe; when the RAM this machine can pin now is short of the table, `auto` keeps it on the GPU at a shorter context, or `--plan` says `host_ram_short` |
 | `--draft-tokens N` | profile's depth, else 3 (MTP) or 7 (DFlash) | draft depth, `1..15` |
 | `--vision` | off | accept image input (Qwen3.5, 3.6, 3.8, Gemma 4 26B-A4B and 31B) and video input (Qwen); a GGUF needs its `mmproj` file beside it |
+| `--remote-media auto\|on\|off` | `auto` | whether the server fetches the http(s) URLs a request names for images, videos and PDF documents (never private or loopback addresses): `auto` only while it listens on loopback, so a server bound beyond it takes inline `data:` media only; the start logs which (`remote media \| ...`), and a refused URL is a 400 `remote_media_disabled`. `auto` judges only this server's own `--host`: behind a reverse proxy or tunnel to a loopback server, pass `off` (the local page does when it listens beyond loopback) |
 | `--default-max-tokens N` | `8192` | output limit when the request gives none |
 | `--no-thinking` | the template's default | disable thinking by default |
 | `--default-thinking-budget N` | unset | cap on thinking tokens, where the chat template can end thinking (Qwen, Gemma 4; not gpt-oss) |
@@ -240,7 +254,8 @@ custom or "OpenAI-compatible" provider:
 
 A model started from the [local page](ui.md) has its own address, which the page shows. From another
 machine, start the server with `--host 0.0.0.0` and a key ([authentication](#authentication)), and
-use the machine's address in place of `127.0.0.1`. [Serving a router from behind NAT](connect.md) is
+use the machine's address in place of `127.0.0.1` ([beyond your machine](#beyond-your-machine) has
+safer ways). [Serving a router from behind NAT](connect.md) (experimental, not in the release) is
 a different thing: it connects a worker to a router, not a client to a server.
 
 **An app in Docker** (Open WebUI, for one): inside a container `127.0.0.1` is the container
@@ -262,7 +277,9 @@ title, say) beside the answer.
   key from the file (any non-empty text when the server has no key); the model appears as
   `unsloth/Qwen4-35B-A3B-GGUF` (or the `--model-id` alias).
 
-**Beyond your machine.** `--host 0.0.0.0` opens the port to the network:
+### Beyond your machine
+
+`--host 0.0.0.0` opens the port to the network:
 
 - On Windows, Windows Defender Firewall asks whether to allow `ninferno-serve.exe` the first time
   it listens there; allow it on private networks only.
@@ -270,6 +287,60 @@ title, say) beside the answer.
   reverse proxy (Caddy, nginx) in front and keep the server on `127.0.0.1`.
 - `GET /health` answers without the key (so do CORS preflights with `--cors`); every other path,
   `/v1/models`, `/props` and `/metrics` included, needs it ([authentication](#authentication)).
+- Bound beyond loopback, the server no longer fetches image, video or PDF URLs that requests name
+  (`--remote-media auto`, the default): clients send media inline (`data:` URIs), as Open WebUI
+  does. `--remote-media on` fetches them again (never from private or loopback addresses). `auto`
+  judges only the server's own `--host`: a server on `127.0.0.1` behind a proxy or tunnel still
+  fetches, so pass `--remote-media off` there (the recipes below do).
+
+#### How to reach it from other machines
+
+Three ways, safest first. Each keeps a key on the server ([authentication](#authentication)).
+
+**1. A private network: Tailscale or WireGuard (recommended).** Nothing is exposed to the
+internet; only your own devices reach the server. With [Tailscale](https://tailscale.com) on both
+machines, keep the server on `127.0.0.1` and let Tailscale publish it to your tailnet, with HTTPS:
+
+```bash
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --api-key-file ~/.ninferno-key --remote-media off
+tailscale serve --bg 8080
+```
+
+Clients use `https://<machine>.<tailnet>.ts.net/v1` (`tailscale serve status` prints it). The
+requests reach the server from loopback, so `--remote-media off` keeps it from fetching URLs your
+clients name. With WireGuard, bind the server to the tunnel's address instead
+(`--host 10.8.0.1`); only peers of the tunnel reach it.
+
+**2. A public name with automatic HTTPS: Caddy plus the key.** For a server reachable from the
+internet, keep it on `127.0.0.1` with a key and let [Caddy](https://caddyserver.com) terminate TLS;
+Caddy fetches and renews the certificate itself (the name's DNS record must point at the machine,
+and ports 80 and 443 must reach it). A `Caddyfile`:
+
+```
+llm.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+```bash
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --api-key-file ~/.ninferno-key --remote-media off
+caddy run --config Caddyfile
+```
+
+Clients use `https://llm.example.com/v1` with the key. Streaming answers pass through Caddy as they
+are written. Behind a proxy the server sees every request as coming from loopback, so pass
+`--remote-media off` (or anyone with the key can have it fetch URLs).
+
+**3. Open WebUI on another machine.** Start the server on the LAN with a key and room for the
+side requests Open WebUI sends:
+
+```bash
+ninferno-serve unsloth/Qwen4-35B-A3B-GGUF --host 0.0.0.0 --api-key-file ~/.ninferno-key --max-concurrency 4
+```
+
+In Open WebUI: *Settings → Connections → OpenAI API*, base URL `http://<the server's LAN
+address>:8080/v1` (or the Tailscale or Caddy address above), the key from the file. Images reach
+the server inline, so `--remote-media auto` (off beyond loopback) does not get in the way.
 
 The model id: for Anthropic Messages it is only a label and is
 echoed back. The examples below assume a server started with
@@ -413,7 +484,7 @@ server (`ninferno-convert --with-drafters` adds them, [drafters](weight-conversi
 | Qwen3.5-4B, Qwen3.5-9B | DFlash | separate | 1.27 GB, 2.58 GB |
 | Qwen3.6-27B, Qwen3.6-35B-A3B | DFlash | separate | 3.46 GB, 0.77 GB |
 | Qwen3.8-27B | DFlash2 | separate | 3.85 GB |
-| Qwen4-35B-A3B | DFlash2 | separate; `auto` does not choose it in 0.1.0-beta.2 | 0.79 GB |
+| Qwen4-35B-A3B | DFlash2 | separate; `auto` drafts with MTP on every card (every Qwen4 profile is MTP), so a start does not fetch it; `--spec dflash2` or `--with-drafters` does | 0.79 GB |
 | Gemma 4 12B, 26B-A4B, 31B | the Gemma 4 assistant | separate | 0.85 GB, 0.84 GB, 0.94 GB |
 | gpt-oss-20b | DFlash | separate | 1.57 GB |
 | Muse Glimmer 30B | DFlash | a separate file of the model's GGUF repository | 1.63 GB |
@@ -429,8 +500,11 @@ into their own file beside the model.
   separate drafter only when the speculation rests on it on this GPU, at the asked context and
   requests: the automatic choice drafts with it, or the profile measured for this card was tuned
   with it attached, so a start without it would serve another (#1462). `--plan --no-load --json`
-  says which as `start_drafters`. The log then says
-  `drafters | the speculation rests on a separate drafter (...): it will be attached (a separate download)`.
+  says which as `start_drafters`. The log then names the speculation that rests on it and its
+  measured speed-up, then the drafter's repository and size before any byte moves:
+  `drafters | the speculation rests on a separate drafter (...: dflash2:7, 1.31x plain decode as measured): it will be attached (...)`
+  and `drafter dflash2: downloading <repository> (3.85 GB)`. `--drafter-download off` skips it
+  (the start serves what runs without it).
   `--spec dflash` and `--spec dflash2` fetch their drafter too.
 - **With the flag:** every separate drafter of the model is fetched and converted, also one that
   `auto` will not run, and the start fails if one cannot be attached.
@@ -441,6 +515,37 @@ into their own file beside the model.
   rather than run without it.
   MTP inside the model never needs it. Qwen4 does not need it: it would only add the DFlash2
   drafter, which `auto` does not run.
+
+**Another drafter.** `--drafter REPO[@REV]` names a drafter the registry does not pin for the model:
+a Hub repository, `REPO:FILE` for one published only as a GGUF file (e.g. a NemotronH
+`mtp-*.gguf`), or a local drafter checkpoint folder or GGUF file. A path that exists is taken
+before a Hub id of the same spelling, so write a local folder as `./org/name` or as an absolute
+path. Its kind (DFlash, DFlash2, Gemma 4 assistant, or a NemotronH MTP file) is read from its
+`config.json` or GGUF header. It is checked against the model before its weights are downloaded:
+the same tokenizer, the hidden size and layers it reads from the model, an engine that runs that
+kind. One that does not fit is refused with the reason, e.g.
+`--drafter z-lab/gpt-oss-20b-DFlash does not fit unsloth/Qwen3.5-9B-GGUF: its tokenizer differs from the model's: speculation would never accept`.
+One that fits is converted as the registry's drafters are and takes the place of the registry's of
+its kind, in a conversion of its own: the model's default conversion is not touched.
+`--spec auto` prices it by its kind's measured group at a fine-tune's acceptance, since nobody
+measured it on this model: the log says so, and a calibration with `ninferno-kit` measures it.
+Naming the registry's own drafter is the default case: the default conversion and the
+registry's measurements. That holds for its repository at the pinned commit, and for a copy with
+byte-identical weights and the same `config.json`. `ninferno-convert --fetch` cannot tell this
+before its download, so it always makes a conversion of its own.
+Only the named drafter is required: a start fails without it. The model's other separate drafters
+are attached as they would be without the flag. `--plan --no-load --json` shows the check as
+`named_drafter`. On the [local page](ui.md): Generation speed-up, Manual…, another drafter (Hub
+ids only).
+
+**Fine-tunes.** A fine-tune whose card (or GGUF metadata, or the card of the model a GGUF names)
+gives a registered model as its `base_model`, or that has its shape and vocabulary, gets that
+model's drafters. The plan and the log say
+`drafter of the base model Qwen/Qwen3.5-9B; acceptance on this fine-tune not measured`, and `auto`
+prices them at a fine-tune's acceptance. A GGUF quantization of the registered model itself (its
+GGUF names that model) is the same model, not a fine-tune. A fine-tune's GGUF whose metadata names
+the registered model itself as its base cannot be told from such a quantization: it gets no note,
+though `auto` still prices its unmeasured weights at the fine-tune's acceptance.
 
 ## Memory, context and concurrency
 

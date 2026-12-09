@@ -10,7 +10,7 @@ One stream, 215 tok/s:
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ2_XXS
 ```
 
-8 concurrent chats, 626 tok/s over all streams:
+8 concurrent chats, 624 tok/s over all streams:
 
 ```bash
 ninferno-serve unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ2_XXS --max-concurrency 8
@@ -22,7 +22,7 @@ Tokens per second. **Prefill** and **Decode** follow a long prompt; **C=n** is *
 
 | Weights | Speculation | KV | Activations | Prefill 24K | Decode @24K | C=1 | C=8 | Measured |
 |---|---|---|---|---:|---:|---:|---:|---|
-| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-IQ2_XXS | off | auto (int8) | fast | 8,720 | 191 | 215 | 626 | 2026-12-07 |
+| `unsloth/Qwen3.6-35B-A3B-GGUF` UD-IQ2_XXS | off | auto (int8) | fast | 8,700 | 191 | 215 | 624 | 2026-12-07 |
 
 ## Against other engines
 
@@ -81,7 +81,7 @@ All engines on this GPU: [comparisons](../../compare/gpus/rtx4070ti.md).
 ## Measurement
 
 - NVIDIA GeForce RTX 4070 Ti: driver 615.71.09, power limit 285 W.
-- NInferno 0f2804439.
+- NInferno 0.1.0-beta.3.
 - How each number is taken: [methodology](../../methodology.md).
 
 Server flags of the measured settings:

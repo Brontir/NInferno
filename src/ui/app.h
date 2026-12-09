@@ -7,7 +7,9 @@
 //   GET  /api/catalog?gpu  recommended models with fit, speed and context for that GPU
 //   GET  /api/quants?repo&gpu   a hub repository's quantizations with sizes and fit (one listing)
 //   GET  /api/plan?repo&gpu&quant&ctx&par&kv&spec&act  the plan without the weights of one or every
-//                          quantization and the largest that fits (ninferno-dry-plan/1)
+//                          quantization and the largest that fits (ninferno-dry-plan/1); &fast=1:
+//                          this process's own plan at once ("preliminary": true), without
+//                          ninferno-serve's run (its workspace and MoE routes estimated)
 //   GET  /api/local        models already converted (hub cache, --models-dir): architecture,
 //                          size, quantization, what they take, the original kept beside them
 //   GET  /api/search?q     the catalog's models and Hugging Face's search for q
@@ -19,6 +21,8 @@
 //                          spec_profile?}
 //                          -> ninferno-serve (spec_profile: the tune beside the model, by request)
 //   POST /api/tune         {artifact, gpu}: spec-tune on that GPU writes a tune beside the model
+//                          (its progress: /api/state's process of kind "tune"; POST /api/stop ends
+//                          it, leaving the tune before it in place)
 //   POST /api/prepare      {model, quant?} -> download and convert only (--prepare-only)
 //   POST /api/stop         {id}
 //   POST /api/update       {action: install | restart}: install the newest release (the updater
@@ -97,6 +101,9 @@ struct LaunchRequest {
     long max_context_cap = 0;  // with an automatic context: its ceiling (--max-context-cap)
     int max_concurrency = 0;  // requests at once; 0: ninferno-serve's default
     std::string spec;      // "" or auto | none | mtp | dflash | dflash2
+    // A drafter the registry does not pin for the model (ninferno-serve --drafter
+    // REPO[@REV][:FILE]): a hub id only; "" none. /api/drafter-check checks it first.
+    std::string drafter;
     std::string precision; // "" or exact | balanced | compact (exact: --activations exact, BF16 KV)
     std::string activations; // "" (the choice's) or exact | fast | int8 (--activations)
     std::string kv_dtype;  // "" or bf16 | int8 | fp8 | nvfp4 | k8v4 (serve's --kv-dtype)
@@ -105,6 +112,10 @@ struct LaunchRequest {
     // (--spec-profile). Never by itself: a measurement of this machine runs only when asked for,
     // and asked for, one that would not serve on the request's GPU refuses the start.
     bool spec_profile = false;
+    // The page's starts: name that tune when it is there and serves on the request's GPU, else
+    // start without it and say why in the log (a calibration the user asked for is used by the
+    // next start; one that does not serve here never refuses it). spec_profile wins.
+    bool use_tune     = false;
     bool prepare_only = false;
     // A prepare of a hub model whose branch moved after its conversion: download the new commit,
     // convert it and remove the old conversion (ninferno-serve --refetch).
@@ -132,6 +143,11 @@ struct LaunchRequest {
 // in PCI bus order.
 [[nodiscard]] LaunchSpec make_launch(const UiOptions& options, const LaunchRequest& request,
                                      const GpuStat* gpu = nullptr);
+
+// Whether NVML says enough of `gpu` to name the class a tune is keyed by (its compute capability
+// and SM count; a MIG slice or a GPU unknown here does not). A page start (use_tune) on a GPU
+// whose class is not known here leaves the tune out: the server would refuse one of another class.
+[[nodiscard]] bool gpu_class_known(const GpuStat* gpu);
 
 // Why the tune at `tune` (of the artifact `artifact_id`) would not serve on `gpu`; empty: nothing
 // here refuses it. The GPU class the server keys a tune by ("gb202:170sm", spec::gpu_identity) from
@@ -257,6 +273,28 @@ private:
     void restart();
     nlohmann::json state_json();
     nlohmann::json catalog_json(int gpu, const product::LaunchAsk& launch = {});
+    // The catalog for GPU `gpu` at the page's first ask (auto context, one request): the one
+    // planned in this session, else the copy kept on disk from an earlier one (same GPU and
+    // first_catalog_stamp's key: engine version, catalog, token or none; "from_disk": its time)
+    // while the prefetch plans it again, else planned now.
+    nlohmann::json first_catalog_json(int gpu);
+
+    // What a first catalog is planned under: forget_first_catalogs' generation, and the disk
+    // copy's key (the engine version, the catalog's digest, whether a hub token is set).
+    struct FirstCatalogStamp {
+        std::uint64_t generation = 0;
+        std::string key;
+    };
+
+    [[nodiscard]] FirstCatalogStamp first_catalog_stamp() const;
+    // Keeps `doc`, planned under `stamp`, in memory and on disk; dropped when the catalogs were
+    // forgotten since (another catalog or token).
+    void keep_first_catalog(int gpu, const nlohmann::json& doc, const FirstCatalogStamp& stamp);
+    // Drops the first catalogs, in memory and on disk (another catalog or token), and has the
+    // catalog thread plan them again.
+    void forget_first_catalogs();
+    void replan_first_catalogs();
+    [[nodiscard]] std::filesystem::path first_catalog_path(int gpu) const;
     nlohmann::json quants_json(const std::string& repo, int gpu,
                                const std::string& hub           = "huggingface",
                                const product::LaunchAsk& launch = {});
@@ -318,6 +356,11 @@ private:
     // smallest GGUF model, else config.json), with how far the engine runs it.
     nlohmann::json arch_json(const std::string& repo, const std::string& hub);
     nlohmann::json listing_of(const std::string& repo, const std::string& hub);
+    // /api/drafter-check: a drafter named for a hub model (convert::check_named_drafter: its
+    // config and tokenizer against the model's facts, never its weights): kind, where it runs,
+    // whether it fits and the plain reason when not.
+    nlohmann::json drafter_check_json(const std::string& repo, const std::string& hub,
+                                      const std::string& drafter);
     nlohmann::json local_json();
     // The converted hub models whose branch the hub now names at another commit (their download
     // removed or not): what each start of them would warn about (ninferno-serve keeps the
@@ -462,9 +505,14 @@ private:
     // repo@ref -> (when asked, the commit the hub names; "" when it could not be asked)
     std::map<std::string, std::pair<std::int64_t, std::string>> hub_commits_;
     std::map<std::string, ModelUpdate> updates_; // repo@ref -> its update (moved_mutex_)
+    // first_catalog_json's documents planned in this session, by GPU index (catalog_mutex_).
+    std::map<int, nlohmann::json> first_catalogs_;
+    std::uint64_t first_catalog_generation_ = 0;    // forget_first_catalogs' count (catalog_mutex_)
+    std::atomic<bool> first_catalog_replan_{false}; // forgotten: the catalog thread plans again
     mutable std::mutex catalog_mutex_;
     std::shared_ptr<const Catalog> catalog_;
     std::string catalog_source_; // "built in", or the feed and when it was read
+    std::string catalog_digest_; // "built in", or the SHA-256 of the feed's text (catalog_mutex_)
     std::atomic<bool> stopping_{false};
     std::atomic<bool> catalog_wake_{false}; // a new token: the catalog thread reads the feed again
     std::atomic<bool> restart_requested_{false};

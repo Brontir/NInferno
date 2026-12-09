@@ -35,10 +35,10 @@ const char* build_git_commit() noexcept;
 namespace {
 
 // Read by the products, steering no decision: outputs (dumps, records, debug files), I/O modes,
-// credentials, update checks and where a tool finds its inputs (the desktop UI's access key,
-// catalog and updater, apps/ui). Every decision is an option. The <dump>_ROWS names are built at
-// run time from their dump's name (models/common/layer_dump.h).
-constexpr std::array<std::string_view, 25> kNonDecisionVariables{
+// credentials, update checks, self-checks and where a tool finds its inputs (the desktop UI's
+// access key, catalog and updater, apps/ui). Every decision is an option. The <dump>_ROWS names are
+// built at run time from their dump's name (models/common/layer_dump.h).
+constexpr std::array<std::string_view, 27> kNonDecisionVariables{
     "NINFERNO_DENSE_DUMP_ROWS",
     "NINFERNO_GEMMA4_DUMP_ROWS",
     "NINFERNO_QWEN_DUMP_ROWS",
@@ -62,8 +62,10 @@ constexpr std::array<std::string_view, 25> kNonDecisionVariables{
     "NINFERNO_UPDATE_URL",
     "NINFERNO_UI_KEY",
     "NINFERNO_CATALOG_URL",
+    "NINFERNO_HUB_REVISION_TTL",
     "NINFERNO_UPDATER",
     "NINFERNO_WARMUP_CACHE",
+    "NINFERNO_PLAN_MEMO_CHECK", // checks the plan's workspace memo, aborts on a difference
 };
 
 // The maintainer options' keys in the options section with their release values: one given
@@ -372,6 +374,9 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["concurrent_prefill"]        = flag(o.concurrent_prefill);
     out["prefill_chunk"]             = number(o.prefill_chunk);
     out["prefill_chunk_automatic"]   = flag(o.prefill_chunk_automatic);
+    // Only where false (the choice's chunk): the fingerprints of every other start stay as they
+    // were.
+    if (!o.prefill_chunk_widens) { out["prefill_chunk_widens"] = flag(o.prefill_chunk_widens); }
     out["kv_lease_window"]           = number(o.kv_lease_window);
     out["kv_cache"]                  = std::string(kv_cache_storage_name(o.kv_cache));
     out["kv_cache_automatic"]        = flag(o.kv_cache_automatic);
