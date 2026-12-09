@@ -1,7 +1,9 @@
 #include "spec/load_tune.h"
 
 #include <algorithm>
+#include <functional>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -188,6 +190,7 @@ LoadDecision decide_load(const std::vector<LoadCell>& cells,
     std::vector<std::uint32_t> ordered = bounds;
     std::sort(ordered.begin(), ordered.end());
     LoadDecision out;
+    std::map<std::uint32_t, double> unclear_noise; // an unclear concurrency's spread of passes
     for (const std::uint32_t c : ascending) {
         const LoadCell* plain = find(c, 0);
         double fastest        = 0;
@@ -223,12 +226,15 @@ LoadDecision decide_load(const std::vector<LoadCell>& cells,
                 noise              = std::max(noise, cell->spread());
             }
         }
-        if (noise > 0 && first > 0 && 1.0 - second / first <= noise) { out.unclear.push_back(c); }
+        if (noise > 0 && first > 0 && 1.0 - second / first <= noise) {
+            out.unclear.push_back(c);
+            unclear_noise[c] = noise;
+        }
     }
     const bool monotone =
         std::is_sorted(out.choices.begin(), out.choices.end(),
                        [](const LoadChoice& a, const LoadChoice& b) { return a.depth > b.depth; });
-    if (monotone) { return out; }
+    if (monotone && out.unclear.empty()) { return out; }
 
     // Per decided concurrency (ascending) the measured bounds, deepest first, and each one's
     // shortfall against the fastest cell there (plain at its min_gain handicap) beyond the
@@ -250,30 +256,42 @@ LoadDecision decide_load(const std::vector<LoadCell>& cells,
                 fastest = std::max(fastest, score(*cell));
             }
         }
+        // At an unclear concurrency a cell within the spread of passes costs nothing (#1521).
+        const auto noisy = unclear_noise.find(c);
+        const double allowed =
+            noisy != unclear_noise.end() ? std::max(tolerance, noisy->second) : tolerance;
         std::vector<Option> here;
         for (auto bound = ordered.rbegin(); bound != ordered.rend(); ++bound) {
             if (const LoadCell* cell = find(c, *bound)) {
                 here.push_back(
                     {.depth     = static_cast<std::int32_t>(*bound),
-                     .shortfall = std::max(0.0, 1.0 - score(*cell) / fastest - tolerance)});
+                     .shortfall = std::max(0.0, 1.0 - score(*cell) / fastest - allowed)});
             }
         }
         options.push_back(std::move(here));
     }
     // Every non-increasing sequence (at most 7 concurrencies of 2..8 and a handful of bounds), the
     // least summed shortfall kept; a later sequence replaces it only when strictly less (beyond
-    // rounding) or equal and shallower from the lowest concurrency. Plain is measured at every
-    // decided concurrency, so the all-plain sequence always exists.
+    // rounding), or equal with fewer depth changes, or equal in both and shallower from the lowest
+    // concurrency. Plain is measured at every decided concurrency, so the all-plain sequence
+    // always exists.
     constexpr double kEqual = 1e-12;
     std::vector<std::int32_t> current(options.size()), kept;
     double kept_sum = std::numeric_limits<double>::infinity();
+    const auto steps = [](const std::vector<std::int32_t>& seq) {
+        std::size_t n = 0;
+        for (std::size_t i = 1; i < seq.size(); ++i) { n += seq[i] != seq[i - 1] ? 1 : 0; }
+        return n;
+    };
     const std::function<void(std::size_t, std::int32_t, double)> walk =
         [&](std::size_t i, std::int32_t ceiling, double sum) {
             if (i == options.size()) {
+                const bool equal = sum <= kept_sum + kEqual && sum >= kept_sum - kEqual;
                 if (sum < kept_sum - kEqual ||
-                    (sum <= kept_sum + kEqual &&
-                     std::lexicographical_compare(current.begin(), current.end(), kept.begin(),
-                                                  kept.end()))) {
+                    (equal && (steps(current) < steps(kept) ||
+                               (steps(current) == steps(kept) &&
+                                std::lexicographical_compare(current.begin(), current.end(),
+                                                             kept.begin(), kept.end()))))) {
                     kept_sum = sum;
                     kept     = current;
                 }
@@ -286,6 +304,11 @@ LoadDecision decide_load(const std::vector<LoadCell>& cells,
             }
         };
     walk(0, std::numeric_limits<std::int32_t>::max(), 0.0);
+    bool moved = false;
+    for (std::size_t i = 0; i < out.choices.size(); ++i) {
+        moved = moved || out.choices[i].depth != kept[i];
+    }
+    if (!moved) { return out; }
     out.preferred = out.choices;
     for (std::size_t i = 0; i < out.choices.size(); ++i) { out.choices[i].depth = kept[i]; }
     return out;
