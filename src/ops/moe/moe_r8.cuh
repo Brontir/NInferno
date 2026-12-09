@@ -29,6 +29,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 #include <type_traits>
 
@@ -171,8 +172,11 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     extern __shared__ __align__(16) unsigned char moe_r8_shared[];
 
     // GemmArgs::pdl: the plan and the activation come from the producer.
-    pdl::wait_for_dependencies();
-    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const bool early = St == Stage::Down && (a.lab_hack & 2) != 0;
+    if (!early) {
+        pdl::wait_for_dependencies();
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
     const int job = static_cast<int>(blockIdx.y);
     // GemmArgs::slot_ids: one assignment per CTA row (the one-slot kernel), its expert and column
     // from the selection and the plan; the grid holds exactly the call's assignments.
@@ -237,6 +241,11 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
             }
     };
     if (sl < groups) fetch(sl);
+    if (early) {
+        pdl::wait_for_dependencies();
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
+    const bool skipq = St == Stage::Down && (a.lab_hack & 1) != 0;
 
     // The job's activation columns (GateUp: the slot's token; Down: the slot's intermediate row);
     // slots past the job's count hold zeros.
@@ -250,7 +259,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
                        : per_slot          ? job / a.slot_top_k
                                            : a.packed_token[col0 + n];
     }
-    for (int task = tid; !kPre && task < NT * blocks; task += S::kThreads) {
+    for (int task = tid; !kPre && !skipq && task < NT * blocks; task += S::kThreads) {
         const int n = task / blocks;
         const int b = task - n * blocks;
         unsigned words[8] = {};
@@ -268,7 +277,9 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
         x_scale[task] = scale;
         if constexpr (C::kMin) x_sum[task] = scale * static_cast<float>(qsum);
     }
-    if constexpr (!kPre) __syncthreads();
+    if constexpr (!kPre) {
+        if (!skipq) __syncthreads();
+    }
 
     float acc[kSets][kRows][NT];
 #pragma unroll
@@ -420,7 +431,10 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
 }
 
 template <class C, class S, int NT, Stage St, bool kPre>
-void launch_moe_r8_kernel(const GemmArgs& args, dim3 grid, std::size_t smem, cudaStream_t stream) {
+void launch_moe_r8_kernel(const GemmArgs& args0, dim3 grid, std::size_t smem, cudaStream_t stream) {
+    static const int hack = std::getenv("MOEK_HACK") ? std::atoi(std::getenv("MOEK_HACK")) : 0;
+    GemmArgs args = args0;
+    args.lab_hack = hack;
     CUDA_CHECK(pdl::launch({grid, dim3(S::kThreads), smem, stream}, args.pdl != 0, false,
                            moe_r8_kernel<C, S, NT, St, kPre>, args));
 }

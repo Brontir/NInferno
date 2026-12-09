@@ -184,6 +184,7 @@ struct GemmArgs {
     // Host only: launch as a programmatic dependent of the stream's previous kernel (core/pdl.cuh).
     // Every grouped kernel waits for its producer before its first global load.
     int pdl = 0;
+    int lab_hack = 0; // LAB ONLY (MOEK_HACK): 1 down skips its quantize, 2 down loads before the wait
 };
 
 // The compiled schedule list: (warps_m, warps_k, m_tiles, n_tiles) of the register MMA.
