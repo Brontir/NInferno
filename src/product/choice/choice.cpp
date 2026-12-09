@@ -2694,9 +2694,12 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         return out.by_worth && std::find(out.kv_not_decided.begin(), out.kv_not_decided.end(),
                                          kv) == out.kv_not_decided.end();
     };
+    // Set when the profile's own drafter holds no context at all (below): every drafter is
+    // eligible then, as the start's fit fallbacks serve one that fits.
+    bool any_drafter    = false;
     const auto eligible = [&](const Scored& s) {
         const bool chunk_ok   = out.chunk_by_speed || s.candidate.chunk == default_chunk;
-        const bool drafter_ok = s.candidate.drafter == default_drafter ||
+        const bool drafter_ok = any_drafter || s.candidate.drafter == default_drafter ||
                                 (out.drafter_by_worth && weighable(s.candidate.drafter));
         return chunk_ok && drafter_ok &&
                (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv) &&
@@ -2717,34 +2720,46 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     bool resolved         = false;
     std::size_t anchor    = 0;
     Task priced           = task;
-    for (const std::uint32_t context : task.contexts) {
-        Task at     = task;
-        at.contexts = {context};
-        if (at.long_prompt() != priced.long_prompt()) {
-            for (Scored& s : out.scored) {
-                s = score(model, reference_model, card, ref, quant, s.candidate, at, own_context);
+    const auto settle     = [&] {
+        for (const std::uint32_t context : task.contexts) {
+            Task at     = task;
+            at.contexts = {context};
+            if (at.long_prompt() != priced.long_prompt()) {
+                for (Scored& s : out.scored) {
+                    s = score(model, reference_model, card, ref, quant, s.candidate, at,
+                                  own_context);
+                }
+                priced = at;
             }
-            priced = at;
-        }
-        std::vector<std::size_t> holding;
-        for (std::size_t i = 0; i < out.scored.size(); ++i) {
-            const Scored& s = out.scored[i];
-            if (!eligible(s) || !held_of(s).holds(context)) { continue; }
-            holding.push_back(i);
-            if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
-        }
-        if (chosen) {
-            const std::size_t best = *chosen;
-            chosen                 = resolve_within_resolution(out.scored, holding, best, bands);
-            resolved = *chosen != best;
-            anchor   = best;
-            settled  = context;
-            for (const std::size_t i : holding) {
-                out.scored[i].weighed_at = resolution_width(resolution_for(
-                    bands, widest(out.scored[best].decision_basis, out.scored[i].decision_basis)));
+            std::vector<std::size_t> holding;
+            for (std::size_t i = 0; i < out.scored.size(); ++i) {
+                const Scored& s = out.scored[i];
+                if (!eligible(s) || !held_of(s).holds(context)) { continue; }
+                holding.push_back(i);
+                if (!chosen || better(s, i, out.scored[*chosen], *chosen)) { chosen = i; }
             }
-            break;
+            if (chosen) {
+                const std::size_t best = *chosen;
+                chosen   = resolve_within_resolution(out.scored, holding, best, bands);
+                resolved = *chosen != best;
+                anchor   = best;
+                settled  = context;
+                for (const std::size_t i : holding) {
+                    out.scored[i].weighed_at = resolution_width(
+                        resolution_for(bands, widest(out.scored[best].decision_basis,
+                                                         out.scored[i].decision_basis)));
+                }
+                break;
+            }
         }
+    };
+    settle();
+    // The profile's own drafter holds no context (a measured DFlash2 profile whose drafter leaves
+    // too little memory for the asked streams, #1508) and the worth does not weigh the drafters:
+    // the choice is not left without a candidate; it takes the best that holds one.
+    if (!chosen && !pins.drafter && !out.drafter_by_worth) {
+        any_drafter = true;
+        settle();
     }
     const Resolution& band =
         resolution_for(bands, chosen ? out.scored[anchor].decision_basis : SpeedBasis::Own);
