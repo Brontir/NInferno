@@ -338,6 +338,32 @@ int selection() {
         failures += check(at == rt::select_plan_rung(ladder, cost, need, margins),
                           "the selection is deterministic");
     }
+    // A rung whose record names a cold loop's residency above the allowance needs that instead of
+    // the allowance (#1484); below it, the allowance; with no allowance (nothing automatic),
+    // neither; the warm-up's own tier needs neither.
+    {
+        rt::PlanRungCost recorded = *cost(5);
+        const std::uint64_t base  = rt::plan_needed_bytes(recorded, margins, PlanReserve::Kept);
+        recorded.warm_up_bytes    = 128 * kMiB;
+        failures +=
+            check(rt::plan_needed_bytes(recorded, margins, PlanReserve::Kept) == base + 64 * kMiB,
+                  "a recorded cold loop of 128 MiB replaces the 64 MiB allowance");
+        failures +=
+            check(rt::plan_needed_bytes(recorded, margins, PlanReserve::Soft) ==
+                      rt::plan_needed_bytes(*cost(5), margins, PlanReserve::Soft) + 64 * kMiB,
+                  "the same on a Soft admission");
+        failures += check(rt::plan_needed_bytes(recorded, margins, PlanReserve::WarmUp) ==
+                              rt::plan_needed_bytes(*cost(5), margins, PlanReserve::WarmUp),
+                          "the WarmUp tier reserves no allowance");
+        rt::PlanMargins none = margins;
+        none.allowance       = 0;
+        failures += check(rt::plan_needed_bytes(recorded, none, PlanReserve::Kept) ==
+                              rt::plan_needed_bytes(*cost(5), none, PlanReserve::Kept),
+                          "no allowance, no recorded residency either");
+        recorded.warm_up_bytes = 20 * kMiB;
+        failures += check(rt::plan_needed_bytes(recorded, margins, PlanReserve::Kept) == base,
+                          "a recorded loop under the allowance keeps the allowance");
+    }
     // Monotone in the free memory: more never picks a lower rung.
     std::size_t previous = ladder.size();
     for (std::uint64_t free = 256 * kMiB; free <= 20 * kGiB; free += 37 * kMiB) {

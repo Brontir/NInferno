@@ -323,12 +323,13 @@ std::uint64_t plan_class_reserve(std::uint64_t total_bytes, bool paravirtual, bo
 
 std::uint64_t plan_needed_bytes(const PlanRungCost& cost, const PlanMargins& margins,
                                 PlanReserve reserve) noexcept {
+    const std::uint64_t allowance =
+        margins.allowance == 0 ? 0 : std::max(margins.allowance, cost.warm_up_bytes);
     switch (reserve) {
     case PlanReserve::Kept:
-        return cost.bytes + cost.pin_bytes + margins.allowance +
-               std::max(margins.base, margins.reserve);
+        return cost.bytes + cost.pin_bytes + allowance + std::max(margins.base, margins.reserve);
     case PlanReserve::Soft:
-        return cost.bytes + cost.pin_bytes + margins.allowance + margins.base;
+        return cost.bytes + cost.pin_bytes + allowance + margins.base;
     case PlanReserve::WarmUp:
         return cost.held_bytes + cost.pin_bytes + margins.base;
     }

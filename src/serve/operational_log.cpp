@@ -609,9 +609,14 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
             "{:.1f}s | kept {} ({}) | stack {} B per thread "
             "(driver default {} B{}) | Host tier pinning takes {} | graphs given back {}",
             memory.kernel_warm_up_prefill_widths,
-            (memory.kernel_warm_up_from_cache ? "kept from an earlier start (" : "ran (") +
+            (memory.kernel_warm_up_from_cache ? "kept from an earlier start ("
+             : memory.kernel_warm_up_cold     ? "ran cold ("
+                                              : "ran warm (") +
                 product::format_pretty_bytes(memory.kernel_warm_up_allowance_reserve_bytes) +
-                " reserved up to its allowance)" + (memory.kernel_warm_up_from_cache ? ":" : ""),
+                " reserved up to its " +
+                product::format_pretty_bytes(memory.kernel_warm_up_reserve_bytes) +
+                (memory.kernel_warm_up_from_cache ? ", the cold loop's or the allowance):"
+                                                  : " allowance)"),
             memory.kernel_warm_up_from_cache
                 ? std::string("one decode request run, its widths not")
                 : warm_up_widths_summary(memory.kernel_warm_up_widths_run,
