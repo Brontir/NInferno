@@ -167,16 +167,21 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     using Raw = typename C::Raw;
     extern __shared__ __align__(16) unsigned char moe_r8_shared[];
 
-    // GemmArgs::pdl: the plan and the activation come from the producer.
-    pdl::wait_for_dependencies();
-    if (threadIdx.x == 0) pdl::trigger_dependents();
+    // GemmArgs::pdl: the plan and the activation come from the producer; under pdl_prefetch (the
+    // down stage) the plan is complete already and the first weights load before the wait.
+    const bool prefetch = St == Stage::Down && a.pdl_prefetch != 0;
+    if (!prefetch) {
+        pdl::wait_for_dependencies();
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
     const int job = static_cast<int>(blockIdx.y);
-    if (job >= *a.job_total) return;
-    const int expert = a.job_expert[job];
-    const int col0   = a.job_begin[job];
+    if (job >= __ldcg(a.job_total)) return;
+    const int expert = __ldcg(a.job_expert + job);
+    const int col0   = __ldcg(a.job_begin + job);
     // At most NT slots: the launch takes NT >= T, and a job has at most T.
-    assert(a.job_count[job] <= NT);
-    const int count = min(NT, a.job_count[job]);
+    const int job_count = __ldcg(a.job_count + job);
+    assert(job_count <= NT);
+    const int count = min(NT, job_count);
 
     const int tid    = static_cast<int>(threadIdx.x);
     const int lane   = tid & 31;
@@ -231,6 +236,10 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
             }
     };
     if (sl < groups) fetch(sl);
+    if (prefetch) {
+        pdl::wait_for_dependencies();
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
 
     // The job's activation columns (GateUp: the slot's token; Down: the slot's intermediate row);
     // slots past the job's count hold zeros.

@@ -1826,6 +1826,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.out_bf16    = ws.y.data;
         args.ldo         = g.hidden;
         args.pdl         = pdl && !p.w4a8_down;
+        // The register MMA and R8 kernels start their weights under the gate/up stage.
+        args.pdl_prefetch = args.pdl && !p.volta_hmma && t <= generic::kPdlPrefetchMaxTokens;
         if (p.volta_hmma) {
             args.xh        = ws.mid.data; // f16 halves, as the gate/up stage wrote them
             args.ldxh      = g.inter;

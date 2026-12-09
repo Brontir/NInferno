@@ -176,8 +176,19 @@ struct GemmArgs {
     int* combine_tickets = nullptr;
     CombineArgs combine;
     // Host only: launch as a programmatic dependent of the stream's previous kernel (core/pdl.cuh).
-    // Every grouped kernel waits for its producer before its first global load.
+    // Every grouped kernel waits for its producer before its first global load, but a down stage
+    // under pdl_prefetch.
     int pdl = 0;
+    // The down stage (register MMA and R8) under PDL at decode and verify widths (generic's
+    // kPdlPrefetchMaxTokens): its first weights are in flight before the wait, as GemmArgs::
+    // pdl_prefetch of the generic GEMM. Its producer is the gate/up stage; the job list it needs
+    // for the addresses is the plan's, written before the gate/up stage passed its own wait (the
+    // router's last CTA or the route kernel, a launch earlier), so it is complete once this grid
+    // runs at all (the gate/up CTAs trigger only after their wait). It is read through L2. The
+    // activation (the gate/up output) and every store come after the wait: the bytes are the
+    // same. A no-op without PDL (sm_89 and older: the wait is compiled out, the load order is the
+    // plain launch's).
+    int pdl_prefetch = 0;
 };
 
 // The compiled schedule list: (warps_m, warps_k, m_tiles, n_tiles) of the register MMA.

@@ -112,8 +112,12 @@ __global__ __launch_bounds__(Schedule::kThreads,
     // Under GemmArgs::pdl the producer (the previous stage, the router's normed input) may still
     // run: every global load comes after the wait. The trigger lets the next stage's CTAs take
     // the SMs this grid leaves, to wait there.
-    pdl::wait_for_dependencies();
-    if (threadIdx.x == 0) pdl::trigger_dependents();
+    // GemmArgs::pdl_prefetch (the down stage): the wait comes after the first weights instead.
+    const bool prefetch = S == Stage::Down && a.pdl_prefetch != 0;
+    if (!prefetch) {
+        pdl::wait_for_dependencies();
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
     if constexpr (S == Stage::Router) {
         if (a.xq != nullptr) {
             const std::int64_t tasks = static_cast<std::int64_t>(a.tokens) * (a.xq_ld / 32);
@@ -138,10 +142,12 @@ __global__ __launch_bounds__(Schedule::kThreads,
     } else {
         const int job = static_cast<int>(blockIdx.y) / a.sub_tiles;
         const int sub = static_cast<int>(blockIdx.y) - job * a.sub_tiles;
-        if (job >= *a.job_total) return;
-        expert = a.job_expert[job];
-        col0   = a.job_begin[job] + sub * kWidth;
-        count  = min(kWidth, a.job_begin[job] + a.job_count[job] - col0);
+        // Through L2: the down stage may read the plan before its wait (GemmArgs::pdl_prefetch).
+        if (job >= __ldcg(a.job_total)) return;
+        expert          = __ldcg(a.job_expert + job);
+        const int begin = __ldcg(a.job_begin + job);
+        col0            = begin + sub * kWidth;
+        count           = min(kWidth, begin + __ldcg(a.job_count + job) - col0);
     }
     if (count <= 0) return;
     // Every return above is the whole CTA's, so the barrier after staging is reached by all.
@@ -224,6 +230,10 @@ __global__ __launch_bounds__(Schedule::kThreads,
     } else {
         Run ring[2][kSets][MT][2];
         if (warp_k < steps) load_step(ring[0], warp_k);
+        if (prefetch) {
+            pdl::wait_for_dependencies();
+            if (threadIdx.x == 0) pdl::trigger_dependents();
+        }
 #pragma unroll 1
         for (int step = warp_k; step < steps; step += 2 * WK) {
             if (step + WK < steps) load_step(ring[1], step + WK);
