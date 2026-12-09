@@ -290,10 +290,11 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     }
     char gain[32];
     std::snprintf(gain, sizeof gain, "%.2f", def.speedup());
-    resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
-                             " from the joint verify's price on this card (" + whose + "; " +
-                             def.config.label() + " gains " + gain + " at one request, R1/RC " +
-                             (scales.empty() ? "unpriced" : scales) + ")");
+    resolved.notes.push_back(
+        "load bounds " + spec::load_label(resolved.profile.load) +
+        " from the joint verify's price on this card (" + whose + "; " + def.config.label() +
+        " gains " + gain + " at one request, R1/RC " + (scales.empty() ? "unpriced" : scales) +
+        (card.verify ? "; past 8 verify rows the analyzer's linears" : "") + ")");
 }
 
 // The load table of whatever resolved (#1315), the profile and each drafter kind it does not draft

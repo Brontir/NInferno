@@ -317,11 +317,20 @@ std::shared_ptr<const spec::VerifyLinears> verify_linears_of(const PlanSourceFac
             by_format[l.format] += l.n * l.k * l.per_token;
         }
     }
-    if (by_format.empty()) { return nullptr; }
-    const QType common = *find_format(
-        std::max_element(by_format.begin(), by_format.end(), [](const auto& a, const auto& b) {
-            return a.second < b.second;
-        })->first);
+    // A file read by its header alone names no format a linear: the quantization label's
+    // (choice::label_formats, its first: the label's main format) stands for every one.
+    std::optional<QType> named;
+    if (!by_format.empty()) {
+        named = find_format(
+            std::max_element(by_format.begin(), by_format.end(), [](const auto& a, const auto& b) {
+                return a.second < b.second;
+            })->first);
+    } else if (const auto label = choice::label_formats(facts.shape.quant_label);
+               label && !label->empty()) {
+        named = *label->begin();
+    }
+    if (!named) { return nullptr; }
+    const QType common = *named;
     std::vector<Shape> shapes;
     for (const runtime::PlanLinear& l : facts.model.linears) {
         if (l.expert || l.per_token <= 0) { continue; }
