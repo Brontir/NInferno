@@ -549,12 +549,15 @@ inline constexpr FittedHoldout kSmallTEtaHoldouts[] = {
     {kRoundCost, "kSmallTEta",
      Holdout::none(
          "registry spec-tune rounds of Qwen targets, k 4..7, RTX 3060 and RTX 3090",
-         "the shipped 0.258 is fit_eta.py's fit over both cards (#794), so no card is held out of "
-         "it; the RTX 3090's rounds were predicted at the RTX 3060's one-card fit (0.269) with the "
-         "band frozen before they were read (mean within 5 %, rms at most 7 %): +4.4 % (rms "
-         "6.1 %); item 3 holds the 3060 out of a refit: +1.7 % (5.9 %), a hold-out of the "
-         "procedure, not of the shipped row",
-         "tools/fits/round_cost/fit_eta.py; tests/test_round_cost_eta_fit.py"),
+         "the shipped 0.216 is fit_eta.py's fit over both cards (#794, #1416), so no card is held "
+         "out of it; the RTX 3090's dense rounds were predicted at the RTX 3060's one-card fit "
+         "(0.269) with the band frozen before they were read (mean within 5 %, rms at most 7 %): "
+         "+4.4 % (rms 6.1 %); with its Qwen3.6-35B-A3B MoE pair (#1416) item 3 gives the 3090 "
+         "+10.3 % (13.4 %) at 0.269 and the 3060 -3.3 % (7.2 %) at the 3090's 0.182, a hold-out "
+         "of the procedure, not of the shipped row",
+         "tools/fits/round_cost/fit_eta.py; tests/test_round_cost_eta_fit.py",
+         "the MoE pair's four rounds run +20..22 % over their facts at 0.216 or 0.258 (the dense "
+         "rounds alone fit 0.258; DECISIONS 114)"),
      "ga10x"},
     {kRoundCost, "kSmallTEta",
      Holdout::none(

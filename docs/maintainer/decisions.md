@@ -3941,3 +3941,52 @@ that drafts there (UD-IQ3_XXS) is below the quality floor, another tier.
 which may leave its drafter out (#1428); the rule then reads it as plain. #1416 / #1429 / #1389
 make speculation unknown on many large quantizations; fixed there, the largest drafts itself and
 this rule leaves it in place.
+
+## 114. The RTX 3090's Qwen3.6-35B-A3B-MTP UD-Q4_K_M pair; ga10x eta 0.258 -> 0.216 (#1416, 05.12, measured)
+
+**Question.** On the RTX 3090 `--spec auto` for unsloth/Qwen3.6-35B-A3B-MTP-GGUF UD-Q4_K_M had no
+measured pair: it resolved to the sibling UD-IQ3_S pair (the RTX 5070 Ti's) and beta.2 ran its
+mtp:5 there, 13 % below mtp:3 at one stream.
+
+**Measured.** The user kit's spec-tune (`tools/kit/measure.py --spec-tune 900 --passes 2`, the
+published v0.1.0-beta.2 binary) on an RTX 3090 (ga102:82sm, lab board 0x2204, 390 W limit), twice:
+mtp:3+head x1.872 (396.3 against 211.7 tok/s) and x1.877 (396.6 against 211.3); every
+configuration's round within 0.3 % between the runs (R mtp:2..5+head 1.51 / 1.71 / 2.06 / 2.20,
+dflash:3 / 5 / 7 / 11+head 1.74 / 2.10 / 2.30 / 2.77). Thinking section: dflash:7+head x2.19. The
+kit's validator marked the round costs "rejected: S3 sw_thermal_slowdown during the tune": of 421
+samples a run, 296-314 show reason 0x4 (the 390 W software power cap), sw_thermal_slowdown is active
+in 1 (second run) and 4 (first run), at most 62 C. Taken on the agreeing repeat, as the RTX 2070
+SUPER's 9B pair (110). The pair is the second run's (`registry_add.py --pair`); its round facts
+are `round_facts.py`'s `round_facts()` over the hub's tensor tables (the target GGUF and
+z-lab/Qwen3.6-35B-A3B-DFlash@f181eece), for this pair only. Registry 327 -> 329 (after
+#1415's Turing pairs; turing stays 0.162).
+
+**Resolution (`--plan --no-load --plan-device "RTX 3090,headless,linux" --max-context 32768
+--max-concurrency 1 --spec auto`, this build, the registry before and after).** Without thinking:
+sibling mtp:2 (x1.52 priced, load 2:2,4:2,9:0) -> own pair mtp:3+head (x1.87 measured, load
+2:3,4:3,9:0). With thinking: sibling dflash:7 -> own pair dflash:7+head (x2.19 measured on the
+thinking section, load 2:7,4:3,9:0). The basis goes from preliminary to measured.
+
+**The fit moves.** The pair is the first MoE pair of the ga10x fit (`fit_eta.py`: Qwen, not Q8_0,
+k 4..7; 12 dense rounds and these 4). The dense rounds alone still fit 0.258 (R measured / R facts
++0.7 %, rms 4.7 %; at 0.216 -2.4 %, 5.4 %); the four MoE rounds run +22 % over their facts at 0.258
+and +20 % at 0.216 (a fit of them alone: 0.078). The MoE rounds are dearer than their bytes say
+from 5 verify rows on (R mtp:3 -> mtp:4 1.71 -> 2.06), as the RTX 5070 Ti's (+12 %), which the
+gb20x row already holds (0.201 without them, 0.160 with). The rule takes every Qwen round, so the
+row is re-read from the tool: `{"ga10x", 0.216, 2}`. Hold-out (item 3): the 3090 at the 3060's 0.269
++10.3 % (rms 13.4 %, 17 rounds; its dense rounds +4.4 %), the 3060 at the 3090's 0.182 -3.3 %
+(7.2 %); the plan's pick on the other card's pairs: the 3060's 9B mtp:4+head (= its best, was
+mtp:5+head 2.7 % short), its Gemma 4 12B mtp:3 (10.7 % short of mtp:5, was mtp:4 1.5 % short).
+`test_spec_round_cost`'s pair removal at 0.216: the 3060's and the 3090's 9B picks are their
+measured best (-0.2 % and +3.7 % predicted).
+
+**Decision.** The fit stays as the method gives it: ga10x 0.216. One rule for every generation:
+gb20x's 0.160 is fitted over MoE rounds too (0.201 on its dense rounds alone), so leaving them out
+of ga10x alone would be a second rule. The MoE rounds' excess over their facts (GA10x +20..22 %, the
+RTX 5070 Ti +12 %) is an error of the round price, not of the eta: it is fixed in the round price
+(#1412's work), and every row is refitted then; ga10x's dense-only fit is 0.258.
+
+**Merged with beta.3 (master 04a23f225, 08.12).** The pair is added again on master's registry
+(`registry_add.py --pair`, then `round_facts()` for this pair, equal to the facts above):
+339 -> 341. There gb20x is 0.157 (#1452); `fit_eta.py` on the merged registry gives the same
+ga10x row (0.216) and the same hold-outs (the 3090 +10.3 %, rms 13.4 %; the 3060 -3.3 %, 7.2 %).
