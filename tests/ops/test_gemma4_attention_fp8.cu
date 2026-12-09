@@ -17,6 +17,7 @@
 #include "core/device.h"
 #include "ninferno/ops/gemma4_attention.h"
 #include "ops/op_tester.h"
+#include "ops/softmax_attention/gemma4/launch.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <cuda_fp16.h>
@@ -159,6 +160,26 @@ int run(const Geometry& g, const Call& call) {
     ops::gemma4_attention(Tensor(dq.p, DType::BF16, {D, Hq, T}), Tensor(dpos.p, DType::I32, {T}),
                           layer, 1.0F, envelope, workspace, out, nullptr);
     cuda_synchronize();
+    // A D512 prefill call: the 32-row and the 64-row (wide) tile must give the same bytes (the
+    // appended rows are already in the planes; the attention alone runs again under each).
+    std::int64_t slices_differ = 0;
+    if (D == 512 && T > 16) {
+        using ops::detail::Gemma4PrefillSlices;
+        const auto under = [&](Gemma4PrefillSlices slices) {
+            ops::detail::gemma4_attention_set_prefill_slices(slices);
+            DeviceBuffer o(dout.bytes);
+            Tensor ot(o.p, DType::BF16, {D, Hq, T});
+            ops::gemma4_attention(Tensor(dq.p, DType::BF16, {D, Hq, T}),
+                                  Tensor(dpos.p, DType::I32, {T}), layer, 1.0F, envelope, workspace,
+                                  ot, nullptr);
+            cuda_synchronize();
+            ops::detail::gemma4_attention_set_prefill_slices(Gemma4PrefillSlices::Auto);
+            return from_device<std::uint16_t>(o, o.bytes / 2);
+        };
+        const auto narrow = under(Gemma4PrefillSlices::Narrow);
+        const auto wide   = under(Gemma4PrefillSlices::Wide);
+        for (std::size_t i = 0; i < narrow.size(); ++i) { slices_differ += narrow[i] != wide[i]; }
+    }
 
     // Represented rows of the positions the ring holds, and the codec check against the source.
     const auto codes_k  = from_device<std::uint8_t>(ck, ck.bytes);
@@ -261,9 +282,12 @@ int run(const Geometry& g, const Call& call) {
         }
     }
     const double rel_l2 = std::sqrt(double(err_sq)) / std::max(std::sqrt(double(ideal_sq)), 1e-300);
-    const bool pass     = bad == 0 && non_finite == 0 && rel_l2 <= kRelL2Max && codec_bad == 0;
-    std::printf("  %-32s T=%-4d base=%-5d C=%-5d worst=%.3f rel_l2=%.2e codec_bad=%d%s\n", g.label,
-                T, p0, capacity, worst, rel_l2, codec_bad, pass ? "" : "  FAIL");
+    const bool pass =
+        bad == 0 && non_finite == 0 && rel_l2 <= kRelL2Max && codec_bad == 0 && slices_differ == 0;
+    std::printf("  %-32s T=%-4d base=%-5d C=%-5d worst=%.3f rel_l2=%.2e codec_bad=%d "
+                "narrow_vs_wide_differ=%lld%s\n",
+                g.label, T, p0, capacity, worst, rel_l2, codec_bad,
+                static_cast<long long>(slices_differ), pass ? "" : "  FAIL");
     return pass ? 0 : 1;
 }
 
