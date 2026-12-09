@@ -350,6 +350,63 @@
   },
   {
    "auto_served": {
+    "1": "dflash:7+head",
+    "2": "dflash:7+head",
+    "4": "dflash:7+head",
+    "8": "dflash:7+head"
+   },
+   "auto_table": "4:5,6:3",
+   "board": "0x2204",
+   "build": "d6b9cc899",
+   "host": "l3090",
+   "model": {
+    "commit": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+    "engine": "qwen3_5",
+    "kinds": [
+     "mtp",
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+    "weights": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe"
+   },
+   "rates": {
+    "1": {
+     "auto": 266.65,
+     "dflash:3": 239.0,
+     "dflash:7": 268.3,
+     "mtp:3": 266.0,
+     "mtp:4": 264.5,
+     "plain": 140.9
+    },
+    "2": {
+     "auto": 374.35,
+     "dflash:3": 416.9,
+     "dflash:7": 377.9,
+     "mtp:3": 458.5,
+     "mtp:4": 377.1,
+     "plain": 262.7
+    },
+    "4": {
+     "auto": 555.05,
+     "dflash:3": 587.9,
+     "dflash:7": 567.2,
+     "mtp:3": 667.8,
+     "mtp:4": 620.1,
+     "plain": 480.1
+    },
+    "8": {
+     "auto": 842.9,
+     "dflash:3": 905.4,
+     "dflash:7": 779.4,
+     "mtp:3": 1024.9,
+     "mtp:4": 855.0,
+     "plain": 877.0
+    }
+   }
+  },
+  {
+   "auto_served": {
     "1": "mtp:3+head",
     "2": "mtp:3+head",
     "4": "mtp:3+head"
