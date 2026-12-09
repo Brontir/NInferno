@@ -1927,6 +1927,39 @@ int main() {
             std::filesystem::remove_all(fixture.directory, ec);
             fixture.directory = root;
         }
+        // The same hub layout, UD-IQ3_XXS with its MTP head and DFlash2 drafter built in and no
+        // manifest, at 8 streams on an RTX 5070 Ti (#1517): the profiles scoped to the repository
+        // (applies_to) are this artifact's too. Without the repository the lookup skipped them
+        // all and fell to another class's (gb206 dflash2:7, plain at 8 streams); the class's own
+        // measured mtp:3+head serves.
+        if (qwen != nullptr) {
+            const std::string commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502";
+            fx::Fixture fixture;
+            const std::filesystem::path root = fixture.directory;
+            fixture.directory = root / "models--unsloth--Qwen3.8-27B-GGUF" / "ninferno" / commit;
+            std::filesystem::create_directories(fixture.directory);
+            fixture.entry = fixture.directory / "Qwen3.8-27B-UD-IQ3_XXS.qwen3_5_bf16.ninferno";
+            fixture.root["provenance"]["quant"]   = "UD-IQ3_XXS";
+            fixture.root["components"]["dflash2"] = {{"config", nlohmann::json::object()}};
+            const auto artifact                   = artifact_of(
+                fixture,
+                {{"architectures", nlohmann::json::array({"Qwen3_5ForConditionalGeneration"})},
+                                   {"hidden_size", qwen->geometry.hidden_size},
+                                   {"num_hidden_layers", qwen->geometry.num_hidden_layers},
+                                   {"vocab_size", qwen->geometry.vocab_size}});
+            sp::GpuKey ti{{"gb203:70sm", "gb203", "sm120", "*"}, 16ULL << 30};
+            ti.own_keys  = 3;
+            ti.streams   = 8;
+            const auto r = sp::resolve_speculation(artifact, sp::artifact_id_hex(artifact), ti);
+            failures += check(r.found() && r.source.find("(gb203:70sm,") != std::string::npos &&
+                                  r.profile.overall.config.mode == sp::Mode::Mtp,
+                              "a hub artifact without its manifest at 8 streams: the repository's "
+                              "gb203:70sm mtp profile, not another class's (" +
+                                  r.profile.overall.config.label() + " from " + r.source + ")");
+            std::error_code ec;
+            std::filesystem::remove_all(fixture.directory, ec);
+            fixture.directory = root;
+        }
     }
 
     std::filesystem::remove_all(dir);
