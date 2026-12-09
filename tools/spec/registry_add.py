@@ -49,12 +49,13 @@ and floor (no speeds measured on another card), and the profile names the copied
 "floors_from", which the engine counts in no floor ceiling or median: the record they came from is
 counted where it was measured (a pair never), so a made profile moves no other GPU's watchdog.
 
-A profile names the quantization it was measured on ("quant": src/spec/profile.h; a start serving
-that quantization takes it first within its class, #1508): --quant LABEL, else the "--quant LABEL"
-its measured_on names after the repository (what a hub start's tune records: "unsloth/X-GGUF --quant
-UD-Q4_K_XL --with-drafters artifact, ..."). Profiles of one class, applies_to and requires but of
-two quantizations are both kept. --backfill-quant names it in every profile measured that way that
-does not yet:
+A profile names the repository and quantization it was measured on ("measured_repo", "quant":
+src/spec/profile.h; a start serving that very quantization of that repository takes it first within
+its class, #1508): --quant LABEL, else the label and the "org/name" its measured_on names ("unsloth/
+X-GGUF --quant UD-Q4_K_XL --with-drafters artifact, ...", "X-UD-Q4_K_XL-dflash2.ninferno"; nothing for
+a profile made from another's choices). Profiles of one class, applies_to and requires but of two
+measurements are both kept; one that names none is replaced by a re-tune. --backfill-quant names
+them in every profile that does not yet:
 
     python tools/spec/registry_add.py --backfill-quant [--registry PATH]
 
@@ -137,7 +138,7 @@ def stamp_registry(registry: dict, before: dict | None, today: str) -> bool:
     """Stamps `registry` against `before` (its content when read; None: nothing to compare, so only
     missing stamps are added). Returns whether anything changed."""
     # What was measured: naming its quantization ("quant", --backfill-quant) measures nothing again.
-    measured = lambda p: revision_of({k: v for k, v in p.items() if k not in ("measured_at", "quant")})
+    measured = lambda p: revision_of({k: v for k, v in p.items() if k not in ("measured_at", "quant", "measured_repo")})
     old = {}
     for m in (before or {}).get("models", []):
         for p in m.get("profiles", []):
@@ -300,38 +301,62 @@ def merge_load(profiles: list[dict], load: dict, fallback: bool) -> int:
     return changed
 
 
-MEASURED_QUANT = re.compile(r"^[^\s/]+/[^\s/]+ --quant ([^\s,]+)")
+# A hub repository and the quantization label beside it ("unsloth/X-GGUF --quant UD-Q4_K_XL",
+# "unsloth/X-GGUF UD-Q4_K_XL"), and a quantization label alone (a file name's "X-UD-Q4_K_XL-dflash2",
+# "X UD-IQ3_XXS GGUF"; never a KV codec such as "BF16 KV").
+QUANT = r"(?:UD-)?I?Q[1-8](?:_[A-Z0-9]+)+"
+REPO_QUANT = re.compile(r"(?<![\w./-])([A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*)\s+(?:--quant\s+)?(" + QUANT +
+                        r"|BF16|F16|MXFP4(?:_MOE)?)(?![\w.])")
+QUANT_LABEL = re.compile(r"(?<![\w.])(" + QUANT + r")(?!\w|\.\d)")
+
+
+def measured_of(profile: dict) -> tuple[str, str]:
+    """The repository and the quantization `profile` was measured on ("measured_repo", "quant"),
+    else what its measured_on names ("" for either it does not). Nothing for the "*" fallback nor
+    for a profile made from another's choices (created_profile: "choices: ..."), whose speeds were
+    not measured on it."""
+    on = profile.get("measured_on", "")
+    if profile.get("gpu_class") == "*" or on.startswith(("choices:", "fallback")):
+        return profile.get("measured_repo", ""), profile.get("quant", "")
+    pair = REPO_QUANT.search(on)
+    repo = profile.get("measured_repo") or (pair.group(1) if pair else "")
+    quant = profile.get("quant") or (pair.group(2) if pair else next(iter(QUANT_LABEL.findall(on)), ""))
+    return repo, quant
 
 
 def quant_of(profile: dict) -> str:
-    """The quantization `profile` was measured on: its "quant", else the one its measured_on names
-    after the repository ("REPO --quant LABEL ..."), else ""."""
-    if profile.get("quant"):
-        return profile["quant"]
-    m = MEASURED_QUANT.match(profile.get("measured_on", ""))
-    return m.group(1) if m else ""
+    """The quantization `profile` was measured on (measured_of)."""
+    return measured_of(profile)[1]
 
 
-def with_quant(profile: dict, quant: str) -> dict:
-    """`profile` naming `quant` ("quant" after "applies_to", else last), or unchanged when there is
-    none."""
-    if not quant or profile.get("quant") == quant:
+def with_measured(profile: dict, repo: str, quant: str) -> dict:
+    """`profile` naming the repository and quantization it was measured on ("measured_repo" and
+    "quant" after "applies_to", else last); a field with nothing to name is left out."""
+    named = {k: v for k, v in (("measured_repo", repo), ("quant", quant)) if v}
+    if all(profile.get(k) == v for k, v in named.items()):
         return profile
     out = {}
     for k, v in profile.items():
-        if k == "quant":
+        if k in named:
             continue
         out[k] = v
         if k == "applies_to":
-            out["quant"] = quant
-    out.setdefault("quant", quant)
+            out.update(named)
+    for k, v in named.items():
+        out.setdefault(k, v)
     return out
 
 
+def same_measurement(old: dict, new: dict) -> bool:
+    """Whether a profile `new` of the same class, applies_to and requires replaces `old`: measured
+    on the same repository and quantization, or `old` names none (a profile published before they
+    were recorded)."""
+    return all(not old.get(k) or old.get(k) == new.get(k) for k in ("measured_repo", "quant"))
+
+
 def put(profiles: list[dict], profile: dict) -> list[dict]:
-    ident = lambda p: (p.get("gpu_class"), sorted(p.get("applies_to") or []),
-                       sorted(p.get("requires") or []), p.get("quant", ""))
-    same = lambda p: ident(p) == ident(profile)
+    ident = lambda p: (p.get("gpu_class"), sorted(p.get("applies_to") or []), sorted(p.get("requires") or []))
+    same = lambda p: ident(p) == ident(profile) and same_measurement(p, profile)
     # A profile it replaces keeps its place (a re-tune changes one entry, not the order).
     at = next((i for i, p in enumerate(profiles) if same(p)), None)
     profiles = [p for p in profiles if not same(p)]
@@ -569,12 +594,15 @@ def main() -> int:
         for m in registry.get("models", []):
             out = []
             for p in m.get("profiles", []):
-                q = "" if p.get("gpu_class") == "*" else quant_of(p)
-                named += bool(q) and not p.get("quant")
-                out.append(with_quant(p, q))
+                # Named again from measured_on: a name read wrongly before is corrected.
+                bare = {k: v for k, v in p.items() if k not in ("measured_repo", "quant")}
+                repo, q = measured_of(bare)
+                fixed = with_measured(bare, repo, q)
+                named += fixed != p
+                out.append(fixed)
             m["profiles"] = out
         write_registry(registry, before, args.registry)
-        print(f"{args.registry}: {named} profile(s) name their quantization, version {registry.get('version')}")
+        print(f"{args.registry}: {named} profile(s) renamed their measured repository and quantization, version {registry.get('version')}")
         return 0
     if args.from_user_run is not None:
         if not args.accept_user:
@@ -638,7 +666,8 @@ def main() -> int:
     if args.requires:
         profile["requires"] = [r for r in args.requires.split(",") if r]
     if profile.get("gpu_class") != "*":
-        profile = with_quant(profile, args.quant or quant_of(profile))
+        repo, quant = measured_of(profile)
+        profile = with_measured(profile, repo, args.quant or quant)
     entry = next((m for m in registry["models"] if m["id"] == args.model), None)
     if entry is None:
         raise SystemExit(f"no registry entry {args.model}")
@@ -662,9 +691,10 @@ def main() -> int:
     # drafter kind: another kind's bounds would sit on a drafter they were not measured for (and
     # --fallback would spread them to "*").
     key = lambda p: (p.get("gpu_class"), sorted(p.get("applies_to") or []),
-                     sorted(p.get("requires") or []), p.get("quant", ""))
+                     sorted(p.get("requires") or []))
     for old in entry.get("profiles", []):
-        if "load" in old and "load" not in profile and key(old) == key(profile):
+        if ("load" in old and "load" not in profile and key(old) == key(profile)
+                and same_measurement(old, profile)):
             if kind(old) == kind(profile):
                 profile.update({k: old[k] for k in LOAD_KEYS if k in old})
             else:

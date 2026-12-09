@@ -97,9 +97,31 @@ class RegistryAdd(unittest.TestCase):
         reg, _ = self.run_main(reg, published("mtp:2"), "--quant", "Q8_0")
         self.assertEqual(reg["models"][0]["profiles"][-1]["quant"], "Q8_0")
 
+    def test_profiles_name_the_repository_measured(self):
+        # #1508 review: the measured repository and quantization are read from a hub start
+        # ("org/name --quant LABEL", "org/name LABEL") or a file name ("X-UD-Q4_K_XL.ninferno"),
+        # never from units ("tok/s", "892g/893g"), branches ("feat/x") nor a KV codec ("BF16 KV").
+        of = lambda on: registry_add.measured_of(published("mtp:5", measured_on=on))
+        self.assertEqual(of("org/X-GGUF --quant UD-Q4_K_XL --with-drafters artifact"), ("org/X-GGUF", "UD-Q4_K_XL"))
+        self.assertEqual(of("muse (org/X-GGUF UD-Q4_K_XL --with-drafters)"), ("org/X-GGUF", "UD-Q4_K_XL"))
+        self.assertEqual(of("X-UD-Q4_K_XL-dflash2.ninferno, 12 tok/s, 892g/893g"), ("", "UD-Q4_K_XL"))
+        self.assertEqual(of("X-IQ3_XXS.gguf + d-Q4_K_M, BF16 KV"), ("", "IQ3_XXS"))
+        self.assertEqual(of("X UD-IQ3_XXS GGUF, BF16 KV, at feat/x-head e302c9f3b"), ("", "UD-IQ3_XXS"))
+        self.assertEqual(of("x_q4_0.ninferno + mtp_Q4_0.ninferno"), ("", ""))
+
+    def test_retune_replaces_a_profile_that_names_no_quantization(self):
+        # A profile published before quantizations were named is replaced by its re-tune, not
+        # kept beside it (the same class, applies_to and requires).
+        old = published("mtp:6", measured_on="x.ninferno, RTX 5080")
+        reg, _ = self.run_main(registry(old), published(
+            "mtp:4", measured_on="org/X-GGUF --quant UD-Q4_K_XL --with-drafters artifact"))
+        profiles = reg["models"][0]["profiles"]
+        self.assertEqual([(p.get("quant"), p.get("measured_repo"), p["default"]["config"]) for p in profiles],
+                         [("UD-Q4_K_XL", "org/X-GGUF", "mtp:4")])
+
     def test_backfill_quant_keeps_the_measurement_date(self):
         old = dict(published("mtp:5", measured_on="org/model-GGUF --quant Q4_K_M --with-drafters artifact"),
-                   measured_at="2026-12-01")
+                   measured_at="2026-12-01", quant="Q4_0")
         star = dict(published("mtp:5", measured_on="fallback for unmeasured GPUs: org/model-GGUF --quant Q4_K_M"),
                     gpu_class="*", measured_at="2026-12-01")
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,7 +136,8 @@ class RegistryAdd(unittest.TestCase):
                 sys.argv = argv
             reg = json.loads(path.read_text(encoding="utf-8"))
         first, fallback = reg["models"][0]["profiles"]
-        self.assertEqual(first["quant"], "Q4_K_M")
+        self.assertEqual(first["quant"], "Q4_K_M")  # a name read wrongly before is corrected
+        self.assertEqual(first["measured_repo"], "org/model-GGUF")
         self.assertEqual(first["measured_at"], "2026-12-01")
         self.assertNotIn("quant", fallback)
         self.assertEqual(reg["version"], 4)
