@@ -15,8 +15,10 @@ endfunction()
 #   real    needs a model artifact or fixtures it does not carry, and skips (exit 77) without
 #   golden  compares against a committed golden (decision fingerprint, selector, choice and plan goldens, including the MoE plan)
 #   slow    over 60 s on one development GPU board
+#   accuracy  the accuracy dial (#1482): the merge gate is -L accuracy -LE nightly --no-tests=error
+#   nightly   too long for a merge gate; the nightly run takes it
 # A test combines them: a gpu test is also slow, a real one is also gpu.
-set(NINFERNO_TEST_LABEL_NAMES host gpu real golden slow)
+set(NINFERNO_TEST_LABEL_NAMES host gpu real golden slow accuracy nightly)
 
 # ninferno_label_tests(<test>... LABELS <label>...): sets the labels of tests registered with add_test.
 function(ninferno_label_tests)

@@ -16,13 +16,13 @@
     },
     "long-8k-16": {
       "path": "examples/cli/messages/long_niah_8k.json",
-      "sha256": "6346e159c35a8a2b9f3ae6141d5415c9b1e23cb230ac8915dba4a2bdd6de22a6",
+      "sha256": "bd34046b434606b184b920f6271696ab534336b637e48154d15351a2bd530c62",
       "prompt_tokens": 7680,
       "max_output_tokens": 16
     },
     "long-8k-32": {
       "path": "examples/cli/messages/long_niah_8k.json",
-      "sha256": "6346e159c35a8a2b9f3ae6141d5415c9b1e23cb230ac8915dba4a2bdd6de22a6",
+      "sha256": "bd34046b434606b184b920f6271696ab534336b637e48154d15351a2bd530c62",
       "prompt_tokens": 7680,
       "max_output_tokens": 32
     },
@@ -35,20 +35,20 @@
     },
     "long-64k-32": {
       "path": "examples/cli/messages/long_niah_64k.json",
-      "sha256": "af052962e75309193291629d96e215547f65f427b65808ae1f775e636e2b7644",
+      "sha256": "82b43aa9699dc1849b4e326bc8bf3a5feed2374a932ed1509e66dbdc4bfa1c08",
       "prompt_tokens": 64512,
       "max_output_tokens": 32
     },
     "long-64k-independent-32": {
       "path": "bench/fixtures/ttft/text/long_64k_independent.json",
-      "sha256": "54f6ae813835a5ce2c23afd26b18c81d5493178fd430e066895cf83fca4f1784",
+      "sha256": "03fbaede4a6fc773a36c60a36da290ce08d59057893936048a1a6822ae09bd21",
       "prompt_tokens": 64512,
       "max_output_tokens": 32,
       "seed_common_prefix_tokens": 3
     },
     "rotation-55k-0": {
       "path": "bench/fixtures/ttft/text/rotation_55k_0.json",
-      "sha256": "c63705d39332f92fd1439b9b80801f60f354007a5435748bc5356fe59dba4afe",
+      "sha256": "ec33064e98ef83c8fc4d457e73c26e5be65ae4bd5803263e87bc178c5dcc26dc",
       "prompt_tokens": 55000,
       "max_output_tokens": 32,
       "max_peer_common_prefix_tokens": 3,
@@ -57,7 +57,7 @@
     },
     "rotation-55k-1": {
       "path": "bench/fixtures/ttft/text/rotation_55k_1.json",
-      "sha256": "c1cc4428e9710961e583a4558eac4d3401915a80f9828ea75a5bb002bec10806",
+      "sha256": "f6c8a84d80f366efc7f61d43cf05eebdea0b2ad12b3e26cde79192b47f6c02c1",
       "prompt_tokens": 55000,
       "max_output_tokens": 32,
       "max_peer_common_prefix_tokens": 3,
@@ -66,7 +66,7 @@
     },
     "rotation-55k-2": {
       "path": "bench/fixtures/ttft/text/rotation_55k_2.json",
-      "sha256": "6c13e56fb7143e1eb5ebf0dc75457b629e583fa74bd953448d69f15e5b313bd5",
+      "sha256": "36d6fa7fd79900e80fd9a8bb535d05b950f5b55dbf80de07052414aeee2d5ab6",
       "prompt_tokens": 55000,
       "max_output_tokens": 32,
       "max_peer_common_prefix_tokens": 3,
@@ -75,7 +75,7 @@
     },
     "rotation-55k-3": {
       "path": "bench/fixtures/ttft/text/rotation_55k_3.json",
-      "sha256": "6c653c33db1bf89598a5e74517f43d1372bfe9e012a6ee1a616fb6ddbb337c1a",
+      "sha256": "bff942fdfeaec687f40143ca60e702506e2b447aaba18085ad4533b16b139090",
       "prompt_tokens": 55000,
       "max_output_tokens": 32,
       "max_peer_common_prefix_tokens": 3,
@@ -84,7 +84,7 @@
     },
     "rotation-55k-4": {
       "path": "bench/fixtures/ttft/text/rotation_55k_4.json",
-      "sha256": "2a17235cb538b2fb7a46d31edb56e02a4bf532d9116ca7cea2447e7c8d3bf629",
+      "sha256": "f2b04f534ea6fb972fd15b252bffefaea36b6953c4c46759297474affcde991d",
       "prompt_tokens": 55000,
       "max_output_tokens": 32,
       "max_peer_common_prefix_tokens": 3,
@@ -93,7 +93,7 @@
     },
     "rotation-55k-5": {
       "path": "bench/fixtures/ttft/text/rotation_55k_5.json",
-      "sha256": "24ddc54fba94fad7eeeb299ca2d57292f3bd25802088af434d0d6c42f759d8bf",
+      "sha256": "bfdbf2efbd44b9832b14695bc4eb39fb4b10d227261565b7bc1cf4d63a177862",
       "prompt_tokens": 55000,
       "max_output_tokens": 32,
       "max_peer_common_prefix_tokens": 3,
@@ -102,7 +102,7 @@
     },
     "long-256k-32": {
       "path": "examples/cli/messages/long_niah_256k.json",
-      "sha256": "9a3699907bccbd6c694cc8521eb0c2253937c38d870d16e864d8b2e39d784168",
+      "sha256": "2f5711de3457abc8b8dd97c6f8488924c2c36f18bb358f5662d94403228ebe2c",
       "prompt_tokens": 260096,
       "max_output_tokens": 32
     },

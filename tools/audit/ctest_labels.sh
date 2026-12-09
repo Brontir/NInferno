@@ -27,7 +27,7 @@ LIST=$("$CTEST_BIN" --test-dir "$BUILD" ${CONFIG_ARGS[@]+"${CONFIG_ARGS[@]}"} --
   { echo "ctest_labels: $CTEST_BIN --show-only=json-v1 failed in $BUILD" >&2; exit 2; }
 printf '%s' "$LIST" | "$PY" -I -c '
 import json, sys
-known = {"host", "gpu", "real", "golden", "slow"}
+known = {"host", "gpu", "real", "golden", "slow", "accuracy", "nightly"}
 needs = {"host", "gpu", "real"}
 try:
     tests = json.load(sys.stdin)["tests"]
