@@ -126,6 +126,7 @@ LOAD_SWEEPS = [
     ("l4070s", "0x2705", Q9W, "q9w_o1523", "o1523_l4070s/", "d6b9cc899"),
     ("l3090", "0x2204", Q9W, "q9w_x", "q9x3090_l3090/", "d6b9cc899"),
     ("l4070", "0x2782", Q9W, "q9w_x", "q9x4070_l4070/", "d6b9cc899"),
+    ("l5070", "0x2C05", Q9W, "q9w_x", "q9x5070_l5070/", "97cedbd65"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
