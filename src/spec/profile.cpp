@@ -618,7 +618,7 @@ bool memory_in_range(std::string_view range, std::uint64_t memory_bytes) {
 }
 
 const Json* select_published(const Json& profiles, const GpuKey& gpu, std::string_view repo,
-                             const std::vector<std::string>* available) {
+                             const std::vector<std::string>* available, std::string_view quant) {
     if (!profiles.is_array()) { return nullptr; }
     const auto applies = [&](const Json& p, bool any) {
         if (!memory_in_range(p.value("mem", std::string()), gpu.memory_bytes)) { return false; }
@@ -648,15 +648,29 @@ const Json* select_published(const Json& profiles, const GpuKey& gpu, std::strin
         }
         return false;
     };
-    // Within one class and repository level, the profile that uses the most of the attached
-    // drafters: an artifact that carries DFlash2 takes the profile measured with it, whatever
-    // the order the registry lists the profiles in (ties: the first listed).
+    // The quantization a profile was measured on ("quant"), when the caller names the one it
+    // serves: the same label, case aside.
+    const auto same_quant = [&](const Json& p) {
+        const auto measured = p.value("quant", std::string());
+        return !quant.empty() && !measured.empty() &&
+               ascii_lower(measured) == ascii_lower(std::string(quant));
+    };
+    // Within one class: first a profile measured on this very quantization (of this repository
+    // or of any variant: a measurement of these weights' quantization beats one of another,
+    // #1508), then the repository's own, then any variant's. Within a level, the profile that
+    // uses the most of the attached drafters: an artifact that carries DFlash2 takes the profile
+    // measured with it, whatever the order the registry lists the profiles in (ties: the first
+    // listed).
     for (const auto& cls : gpu.chain) {
-        for (const bool any : {false, true}) {
+        for (const int level : {0, 1, 2}) {
             const Json* best       = nullptr;
             std::size_t best_needs = 0;
             for (const auto& p : profiles) {
-                if (p.value("gpu_class", std::string()) != cls || !applies(p, any)) { continue; }
+                if (p.value("gpu_class", std::string()) != cls) { continue; }
+                if (level == 0 ? !same_quant(p) || !(applies(p, false) || applies(p, true))
+                               : !applies(p, level == 2)) {
+                    continue;
+                }
                 const auto needs = p.value("requires", Json::array()).size();
                 if (best == nullptr || needs > best_needs) {
                     best       = &p;

@@ -49,6 +49,15 @@ and floor (no speeds measured on another card), and the profile names the copied
 "floors_from", which the engine counts in no floor ceiling or median: the record they came from is
 counted where it was measured (a pair never), so a made profile moves no other GPU's watchdog.
 
+A profile names the quantization it was measured on ("quant": src/spec/profile.h; a start serving
+that quantization takes it first within its class, #1508): --quant LABEL, else the "--quant LABEL"
+its measured_on names after the repository (what a hub start's tune records: "unsloth/X-GGUF --quant
+UD-Q4_K_XL --with-drafters artifact, ..."). Profiles of one class, applies_to and requires but of
+two quantizations are both kept. --backfill-quant names it in every profile measured that way that
+does not yet:
+
+    python tools/spec/registry_add.py --backfill-quant [--registry PATH]
+
 Every write stamps the registry (write_registry): a profile that is new or changed gets
 "measured_at" (today, UTC), every profile its "revision" (a hash of its content), and the registry,
 when anything changed, the next "version" and today's "published". The version orders registries
@@ -127,14 +136,16 @@ def stamped(profile: dict, measured_at: str) -> dict:
 def stamp_registry(registry: dict, before: dict | None, today: str) -> bool:
     """Stamps `registry` against `before` (its content when read; None: nothing to compare, so only
     missing stamps are added). Returns whether anything changed."""
+    # What was measured: naming its quantization ("quant", --backfill-quant) measures nothing again.
+    measured = lambda p: revision_of({k: v for k, v in p.items() if k not in ("measured_at", "quant")})
     old = {}
     for m in (before or {}).get("models", []):
         for p in m.get("profiles", []):
-            old.setdefault(m.get("id"), set()).add(revision_of({k: v for k, v in p.items() if k != "measured_at"}))
+            old.setdefault(m.get("id"), set()).add(measured(p))
     for m in registry.get("models", []):
         profiles = []
         for p in m.get("profiles", []):
-            unchanged = revision_of({k: v for k, v in p.items() if k != "measured_at"}) in old.get(m.get("id"), set())
+            unchanged = measured(p) in old.get(m.get("id"), set())
             date = p.get("measured_at") if (unchanged or before is None) and p.get("measured_at") else today
             profiles.append(stamped(p, date))
         m["profiles"] = profiles
@@ -289,9 +300,38 @@ def merge_load(profiles: list[dict], load: dict, fallback: bool) -> int:
     return changed
 
 
+MEASURED_QUANT = re.compile(r"^[^\s/]+/[^\s/]+ --quant ([^\s,]+)")
+
+
+def quant_of(profile: dict) -> str:
+    """The quantization `profile` was measured on: its "quant", else the one its measured_on names
+    after the repository ("REPO --quant LABEL ..."), else ""."""
+    if profile.get("quant"):
+        return profile["quant"]
+    m = MEASURED_QUANT.match(profile.get("measured_on", ""))
+    return m.group(1) if m else ""
+
+
+def with_quant(profile: dict, quant: str) -> dict:
+    """`profile` naming `quant` ("quant" after "applies_to", else last), or unchanged when there is
+    none."""
+    if not quant or profile.get("quant") == quant:
+        return profile
+    out = {}
+    for k, v in profile.items():
+        if k == "quant":
+            continue
+        out[k] = v
+        if k == "applies_to":
+            out["quant"] = quant
+    out.setdefault("quant", quant)
+    return out
+
+
 def put(profiles: list[dict], profile: dict) -> list[dict]:
-    same = lambda p: (p.get("gpu_class"), sorted(p.get("applies_to") or []), sorted(p.get("requires") or [])) == \
-        (profile.get("gpu_class"), sorted(profile.get("applies_to") or []), sorted(profile.get("requires") or []))
+    ident = lambda p: (p.get("gpu_class"), sorted(p.get("applies_to") or []),
+                       sorted(p.get("requires") or []), p.get("quant", ""))
+    same = lambda p: ident(p) == ident(profile)
     # A profile it replaces keeps its place (a re-tune changes one entry, not the order).
     at = next((i for i, p in enumerate(profiles) if same(p)), None)
     profiles = [p for p in profiles if not same(p)]
@@ -507,6 +547,7 @@ def main() -> int:
     parser.add_argument("--create", action="store_true")
     parser.add_argument("--create-from", default="")
     parser.add_argument("--restamp", action="store_true")
+    parser.add_argument("--backfill-quant", action="store_true")
     parser.add_argument("--pair", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--target", default="")
@@ -522,6 +563,18 @@ def main() -> int:
     if args.restamp:
         write_registry(registry, before, args.registry)
         print(f"{args.registry}: version {registry.get('version')}")
+        return 0
+    if args.backfill_quant:
+        named = 0
+        for m in registry.get("models", []):
+            out = []
+            for p in m.get("profiles", []):
+                q = "" if p.get("gpu_class") == "*" else quant_of(p)
+                named += bool(q) and not p.get("quant")
+                out.append(with_quant(p, q))
+            m["profiles"] = out
+        write_registry(registry, before, args.registry)
+        print(f"{args.registry}: {named} profile(s) name their quantization, version {registry.get('version')}")
         return 0
     if args.from_user_run is not None:
         if not args.accept_user:
@@ -584,6 +637,8 @@ def main() -> int:
         return 0
     if args.requires:
         profile["requires"] = [r for r in args.requires.split(",") if r]
+    if profile.get("gpu_class") != "*":
+        profile = with_quant(profile, args.quant or quant_of(profile))
     entry = next((m for m in registry["models"] if m["id"] == args.model), None)
     if entry is None:
         raise SystemExit(f"no registry entry {args.model}")
@@ -607,7 +662,7 @@ def main() -> int:
     # drafter kind: another kind's bounds would sit on a drafter they were not measured for (and
     # --fallback would spread them to "*").
     key = lambda p: (p.get("gpu_class"), sorted(p.get("applies_to") or []),
-                     sorted(p.get("requires") or []))
+                     sorted(p.get("requires") or []), p.get("quant", ""))
     for old in entry.get("profiles", []):
         if "load" in old and "load" not in profile and key(old) == key(profile):
             if kind(old) == kind(profile):

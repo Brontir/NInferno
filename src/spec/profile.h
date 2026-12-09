@@ -302,6 +302,7 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 //
 //   {"gpu_class": "gb202", "gpu": "NVIDIA GeForce RTX 5090",
 //    "applies_to": ["RedHatAI/gemma-4-26B-A4B-it-NVFP4"],     // empty or absent: any variant
+//    "quant": "UD-Q4_K_XL",          // optional: the quantization it was measured on (ranks first)
 //    "measured_on": "...", "source": "...",
 //    "default": CHOICE, "non_thinking": CHOICE, "thinking": CHOICE,
 //    "fit_fallback": CHOICE,                           // optional: Profile::fit_fallback
@@ -357,9 +358,11 @@ void set_unpriced_load(Profile& profile);
 // device without NVFP4 (a profile published for "*" from a Blackwell tune), or whose "mem" range
 // excludes the device, is skipped. nullptr when none applies.
 // Among the profiles that apply at the first matching level, the one requiring the most drafters.
-[[nodiscard]] const nlohmann::json* select_published(const nlohmann::json& profiles,
-                                                     const GpuKey& gpu, std::string_view repo,
-                                                     const std::vector<std::string>* available = nullptr);
+// `quant`, when given (the quantization label served, "UD-Q4_K_XL"): within a class, a profile
+// measured on that quantization ("quant") comes before the repository's own and any variant's.
+[[nodiscard]] const nlohmann::json*
+select_published(const nlohmann::json& profiles, const GpuKey& gpu, std::string_view repo,
+                 const std::vector<std::string>* available = nullptr, std::string_view quant = {});
 
 // The choices of a published profile as a Profile (its defaults; no measurements).
 [[nodiscard]] Profile profile_from_published(const nlohmann::json& published);

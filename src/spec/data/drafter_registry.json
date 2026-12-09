@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 339,
-  "published": "2026-12-07",
+  "version": 340,
+  "published": "2026-12-09",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -497,6 +497,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.7147905990457678,
             "config": "mtp:3",
@@ -566,7 +567,7 @@
           },
           "load": [],
           "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:04:43Z",
-          "revision": "9ce058e27f76"
+          "revision": "ef3554f34d98"
         },
         {
           "applies_to": [],
@@ -754,6 +755,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.722083481983589,
             "config": "mtp:3",
@@ -832,10 +834,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T05:32:29Z",
-          "revision": "90607768fcb6"
+          "revision": "e59560e321f3"
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.7139316693220039,
             "config": "mtp:3",
@@ -910,10 +913,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:03:22Z",
-          "revision": "fb3e48d40c8b"
+          "revision": "5572bcda9836"
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.7120141342756183,
             "config": "mtp:3",
@@ -996,13 +1000,14 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T10:59:43Z",
-          "revision": "7d85051fde86"
+          "revision": "03437dbf1575"
         },
         {
           "applies_to": [
             "ggml-org/gemma-4-26B-A4B-it-GGUF",
             "unsloth/gemma-4-26B-A4B-it-GGUF"
           ],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.7067748764996471,
             "config": "mtp:3",
@@ -1072,7 +1077,7 @@
           },
           "load": [],
           "load_measured_on": "unsloth/gemma-4-26B-A4B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 5070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:02:08Z",
-          "revision": "d0508d5c923c"
+          "revision": "e1739a8df0bb"
         },
         {
           "applies_to": [
@@ -1667,6 +1672,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.7269824374667376,
             "config": "mtp:3",
@@ -1745,10 +1751,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T06:05:23Z",
-          "revision": "b07a11d70a4f"
+          "revision": "2fad5c935815"
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.7378290659935088,
             "config": "mtp:3",
@@ -1819,10 +1826,11 @@
           "load": [],
           "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 5070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 5070 Ti, C 2 (partial: C 4,8 not measured), temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:35:07Z",
           "load_partial": true,
-          "revision": "93346fe6dc49"
+          "revision": "26a2e257007a"
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.6126400221269533,
             "config": "mtp:5",
@@ -1893,10 +1901,11 @@
           "load": [],
           "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4 (partial: C 8 not measured), temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:23:22Z",
           "load_partial": true,
-          "revision": "1f186d5ecd0d"
+          "revision": "fd8c491b54d0"
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.6031181619256017,
             "config": "mtp:5",
@@ -1982,10 +1991,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 5090, built-in corpus, context 8192, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:13:02Z",
-          "revision": "32a3f4f9b434"
+          "revision": "062d622bfc8d"
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.6088454119592174,
             "config": "mtp:5",
@@ -2072,7 +2082,7 @@
           ],
           "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4 (partial: C 8 not measured), temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:48:41Z",
           "load_partial": true,
-          "revision": "ee917141c74c"
+          "revision": "1d65280157f3"
         },
         {
           "applies_to": [
@@ -2270,6 +2280,7 @@
         },
         {
           "applies_to": [],
+          "quant": "Q4_K_M",
           "default": {
             "acceptance": 0.6468441064638784,
             "config": "mtp:4",
@@ -2352,10 +2363,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 2080 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 2080 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:35:14Z",
-          "revision": "8e0ba70e3660"
+          "revision": "cb762bc1aeed"
         },
         {
           "applies_to": [],
+          "quant": "Q4_K_M",
           "default": {
             "acceptance": 0.593445287107259,
             "config": "mtp:5",
@@ -2434,10 +2446,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact (q8 drafters), NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-27T18:42:28Z",
-          "revision": "8c1eec197aed"
+          "revision": "dabdab198487"
         },
         {
           "applies_to": [],
+          "quant": "Q4_K_M",
           "default": {
             "acceptance": 0.5941950359419503,
             "config": "mtp:5",
@@ -2520,10 +2533,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 4070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:35:09Z",
-          "revision": "9eedf80e3d7e"
+          "revision": "201a632ed9cd"
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.5753135313531353,
             "config": "mtp:5",
@@ -2606,10 +2620,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-12b-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:01:01Z",
-          "revision": "4623af2f6fe9"
+          "revision": "2f71e8d53f69"
         },
         {
           "applies_to": [],
+          "quant": "Q4_K_M",
           "default": {
             "acceptance": 0.5922172679367653,
             "config": "mtp:5",
@@ -2684,10 +2699,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:42:11Z",
-          "revision": "0b781416fd4c"
+          "revision": "1f7317bdbaa4"
         },
         {
           "applies_to": [],
+          "quant": "Q4_K_M",
           "default": {
             "acceptance": 0.5909827213822895,
             "config": "mtp:5",
@@ -2762,10 +2778,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 3060, built-in corpus, context 8192, NVIDIA GeForce RTX 3060, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:20:31Z",
-          "revision": "06946d29fef5"
+          "revision": "58cfefe234c4"
         },
         {
           "applies_to": [],
+          "quant": "Q4_K_M",
           "default": {
             "acceptance": 0.5931286351954551,
             "config": "mtp:5",
@@ -2840,10 +2857,11 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 5070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:42:54Z",
-          "revision": "e3501d48d5f9"
+          "revision": "8e7a4c72b80c"
         },
         {
           "applies_to": [],
+          "quant": "Q4_K_M",
           "default": {
             "acceptance": 0.7170111287758346,
             "config": "mtp:3",
@@ -2922,7 +2940,7 @@
             }
           ],
           "load_measured_on": "unsloth/gemma-4-12b-it-GGUF --quant Q4_K_M --with-drafters artifact (q8 drafters), Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-10-27T20:15:22Z",
-          "revision": "f33dcf3fa212"
+          "revision": "0437ac5b7ae7"
         },
         {
           "gpu_class": "*",
@@ -3159,6 +3177,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.5041519736093732,
             "config": "dflash2:7",
@@ -3244,10 +3263,11 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:09:16Z",
-          "revision": "6cc5737d6db4"
+          "revision": "fe944d5b373d"
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.5144375144375144,
             "config": "dflash2:7",
@@ -3325,7 +3345,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 5090, built-in corpus, context 8192, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:03:13Z",
-          "revision": "ff81777deb68"
+          "revision": "fb5c6ba90e16"
         },
         {
           "applies_to": [
@@ -3559,6 +3579,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.49870626617167285,
             "config": "dflash2:7",
@@ -3644,7 +3665,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T14:27:12Z",
-          "revision": "d9cb46285f61"
+          "revision": "d84fa9b298ae"
         },
         {
           "applies_to": [],
@@ -3729,6 +3750,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ2_XXS",
           "default": {
             "acceptance": 0.0,
             "config": "plain",
@@ -3807,7 +3829,7 @@
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact, NVIDIA GeForce RTX 2080 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 2080 Ti, C 2,4 (partial: C 8 not measured), temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T14:02:48Z",
           "load_partial": true,
-          "revision": "154cc273e1b8"
+          "revision": "3b20b3d4166d"
         },
         {
           "applies_to": [],
@@ -3898,6 +3920,7 @@
           "applies_to": [
             "unsloth/Qwen3.8-27B-GGUF"
           ],
+          "quant": "UD-IQ2_XXS",
           "default": {
             "acceptance": 0.46151399491094147,
             "config": "dflash2:7",
@@ -3979,12 +4002,13 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact, NVIDIA GeForce RTX 4070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:53:28Z",
-          "revision": "b2a5cc24a2ea"
+          "revision": "7e9eab1de8e8"
         },
         {
           "applies_to": [
             "unsloth/Qwen3.8-27B-GGUF"
           ],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.6179938620578259,
             "config": "mtp:3+head",
@@ -4063,10 +4087,11 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 5070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:37:20Z",
-          "revision": "52e8ae77ae60"
+          "revision": "6e733c95e830"
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.669110126150699,
             "config": "mtp:3+head",
@@ -4153,7 +4178,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4070 Ti SUPER, built-in corpus, context 8192, NVIDIA GeForce RTX 4070 Ti SUPER, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:18:48Z",
-          "revision": "c3ed5d520e96"
+          "revision": "a3b71009b63a"
         },
         {
           "gpu_class": "gv100",
@@ -4202,6 +4227,7 @@
           "applies_to": [
             "unsloth/Qwen3.8-27B-GGUF"
           ],
+          "quant": "UD-IQ2_XXS",
           "default": {
             "acceptance": 0.6194291437155733,
             "config": "dflash2:3",
@@ -4272,12 +4298,13 @@
           "requires": [
             "dflash2"
           ],
-          "revision": "5a1b040af77a"
+          "revision": "682184d7797d"
         },
         {
           "applies_to": [
             "unsloth/Qwen3.8-27B-GGUF"
           ],
+          "quant": "UD-IQ2_XXS",
           "default": {
             "acceptance": 0.6265971755211835,
             "config": "dflash2:3",
@@ -4348,10 +4375,11 @@
           "requires": [
             "dflash2"
           ],
-          "revision": "7f478bba398f"
+          "revision": "a87f5e636ea5"
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.5108021144564467,
             "config": "dflash2:7",
@@ -4430,7 +4458,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:29:18Z",
-          "revision": "8fcdf229762d"
+          "revision": "50eeee5945a8"
         },
         {
           "applies_to": [],
@@ -5058,6 +5086,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_M",
           "default": {
             "acceptance": 0.4699946323134729,
             "config": "dflash:7+head",
@@ -5139,10 +5168,11 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:50:54Z",
-          "revision": "d785912dd343"
+          "revision": "6fd3c613916a"
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_M",
           "default": {
             "acceptance": 0.45366210427332565,
             "config": "dflash:7+head",
@@ -5228,7 +5258,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 5090, built-in corpus, context 8192, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:51:04Z",
-          "revision": "833ac844f11a"
+          "revision": "d1677b920a87"
         },
         {
           "gpu_class": "*",
@@ -5348,6 +5378,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.5549828178694158,
             "config": "dflash:5+head",
@@ -5429,7 +5460,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:43:03Z",
-          "revision": "2f735efd891c"
+          "revision": "c0a553576895"
         },
         {
           "applies_to": [],
@@ -5518,6 +5549,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_M",
           "default": {
             "acceptance": 0.6864951768488746,
             "config": "dflash:3+head",
@@ -5600,7 +5632,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:03:36Z",
-          "revision": "875b069ab1af"
+          "revision": "bf837cfd0575"
         },
         {
           "applies_to": [],
@@ -5685,6 +5717,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.6695377043417121,
             "config": "dflash:3+head",
@@ -5766,7 +5799,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.6-35B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 5070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:17:18Z",
-          "revision": "d624a8e966f4"
+          "revision": "b57b811f6a36"
         },
         {
           "applies_to": [],
@@ -6657,6 +6690,7 @@
           "applies_to": [
             "unsloth/Muse-Glimmer-30B-GGUF"
           ],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.5610493230174082,
             "config": "dflash:7",
@@ -6739,13 +6773,14 @@
             }
           ],
           "load_measured_on": "unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:45:06Z",
-          "revision": "dad2e1a26774"
+          "revision": "edd94488214a"
         },
         {
           "applies_to": [
             "unsloth/Muse-Glimmer-30B-GGUF",
             "meta-models/Muse-Glimmer-30B-GGUF"
           ],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.5471027372911482,
             "config": "dflash:7",
@@ -6828,7 +6863,7 @@
             }
           ],
           "load_measured_on": "unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 5090, built-in corpus, context 8192, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:46:56Z",
-          "revision": "3b8e517b9b6e"
+          "revision": "ee9804616fc0"
         },
         {
           "applies_to": [],
@@ -6996,6 +7031,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.5537209858817899,
             "config": "dflash:7",
@@ -7078,10 +7114,11 @@
             }
           ],
           "load_measured_on": "unsloth/Muse-Glimmer-30B-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:55:19Z",
-          "revision": "9cfc4679ad3e"
+          "revision": "f04b8107206e"
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.467163239613932,
             "config": "dflash:7",
@@ -7164,7 +7201,7 @@
             }
           ],
           "load_measured_on": "unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4060 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 4060 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:29:59Z",
-          "revision": "df7d8b87e073"
+          "revision": "5e31e8ace531"
         },
         {
           "applies_to": [],
@@ -7252,6 +7289,7 @@
           "applies_to": [
             "unsloth/Muse-Glimmer-30B-GGUF"
           ],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.4759978712080894,
             "config": "dflash:7",
@@ -7329,7 +7367,7 @@
             }
           ],
           "load_measured_on": "unsloth/Muse-Glimmer-30B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 5070 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T12:10:46Z",
-          "revision": "f70b343a81ea"
+          "revision": "7775222bc805"
         }
       ],
       "evidence": "RTX 5080 (gb203) 2026-09-28: DFlash through the dense family serving Program; K=3 beats llama.cpp draft-dflash (84.1 tok/s) on IQ3_XXS; greedy output under --activations exact equals plain decode (the dense DFlash test on an RTX 4090, Q4_K_M)"
@@ -8616,6 +8654,7 @@
             "bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
             "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF"
           ],
+          "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.796351197263398,
             "config": "mtp:2",
@@ -8690,7 +8729,7 @@
             }
           ],
           "load_measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 5090, built-in corpus, context 8192, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T10:58:18Z",
-          "revision": "00adcbad6662"
+          "revision": "dff554799609"
         },
         {
           "applies_to": [
@@ -8815,6 +8854,7 @@
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.7849073655671035,
             "config": "mtp:2",
@@ -8893,10 +8933,11 @@
             }
           ],
           "load_measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:09:22Z",
-          "revision": "ff5f2e5f9032"
+          "revision": "8c835c238502"
         },
         {
           "applies_to": [],
+          "quant": "UD-IQ3_XXS",
           "default": {
             "acceptance": 0.7036293999635236,
             "config": "mtp:3",
@@ -8971,7 +9012,7 @@
             }
           ],
           "load_measured_on": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF --quant UD-IQ3_XXS --with-drafters artifact, NVIDIA GeForce RTX 4090, built-in corpus, context 8192, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T11:04:18Z",
-          "revision": "d1dc7fcb6164"
+          "revision": "95908a29ecc2"
         },
         {
           "gpu_class": "gv100",
