@@ -496,8 +496,10 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
 // The repository served: the hub repository the target's weights come from (`repo`, its
 // "@commit" aside), else the one its manifest names.
 std::string_view served_repo(std::string_view repo, const SpeculationManifest* manifest) {
-    if (!repo.empty() || manifest == nullptr) { return repo; }
-    return manifest->repo;
+    const std::string_view named =
+        !repo.empty() || manifest == nullptr ? repo : std::string_view(manifest->repo);
+    // Without its "@commit": a profile's applies_to names the repository alone.
+    return named.substr(0, named.find('@'));
 }
 
 // The profile published for this GPU's own class (one of its own keys: measured on a card of this
