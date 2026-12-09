@@ -919,8 +919,7 @@ bool per_request_pays(const SpeculationSubject& subject, bool thinking) {
     if (served.measurements.empty() && published) {
         const spec::SpecConfig& fixed = spec::pick(served, thinking).config;
         const spec::SpecConfig& own   = spec::pick(served, !thinking).config;
-        return fixed.enabled() && own.enabled() && fixed.mode == own.mode &&
-               fixed.label() != own.label();
+        return fixed.enabled() && own.enabled() && fixed.mode == own.mode && fixed.k != own.k;
     }
     return spec::per_request_gain(served, thinking) >= 1.0 + kPerRequestMargin;
 }

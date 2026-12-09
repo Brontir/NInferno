@@ -361,7 +361,8 @@ void set_unpriced_load(Profile& profile);
 
 // Whether `published` was measured on `repo`'s quantization `quant` (a hub repository,
 // "org/name", its "@commit" aside; a label as "UD-Q4_K_XL", case aside): its "quant" is `quant`
-// and its "measured_repo" is `repo`, else (a profile that names none) its applies_to lists `repo`.
+// and its "measured_repo" is `repo`, else (a profile that names none) its applies_to is `repo`
+// alone.
 // False when either is not given or the profile names no quantization: another variant's
 // measurement (a fine-tune's base model, another publisher's file of the label) is not this one.
 [[nodiscard]] bool published_measured_here(const nlohmann::json& published, std::string_view repo,

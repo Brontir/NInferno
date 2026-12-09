@@ -233,6 +233,23 @@ class RegistryAdd(unittest.TestCase):
         self.assertEqual(tables, [("UD-Q4_K_XL", False), ("UD-IQ3_XXS", False), (None, True)])
         with self.assertRaises(SystemExit):  # neither its quantization nor one naming none
             self.run_main(registry(xl, iq), self.load_file(), "--load", "--quant", "Q8_0")
+        # Another repository's measurement of the same label never takes it.
+        other = dict(iq, measured_repo="org/Other-GGUF")
+        mine = dict(published("mtp:2"), gpu_class="gv100", quant="UD-IQ3_XXS", measured_repo="org/X-GGUF")
+        reg, _ = self.run_main(registry(other, mine), load, "--load")
+        tables = [(p.get("measured_repo"), "load" in p) for p in reg["models"][0]["profiles"]]
+        self.assertEqual(tables, [("org/Other-GGUF", False), ("org/X-GGUF", True)])
+
+    def test_create_names_no_measurement(self):
+        # A profile made from another's choices (--create) measured nothing itself: no quant,
+        # no measured_repo, though the load file names them.
+        star = {"gpu_class": "*", "applies_to": [], "measured_on": "5090", "default": choice("mtp:3")}
+        load = dict(self.load_file(), load_measured_on="org/X-GGUF --quant UD-IQ3_XXS, cells")
+        reg, _ = self.run_main(registry(star), load, "--load", "--create")
+        (made,) = [p for p in reg["models"][0]["profiles"] if p["gpu_class"] == "gv100"]
+        self.assertNotIn("quant", made)
+        self.assertNotIn("measured_repo", made)
+        self.assertEqual(made["load"], self.load_file()["load"])
 
     def test_create_takes_the_star_choices(self):
         star = {"gpu_class": "*", "applies_to": [], "measured_on": "5090", "default": choice("mtp:3")}

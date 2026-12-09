@@ -273,18 +273,22 @@ def check_load(table: list[dict]) -> None:
         lanes, plain = bound["lanes"], bound["depth"] == 0
 
 
-def merge_load(profiles: list[dict], load: dict, fallback: bool, quant: str = "") -> int:
+def merge_load(profiles: list[dict], load: dict, fallback: bool, quant: str = "",
+               repo: str = "") -> int:
     """Puts `load`'s bounds into the matching profiles; returns how many it changed. Of the class's
     profiles, those measured on `quant` (the quantization the table was measured on), else those
     that name no quantization (published before it was recorded): a table measured on one
-    quantization never lands on another's profile."""
+    quantization never lands on another's profile. A profile that names another measured
+    repository than `repo` (when given) never takes it either."""
     check_load(load["load"])
     requires = sorted(load.get("requires") or [])
     applies = sorted(load.get("applies_to") or [])
     measured = lambda p: (p.get("quant") or "").lower()
+    bare = lambda r: r.split("@")[0].lower()
     of_class = [p for p in profiles if p.get("gpu_class") == load["gpu_class"] and
                 sorted(p.get("requires") or []) == requires and
-                (not applies or sorted(p.get("applies_to") or []) == applies)]
+                (not applies or sorted(p.get("applies_to") or []) == applies) and
+                (not repo or not p.get("measured_repo") or bare(p["measured_repo"]) == bare(repo))]
     scope = quant.lower() if quant and any(measured(p) == quant.lower() for p in of_class) else ""
     changed = 0
     for p in profiles:
@@ -654,8 +658,9 @@ def main() -> int:
         template = args.create_from or "*"
         # The quantization the table was measured on (--quant, else its measured_on's): only that
         # quantization's profile takes it (merge_load).
-        quant = args.quant or quant_of({"measured_on": profile.get("load_measured_on") or
-                                        profile.get("measured_on", "")})
+        load_repo, load_quant = measured_of({"measured_on": profile.get("load_measured_on") or
+                                             profile.get("measured_on", "")})
+        quant = args.quant or load_quant
         if (args.create or args.create_from) and not any(
                 p.get("gpu_class") == profile["gpu_class"] and
                 sorted(p.get("requires") or []) == sorted(profile.get("requires") or []) and
@@ -665,12 +670,14 @@ def main() -> int:
                 for p in profiles):
             made = created_profile(args.model, profiles, registry.get("pairs", []), template,
                                    f"{args.target} {args.quant}".strip(), profile)
-            entry["profiles"] = profiles = put(profiles, with_measured(made, "", quant))
+            # Made from another's choices: it names no measurement of its own (quant,
+            # measured_repo); merge_load gives it the table as a profile that names none.
+            entry["profiles"] = profiles = put(profiles, made)
         if profile.get("load_partial"):
             print(f"warning: {args.published} is a partial load table (a concurrency spec-tune "
                   f"could not decide: {profile.get('load_measured_on', '')}); the profiles keep "
                   f"\"load_partial\": true", file=sys.stderr)
-        changed = merge_load(profiles, profile, args.fallback, quant)
+        changed = merge_load(profiles, profile, args.fallback, quant, load_repo)
         if changed == 0:
             raise SystemExit(f"{args.model}: no profile for {profile['gpu_class']} with requires "
                              f"{profile.get('requires') or []} measured on {quant or 'no named'} "

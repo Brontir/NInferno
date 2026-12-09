@@ -620,10 +620,25 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
     return out;
 }
 
+// The automatic context a start that attaches the drafters plans (`with`) and the one it would
+// plan without them (`without`); both 0 unless attaching them shrinks it.
+struct AttachContexts {
+    std::uint32_t with    = 0;
+    std::uint32_t without = 0;
+};
+
 bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInputs& at,
                  const ServeOptions& options, const std::string& label,
                  const product::PlannedSpeculation& planned,
-                 const product::SpeculationSubject* alone, std::string* note = nullptr);
+                 const product::SpeculationSubject* alone, std::string* note = nullptr,
+                 AttachContexts* contexts = nullptr);
+
+// The log line of AttachContexts (#1508): the drafter's memory costs the automatic context this
+// much, said where the start decides to attach it.
+std::string context_cost_line(const AttachContexts& c) {
+    return "drafters | automatic context " + std::to_string(c.with) + " with the drafter (" +
+           std::to_string(c.without) + " without)";
+}
 
 } // namespace
 
@@ -816,12 +831,18 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
                                          ? quants->rows[*quants->chosen].listing.weights
                                          : model.weights;
         try {
+            AttachContexts contexts;
             out.json["start_drafters"] =
                 options.with_drafters ||
                 (options.drafter_download != DrafterDownload::Off &&
                  attaches_at(facts, at_chosen, options, label, planned,
-                             planning.subjects ? planning.subjects->alone(label, weights)
-                                               : nullptr));
+                             planning.subjects ? planning.subjects->alone(label, weights) : nullptr,
+                             nullptr, &contexts));
+            if (contexts.with != 0) {
+                out.json["start_drafters_context"] = {{"with", contexts.with},
+                                                      {"without", contexts.without}};
+                out.text += context_cost_line(contexts) + "\n";
+            }
         } catch (const std::exception&) {} // not planned: the start says why (drafters | ...)
     }
     // The free memory now (another process may hold some): would the pick start right now?
@@ -876,19 +897,18 @@ namespace {
 bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInputs& at,
                  const ServeOptions& options, const std::string& label,
                  const product::PlannedSpeculation& planned,
-                 const product::SpeculationSubject* alone, std::string* note) {
+                 const product::SpeculationSubject* alone, std::string* note,
+                 AttachContexts* contexts) {
     // A drafter file given (--drafter) drafts in place of the model's own.
     if (at.subject == nullptr || !options.speculative.drafter.empty()) { return false; }
     const auto served_at = [&](const product::DryRunInputs& in,
                                const product::PlannedSpeculation& p) {
         const auto served = product::choose_at_weights(facts, in, pins_of(options), label);
-        return (served ? product::plan_at_choice(facts, in, *served, pins_of(options), p) : p)
-            .speculation;
+        return served ? product::plan_at_choice(facts, in, *served, pins_of(options), p) : p;
     };
-    const product::SpeculationReport with = served_at(at, planned);
-    std::optional<product::SpeculationReport> without;
-    if (alone != nullptr && !product::uses_attached_drafter(*at.subject, with)) {
-        // As the start without them plans: no separate drafter's weights beside the target.
+    const product::PlannedSpeculation with = served_at(at, planned);
+    // As the start without them plans: no separate drafter's weights beside the target.
+    const auto bare_plan = [&] {
         product::DryRunInputs bare  = at;
         bare.subject                = alone;
         bare.subject_of             = nullptr;
@@ -896,11 +916,27 @@ bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInp
         bare.proposal_drafter_bytes = 0; // a DFlash companion's share of the proposal head
         bare.drafter_state.reset();
         bare.drafter_geometry.reset();
-        without = served_at(bare, product::plan_model(facts, bare));
+        return served_at(bare, product::plan_model(facts, bare));
+    };
+    std::optional<product::PlannedSpeculation> without;
+    if (alone != nullptr && !product::uses_attached_drafter(*at.subject, with.speculation)) {
+        without = bare_plan();
     }
-    const bool attach =
-        product::start_attaches_drafters(*at.subject, with, without ? &*without : nullptr);
-    if (attach && note != nullptr) { *note = drafter_gain_note(with); }
+    const bool attach = product::start_attaches_drafters(*at.subject, with.speculation,
+                                                         without ? &without->speculation : nullptr);
+    if (attach && note != nullptr) { *note = drafter_gain_note(with.speculation); }
+    // What attaching costs an automatic context (#1508): the drafter's weights and state take
+    // memory the KV pool had, so the longest context the start plans may be shorter with it.
+    if (attach && contexts != nullptr && alone != nullptr && options.max_context == 0) {
+        if (!without) { without = bare_plan(); }
+        const auto* at_with    = with.plan.chosen();
+        const auto* at_without = without->plan.chosen();
+        if (at_with != nullptr && at_without != nullptr &&
+            at_without->rung.max_context > at_with->rung.max_context) {
+            *contexts = {.with    = at_with->rung.max_context,
+                         .without = at_without->rung.max_context};
+        }
+    }
     return attach;
 }
 
@@ -911,11 +947,13 @@ HubQuantChoice choice_of(const product::QuantRow& row, const product::QuantPlan&
                          const std::function<void(const std::string&)>& log) {
     HubQuantChoice out{.quant = row.listing.quant};
     const product::DryRunInputs at = product::inputs_for(planning.inputs, row.listing);
-    out.drafters                   = attaches_at(
+    AttachContexts contexts;
+    out.drafters = attaches_at(
         product::row_facts(facts, row), at, options, row.listing.quant, row.planned,
         planning.subjects ? planning.subjects->alone(row.listing.quant, row.listing.weights)
-                                            : nullptr,
-        &out.drafter_note);
+                          : nullptr,
+        &out.drafter_note, &contexts);
+    if (log && contexts.with != 0) { log(context_cost_line(contexts)); }
     // An automatic context with several streams: the launch keeps the own context it was chosen
     // for (as ninferno-ui's does), never a pool the streams silently share.
     if (options.max_context == 0 && options.max_concurrency > 1 && row.launch_context != 0) {
@@ -1140,11 +1178,14 @@ bool hub_start_attaches_drafters(const ServeOptions& options,
         Planning planning       = planning_of(options, model, device, gpu);
         planning.inputs.subject = planning.subject ? &*planning.subject : nullptr;
         const product::PlannedSpeculation planned = product::plan_model(model.facts, planning.inputs);
-        return attaches_at(model.facts, planning.inputs, options, model.quant, planned,
-                           planning.subjects
-                               ? planning.subjects->alone(quant_label_of(model), model.weights)
-                               : nullptr,
-                           note);
+        AttachContexts contexts;
+        const bool attach = attaches_at(
+            model.facts, planning.inputs, options, model.quant, planned,
+            planning.subjects ? planning.subjects->alone(quant_label_of(model), model.weights)
+                              : nullptr,
+            note, &contexts);
+        if (log && contexts.with != 0) { log(context_cost_line(contexts)); }
+        return attach;
     } catch (const std::exception& e) {
         if (log) { log(std::string("drafters | not planned before the download: ") + e.what()); }
         return false;

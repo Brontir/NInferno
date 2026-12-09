@@ -628,10 +628,11 @@ bool published_measured_here(const Json& published, std::string_view repo, std::
     }
     const auto measured_repo = published.value("measured_repo", std::string());
     if (!measured_repo.empty()) { return bare(measured_repo) == bare(repo); }
-    for (const auto& item : published.value("applies_to", Json::array())) {
-        if (item.is_string() && bare(item.get<std::string>()) == bare(repo)) { return true; }
-    }
-    return false;
+    // A profile that names no measured repository: its applies_to, when it names this one alone
+    // (a list of several says where it applies, not which was measured).
+    const auto applies = published.value("applies_to", Json::array());
+    return applies.size() == 1 && applies[0].is_string() &&
+           bare(applies[0].get<std::string>()) == bare(repo);
 }
 
 const Json* select_published(const Json& profiles, const GpuKey& gpu, std::string_view repo,
