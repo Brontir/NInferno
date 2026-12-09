@@ -419,7 +419,9 @@ The profile therefore bounds speculation under load, in its `load` table.
   otherwise, times each cell over two corpus passes, takes the fastest bound per load and reports
   a load whose lead is inside the passes' spread. Its depth never rises with load: per-load
   choices that do are noise, and the table takes the non-increasing bounds with the least summed
-  loss instead (DECISIONS 115).
+  loss instead. At an unclear load a bound inside the passes' spread costs nothing, so the table
+  keeps the depth of the load before rather than step down on noise, and among equal losses the
+  table with the fewest depth changes wins (DECISIONS 115, revised for #1521).
 - **Local tunes.** A maintainer's own tune runs only when named: `--spec-profile TUNE.json` (one
   left beside the artifact is not read, and a startup note says so). A tune that measured its own
   table with `--load` runs under it; one without is priced as above.

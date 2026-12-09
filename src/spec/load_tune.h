@@ -99,11 +99,15 @@ struct LoadCells {
 // tolerance, not a law. Then the choices are replaced by the non-increasing sequence of measured
 // bounds whose summed shortfall against each concurrency's fastest cell, beyond the tolerance, is
 // least (plain decode counted at its min_gain handicap: tok/s x (1 + min_gain)); among equal sums
-// the shallower sequence, compared from the lowest concurrency. `preferred` keeps the
-// per-concurrency choices the rule replaced (empty when they were already monotone).
+// the one that changes depth fewest times, then the shallower, compared from the lowest
+// concurrency. `preferred` keeps the per-concurrency choices the rule replaced (empty when they
+// were already monotone and none was unclear).
 // A concurrency whose fastest cell leads the next one (plain at its handicap) by no more than the
 // widest spread of passes among its cells is listed in `unclear`: its ranking is inside the
-// measured noise (never listed for one pass, whose noise is unknown).
+// measured noise (never listed for one pass, whose noise is unknown). There a cell within that
+// spread of the fastest costs nothing either, so the rule keeps the depth of the concurrency
+// before rather than step down on noise (#1521: an RTX 3060's Qwen3.5-9B tuned 2:3,5:2 on a C=8
+// tie, 367.8 against 369.6 tok/s, where its served mix ran depth 3 7 % faster than depth 2).
 // Throws std::invalid_argument unless 0 <= tolerance < 1 and min_gain >= 0.
 struct LoadDecision {
     std::vector<LoadChoice> choices; // ascending concurrency
