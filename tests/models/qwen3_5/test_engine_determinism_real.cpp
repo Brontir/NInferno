@@ -75,7 +75,7 @@
 // Engine runs with MaintainerOptions::debug_poison, --debug-poison, set to it).
 #include "ninferno/engine.h"
 #include "real_artifact.h"
-#include "runtime/engine/artifact_model_type.h"
+#include "runtime/engine/family_registry.h"
 
 #include <cuda_runtime_api.h>
 #include <nlohmann/json.hpp>
@@ -1446,21 +1446,23 @@ void phase_modes(Probe& probe, Report& report) {
 // any codec weigh what they are worth). Under exact every error is 0 (B: the invariant routes).
 // Under fast a call's width moves bytes by design (a call under 17 tokens takes the speed routes;
 // MMQ's stream-k follows the slice), so the contract is the fast mode's accuracy, per band of the
-// remainder r (kTailBands: 1-8 and 15-16, the calls the default run never makes; 17 and more, where
-// the two runs make the same calls, the control): the default run's mean error over the rows past
-// the base stays within kTailBodyRatio of its error over the rows before it plus kTailBodyFloor
-// (the rows past it are other text, so the ratio leaves room: Qwen3.5-9B 2.9x pooled on the RTX
-// 3060), and the cut run's error over those rows within kTailCutRatio of the default run's plus
-// kTailCutFloor (pooled: Qwen3.6-35B-A3B 0.97x, Qwen3.5-9B 0.69x). A remainder path that loses its
-// rows takes the probability of the confident tokens with it: remainder calls under 17 tokens that
-// skip their MoE (a sabotage run, 35B-A3B) raised the pooled cut error to 0.155 against a bound of
-// 0.102. The greedy chunks phase cannot hold fast to a gap bound: at a token where the model weighs
-// ending its turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B on the RTX
-// 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact, and a fast
-// scorer computes one side's own bytes, so it always takes that side (#1488). The tails phase
-// therefore scores every row of the remainder instead of one greedy trajectory. Only the Qwen 3.5
-// program (Qwen 3.5, Qwen4) honours the debug prefill cuts: on another family the phase is skipped.
-constexpr std::uint32_t kTailWidths[]     = {2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 33, 65};
+// remainder r (kTailBands: 1-8, 9-14 and 15-16, the calls the default run never makes; 17 and more,
+// where the two runs make the same calls, the control): the default run's mean error over the rows
+// past the base stays within kTailBodyRatio of its error over the rows before it plus
+// kTailBodyFloor (the rows past it are other text, so the ratio leaves room: Qwen3.5-9B 2.9x pooled
+// on the RTX 3060), and the cut run's error over those rows within kTailCutRatio of the default
+// run's plus kTailCutFloor (pooled: Qwen3.6-35B-A3B 0.97x, Qwen3.5-9B 0.69x). A remainder path that
+// loses its rows takes the probability of the confident tokens with it: remainder calls under 17
+// tokens that skip their MoE (a sabotage run, 35B-A3B) raised the pooled cut error to 0.155 against
+// a bound of 0.102. The greedy chunks phase cannot hold fast to a gap bound: at a token where the
+// model weighs ending its turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B
+// on the RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact,
+// and a fast scorer computes one side's own bytes, so it always takes that side (#1488). The tails
+// phase therefore scores every row of the remainder instead of one greedy trajectory. Only the
+// Qwen 3.5 program (Qwen 3.5, Qwen4) honours the debug prefill cuts: on another family the phase is
+// skipped.
+constexpr std::uint32_t kTailWidths[]     = {2,  3,  4,  5,  6,  7,  8,  9,  10, 11,
+                                             12, 13, 14, 15, 16, 17, 18, 33, 65};
 constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
 constexpr std::uint32_t kTailChunk        = 1024;
 constexpr double kTailBodyRatio           = 4.0;
@@ -1473,12 +1475,17 @@ struct TailBand {
     std::uint32_t lowest, highest; // the remainder call's rows r = w - 1
 };
 
-constexpr TailBand kTailBands[] = {{"1-8", 1, 8}, {"15-16", 15, 16}, {"17+", 17, 0xFFFFFFFFU}};
+// Every remainder of one row or more falls in a band, and a band holds at least
+// kTailBandMinTargets targets past the base, so a band's mean is not one sentence's noise.
+constexpr TailBand kTailBands[] = {
+    {"1-8", 1, 8}, {"9-14", 9, 14}, {"15-16", 15, 16}, {"17+", 17, 0xFFFFFFFFU}};
+constexpr std::size_t kTailBandMinTargets = 30;
 
 void phase_tails(Probe& probe, Report& report) {
-    // The Qwen 3.5 program's types (family_registry.cpp: Qwen 3.5 dense and MoE, Qwen4).
-    if (const std::string type = ninferno::runtime::artifact_model_type(probe.artifact);
-        !type.starts_with("qwen3_5") && !type.starts_with("qwen4")) {
+    // The Qwen 3.5 program's families (its loader in family_registry.cpp: Qwen 3.5 dense and MoE,
+    // Qwen4).
+    if (ninferno::runtime::family_loader(ninferno::runtime::artifact_model_type(probe.artifact)) !=
+        &ninferno::runtime::load_qwen3_5) {
         ninferno::test::skip_case("tails",
                                   "only the Qwen 3.5 program honours the debug prefill cuts");
         report.line({{"phase", "tails"}, {"result", "skipped: no debug prefill cuts here"}});
@@ -1577,24 +1584,25 @@ void phase_tails(Probe& probe, Report& report) {
             }
         }
     };
-    const auto band_of = [](const Case& c) -> const TailBand* {
+    const auto band_of = [](const Case& c) -> const TailBand& {
         for (const TailBand& band : kTailBands) {
-            if (c.width - 1 >= band.lowest && c.width - 1 <= band.highest) { return &band; }
+            if (c.width - 1 >= band.lowest && c.width - 1 <= band.highest) { return band; }
         }
-        return nullptr;
+        throw std::logic_error("tails: a remainder of " + std::to_string(c.width - 1) +
+                               " rows has no band");
     };
     // [band][run]
     std::map<std::string, std::map<std::string, Sums>> pooled;
     for (std::size_t i = 0; i < cases.size(); ++i) {
         const Case& c                                                  = cases[i];
-        const TailBand* band                                           = band_of(c);
+        const TailBand& band                                           = band_of(c);
         const std::pair<std::string, const std::vector<float>*> runs[] = {{"default", &whole[i]},
                                                                           {"cut", &cut[i]}};
         for (const auto& [name, got] : runs) {
             if (mode == ninferno::ActivationMode::Exact && name == "default") { continue; }
             Sums s;
             add(s, *got, exact[i], c);
-            if (band != nullptr) { add(pooled[band->name][name], *got, exact[i], c); }
+            add(pooled[band.name][name], *got, exact[i], c);
             const bool equal            = *got == exact[i];
             nlohmann::ordered_json line = {
                 {"phase", "tails"},
@@ -1621,17 +1629,20 @@ void phase_tails(Probe& probe, Report& report) {
         const double cut_tail = mean(split.tail, split.tail_n);
         const auto verdict    = [&](const std::string& check, double error, double baseline,
                                  double bound) {
-            const bool ok = error <= bound;
+            const bool enough = one.tail_n >= kTailBandMinTargets;
+            const bool ok     = enough && error <= bound;
             if (!ok) { ++report.bugs; }
             report.line({{"phase", "tails"},
                          {"check", check},
                          {"remainder_rows", band.name},
                          {"mean_error", error},
                          {"baseline", baseline},
+                         {"ratio", error / std::max(baseline, 1e-12)},
                          {"bound", bound},
                          {"tail_targets", one.tail_n},
-                         {"result", ok ? "within the fast mode's error"
-                                          : "BUG: remainder rows lose accuracy"}});
+                         {"result", !enough ? "BUG: too few targets in the band"
+                                       : ok    ? "within the fast mode's error"
+                                               : "BUG: remainder rows lose accuracy"}});
         };
         verdict("default: rows past the base against the rows before it", one_tail, one_body,
                 kTailBodyRatio * one_body + kTailBodyFloor);
