@@ -628,6 +628,9 @@ bool attaches_at(const product::PlanSourceFacts& facts, const product::DryRunInp
 } // namespace
 
 OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::uint64_t> weight_bytes) {
+    // The choice, its plan and the plan shown now lay out many rungs alike: one memo of their
+    // arenas (#1505).
+    const runtime::ScopedPlanWorkspaceMemo memo;
     runtime::PlanDeviceFacts device;
     spec::GpuKey gpu;
     // The CUDA error of a card that refused a context for another reason than memory (an exclusive

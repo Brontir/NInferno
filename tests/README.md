@@ -45,6 +45,8 @@ device is `host`, one whose rows reach the device's properties is `gpu`. A test 
 | `real` | Needs a model artifact, tokenizer fixtures or another input the checkout does not carry, and skips (77) without it. A real test that also runs the engine is `real` and `gpu`; a `real` test without `gpu` (a tokenizer or chat-template parity test) is in neither `-L host` nor `-L gpu`. |
 | `golden` | Compares against a committed golden: the decision fingerprint, selector, choice and plan goldens (including the MoE plan). |
 | `slow` | Over 60 s on one development GPU board. Add it to other labels: `ctest -L host -LE slow`. |
+| `accuracy` | The accuracy dial (`tools/bench/accuracy_dial.py`, #1482): KLD of the numerics knobs and the NIAH fixtures against `tests/data/accuracy_dial_baselines.json`. The merge gate is `ctest -L accuracy -LE nightly --no-tests=error` (an empty selection fails). |
+| `nightly` | Too long for a merge gate (the dial's nightly set); the nightly run takes it. |
 
 ```bash
 ctest --test-dir build -L host -N                         # list what runs without a GPU
@@ -100,6 +102,8 @@ Artifacts are `.ninferno` files converted from Hugging Face checkpoints
 
 | Variable | Used by | Meaning |
 |---|---|---|
+| `NINFERNO_TEST_ACCURACY_ARTIFACT` | `ninferno_accuracy_gate_real_test` | The artifact the accuracy merge gate measures (Qwen3.5-9B Q4_K_M on the Ada stand whose card has a cell); the test skips only while it is unset, and fails when the file is missing or has no cell for this card. |
+| `NINFERNO_TEST_ACCURACY_NIGHTLY_ARTIFACTS` | `ninferno_accuracy_nightly_real_test` | Artifacts of the nightly set, joined by the path separator (`:` on Linux; the 9B and Qwen3.6-35B-A3B UD-IQ2_XXS); each is judged, one failure fails the test. |
 | `NINFERNO_TEST_ARTIFACT` | `ninferno_qwen3_5_prefix_real_test`, `_score_real_test`, `_moe_real_test`, `_dflash_real_test`, `_dflash2_real_test`, `_dflash_prefill_real_test`, `_speculative_invariants_real_test`, `_determinism_real_test`, `_vision_workspace_real_test` | Artifact to run the real Engine against. |
 | `NINFERNO_TEST_ACTIVATIONS` | `_speculative_invariants_real_test` | `exact` (default), `fast` or `int8`: the activation mode of every engine the test builds, the scorer included. Only `exact` promises width invariance, so there a decisive log-probability gap fails. Under `fast` and `int8` (the ctest entry `..._fast` runs `fast`) a decisive gap is a WARN only: an NVFP4 projection takes A4 or A16 by call width (#440), and the scorer, at a third width, cannot tell which side a route favours. |
 | `NINFERNO_TEST_PROBE_TOKENS`, `NINFERNO_TEST_PROBE_AT` | `_speculative_invariants_real_test` | Ids (`96719,95826`): print the scorer's log-probability of each after the prompt and the plain reference's first `PROBE_AT` (default 1) tokens, then end without the cases. |

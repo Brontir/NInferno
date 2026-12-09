@@ -35,10 +35,10 @@ const char* build_git_commit() noexcept;
 namespace {
 
 // Read by the products, steering no decision: outputs (dumps, records, debug files), I/O modes,
-// credentials, update checks and where a tool finds its inputs (the desktop UI's access key,
-// catalog and updater, apps/ui). Every decision is an option. The <dump>_ROWS names are built at
-// run time from their dump's name (models/common/layer_dump.h).
-constexpr std::array<std::string_view, 26> kNonDecisionVariables{
+// credentials, update checks, self-checks and where a tool finds its inputs (the desktop UI's
+// access key, catalog and updater, apps/ui). Every decision is an option. The <dump>_ROWS names are
+// built at run time from their dump's name (models/common/layer_dump.h).
+constexpr std::array<std::string_view, 27> kNonDecisionVariables{
     "NINFERNO_DENSE_DUMP_ROWS",
     "NINFERNO_GEMMA4_DUMP_ROWS",
     "NINFERNO_QWEN_DUMP_ROWS",
@@ -65,6 +65,7 @@ constexpr std::array<std::string_view, 26> kNonDecisionVariables{
     "NINFERNO_HUB_REVISION_TTL",
     "NINFERNO_UPDATER",
     "NINFERNO_WARMUP_CACHE",
+    "NINFERNO_PLAN_MEMO_CHECK", // checks the plan's workspace memo, aborts on a difference
 };
 
 // The maintainer options' keys in the options section with their release values: one given
