@@ -162,10 +162,10 @@ struct RoundFacts {
 // generation of several cards needs a second lab card's registry pairs before it gets a row; until
 // then it has no estimate, and its cards keep the lab-measured profiles (as before the facts).
 // DECISIONS 53 had volta 0.179. Turing's one-card fit was 0.135 (RTX 2080 Ti, DECISIONS 53 0.099)
-// before the RTX 2070 SUPER came. The RTX 2080 Ti's and RTX 3060's two boards of one chip are one card each. The
-// rounds are the registry's after #156 (Gemma 4 assistants and DFlash drafters attached q8): their
-// q8 drafters' block passes are compute-bound enough that eta fell from 0.54 (Ada, BF16 drafters)
-// to 0.15.
+// before the RTX 2070 SUPER came. The RTX 2080 Ti's and RTX 3060's two boards of one chip are one
+// card each. The rounds are the registry's after #156 (Gemma 4 assistants and DFlash drafters
+// attached q8): their q8 drafters' block passes are compute-bound enough that eta fell from 0.54
+// (Ada, BF16 drafters) to 0.15.
 struct SmallTEta {
     std::string_view generation;
     double eta;
