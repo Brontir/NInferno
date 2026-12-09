@@ -2694,12 +2694,14 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         return out.by_worth && std::find(out.kv_not_decided.begin(), out.kv_not_decided.end(),
                                          kv) == out.kv_not_decided.end();
     };
-    // Set when the profile's own drafter holds no context at all (below): every drafter is
-    // eligible then, as the start's fit fallbacks serve one that fits.
+    // Set when the profile's own drafter holds no context at all (below): every other drafter is
+    // eligible then, as the start's fit fallbacks serve one that fits (never plain decode for it:
+    // speculation stays the default).
     bool any_drafter    = false;
     const auto eligible = [&](const Scored& s) {
         const bool chunk_ok   = out.chunk_by_speed || s.candidate.chunk == default_chunk;
-        const bool drafter_ok = any_drafter || s.candidate.drafter == default_drafter ||
+        const bool drafter_ok = (any_drafter && s.candidate.drafter != 0) ||
+                                s.candidate.drafter == default_drafter ||
                                 (out.drafter_by_worth && weighable(s.candidate.drafter));
         return chunk_ok && drafter_ok &&
                (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv) &&
@@ -2757,7 +2759,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     // The profile's own drafter holds no context (a measured DFlash2 profile whose drafter leaves
     // too little memory for the asked streams, #1508) and the worth does not weigh the drafters:
     // the choice is not left without a candidate; it takes the best that holds one.
-    if (!chosen && !pins.drafter && !out.drafter_by_worth) {
+    if (!chosen && !pins.drafter && !out.drafter_by_worth && default_drafter != 0) {
         any_drafter = true;
         settle();
     }
