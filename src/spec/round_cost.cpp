@@ -366,13 +366,6 @@ double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t strea
     return plain_pass(facts.target, kappa, streams, generation);
 }
 
-std::optional<double> prefill_token_cost(const RoundFacts& facts, double kappa,
-                                         std::int32_t chunk) {
-    const double step = plain_step_cost(facts, kappa, 1);
-    if (chunk < 1 || !(step > 0)) { return std::nullopt; }
-    return pass_cost(facts.target, chunk, kappa) / double(chunk) / step;
-}
-
 std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& config, double kappa,
                                 double speedup, std::int32_t streams, const ProposalRows& head_rows,
                                 double launch_bytes, const RoundLaunches& launches, bool mma_tiles,

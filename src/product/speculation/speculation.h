@@ -355,10 +355,6 @@ pool_head_gain(const spec::Profile& priced, const ServedSpeculation& head, std::
 // 1 at one stream); nullopt where nobody priced it.
 [[nodiscard]] std::optional<double> plain_step_price(const spec::Profile& priced,
                                                      std::uint32_t streams);
-// One prompt token's prefill at a chunk of `chunk` tokens in one-request plain steps
-// (Profile::prefill_token_scale, #1531); nullopt where nobody priced that chunk.
-[[nodiscard]] std::optional<double> prefill_token_price(const spec::Profile& priced,
-                                                        std::uint32_t chunk);
 
 // A served drafter's price over the loads a server of `concurrency` streams runs (#1412,
 // DECISIONS 117): the pool rule's price (pool_head_price over pool_loads, DECISIONS 73's mix) with
@@ -412,13 +408,15 @@ struct PoolDecision {
 // again as the head, as before #1327).
 [[nodiscard]] std::optional<spec::Mode> pool_running_mode(const ServedSpeculation& served);
 
+// `prefill`: a prompt token's price at a prefill chunk in one-request plain steps (#1531,
+// prefill_token_price_of), passed to pool_head_price for the head and the running drafter alike.
 [[nodiscard]] PoolDecision
 pool_rule(const SpeculationSubject& subject, bool per_request, std::uint32_t with_drafter,
           std::uint32_t concurrency, const std::function<PoolSize()>& plain_pool,
           const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
           std::optional<spec::Mode> running    = std::nullopt,
           const ServedSpeculation* drafted     = nullptr,
-          std::optional<PoolSize> drafted_pool = std::nullopt);
+          std::optional<PoolSize> drafted_pool = std::nullopt, const StreamPrice& prefill = {});
 
 // The profile served_shallower serves: every choice `config` one draft shallower, with the drafter
 // the profile runs `config`'s mode with and the floor shallower_floor finds from `floor` (measured

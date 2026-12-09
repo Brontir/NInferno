@@ -228,12 +228,6 @@ struct Profile {
     // joint_scale on the same rates. The pool rule (product::pool_rule) weighs a pool of fewer
     // streams by it. Not written to a profile file; empty where nobody priced it.
     std::map<std::int32_t, double> plain_step_scale;
-    // One prompt token's prefill at a chunk of that many tokens, in one-request plain decode steps
-    // (spec::prefill_token_cost, #1531), priced with plain_step_scale on the same rates at the
-    // chunks kPrefillPricedChunks lists. The pool rule weighs a pool's prefill chunk by it (a
-    // survival rung prefills in chunks of 128 where plain decode's rung takes 1024). Not written to
-    // a profile file; empty where nobody priced it.
-    std::map<std::int32_t, double> prefill_token_scale;
     // The longest prompt its choices speculate on (SpeculativeOptions::context_limit), measured
     // where rounds stop paying at long context. 0: every length.
     std::uint32_t context_limit = 0;

@@ -523,6 +523,25 @@ bool a8_input(QType q) noexcept {
 
 } // namespace
 
+std::function<std::optional<double>(std::uint32_t chunk)>
+prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+                       const spec::GpuKey& gpu) {
+    choice::ModelFacts model = choice_model_of(facts);
+    with_moe_routes(model, facts, device);
+    with_prefill_routes(model, device);
+    return [model = std::move(model), card = choice_card_of(gpu),
+            quant = quant_option_of(facts)](std::uint32_t chunk) -> std::optional<double> {
+        if (chunk == 0) { return std::nullopt; }
+        choice::Candidate plain;
+        plain.chunk                = chunk;
+        const std::uint32_t prompt = choice::kRequestPrompt;
+        const choice::Speed speed  = choice::speed_of(model, card, quant, plain, 1,
+                                                      prompt + choice::kRequestAnswer / 2.0, prompt);
+        if (!(speed.prefill > 0) || !(speed.decode_per_stream > 0)) { return std::nullopt; }
+        return speed.decode_per_stream / speed.prefill;
+    };
+}
+
 choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::string& asked) {
     const std::string label = asked.empty() ? facts.shape.quant_label : asked;
     choice::QuantOption quant;

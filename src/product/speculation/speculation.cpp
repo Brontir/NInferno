@@ -977,7 +977,7 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
                        const std::function<PoolSize()>& plain_pool,
                        const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
                        std::optional<spec::Mode> running, const ServedSpeculation* drafted,
-                       std::optional<PoolSize> drafted_pool) {
+                       std::optional<PoolSize> drafted_pool, const StreamPrice& prefill) {
     PoolDecision out;
     if (with_drafter == 0 || with_drafter >= concurrency) { return out; }
     const PoolSize plain = plain_pool();
@@ -1001,8 +1001,7 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
             const HeadPrice price = pool_head_price(
                 concurrency, *pool, plain,
                 [&](std::uint32_t streams) { return pool_head_gain(priced, *head, streams); },
-                [&](std::uint32_t streams) { return plain_step_price(priced, streams); },
-                [&](std::uint32_t chunk) { return prefill_token_price(priced, chunk); });
+                [&](std::uint32_t streams) { return plain_step_price(priced, streams); }, prefill);
             out.head_price = price.over_plain;
             out.priced     = "the MTP head";
             out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
@@ -1030,8 +1029,7 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         HeadPrice price              = pool_head_price(
             concurrency, *drafted_pool, plain,
             [&](std::uint32_t streams) { return pool_head_gain(by_mode, *drafted, streams); },
-            [&](std::uint32_t streams) { return plain_step_price(by_mode, streams); },
-            [&](std::uint32_t chunk) { return prefill_token_price(by_mode, chunk); });
+            [&](std::uint32_t streams) { return plain_step_price(by_mode, streams); }, prefill);
         // The four fifths are the MTP head's literal (basis Unknown, DECISIONS 80): an unpriced
         // drafter of another mode gives way, as it did before any drafter was priced (Opus on
         // #1341: a built-in DFlash's table is a literal, never a price).
@@ -1234,12 +1232,6 @@ std::optional<double> plain_step_price(const spec::Profile& priced, std::uint32_
     if (streams == 1) { return 1.0; }
     const auto found = priced.plain_step_scale.find(static_cast<std::int32_t>(streams));
     if (found == priced.plain_step_scale.end()) { return std::nullopt; }
-    return found->second;
-}
-
-std::optional<double> prefill_token_price(const spec::Profile& priced, std::uint32_t chunk) {
-    const auto found = priced.prefill_token_scale.find(static_cast<std::int32_t>(chunk));
-    if (found == priced.prefill_token_scale.end()) { return std::nullopt; }
     return found->second;
 }
 

@@ -5,6 +5,7 @@
 #include "core/hub_revision.h"
 #include "core/device_class.h"
 #include "product/choice/choice.h"
+#include "product/plan/plan_choice.h"
 #include "product/plan/plan_quants.h"
 #include "product/speculative_options.h"
 #include "runtime/engine/kv_capacity.h"
@@ -642,7 +643,8 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                         if (!head_plan->fits) { return std::nullopt; }
                         return pool_size_of(*head_plan, options);
                     },
-                    pool_running_mode(*served), &*served, pool_size_of(out.plan, options));
+                    pool_running_mode(*served), &*served, pool_size_of(out.plan, options),
+                    prefill_token_price_of(facts, device, gpu_key_of(device)));
                 if (pool.keep == PoolKeep::Head) {
                     for (auto& s : r.fallbacks) { s.served = false; }
                     served = pool.head;

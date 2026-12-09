@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,6 +46,14 @@ void with_moe_routes(choice::ModelFacts& model, const PlanSourceFacts& facts,
 // that does not link the Ops: ninferno-ui) or the device has no compute capability: the prefill
 // then prices the kernels its tile laws assume.
 void with_prefill_routes(choice::ModelFacts& model, const runtime::PlanDeviceFacts& device);
+// A prompt token prefilled in chunks of a given size, in one request's plain decode steps, as the
+// configuration choice prices both on `device` (#1531): its prefill rate at DECISIONS 73's short
+// prompt and that chunk, against its plain decode rate at one stream. The pool rule weighs each
+// pool's prefill chunk by it (a survival rung's 128 against plain decode's 1024). nullopt where
+// the choice prices neither (no rate).
+[[nodiscard]] std::function<std::optional<double>(std::uint32_t chunk)>
+prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+                       const spec::GpuKey& gpu);
 
 // The drafter axis: beside plain decode, one option per speculation
 // mode the subject's profile chose or measured and its Engine runs. A profile with measurements

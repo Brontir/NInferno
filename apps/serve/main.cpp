@@ -267,15 +267,11 @@ int main(int argc, char** argv) {
                 }
                 std::printf("\n");
             }
-            // The plain step's price by streams and a prompt token's by prefill chunk, in
-            // one-request plain steps (what the pool rule weighs pools by, #1531).
+            // The plain step's price by streams, in one-request plain steps (what the pool rule
+            // weighs a pool's turns by).
             std::printf("plain_step");
             for (const auto& [streams, scale] : p.plain_step_scale) {
                 std::printf(" %d:%.3f", streams, scale);
-            }
-            std::printf("\nprefill_token");
-            for (const auto& [chunk, scale] : p.prefill_token_scale) {
-                std::printf(" %d:%.4f", chunk, scale);
             }
             std::printf("\n");
             return 0;

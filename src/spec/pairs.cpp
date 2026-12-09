@@ -279,7 +279,6 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
                  const ProposalRows* head_rows) {
     p.joint_scale.clear();
     p.plain_step_scale.clear();
-    p.prefill_token_scale.clear();
     if (!lab.known()) { return; }
     // A plain step of C streams over one stream's, on the same rates: the weights read once, the
     // rows' compute C times, and the launches of a plain step (its kernels pooled over the tune's
@@ -298,11 +297,6 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const
     for (std::int32_t streams = 2; one_step > 0 && streams <= kPricedStreams; ++streams) {
         p.plain_step_scale[streams] =
             (plain_step_cost(facts, lab.kappa(), streams, lab.generation) + step_launch) / one_step;
-    }
-    for (const std::int32_t chunk : kPrefillPricedChunks) {
-        if (const auto cost = prefill_token_cost(facts, lab.kappa(), chunk)) {
-            p.prefill_token_scale[chunk] = *cost;
-        }
     }
     std::vector<SpecConfig> configs;
     std::set<std::string> seen;
@@ -374,7 +368,6 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
     if (!pair.round_facts) {
         p.joint_scale.clear();
         p.plain_step_scale.clear();
-        p.prefill_token_scale.clear();
         return;
     }
     price_joint(p, *pair.round_facts, pair.tune, lab, head_rows);
@@ -1160,7 +1153,6 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
         // would bound nothing; no scales left from an earlier price).
         profile.joint_scale.clear();
         profile.plain_step_scale.clear();
-        profile.prefill_token_scale.clear();
         set_unpriced_load(profile);
         return;
     }
@@ -1168,7 +1160,6 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.load             = facts_load(runnable); // before its scales move out
     profile.joint_scale      = std::move(runnable.joint_scale);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
-    profile.prefill_token_scale = std::move(runnable.prefill_token_scale);
     profile.load_basis       = "facts";
 }
 

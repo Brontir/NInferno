@@ -2,6 +2,7 @@
 #include "serve/auto_pool.h"
 
 #include "product/media_acquire/acquire.h"
+#include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
 #include "spec/gpu_identity.h"
@@ -663,6 +664,17 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         }
     };
 
+    // A prompt token's prefill by chunk, in one request's plain decode steps, as the plan prices it
+    // (#1531): the pool rule weighs each pool's prefill chunk by it. None where the artifact's
+    // facts or the card cannot be read (the rule then weighs the answers alone, as before).
+    const product::StreamPrice prefill_price = [&]() -> product::StreamPrice {
+        try {
+            return product::prefill_token_price_of(
+                product::plan_facts_of_artifact(options_.artifact_path),
+                product::plan_device_of_cuda(options_.device, false),
+                spec::gpu_identity(options_.device).key);
+        } catch (const std::exception&) { return {}; }
+    }();
     // What the pool rule weighed for the drafter served (set where it ran), for the start log.
     struct Weighed {
         PoolOutcome outcome;
@@ -743,7 +755,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                     served.engine.load = served_speculation_->engine.load;
                     return fit->pool;
                 },
-                product::pool_running_mode(w.drafted), &w.drafted, drafter.pool);
+                product::pool_running_mode(w.drafted), &w.drafted, drafter.pool, prefill_price);
         };
         // Each configuration the rule weighs is planned, not built: its plan before the warm-up,
         // nullopt where nothing fits.
@@ -886,7 +898,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                     [](product::ServedSpeculation&) -> std::optional<product::PoolSize> {
                         return std::nullopt;
                     },
-                    product::pool_running_mode(weighed->drafted), &weighed->drafted, built.pool);
+                    product::pool_running_mode(weighed->drafted), &weighed->drafted, built.pool,
+                    prefill_price);
                 lost_again = repriced->keep == product::PoolKeep::Plain;
             }
         }
