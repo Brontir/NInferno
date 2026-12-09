@@ -548,15 +548,14 @@ choice::Candidate candidate_storages_of(const PlanSourceFacts& facts,
                                         const ninferno::EngineOptions& options,
                                         int compute_capability) {
     choice::Candidate c;
-    c.activations = options.activations;
-    c.ring        = options.sliding_kv_cache;
-    const auto family =
-        runtime::plan_family_storage(facts.model.model_type, compute_capability);
-    c.kv    = options.kv_cache_automatic && family ? family->kv : options.kv_cache;
-    c.state = !options.recurrent_state_automatic ? options.recurrent_state
-              : options.activations == ActivationMode::Exact || !family
-                  ? RecurrentStateStorage::FP32
-                  : family->recurrent;
+    c.activations     = options.activations;
+    c.ring            = options.sliding_kv_cache;
+    const auto family = runtime::plan_family_storage(facts.model.model_type, compute_capability);
+    c.kv              = options.kv_cache_automatic && family ? family->kv : options.kv_cache;
+    c.state           = !options.recurrent_state_automatic ? options.recurrent_state
+                        : options.activations == ActivationMode::Exact || !family
+                            ? RecurrentStateStorage::FP32
+                            : family->recurrent;
     return c;
 }
 
