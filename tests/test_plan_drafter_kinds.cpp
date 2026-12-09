@@ -556,6 +556,39 @@ void test_measured_class_profile_over_sibling() {
     }
 }
 
+// An artifact that carries every drafter its card's own profile needs (converted with them built
+// in) serves that profile and names no profile of another key as missing a drafter: the note
+// and the served profile come from one chain (#1508: the RTX 5070 Ti's UD-IQ3_XXS start logged
+// "gb206 needs the drafter(s) ," with an empty list).
+void test_no_missing_drafter_named_where_all_are_built_in() {
+    using namespace measured_class;
+
+    struct Case {
+        const char* board;
+        const char* quant;
+    };
+
+    for (const Case& c : {Case{"5070 Ti", "UD-IQ3_XXS"}, Case{"5070 Ti", "UD-IQ4_XS"},
+                          Case{"4090", "UD-Q4_K_XL"}, Case{"3090", "UD-Q4_K_XL"}}) {
+        const spec::GpuKey gpu = key_of(c.board);
+        const auto* own        = own_measured("qwen3.8-27b", gpu, kRepo, c.quant);
+        if (own == nullptr) { continue; }
+        const std::string what            = std::string(c.board) + " " + c.quant;
+        const spec::ResolvedSpeculation r = spec::resolve_planned_speculation(
+            std::nullopt, spec::Registry::builtin().by_id("qwen3.8-27b"),
+            {"text", "mtp", "dflash2"}, gpu, kRepo, "", c.quant, "qwen3_5",
+            kRepo + "@" + kQwen27bCommit);
+        const std::string expected = spec::profile_from_published(*own).overall.config.label();
+        check(r.profile.overall.config.label() == expected,
+              what + ": the own profile " + expected + " serves (" +
+                  r.profile.overall.config.label() + " from " + r.source + ")");
+        for (const auto& note : r.notes) {
+            check(note.find("needs the drafter(s)") == std::string::npos,
+                  what + ": no drafter named missing: " + note);
+        }
+    }
+}
+
 // --drafter-download off: no drafter of a repository of its own is planned, neither the GGUF's
 // DFlash2 drafter nor the checkpoint's companion, so neither its weights nor its speculation are
 // counted; the model's own MTP layers still are. A quantization converted here with its drafters
@@ -1132,6 +1165,7 @@ int main() {
     test_named_and_fine_tune_provenance();
     test_drafter_downloads_off();
     test_measured_class_profile_over_sibling();
+    test_no_missing_drafter_named_where_all_are_built_in();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

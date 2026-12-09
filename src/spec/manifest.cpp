@@ -844,15 +844,26 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
         chosen != nullptr ? chosen : select_published(entry.profiles, gpu, {}, &available, quant);
     // The profile the same chain gives with every drafter of the model: one that needs a
     // separate drafter not attached here is named, never a missing profile (#1459, #1462).
-    const auto* measured = select_published(entry.profiles, gpu, {}, nullptr, quant);
+    // The same chain as `published` (own class on these weights first): a profile of another key
+    // never named as missing a drafter (an empty list: "gb206 needs the drafter(s) ,", #1508).
+    const std::vector<std::string> every{"mtp", "dflash", "dflash2"};
+    const auto* measured =
+        repo.empty()
+            ? nullptr
+            : own_class_published(entry.profiles, gpu, served_repo(repo, nullptr), every, quant);
+    if (measured == nullptr) {
+        measured = select_published(entry.profiles, gpu, {}, nullptr, quant);
+    }
+    std::string missing;
     if (measured != nullptr && measured != published) {
-        std::string missing;
         for (const auto& need : measured->value("requires", Json::array())) {
             if (need.is_string() && std::find(available.begin(), available.end(),
                                               need.get<std::string>()) == available.end()) {
                 missing += (missing.empty() ? "" : ", ") + need.get<std::string>();
             }
         }
+    }
+    if (!missing.empty()) {
         out.notes.push_back("registry " + entry.id + "'s profile for " +
                             measured->value("gpu_class", std::string()) + " needs the drafter(s) " +
                             missing +
