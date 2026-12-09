@@ -374,6 +374,9 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["concurrent_prefill"]        = flag(o.concurrent_prefill);
     out["prefill_chunk"]             = number(o.prefill_chunk);
     out["prefill_chunk_automatic"]   = flag(o.prefill_chunk_automatic);
+    // Only where false (the choice's chunk): the fingerprints of every other start stay as they
+    // were.
+    if (!o.prefill_chunk_widens) { out["prefill_chunk_widens"] = flag(o.prefill_chunk_widens); }
     out["kv_lease_window"]           = number(o.kv_lease_window);
     out["kv_cache"]                  = std::string(kv_cache_storage_name(o.kv_cache));
     out["kv_cache_automatic"]        = flag(o.kv_cache_automatic);

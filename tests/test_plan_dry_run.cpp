@@ -364,6 +364,111 @@ void test_seams() {
         const rt::DryRunPlan d = rt::dry_run_plan(make(15 * kGiB), device, o);
         check(d.planned && d.axes.round_tokens == 4, "MTP with an explicit copy window plans");
     }
+    // #1483: an MoE at one stream starts at its widest automatic chunk (each of 256 experts takes
+    // 128 tokens of 4096 at 8 a token) and serves it where the memory has room after the context;
+    // at two streams, with --prefill-chunk, or a dense model, the top keeps the configured 1024.
+    {
+        rt::PlanModelFacts moe = moe35b(10 * kGiB);
+        moe.experts            = 256;
+        moe.experts_used       = 8;
+        const auto top_chunk   = [&](const rt::PlanModelFacts& m, const EngineOptions& o) {
+            const rt::DryRunPlan d = rt::dry_run_plan(m, device, o);
+            check(d.planned && !d.ladder.empty(), "the widest-chunk cases plan");
+            return d.ladder.empty() ? 0U : d.ladder.front().rung.prefill_chunk;
+        };
+        const rt::DryRunPlan wide = rt::dry_run_plan(moe, device, serve_like(32768, 1));
+        check(wide.planned && wide.axes.widest_chunk == 4096 && !wide.ladder.empty() &&
+                  wide.ladder.front().rung.prefill_chunk == 4096,
+              "an MoE at one stream starts at 4096");
+        check(wide.fits && wide.ladder[wide.rung].rung.prefill_chunk == 4096 &&
+                  wide.ladder[wide.rung].rung.max_context == 32768,
+              "a 24 GB card serves the asked context at 4096");
+        check(top_chunk(moe, serve_like(32768, 2)) == 1024, "two streams keep 1024");
+        EngineOptions pinned           = serve_like(32768, 1);
+        pinned.prefill_chunk_automatic = false;
+        check(top_chunk(moe, pinned) == 1024, "an explicit chunk is kept");
+        check(top_chunk(qwen27b(15 * kGiB), serve_like(32768, 1)) == 1024,
+              "a dense model keeps 1024");
+        // Nemotron-H (128 experts, 6 a token: 4096 by the shares) has not been started wide yet:
+        // its configured chunk stays the top (plan_family_widens).
+        rt::PlanModelFacts nemotron = nemotron30b(10 * kGiB);
+        nemotron.experts            = 128;
+        nemotron.experts_used       = 6;
+        check(rt::plan_widest_chunk(128, 6) == 4096 &&
+                  top_chunk(nemotron, serve_like(32768, 1)) == 1024 &&
+                  !rt::plan_family_widens("inkling2_text") &&
+                  rt::plan_family_widens("qwen3_5_moe_text") &&
+                  rt::plan_family_widens("gemma4_text"),
+              "Nemotron-H and Inkling 2 keep their configured chunk until started wide");
+        // A dense model's configured 512 is not widened to 1024.
+        EngineOptions narrow = serve_like(32768, 1);
+        narrow.prefill_chunk = 512;
+        check(top_chunk(qwen27b(15 * kGiB), narrow) == 512, "a dense model keeps a 512 chunk");
+    }
+}
+
+// #1483: the configuration choice's chunk through the dry run of the choice (plan_at_choice, as
+// ninferno-serve --plan, the hub's and the UI's plans read it). Where the choice decided the chunk
+// (chunk_by_speed: an MoE on Ada, the generation its shares were measured on) the top rung is that
+// chunk, never the ladder's wider automatic one; where the default chunk stood (Ampere) the top
+// still widens to the MoE's 4096.
+void test_choice_chunk() {
+    struct Board {
+        const char* name;
+        std::uint32_t pci;
+        int cc, sms;
+        bool decides;
+    };
+
+    for (const Board& board :
+         {Board{"RTX 4090", 0x2684, 89, 128, true}, Board{"RTX 3090", 0x2204, 86, 82, false}}) {
+        rt::PlanDeviceFacts device = card(24, board.cc);
+        device.pci_device_id       = board.pci;
+        device.sms                 = board.sms;
+        pr::PlanSourceFacts facts;
+        facts.model                      = moe35b(9 * kGiB);
+        facts.model.experts              = 256;
+        facts.model.experts_used         = 8;
+        facts.shape.experts              = 256;
+        facts.shape.experts_per_token    = 8;
+        facts.shape.routed_expert_params = 32e9;
+        const pr::LaunchPlanOptions o    = pr::launch_options(
+            {.max_context = 32768, .max_concurrency = 1, .spec = "none", .activations = "exact"});
+        pr::DryRunInputs inputs;
+        inputs.device           = device;
+        inputs.gpu              = pr::gpu_key_of(device);
+        inputs.options          = o.options;
+        inputs.ask              = o.ask;
+        inputs.pins.activations = true;
+        const std::string what  = std::string(board.name) + ": ";
+        const auto served       = pr::choose_at_weights(facts, inputs, inputs.pins);
+        check(served && served->choice.chosen, what + "the MoE is chosen for");
+        if (!served || !served->choice.chosen) { continue; }
+        const pr::StartAxes axes = pr::start_axes(*served, inputs.pins);
+        check(axes.chunk.has_value() && axes.chunk_by_speed == served->choice.chunk_by_speed &&
+                  served->choice.chunk_by_speed == board.decides,
+              what + "the choice decides the chunk only where its shares were measured");
+        const pr::PlannedSpeculation planned =
+            pr::plan_at_choice(facts, inputs, *served, inputs.pins, pr::plan_model(facts, inputs));
+        const rt::DryRunPlan& plan = planned.plan;
+        check(plan.planned && !plan.ladder.empty(), what + "the choice's dry run plans");
+        if (!plan.planned || plan.ladder.empty()) { continue; }
+        const std::uint32_t top = plan.ladder.front().rung.prefill_chunk;
+        if (board.decides) {
+            check(top == *axes.chunk && plan.axes.widest_chunk == 0,
+                  what + "the choice's chunk " + std::to_string(*axes.chunk) +
+                      " is the top, not widened (top " + std::to_string(top) + ")");
+        } else {
+            check(top == 4096 && plan.axes.widest_chunk == 4096,
+                  what + "a default chunk that stood still widens to 4096 (top " +
+                      std::to_string(top) + ")");
+        }
+        // The start's options are the dry run's: apply_start_axes sets the same flag.
+        EngineOptions start = inputs.options;
+        pr::apply_start_axes(start, axes);
+        check(start.prefill_chunk == *axes.chunk && start.prefill_chunk_widens == !board.decides,
+              what + "a start widens exactly where the dry run does");
+    }
 }
 
 // Every family the Engine serves (family_registry.cpp) has its storages in the one table the dry
@@ -387,6 +492,15 @@ void test_family_table() {
         }
     }
     check(!rt::plan_family_storage("llama", 89).has_value(), "no family for llama");
+    // The families kept at their configured chunk (#1483) are named as the registry names them: a
+    // renamed family would otherwise widen again unchecked.
+    for (const std::string_view name : rt::kPlanUnwidenedFamilies) {
+        const auto all = rt::families();
+        check(std::any_of(all.begin(), all.end(),
+                          [&](const rt::FamilyEntry& f) { return f.model_type == name; }) &&
+                  !rt::plan_family_widens(name),
+              std::string(name) + " is a registered family kept at its configured chunk");
+    }
 }
 
 // ninferno-ui's launch options are ninferno-serve's for the same flags.
@@ -3104,6 +3218,7 @@ int main() {
     }
     test_host_tier_spec();
     test_seams();
+    test_choice_chunk();
     test_family_table();
     test_launch_options_match_serve();
     test_device_facts();

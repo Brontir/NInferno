@@ -49,6 +49,7 @@
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/planning/workspace_plan.h"
 #include "models/qwen3_5/program/qwen3_5_execution.h"
+#include "runtime/engine/family_experts.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/weight_input.h"
@@ -1273,6 +1274,9 @@ void run(const Case& k) {
     // facts as --plan reads them, the dry run's rung at the case's options and context.
     const art::Directory directory = DirectoryOf(config, k.layout).build(kProposalRows);
     rt::PlanModelFacts facts       = product::plan_facts_of_directory(directory, k.name).model;
+    // The experts a start reports (FamilyLoad, family_experts.h) are the dry run's (#1483).
+    check(rt::expert_facts(config) == rt::ExpertFacts{facts.experts, facts.experts_used},
+          k.name + ": the start's routed experts are the dry run's");
     check(facts.offline_bytes && facts.artifact_directory != nullptr,
           k.name + ": the artifact's facts lay out its state and keep its directory (" +
               facts.offline_reason + ")");

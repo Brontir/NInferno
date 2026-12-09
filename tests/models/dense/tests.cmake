@@ -9,10 +9,10 @@ set_tests_properties(ninferno_dense_session_real_test PROPERTIES SKIP_RETURN_COD
 # described model, to the byte, on substituted RTX 5090, 4070 Ti and 4060 Ti boards; the declines
 # keep the formula and say why. No GPU, no files (NINFERNO_PLAN_WORKSPACE_ARTIFACTS adds real
 # artifact files).
-ninferno_add_test(ninferno_decoder_plan_workspace_test LABELS host
+ninferno_add_test(ninferno_decoder_plan_workspace_test LABELS host NEEDS_SOURCE_DIR
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_plan_workspace.cpp"
   LIBRARIES ninferno_product_plan ninferno_engine ninferno_model_runtime ninferno_inkling2
-    ninferno_core ninferno::json)
+    ninferno_gemma4 ninferno_core ninferno::json)
 target_include_directories(ninferno_decoder_plan_workspace_test PRIVATE
   ${PROJECT_SOURCE_DIR}/src)
 # With every CUDA device hidden, as the W4 plan tests run: a device read the substitute does not

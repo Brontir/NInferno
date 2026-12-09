@@ -945,11 +945,12 @@ DryRunInputs inputs_at_choice(const DryRunInputs& inputs, const ServedChoice& se
                               const ChoicePins& pins) {
     const StartAxes axes = start_axes(served, pins);
     DryRunInputs out     = inputs;
-    apply_start_axes(out.options, StartAxes{.kv          = axes.kv,
-                                            .ring        = axes.ring,
-                                            .state       = axes.state,
-                                            .activations = axes.activations,
-                                            .chunk       = axes.chunk});
+    apply_start_axes(out.options, StartAxes{.kv             = axes.kv,
+                                            .ring           = axes.ring,
+                                            .state          = axes.state,
+                                            .activations    = axes.activations,
+                                            .chunk          = axes.chunk,
+                                            .chunk_by_speed = axes.chunk_by_speed});
     return out;
 }
 
@@ -970,7 +971,8 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
         (axes.state && *axes.state != planned.plan.recurrent) ||
         (axes.ring && *axes.ring != was.sliding_kv_cache) ||
         (axes.activations && *axes.activations != was.activations) ||
-        (axes.chunk && *axes.chunk != was.prefill_chunk);
+        (axes.chunk && (*axes.chunk != was.prefill_chunk ||
+                        inputs.options.prefill_chunk_widens != was.prefill_chunk_widens));
     if (!inputs.ask.automatic || inputs.subject == nullptr) {
         return storages_differ ? plan_model(facts, inputs) : planned;
     }
@@ -1025,7 +1027,10 @@ StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins) {
     if (!pins.activations) { out.activations = s.candidate.activations; }
     if (!pins.state && has(choice::Axis::State)) { out.state = s.candidate.state; }
     if (!pins.ring && has(choice::Axis::Ring)) { out.ring = s.candidate.ring; }
-    if (!pins.chunk) { out.chunk = s.candidate.chunk; }
+    if (!pins.chunk) {
+        out.chunk          = s.candidate.chunk;
+        out.chunk_by_speed = served.choice.chunk_by_speed;
+    }
     if (!served.drafters.empty()) {
         out.drafter = s.candidate.drafter == 0 ? spec::Mode::None
                                                : served.drafters[s.candidate.drafter - 1].menu.mode;
@@ -1044,7 +1049,13 @@ void apply_start_axes(EngineOptions& options, const StartAxes& axes) {
         options.recurrent_state_automatic = false;
     }
     if (axes.ring) { options.sliding_kv_cache = *axes.ring; }
-    if (axes.chunk) { options.prefill_chunk = *axes.chunk; } // the widest; still automatic
+    // The choice's chunk is the widest (still automatic: it may narrow). Where the choice decided
+    // it, no wider automatic rung takes its place (#1483), at a start and in every dry run of the
+    // choice alike; a default chunk that stood still widens.
+    if (axes.chunk) {
+        options.prefill_chunk        = *axes.chunk;
+        options.prefill_chunk_widens = !axes.chunk_by_speed;
+    }
 }
 
 std::optional<ServedChoice>

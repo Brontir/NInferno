@@ -631,7 +631,8 @@ ninferno::EngineOptions scorer_options(const char* artifact) {
     options.activations   = test_activations();
     options.max_context   = 1024;
     options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(1024);
-    options.prefill_chunk = 512;
+    // 1024: the scorer ran at it while CausalScoring held every scorer there (#1483).
+    options.prefill_chunk                        = 1024;
     options.context_cache.enabled                = false;
     options.context_cache.host_state_slots       = 0;
     options.context_cache.host_kv_capacity_bytes = 0;
