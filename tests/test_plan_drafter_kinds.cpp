@@ -361,6 +361,16 @@ void test_measured_class_profile_over_sibling() {
                   " from " + source + ")");
         check(alone.resolved && !drafts_with(alone.resolved->profile, spec::Mode::DFlash2),
               std::string(board) + ": without its drafters no DFlash2 profile serves");
+        // A start of several streams keeps the pair's load-bounded MTP (spec::GpuKey::streams):
+        // a load table bounds one drafter's depth, and on the RTX 3090 MTP's measured faster from
+        // two streams on.
+        spec::GpuKey loaded               = gpu;
+        loaded.streams                    = 8;
+        target.with_drafters              = true;
+        const pr::SpeculationSubject busy = pr::planned_subject(target, loaded);
+        check(busy.resolved && !drafts_with(busy.resolved->profile, spec::Mode::DFlash2),
+              std::string(board) + ": at 8 streams the pair stays first (" +
+                  (busy.resolved ? busy.resolved->source : std::string("none")) + ")");
     }
 
     // The sibling itself: on a card with more memory than its 16 GB lab board it does not stand in

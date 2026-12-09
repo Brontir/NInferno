@@ -336,6 +336,12 @@ struct GpuKey {
     // mma.sync without tensor cores (DeviceFeatures::mma_slow, board_mma_slow: the GTX 16 boards
     // of TU116, TU117 and TU106): the board's, from the facts table, never the host's.
     bool mma_slow = false;
+    // The streams the start serves at once (--max-concurrency; 0: not given, one). A profile of
+    // this class measured with a drafter a preliminary pair never measured replaces that pair at
+    // one stream only (#1508): a load table bounds one drafter's depth and never switches
+    // drafters, and under load the pair's load-bounded drafter measured faster (RTX 3090, Qwen3.8
+    // 27B UD-Q4_K_XL: DFlash2 +5 % at one stream, -7 % at two, -13 % at eight).
+    std::uint32_t streams = 0;
 };
 
 // Whether the published profile's class is one of the device's own keys, and if not, the note

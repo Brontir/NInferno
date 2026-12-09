@@ -1431,7 +1431,11 @@ struct Siblings {
 // it.
 bool untested_where_it_may_fit(const MeasuredPair& pair, const PairQuery& query,
                                const GpuKey* gpu) {
-    if (gpu == nullptr || gpu->memory_bytes == 0 || pair.lab_board == 0) { return false; }
+    // At one stream only, as a pair gives way to a class's profile (GpuKey::streams): under load
+    // its load-bounded drafter is still the measurement that stands.
+    if (gpu == nullptr || gpu->memory_bytes == 0 || pair.lab_board == 0 || gpu->streams > 1) {
+        return false;
+    }
     const GpuFactsRow* lab = find_gpu_facts(pair.lab_board);
     // A larger memory tier only: boards of one size report a little less or more than it.
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
