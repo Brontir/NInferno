@@ -80,6 +80,68 @@ class RegistryAdd(unittest.TestCase):
         self.assertEqual([p["gpu_class"] for p in profiles], ["gb203", "ad102"])
         self.assertEqual(profiles[0]["default"]["config"], "mtp:4")
 
+    def test_profiles_name_their_quantization(self):
+        # #1508: a profile names the quantization it was measured on (--quant, else its
+        # measured_on's "REPO --quant LABEL"); a tune of another quantization of the same class,
+        # applies_to and requires is kept beside it, one of the same is replaced.
+        hub = lambda q, config: published(config, measured_on=f"org/model-GGUF --quant {q} --with-drafters "
+                                                              "artifact, RTX 5080, built-in corpus")
+        self.assertEqual(registry_add.quant_of(hub("UD-Q4_K_XL", "mtp:5")), "UD-Q4_K_XL")
+        self.assertEqual(registry_add.quant_of(published("mtp:5", measured_on="x.ninferno, RTX 5080")), "")
+        reg, _ = self.run_main(registry(), hub("UD-Q4_K_XL", "mtp:5"))
+        reg, _ = self.run_main(reg, hub("UD-IQ2_XXS", "mtp:3"))
+        reg, _ = self.run_main(reg, hub("UD-Q4_K_XL", "mtp:4"))
+        profiles = reg["models"][0]["profiles"]
+        self.assertEqual([(p["quant"], p["default"]["config"]) for p in profiles],
+                         [("UD-Q4_K_XL", "mtp:4"), ("UD-IQ2_XXS", "mtp:3")])
+        reg, _ = self.run_main(reg, published("mtp:2"), "--quant", "Q8_0")
+        self.assertEqual(reg["models"][0]["profiles"][-1]["quant"], "Q8_0")
+
+    def test_profiles_name_the_repository_measured(self):
+        # #1508 review: the measured repository and quantization are read from a hub start
+        # ("org/name --quant LABEL", "org/name LABEL") or a file name ("X-UD-Q4_K_XL.ninferno"),
+        # never from units ("tok/s", "892g/893g"), branches ("feat/x") nor a KV codec ("BF16 KV").
+        of = lambda on: registry_add.measured_of(published("mtp:5", measured_on=on))
+        self.assertEqual(of("org/X-GGUF --quant UD-Q4_K_XL --with-drafters artifact"), ("org/X-GGUF", "UD-Q4_K_XL"))
+        self.assertEqual(of("muse (org/X-GGUF UD-Q4_K_XL --with-drafters)"), ("org/X-GGUF", "UD-Q4_K_XL"))
+        self.assertEqual(of("X-UD-Q4_K_XL-dflash2.ninferno, 12 tok/s, 892g/893g"), ("", "UD-Q4_K_XL"))
+        self.assertEqual(of("X-IQ3_XXS.gguf + d-Q4_K_M, BF16 KV"), ("", "IQ3_XXS"))
+        self.assertEqual(of("X UD-IQ3_XXS GGUF, BF16 KV, at feat/x-head e302c9f3b"), ("", "UD-IQ3_XXS"))
+        self.assertEqual(of("x_q4_0.ninferno + mtp_Q4_0.ninferno"), ("", ""))
+
+    def test_retune_replaces_a_profile_that_names_no_quantization(self):
+        # A profile published before quantizations were named is replaced by its re-tune, not
+        # kept beside it (the same class, applies_to and requires).
+        old = published("mtp:6", measured_on="x.ninferno, RTX 5080")
+        reg, _ = self.run_main(registry(old), published(
+            "mtp:4", measured_on="org/X-GGUF --quant UD-Q4_K_XL --with-drafters artifact"))
+        profiles = reg["models"][0]["profiles"]
+        self.assertEqual([(p.get("quant"), p.get("measured_repo"), p["default"]["config"]) for p in profiles],
+                         [("UD-Q4_K_XL", "org/X-GGUF", "mtp:4")])
+
+    def test_backfill_quant_keeps_the_measurement_date(self):
+        old = dict(published("mtp:5", measured_on="org/model-GGUF --quant Q4_K_M --with-drafters artifact"),
+                   measured_at="2026-12-01", quant="Q4_0")
+        star = dict(published("mtp:5", measured_on="fallback for unmeasured GPUs: org/model-GGUF --quant Q4_K_M"),
+                    gpu_class="*", measured_at="2026-12-01")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "registry.json"
+            path.write_text(json.dumps(dict(registry(old, star), version=3)), encoding="utf-8")
+            argv = sys.argv
+            sys.argv = ["registry_add.py", "--backfill-quant", "--registry", str(path)]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    registry_add.main()
+            finally:
+                sys.argv = argv
+            reg = json.loads(path.read_text(encoding="utf-8"))
+        first, fallback = reg["models"][0]["profiles"]
+        self.assertEqual(first["quant"], "Q4_K_M")  # a name read wrongly before is corrected
+        self.assertEqual(first["measured_repo"], "org/model-GGUF")
+        self.assertEqual(first["measured_at"], "2026-12-01")
+        self.assertNotIn("quant", fallback)
+        self.assertEqual(reg["version"], 4)
+
     def test_fallback_keeps_the_old_star_load_of_the_same_kind(self):
         old_star = {"gpu_class": "*", "applies_to": [], "default": choice("mtp:7"), "load": STAR_LOAD,
                     "load_measured_on": "5090", "load_partial": True}
@@ -155,6 +217,39 @@ class RegistryAdd(unittest.TestCase):
     def load_file(gpu_class: str = "gv100") -> dict:
         return {"gpu_class": gpu_class, "gpu": "Quadro GV100", "applies_to": [], "load_partial": False,
                 "load": [{"lanes": 2, "depth": 1}, {"lanes": 3, "depth": 0}], "load_measured_on": "cells"}
+
+    def test_load_lands_on_its_quantization_only(self):
+        # Codex on #1510: profiles of one class and requires that differ by quantization each take
+        # only a table measured on theirs; a class with no profile of it, the one naming none.
+        xl = dict(published("dflash2:7"), gpu_class="gv100", quant="UD-Q4_K_XL")
+        iq = dict(published("mtp:3"), gpu_class="gv100", quant="UD-IQ3_XXS")
+        old = dict(published("mtp:4"), gpu_class="gv100")
+        load = dict(self.load_file(), load_measured_on="org/X-GGUF --quant UD-IQ3_XXS, cells")
+        reg, _ = self.run_main(registry(xl, iq, old), load, "--load")
+        tables = [(p.get("quant"), "load" in p) for p in reg["models"][0]["profiles"]]
+        self.assertEqual(tables, [("UD-Q4_K_XL", False), ("UD-IQ3_XXS", True), (None, False)])
+        reg, _ = self.run_main(registry(xl, iq, old), self.load_file(), "--load", "--quant", "Q8_0")
+        tables = [(p.get("quant"), "load" in p) for p in reg["models"][0]["profiles"]]
+        self.assertEqual(tables, [("UD-Q4_K_XL", False), ("UD-IQ3_XXS", False), (None, True)])
+        with self.assertRaises(SystemExit):  # neither its quantization nor one naming none
+            self.run_main(registry(xl, iq), self.load_file(), "--load", "--quant", "Q8_0")
+        # Another repository's measurement of the same label never takes it.
+        other = dict(iq, measured_repo="org/Other-GGUF")
+        mine = dict(published("mtp:2"), gpu_class="gv100", quant="UD-IQ3_XXS", measured_repo="org/X-GGUF")
+        reg, _ = self.run_main(registry(other, mine), load, "--load")
+        tables = [(p.get("measured_repo"), "load" in p) for p in reg["models"][0]["profiles"]]
+        self.assertEqual(tables, [("org/Other-GGUF", False), ("org/X-GGUF", True)])
+
+    def test_create_names_no_measurement(self):
+        # A profile made from another's choices (--create) measured nothing itself: no quant,
+        # no measured_repo, though the load file names them.
+        star = {"gpu_class": "*", "applies_to": [], "measured_on": "5090", "default": choice("mtp:3")}
+        load = dict(self.load_file(), load_measured_on="org/X-GGUF --quant UD-IQ3_XXS, cells")
+        reg, _ = self.run_main(registry(star), load, "--load", "--create")
+        (made,) = [p for p in reg["models"][0]["profiles"] if p["gpu_class"] == "gv100"]
+        self.assertNotIn("quant", made)
+        self.assertNotIn("measured_repo", made)
+        self.assertEqual(made["load"], self.load_file()["load"])
 
     def test_create_takes_the_star_choices(self):
         star = {"gpu_class": "*", "applies_to": [], "measured_on": "5090", "default": choice("mtp:3")}

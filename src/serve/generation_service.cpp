@@ -4,6 +4,7 @@
 #include "product/media_acquire/acquire.h"
 #include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
+#include "spec/gpu_identity.h"
 #include "serve/request_validation.h"
 #include "serve/translate.h"
 
@@ -459,8 +460,12 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
 
 const product::SpeculationSubject& GenerationService::speculation_subject() {
     if (!speculation_subject_) {
-        auto subject = product::speculation_subject(options_.artifact_path, options_.device,
-                                                    options_.spec_profile);
+        // The start's streams decide where a class's measured profile replaces a preliminary
+        // pair (spec::GpuKey::streams), as the plan before the start decided it.
+        spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
+        gpu.streams      = options_.max_concurrency;
+        auto subject =
+            product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
         if (options_.speculation_mode) {
             subject = product::subject_of_mode(std::move(subject), *options_.speculation_mode);
         }
@@ -1190,26 +1195,10 @@ void GenerationService::choose_speculation(bool thinking, std::optional<std::uin
     prepared.speculation_fallback = startup_speculation_.fallback;
     prepared.plan_level           = plan_level_;
     if (draft_tokens) {
-        // The request's own depth (prepare_impl refused one past the window before any work): the
-        // watchdog floor measured at that depth and the menu's shallower depths below it.
+        // The request's own depth (prepare_impl refused one past the window before any work).
         const SpeculativeOptions& engine = engine_->options().speculative;
-        RequestSpeculation speculation =
-            served_speculation_ ? product::request_speculation_at(served_speculation_->menu,
-                                                                  *draft_tokens,
-                                                                  engine.acceptance_floor)
-                                : RequestSpeculation{.draft_tokens     = *draft_tokens,
-                                                     .acceptance_floor = engine.acceptance_floor};
-        if (!served_speculation_) {
-            // An explicit --spec: its own step-down depths below the request's, as the default
-            // path's (the Engine's SpeculativeOptions::step_down).
-            for (const SpeculationStep& step : engine.step_down) {
-                if (step.draft_tokens < *draft_tokens) { speculation.step_down.push_back(step); }
-            }
-        }
-        if (*draft_tokens == 0) {
-            speculation.acceptance_floor = 0.0;
-            speculation.step_down.clear();
-        }
+        RequestSpeculation speculation   = product::named_request_speculation(
+            served_speculation_ ? &served_speculation_->menu : nullptr, engine, *draft_tokens);
         // The label in the form the rest of the server's requests take: the profile's config at
         // depth K under --spec auto, the explicit --spec's otherwise.
         std::string config = "plain";

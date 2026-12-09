@@ -3938,11 +3938,59 @@ fits each stream's 32,768 by its tensors, the better tier, where it decodes plai
 that drafts there (UD-IQ3_XXS) is below the quality floor, another tier.
 
 **Not changed.** One stream at an automatic context: a row's plan takes the longest context,
-which may leave its drafter out (#1428); the rule then reads it as plain. #1416 / #1429 / #1389
+which may leave its drafter out (#1428); the rule then reads it as plain. (Superseded for a
+measured profile by 114: a one-stream start attaches the drafter its class's profile measured on
+these weights, and says what that costs the automatic context.) #1416 / #1429 / #1389
 make speculation unknown on many large quantizations; fixed there, the largest drafts itself and
 this rule leaves it in place.
 
-## 114. spec-tune --load: greedy, the fastest bound over two timed passes, a depth that never rises with load (#1514, 09.12, measured)
+## 114. A pair gives way to the profile measured on these very weights, at one stream; the drafter's context cost is said (#1508, 09.12, measured)
+
+**Question.** A GGUF hub start resolves its speculation through the lab's pairs first. For
+`unsloth/Qwen3.8-27B-GGUF --quant UD-Q4_K_XL` the pair is preliminary: the RTX 5070 Ti tune of
+the UD-Q4_K_S sibling (MTP only, its DFlash2 untested) or the `qwen3_5 + mtp` group prior. The
+lab measured exactly this repository and quantization with DFlash2 on the 5090, 4090 and 3090
+(the registry's gb202, ad102 and ga102 profiles), yet those served only as another kind for the
+configuration choice to weigh, and on the 3090 the start served the sibling's MTP without the
+drafter. Which measurement should a start serve, and what may the drafter cost?
+
+**Rule** (`spec::gives_way`, `own_class_published`, `published_measured_here`). At one stream
+(`GpuKey::streams` <= 1, from `--max-concurrency`), a sibling's or the group's choice gives way to
+the profile published for one of the card's own class keys measured on the served repository's
+very quantization (its `quant` and `measured_repo`, else an `applies_to` naming that repository
+alone) when that profile drafts with a drafter the pair measured nothing of; its drafters must
+be available. That very profile is served (never selected again over the whole chain), and the
+pair's own kinds stay weighed beside it. The target's own pair, a sibling that measured the same
+drafter, another quantization's profile, a fine-tune's base model's and every start of several
+streams keep master's resolution. At one stream a start never downloads nor attaches a drafter
+the served speculation does not run: where the resolved profile drafts with it, it does not fit
+at the planned context (DFlash2 with the 27B UD-IQ4_XS on 16 GB) and a start without it serves
+the same configuration, it is left out, and without it the profile measured on these weights
+serves its measured fit fallback (mtp:3, 125.8 tok/s on the RTX 5080), not the group's prior.
+Where a start without it serves another configuration (a choice reached only with it, as #1462,
+or ad103's non-thinking mtp:3+head of a profile whose thinking choice drafts with DFlash2), it is
+attached. Where attaching the drafter shrinks the automatic context, the
+plan and the start say so: `drafters | automatic context W with the drafter (N without)`, and
+`start_drafters_context` in `--plan --json`.
+
+**Measured** (ABBA, C = 1, 12 chat prompts x 256 tokens, greedy, manifest set aside per arm):
+RTX 3090 dflash2:7 105.2 tok/s against the sibling's mtp:5 99.2 (+6.0 %), automatic context
+131072 with the drafter (162752 without); RTX 5090 209.8 against 202.1 (+3.8 %); RTX 4090 (its
+profile: dflash2:11 thinking, dflash2:7 without, run per request) 132.4 against 120.5 with
+thinking on (+9.9 %; 28.6 ms a round at depth 11 against 26.3, 4.01 tokens a round against 3.33)
+and 132.8 against 120.7 with it off (+10.0 %), master c63aafff0's start serving the sibling's
+mtp:5 without the drafter. The 4090's automatic context, 65536, is depth 11's (81344 without
+the drafter; dflash2:7 planned 68416). Under load the pair's load-bounded MTP
+measured faster (RTX 3090, the rule at every concurrency: -7.3 % at C = 2, -12.8 % at C = 8), so
+the rule stops at one stream: a load table bounds one drafter's depth and cannot switch kinds.
+
+**Context.** The drafter's weights and its state take memory the KV pool had. On the RTX 3090 a
+one-stream start of the 27B UD-Q4_K_XL plans 131072 tokens with DFlash2 instead of 162752: the
+measured faster drafter at one stream, still 128K. This replaces 113's "Not changed" note for a
+measured profile (#1428): the start no longer leaves the measured drafter out to keep the longest
+context; it says the cost.
+
+## 115. spec-tune --load: greedy, the fastest bound over two timed passes, a depth that never rises with load (#1514, 09.12, measured)
 
 **Question.** `spec-tune --load` timed one corpus pass per cell (temperature 1, thinking on) and took
 per load the shallowest bound within 3 % of the fastest. Its tables rose and fell with load

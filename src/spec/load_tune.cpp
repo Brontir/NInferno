@@ -157,7 +157,7 @@ LoadCells load_cells_from_json(const Json& doc, const Json& expected) {
         cell.trips       = c.at("trips").get<std::uint64_t>();
         cell.graph_kernels  = c.at("graph_kernels").get<std::uint64_t>();
         cell.graph_launches = c.at("graph_launches").get<std::uint64_t>();
-        cell.passes         = c.value("passes", std::vector<double>{});
+        cell.passes         = c.at("passes").get<std::vector<double>>();
         if (!seen.insert({cell.concurrency, cell.bound}).second) {
             throw std::runtime_error("spec-tune --load: --resume has the cell C=" +
                                      std::to_string(cell.concurrency) + " bound " +

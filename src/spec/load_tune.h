@@ -49,8 +49,8 @@ struct LoadCell {
     // graph counts: a plain cell's are its batched steps', a speculative cell's mix its rounds,
     // drafts and plain steps; steps run without a graph are in neither.
     std::uint64_t graph_kernels = 0, graph_launches = 0;
-    // tok/s of each corpus pass the cell pooled (spec-tune --load --passes; empty: one pass, kept
-    // before passes were recorded).
+    // tok/s of each corpus pass the cell pooled (spec-tune --load --passes; a cell built in code
+    // without passes has none: its spread is 0).
     std::vector<double> passes;
 
     [[nodiscard]] double tok_s() const noexcept { return seconds > 0 ? tokens / seconds : 0.0; }

@@ -357,8 +357,8 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
     if (width != spec::DraftWidth::Default) {
         settings["draft_width"] = std::string(spec::draft_width_name(width));
     }
-    // Only beyond one, so an --out measured before passes existed resumes with --passes 1.
-    if (passes > 1) { settings["passes"] = passes; }
+    // The passes are part of what a resumed --out must match (no older format is read).
+    settings["passes"] = passes;
     name_tune_engine(settings, engine);
 
     // The cells measured so far (--resume: those of an earlier --out measured with the same

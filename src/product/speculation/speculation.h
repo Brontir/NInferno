@@ -157,7 +157,9 @@ struct ServedLoad {
 // Whether each request should run at its own thinking flag's choice (--spec-select thinking) rather
 // than every request at the server's default (`thinking`'s): where the profile's measurements say
 // the requests of the other flag gain more than kPerRequestMargin (spec::per_request_gain over the
-// configurations the Engine runs). A start without --spec-select, and the plan of one, take it.
+// configurations the Engine runs); for a published profile, which keeps no measurements, where
+// its two flags' choices draft with one drafter at different depths. A start without
+// --spec-select, and the plan of one, take it.
 // The margin is above the measurement's spread: tokens per round of one pair agree within 1.8 %
 // across cards and 2.3 % across quantizations of 4 bits or more.
 inline constexpr double kPerRequestMargin = 0.03;
@@ -455,6 +457,15 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
 // engine's default floor (`engine_floor`) and no step-down.
 [[nodiscard]] RequestSpeculation request_speculation_at(const spec::SpeculationMenu& menu,
                                                         std::uint32_t depth, double engine_floor);
+// The speculation of a request that names its own draft depth (ninferno.draft_tokens, at most the
+// engine's window): request_speculation_at over `menu` under --spec auto; else (no menu: an
+// explicit
+// --spec) the engine's floor and its own step-down depths below the request's. 0 decodes plainly.
+// The depth caps its drafts (RequestSpeculation::caps_drafts): the K it reports is the K that ran
+// (#1503).
+[[nodiscard]] RequestSpeculation named_request_speculation(const spec::SpeculationMenu* menu,
+                                                           const SpeculativeOptions& engine,
+                                                           std::uint32_t depth);
 
 // The Engine's load bounds (SpeculativeOptions::load) for a profile's table on an engine whose
 // deepest captured depth is `window` (SpeculativeOptions: the largest of draft_tokens and

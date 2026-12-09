@@ -348,23 +348,26 @@ external entry replaced entirely is not).
   requests without it lose 2 % at 15 (fixed serves), with it off those with it lose 16 % at 7 (per
   request serves).
 - Requests of different depths share batches. A step verifies at the deepest request's depth, each
-  request drafting at that launch's width.
+  request drafting at that launch's width (a request that names its depth drafts at most that
+  depth, below).
 - A choice that needs another drafter runs the default configuration, and the startup log says so.
 - A request may name its own draft depth in the `"ninferno"` extension object (Chat Completions,
   Responses and Messages alike), under `--spec auto` and an explicit `--spec` alike:
   `"ninferno": {"draft_tokens": K}`.
   - `0` decodes that request plainly. `1` up to the deepest depth the server captured at startup
-    drafts K tokens a round (an MTP copy round, `--ngram-draft-tokens`, still verifies its copy
-    window). A deeper K, or any K above 0 on a plain server, is HTTP 400
-    (`draft_depth_out_of_range`) before any work; K outside 0..15 or another member is HTTP 400
-    (`invalid_draft_tokens`, `unknown_parameter`).
+    drafts K tokens a round and takes no MTP copy round (`--ngram-draft-tokens`). A deeper K, or
+    any K above 0 on a plain server, is HTTP 400 (`draft_depth_out_of_range`) before any work; K
+    outside 0..15 or another member is HTTP 400 (`invalid_draft_tokens`, `unknown_parameter`).
   - Its watchdog floor is the one measured at depth K (the highest among the profile's entries at
     K, else interpolated between the measured depths around it); a tripped request steps down
     through the profile's shallower depths. Without a profile it takes the engine's floor and the
     explicit `--spec`'s step-down depths below K.
-  - A K the server did not capture drafts and verifies at the next captured depth above it, as a
-    mixed batch does. `--spec-load` bounds still cap the depth of a busy step, and a prompt past
-    the profile's `context_limit` still decodes plainly.
+  - The request drafts at most K tokens a round, in a mixed batch too, so the K it reports is the K
+    that ran (`timings.draft_n` is at most K times `rounds`). A K the server did not capture verifies
+    in the next captured window above it, and so does a K that shares a step with a deeper request:
+    `wide_rounds` counts those rounds, in which the request still drafted only K. Its speed is not
+    that of a server started at K. `--spec-load` bounds still cap the depth of a busy step, and a
+    prompt past the profile's `context_limit` still decodes plainly.
   - Under greedy `exact` decoding the output is the same as without it (the target verifies every
     token); only the speed changes. The request record and `timings.speculation` show
     `selection: request`.
@@ -408,7 +411,7 @@ The profile therefore bounds speculation under load, in its `load` table.
   otherwise, times each cell over two corpus passes, takes the fastest bound per load and reports
   a load whose lead is inside the passes' spread. Its depth never rises with load: per-load
   choices that do are noise, and the table takes the non-increasing bounds with the least summed
-  loss instead (DECISIONS 114).
+  loss instead (DECISIONS 115).
 - **Local tunes.** A maintainer's own tune runs only when named: `--spec-profile TUNE.json` (one
   left beside the artifact is not read, and a startup note says so). A tune that measured its own
   table with `--load` runs under it; one without is priced as above.

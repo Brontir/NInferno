@@ -15,9 +15,12 @@ on every machine, whatever nvcc or driver.
 `extract` writes the snapshot (stdout without -o). `check` extracts the same from BIN and compares
 it with FILE row by row: exit 0 where they agree, 1 where they differ (every differing kernel is
 named, with the line to regenerate), 77 where BIN was compiled by another nvcc than FILE records
-and holds the same kernels (ptxas then allocates other registers and schedules other instructions
-by construction; the price still reads FILE, so the decisions stay the release's), 3 on a usage or
-tool error. A kernel added or removed fails under any nvcc.
+(or one of its sections records) and holds the same kernels (ptxas then allocates other registers
+and schedules other instructions by construction; the price still reads FILE, so the decisions stay
+the release's), 3 on a usage or tool error. A kernel added or removed fails under any nvcc. 77 is
+not a pass: the resources were not compared, and the last line says so in a form a gate greps
+(NOT_CHECKED_MARK, #1509: `KERNEL FACTS NOT CHECKED: build nvcc X, snapshot nvcc Y (sm_NN):
+resources not compared`; tools/audit/ctest_skips.sh lists it after a ctest run).
 
 The binary is the linked executable or shared library (any program that links ninferno_ops):
 under relocatable device code the per-unit objects report no shared memory and a smaller stack
@@ -46,8 +49,8 @@ mmq and w4a8) and in w4a8 the producer warps' loop (sass_counts.PRODUCER_FIELDS)
 dp4a and the quantizer's loop after the pipe counts. `extract --families mmq,w4a8 --update FILE`
 rewrites those sections alone and keeps the rest of FILE byte for byte. `check` compares every
 section the snapshot has: in full where the build's nvcc is the one the section records, its
-kernel set alone otherwise (the exit code then follows the register-MMA rows); a family the
-snapshot has no section for is named and not checked.
+kernel set alone otherwise (then 77 with the NOT CHECKED line naming the sections, unless anything
+differs); a family the snapshot has no section for is named and not checked.
 """
 
 import argparse
@@ -1825,7 +1828,35 @@ def check_once(args):
     extra = sorted(k for k in got if k not in expected)
     rmma = compare_rmma(args, header, arch, expected, got, missing, extra, other_nvcc,
                         with_sass)
-    return 1 if status or rmma == 1 else rmma
+    if status or rmma == 1:
+        return 1
+    skipped = [f for f in families if other[f]]
+    if skipped:
+        # #1509: compared by the kernel set alone is not checked; ctest shows only "Skipped", so
+        # the last line says what was not compared, in one form a gate greps.
+        for line in not_checked_lines(args.nvcc, arch, sections, families, skipped):
+            print(line)
+        return 77
+    return rmma
+
+
+# The line a check prints when it compared a family's kernel set alone (#1509); a gate reading the
+# ctest log (tools/audit/ctest_skips.sh) counts every such line as a check not run.
+NOT_CHECKED_MARK = "KERNEL FACTS NOT CHECKED"
+
+
+def not_checked_lines(nvcc, arch, sections, families, skipped):
+    """One NOT_CHECKED_MARK line per snapshot nvcc among the skipped families; the families are
+    named unless every one of the snapshot's was skipped."""
+    by_nvcc = collections.defaultdict(list)
+    for f in skipped:
+        by_nvcc[sections[f]["nvcc"]].append(f)
+    lines = []
+    for theirs, names in sorted(by_nvcc.items()):
+        which = "" if len(skipped) == len(families) else f", sections {', '.join(names)}"
+        lines.append(f"{NOT_CHECKED_MARK}: build nvcc {nvcc}, snapshot nvcc {theirs} "
+                     f"(sm_{arch}{which}): resources not compared")
+    return lines
 
 
 def compare_rmma(args, header, arch, expected, got, missing, extra, other_nvcc, with_sass):
@@ -2022,7 +2053,8 @@ def section_line(family):
 
 def check_section(args, family, section, got, other_nvcc, with_sass, arch):
     """check's verdict on one section family (#785): 0 where its kernels equal the section (their
-    set alone under another nvcc than the section records, with a line saying so), 1 where they
+    set alone under another nvcc than the section records, with a line saying so; check_once then
+    exits 77), 1 where they
     differ (listed, with the command that regenerates the section)."""
     expected = section["rows"]
     if not with_sass:

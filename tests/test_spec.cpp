@@ -729,6 +729,10 @@ int test_load() {
         for (Json& c : older.at("cells")) { c.erase("graph_kernels"); }
         failures += check(rejects([&] { (void)load_cells_from_json(older, kept.settings); }),
                           "load cells without their graph counts are refused (measured again)");
+        Json unpassed = doc; // cells kept before the passes were recorded: refused, no older format
+        for (Json& c : unpassed.at("cells")) { c.erase("passes"); }
+        failures += check(rejects([&] { (void)load_cells_from_json(unpassed, kept.settings); }),
+                          "load cells without their passes are refused (measured again)");
         Json other   = kept.settings;
         other["gpu"] = "gb203:84sm";
         bool named   = false;
