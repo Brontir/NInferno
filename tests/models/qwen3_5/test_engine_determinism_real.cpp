@@ -1457,13 +1457,13 @@ void phase_modes(Probe& probe, Report& report) {
 // most 1.3x). A remainder path that loses its rows takes the probability of the confident tokens
 // with it: remainder calls under 17 tokens that skip their MoE (a sabotage run, 35B-A3B, at the
 // pooled verdict of bcecadebc) raised the cut error to 0.155 against a bound of 0.102; the band
-// bounds that sabotage meets are tighter (35B: 0.039 for 1-8, 0.064 for 9-14, 0.094 for 15-16). The greedy chunks phase cannot hold fast to a gap bound: at a token where the
-// model weighs ending its turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B
-// on the RTX 3060: KLD 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact,
-// and a fast scorer computes one side's own bytes, so it always takes that side (#1488). The tails
-// phase therefore scores every row of the remainder instead of one greedy trajectory. Only the
-// Qwen 3.5 program (Qwen 3.5, Qwen4) honours the debug prefill cuts: on another family the phase is
-// skipped.
+// bounds that sabotage meets are tighter (35B: 0.039 for 1-8, 0.064 for 9-14, 0.094 for 15-16). The
+// greedy chunks phase cannot hold fast to a gap bound: at a token where the model weighs ending its
+// turn (<|im_end|> against text), fast's documented noise (Qwen3.6-35B-A3B on the RTX 3060: KLD
+// 0.0053, top-1 97.1 %) flips the greedy pick by up to 19 nats under exact, and a fast scorer
+// computes one side's own bytes, so it always takes that side (#1488). The tails phase therefore
+// scores every row of the remainder instead of one greedy trajectory. Only the Qwen 3.5 program
+// (Qwen 3.5, Qwen4) honours the debug prefill cuts: on another family the phase is skipped.
 constexpr std::uint32_t kTailWidths[]     = {2,  3,  4,  5,  6,  7,  8,  9,  10, 11,
                                              12, 13, 14, 15, 16, 17, 18, 33, 65};
 constexpr std::uint32_t kWideTailWidths[] = {2, 3, 9};
