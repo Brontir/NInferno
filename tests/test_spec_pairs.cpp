@@ -643,8 +643,8 @@ int main() {
     // price of the two depths (Profile::round_price_one).
     {
         sp::Profile p;
-        const auto m = [](const char* label, const char* family, std::int64_t tokens, double seconds,
-                          std::int64_t rounds, std::int64_t accepted) {
+        const auto m = [](const char* label, const char* family, std::int64_t tokens,
+                          double seconds, std::int64_t rounds, std::int64_t accepted) {
             sp::Measurement out;
             out.config   = sp::SpecConfig::parse(label);
             out.family   = family;
@@ -656,13 +656,14 @@ int main() {
         };
         // mtp:2 at 2.44 tokens a round (a = 0.8: 1 + 0.8 + 0.64), 2x plain decode's speed; mtp:3
         // measured too (the deeper one is not the one read).
-        p.measurements = {m("plain", "math", 100, 10.0, 0, 0), m("mtp:2", "math", 244, 12.2, 100, 144),
+        p.measurements = {m("plain", "math", 100, 10.0, 0, 0),
+                          m("mtp:2", "math", 244, 12.2, 100, 144),
                           m("mtp:3", "math", 295, 14.0, 100, 195)};
         const auto at1 = sp::SpecConfig::parse("mtp:1");
         expect(!sp::priced_gain(p, at1, std::nullopt),
                "an unmeasured depth with no round price is not priced");
         p.round_price_one = {{"mtp:1", 0.75}, {"mtp:2", 1.0}, {"mtp:3", 1.2}};
-        const auto one = sp::priced_gain(p, at1, std::nullopt);
+        const auto one    = sp::priced_gain(p, at1, std::nullopt);
         // mtp:2: 0.05 s a token; mtp:1 yields 1.8 tokens a round at 0.75 of the price:
         // 0.05 x 2.44 / 1.8 x 0.75 = 0.050833 s a token, against plain decode's 0.1.
         expect(one && std::abs(*one - 0.1 / (0.05 * 2.44 / 1.8 * 0.75)) < 1e-6,

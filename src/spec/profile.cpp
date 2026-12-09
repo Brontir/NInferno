@@ -617,7 +617,7 @@ double geometric_rate(double tokens, std::int32_t depth) {
     if (tokens >= double(depth) + 1.0) { return 1.0; }
     double lo = 0, hi = 1;
     for (int i = 0; i < 60; ++i) {
-        const double mid = 0.5 * (lo + hi);
+        const double mid                                  = 0.5 * (lo + hi);
         (geometric_tokens(mid, depth) < tokens ? lo : hi) = mid;
     }
     return 0.5 * (lo + hi);
