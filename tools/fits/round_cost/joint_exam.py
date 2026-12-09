@@ -107,7 +107,8 @@ SWEEPS = [
 #   l2080 q9w_o1523:   RTX 2080 Ti, the same arms (default dflash:7+head on 2:3,9:0): plain 558 at C8
 #                      against the default's 471;
 #   l2080 q9w_o2080d:  the same start at C4/C8 beside plain, mtp:1/2+head and dflash:1/2+head:
-#                      mtp:1+head 438.5 / 610.1 against the default's 354.8 / 475.4.
+#                      mtp:1+head 438.5 / 610.1 against the default's 354.8 / 475.4;
+#   l4070s q9w_o1523:  RTX 4070 Ti SUPER, the o1523 arms (default MTP on the priced 2:3,9:0).
 LOAD_SWEEPS = [
     ("l2080", "0x1E07", Q9D, "q9dflash16k", "e1q9c16k_l2080.e1"),
     ("l2080", "0x1E07", Q9, "q9mtp", "e1turrc_l2080.e1"),
@@ -119,6 +120,7 @@ LOAD_SWEEPS = [
     ("l5090", "0x2B85", Q9W, "q9w_o1523", "o1523_l5090/", "d6b9cc899"),
     ("l2080", "0x1E07", Q9W, "q9w_o1523", "o1523_l2080/", "d6b9cc899"),
     ("l2080", "0x1E07", Q9W, "q9w_o2080d", "o2080d_l2080/", "d6b9cc899"),
+    ("l4070s", "0x2705", Q9W, "q9w_o1523", "o1523_l4070s/", "d6b9cc899"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
