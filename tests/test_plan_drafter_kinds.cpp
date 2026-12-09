@@ -408,8 +408,8 @@ void test_measured_class_profile_over_sibling() {
         // A preliminary pair choice (here the group's prior at 8 streams, for a revision no lab
         // pair measured: mtp:5 thinking and mtp:4 without, no measurements kept) is no tune's
         // choice per flag: one configuration.
-        spec::GpuKey loaded = key_of("5090");
-        loaded.streams      = 8;
+        spec::GpuKey loaded               = key_of("5090");
+        loaded.streams                    = 8;
         const pr::SpeculationSubject busy = pr::planned_subject(
             pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
                               .facts         = qwen27b_facts(),
