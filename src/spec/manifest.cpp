@@ -793,6 +793,13 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
     std::string digest;
     const Json* profiles  = &manifest_profiles(manifest, artifact, origin, &digest);
     out.floor_sources     = *profiles; // also for a built-in default the caller falls to
+    // The profile measured on these very weights on one of the card's own classes comes first,
+    // whichever own key (a repository-wide profile of a nearer key never before it, #1508), its
+    // measured fit fallback where its own drafter is not attached.
+    if (chosen == nullptr) {
+        chosen =
+            own_class_published(*profiles, gpu, served_repo({}, &manifest), available, quant, true);
+    }
     const auto* published =
         chosen != nullptr ? chosen
                           : select_published(*profiles, gpu, manifest.repo, &available, quant);
@@ -803,9 +810,8 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
     }
     Profile p;
     if (!take_published(*profiles, *published, gpu, out, p)) { return; }
-    if (chosen != nullptr) {
-        out.gave_way = true;
-        if (fallback_served(*chosen, available)) { serve_fit_fallback(p, out.notes); }
+    if (chosen != nullptr && fallback_served(*chosen, available)) {
+        serve_fit_fallback(p, out.notes);
     }
     attach_drafters(manifest, p, out);
     out.source  = published_source(origin, *published);
@@ -858,9 +864,8 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     }
     Profile p;
     if (!take_published(entry.profiles, *published, gpu, out, p)) { return; }
-    if (chosen != nullptr) {
-        out.gave_way = true;
-        if (fallback_served(*chosen, available)) { serve_fit_fallback(p, out.notes); }
+    if (chosen != nullptr && fallback_served(*chosen, available)) {
+        serve_fit_fallback(p, out.notes);
     }
     // Only the drafters the artifact carries: a profile whose drafter ships as an artifact of
     // its own (gpt-oss-20b's DFlash) decodes plainly here rather than failing to load it.

@@ -378,10 +378,23 @@ bool uses_attached_drafter(const SpeculationSubject& subject, const SpeculationR
 bool start_attaches_drafters(const SpeculationSubject& subject, const SpeculationReport& with,
                              const SpeculationReport* alone) {
     if (uses_attached_drafter(subject, with)) { return true; }
-    // A profile a pair gave way to for its drafter (#1508), where that drafter does not run (it
-    // does not fit at the planned context): never downloaded nor attached; the start without it
-    // serves the profile's measured fit fallback (spec::own_class_published).
-    if (subject.resolved && subject.resolved->gave_way) { return false; }
+    // A profile that drafts with an attached drafter where the speculation served does not run
+    // it (it does not fit at the planned context, #1508): never downloaded nor attached; the start
+    // without it serves the profile's measured fit fallback (spec::own_class_published). A row
+    // that drafts with a built-in drafter yet is reached only with the attached ones (#1462)
+    // still attaches them below.
+    if (subject.resolved) {
+        std::set<SpeculativeBackend> profile_kinds;
+        for (const spec::Mode mode : spec::drafting_modes(subject.resolved->profile)) {
+            profile_kinds.insert(backend_of_drafter_kind(spec::mode_name(mode)));
+        }
+        const bool drafts_attached =
+            std::any_of(subject.attached_drafters.begin(), subject.attached_drafters.end(),
+                        [&](const spec::DrafterDecl& d) {
+                            return profile_kinds.contains(backend_of_drafter_kind(d.kind));
+                        });
+        if (drafts_attached) { return false; }
+    }
     if (alone == nullptr || !with.engine.drafter.empty() ||
         with.engine.backend == SpeculativeBackend::None) {
         return false;

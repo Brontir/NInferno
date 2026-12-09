@@ -95,10 +95,6 @@ struct ResolvedSpeculation {
     // The profile was measured on another GPU (spec::measured_elsewhere), or is a built-in
     // default measured nowhere: its floors are raised (foreign_floor, raise_foreign_floors).
     bool foreign_floors = false;
-    // A lab pair's preliminary choice gave way to this card's class profile measured on these
-    // very weights (#1508): its drafter is attached only where the served speculation runs it
-    // (product::start_attaches_drafters).
-    bool gave_way = false;
     // The model's published profiles (a JSON array: every GPU class it was measured on) whose
     // floors bound a foreign profile's; null for a built-in default (the registry median then).
     nlohmann::json floor_sources;
