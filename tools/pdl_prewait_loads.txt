@@ -16,6 +16,18 @@ gemma4::decode_gate_up_kernel< 0
 # logits and the fold's buffers are touched after it.
 moe::router_simt_kernel< 12,24
 
+# Generic MoE down stage (moe_gemm.cuh register MMA and moe_r8.cuh R8, Stage 2), GemmArgs::
+# pdl_prefetch: the job list - job_expert (240), job_begin (248), job_count (256), job_total (264),
+# read through L2 - and the first ring slot of the expert's weights - K (12), codes (24), high
+# bits (32), scales (40), groups_per_row (48), scale_tiles (52), at rows (376), expert_rows (380)
+# and row_step (384) with sub_tiles (280) or r8_lanes (284); '?' is a weight address through the
+# planned expert. The plan is complete before this grid runs: the gate/up stage, its producer,
+# triggers only after its own wait on the plan's writer (the router's last CTA or the route
+# kernel). The activation (the gate/up output) and every store follow the wait, which the
+# kernels place at one point every path executes.
+moe::moe_gemm_kernel<.*\(ninferno::ops::detail::moe::Stage\)2> 12,24,32,40,48,52,240,248,256,264,280,376,380,384,?
+moe::moe_r8_kernel<.*\(ninferno::ops::detail::moe::Stage\)2, false> 12,24,32,40,48,52,240,248,256,264,284,376,380,384,?
+
 # Qwen3.5 sparse MoE D3 (decode, path-tiled): x (0) is the call's input; the shared expert's
 # plane - codes (56), scales (72), NVFP4 divisors (80) and divisor_rows (88) - is a weight. The
 # routed paths read S2's ids (8) and the routed plane (16..48) after the wait. The shared path
