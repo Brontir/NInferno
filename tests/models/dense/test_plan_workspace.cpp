@@ -57,6 +57,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -1061,6 +1062,19 @@ int main() {
                 same_experts("Inkling-2-Mini", directory, rt::expert_facts(model->config()));
                 check(rt::expert_facts(model->config()).routed == 128,
                       "Inkling-2-Mini: a start reports its 128 routed experts");
+            }
+            {
+                // Gemma 4 26B-A4B's converted text config (the converter's fixture): the start
+                // parses it (gemma4::parse_config), the dry run reads the same directory.
+                std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
+                                 "/tests/convert/fixtures/gemma4/rh-26b-a4b.expected.json");
+                const art::Json config         = art::Json::parse(in);
+                const art::Directory directory = DirectoryOf(config).build();
+                same_experts("Gemma-4-26B-A4B", directory,
+                             rt::expert_facts(ninferno::models::gemma4::parse_config(config)));
+                check(rt::expert_facts(ninferno::models::gemma4::parse_config(config)) ==
+                          rt::ExpertFacts{128, 8},
+                      "Gemma-4-26B-A4B: a start reports its 128 routed experts, 8 a token");
             }
         }
 
