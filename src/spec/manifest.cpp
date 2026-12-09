@@ -872,10 +872,9 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
             }
         }
     }
-    const auto* measured =
-        served.empty() || gpu.streams > 1
-            ? nullptr
-            : own_class_published(entry.profiles, gpu, served, every, quant);
+    const auto* measured = served.empty() || gpu.streams > 1
+                               ? nullptr
+                               : own_class_published(entry.profiles, gpu, served, every, quant);
     if (measured == nullptr) {
         measured = select_published(entry.profiles, gpu, served, nullptr, quant);
     }
