@@ -2702,8 +2702,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         const bool chunk_ok   = out.chunk_by_speed || s.candidate.chunk == default_chunk;
         const bool wide       = s.candidate.drafter != 0 &&
                           (widened >= 2 || (widened == 1 && weighable(s.candidate.drafter)));
-        const bool drafter_ok = wide ||
-                                s.candidate.drafter == default_drafter ||
+        const bool drafter_ok = wide || s.candidate.drafter == default_drafter ||
                                 (out.drafter_by_worth && weighable(s.candidate.drafter));
         return chunk_ok && drafter_ok &&
                (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv) &&

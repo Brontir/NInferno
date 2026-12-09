@@ -361,9 +361,10 @@ void test_measured_class_profile_over_sibling() {
                   " from " + source_of(with) + ")");
         // Every kind it carries is still weighed: the MTP layers by the sibling's measurement.
         const bool mtp =
-            with.resolved &&
-            std::any_of(with.resolved->other_kinds.begin(), with.resolved->other_kinds.end(),
-                        [](const auto& other) { return drafts_with(other.profile, spec::Mode::Mtp); });
+            with.resolved && std::any_of(with.resolved->other_kinds.begin(),
+                                         with.resolved->other_kinds.end(), [](const auto& other) {
+                                             return drafts_with(other.profile, spec::Mode::Mtp);
+                                         });
         check(mtp, std::string(board) + ": the MTP layers it carries, resolved alone");
         const pr::DrafterAxis axis = pr::drafter_axis(with, pr::SpeculationAsk{});
         std::string offered;
@@ -398,7 +399,8 @@ void test_measured_class_profile_over_sibling() {
                                 key_of("4090"));
         pr::SpeculationAsk ask;
         ask.per_request_from_profile = true;
-        check(subject.resolved && subject.resolved->profile.thinking.config.label() == "dflash2:11" &&
+        check(subject.resolved &&
+                  subject.resolved->profile.thinking.config.label() == "dflash2:11" &&
                   subject.resolved->profile.non_thinking.config.label() == "dflash2:7" &&
                   pr::per_request_of(ask, &subject),
               "RTX 4090: each request runs its own flag's choice of the published profile (" +
@@ -425,16 +427,16 @@ void test_measured_class_profile_over_sibling() {
     // A fine-tune (its own repository, its IQ4_XS sibling tuned with MTP alone): never its base
     // model's profile, whatever the card.
     {
-        pr::PlanSourceFacts tuned = qwen27b_facts();
-        tuned.shape.base_models   = {"Qwen/Qwen3.8-27B"};
-        const pr::SpeculationSubject fine =
-            pr::planned_subject(pr::PlannedTarget{.repo  = "mradermacher/Qwen3.8-27B-Uncensored-GGUF",
-                                                  .facts = tuned,
-                                                  .gguf  = true,
-                                                  .with_drafters = true,
-                                                  .quant         = "Q4_K_M",
-                                                  .commit = "f764bdb550c5b63fb4fdddbee54e0d26b87966f3"},
-                                key_of("5090"));
+        pr::PlanSourceFacts tuned         = qwen27b_facts();
+        tuned.shape.base_models           = {"Qwen/Qwen3.8-27B"};
+        const pr::SpeculationSubject fine = pr::planned_subject(
+            pr::PlannedTarget{.repo          = "mradermacher/Qwen3.8-27B-Uncensored-GGUF",
+                              .facts         = tuned,
+                              .gguf          = true,
+                              .with_drafters = true,
+                              .quant         = "Q4_K_M",
+                              .commit        = "f764bdb550c5b63fb4fdddbee54e0d26b87966f3"},
+            key_of("5090"));
         check(fine.resolved && source_of(fine).find("registry sibling") == 0 &&
                   !drafts_with(fine.resolved->profile, spec::Mode::DFlash2),
               "RTX 5090 fine-tune Q4_K_M: its sibling's measurement, not the base's profile (" +
@@ -446,11 +448,12 @@ void test_measured_class_profile_over_sibling() {
     {
         const spec::GpuKey rtx4060ti = pr::gpu_key_of(pr::plan_device_of_stats(
             "NVIDIA GeForce RTX 4060 Ti", 16ULL << 30, 8, 9, false, 0x2805, 34));
-        const auto choice = spec::pair_choice(
-            spec::Registry::builtin().pairs(), "", "gemma4", {"gemma4_assistant", "dflash"},
-            spec::label_bits("Q4_K_S"), spec::gpu_generation(rtx4060ti), {}, {},
-            "HauhauCS/Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced@ae8045ac2bd216293ca49a3065da2c942dde4b68",
-            &rtx4060ti);
+        const std::string hauhau     = "HauhauCS/Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced@"
+                                       "ae8045ac2bd216293ca49a3065da2c942dde4b68";
+        const auto choice =
+            spec::pair_choice(spec::Registry::builtin().pairs(), "", "gemma4",
+                              {"gemma4_assistant", "dflash"}, spec::label_bits("Q4_K_S"),
+                              spec::gpu_generation(rtx4060ti), {}, {}, hauhau, &rtx4060ti);
         check(choice && choice->step == spec::PairStep::Sibling,
               "RTX 4060 Ti 16 GB: the 12 GB card's sibling answers for what it measured (" +
                   (choice ? choice->source : std::string("none")) + ")");
@@ -929,7 +932,7 @@ void test_named_and_fine_tune_provenance() {
     facts.shape.vocab_size        = 248320;
     facts.shape.builtin_mtp       = true;
     facts.shape.base_models       = {"Qwen/Qwen3.5-9B"};
-    const spec::GpuKey gpu = pr::gpu_key_of(
+    const spec::GpuKey gpu        = pr::gpu_key_of(
         pr::plan_device_of_stats("NVIDIA GeForce RTX 4090", 24ULL << 30, 8, 9, false, 0x2684, 128));
     const auto has_note = [](const pr::SpeculationSubject& s, const std::string& part) {
         return s.resolved &&

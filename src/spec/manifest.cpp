@@ -1011,8 +1011,8 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
         auto choice = pair_choice(registry.pairs(), weights, family, kinds, label_bits(quant),
                                   gpu_generation(gpu), {}, attached, repo, &gpu);
         if (choice && profiles != nullptr &&
-            gives_way(*choice, *profiles, gpu,
-                      served_repo(repo, manifest ? &*manifest : nullptr), available, quant)) {
+            gives_way(*choice, *profiles, gpu, served_repo(repo, manifest ? &*manifest : nullptr),
+                      available, quant)) {
             choice.reset();
             gave_way = true;
         }
