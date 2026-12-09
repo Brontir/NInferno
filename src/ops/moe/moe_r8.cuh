@@ -168,20 +168,11 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     extern __shared__ __align__(16) unsigned char moe_r8_shared[];
 
     // GemmArgs::pdl: the plan and the activation come from the producer; under pdl_prefetch (the
-    // down stage) the plan is complete already and the first weights load before the wait.
+    // down stage) the plan is complete already, and it and the first weights load before the wait
+    // (start below). The wait sits at one place, so the SASS audit sees exactly those loads ahead.
     const bool prefetch = St == Stage::Down && a.pdl_prefetch != 0;
-    if (!prefetch) {
-        pdl::wait_for_dependencies();
-        if (threadIdx.x == 0) pdl::trigger_dependents();
-    }
-    const int job = static_cast<int>(blockIdx.y);
-    if (job >= __ldcg(a.job_total)) return;
-    const int expert = __ldcg(a.job_expert + job);
-    const int col0   = __ldcg(a.job_begin + job);
-    // At most NT slots: the launch takes NT >= T, and a job has at most T.
-    const int job_count = __ldcg(a.job_count + job);
-    assert(job_count <= NT);
-    const int count = min(NT, job_count);
+    const int job       = static_cast<int>(blockIdx.y);
+    int expert = 0, col0 = 0, count = 0;
 
     const int tid    = static_cast<int>(threadIdx.x);
     const int lane   = tid & 31;
@@ -192,7 +183,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     const int sl     = lane & (lanes - 1); // lane within its row group
     const int local0 = static_cast<int>(blockIdx.x) * S::kRowsPerCta * (32 / lanes) +
                        (warp * (32 / lanes) + lane / lanes) * kRows;
-    const std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
+    std::int64_t row_base = 0;
     auto* x_lo    = reinterpret_cast<uint4*>(moe_r8_shared);
     auto* x_hi    = x_lo + NT * blocks;
     auto* x_scale = reinterpret_cast<float*>(x_hi + NT * blocks);
@@ -235,11 +226,24 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
                 }
             }
     };
-    if (sl < groups) fetch(sl);
-    if (prefetch) {
-        pdl::wait_for_dependencies();
-        if (threadIdx.x == 0) pdl::trigger_dependents();
-    }
+    // The job from the plan (through L2: under pdl_prefetch before the wait) and the first group's
+    // weights. False: no job, the CTA ends.
+    const auto start = [&]() -> bool {
+        if (job >= __ldcg(a.job_total)) return false;
+        expert = __ldcg(a.job_expert + job);
+        col0   = __ldcg(a.job_begin + job);
+        // At most NT slots: the launch takes NT >= T, and a job has at most T.
+        const int job_count = __ldcg(a.job_count + job);
+        assert(job_count <= NT);
+        count    = min(NT, job_count);
+        row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
+        if (sl < groups) fetch(sl);
+        return true;
+    };
+    if (prefetch && !start()) return;
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    if (!prefetch && !start()) return;
 
     // The job's activation columns (GateUp: the slot's token; Down: the slot's intermediate row);
     // slots past the job's count hold zeros.

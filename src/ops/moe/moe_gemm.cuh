@@ -110,14 +110,71 @@ __global__ __launch_bounds__(Schedule::kThreads,
     const int group  = lane >> 2;
     const int local0 = static_cast<int>(blockIdx.x) * Schedule::kRowsPerCta + warp_m * MT * 16;
     // Under GemmArgs::pdl the producer (the previous stage, the router's normed input) may still
-    // run: every global load comes after the wait. The trigger lets the next stage's CTAs take
-    // the SMs this grid leaves, to wait there.
-    // GemmArgs::pdl_prefetch (the down stage): the wait comes after the first weights instead.
+    // run: every global load comes after the wait, but a down stage's under pdl_prefetch, whose
+    // plan and first weights (start below) load before it. The wait sits at one place, so the
+    // SASS audit (tools/pdl_sass_audit.py) sees exactly those loads ahead of it. The trigger lets
+    // the next stage's CTAs take the SMs this grid leaves, to wait there.
     const bool prefetch = S == Stage::Down && a.pdl_prefetch != 0;
-    if (!prefetch) {
-        pdl::wait_for_dependencies();
-        if (threadIdx.x == 0) pdl::trigger_dependents();
-    }
+
+    // Columns of this CTA: [col0, col0 + count) of the call (Router) or of the slot order.
+    int expert            = 0;
+    int col0              = 0;
+    int count             = 0;
+    std::int64_t row_base = 0;
+    const int steps       = (a.w.k + KStep - 1) / KStep;
+    const auto weight_row = [&](int l, int s) -> int {
+        return static_cast<int>(row_base + static_cast<std::int64_t>(l) * a.row_step +
+                                (s == 1 ? a.up_offset : 0));
+    };
+
+    using Runs           = Run[kSets][MT][2];
+    const auto load_step = [&](Runs& dst, int step) {
+        const int k0    = step * KStep + quad * R;
+        const bool k_ok = (generic::GroupTailOf<Decoder>::value ? step * KStep : k0) < a.w.k;
+#pragma unroll
+        for (int s = 0; s < kSets; ++s)
+#pragma unroll
+            for (int m = 0; m < MT; ++m)
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {
+                    const int l  = local0 + m * 16 + h * 8 + group;
+                    dst[s][m][h] = l >= a.rows ? Decoder::zero()
+                                   : k_ok      ? Decoder::load(a.w, weight_row(l, s), k0)
+                                          : Decoder::masked(a.w, weight_row(l, s), step * KStep);
+                }
+    };
+
+    // The CTA's columns from the plan (read through L2: under pdl_prefetch before the wait), the
+    // decoder's tables, and the expert stages' first ring slot. False: no columns, the CTA ends
+    // (every such return is the whole CTA's, so the barrier after staging is reached by all).
+    Run ring[2][kSets][MT][2];
+    const auto start = [&]() -> bool {
+        if constexpr (S == Stage::Router) {
+            col0  = static_cast<int>(blockIdx.y) * kWidth;
+            count = min(kWidth, a.tokens - col0);
+        } else {
+            const int job = static_cast<int>(blockIdx.y) / a.sub_tiles;
+            const int sub = static_cast<int>(blockIdx.y) - job * a.sub_tiles;
+            if (job >= __ldcg(a.job_total)) return false;
+            expert          = __ldcg(a.job_expert + job);
+            const int begin = __ldcg(a.job_begin + job);
+            col0            = begin + sub * kWidth;
+            count           = min(kWidth, begin + __ldcg(a.job_count + job) - col0);
+        }
+        if (count <= 0) return false;
+        if constexpr (generic::TableOf<Decoder>::value) {
+            Decoder::stage();
+            __syncthreads();
+        }
+        row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
+        if constexpr (S != Stage::Router) {
+            if (warp_k < steps) load_step(ring[0], warp_k);
+        }
+        return true;
+    };
+    if (prefetch && !start()) return;
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
     if constexpr (S == Stage::Router) {
         if (a.xq != nullptr) {
             const std::int64_t tasks = static_cast<std::int64_t>(a.tokens) * (a.xq_ld / 32);
@@ -131,31 +188,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
             }
         }
     }
-
-    // Columns of this CTA: [col0, col0 + count) of the call (Router) or of the slot order.
-    int expert = 0;
-    int col0   = 0;
-    int count  = 0;
-    if constexpr (S == Stage::Router) {
-        col0  = static_cast<int>(blockIdx.y) * kWidth;
-        count = min(kWidth, a.tokens - col0);
-    } else {
-        const int job = static_cast<int>(blockIdx.y) / a.sub_tiles;
-        const int sub = static_cast<int>(blockIdx.y) - job * a.sub_tiles;
-        // Through L2: the down stage may read the plan before its wait (GemmArgs::pdl_prefetch).
-        if (job >= __ldcg(a.job_total)) return;
-        expert          = __ldcg(a.job_expert + job);
-        const int begin = __ldcg(a.job_begin + job);
-        col0            = begin + sub * kWidth;
-        count           = min(kWidth, begin + __ldcg(a.job_count + job) - col0);
-    }
-    if (count <= 0) return;
-    // Every return above is the whole CTA's, so the barrier after staging is reached by all.
-    if constexpr (generic::TableOf<Decoder>::value) {
-        Decoder::stage();
-        __syncthreads();
-    }
-    const std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
+    if (!prefetch && !start()) return;
 
     // This lane's activation column per n-tile.
     const __nv_bfloat16* xcol[NT];
@@ -172,7 +205,6 @@ __global__ __launch_bounds__(Schedule::kThreads,
                             : nullptr;
     }
 
-    const int steps = (a.w.k + KStep - 1) / KStep;
     float acc[kSets][MT][NT][4];
 #pragma unroll
     for (int s = 0; s < kSets; ++s)
@@ -181,29 +213,6 @@ __global__ __launch_bounds__(Schedule::kThreads,
 #pragma unroll
             for (int n = 0; n < NT; ++n)
                 acc[s][m][n][0] = acc[s][m][n][1] = acc[s][m][n][2] = acc[s][m][n][3] = 0.0F;
-
-    const auto weight_row = [&](int l, int s) -> int {
-        return static_cast<int>(row_base + static_cast<std::int64_t>(l) * a.row_step +
-                                (s == 1 ? a.up_offset : 0));
-    };
-
-    using Runs       = Run[kSets][MT][2];
-    const auto load_step = [&](Runs& dst, int step) {
-        const int k0    = step * KStep + quad * R;
-        const bool k_ok = (generic::GroupTailOf<Decoder>::value ? step * KStep : k0) < a.w.k;
-#pragma unroll
-        for (int s = 0; s < kSets; ++s)
-#pragma unroll
-            for (int m = 0; m < MT; ++m)
-#pragma unroll
-                for (int h = 0; h < 2; ++h) {
-                    const int l  = local0 + m * 16 + h * 8 + group;
-                    dst[s][m][h] = l >= a.rows ? Decoder::zero()
-                                   : k_ok      ? Decoder::load(a.w, weight_row(l, s), k0)
-                                               : Decoder::masked(a.w, weight_row(l, s),
-                                                                 step * KStep);
-                }
-    };
 
     const auto compute_step = [&](const Runs& src, int step) {
         const int k0 = (generic::GroupTailOf<Decoder>::value ? 0 : quad * R) + step * KStep;
@@ -228,12 +237,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
             }
         }
     } else {
-        Run ring[2][kSets][MT][2];
-        if (warp_k < steps) load_step(ring[0], warp_k);
-        if (prefetch) {
-            pdl::wait_for_dependencies();
-            if (threadIdx.x == 0) pdl::trigger_dependents();
-        }
+        // ring[0] holds the first step already (start).
 #pragma unroll 1
         for (int step = warp_k; step < steps; step += 2 * WK) {
             if (step + WK < steps) load_step(ring[1], step + WK);
