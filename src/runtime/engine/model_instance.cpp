@@ -1161,7 +1161,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         // chunk (#1483): what a lower rung gave up, and the advice to get it back, count from it.
         const std::size_t configured =
             plan_first_configured_rung(served.rungs, unfitted.prefill_chunk);
-        out.configured_rung       = static_cast<std::uint32_t>(configured + 1U);
+        out.configured_rung    = static_cast<std::uint32_t>(configured + 1U);
         out.reserve            = std::string(plan_reserve_name(chosen.reserve));
         out.chosen             = rung_summary(chosen.rung, cost);
         out.device_total_bytes = device.props.totalGlobalMem;
