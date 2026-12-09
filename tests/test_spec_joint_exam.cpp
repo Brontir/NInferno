@@ -82,6 +82,10 @@ constexpr Known kKnown[] = {
      "the joint verify of 24-32 rows (8 x (k + 1)) priced as whole 8-token tiles x the small-T "
      "eta: on Turing those rounds are dearer than priced, so mtp:2 (24 rows) runs at C8 where the "
      "sweep's table ran mtp:3 (571 against 583 tok/s): step 2 of #1471, the numerator past 8 rows"},
+    {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 load",
+     "the one-request pick: the price puts mtp:4 (gain 2.20) first on the RTX 3060, where the "
+     "served oracle runs dflash:7 4.7 % faster (125.0 against 119.1 tok/s); #1523, a 4-6 % "
+     "one-stream near-tie that goes either way by card"},
     // #1471 step 2 (DECISIONS 119): past kPricedVerifyRows the joint verify is priced as whole
     // 8-token tiles x the small-T eta and the plain step by the rows share. The one law (every
     // pass from the trunk's route time S(T)) meets the stands only with S measured (#1474's
