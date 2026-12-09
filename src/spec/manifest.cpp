@@ -596,7 +596,7 @@ void resolve_other_kinds(const SpeculationManifest& manifest, const std::filesys
 //    the published profiles answer.
 bool resolve_pair_profile(const SpeculationManifest& manifest,
                           const std::filesystem::path& artifact, const GpuKey& gpu,
-                          ResolvedSpeculation& out) {
+                          ResolvedSpeculation& out, bool& gave_way) {
     const auto& registry = Registry::builtin();
     if (registry.pairs().empty() || manifest.source == "bundle") { return false; }
     std::optional<std::string> weights;
@@ -627,6 +627,7 @@ bool resolve_pair_profile(const SpeculationManifest& manifest,
         std::string origin;
         if (gives_way(*choice, manifest_profiles(manifest, artifact, origin), gpu, manifest.repo,
                       available, quant)) {
+            gave_way = true;
             return false;
         }
     }
@@ -891,7 +892,8 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
     try {
         quant = artifact_quant(artifact);
     } catch (const std::exception&) {}
-    if (manifest && resolve_pair_profile(*manifest, artifact, gpu, out)) {
+    bool gave_way = false;
+    if (manifest && resolve_pair_profile(*manifest, artifact, gpu, out, gave_way)) {
         std::string origin;
         attach_class_load(manifest_profiles(*manifest, artifact, origin), gpu, manifest->repo, out,
                           quant);
@@ -899,6 +901,16 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
     }
     if (manifest) {
         resolve_manifest_profile(*manifest, artifact, gpu, out, quant);
+        // The pair gave way to this class's measured profile: the kinds it does not draft with
+        // are still weighed, each by its own evidence (as beside a pair's profile).
+        if (gave_way && out.found()) {
+            std::optional<std::string> weights;
+            try {
+                weights = artifact_weights(artifact);
+            } catch (const std::exception&) {}
+            resolve_other_kinds(*manifest, artifact, gpu, weights.value_or(""), quant,
+                                hub_repo_of_artifact(artifact), out);
+        }
     } else if (std::set<std::string> components;
                const auto* entry = entry_by_shape(artifact, components)) {
         shape_entry = entry;
@@ -934,6 +946,7 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
                                                 std::string_view engine, std::string_view repo) {
     ResolvedSpeculation out;
     const auto& registry = Registry::builtin();
+    bool gave_way        = false; // a pair choice gave way to this class's measured profile
     // A checkpoint's own declaration (a bundle) overrides the registry, its pairs too.
     if (!registry.pairs().empty() && !(manifest && manifest->source == "bundle")) {
         std::vector<std::string> kinds;
@@ -969,6 +982,7 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
             gives_way(*choice, *profiles, gpu, manifest ? std::string_view(manifest->repo) : "",
                       available, quant)) {
             choice.reset();
+            gave_way = true;
         }
         if (choice) {
             // The model's own floors bound a fallback the pair does not cover (the head
@@ -1006,6 +1020,10 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
     if (manifest) {
         out.fallback = manifest->fallback.empty() ? "none" : manifest->fallback;
         resolve_manifest_profile(*manifest, label, gpu, out, quant);
+        // As at the start (resolve_speculation): the other kinds still weighed.
+        if (gave_way && out.found()) {
+            resolve_other_kinds(*manifest, label, gpu, weights, quant, repo, out);
+        }
     } else if (entry != nullptr) {
         resolve_entry_profile(*entry, components, gpu, out, quant);
     } else {
