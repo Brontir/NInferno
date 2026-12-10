@@ -28,6 +28,7 @@
 #include <sstream>
 #include <tuple>
 #include <unordered_map>
+#include <vector>
 
 namespace ninferno::ops::route_analyzer {
 namespace {
@@ -533,10 +534,6 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         const double x = share_of(cps, nc);
         return std::pair{nc * bcta * pattern(cps) / (x * bus), o / std::max(cps, 1.0)};
     };
-    const auto rnd = [&](double cps, double nc, double o) {
-        const auto [bytes, outside] = sides(cps, nc, o);
-        return bytes + outside;
-    };
     const auto part = [&](double x) { return std::max(std::min(std::ceil(x / sms), occ), 1.0); };
     const double ln = launch_ns(c, s, ctas);
     if (g_terms != nullptr) {
@@ -565,9 +562,41 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
             if (tail > 0) noted("round (tail)", 1, part(tail), tail);
         }
     }
-    if (nfull < 1) return ln + rnd(part(ctas), tail, out);
-    return ln + rnd(occ, slots, out) + (nfull - 1.0) * rnd(occ, slots, out) +
-           (tail > 0 ? rnd(part(tail), tail, out) : 0.0);
+    // The launch's steady state (#1549). Its rounds do not run in lock step: over a launch of
+    // many rounds the SMs drift apart, and one SM's code outside the loop runs while the others'
+    // loops keep the bus busy. So the launch takes the longer of (a) its bytes at the die's
+    // ceiling (the visit cap), with one round's outside code exposed (the first CTA's start and
+    // the last one's end), and (b) an SM's own chain, round after round: its outside code and
+    // its warps' K trips at the round's loaded latency. A per-round sum of the two charged every
+    // round's outside code on top of its bytes: ncu RTX 5070 Ti, the 9B's LM head (Q6_K
+    // 248320 x 4096) at T = 2: 1.01 ms at 93 % of the bus for w1x8, 1.02 ms for w1x16, priced
+    // 1.12 / 1.45 ms; held to its bytes and chain, 1.01 / 0.98 ms. Over the 9B's 18 linears at
+    // T 1..8 on six chips (route-tune, a8 candidates), Q6_K priced / measured 1.16-1.40 -> 0.96-1.00
+    // and the cheapest A16 step T1 -> T2 1.09-1.12 -> 1.03-1.04 against 1.01-1.03 measured.
+    struct Kind {
+        double count, cps, nc;
+    };
+    std::vector<Kind> kinds;
+    if (nfull < 1) {
+        kinds.push_back({1.0, part(ctas), tail});
+    } else {
+        kinds.push_back({nfull, occ, slots});
+        if (tail > 0) kinds.push_back({1.0, part(tail), tail});
+    }
+    double bytes_ns = 0.0, chain_ns = 0.0, exposed = 0.0;
+    for (const Kind& r : kinds) {
+        const double x = share_of(r.cps, r.nc);
+        const double o = out / std::max(r.cps, 1.0);
+        bytes_ns += r.count * r.nc * bcta * pattern(r.cps) / (cap * bus);
+        chain_ns += r.count * (o + trips * trip_at(r.cps, r.nc, x));
+        exposed = std::max(exposed, o);
+    }
+    if (g_terms != nullptr) {
+        note("steady: bytes at the cap (ns)", bytes_ns);
+        note("steady: one round's outside code (ns)", exposed);
+        note("steady: an SM's chain (ns)", chain_ns);
+    }
+    return ln + std::max(bytes_ns + exposed, chain_ns);
 }
 
 int mmq_j(double T) { return T <= 16 ? 16 : T <= 32 ? 32 : T <= 64 ? 64 : 128; }
