@@ -333,10 +333,11 @@ int main() {
             // at three streams runs 24 rows of its own, past its 16-row block, without tiles.
             expect(!gain("dflash:7", 3, false) && !gain("dflash:3", 5, false),
                    "without mma.sync tiles a DFlash pass past its block is not priced");
-            // #1526: past 8 rows a verify's dense operations by the route analyzer's linears on the
-            // card (VerifyLinears, verify_dense_cost): the small-T price of 8 rows, the linears'
-            // step from 8 rows, and the small-T row price less the linears' own slope a further
-            // row. A band of the curve flat (9-16, 17-32) costs that rest alone a row.
+            // #1526, #1546: from two rows a verify's dense operations by the route analyzer's
+            // linears on the card (VerifyLinears, verify_dense_cost): one row's small-T price, the
+            // linears' step from one row, and the small-T row price less the linears' own slope
+            // (over 2..8 rows) a further row. A band of the curve flat (9-16, 17-32) costs that
+            // rest alone a row.
             {
                 sp::VerifyLinears v;
                 v.dram_bytes_per_s = 504e9;
@@ -348,7 +349,7 @@ int main() {
                                                           : 6e-3);
                 }
                 const double row     = k4070 * 2.0 * facts.target.params;
-                const double outside = std::max(0.0, row - 504e9 * 0.7e-3 / 7.0);
+                const double outside = std::max(0.0, row - 504e9 * 0.6e-3 / 6.0);
                 const auto dense     = [&](std::int32_t r) {
                     return sp::verify_dense_cost(facts.target, r, k4070, v);
                 };
@@ -358,9 +359,12 @@ int main() {
                 expect(near(dense(24) - dense(17), outside * 7, 1e-9 * dense(24)) &&
                            near(dense(32) - dense(24), outside * 8, 1e-9 * dense(32)),
                        "inside a flat band a row costs the work outside the linears alone");
-                expect(near(dense(9), row * 8 + 504e9 * (v.seconds[8] - v.seconds[7]) + outside,
+                expect(near(dense(9), row + 504e9 * (v.seconds[8] - v.seconds[0]) + outside * 8,
                             1e-9 * dense(9)),
-                       "at 9 rows: 8 rows' small-T price, the linears' step, one row's rest");
+                       "at 9 rows: one row's small-T price, the linears' step, eight rows' rest");
+                expect(near(dense(4), row + 504e9 * (v.seconds[3] - v.seconds[0]) + outside * 3,
+                            1e-9 * dense(4)),
+                       "within 8 rows the same law: one row, the linears' step, the rest a row");
                 const auto with = [&](std::int32_t streams, const char* label) {
                     return sp::joint_round_cost(facts, sp::SpecConfig::parse(label), k4070, {}, 0,
                                                 {}, streams, true, {}, &v);
@@ -369,9 +373,23 @@ int main() {
                     return sp::joint_round_cost(facts, sp::SpecConfig::parse(label), k4070, {}, 0,
                                                 {}, streams, true);
                 };
+                // Within 8 rows the curve prices the verify too (#1546). This curve rises evenly
+                // from one row (no step from one row's routes), so 8 rows cost what kappa x rows
+                // says; a step at two rows (the plain step's r8 against the verify's rmma) is
+                // added whole at any depth.
                 expect(with(2, "mtp:3") && without(2, "mtp:3") &&
-                           near(*with(2, "mtp:3"), *without(2, "mtp:3"), 1e-12),
-                       "within 8 rows the curve changes nothing");
+                           near(*with(2, "mtp:3"), *without(2, "mtp:3"), 1e-9),
+                       "an even curve prices 8 rows as kappa x rows");
+                sp::VerifyLinears stepped = v;
+                for (std::int32_t t = 2; t <= sp::kVerifyColumnRows; ++t) {
+                    stepped.seconds[t - 1] += 1e-3;
+                }
+                const double step = 504e9 * 1e-3;
+                expect(near(sp::verify_dense_cost(facts.target, 2, k4070, stepped), dense(2) + step,
+                            1e-9 * dense(2)) &&
+                           near(sp::verify_dense_cost(facts.target, 8, k4070, stepped),
+                                dense(8) + step, 1e-9 * dense(8)),
+                       "a step at two rows costs the same at 2 and at 8 rows");
                 // At 8 streams depth 3 (32 rows) against depth 2 (24): one band on the card, a
                 // third more rows in the tiles' price.
                 const double tiles_ratio = *without(8, "mtp:3") / *without(8, "mtp:2");
