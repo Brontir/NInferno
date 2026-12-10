@@ -72,7 +72,23 @@ constexpr const char* kStep2 =
     "R_1 / R_C past 8 rows priced as whole 8-token tiles x the small-T eta (#1471 step 2: the one "
     "law waits for the analyzer's trunk prices, #1474)";
 
+// The 9-row step the analyzer's linears price against the served round's (#1526's per-depth
+// oracles, the same draft passes): GB203 2.11 against 1.20 ms, TU102 3.01 against 5.09.
+constexpr const char* kStepGb203 =
+    "the 9-row step on the RTX 5070 Ti priced 2.11 ms where the served round steps 1.20 (the "
+    "analyzer's T 9 prices of the trunk's calls, #1537): the table runs mtp:1 at 3-4 streams where "
+    "mtp:3 is 8-10 % faster";
+constexpr const char* kStepTu102 =
+    "the 9-row step on the RTX 2080 Ti priced 3.01 ms where the served round steps 5.09 (#1474, "
+    "#1537): the table runs mtp:3 at 3-4 streams where mtp:1 is 5-8 % faster, as master's does";
+
 constexpr Known kKnown[] = {
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 load", kStepGb203},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 table", kStepGb203},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 load", kStepGb203},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 table", kStepGb203},
+    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 table", kStepTu102},
+    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 table", kStepTu102},
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
      "audit's item 1 exception): step 2's route times"},
