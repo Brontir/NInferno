@@ -73,6 +73,18 @@ G12 = {"repo": "unsloth/gemma-4-12b-it-GGUF", "commit": "fc034cfff75115791357961
 # gemma-4 26B-A4B-it UD-IQ4_NL (the MoE gemma) with Google's assistant drafter (the registry's pair).
 G26 = {"repo": "unsloth/gemma-4-26B-A4B-it-GGUF", "commit": "c099eb48e663fd284577b04978a94ffccb261841",
        "quant": "UD-IQ4_NL", "engine": "gemma4", "kinds": ["gemma4_assistant"]}
+# Registry siblings (their quantization not in the registry; the weights by their LFS digests):
+# Qwen3.8-27B UD-Q4_K_XL (MTP and z-lab's DFlash2), Qwen3.6-35B-A3B UD-Q4_K_M (z-lab's DFlash),
+# gemma-4 31B-it UD-Q4_K_XL (Google's assistant).
+Q27 = {"repo": "unsloth/Qwen3.8-27B-GGUF", "commit": "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+       "quant": "UD-Q4_K_XL", "engine": "qwen3_5", "kinds": ["mtp", "dflash2"],
+       "weights": "3f227079003add2511437e5b1e94812e363385225bf6a9b47b0054a72bc8b01e"}
+Q35 = {"repo": "unsloth/Qwen3.6-35B-A3B-GGUF", "commit": "a483e9e6cbd595906af30beda3187c2663a1118c",
+       "quant": "UD-Q4_K_M", "engine": "qwen3_5", "kinds": ["dflash"],
+       "weights": "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61"}
+G31 = {"repo": "unsloth/gemma-4-31B-it-GGUF", "commit": "c1ac76e99d5513b141e8adde7288b85c3f9c32ec",
+       "quant": "UD-Q4_K_XL", "engine": "gemma4", "kinds": ["gemma4_assistant"],
+       "weights": "9e92cb6236044c6a9870af406029c74a76e0571c157a6f95df724dcc8c7a1575"}
 # (host, its board's PCI product id, model, model's name in the fixture, lx file, log prefix)
 SWEEPS = [
     ("l5090", "0x2B85", Q9, "q9b", "pr1471_l5090.txt", "l5090_"),
@@ -199,6 +211,21 @@ LOAD_SWEEPS = [
     ("l4070s", "0x2705", G26, "g26_kg", "kg26_l4070s/", "1b326e7d1"),
     # gemma-4 12B on AD104 at C2: depths 1-5 forced (the 8-row tile step, #1537).
     ("l4070", "0x2782", G12, "g12_k12c2", "k12c2_l4070/", "1b326e7d1"),
+    # Qwen3.5-9B-MTP on TU102 at C4/C6/C8: plain, mtp:1/2+head, dflash:1+head (o2080d's cell).
+    ("l2080", "0x1E07", Q9W, "q9w_ks", "ks_l2080/", "1b326e7d1"),
+    # GV100: the 9B + DFlash's windows at C1-C8 and C3-C5, the 9B-MTP's depths at C2/C4/C8 (#1527).
+    ("lgv100", "0x1DBA", Q9D, "q9d_kv", "kv_lgv100/", "3bdfe7749"),
+    ("lgv100", "0x1DBA", Q9D, "q9d_kve", "kve_lgv100/", "3bdfe7749"),
+    ("lgv100", "0x1DBA", Q9W, "q9w_kvm", "kvm_lgv100/", "3bdfe7749"),
+    # Qwen3.8-27B: DFlash2 windows beside the default MTP at C1/C2/C4 (#1523, E2).
+    ("l5090", "0x2B85", Q27, "q27_kdr", "kdr_l5090/", "1b326e7d1"),
+    ("l4090", "0x2684", Q27, "q27_kdr", "kdr_l4090/", "1b326e7d1"),
+    ("l3090", "0x2204", Q27, "q27_kdr", "kdr_l3090/", "1b326e7d1"),
+    ("lgv100", "0x1DBA", Q27, "q27_kdr", "kdr_lgv100/", "3bdfe7749"),
+    # Qwen3.6-35B-A3B MoE: DFlash windows 2/3/5/7 with the head at C1/C2/C4/C8.
+    ("l5090", "0x2B85", Q35, "q35_km", "km35c_l5090/", "1b326e7d1"),
+    # gemma-4 31B: assistant depths 2-5 at C1/C2/C4/C8.
+    ("l5090", "0x2B85", G31, "g31_kg", "kg31_l5090/", "1b326e7d1"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 

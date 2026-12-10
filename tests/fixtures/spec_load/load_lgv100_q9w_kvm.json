@@ -1,0 +1,20 @@
+{
+ "auto_served": {},
+ "auto_table": "2:0",
+ "board": "0x1DBA",
+ "build": "3bdfe7749",
+ "host": "lgv100",
+ "lx": "kvm_lgv100/",
+ "model": {
+  "commit": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+  "engine": "qwen3_5",
+  "kinds": [
+   "mtp",
+   "dflash"
+  ],
+  "quant": "Q4_K_M",
+  "repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+  "weights": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe"
+ },
+ "speeds": {}
+}

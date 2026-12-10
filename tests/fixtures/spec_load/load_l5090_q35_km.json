@@ -1,0 +1,19 @@
+{
+ "auto_served": {},
+ "auto_table": "2:3,9:0",
+ "board": "0x2B85",
+ "build": "1b326e7d1",
+ "host": "l5090",
+ "lx": "km35c_l5090/",
+ "model": {
+  "commit": "a483e9e6cbd595906af30beda3187c2663a1118c",
+  "engine": "qwen3_5",
+  "kinds": [
+   "dflash"
+  ],
+  "quant": "UD-Q4_K_M",
+  "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+  "weights": "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61"
+ },
+ "speeds": {}
+}
