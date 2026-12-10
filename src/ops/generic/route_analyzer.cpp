@@ -1284,8 +1284,10 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
             const auto lr = rmma_row(c, dec, m->A, m->B, m->M, m->N, m->C, ep, true);
             if (latency_launched(c, ep, m->A, m->B, m->M, n, *r, lr, m->C)) r = lr;
         }
+        // Past one token tile (N > 1) a warp issues N tiles' MMAs and B fragments a K step: the
+        // trip is bounded by the SM's issue of the loop as well (#1537 hypothesis 3).
         return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
-                          issue, sets);
+                          issue || m->N > 1, sets);
     }
     if (const auto m = parse_r8(route)) {
         const auto [Wp, R] = *m;
