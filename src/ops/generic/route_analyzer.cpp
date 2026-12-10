@@ -450,7 +450,18 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     const double cp    = ctas / passes;
     const double share =
         passes > 1 ? std::min(std::max((slots - cp) / std::max(ctas - cp, 1e-9), 0.0), 1.0) : 1.0;
-    const double bcta  = n * pitch * (1.0 + (passes - 1.0) * (1.0 - share)) / ctas;
+    // A later token tile re-reads the weights the first one streamed (those its CTAs do not share
+    // with the first's, resident beside them: `share`). Where the call's weights fit in the
+    // board's L2 they are still there (an LRU cache: l2keep.cu, a second pass of plain loads at
+    // 0.33 of the first up to the L2's size, at 1.0 past it on GB203; the rmma n1 schedules at
+    // T 9 at 1.12-1.55x their T 8 time below it and 1.88-1.98x past it on GB202, GB203, AD104,
+    // GA106, #1537): those bytes come at the L2's rate (l2_bytes_per_sm_clock x SMs x clock: 2.46
+    // TB/s on GB203, the probe's 2.22), counted as the bus-time bytes they cost.
+    const double l2_rate = c.l2bpc * sms * clk;
+    const double reread  = passes > 1.0 && c.l2 > 0.0 && n * pitch <= c.l2 && l2_rate > bus
+                               ? bus / l2_rate
+                               : 1.0;
+    const double bcta = n * pitch * (1.0 + (passes - 1.0) * (1.0 - share) * reread) / ctas;
     // The cN epilogue (generic_gemm.cuh): two cluster.sync() and rank 0's reads of the C - 1
     // other ranks' partials, one rank after another (#pragma unroll 1), of `sets` weight sets.
     const double out = c.lat * sched(r, &StaticSchedule::outside_stall) / clk +
@@ -547,6 +558,7 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         note("K trips a warp", trips);
         note("weight bytes a warp a trip", bcta / (trips * warps));
         note("weight bytes a CTA", bcta);
+        if (passes > 1.0) note("a later token tile's re-read at the bus (L2: < 1)", reread);
         note("exposed weight waits a trip", wl.waits);
         note("their load-to-wait gap (ns)", gap);
         note("code outside the loop", out);
@@ -1370,8 +1382,10 @@ std::optional<QType> format_of_name(std::string_view name) {
 std::optional<Card> card_of(const GpuFactsRow& row) {
     const int mhz =
         row.form == FormFactor::Laptop && row.boost_min_mhz > 0 ? row.boost_min_mhz : row.boost_mhz;
-    return card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
-                     row.chip);
+    auto c = card_from(row.major * 10 + row.minor, row.sms, mhz, row.bus_bits * row.gbps / 8.0,
+                       row.chip);
+    if (c) c->l2 = row.l2_mib * 1048576.0;
+    return c;
 }
 
 std::optional<Card> card_of(const DeviceClass& device) {
@@ -1379,10 +1393,12 @@ std::optional<Card> card_of(const DeviceClass& device) {
     // the driver's values on the facts grid for an unknown id): for a stock board the row's.
     const MachineFacts& f = device.facts;
     if (f.reference_clock_khz <= 0 || f.dram_gbps() <= 0) return std::nullopt;
-    return card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
-                     f.dram_gbps(),
-                     gpu_chip(device.pci_device_id, device.compute_capability() / 10,
-                              device.compute_capability() % 10, device.sms));
+    auto c = card_from(device.compute_capability(), device.sms, f.reference_clock_khz * 1e-3,
+                       f.dram_gbps(),
+                       gpu_chip(device.pci_device_id, device.compute_capability() / 10,
+                                device.compute_capability() % 10, device.sms));
+    if (c) c->l2 = static_cast<double>(class_l2_bytes(device));
+    return c;
 }
 
 std::optional<double> price_ns(const Card& card, const Call& call, std::string_view route,
