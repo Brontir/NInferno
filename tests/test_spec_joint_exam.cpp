@@ -82,6 +82,11 @@ constexpr const char* kStepTu102 =
     "the 9-row step on the RTX 2080 Ti priced 3.01 ms where the served round steps 5.09 (#1474, "
     "#1537): the table runs mtp:3 at 3-4 streams where mtp:1 is 5-8 % faster, as master's does";
 
+constexpr const char* kStep17 =
+    "the 17-row step's price picks the depth at 5-6 streams (C5: depth 2 at 15 rows against 3 at "
+    "20 on the RTX 4070 Ti, 5.3 % slower; on the RTX 5070 Ti 2.4 %; C6: depth 4 at 30 rows on the "
+    "RTX 4090, 1.6-2.8 %): the analyzer's prices past 16 rows (#1474, #1537)";
+
 constexpr Known kKnown[] = {
     // Families: a host's sweeps of one model share the cell's name, and only the per-depth
     // oracle's rows force the depth these cells miss.
@@ -89,6 +94,13 @@ constexpr Known kKnown[] = {
     {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kStepGb203},
     {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 *", kStepTu102},
     {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kStepTu102},
+    // The fresh C 5-8 oracles (k1526b): past 16 rows the 17-row step's price decides the depth
+    // at 5-6 streams within a few per cent (#1474, #1537).
+    {"l4070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C5 *", kStep17},
+    // The older sweep's C6 cell (an older engine's row); the fresh oracle meets it.
+    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *", kStep2},
+    {"l4090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *", kStep17},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C5 *", kStep17},
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
      "audit's item 1 exception): step 2's route times"},
@@ -128,7 +140,6 @@ constexpr Known kKnown[] = {
     {"l5090 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l2080 Q4_K_M mtp pr1471 C1 pick", kStep2},
     {"l2080 Q4_K_M mtp pr1471 C6 pick", kStep2},
-    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 table", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 pick", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l3090 Q4_K_M dflash f1q9d C2 pick", kStep2},

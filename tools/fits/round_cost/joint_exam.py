@@ -137,6 +137,14 @@ LOAD_SWEEPS = [
     ("l4090", "0x2684", Q9, "q9mtp_k1526", "k1526_l4090/", "1b326e7d1"),
     ("l4070s", "0x2705", Q9, "q9mtp_k1526", "k1526_l4070s/", "1b326e7d1"),
     ("l2080", "0x1E07", Q9, "q9mtp_k1526", "k1526_l2080/", "1b326e7d1"),
+    # Each MTP depth 2..5 forced at C 5-8 (the deep cells; the pr1471 sweeps are an older engine's).
+    ("l5070", "0x2C05", Q9, "q9mtp_k1526b", "k1526b_l5070/", "1b326e7d1"),
+    ("l4090", "0x2684", Q9, "q9mtp_k1526b", "k1526b_l4090/", "1b326e7d1"),
+    ("l4070", "0x2782", Q9, "q9mtp_k1526b", "k1526b_l4070/", "1b326e7d1"),
+    ("l3090", "0x2204", Q9, "q9mtp_k1526b", "k1526b_l3090/", "1b326e7d1"),
+    ("l4070s", "0x2705", Q9, "q9mtp_k1526b", "k1526b_l4070s/", "1b326e7d1"),
+    ("l2080", "0x1E07", Q9, "q9mtp_k1526b", "k1526b_l2080/", "1b326e7d1"),
+    ("l3060", "0x2504", Q9, "q9mtp_k1526b", "k1526b_l3060/", "1b326e7d1"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
