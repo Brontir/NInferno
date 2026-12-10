@@ -505,13 +505,15 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // round's CTA visits a row B x 4 x (a lane's load bytes) at a time (its B warps on K take
     // adjacent K steps, a quad of 4 lanes a row, the SASS's weight loads in flight), and the die's
     // visit curve caps the ceiling at that share. A kernel whose weights load by plain LDG (the
-    // ggml decoders: no streamed-load facts) visits with a lane's mean LDG bytes from its loop's
-    // facts: on GB203 Q4_K SwiGLU 12288 x 4096 at T 8 w2x2 (85-B visit) runs 84.7 us against
-    // w1x8's 75.1 (341 B) on the same code, which an uncapped price called a tie.
+    // ggml decoders: no streamed-load facts) visits with every LDG byte a lane issues in a K step
+    // (its loop's iteration), not one load's: a Q6_K quad lane's four 4-B ql words 16 B apart and
+    // two qh words cover 96 B of the row together, and lineprobe's q6k32 / q4kquad32 layouts
+    // stream at 0.84-0.94 of run512 on GB203 at every WK from 1 to 16 (#1537), where one load's
+    // 4 B gave w2x2 a 32-B visit and a 0.39 share (priced 158 us at T 9, measured 61).
     const double ldg_n      = loop_i(r, &LoopCounts::ldg);
     const double lane_bytes = wl.loads > 0
                                   ? static_cast<double>(wl.bytes) / static_cast<double>(wl.loads)
-                              : ldg_n > 0.0 ? loop_z(r, &LoopCounts::ldg_bytes) / ldg_n / 32.0
+                              : ldg_n > 0.0 ? loop_z(r, &LoopCounts::ldg_bytes) / 32.0
                                             : 0.0;
     const double cap =
         c.ceil * (lane_bytes > 0.0 ? visit_share(c.visit, B * 4.0 * lane_bytes) : 1.0);
