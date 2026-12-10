@@ -3312,7 +3312,7 @@ inline constexpr bool kRmmaAhead =
 template <class Decoder, class Schedule, Epilogue E, bool Latency = false>
 inline constexpr int kRmmaMinBlocks =
     (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
-     (Schedule::kWarpsM == 1 && Schedule::kNTiles == 1)) &&
+     (Schedule::kWarpsM == 1 && Schedule::kNTiles <= 2)) &&
             Schedule::kMTiles == 1 &&
             E != Epilogue::SwiGlu && 65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
         ? 65536 / (Schedule::kThreads * 128)
