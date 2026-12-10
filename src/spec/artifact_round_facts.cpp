@@ -1,5 +1,6 @@
 #include "spec/artifact_round_facts.h"
 
+#include <algorithm>
 #include <cctype>
 #include <initializer_list>
 #include <map>
@@ -57,7 +58,7 @@ using Slice = std::tuple<std::size_t, std::uint64_t, std::uint64_t>;
 
 struct Sums {
     double bytes = 0, params = 0, expert_bytes = 0, expert_params = 0;
-    std::vector<LinearGroup> head;
+    std::vector<LinearGroup> linears; // its matrices by shape, the output head marked
 };
 
 // Adds the slices `binding` holds that `seen` has not counted.
@@ -80,14 +81,17 @@ void add(const Directory& dir, const Binding& binding, bool expert, bool head,
             sums.bytes += bytes;
             sums.params += values;
         }
-        if (head && !t.shape.empty()) {
+        // Every matrix a linear group (#1526: the joint verify's curve prices the target's dense
+        // linears by their shapes, as the registry's facts list them), the head marked; a 1-D
+        // tensor (a norm, a bias) is none.
+        if (!t.shape.empty() && (head || t.shape.size() >= 2)) {
             const auto k = std::int64_t(t.shape.back());
-            sums.head.push_back(LinearGroup{.format = format_name(t.format),
-                                            .n      = k > 0 ? std::int64_t(values) / k : 0,
-                                            .k      = k,
-                                            .count  = 1,
-                                            .head   = true,
-                                            .expert = false});
+            sums.linears.push_back(LinearGroup{.format = format_name(t.format),
+                                               .n      = k > 0 ? std::int64_t(values) / k : 0,
+                                               .k      = k,
+                                               .count  = 1,
+                                               .head   = head,
+                                               .expert = expert});
         }
     }
 }
@@ -115,7 +119,18 @@ PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = null
     PassFacts p;
     p.bytes   = s.bytes;
     p.params  = s.params;
-    p.linears = s.head;
+    // The same shape read again (each layer's copy) is one group of its count.
+    for (const LinearGroup& g : s.linears) {
+        const auto same = std::find_if(p.linears.begin(), p.linears.end(), [&](const auto& o) {
+            return o.format == g.format && o.n == g.n && o.k == g.k && o.head == g.head &&
+                   o.expert == g.expert;
+        });
+        if (same != p.linears.end()) {
+            same->count += g.count;
+        } else {
+            p.linears.push_back(g);
+        }
+    }
     if (s.expert_bytes > 0) {
         p.expert_bytes  = s.expert_bytes;
         p.expert_params = s.expert_params;
@@ -154,7 +169,7 @@ PassFacts head_pass_of(const Sums& head) {
     PassFacts p;
     p.bytes   = head.bytes;
     p.params  = head.params;
-    p.linears = head.head;
+    p.linears = head.linears;
     return p;
 }
 
@@ -162,7 +177,7 @@ PassFacts head_pass_of(const Sums& head) {
 Sums without_head(Sums s, const Sums& head) {
     s.bytes -= head.bytes;
     s.params -= head.params;
-    s.head.clear();
+    std::erase_if(s.linears, [](const LinearGroup& g) { return g.head; });
     return s;
 }
 
@@ -212,10 +227,11 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
         DraftFacts d;
         // A drafter component reads the target's head through a use of its own: not its pass's.
         Sums own = s;
-        if (!own.head.empty()) {
+        if (std::any_of(own.linears.begin(), own.linears.end(),
+                        [](const LinearGroup& g) { return g.head; })) {
             own.bytes -= head.bytes;
             own.params -= head.params;
-            own.head.clear();
+            std::erase_if(own.linears, [](const LinearGroup& g) { return g.head; });
         }
         d.pass = pass_of(own, config, &dir.component(target).config);
         with_head(d);
