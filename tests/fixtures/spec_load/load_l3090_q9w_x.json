@@ -5,7 +5,7 @@
   "4": "dflash:7+head",
   "8": "dflash:7+head"
  },
- "auto_table": "4:5,6:3",
+ "auto_table": "2:7,4:5,6:3,9:0",
  "board": "0x2204",
  "build": "d6b9cc899",
  "host": "l3090",

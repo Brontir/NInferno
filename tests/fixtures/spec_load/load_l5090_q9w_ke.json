@@ -3,7 +3,7 @@
   "1": "mtp:3+head",
   "2": "mtp:3+head"
  },
- "auto_table": "7:2",
+ "auto_table": "2:3,3:4,4:5,5:2,6:3,7:2,9:0",
  "board": "0x2B85",
  "build": "1b326e7d1",
  "host": "l5090",
