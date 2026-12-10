@@ -83,12 +83,12 @@ constexpr const char* kStepTu102 =
     "#1537): the table runs mtp:3 at 3-4 streams where mtp:1 is 5-8 % faster, as master's does";
 
 constexpr Known kKnown[] = {
-    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 load", kStepGb203},
-    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 table", kStepGb203},
-    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 load", kStepGb203},
-    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 table", kStepGb203},
-    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 table", kStepTu102},
-    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 table", kStepTu102},
+    // Families: a host's sweeps of one model share the cell's name, and only the per-depth
+    // oracle's rows force the depth these cells miss.
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 *", kStepGb203},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kStepGb203},
+    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 *", kStepTu102},
+    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kStepTu102},
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
      "audit's item 1 exception): step 2's route times"},
