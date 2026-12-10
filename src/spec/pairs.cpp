@@ -1630,18 +1630,19 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     if (const auto own = own_cards(pairs, query); !own.empty()) {
         std::string note;
         auto profile = profile_for_target(pointers(own), generation, served, gpu, &note);
-        const bool generation_fresh =
-            generation.empty() || std::any_of(own.begin(), own.end(), [&](const MeasuredPair& p) {
-                return (p.generation.empty() || p.generation == generation) &&
-                       !stale_rounds(p.tune);
-            });
+        std::string generation_measured;
+        for (const auto& p : own) {
+            if (p.generation == generation) {
+                generation_measured = std::max(generation_measured, p.tune.created);
+            }
+        }
         return PairChoice{.profile = std::move(profile),
                           .basis   = "measured",
                           .source  = "registry pair " + own.front().target_repo + " (" +
                                     std::to_string(own.size()) + " lab card(s))" + priced(note),
-                          .step             = PairStep::Own,
-                          .facts            = own.front().round_facts,
-                          .generation_fresh = generation_fresh};
+                          .step                = PairStep::Own,
+                          .facts               = own.front().round_facts,
+                          .generation_measured = std::move(generation_measured)};
     }
     // 2. Not measured, but another quantization of the same model was: the sibling nearest in
     // bits (the weights the same and quantized otherwise, so its drafters are accepted alike: no

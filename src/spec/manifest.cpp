@@ -597,29 +597,45 @@ void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
 // Returns that profile (an element of `profiles`), the one then served: selecting again over the
 // whole chain could take another (a level-1 profile of an earlier key before this one), nullptr
 // when the pair keeps its place.
+// Whether a published profile was measured on its class after `since` (ISO 8601 UTC; empty: any
+// time) with its load table: its choices its own spec-tune's (no "floors_from": not copied from
+// another card or the "*" fallback), dated by that tune ("source": "spec-tune <created> (...)").
+bool measured_here_after(const Json& published, std::string_view since) {
+    if (published.contains("floors_from") || !published.contains("load") ||
+        !published["load"].is_array() || published["load"].empty()) {
+        return false;
+    }
+    const auto source                = published.value("source", std::string());
+    constexpr std::string_view kTune = "spec-tune ";
+    if (!source.starts_with(kTune)) { return false; }
+    const auto created = std::string_view(source).substr(kTune.size());
+    const auto end     = created.find(' ');
+    return created.substr(0, end) > since;
+}
+
 // `fit_fallback` as for own_class_published (the root's resolution; never a kind resolved alone).
 const Json* gives_way(const PairChoice& choice, const Json& profiles, const GpuKey& gpu,
                       std::string_view repo, const std::vector<std::string>& available,
                       std::string_view quant, bool fit_fallback = false) {
-    // A pair none of whose lab cards of this GPU's architecture generation measured on the current
-    // engine (PairChoice::generation_fresh): this class's own profile, measured here on the current
-    // engine with its load table (spec-tune --load on this class), is the measurement of this GPU,
-    // at every stream count (#1527: Quadro GV100, Qwen3.5-9B-MTP Q4_K_M, the pair's sm70 card of
-    // 30.10 ranks dflash:7+head first; the class's mtp:3+head with depth 1 from three streams
-    // serves +17 / +54 / +22 / -3 % at C 1 / 2 / 4 / 8). Without a load table, or a stale class
-    // profile, the #1508 rule stands: one stream only, a drafter the pair did not measure.
-    const bool foreign = choice.step == PairStep::Own && !choice.generation_fresh;
-    if (!foreign && (choice.step == PairStep::Own || gpu.streams > 1)) { return nullptr; }
+    // A pair measured on this GPU's architecture generation before this class's own profile was:
+    // the profile, measured here later with its load table (spec-tune --load on this class), is the
+    // measurement of this GPU at every stream count (#1527: Quadro GV100, Qwen3.5-9B-MTP Q4_K_M,
+    // the pair's sm70 card of 30.10 ranks dflash:7+head first; on the same card the engine of 10.12
+    // runs mtp:3+head's round in 15.9 ms where it took 18.0, and the class's mtp:3+head with depth
+    // 1 from three streams serves +17 / +54 / +22 / -3 % at C 1 / 2 / 4 / 8). Otherwise the #1508
+    // rule stands: one stream only, a drafter the pair did not measure.
+    if (choice.step == PairStep::Own) {
+        if (gpu_generation(gpu).empty()) { return nullptr; }
+        const auto* own_class =
+            own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
+        return own_class != nullptr && measured_here_after(*own_class, choice.generation_measured)
+                   ? own_class
+                   : nullptr;
+    }
+    if (gpu.streams > 1) { return nullptr; }
     const auto* published =
         own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
     if (published == nullptr) { return nullptr; }
-    if (foreign) {
-        try {
-            const Profile cls = profile_from_published(*published);
-            if (!cls.load.empty() && !stale_rounds(cls)) { return published; }
-        } catch (const std::exception&) {}
-        if (choice.step == PairStep::Own || gpu.streams > 1) { return nullptr; }
-    }
     std::set<Mode> measured = drafting_modes(choice.profile);
     for (const auto& m : choice.profile.measurements) {
         if (m.config.enabled()) { measured.insert(m.config.mode); }

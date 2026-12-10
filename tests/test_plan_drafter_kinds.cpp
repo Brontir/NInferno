@@ -411,11 +411,11 @@ pr::SpeculationSubject planned(const spec::GpuKey& gpu, const std::string& repo,
 
 } // namespace measured_class
 
-// The 9B-MTP pair's lab cards of a GPU's generation measured on the current engine or not
-// (PairChoice::generation_fresh, #1527): the Quadro GV100's sm70 card is a tune of 30.10, a stale
-// engine's rounds (stale_rounds), so the pair gives way to the gv100 class's measured profile with
-// its load table; the RTX 2080 Ti's sm75 cards are tunes of 05.12 on the current engine.
-void test_pair_generation_fresh() {
+// When the 9B-MTP pair's lab cards of a GPU's generation were measured (PairChoice::
+// generation_measured, #1527): the Quadro GV100's sm70 card on 30.10, before the gv100 class's own
+// spec-tune of 10.12 with its load table (which the pair gives way to); the RTX 2080 Ti's newest
+// sm75 card (of two) on 05.12.
+void test_pair_generation_measured() {
     using namespace measured_class;
     const std::string target = "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe";
     const std::string repo = "unsloth/Qwen3.5-9B-MTP-GGUF@9716a636ee4bddc3fed678220b7a33dd2a4160ae";
@@ -426,11 +426,13 @@ void test_pair_generation_fresh() {
                                       spec::gpu_generation(gpu), {}, {}, repo, &gpu);
     };
     const auto volta = choice("Quadro GV100");
-    check(volta && volta->step == spec::PairStep::Own && !volta->generation_fresh,
-          "Quadro GV100: the 9B-MTP pair is its own, its sm70 card a stale engine's tune");
+    check(volta && volta->step == spec::PairStep::Own &&
+              volta->generation_measured == "2026-10-30T11:56:39Z",
+          "Quadro GV100: the 9B-MTP pair is its own, its sm70 card measured on 30.10");
     const auto turing = choice("2080 Ti");
-    check(turing && turing->step == spec::PairStep::Own && turing->generation_fresh,
-          "RTX 2080 Ti: the 9B-MTP pair's sm75 cards measured on the current engine");
+    check(turing && turing->step == spec::PairStep::Own &&
+              turing->generation_measured == "2026-12-05T02:38:28Z",
+          "RTX 2080 Ti: the 9B-MTP pair's newest sm75 card measured on 05.12");
 }
 
 void test_measured_class_profile_over_sibling() {
@@ -1271,7 +1273,7 @@ int main() {
     test_named_and_fine_tune_provenance();
     test_drafter_downloads_off();
     test_measured_class_profile_over_sibling();
-    test_pair_generation_fresh();
+    test_pair_generation_measured();
     test_no_missing_drafter_named_where_all_are_built_in();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
