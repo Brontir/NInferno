@@ -238,7 +238,7 @@ inline constexpr std::int32_t kMaxTokens = 32;
 // 5.9 mean regret), and end to end on the RTX 3090 Qwen3.5-9B Q4_K_M MTP3 C 4 (verify at T 16)
 // +4.9 % against the tables; at T 17-32 it does not yet (the same card's MTP3 C 8, verify at T 32:
 // -1.5 %), so those widths keep the tables until its law passes there (#1304, #1305).
-inline constexpr std::int32_t kVerifyMaxTokens = 16;
+inline constexpr std::int32_t kVerifyMaxTokens = 32; // EXPERIMENT #1549: was 16
 
 // The chips whose verify widths (kDecodeMaxTokens + 1 to kVerifyMaxTokens) the analyzer answers:
 // the exam at those widths at or below the tables', and the end-to-end MTP bar (Qwen3.5-9B Q4_K_M
@@ -246,7 +246,8 @@ inline constexpr std::int32_t kVerifyMaxTokens = 16;
 // +0.45 %, the last held at T 1-8 still: kHeldChips). The others
 // keep the tables past T 8: RTX 5090 -1.3 %, RTX 4070 Ti SUPER -1.0 %, RTX 4060 Ti -3.8 % (the
 // MMQ-against-rmma law on large-K K-quant calls), RTX 3060 (its exam above the tables').
-inline constexpr std::string_view kVerifyChips[] = {"ad102", "ad104", "ga102", "gb203"};
+inline constexpr std::string_view kVerifyChips[] = {"ad102", "ad103", "ad104", "ga102", "ga106",
+                                                  "gb202", "gb203"}; // EXPERIMENT #1549
 
 // The widths the analyzer answers on a board of `chip` (device_routes' width gate; a held chip's
 // and a held format's decode widths are refused before it): up to kDecodeMaxTokens on every chip,
