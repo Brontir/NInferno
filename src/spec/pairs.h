@@ -288,11 +288,13 @@ struct PairChoice {
     // group member's by bits): what a plan prices the load table with before the artifact exists
     // (spec::price_load; a start reads the artifact's own, spec/artifact_round_facts.h).
     std::optional<RoundFacts> facts;
-    // Whether a lab card of the pair is of the asking GPU's architecture generation (always true
-    // past PairStep::Own, or when the generation is not known): a pair measured only on other
-    // generations gives way to this GPU class's own measured profile with its load table
-    // (manifest.cpp gives_way, #1527).
-    bool lab_generation = true;
+    // Whether a lab card of the pair of the asking GPU's architecture generation measured on the
+    // current engine (its rounds not stale_rounds; always true past PairStep::Own, or when the
+    // generation is not known). A pair whose cards of this generation are all a stale engine's, or
+    // which has none, gives way to this GPU class's own measured profile with its load table
+    // (manifest.cpp gives_way, #1527: the Quadro GV100's 9B-MTP card of 30.10 ranked dflash:7
+    // first, the class's spec-tune of 10.12 serves mtp:3+head +17 % at C 1).
+    bool generation_fresh = true;
 };
 
 [[nodiscard]] std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
