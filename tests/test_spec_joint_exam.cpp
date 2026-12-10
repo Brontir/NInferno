@@ -79,10 +79,6 @@ constexpr Known kKnown[] = {
     {"l2080 Q4_K_M mtp pr1471 C1 pick",
      "the tokens a round of the lab's section mix rise slower with depth than the chat's (the "
      "audit's item 4): mtp:3 priced first, mtp:4 4 % faster"},
-    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C8 load",
-     "the joint verify of 24-32 rows (8 x (k + 1)) priced as whole 8-token tiles x the small-T "
-     "eta: on Turing those rounds are dearer than priced, so mtp:2 (24 rows) runs at C8 where the "
-     "sweep's table ran mtp:3 (571 against 583 tok/s): step 2 of #1471, the numerator past 8 rows"},
     {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 load",
      "the one-request pick: the price puts mtp:4 (gain 2.20) first on the RTX 3060, where the "
      "served oracle runs dflash:7 4.7 % faster (125.0 against 119.1 tok/s); #1523, a 4-6 % "
@@ -97,7 +93,6 @@ constexpr Known kKnown[] = {
     // misprices the trunk (mmq -22 % on TU102, -12 % on GA106; on GB202 S(2..8) / S(1) 1.16-1.26
     // against 1.04-1.10 measured), so these cells wait for #1474.
     {"l2080 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
-    {"l3060 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l3090 Q4_K_M dflash f1q9d * R1/RC past 8 rows", kStep2},
     {"l3090 Q4_K_M dflash pr1471d * R1/RC past 8 rows", kStep2},
     {"l3090 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
@@ -114,11 +109,7 @@ constexpr Known kKnown[] = {
     {"l5090 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l2080 Q4_K_M mtp pr1471 C1 pick", kStep2},
     {"l2080 Q4_K_M mtp pr1471 C6 pick", kStep2},
-    {"l2080 Q4_K_M mtp pr1471 C6 table", kStep2},
-    {"l2080 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l2080 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 table", kStep2},
-    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C8 table", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 pick", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l3090 Q4_K_M dflash f1q9d C2 pick", kStep2},
@@ -127,16 +118,10 @@ constexpr Known kKnown[] = {
     {"l3090 Q4_K_M dflash pr1471d C2 table", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 table", kStep2},
-    {"l3090 Q4_K_M mtp pr1471 C6 pick", kStep2},
-    {"l3090 Q4_K_M mtp pr1471 C6 table", kStep2},
-    {"l3090 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l3090 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C4 pick", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C4 table", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C5 table", kStep2},
-    {"l4070 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l4070 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C2 pick", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C2 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C4 pick", kStep2},
@@ -145,24 +130,18 @@ constexpr Known kKnown[] = {
     {"l4070s Q4_K_M dflash f1q9 C8 table", kStep2},
     {"l4070s Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l4070s Q4_K_M mtp pr1471 C5 table", kStep2},
-    {"l4070s Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l4070s Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C6 pick", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C6 table", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 pick", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 table", kStep2},
-    {"l5070 Q4_K_M mtp f1q9mtp C8 pick", kStep2},
-    {"l5070 Q4_K_M mtp f1q9mtp C8 table", kStep2},
-    {"l5070 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l5070 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l5090 Q4_K_M dflash pr1471d C2 pick", kStep2},
     {"l5090 Q4_K_M dflash pr1471d C2 table", kStep2},
-    {"l5090 Q4_K_M mtp f1q9mtp C4 table", kStep2},
-    {"l5090 Q4_K_M mtp f1q9mtp C8 pick", kStep2},
-    {"l5090 Q4_K_M mtp f1q9mtp C8 table", kStep2},
-    {"l5090 Q4_K_M mtp pr1471 C4 table", kStep2},
-    {"l5090 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l5090 Q4_K_M mtp pr1471 C8 table", kStep2},
+    // #1526: past 8 rows at the analyzer's linears, the price ranks mtp:3 first at 6 streams on the
+    // RTX 3060 (2.1 % under the sweep's fastest, mtp:4), but the table runs mtp:2 there.
+    {"l3060 Q4_K_M mtp pr1471 C6 table",
+     "the load table runs mtp:2 at 6 streams where the price ranks mtp:3 first and the sweep's "
+     "mtp:4 is 9.3 % faster: the bound serves the sections' least gain (leximin), which the "
+     "17-row step on GA106 pulls to depth 2 for one section (#1526)"},
 };
 int known_open = 0;
 std::map<std::string, int> known_family_open; // a family's failing cells
