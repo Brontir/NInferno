@@ -81,12 +81,18 @@ double pass_cost(const PassFacts& p, std::int32_t rows, double kappa, std::int32
                  bool tiles = false, const VerifyLinears* verify = nullptr) {
     const double active = p.experts > 0 ? double(p.experts_used) / double(p.experts) : 1.0;
     const double bytes  = p.bytes + p.expert_bytes * moe_read_fraction(p, rows, streams);
+    const double experts = 2.0 * double(rows) * double(streams) * p.expert_params * active;
+    // Two rows or more with the analyzer's linears at hand: priced by them (verify_dense_cost),
+    // whatever the tiles (#1546: up to kPricedVerifyRows too, where kappa x rows stood).
+    if (verify != nullptr && rows * streams >= 2 && rows * streams <= kPricedVerifyRows &&
+        verify->covers(rows * streams)) {
+        return bytes + verify_dense_cost(p, rows * streams, kappa, *verify) + kappa * experts;
+    }
     if (!tiles || rows * streams <= kPricedVerifyRows) {
         const double ops =
             2.0 * double(rows) * double(streams) * (p.params + p.expert_params * active);
         return bytes + kappa * ops;
     }
-    const double experts = 2.0 * double(rows) * double(streams) * p.expert_params * active;
     if (verify != nullptr && verify->covers(rows * streams)) {
         return bytes + verify_dense_cost(p, rows * streams, kappa, *verify) + kappa * experts;
     }
@@ -348,8 +354,10 @@ std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& con
 
 std::optional<double> round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa,
                                  const ProposalRows& head_rows, double launch_bytes,
-                                 const RoundLaunches& launches, std::int32_t streams) {
-    return round_price(facts, config, kappa, head_rows, launch_bytes, launches, streams, false);
+                                 const RoundLaunches& launches, std::int32_t streams,
+                                 const VerifyLinears* verify) {
+    return round_price(facts, config, kappa, head_rows, launch_bytes, launches, streams, false, {},
+                       verify);
 }
 
 std::int32_t verify_tile_rows(std::int32_t rows) noexcept {
@@ -360,14 +368,18 @@ std::int32_t verify_tile_rows(std::int32_t rows) noexcept {
 
 double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                          const VerifyLinears& verify) noexcept {
-    const double row    = kappa * 2.0 * p.params; // a row's dense operations at the small-T rate
-    const double anchor = verify.seconds[kPricedVerifyRows - 1];
-    const double slope =
-        verify.dram_bytes_per_s * (anchor - verify.seconds[0]) / double(kPricedVerifyRows - 1);
+    const double row  = kappa * 2.0 * p.params; // a row's dense operations at the small-T rate
+    const double dram = verify.dram_bytes_per_s;
+    // The linears' own slope a row on the verify's routes (two rows to kPricedVerifyRows: the A16
+    // routes and the MMQ kernels both ends, analyzer_price), and what a row adds outside them.
+    const double slope = dram * (verify.seconds[kPricedVerifyRows - 1] - verify.seconds[1]) /
+                         double(kPricedVerifyRows - 2);
     const double outside = std::max(0.0, row - slope);
-    return row * double(kPricedVerifyRows) +
-           verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
-           outside * double(rows - kPricedVerifyRows);
+    // One row as the facts price it (the plain step), the linears' step from that row's routes to
+    // these rows' at the card's DRAM rate (the plain step's r8 against the verify's rmma: x1.12-1.24
+    // on five chips, then flat), each further row's work outside the linears.
+    return row + dram * std::max(0.0, verify.seconds[rows - 1] - verify.seconds[0]) +
+           outside * double(rows - 1);
 }
 
 namespace {

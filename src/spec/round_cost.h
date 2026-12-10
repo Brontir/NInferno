@@ -265,12 +265,15 @@ struct CardRates {
 // launches and the plain step's are added (each launch_bytes).
 // `streams` requests decode together (#303): their round verifies streams x (k + 1) rows in one
 // pass and drafts streams x the drafter's rows at once, against a plain step of streams rows; the
-// launches are one round's either way.
+// launches are one round's either way. With `verify` (the target's linears on the card priced,
+// verify_linears), a verify of two rows or more prices its dense operations by them
+// (verify_dense_cost, #1546); without, at kappa x rows.
 [[nodiscard]] std::optional<double> round_cost(const RoundFacts& facts, const SpecConfig& config,
                                                double kappa, const ProposalRows& head_rows = {},
                                                double launch_bytes           = 0,
                                                const RoundLaunches& launches = {},
-                                               std::int32_t streams          = 1);
+                                               std::int32_t streams          = 1,
+                                               const VerifyLinears* verify   = nullptr);
 
 // The plain decode step of `streams` requests decoded together, in bytes-equivalent (the
 // denominator of a joint round at `streams`); its ratio to one request's is the step's price at
@@ -326,13 +329,14 @@ struct VerifyLinears {
     }
 };
 
-// The dense operations of a joint verify of `rows` rows past kPricedVerifyRows on `verify`'s card,
-// in the price's bytes (#1526): the small-T price of kPricedVerifyRows rows (what the facts' fit
-// counts there), the analyzer's step of the linears from kPricedVerifyRows rows to `rows` (their
-// seconds at the card's DRAM rate), and each row past kPricedVerifyRows at the part of the small-T
-// row price the linears' own slope over 1..kPricedVerifyRows does not hold (the work outside the
-// linears a row adds: attention, norms, sampling). No fitted term: the fit's kappa, the analyzer's
-// prices, the card's DRAM rate. `verify` covers `rows` (VerifyLinears::covers).
+// The dense operations of a verify of `rows` rows (two or more) on `verify`'s card, in the price's
+// bytes (#1526, #1546): one row's small-T price (what the facts' fit counts for the plain step),
+// the analyzer's step of the linears from one row's routes to `rows` rows' (their seconds at the
+// card's DRAM rate: the plain step's A8 r8 against the verify's A16 routes, x1.12-1.24 on five
+// chips, then nearly flat), and each further row at the part of the small-T row price the
+// linears' own slope over 2..kPricedVerifyRows does not hold (the work outside the linears a row
+// adds: attention, norms, sampling). No fitted term beyond the fit's kappa: the analyzer's prices,
+// the card's DRAM rate. `verify` covers `rows` (VerifyLinears::covers).
 [[nodiscard]] double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                                        const VerifyLinears& verify) noexcept;
 

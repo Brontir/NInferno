@@ -44,7 +44,15 @@ void register_analyzer_linear_price() {
             const auto ranked =
                 ra::rank(*board, ra::Call{*q, ops::detail::generic::Epilogue::Store,
                                           std::int32_t(n), std::int32_t(k), tokens});
-            return ranked.empty() ? 0.0 : ranked.front().ns;
+            // The dispatcher asks the r8 (A8 GEMV) routes at one token only (route_authorities:
+            // tuned_r8 at tokens == 1): a verify of two rows or more runs the A16 routes and the
+            // MMQ kernels, so its price is theirs (#1546: the plain step's r8 against the
+            // verify's rmma is the round's step, x1.12-1.24 on five chips).
+            for (const auto& r : ranked) {
+                if (tokens >= 2 && r.route.starts_with("r8.")) { continue; }
+                return r.ns;
+            }
+            return 0.0;
         } catch (const std::exception&) { return 0.0; }
     });
 }

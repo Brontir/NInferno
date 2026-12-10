@@ -718,9 +718,14 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
                                       const ProposalRows* head_rows, bool own) {
     RoundCostEstimate out;
     if (!pair.round_facts) { return out; }
-    const CardRates card = card_rates(gpu);
-    const CardRates home = card_rates_of_board(pair.lab_board);
+    CardRates card = card_rates(gpu);
+    CardRates home = card_rates_of_board(pair.lab_board);
     if (!card.known()) { return out; }
+    // A verify of two rows or more priced by the target's linears on each card (#1546).
+    if (!card.verify) { card.verify = verify_linears(pair.round_facts->target, card); }
+    if (home.known() && !home.verify) {
+        home.verify = verify_linears(pair.round_facts->target, home);
+    }
     // A stale engine's measured rounds are the facts' exam, not their price (stale_rounds).
     const bool stale = stale_rounds(pair.tune);
     std::string raised, deep;
@@ -761,19 +766,18 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
         const std::vector<RoundLaunches> counted =
             it != launches.end() && both ? it->second : std::vector<RoundLaunches>{RoundLaunches{}};
         // Each section's round priced with its own counts, then averaged (round_launches).
-        const auto priced = [&](double kappa, const ProposalRows& rows,
-                                double launch_bytes) -> std::optional<double> {
+        const auto priced = [&](const CardRates& on, const ProposalRows& rows)
+            -> std::optional<double> {
             double sum = 0;
             for (const RoundLaunches& section : counted) {
-                const auto r = round_cost(*pair.round_facts, config, kappa, rows, launch_bytes,
-                                          section);
+                const auto r = round_cost(*pair.round_facts, config, on.kappa(), rows,
+                                          on.launch_bytes(), section, 1, on.verify.get());
                 if (!r) { return std::nullopt; }
                 sum += *r;
             }
             return sum / static_cast<double>(counted.size());
         };
-        const auto here =
-            priced(card.kappa(), head_rows != nullptr ? *head_rows : lab, card.launch_bytes());
+        const auto here = priced(card, head_rows != nullptr ? *head_rows : lab);
         if (!here) { continue; }
         double cost = *here;
         // What the bytes do not show, as the lab card measured it (Gemma 4's verify, Q8_0 targets,
@@ -784,7 +788,7 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
         // over the stands' on gb20x and ga10x, the facts within +-4 % on six cards (RTX 5090
         // mtp:3+head: 1.533 priced, 1.322 measured, 1.332 by the facts).
         if (!stale && home.known()) {
-            if (const auto there = priced(home.kappa(), lab, home.launch_bytes());
+            if (const auto there = priced(home, lab);
                 there && *there > 0) {
                 if (const double excess = measured / *there; excess > 1 + kRoundCostAgreement) {
                     cost *= excess;
