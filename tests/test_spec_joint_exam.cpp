@@ -222,9 +222,12 @@ constexpr Known kKnown[] = {
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
     {"l4070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
-     "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
-     "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
-     "mtp:3 / mtp:5 on TU102 and GB202); the price moves no C1 choice"},
+     "AD104's one-stream depth (#1542, a regression against v0.1.0-beta.3): the facts-alone rounds "
+     "(#1469) serve mtp:5+head at depth 4 where depth 3 is 2.5 % faster (beta.3 served 3); "
+     "dflash:7+head 2.6 % ahead of both (#1523, E2)"},
+    {"lgv100 unsloth/Qwen3.5-9B-GGUF Q4_K_M C1*",
+     "GV100's class table at one stream (#1527): dflash:7 served where dflash:3 is 4.4 % faster "
+     "(the sweep v100d); a measured class table, no price"},
     {"l4070 unsloth/gemma-4-12b-it-GGUF Q4_K_M C3 *",
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
