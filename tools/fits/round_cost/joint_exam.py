@@ -239,6 +239,14 @@ LOAD_SWEEPS = [
     ("l4070s", "0x2705", G12, "g12_rc36", "k12g_l4070s/", "dc86dd1f7"),
     ("l4070s", "0x2705", G26, "g26_rc56", "k26c5_l4070s/", "dc86dd1f7"),
     ("l5090", "0x2B85", Q27, "q27_rc", "k27e_l5090/", "dc86dd1f7"),
+    # 10.12 day: GA106 9B at C1-C8, TU102 9B at C5-C7, GB202 9B drafters at C1/C2, AD104 gemma
+    # 12B depths at C2-C8 (#1537), all on master dc86dd1f7.
+    ("l3060", "0x2504", Q9W, "q9w_rc14", "k14_l3060/", "dc86dd1f7"),
+    ("l3060", "0x2504", Q9W, "q9w_rc58", "k58_l3060/", "dc86dd1f7"),
+    ("l2080", "0x1E07", Q9W, "q9w_rc57", "k25_l2080/", "dc86dd1f7"),
+    ("l5090", "0x2B85", Q9W, "q9w_rc12x", "k12x_l5090/", "dc86dd1f7"),
+    ("l4070", "0x2782", G12, "g12_rc235", "k12d_l4070/", "dc86dd1f7"),
+    ("l4070", "0x2782", G12, "g12_rc4678", "k12h_l4070/", "dc86dd1f7"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
