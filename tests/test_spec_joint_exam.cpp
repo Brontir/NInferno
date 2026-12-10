@@ -498,7 +498,9 @@ int main() {
     // fastest the sweep forced there (plain decode among them). A cell the new table runs as the
     // old one keeps the old rate (plain rows in a speculative server are not a plain server's);
     // one it runs otherwise is the forced configuration's rate in the sweep, or not judged where
-    // the sweep forced no such configuration. A sweep whose server's table was not logged whole
+    // the sweep forced no such configuration. The choice is what the engine runs (engine_runs: a
+    // family's served choice over a fastest one it does not run, as the server picks it). A sweep
+    // whose server's table was not logged whole
     // is judged against the forced configurations alone.
     int load_cells = 0;
     for (const auto& row : exam.at("load_rows")) {
@@ -537,7 +539,7 @@ int main() {
             if (!rates.contains("auto") || !row.at("auto_served").contains(c)) { continue; }
             const auto old_choice =
                 sp::SpecConfig::parse(row.at("auto_served").at(c).get<std::string>());
-            const auto new_choice = profile.overall.config;
+            const auto new_choice = sp::engine_runs(profile).overall.config;
             const int old_depth =
                 old_choice.enabled() ? depth_at(old_table, streams, old_choice.k) : 0;
             const int new_depth =
