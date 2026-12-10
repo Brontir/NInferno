@@ -458,9 +458,8 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // GA106, #1537): those bytes come at the L2's rate (l2_bytes_per_sm_clock x SMs x clock: 2.46
     // TB/s on GB203, the probe's 2.22), counted as the bus-time bytes they cost.
     const double l2_rate = c.l2bpc * sms * clk;
-    const double reread  = passes > 1.0 && c.l2 > 0.0 && n * pitch <= c.l2 && l2_rate > bus
-                               ? bus / l2_rate
-                               : 1.0;
+    const double reread =
+        passes > 1.0 && c.l2 > 0.0 && n * pitch <= c.l2 && l2_rate > bus ? bus / l2_rate : 1.0;
     const double bcta = n * pitch * (1.0 + (passes - 1.0) * (1.0 - share) * reread) / ctas;
     // The cN epilogue (generic_gemm.cuh): two cluster.sync() and rank 0's reads of the C - 1
     // other ranks' partials, one rank after another (#pragma unroll 1), of `sets` weight sets.
