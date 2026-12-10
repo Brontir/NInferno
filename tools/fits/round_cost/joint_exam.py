@@ -226,6 +226,19 @@ LOAD_SWEEPS = [
     ("l5090", "0x2B85", Q35, "q35_km", "km35c_l5090/", "1b326e7d1"),
     # gemma-4 31B: assistant depths 2-5 at C1/C2/C4/C8.
     ("l5090", "0x2B85", G31, "g31_kg", "kg31_l5090/", "1b326e7d1"),
+    # The release candidate's rows (master dc86dd1f7, 10.12 morning): depths forced beside its
+    # default start, the build each sweep served named.
+    ("l5070", "0x2C05", Q9W, "q9w_rc34", "k43_l5070/", "dc86dd1f7"),
+    ("l5070", "0x2C05", Q9W, "q9w_rc12", "k12_l5070/", "dc86dd1f7"),
+    ("l5070", "0x2C05", Q9W, "q9w_rc58", "k58_l5070/", "dc86dd1f7"),
+    ("l5090", "0x2B85", Q9W, "q9w_rc58", "k58_l5090/", "dc86dd1f7"),
+    ("l5090", "0x2B85", Q9W, "q9w_rc24", "k24_l5090/", "dc86dd1f7"),
+    ("l4070s", "0x2705", Q9W, "q9w_rc38", "k38_l4070s/", "dc86dd1f7"),
+    ("lgv100", "0x1DBA", Q9W, "q9w_rc", "kv9_lgv100/", "dc86dd1f7"),
+    ("l5090", "0x2B85", G12, "g12_rc36", "k12g_l5090/", "dc86dd1f7"),
+    ("l4070s", "0x2705", G12, "g12_rc36", "k12g_l4070s/", "dc86dd1f7"),
+    ("l4070s", "0x2705", G26, "g26_rc56", "k26c5_l4070s/", "dc86dd1f7"),
+    ("l5090", "0x2B85", Q27, "q27_rc", "k27e_l5090/", "dc86dd1f7"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 

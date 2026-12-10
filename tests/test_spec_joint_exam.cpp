@@ -257,6 +257,19 @@ constexpr Known kKnown[] = {
      "Qwen3.8-27B on GA102 (10.12 oracle kdr_l3090): z-lab's DFlash2 at one stream ahead of the "
      "default MTP (dflash2:7 +5.4 %); the resolver's mode at C1 (#1523, E2), not the price's "
      "depth"},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C5 *",
+     "the exam's model, not the product (#1544): it prices the pair's round facts with the tune's "
+     "head rows where the server prices the artifact's own; at master dc86dd1f7 its table runs "
+     "mtp:4 at C5 where that build's server ran depth 2 (k58_l5070)"},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C7 *",
+     "the exam's model, not the product (#1544): its table runs mtp:4 at C7 where master "
+     "dc86dd1f7's server ran depth 3, the sweep's fastest (k58_l5070)"},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C8 *",
+     "the exam's model, not the product (#1544): its table runs mtp:4 at C8 where master "
+     "dc86dd1f7's server ran depth 3, the sweep's fastest (k58_l5070)"},
+    {"l5090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C5 *",
+     "the exam's model, not the product (#1544): its table runs mtp:3 at C5 where master "
+     "dc86dd1f7's server ran its own table within 2.4 % of the sweep's fastest (k58_l5090)"},
     {"l4070s unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
