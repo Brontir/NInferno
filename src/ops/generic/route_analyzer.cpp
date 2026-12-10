@@ -562,6 +562,7 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
             if (tail > 0) noted("round (tail)", 1, part(tail), tail);
         }
     }
+
     // The launch's steady state (#1549). Its rounds do not run in lock step: over a launch of
     // many rounds the SMs drift apart, and one SM's code outside the loop runs while the others'
     // loops keep the bus busy. So the launch takes the longer of (a) its bytes at the die's
@@ -571,11 +572,13 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // round's outside code on top of its bytes: ncu RTX 5070 Ti, the 9B's LM head (Q6_K
     // 248320 x 4096) at T = 2: 1.01 ms at 93 % of the bus for w1x8, 1.02 ms for w1x16, priced
     // 1.12 / 1.45 ms; held to its bytes and chain, 1.01 / 0.98 ms. Over the 9B's 18 linears at
-    // T 1..8 on six chips (route-tune, a8 candidates), Q6_K priced / measured 1.16-1.40 -> 0.96-1.00
-    // and the cheapest A16 step T1 -> T2 1.09-1.12 -> 1.03-1.04 against 1.01-1.03 measured.
+    // T 1..8 on six chips (route-tune, a8 candidates), Q6_K priced / measured 1.16-1.40 ->
+    // 0.96-1.00 and the cheapest A16 step T1 -> T2 1.09-1.12 -> 1.03-1.04 against 1.01-1.03
+    // measured.
     struct Kind {
         double count, cps, nc;
     };
+
     std::vector<Kind> kinds;
     if (nfull < 1) {
         kinds.push_back({1.0, part(ctas), tail});
