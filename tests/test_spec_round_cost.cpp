@@ -1189,9 +1189,20 @@ int main() {
             expect(t.bytes == 384 && t.params == 640 && t.expert_bytes == 512 &&
                        t.expert_params == 512 && t.experts == 4 && t.experts_used == 2,
                    "the target: its matrices once, the head in, the experts apart by the config");
-            expect(t.linears.size() == 1 && t.linears[0].format == "gguf:Q6_K" &&
-                       t.linears[0].n == 32 && t.linears[0].k == 16 && t.linears[0].head,
+            // Every matrix a group (#1526: the verify curve prices them), the head one of them.
+            std::vector<sp::LinearGroup> heads;
+            for (const auto& g : t.linears) {
+                if (g.head) { heads.push_back(g); }
+            }
+            expect(heads.size() == 1 && heads[0].format == "gguf:Q6_K" && heads[0].n == 32 &&
+                       heads[0].k == 16 && heads[0].count == 1,
                    "the target's output head, a GGUF linear by its stored format");
+            expect(t.linears.size() > 1 &&
+                       std::any_of(t.linears.begin(), t.linears.end(),
+                                   [](const sp::LinearGroup& g) { return g.expert; }) &&
+                       std::any_of(t.linears.begin(), t.linears.end(),
+                                   [](const sp::LinearGroup& g) { return !g.head && !g.expert; }),
+                   "the target's other matrices listed too, the routed experts flagged");
             const auto mtp = facts->drafters.find("mtp");
             expect(mtp != facts->drafters.end() && mtp->second.pass.bytes == 64 &&
                        mtp->second.pass.params == 128 && mtp->second.rows == 1 &&
