@@ -411,6 +411,26 @@ pr::SpeculationSubject planned(const spec::GpuKey& gpu, const std::string& repo,
 
 } // namespace measured_class
 
+// #1527: the 9B-MTP pair was measured on ten lab cards, none of Volta's generation; the start on
+// a Quadro GV100 knows it (PairChoice::lab_generation false), so the pair gives way to the gv100
+// class's own measured profile with its load table. A card of a measured generation keeps it.
+void test_pair_lab_generation() {
+    using namespace measured_class;
+    const std::string repo = "unsloth/Qwen3.5-9B-MTP-GGUF@9716a636ee4bddc3fed678220b7a33dd2a4160ae";
+    const auto choice      = [&](const char* board) {
+        const spec::GpuKey gpu = key_of(board);
+        return spec::pair_choice(spec::Registry::builtin().pairs(), "", "qwen3_5",
+                                 {"mtp", "dflash"}, spec::label_bits("Q4_K_M"),
+                                 spec::gpu_generation(gpu), {}, {}, repo, &gpu);
+    };
+    const auto volta = choice("Quadro GV100");
+    check(volta && volta->step == spec::PairStep::Own && !volta->lab_generation,
+          "Quadro GV100: the 9B-MTP pair is its own, measured on no sm70 card");
+    const auto ada = choice("RTX 4090");
+    check(ada && ada->step == spec::PairStep::Own && ada->lab_generation,
+          "RTX 4090: the 9B-MTP pair has a lab card of its generation");
+}
+
 void test_measured_class_profile_over_sibling() {
     using namespace measured_class;
 
@@ -1249,6 +1269,7 @@ int main() {
     test_named_and_fine_tune_provenance();
     test_drafter_downloads_off();
     test_measured_class_profile_over_sibling();
+    test_pair_lab_generation();
     test_no_missing_drafter_named_where_all_are_built_in();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
