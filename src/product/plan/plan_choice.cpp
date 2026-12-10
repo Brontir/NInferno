@@ -1188,7 +1188,7 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
-        const SpeculationSubject subject  = speculation_subject(artifact, inputs.gpu, spec_profile);
+        const SpeculationSubject subject = speculation_subject(artifact, inputs.gpu, spec_profile);
         inputs.subject                    = &subject;
         return choose_at_weights(facts, inputs, pins);
     } catch (const std::exception& e) {

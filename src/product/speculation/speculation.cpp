@@ -645,7 +645,7 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
                                        const std::filesystem::path& local_profile) {
     SpeculationSubject out;
     out.artifact      = artifact;
-    out.resolved          = resolve(artifact, gpu, local_profile);
+    out.resolved      = resolve(artifact, gpu, local_profile);
     out.components    = artifact_components(artifact);
     out.proposal_drafters = proposal_head_drafters(artifact);
     out.support       = engine_support(artifact);
