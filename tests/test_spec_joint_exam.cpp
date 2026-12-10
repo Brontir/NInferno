@@ -646,27 +646,35 @@ int main() {
         const auto pci =
             static_cast<std::uint32_t>(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
         const sp::GpuKey gpu = key_of_board(pci);
-        // A card whose rates the facts do not know (Volta: no small-T eta) is priced by nothing
-        // here; its start takes its class's measured table (product attach_class_load), which no
-        // price moves.
-        if (!sp::card_rates(gpu).known()) {
-            std::cout << name << ": no rates for this card, its class's measured table answers\n";
-            continue;
-        }
-        const auto choice = sp::pair_choice(
-            registry.pairs(), model.at("weights").get<std::string>(),
-            model.at("engine").get<std::string>(),
-            model.at("kinds").get<std::vector<std::string>>(),
-            sp::label_bits(model.at("quant").get<std::string>()), sp::gpu_generation(gpu), {}, {},
-            ninferno::HubRevision{model.at("repo"), model.at("commit")}.id(), &gpu);
-        expect(choice.has_value(), name + ": the registry prices it");
-        if (!choice) { continue; }
-        sp::Profile profile = choice->profile;
-        if (choice->facts) {
-            sp::price_load(profile, *choice->facts, sp::card_rates(gpu), nullptr);
-        }
         const std::string logged = row.at("auto_table");
         const auto old_table     = sp::parse_load(logged);
+        sp::Profile profile;
+        if (!sp::card_rates(gpu).known()) {
+            // A card whose rates the facts do not know (Volta: no small-T eta) is priced by
+            // nothing here; its start takes its class's measured table (product
+            // attach_class_load), which no price moves. Its cells judge the table its server ran
+            // (the sweep's logged one) against the forced configurations: the class table's
+            // regret (#1527), not the price's.
+            if (logged.empty()) {
+                std::cout << name << ": no rates for this card and no logged table\n";
+                continue;
+            }
+            std::cout << name << ": no rates for this card, its class's measured table answers\n";
+            profile.load = old_table;
+        } else {
+            const auto choice = sp::pair_choice(
+                registry.pairs(), model.at("weights").get<std::string>(),
+                model.at("engine").get<std::string>(),
+                model.at("kinds").get<std::vector<std::string>>(),
+                sp::label_bits(model.at("quant").get<std::string>()), sp::gpu_generation(gpu), {},
+                {}, ninferno::HubRevision{model.at("repo"), model.at("commit")}.id(), &gpu);
+            expect(choice.has_value(), name + ": the registry prices it");
+            if (!choice) { continue; }
+            profile = choice->profile;
+            if (choice->facts) {
+                sp::price_load(profile, *choice->facts, sp::card_rates(gpu), nullptr);
+            }
+        }
         std::cout << name << ": table " << sp::load_label(profile.load) << " (the sweep's "
                   << (logged.empty() ? std::string("not logged") : logged) << ")\n";
         for (const auto& [c, rates] : row.at("rates").items()) {
