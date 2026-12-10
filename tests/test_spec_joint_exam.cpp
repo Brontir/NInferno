@@ -498,10 +498,11 @@ int main() {
     // fastest the sweep forced there (plain decode among them). A cell the new table runs as the
     // old one keeps the old rate (plain rows in a speculative server are not a plain server's);
     // one it runs otherwise is the forced configuration's rate in the sweep, or not judged where
-    // the sweep forced no such configuration. The choice is what the server starts with and, not
-    // choosing per request, serves every request: the thinking default's (enable_thinking defaults
-    // on; product served_speculation picks it), as the engine runs it (engine_runs). A sweep whose
-    // server's table was not logged whole
+    // the sweep forced no such configuration. The price moves the table only: the configuration
+    // (mode, drafter, depth k) is the one the sweep's server served, which the resolver picks
+    // (product served_speculation; the A/Bs of #1526 serve the same one on both sides), and the
+    // resolver's pick is judged at one stream (C1 pick: the served configuration within 3 % of the
+    // fastest the sweep forced there, #1523). A sweep whose server's table was not logged whole
     // is judged against the forced configurations alone.
     int load_cells = 0;
     for (const auto& row : exam.at("load_rows")) {
@@ -540,7 +541,7 @@ int main() {
             if (!rates.contains("auto") || !row.at("auto_served").contains(c)) { continue; }
             const auto old_choice =
                 sp::SpecConfig::parse(row.at("auto_served").at(c).get<std::string>());
-            const auto new_choice = sp::engine_runs(profile).thinking.config;
+            const auto new_choice = old_choice;
             const int old_depth =
                 old_choice.enabled() ? depth_at(old_table, streams, old_choice.k) : 0;
             const int new_depth =
@@ -568,15 +569,21 @@ int main() {
                           " no slower than the sweep's " + old_run);
                 ++load_cells;
             }
-            if (streams >= 2 && forced.size() >= 2) {
+            if (forced.size() >= 2) {
                 forced[new_run] = *new_rate;
                 const auto r    = regret_of(forced, new_run);
                 std::printf("   C%d: the price runs %s, the sweep's fastest %s: regret %.1f %%\n",
                             streams, new_run.c_str(), r->best.c_str(), 100 * r->regret);
-                check(r->regret <= kPickRegret, name + " C" + c + " table",
-                      name + " C" + c + ": the priced table's " + new_run +
-                          " within 3 % of the sweep's fastest " + r->best);
-                ++table_cells;
+                if (streams == 1) {
+                    check(r->regret <= kPickRegret, name + " C1 pick",
+                          name + " C1: the served " + new_run + " within 3 % of the sweep's fastest " +
+                              r->best);
+                } else {
+                    check(r->regret <= kPickRegret, name + " C" + c + " table",
+                          name + " C" + c + ": the priced table's " + new_run +
+                              " within 3 % of the sweep's fastest " + r->best);
+                    ++table_cells;
+                }
             }
         }
     }
