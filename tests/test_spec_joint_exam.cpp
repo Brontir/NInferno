@@ -97,6 +97,8 @@ constexpr Known kKnown[] = {
     // The fresh C 5-8 oracles (k1526b): past 16 rows the 17-row step's price decides the depth
     // at 5-6 streams within a few per cent (#1474, #1537).
     {"l4070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C5 *", kStep17},
+    // The older sweep's C6 cell (an older engine's row); the fresh oracle meets it.
+    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *", kStep2},
     {"l4090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *", kStep17},
     {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C5 *", kStep17},
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
