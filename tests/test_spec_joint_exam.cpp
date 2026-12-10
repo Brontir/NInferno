@@ -239,7 +239,8 @@ constexpr Known kKnown[] = {
      "there); #1537's per-chip step at 9-32 verify rows"},
     {"l3090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C1*",
      "Qwen3.8-27B on GA102 (10.12 oracle kdr_l3090): z-lab's DFlash2 at one stream ahead of the "
-     "default MTP (dflash2:7 +5.4 %); the resolver's mode at C1 (#1523, E2), not the price's depth"},
+     "default MTP (dflash2:7 +5.4 %); the resolver's mode at C1 (#1523, E2), not the price's "
+     "depth"},
     {"l4070s unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
