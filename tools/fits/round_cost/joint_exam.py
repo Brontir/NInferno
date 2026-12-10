@@ -149,6 +149,8 @@ LOAD_SWEEPS = [
     ("l2080", "0x1E07", Q9, "q9mtp_k1526b", "k1526b_l2080/", "1b326e7d1"),
     ("l3060", "0x2504", Q9, "q9mtp_k1526b", "k1526b_l3060/", "1b326e7d1"),
     ("l5090", "0x2B85", Q9, "q9mtp_k1526b", "k1526b_l5090/", "1b326e7d1"),
+    # The RTX 2080 Ti at C 4, 6, 8: plain, mtp:1/2+head, dflash:1+head (mtp:1+head the fastest).
+    ("l2080", "0x1E07", Q9, "q9mtp_k1526c", "k1526c_l2080/", "1b326e7d1"),
     # gemma-4 12B: each assistant depth 1..5 forced at C 3-8, and 3..7 at C 1-2 (10.12).
     ("l5090", "0x2B85", G12, "g12_kg", "kg_l5090/", "1b326e7d1"),
     ("l5070", "0x2C05", G12, "g12_kg", "kg_l5070/", "1b326e7d1"),

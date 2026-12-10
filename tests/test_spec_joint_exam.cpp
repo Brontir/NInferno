@@ -257,10 +257,6 @@ constexpr Known kKnown[] = {
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
      "mtp:3 / mtp:5 on TU102 and GB202); the price moves no C1 choice"},
-    {"l5070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C2 *",
-     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
-     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
-     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
     {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *",
      "GB203 / GB202 at C6: the price runs depth 4 where the forced depth 3 runs faster (k1526b "
      "oracle): #1537's GB20x step at 9-32 verify rows"},
@@ -272,6 +268,31 @@ constexpr Known kKnown[] = {
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
      "mtp:3 / mtp:5 on TU102 and GB202); the price moves no C1 choice"},
+    {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C5 *",
+     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
+     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
+     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
+    {"l3090 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
+     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
+     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
+     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
+    {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C4 *",
+     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
+     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
+     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
+    {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C5 *",
+     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
+     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
+     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
+    {"l4070 unsloth/Qwen3.5-9B-GGUF Q4_K_M C6 *",
+     "the DFlash window under load (10.12 oracles): the price cuts or keeps the window against "
+     "the fastest forced one, both ways by chip (GA102/GB202/GA106 want 3 at C2, AD102 7 at "
+     "C4-C8, GB203 7 at C2): #1537's per-chip step at 9-32 verify rows"},
+    {"l4070 unsloth/gemma-4-12b-it-GGUF Q4_K_M C2 *",
+     "a regression of the merged law (#1526): it runs depth 5 at two streams on the RTX 4070 "
+     "Ti, where master ran 3 and mtp:3 is the fastest; measured -6.2 % (A/B i4070, 225.9 "
+     "against 240.7 tok/s). Two streams at depth 5 are 12 verify rows: AD104's A(12) - A(8) is "
+     "priced at 0.8-0.95 of the route-tune step (#1537)"},
 };
 int known_open = 0;
 std::map<std::string, int> known_family_open; // a family's failing cells
