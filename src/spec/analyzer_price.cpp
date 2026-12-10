@@ -41,10 +41,17 @@ void register_analyzer_linear_price() {
                                        card.dram_bytes_per_s * 1e-9);
         if (!board) { return 0.0; }
         try {
+            // The cheapest A16 route: the engine's verify takes no A8 one (r8, ggml_mmq) on the
+            // default activations (route-tune --selected-out: rmma at T 1 where r8 ranks first,
+            // and at T 9-16 where ggml_mmq does, #1537), so the curve prices what runs.
             const auto ranked =
                 ra::rank(*board, ra::Call{*q, ops::detail::generic::Epilogue::Store,
                                           std::int32_t(n), std::int32_t(k), tokens});
-            return ranked.empty() ? 0.0 : ranked.front().ns;
+            for (const ra::Priced& p : ranked) {
+                if (p.route.rfind("r8.", 0) == 0 || p.route.rfind("ggml_mmq", 0) == 0) continue;
+                return p.ns;
+            }
+            return 0.0;
         } catch (const std::exception&) { return 0.0; }
     });
 }

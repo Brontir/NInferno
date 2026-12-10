@@ -310,9 +310,13 @@ int main() {
                 const auto q = ninferno::find_format(fmt);
                 for (const int t : {1, 8, 9, 12, 16, 17}) {
                     if (!q) { break; }
-                    const auto ranked = ra::rank(
+                    auto ranked = ra::rank(
                         *board, ra::Call{*q, ninferno::ops::detail::generic::Epilogue::Store,
                                          std::int32_t(g.n), std::int32_t(g.k), t});
+                    // As the curve prices (spec/analyzer_price.cpp): the cheapest A16 route.
+                    std::erase_if(ranked, [](const ra::Priced& p) {
+                        return p.route.rfind("r8.", 0) == 0 || p.route.rfind("ggml_mmq", 0) == 0;
+                    });
                     if (ranked.empty()) { continue; }
                     std::printf(" | T%d %s %.2f", t, ranked.front().route.c_str(),
                                 ranked.front().ns * 1e-3);
