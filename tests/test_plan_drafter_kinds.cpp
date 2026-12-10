@@ -426,7 +426,7 @@ void test_pair_lab_generation() {
     const auto volta = choice("Quadro GV100");
     check(volta && volta->step == spec::PairStep::Own && !volta->lab_generation,
           "Quadro GV100: the 9B-MTP pair is its own, measured on no sm70 card");
-    const auto ada = choice("RTX 4090");
+    const auto ada = choice("4090");
     check(ada && ada->step == spec::PairStep::Own && ada->lab_generation,
           "RTX 4090: the 9B-MTP pair has a lab card of its generation");
 }
