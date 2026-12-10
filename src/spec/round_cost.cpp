@@ -376,8 +376,8 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                          double(kPricedVerifyRows - 2);
     const double outside = std::max(0.0, row - slope);
     // One row as the facts price it (the plain step), the linears' step from that row's routes to
-    // these rows' at the card's DRAM rate (the plain step's r8 against the verify's rmma: x1.12-1.24
-    // on five chips, then flat), each further row's work outside the linears.
+    // these rows' at the card's DRAM rate (the plain step's r8 against the verify's rmma:
+    // x1.12-1.24 on five chips, then flat), each further row's work outside the linears.
     return row + dram * std::max(0.0, verify.seconds[rows - 1] - verify.seconds[0]) +
            outside * double(rows - 1);
 }

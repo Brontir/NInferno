@@ -766,8 +766,8 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
         const std::vector<RoundLaunches> counted =
             it != launches.end() && both ? it->second : std::vector<RoundLaunches>{RoundLaunches{}};
         // Each section's round priced with its own counts, then averaged (round_launches).
-        const auto priced = [&](const CardRates& on, const ProposalRows& rows)
-            -> std::optional<double> {
+        const auto priced = [&](const CardRates& on,
+                                const ProposalRows& rows) -> std::optional<double> {
             double sum = 0;
             for (const RoundLaunches& section : counted) {
                 const auto r = round_cost(*pair.round_facts, config, on.kappa(), rows,
@@ -788,8 +788,7 @@ RoundCostEstimate round_cost_estimate(const MeasuredPair& pair, const GpuKey& gp
         // over the stands' on gb20x and ga10x, the facts within +-4 % on six cards (RTX 5090
         // mtp:3+head: 1.533 priced, 1.322 measured, 1.332 by the facts).
         if (!stale && home.known()) {
-            if (const auto there = priced(home, lab);
-                there && *there > 0) {
+            if (const auto there = priced(home, lab); there && *there > 0) {
                 if (const double excess = measured / *there; excess > 1 + kRoundCostAgreement) {
                     cost *= excess;
                     char pct[48];
