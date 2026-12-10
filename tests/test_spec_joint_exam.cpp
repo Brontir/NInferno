@@ -225,9 +225,22 @@ constexpr Known kKnown[] = {
      "AD104's one-stream depth (#1542, a regression against v0.1.0-beta.3): the facts-alone rounds "
      "(#1469) serve mtp:5+head at depth 4 where depth 3 is 2.5 % faster (beta.3 served 3); "
      "dflash:7+head 2.6 % ahead of both (#1523, E2)"},
-    {"lgv100 unsloth/Qwen3.5-9B-GGUF Q4_K_M C1*",
-     "GV100's class table at one stream (#1527): dflash:7 served where dflash:3 is 4.4 % faster "
-     "(the sweep v100d); a measured class table, no price"},
+    {"lgv100 unsloth/Qwen3.5-9B-GGUF Q4_K_M C*",
+     "GV100's measured class table (#1527, no rates): dflash:7 at one stream where dflash:3 is "
+     "4.4 % faster, dflash:3 at C4 where plain is 11.5 % faster, plain at C5 behind dflash:2 "
+     "(sweeps v100d, v100e)"},
+    {"lgv100 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C*",
+     "GV100's 9B-MTP start (#1527, no rates): the class table runs plain from two streams where "
+     "mtp:1+head is faster at C2 and C4 (sweep v100m)"},
+    {"l4090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C*",
+     "Qwen3.8-27B on AD102 (oracle kdr_l4090): z-lab's DFlash2 ahead of the default MTP at one "
+     "and two streams (+8.8 / +8.9 %); the resolver's mode (#1523, E2), not the price's depth"},
+    {"l5090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C*",
+     "Qwen3.8-27B on GB202 (oracle kdr_l5090): DFlash2 ahead of the default MTP at one and two "
+     "streams (+5.0 / +6.4 %); the resolver's mode (#1523, E2), not the price's depth"},
+    {"l5090 unsloth/Qwen3.6-35B-A3B-GGUF UD-Q4_K_M C8 *",
+     "Qwen3.6-35B-A3B on GB202 (oracle km35c_l5090): the table's DFlash window 3 at C8 where "
+     "window 2 is 3.6 % faster; #1537's per-chip step at 9-32 verify rows"},
     {"l4070 unsloth/gemma-4-12b-it-GGUF Q4_K_M C3 *",
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
