@@ -523,6 +523,42 @@ bool a8_input(QType q) noexcept {
 
 } // namespace
 
+std::function<std::optional<double>(std::uint32_t chunk)>
+prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+                       const spec::GpuKey& gpu, const choice::Candidate& storages) {
+    choice::ModelFacts model = choice_model_of(facts);
+    with_moe_routes(model, facts, device);
+    with_prefill_routes(model, device);
+    choice::Candidate base = storages;
+    base.drafter           = 0;
+    return [model = std::move(model), card = choice_card_of(gpu), quant = quant_option_of(facts),
+            base](std::uint32_t chunk) -> std::optional<double> {
+        if (chunk == 0) { return std::nullopt; }
+        choice::Candidate plain    = base;
+        plain.chunk                = chunk;
+        const std::uint32_t prompt = choice::kRequestPrompt;
+        const choice::Speed speed  = choice::speed_of(model, card, quant, plain, 1,
+                                                      prompt + choice::kRequestAnswer / 2.0, prompt);
+        if (!(speed.prefill > 0) || !(speed.decode_per_stream > 0)) { return std::nullopt; }
+        return speed.decode_per_stream / speed.prefill;
+    };
+}
+
+choice::Candidate candidate_storages_of(const PlanSourceFacts& facts,
+                                        const ninferno::EngineOptions& options,
+                                        int compute_capability) {
+    choice::Candidate c;
+    c.activations     = options.activations;
+    c.ring            = options.sliding_kv_cache;
+    const auto family = runtime::plan_family_storage(facts.model.model_type, compute_capability);
+    c.kv              = options.kv_cache_automatic && family ? family->kv : options.kv_cache;
+    c.state           = !options.recurrent_state_automatic ? options.recurrent_state
+                        : options.activations == ActivationMode::Exact || !family
+                            ? RecurrentStateStorage::FP32
+                            : family->recurrent;
+    return c;
+}
+
 choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::string& asked) {
     const std::string label = asked.empty() ? facts.shape.quant_label : asked;
     choice::QuantOption quant;

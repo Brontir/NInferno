@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,6 +46,23 @@ void with_moe_routes(choice::ModelFacts& model, const PlanSourceFacts& facts,
 // that does not link the Ops: ninferno-ui) or the device has no compute capability: the prefill
 // then prices the kernels its tile laws assume.
 void with_prefill_routes(choice::ModelFacts& model, const runtime::PlanDeviceFacts& device);
+// A prompt token prefilled in chunks of a given size, in one request's plain decode steps, as the
+// configuration choice prices both on `device` (#1531): its prefill rate at DECISIONS 73's short
+// prompt and that chunk, against its plain decode rate at one stream. The pool rule weighs each
+// pool's prefill chunk by it (a survival rung's 128 against plain decode's 1024). nullopt where
+// the choice prices neither (no rate). `storages`: the candidate the pool runs at (its KV, ring,
+// recurrent state and activations: candidate_storages_of); its chunk is each asked one.
+[[nodiscard]] std::function<std::optional<double>(std::uint32_t chunk)>
+prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+                       const spec::GpuKey& gpu, const choice::Candidate& storages);
+
+// The configuration choice's candidate of an Engine built with `options` (Codex on #1533): its
+// activations and sliding rings, its KV and recurrent state as asked or, where automatic, the
+// family's on a GPU of `compute_capability` (runtime::plan_family_storage; the state FP32 under
+// --activations exact). Plain decode, the default chunk.
+[[nodiscard]] choice::Candidate candidate_storages_of(const PlanSourceFacts& facts,
+                                                      const ninferno::EngineOptions& options,
+                                                      int compute_capability);
 
 // The drafter axis: beside plain decode, one option per speculation
 // mode the subject's profile chose or measured and its Engine runs. A profile with measurements

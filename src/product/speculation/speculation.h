@@ -265,9 +265,12 @@ struct PoolSize {
     std::uint32_t context  = 0;
     // The plan holds it only on a survival rung (plan_ladder.h: below the floor quality, served
     // with a warning). Reported, never a verdict (#1389, #1459): the rule prices the rung by the
-    // requests its tokens hold, as any other; its narrower chunk is priced where the configuration
-    // choice weighs the candidate (choice::OwnContext::chunk).
+    // requests its tokens hold and the chunk it prefills in, as any other.
     bool survival = false;
+    // The prefill chunk the rung runs (#1531): a survival rung's narrower chunk prefills every
+    // prompt dearer, which the rule prices (pool_head_price's `prefill`). 0: not known (no prefill
+    // term).
+    std::uint32_t chunk = 0;
 };
 
 // The loads the pool rule prices a pool at (#1389): a server of `concurrency` streams runs every
@@ -293,6 +296,9 @@ struct MixPart {
     std::uint32_t requests = 0;
     double weight          = 0;
     std::uint32_t head = 0, plain = 0;
+    // Each request's prompt and answer tokens (#1531): the short part's 2048 + 512, the long one's
+    // long prompt + answer.
+    std::uint32_t prompt = 0, answer = 0;
 };
 
 [[nodiscard]] std::vector<MixPart> mix_parts(std::uint32_t concurrency, const PoolSize& head,
@@ -314,9 +320,16 @@ struct HeadPrice {
     std::optional<double> over_plain;
 };
 
+//
+// With `prefill` (a prompt token's price at a chunk, in one-request plain steps:
+// prefill_token_price) and both pools' chunks known, each part's time is its answers' (mix_steps
+// times the answer's tokens) plus its prompts' prefill at that pool's chunk (#1531, the term
+// DECISIONS 116 left out of the rule: on a 4070 Ti a 35B MoE's DFlash on a survival rung, chunk
+// 128, prefilled 55-66 % slower than plain decode's rung of chunk 1024 and decoded long prompts at
+// x0.38-0.70). A chunk the function does not price leaves the answers alone, as before.
 [[nodiscard]] HeadPrice pool_head_price(std::uint32_t concurrency, const PoolSize& head,
                                         const PoolSize& plain, const StreamPrice& head_gain,
-                                        const StreamPrice& step);
+                                        const StreamPrice& step, const StreamPrice& prefill = {});
 
 // The profile that prices the model's own MTP head for `subject`: the subject's own where it
 // measured an MTP configuration, else its own resolution of MTP (ResolvedSpeculation::
@@ -395,13 +408,15 @@ struct PoolDecision {
 // again as the head, as before #1327).
 [[nodiscard]] std::optional<spec::Mode> pool_running_mode(const ServedSpeculation& served);
 
+// `prefill`: a prompt token's price at a prefill chunk in one-request plain steps (#1531,
+// prefill_token_price_of), passed to pool_head_price for the head and the running drafter alike.
 [[nodiscard]] PoolDecision
 pool_rule(const SpeculationSubject& subject, bool per_request, std::uint32_t with_drafter,
           std::uint32_t concurrency, const std::function<PoolSize()>& plain_pool,
           const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
           std::optional<spec::Mode> running    = std::nullopt,
           const ServedSpeculation* drafted     = nullptr,
-          std::optional<PoolSize> drafted_pool = std::nullopt);
+          std::optional<PoolSize> drafted_pool = std::nullopt, const StreamPrice& prefill = {});
 
 // The profile served_shallower serves: every choice `config` one draft shallower, with the drafter
 // the profile runs `config`'s mode with and the floor shallower_floor finds from `floor` (measured

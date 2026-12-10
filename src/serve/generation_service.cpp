@@ -2,6 +2,7 @@
 #include "serve/auto_pool.h"
 
 #include "product/media_acquire/acquire.h"
+#include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
 #include "spec/gpu_identity.h"
@@ -373,15 +374,19 @@ std::uint32_t pool_contexts(const ninferno::MemorySummary& memory) {
     return memory.kv_capacity / memory.max_context;
 }
 
-// The pool as the pool rule reads it: its full contexts, its KV tokens and the asked context (none
-// where pool_contexts has none).
+// The pool as the pool rule reads it: its full contexts, its KV tokens, the asked context and the
+// prefill chunk of its plan's rung (the Program's where no plan says it: a plan read before its
+// build, pool_fit(PlanSummary), has no Program yet) (none where pool_contexts has none).
 product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
     const std::uint32_t contexts = pool_contexts(memory);
     if (contexts == 0) { return {}; }
     return {.contexts = contexts,
             .tokens   = memory.kv_capacity,
             .context  = static_cast<std::uint32_t>(memory.max_context),
-            .survival = memory.plan.chosen.survival};
+            .survival = memory.plan.chosen.survival,
+            .chunk    = memory.plan.chosen.prefill_chunk != 0
+                            ? memory.plan.chosen.prefill_chunk
+                            : static_cast<std::uint32_t>(memory.prefill_chunk)};
 }
 
 // What the pool rule reads of a build (serve/auto_pool.h): from the served Engine's memory, or from
@@ -659,6 +664,20 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         }
     };
 
+    // A prompt token's prefill by chunk, in one request's plain decode steps, as the plan prices it
+    // (#1531): the pool rule weighs each pool's prefill chunk by it. None where the artifact's
+    // facts or the card cannot be read (the rule then weighs the answers alone, as before).
+    const product::StreamPrice prefill_price = [&]() -> product::StreamPrice {
+        try {
+            const product::PlanSourceFacts facts =
+                product::plan_facts_of_artifact(options_.artifact_path);
+            const spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
+            // At the storages and activations this Engine is built with (Codex on #1533).
+            return product::prefill_token_price_of(
+                facts, product::plan_device_of_cuda(options_.device, false), gpu,
+                product::candidate_storages_of(facts, engine_options, gpu.compute_capability));
+        } catch (const std::exception&) { return {}; }
+    }();
     // What the pool rule weighed for the drafter served (set where it ran), for the start log.
     struct Weighed {
         PoolOutcome outcome;
@@ -739,7 +758,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                     served.engine.load = served_speculation_->engine.load;
                     return fit->pool;
                 },
-                product::pool_running_mode(w.drafted), &w.drafted, drafter.pool);
+                product::pool_running_mode(w.drafted), &w.drafted, drafter.pool, prefill_price);
         };
         // Each configuration the rule weighs is planned, not built: its plan before the warm-up,
         // nullopt where nothing fits.
@@ -882,7 +901,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                     [](product::ServedSpeculation&) -> std::optional<product::PoolSize> {
                         return std::nullopt;
                     },
-                    product::pool_running_mode(weighed->drafted), &weighed->drafted, built.pool);
+                    product::pool_running_mode(weighed->drafted), &weighed->drafted, built.pool,
+                    prefill_price);
                 lost_again = repriced->keep == product::PoolKeep::Plain;
             }
         }

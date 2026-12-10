@@ -977,7 +977,7 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
                        const std::function<PoolSize()>& plain_pool,
                        const std::function<std::optional<PoolSize>(ServedSpeculation&)>& head_pool,
                        std::optional<spec::Mode> running, const ServedSpeculation* drafted,
-                       std::optional<PoolSize> drafted_pool) {
+                       std::optional<PoolSize> drafted_pool, const StreamPrice& prefill) {
     PoolDecision out;
     if (with_drafter == 0 || with_drafter >= concurrency) { return out; }
     const PoolSize plain = plain_pool();
@@ -1001,7 +1001,7 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
             const HeadPrice price = pool_head_price(
                 concurrency, *pool, plain,
                 [&](std::uint32_t streams) { return pool_head_gain(priced, *head, streams); },
-                [&](std::uint32_t streams) { return plain_step_price(priced, streams); });
+                [&](std::uint32_t streams) { return plain_step_price(priced, streams); }, prefill);
             out.head_price = price.over_plain;
             out.priced     = "the MTP head";
             out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
@@ -1029,7 +1029,7 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         HeadPrice price              = pool_head_price(
             concurrency, *drafted_pool, plain,
             [&](std::uint32_t streams) { return pool_head_gain(by_mode, *drafted, streams); },
-            [&](std::uint32_t streams) { return plain_step_price(by_mode, streams); });
+            [&](std::uint32_t streams) { return plain_step_price(by_mode, streams); }, prefill);
         // The four fifths are the MTP head's literal (basis Unknown, DECISIONS 80): an unpriced
         // drafter of another mode gives way, as it did before any drafter was priced (Opus on
         // #1341: a built-in DFlash's table is a literal, never a price).
@@ -1107,14 +1107,18 @@ std::vector<MixPart> mix_parts(std::uint32_t concurrency, const PoolSize& head,
     out.push_back({.requests = shorts,
                    .weight   = double(shorts) / all,
                    .head     = std::min(concurrency, pool_slots(head)),
-                   .plain    = std::min(concurrency, pool_slots(plain))});
+                   .plain    = std::min(concurrency, pool_slots(plain)),
+                   .prompt   = choice::kRequestPrompt,
+                   .answer   = choice::kRequestAnswer});
     if (has_long) {
         // DECISIONS 73's long request holds its prompt and answer's pages, as a short one does.
         const std::uint64_t request = std::uint64_t{long_prompt} + task.answer;
         out.push_back({.requests = longs,
                        .weight   = double(longs) / all,
                        .head     = std::min(concurrency, pool_slots(head, request)),
-                       .plain    = std::min(concurrency, pool_slots(plain, request))});
+                       .plain    = std::min(concurrency, pool_slots(plain, request)),
+                       .prompt   = long_prompt,
+                       .answer   = task.answer});
     }
     return out;
 }
@@ -1126,8 +1130,25 @@ constexpr std::uint64_t kUnpricedHeadShare = 4;
 constexpr std::uint64_t kUnpricedHeadOf    = 5;
 
 HeadPrice pool_head_price(std::uint32_t concurrency, const PoolSize& head, const PoolSize& plain,
-                          const StreamPrice& head_gain, const StreamPrice& step) {
+                          const StreamPrice& head_gain, const StreamPrice& step,
+                          const StreamPrice& prefill) {
     HeadPrice out;
+    // A prompt token's prefill on each pool's chunk (#1531), where both are priced: the parts' time
+    // is then their answers' and their prompts' together, else their answers' alone (as before).
+    std::optional<double> head_prefill, plain_prefill;
+    if (prefill && head.chunk > 0 && plain.chunk > 0) {
+        head_prefill  = prefill(head.chunk);
+        plain_prefill = prefill(plain.chunk);
+        if (!head_prefill || !plain_prefill) {
+            head_prefill.reset();
+            plain_prefill.reset();
+        }
+    }
+    const auto part_time = [&](const std::optional<double>& answers, const MixPart& part,
+                               const std::optional<double>& per_token) -> std::optional<double> {
+        if (!answers || !per_token) { return answers; }
+        return *answers * double(part.answer) + double(part.requests) * part.prompt * *per_token;
+    };
     // The mix's time as DECISIONS 73 weighs its requests (choice::request_seconds): ln T the
     // parts' ln T weighted by their requests, so the head against plain decode is the weighted
     // sum of each part's ln(T_head / T_plain); at each load the server runs (pool_loads, #1389),
@@ -1138,9 +1159,12 @@ HeadPrice pool_head_price(std::uint32_t concurrency, const PoolSize& head, const
     for (const std::uint32_t load : loads) {
         for (const MixPart& part : mix_parts(load, head, plain)) {
             if (part.head == 0) { return out; }
-            const auto with_head = mix_steps(part.head, part.requests, head_gain, step);
+            const auto with_head =
+                part_time(mix_steps(part.head, part.requests, head_gain, step), part, head_prefill);
             const auto plainly =
-                mix_steps(part.plain, part.requests, [](std::uint32_t) { return 1.0; }, step);
+                part_time(mix_steps(
+                              part.plain, part.requests, [](std::uint32_t) { return 1.0; }, step),
+                          part, plain_prefill);
             if (!with_head || !plainly) {
                 priced = false;
                 break;

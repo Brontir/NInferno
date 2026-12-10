@@ -829,6 +829,49 @@ int main() {
                         std::abs(*slower.over_plain - std::pow(4.32 / 5.3, 1.0 / 4.0)) < 1e-12,
                     "a head that gains nothing in fewer contexts: plain");
             }
+            // #1531: a drafter on a survival rung (one context of 8192 tokens for eight streams,
+            // prefilling in chunks of 128) against plain decode's eight contexts in chunks of 1024
+            // (a 4070 Ti, Qwen3.6-35B-A3B UD-IQ2_XXS at 8K x 8: the drafter decoded x1.66 at one
+            // request; on long prompts it served x0.38-0.70 and prefilled 55-66 % slower). By the
+            // answers alone its lighter loads pay; with the prompts' prefill at each pool's chunk
+            // (a token at 128 twice the one at 1024 here) they do not.
+            {
+                const auto survival = pr::PoolSize{
+                    .contexts = 1, .tokens = 8192, .context = 8192, .survival = true, .chunk = 128};
+                const auto top =
+                    pr::PoolSize{.contexts = 8, .tokens = 8 * 8192, .context = 8192, .chunk = 1024};
+                const auto gain  = [](std::uint32_t) { return std::optional<double>(1.66); };
+                const auto steps = [](std::uint32_t c) {
+                    return std::optional<double>(1.0 + 0.02 * (c - 1));
+                };
+                const auto by_chunk = [](std::uint32_t chunk) -> std::optional<double> {
+                    if (chunk == 128) { return 0.09; }
+                    if (chunk == 1024) { return 0.045; }
+                    return std::nullopt;
+                };
+                const auto answers = pr::pool_head_price(8, survival, top, gain, steps);
+                const auto prompts = pr::pool_head_price(8, survival, top, gain, steps, by_chunk);
+                failures += check(answers.pays && answers.over_plain && *answers.over_plain > 1,
+                                  "a survival rung by its answers alone: pays (as before #1531)");
+                failures += check(!prompts.pays && prompts.over_plain && *prompts.over_plain < 1 &&
+                                      *prompts.over_plain < *answers.over_plain,
+                                  "a survival rung's chunk of 128 priced: plain decode, x" +
+                                      std::to_string(prompts.over_plain.value_or(-1)));
+                // One chunk the price does not know: the answers alone, as before.
+                const auto top_2048 =
+                    pr::PoolSize{.contexts = 8, .tokens = 8 * 8192, .context = 8192, .chunk = 2048};
+                const auto unknown =
+                    pr::pool_head_price(8, survival, top_2048, gain, steps, by_chunk);
+                failures += check(unknown.pays == answers.pays && unknown.over_plain &&
+                                      std::abs(*unknown.over_plain - *answers.over_plain) < 1e-12,
+                                  "an unpriced chunk: the answers alone");
+                // Both pools prefilling at the same chunk: the prompts cost both alike, and the
+                // drafter keeps its lighter loads.
+                auto wide  = survival;
+                wide.chunk = 1024;
+                failures += check(pr::pool_head_price(8, wide, top, gain, steps, by_chunk).pays,
+                                  "the same chunk on both pools: the answers decide");
+            }
             // At four streams the six long requests run turns of 4 and 2 on either pool that holds
             // four: 1.06 + 1.02 / 1.2 on the head's (its last turn of two drafts), 1.06 + 1.02 on
             // plain decode's, the head's x(2.08 / 1.91) weighed 6 / 26.
