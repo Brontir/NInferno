@@ -1018,6 +1018,58 @@
   },
   {
    "auto_served": {
+    "4": "dflash:7+head",
+    "5": "dflash:7+head",
+    "6": "dflash:7+head",
+    "8": "dflash:7+head"
+   },
+   "auto_table": "3:4,4:3",
+   "board": "0x2204",
+   "build": "1b326e7d1",
+   "host": "l3090",
+   "model": {
+    "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
+    "engine": "qwen3_5",
+    "kinds": [
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-GGUF",
+    "weights": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+   },
+   "rates": {
+    "4": {
+     "auto": 551.6,
+     "dflash:2": 521.0,
+     "dflash:3": 555.0,
+     "dflash:4": 544.8,
+     "dflash:5": 551.4
+    },
+    "5": {
+     "auto": 680.35,
+     "dflash:2": 648.0,
+     "dflash:3": 668.6,
+     "dflash:4": 689.3,
+     "dflash:5": 711.7
+    },
+    "6": {
+     "auto": 699.5,
+     "dflash:2": 664.3,
+     "dflash:3": 707.0,
+     "dflash:4": 733.2,
+     "dflash:5": 665.8
+    },
+    "8": {
+     "auto": 877.0,
+     "dflash:2": 843.8,
+     "dflash:3": 913.7,
+     "dflash:4": 798.0,
+     "dflash:5": 792.7
+    }
+   }
+  },
+  {
+   "auto_served": {
     "1": "dflash:7+head",
     "2": "dflash:7+head"
    },
@@ -1387,6 +1439,61 @@
      "mtp:2": 548.99,
      "mtp:3": 556.43,
      "plain": 426.365
+    }
+   }
+  },
+  {
+   "auto_served": {
+    "3": "dflash:7",
+    "4": "dflash:7",
+    "5": "dflash:7",
+    "6": "dflash:7",
+    "8": "dflash:7"
+   },
+   "auto_table": "4:3",
+   "board": "0x2782",
+   "build": "1b326e7d1",
+   "host": "l4070",
+   "model": {
+    "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
+    "engine": "qwen3_5",
+    "kinds": [
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-GGUF",
+    "weights": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+   },
+   "rates": {
+    "3": {
+     "auto": 410.7,
+     "dflash:3": 360.8,
+     "dflash:5": 389.6,
+     "dflash:7": 414.3
+    },
+    "4": {
+     "auto": 463.55,
+     "dflash:3": 457.7,
+     "dflash:5": 485.8,
+     "dflash:7": 495.2
+    },
+    "5": {
+     "auto": 553.45,
+     "dflash:3": 534.8,
+     "dflash:5": 597.8,
+     "dflash:7": 578.3
+    },
+    "6": {
+     "auto": 578.6,
+     "dflash:3": 580.5,
+     "dflash:5": 594.1,
+     "dflash:7": 618.1
+    },
+    "8": {
+     "auto": 728.45,
+     "dflash:3": 756.1,
+     "dflash:5": 743.8,
+     "dflash:7": 746.1
     }
    }
   },
