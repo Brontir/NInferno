@@ -601,10 +601,23 @@ void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
 const Json* gives_way(const PairChoice& choice, const Json& profiles, const GpuKey& gpu,
                       std::string_view repo, const std::vector<std::string>& available,
                       std::string_view quant, bool fit_fallback = false) {
-    if (choice.step == PairStep::Own || gpu.streams > 1) { return nullptr; }
+    // A pair none of whose lab cards is of this GPU's architecture generation measured other
+    // dies: this class's own profile, measured here with its load table (spec-tune --load on this
+    // class), is the measurement of this GPU, at every stream count (#1527: Quadro GV100,
+    // Qwen3.5-9B-MTP Q4_K_M, the pair's dflash:7+head against the class's mtp:3+head with depth 1
+    // from three streams, served +17 / +54 / +22 / -3 % at C 1 / 2 / 4 / 8). Without a load
+    // table the #1508 rule stands: one stream only, a drafter the pair did not measure.
+    const bool foreign = choice.step == PairStep::Own && !choice.lab_generation;
+    if (!foreign && (choice.step == PairStep::Own || gpu.streams > 1)) { return nullptr; }
     const auto* published =
         own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
     if (published == nullptr) { return nullptr; }
+    if (foreign) {
+        try {
+            if (!profile_from_published(*published).load.empty()) { return published; }
+        } catch (const std::exception&) {}
+        if (choice.step == PairStep::Own || gpu.streams > 1) { return nullptr; }
+    }
     std::set<Mode> measured = drafting_modes(choice.profile);
     for (const auto& m : choice.profile.measurements) {
         if (m.config.enabled()) { measured.insert(m.config.mode); }

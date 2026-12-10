@@ -288,6 +288,11 @@ struct PairChoice {
     // group member's by bits): what a plan prices the load table with before the artifact exists
     // (spec::price_load; a start reads the artifact's own, spec/artifact_round_facts.h).
     std::optional<RoundFacts> facts;
+    // Whether a lab card of the pair is of the asking GPU's architecture generation (always true
+    // past PairStep::Own, or when the generation is not known): a pair measured only on other
+    // generations gives way to this GPU class's own measured profile with its load table
+    // (manifest.cpp gives_way, #1527).
+    bool lab_generation = true;
 };
 
 [[nodiscard]] std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
