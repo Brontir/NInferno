@@ -233,6 +233,10 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
+    {"l5070 unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C8 *",
+     "gemma-4 26B-A4B on GB203 (10.12 oracle kg26_l5070): the price runs depth 2 at C8, the "
+     "assistant's forced depth 3 is 5.0 % ahead (AD103's same cell is met: the law runs depth 3 "
+     "there); #1537's per-chip step at 9-32 verify rows"},
     {"l4070s unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
