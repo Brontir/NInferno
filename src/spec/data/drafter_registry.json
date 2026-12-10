@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 344,
+  "version": 345,
   "published": "2026-12-10",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -6632,6 +6632,8 @@
           "applies_to": [
             "unsloth/Qwen3.5-9B-MTP-GGUF"
           ],
+          "measured_repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+          "quant": "Q4_K_M",
           "default": {
             "acceptance": 0.619864121643481,
             "config": "mtp:3+head",
@@ -6709,7 +6711,7 @@
             }
           ],
           "load_measured_on": "Quadro GV100 lab, Quadro GV100, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, 2026-12-10T07:46:33Z",
-          "revision": "eaff1f2a4714"
+          "revision": "f64623bbd4f8"
         },
         {
           "gpu_class": "*",
