@@ -222,9 +222,25 @@ constexpr Known kKnown[] = {
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
     {"l4070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
-     "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
-     "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
-     "mtp:3 / mtp:5 on TU102 and GB202); the price moves no C1 choice"},
+     "AD104's one-stream depth (#1542, a regression against v0.1.0-beta.3): the facts-alone rounds "
+     "(#1469) serve mtp:5+head at depth 4 where depth 3 is 2.5 % faster (beta.3 served 3); "
+     "dflash:7+head 2.6 % ahead of both (#1523, E2)"},
+    {"lgv100 unsloth/Qwen3.5-9B-GGUF Q4_K_M C*",
+     "GV100's measured class table (#1527, no rates): dflash:7 at one stream where dflash:3 is "
+     "4.4 % faster, dflash:3 at C4 where plain is 11.5 % faster, plain at C5 behind dflash:2 "
+     "(sweeps v100d, v100e)"},
+    {"lgv100 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C*",
+     "GV100's 9B-MTP start (#1527, no rates): the class table runs plain from two streams where "
+     "mtp:1+head is faster at C2 and C4 (sweep v100m)"},
+    {"l4090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C*",
+     "Qwen3.8-27B on AD102 (oracle kdr_l4090): z-lab's DFlash2 ahead of the default MTP at one "
+     "and two streams (+8.8 / +8.9 %); the resolver's mode (#1523, E2), not the price's depth"},
+    {"l5090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C*",
+     "Qwen3.8-27B on GB202 (oracle kdr_l5090): DFlash2 ahead of the default MTP at one and two "
+     "streams (+5.0 / +6.4 %); the resolver's mode (#1523, E2), not the price's depth"},
+    {"l5090 unsloth/Qwen3.6-35B-A3B-GGUF UD-Q4_K_M C8 *",
+     "Qwen3.6-35B-A3B on GB202 (oracle km35c_l5090): the table's DFlash window 3 at C8 where "
+     "window 2 is 3.6 % faster; #1537's per-chip step at 9-32 verify rows"},
     {"l4070 unsloth/gemma-4-12b-it-GGUF Q4_K_M C3 *",
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
@@ -233,6 +249,14 @@ constexpr Known kKnown[] = {
      "gemma-4 12B (10.12 oracles): the price's depth at C3-C6 against the assistant's forced "
      "depths; law and master run the same depth here (A/Bs i2080, i3090, i4070, i4070s): "
      "#1537's per-chip step at 9-32 verify rows"},
+    {"l5070 unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ4_NL C8 *",
+     "gemma-4 26B-A4B on GB203 (10.12 oracle kg26_l5070): the price runs depth 2 at C8, the "
+     "assistant's forced depth 3 is 5.0 % ahead (AD103's same cell is met: the law runs depth 3 "
+     "there); #1537's per-chip step at 9-32 verify rows"},
+    {"l3090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C1*",
+     "Qwen3.8-27B on GA102 (10.12 oracle kdr_l3090): z-lab's DFlash2 at one stream ahead of the "
+     "default MTP (dflash2:7 +5.4 %); the resolver's mode at C1 (#1523, E2), not the price's "
+     "depth"},
     {"l4070s unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 pick*",
      "the resolver's one-stream pick (#1523, E2): the served configuration against the fastest "
      "the sweep forced at C1 (dflash:7+head ahead on Ada and GA106 by 4-6 %, mtp:4 ahead of "
@@ -638,27 +662,35 @@ int main() {
         const auto pci =
             static_cast<std::uint32_t>(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
         const sp::GpuKey gpu = key_of_board(pci);
-        // A card whose rates the facts do not know (Volta: no small-T eta) is priced by nothing
-        // here; its start takes its class's measured table (product attach_class_load), which no
-        // price moves.
-        if (!sp::card_rates(gpu).known()) {
-            std::cout << name << ": no rates for this card, its class's measured table answers\n";
-            continue;
-        }
-        const auto choice = sp::pair_choice(
-            registry.pairs(), model.at("weights").get<std::string>(),
-            model.at("engine").get<std::string>(),
-            model.at("kinds").get<std::vector<std::string>>(),
-            sp::label_bits(model.at("quant").get<std::string>()), sp::gpu_generation(gpu), {}, {},
-            ninferno::HubRevision{model.at("repo"), model.at("commit")}.id(), &gpu);
-        expect(choice.has_value(), name + ": the registry prices it");
-        if (!choice) { continue; }
-        sp::Profile profile = choice->profile;
-        if (choice->facts) {
-            sp::price_load(profile, *choice->facts, sp::card_rates(gpu), nullptr);
-        }
         const std::string logged = row.at("auto_table");
         const auto old_table     = sp::parse_load(logged);
+        sp::Profile profile;
+        if (!sp::card_rates(gpu).known()) {
+            // A card whose rates the facts do not know (Volta: no small-T eta) is priced by
+            // nothing here; its start takes its class's measured table (product
+            // attach_class_load), which no price moves. Its cells judge the table its server ran
+            // (the sweep's logged one) against the forced configurations: the class table's
+            // regret (#1527), not the price's.
+            if (logged.empty()) {
+                std::cout << name << ": no rates for this card and no logged table\n";
+                continue;
+            }
+            std::cout << name << ": no rates for this card, its class's measured table answers\n";
+            profile.load = old_table;
+        } else {
+            const auto choice = sp::pair_choice(
+                registry.pairs(), model.at("weights").get<std::string>(),
+                model.at("engine").get<std::string>(),
+                model.at("kinds").get<std::vector<std::string>>(),
+                sp::label_bits(model.at("quant").get<std::string>()), sp::gpu_generation(gpu), {},
+                {}, ninferno::HubRevision{model.at("repo"), model.at("commit")}.id(), &gpu);
+            expect(choice.has_value(), name + ": the registry prices it");
+            if (!choice) { continue; }
+            profile = choice->profile;
+            if (choice->facts) {
+                sp::price_load(profile, *choice->facts, sp::card_rates(gpu), nullptr);
+            }
+        }
         std::cout << name << ": table " << sp::load_label(profile.load) << " (the sweep's "
                   << (logged.empty() ? std::string("not logged") : logged) << ")\n";
         for (const auto& [c, rates] : row.at("rates").items()) {
