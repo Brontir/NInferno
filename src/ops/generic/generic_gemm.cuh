@@ -3310,13 +3310,13 @@ inline constexpr bool kRmmaAhead =
 // sm_89 or sm_120 (cuobjdump: no rmma kernel gains stack or local memory). Not the two-warp-M
 // ones: U4Zp w2x2 went from 159 registers to 128 and 16 bytes of stack on sm_75.
 template <class Decoder, class Schedule, Epilogue E, bool Latency = false>
-inline constexpr int kRmmaMinBlocks =
-    (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
-     (Schedule::kWarpsM == 1 && Schedule::kNTiles <= 2)) &&
-            Schedule::kMTiles == 1 &&
-            E != Epilogue::SwiGlu && 65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
-        ? 65536 / (Schedule::kThreads * 128)
-        : Schedule::kMinBlocks;
+inline constexpr int
+    kRmmaMinBlocks = (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
+                      (Schedule::kWarpsM == 1 && Schedule::kNTiles <= 2)) &&
+                             Schedule::kMTiles == 1 && E != Epilogue::SwiGlu &&
+                             65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
+                         ? 65536 / (Schedule::kThreads * 128)
+                         : Schedule::kMinBlocks;
 
 // The schedules and decoders with an add-sums instance (rmma_kernel's AddSums). Host-side too, so
 // no architecture condition: the sm_70 and sm_75 passes compile it as their plain kernel (Volta's
