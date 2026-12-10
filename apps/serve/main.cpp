@@ -1,3 +1,4 @@
+#include "spec/analyzer_price.h"
 #include "convert/fetch.h"
 #include "core/removed_environment.h"
 #include "core/device_class.h"
@@ -313,6 +314,8 @@ int main(int argc, char** argv) {
         ninferno::runtime::register_plan_workspace_queries();
         ninferno::runtime::register_plan_moe_route_query();
         ninferno::runtime::register_plan_prefill_route_query();
+        // The joint verify past 8 rows at the route analyzer\'s price of its linears (#1526).
+        ninferno::spec::register_analyzer_linear_price();
         try {
             return tune ? ninferno::cli::run_spec_tune(argc, argv)
                         : ninferno::cli::run_spec_reselect(argc, argv);
@@ -347,6 +350,8 @@ int main(int argc, char** argv) {
     ninferno::runtime::register_plan_workspace_queries();
     ninferno::runtime::register_plan_moe_route_query();
     ninferno::runtime::register_plan_prefill_route_query();
+    // The joint verify past 8 rows at the route analyzer\'s price of its linears (#1526).
+    ninferno::spec::register_analyzer_linear_price();
     // The prefill's tail calls come from the served frontend (DECISIONS 62).
     ninferno::product::set_prompt_tail_calls_source(
         [chat_template = options.chat_template_path,

@@ -8,6 +8,8 @@
 #include "spec/profile.h"
 
 #include <algorithm>
+#include <map>
+#include <mutex>
 #include <cmath>
 #include <stdexcept>
 
@@ -72,10 +74,11 @@ PassFacts parse_pass(const Json& doc) {
 }
 
 // A pass over `rows` rows of each of `streams` requests decoded together. With `tiles`, a pass of
-// more than kPricedVerifyRows rows computes its dense operations at verify_tile_rows (a joint
-// verify); its routed experts' by their rows.
+// more than kPricedVerifyRows rows prices its dense operations by `verify` where it covers them
+// (verify_dense_cost), else at verify_tile_rows (a joint verify); its routed experts' by their
+// rows.
 double pass_cost(const PassFacts& p, std::int32_t rows, double kappa, std::int32_t streams = 1,
-                 bool tiles = false) {
+                 bool tiles = false, const VerifyLinears* verify = nullptr) {
     const double active = p.experts > 0 ? double(p.experts_used) / double(p.experts) : 1.0;
     const double bytes  = p.bytes + p.expert_bytes * moe_read_fraction(p, rows, streams);
     if (!tiles || rows * streams <= kPricedVerifyRows) {
@@ -83,8 +86,11 @@ double pass_cost(const PassFacts& p, std::int32_t rows, double kappa, std::int32
             2.0 * double(rows) * double(streams) * (p.params + p.expert_params * active);
         return bytes + kappa * ops;
     }
-    const double dense   = 2.0 * double(verify_tile_rows(rows * streams)) * p.params;
     const double experts = 2.0 * double(rows) * double(streams) * p.expert_params * active;
+    if (verify != nullptr && verify->covers(rows * streams)) {
+        return bytes + verify_dense_cost(p, rows * streams, kappa, *verify) + kappa * experts;
+    }
+    const double dense = 2.0 * double(verify_tile_rows(rows * streams)) * p.params;
     return bytes + kappa * (dense + experts);
 }
 
@@ -209,6 +215,9 @@ CardRates rates(int major, int minor, int sms, double clock_hz, double dram_byte
         out.eta       = 0;
         out.eta_cards = 0;
     }
+    out.compute_capability = major * 10 + minor;
+    out.sms                = sms;
+    out.clock_hz           = clock_hz;
     out.launch_seconds = launch_node_seconds(out.generation);
     for (const auto& l : kLaunchTime) {
         if (l.generation == out.generation) { out.eta_dram = l.eta_dram; }
@@ -304,14 +313,15 @@ double plain_pass(const PassFacts& t, double kappa, std::int32_t streams,
 std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& config, double kappa,
                                   const ProposalRows& head_rows, double launch_bytes,
                                   const RoundLaunches& launches, std::int32_t streams, bool tiles,
-                                  std::string_view generation = {}) {
+                                  std::string_view generation = {},
+                                  const VerifyLinears* verify = nullptr) {
     if (!config.enabled() || config.k < 1 || streams < 1) { return std::nullopt; }
     const std::string mode = mode_name(config.mode);
     const auto d           = facts.drafters.find(mode);
     if (d == facts.drafters.end()) { return std::nullopt; }
     const DraftFacts& draft_facts = d->second;
     const double plain            = plain_pass(facts.target, kappa, streams, generation);
-    const double verify           = pass_cost(facts.target, config.k + 1, kappa, streams, tiles);
+    const double verify_pass = pass_cost(facts.target, config.k + 1, kappa, streams, tiles, verify);
     const double passes           = draft_facts.per_draft ? double(config.k) : 1.0;
     double head                   = 0;
     if (draft_facts.head) {
@@ -328,9 +338,10 @@ std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& con
                                         : draft_facts.rows;
     const double draft = passes * pass_cost(draft_facts.pass, draft_rows, kappa, streams) + head;
     if (launch_bytes > 0 && launches.known()) {
-        return (verify + draft + launch_bytes * launches.round) / (plain + launch_bytes * launches.step);
+        return (verify_pass + draft + launch_bytes * launches.round) /
+               (plain + launch_bytes * launches.step);
     }
-    return (verify + draft) / plain;
+    return (verify_pass + draft) / plain;
 }
 
 } // namespace
@@ -347,18 +358,87 @@ std::int32_t verify_tile_rows(std::int32_t rows) noexcept {
     return kVerifyTokenTile * ((rows + kVerifyTokenTile - 1) / kVerifyTokenTile);
 }
 
+double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
+                         const VerifyLinears& verify) noexcept {
+    const double row    = kappa * 2.0 * p.params; // a row's dense operations at the small-T rate
+    const double anchor = verify.seconds[kPricedVerifyRows - 1];
+    const double slope =
+        verify.dram_bytes_per_s * (anchor - verify.seconds[0]) / double(kPricedVerifyRows - 1);
+    const double outside = std::max(0.0, row - slope);
+    return row * double(kPricedVerifyRows) +
+           verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
+           outside * double(rows - kPricedVerifyRows);
+}
+
+namespace {
+
+LinearPriceNs& linear_price() {
+    static LinearPriceNs price;
+    return price;
+}
+
+} // namespace
+
+void set_linear_price(LinearPriceNs price) { linear_price() = std::move(price); }
+
+std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
+                                                    const CardRates& card) {
+    const LinearPriceNs& price = linear_price();
+    if (!price || card.compute_capability <= 0 || card.sms <= 0 || card.clock_hz <= 0 ||
+        card.dram_bytes_per_s <= 0) {
+        return nullptr;
+    }
+    std::vector<const LinearGroup*> dense;
+    std::string key = std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
+                      ":" + std::to_string(card.clock_hz) + ":" +
+                      std::to_string(card.dram_bytes_per_s);
+    for (const LinearGroup& g : target.linears) {
+        if (g.expert || g.count <= 0 || g.n <= 0 || g.k <= 0) { continue; }
+        dense.push_back(&g);
+        key += "|" + g.format + ":" + std::to_string(g.n) + ":" + std::to_string(g.k) + ":" +
+               std::to_string(g.count);
+    }
+    if (dense.empty()) { return nullptr; }
+    static std::mutex mutex;
+    static std::map<std::string, std::shared_ptr<const VerifyLinears>> cache;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (const auto it = cache.find(key); it != cache.end()) { return it->second; }
+    }
+    auto out              = std::make_shared<VerifyLinears>();
+    out->dram_bytes_per_s = card.dram_bytes_per_s;
+    out->seconds.assign(kVerifyColumnRows, 0.0);
+    for (std::int32_t t = 1; t <= kVerifyColumnRows; ++t) {
+        double ns = 0;
+        for (const LinearGroup* g : dense) {
+            const double call = price(card, g->format, g->n, g->k, t);
+            if (!(call > 0)) {
+                ns = 0;
+                break;
+            }
+            ns += double(g->count) * call;
+        }
+        out->seconds[t - 1] = ns * 1e-9;
+    }
+    std::shared_ptr<const VerifyLinears> done;
+    if (out->seconds[0] > 0 && out->seconds[kPricedVerifyRows - 1] > 0) { done = std::move(out); }
+    const std::lock_guard<std::mutex> lock(mutex);
+    cache.emplace(key, done);
+    return done;
+}
+
 std::optional<double> joint_round_cost(const RoundFacts& facts, const SpecConfig& config,
                                        double kappa, const ProposalRows& head_rows,
                                        double launch_bytes, const RoundLaunches& launches,
                                        std::int32_t streams, bool mma_tiles,
-                                       std::string_view generation) {
+                                       std::string_view generation, const VerifyLinears* verify) {
     const std::int64_t rows = std::int64_t(streams) * (std::int64_t(config.k) + 1);
     if (!config.enabled() || streams < 1 || rows > kVerifyColumnRows ||
         (!mma_tiles && rows > kPricedVerifyRows)) {
         return std::nullopt;
     }
     return round_price(facts, config, kappa, head_rows, launch_bytes, launches, streams, true,
-                       generation);
+                       generation, verify);
 }
 
 double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t streams,
@@ -369,7 +449,7 @@ double plain_step_cost(const RoundFacts& facts, double kappa, std::int32_t strea
 std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& config, double kappa,
                                 double speedup, std::int32_t streams, const ProposalRows& head_rows,
                                 double launch_bytes, const RoundLaunches& launches, bool mma_tiles,
-                                std::string_view generation) {
+                                std::string_view generation, const VerifyLinears* verify) {
     if (streams < 1 || speedup <= 0) { return std::nullopt; }
     if (streams == 1) { return speedup; }
     // A drafter's joint pass past kPricedVerifyRows on a card without mma.sync tiles runs a route
@@ -382,9 +462,9 @@ std::optional<double> load_gain(const RoundFacts& facts, const SpecConfig& confi
         if (streams * rows > std::max(kPricedVerifyRows, d->second.rows)) { return std::nullopt; }
     }
     const auto one   = joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches, 1,
-                                        mma_tiles, generation);
+                                        mma_tiles, generation, verify);
     const auto joint = joint_round_cost(facts, config, kappa, head_rows, launch_bytes, launches,
-                                        streams, mma_tiles, generation);
+                                        streams, mma_tiles, generation, verify);
     if (!one || !joint || *one <= 0 || *joint <= 0) { return std::nullopt; }
     return speedup * *one / *joint;
 }

@@ -22,6 +22,10 @@
 // passes fails the test, so the list shrinks as the law does). No GPU.
 #include "core/hub_revision.h"
 #include "core/machine_facts.h"
+#include "core/ascii.h"
+#include "core/format_facts.h"
+#include "ops/generic/route_analyzer.h"
+#include "spec/analyzer_price.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
 
@@ -68,7 +72,23 @@ constexpr const char* kStep2 =
     "R_1 / R_C past 8 rows priced as whole 8-token tiles x the small-T eta (#1471 step 2: the one "
     "law waits for the analyzer's trunk prices, #1474)";
 
+// The 9-row step the analyzer's linears price against the served round's (#1526's per-depth
+// oracles, the same draft passes): GB203 2.11 against 1.20 ms, TU102 3.01 against 5.09.
+constexpr const char* kStepGb203 =
+    "the 9-row step on the RTX 5070 Ti priced 2.11 ms where the served round steps 1.20 (the "
+    "analyzer's T 9 prices of the trunk's calls, #1537): the table runs mtp:1 at 3-4 streams where "
+    "mtp:3 is 8-10 % faster";
+constexpr const char* kStepTu102 =
+    "the 9-row step on the RTX 2080 Ti priced 3.01 ms where the served round steps 5.09 (#1474, "
+    "#1537): the table runs mtp:3 at 3-4 streams where mtp:1 is 5-8 % faster, as master's does";
+
 constexpr Known kKnown[] = {
+    // Families: a host's sweeps of one model share the cell's name, and only the per-depth
+    // oracle's rows force the depth these cells miss.
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 *", kStepGb203},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kStepGb203},
+    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 *", kStepTu102},
+    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kStepTu102},
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
      "audit's item 1 exception): step 2's route times"},
@@ -78,10 +98,6 @@ constexpr Known kKnown[] = {
     {"l2080 Q4_K_M mtp pr1471 C1 pick",
      "the tokens a round of the lab's section mix rise slower with depth than the chat's (the "
      "audit's item 4): mtp:3 priced first, mtp:4 4 % faster"},
-    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C8 load",
-     "the joint verify of 24-32 rows (8 x (k + 1)) priced as whole 8-token tiles x the small-T "
-     "eta: on Turing those rounds are dearer than priced, so mtp:2 (24 rows) runs at C8 where the "
-     "sweep's table ran mtp:3 (571 against 583 tok/s): step 2 of #1471, the numerator past 8 rows"},
     {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 load",
      "the one-request pick: the price puts mtp:4 (gain 2.20) first on the RTX 3060, where the "
      "served oracle runs dflash:7 4.7 % faster (125.0 against 119.1 tok/s); #1523, a 4-6 % "
@@ -96,7 +112,6 @@ constexpr Known kKnown[] = {
     // misprices the trunk (mmq -22 % on TU102, -12 % on GA106; on GB202 S(2..8) / S(1) 1.16-1.26
     // against 1.04-1.10 measured), so these cells wait for #1474.
     {"l2080 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
-    {"l3060 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l3090 Q4_K_M dflash f1q9d * R1/RC past 8 rows", kStep2},
     {"l3090 Q4_K_M dflash pr1471d * R1/RC past 8 rows", kStep2},
     {"l3090 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
@@ -113,11 +128,7 @@ constexpr Known kKnown[] = {
     {"l5090 Q4_K_M mtp pr1471 * R1/RC past 8 rows", kStep2},
     {"l2080 Q4_K_M mtp pr1471 C1 pick", kStep2},
     {"l2080 Q4_K_M mtp pr1471 C6 pick", kStep2},
-    {"l2080 Q4_K_M mtp pr1471 C6 table", kStep2},
-    {"l2080 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l2080 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 table", kStep2},
-    {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C8 table", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 pick", kStep2},
     {"l3060 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l3090 Q4_K_M dflash f1q9d C2 pick", kStep2},
@@ -126,16 +137,10 @@ constexpr Known kKnown[] = {
     {"l3090 Q4_K_M dflash pr1471d C2 table", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l3090 Q4_K_M mtp pr1471 C5 table", kStep2},
-    {"l3090 Q4_K_M mtp pr1471 C6 pick", kStep2},
-    {"l3090 Q4_K_M mtp pr1471 C6 table", kStep2},
-    {"l3090 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l3090 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C4 pick", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C4 table", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l4070 Q4_K_M mtp pr1471 C5 table", kStep2},
-    {"l4070 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l4070 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C2 pick", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C2 table", kStep2},
     {"l4070s Q4_K_M dflash f1q9 C4 pick", kStep2},
@@ -144,24 +149,18 @@ constexpr Known kKnown[] = {
     {"l4070s Q4_K_M dflash f1q9 C8 table", kStep2},
     {"l4070s Q4_K_M mtp pr1471 C5 pick", kStep2},
     {"l4070s Q4_K_M mtp pr1471 C5 table", kStep2},
-    {"l4070s Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l4070s Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C6 pick", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C6 table", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 pick", kStep2},
     {"l4090 Q4_K_M dflash pr1471d C8 table", kStep2},
-    {"l5070 Q4_K_M mtp f1q9mtp C8 pick", kStep2},
-    {"l5070 Q4_K_M mtp f1q9mtp C8 table", kStep2},
-    {"l5070 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l5070 Q4_K_M mtp pr1471 C8 table", kStep2},
     {"l5090 Q4_K_M dflash pr1471d C2 pick", kStep2},
     {"l5090 Q4_K_M dflash pr1471d C2 table", kStep2},
-    {"l5090 Q4_K_M mtp f1q9mtp C4 table", kStep2},
-    {"l5090 Q4_K_M mtp f1q9mtp C8 pick", kStep2},
-    {"l5090 Q4_K_M mtp f1q9mtp C8 table", kStep2},
-    {"l5090 Q4_K_M mtp pr1471 C4 table", kStep2},
-    {"l5090 Q4_K_M mtp pr1471 C8 pick", kStep2},
-    {"l5090 Q4_K_M mtp pr1471 C8 table", kStep2},
+    // #1526: past 8 rows at the analyzer's linears, the price ranks mtp:3 first at 6 streams on the
+    // RTX 3060 (2.1 % under the sweep's fastest, mtp:4), but the table runs mtp:2 there.
+    {"l3060 Q4_K_M mtp pr1471 C6 table",
+     "the load table runs mtp:2 at 6 streams where the price ranks mtp:3 first and the sweep's "
+     "mtp:4 is 9.3 % faster: the bound serves the sections' least gain (leximin), which the "
+     "17-row step on GA106 pulls to depth 2 for one section (#1526)"},
 };
 int known_open = 0;
 std::map<std::string, int> known_family_open; // a family's failing cells
@@ -269,6 +268,8 @@ std::optional<Regret> regret_of(const std::map<std::string, double>& rates,
 } // namespace
 
 int main() {
+    // The joint verify past 8 rows as a start prices it (#1526).
+    sp::register_analyzer_linear_price();
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
                      "/tests/fixtures/spec_load/joint_exam.json");
     const nlohmann::json exam = nlohmann::json::parse(in);
@@ -298,6 +299,43 @@ int main() {
         sp::Profile profile = choice->profile;
         // The joint verify as a plan prices it: the resolved facts on the card's rates.
         sp::price_load(profile, *choice->facts, card, nullptr);
+        if (const auto curve = sp::verify_linears(choice->facts->target, card)) {
+            std::cout << name << ": verify past 8 rows by the analyzer's linears (ms";
+            for (const int t : {1, 8, 9, 16, 17, 32}) {
+                std::cout << " " << t << ":" << curve->seconds[t - 1] * 1e3;
+            }
+            std::cout << ")\n";
+        } else {
+            std::cout << name << ": verify past 8 rows by the tiles\n";
+        }
+        // NINFERNO_EXAM_LINEARS=1: each dense linear group's cheapest route and its price (us) at
+        // the verify widths, beside route-tune's timing of the same call on the stand (#1526).
+        if (std::getenv("NINFERNO_EXAM_LINEARS") != nullptr) {
+            namespace ra     = ninferno::ops::route_analyzer;
+            const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
+                                           card.dram_bytes_per_s * 1e-9);
+            for (const auto& g : choice->facts->target.linears) {
+                if (g.expert || !board) { continue; }
+                std::cout << "   linear " << g.format << " n " << g.n << " k " << g.k << " x"
+                          << g.count << (g.head ? " head" : "");
+                std::string fmt = ninferno::ascii_lower(g.format);
+                if (fmt.starts_with("gguf:")) {
+                    fmt = fmt.substr(5);
+                    fmt = fmt == "f32" || fmt == "f16" || fmt == "bf16" ? "bf16" : "ggml_" + fmt;
+                }
+                const auto q = ninferno::find_format(fmt);
+                for (const int t : {1, 8, 9, 12, 16, 17}) {
+                    if (!q) { break; }
+                    const auto ranked = ra::rank(
+                        *board, ra::Call{*q, ninferno::ops::detail::generic::Epilogue::Store,
+                                         std::int32_t(g.n), std::int32_t(g.k), t});
+                    if (ranked.empty()) { continue; }
+                    std::printf(" | T%d %s %.2f", t, ranked.front().route.c_str(),
+                                ranked.front().ns * 1e-3);
+                }
+                std::cout << '\n';
+            }
+        }
         const bool own   = choice->step == sp::PairStep::Own;
         const auto costs = sp::profile_round_costs(profile);
         std::cout << name << ": " << choice->source << " | priced table "

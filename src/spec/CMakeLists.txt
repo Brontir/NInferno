@@ -28,3 +28,9 @@ add_library(ninferno_spec STATIC
 ninferno_internal_includes(ninferno_spec)
 target_include_directories(ninferno_spec PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(ninferno_spec PUBLIC ninferno_artifact ninferno::json)
+
+# The route analyzer's linear price for the joint verify's curve (analyzer_price.h, #1526): the
+# selector's host objects beside the speculation library, apart so that ninferno_spec links none.
+add_library(ninferno_spec_analyzer STATIC analyzer_price.cpp)
+ninferno_internal_includes(ninferno_spec_analyzer)
+target_link_libraries(ninferno_spec_analyzer PUBLIC ninferno_spec PRIVATE ninferno::ops_host ninferno::core_host)

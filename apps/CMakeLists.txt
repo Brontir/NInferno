@@ -10,6 +10,7 @@ target_link_libraries(ninferno PRIVATE
   ninferno_product_prompt_input
   ninferno_product_speculation
   ninferno_product_plan
+  ninferno_spec_analyzer
   ninferno::cudart)
 
 add_executable(ninferno-ui ui/main.cpp)
@@ -22,7 +23,8 @@ target_link_libraries(ninferno-ui PRIVATE ninferno_ui ninferno_product_update ni
 add_executable(ninferno-serve serve/main.cpp serve/replay_routes.cpp cli/spec_tune.cpp)
 ninferno_internal_includes(ninferno-serve)
 target_link_libraries(ninferno-serve PRIVATE ninferno_serve ninferno_spec ninferno_product_logging
-  ninferno_product_prompt_input ninferno_product_plan ninferno_product_update ninferno::cudart)
+  ninferno_product_prompt_input ninferno_product_plan ninferno_product_update ninferno_spec_analyzer
+  ninferno::cudart)
 
 add_executable(ninferno-gemma4 gemma4/main.cpp)
 ninferno_internal_includes(ninferno-gemma4)

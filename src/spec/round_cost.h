@@ -40,7 +40,9 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -205,6 +207,8 @@ struct RoundLaunches {
     [[nodiscard]] bool known() const noexcept { return round > 0 && step > 0; }
 };
 
+struct VerifyLinears; // below: the analyzer's price of a verify's linears by its rows
+
 // A card's rates as the round cost reads them.
 struct CardRates {
     double dram_bytes_per_s = 0;
@@ -220,6 +224,14 @@ struct CardRates {
     // route's 128-token blocks (volta_tiled_route), Pascal has no MMA: there a joint verify past
     // kPricedVerifyRows is not priced.
     bool mma_tiles = false;
+    // The board the rates are of (the route analyzer's card: route_analyzer card_of): compute
+    // capability, SMs and reference SM clock; 0 where unknown.
+    int compute_capability = 0;
+    std::int32_t sms       = 0;
+    double clock_hz        = 0;
+    // The target's linears priced by the route analyzer at each verify width on this card, for
+    // the model priced (VerifyLinears); null: the tiles' price (verify_tile_rows).
+    std::shared_ptr<const VerifyLinears> verify;
 
     // A kernel launch's time as the bytes it would read in it (round cost's unit); 0 when unknown.
     [[nodiscard]] double launch_bytes() const noexcept {
@@ -293,6 +305,53 @@ inline constexpr std::int32_t kVerifyTokenTile = 8;
 // not priced.
 inline constexpr std::int32_t kVerifyColumnRows = 64;
 
+// The target's linears of one verify of T rows as the route analyzer prices them on a card (#1526):
+// seconds[T - 1] for T = 1..kVerifyColumnRows, the cheapest priced route of each dense linear (the
+// head among them) times its count. The product builds it from the model's linear shapes and the
+// board (product::verify_linears_of); the spec reads it where a joint verify passes
+// kPricedVerifyRows (verify_dense_cost). The card steps where its routes change (the one 8-token
+// tile and R8 / MMQ up to 8 rows, two tiles or MMQ at 9-16, MMQ and the register MMA's columns
+// from 17) and is nearly flat between: the RTX 5090, gemma-4-12B Q4_K_M, the analyzer +1.62 ms at
+// T 9 and +0.98 at 17, the served rounds +1.2..1.5 and +1.1..1.3, flat and +0.1 ms a row inside.
+struct VerifyLinears {
+    std::vector<double> seconds;
+    double dram_bytes_per_s = 0; // the card's: the seconds in the price's bytes
+
+    // Whether it prices a verify of `rows` rows and the 1 and kPricedVerifyRows rows the price
+    // is anchored on.
+    [[nodiscard]] bool covers(std::int32_t rows) const noexcept {
+        return dram_bytes_per_s > 0 && rows >= 1 && rows <= std::int32_t(seconds.size()) &&
+               std::int32_t(seconds.size()) >= kPricedVerifyRows && seconds[0] > 0 &&
+               seconds[kPricedVerifyRows - 1] > 0 && seconds[rows - 1] > 0;
+    }
+};
+
+// The dense operations of a joint verify of `rows` rows past kPricedVerifyRows on `verify`'s card,
+// in the price's bytes (#1526): the small-T price of kPricedVerifyRows rows (what the facts' fit
+// counts there), the analyzer's step of the linears from kPricedVerifyRows rows to `rows` (their
+// seconds at the card's DRAM rate), and each row past kPricedVerifyRows at the part of the small-T
+// row price the linears' own slope over 1..kPricedVerifyRows does not hold (the work outside the
+// linears a row adds: attention, norms, sampling). No fitted term: the fit's kappa, the analyzer's
+// prices, the card's DRAM rate. `verify` covers `rows` (VerifyLinears::covers).
+[[nodiscard]] double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
+                                       const VerifyLinears& verify) noexcept;
+
+// The time (ns) of one call of a dense linear on `card`'s board: an `n` x `k` weight stored as
+// `format` (a facts' LinearGroup format: "gguf:q4_k", "nvfp4", "bf16") at `tokens` columns; 0
+// where its board or the call has no price. The engine registers the route analyzer's cheapest
+// route (spec/analyzer_price.h register_analyzer_linear_price); unset, no curve is built.
+using LinearPriceNs = std::function<double(const CardRates& card, std::string_view format,
+                                           std::int64_t n, std::int64_t k, std::int32_t tokens)>;
+void set_linear_price(LinearPriceNs price);
+// The target pass's verify curve on `card` (#1526): every dense linear of the facts (the head
+// with them, the routed experts apart) at the registered price times its count, for T = 1..
+// kVerifyColumnRows, the same facts the round's price reads. Null where no price is registered,
+// the board or the linears are unknown, or a linear has no price at 1 or kPricedVerifyRows
+// columns; a wider T one has none at is left 0 (not covered: the tiles' price there). Cached by
+// board and linears.
+[[nodiscard]] std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
+                                                                  const CardRates& card);
+
 // The rows a joint verify of `rows` rows computes, by its tiles (DECISIONS 81), on a card whose
 // verify GEMMs run mma.sync's tiles (CardRates::mma_tiles). Within kPricedVerifyRows the rows
 // themselves (the measured range, where kSmallTEta counts them). Past them every route the
@@ -329,7 +388,8 @@ inline constexpr std::int32_t kVerifyColumnRows = 64;
 joint_round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa,
                  const ProposalRows& head_rows = {}, double launch_bytes = 0,
                  const RoundLaunches& launches = {}, std::int32_t streams = 1,
-                 bool mma_tiles = false, std::string_view generation = {});
+                 bool mma_tiles = false, std::string_view generation = {},
+                 const VerifyLinears* verify = nullptr);
 
 // A drafter's gain over plain decode at `streams` streams, from its one-request gain (#303): the
 // tokens a round yields are the pair's at any load, so the gain scales by the one-stream round's
@@ -351,6 +411,6 @@ joint_round_cost(const RoundFacts& facts, const SpecConfig& config, double kappa
 load_gain(const RoundFacts& facts, const SpecConfig& config, double kappa, double speedup,
           std::int32_t streams, const ProposalRows& head_rows = {}, double launch_bytes = 0,
           const RoundLaunches& launches = {}, bool mma_tiles = false,
-          std::string_view generation = {});
+          std::string_view generation = {}, const VerifyLinears* verify = nullptr);
 
 } // namespace ninferno::spec

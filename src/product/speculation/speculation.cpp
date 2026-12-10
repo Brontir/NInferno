@@ -228,6 +228,20 @@ bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFac
     return true;
 }
 
+// The verify curve's note (#1526): the analyzer's linears at 1, 8, 9, 16, 17 and 32 rows (ms),
+// or nothing where the tiles price the verify past 8 rows.
+std::string analyzer_note(const spec::PassFacts& target, const spec::CardRates& card) {
+    const auto curve = spec::verify_linears(target, card);
+    if (!curve) { return ""; }
+    std::string out = "; past 8 verify rows the analyzer's linears (ms";
+    for (const int t : {1, 8, 9, 16, 17, 32}) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, " %d:%.2f", t, curve->seconds[t - 1] * 1e3);
+        out += buf;
+    }
+    return out + ")";
+}
+
 // One resolution's load table from `facts` (nullopt: none to price with; `why` says why) on `card`
 // (#1315): a named local tune's own measured table stays; else price_or_measured (the price, the
 // class's measured table where it prices nothing at two streams); with nothing to price with or no
@@ -293,7 +307,8 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     resolved.notes.push_back("load bounds " + spec::load_label(resolved.profile.load) +
                              " from the joint verify's price on this card (" + whose + "; " +
                              def.config.label() + " gains " + gain + " at one request, R1/RC " +
-                             (scales.empty() ? "unpriced" : scales) + ")");
+                             (scales.empty() ? "unpriced" : scales) +
+                             analyzer_note(facts->target, card) + ")");
 }
 
 // The load table of whatever resolved (#1315), the profile and each drafter kind it does not draft

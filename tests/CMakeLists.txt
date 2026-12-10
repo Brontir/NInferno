@@ -58,9 +58,11 @@ set_tests_properties(ninferno_spec_round_cost_test PROPERTIES LABELS host)
 # The speculation price against the stands' sweeps (#1471): R_1, the joint verify at every count,
 # the depth pick and what the load table runs at each count, on
 # tests/fixtures/spec_load/joint_exam.json (tools/fits/round_cost/joint_exam.py). No GPU.
+# The joint verify past 8 rows at the route analyzer's price, as a start prices it (#1526): the
+# analyzer's library with the device seams' stubs (ninferno_decisions).
 ninferno_add_test(ninferno_spec_joint_exam_test LABELS host NEEDS_SOURCE_DIR
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_joint_exam.cpp"
-  LIBRARIES ninferno_spec)
+  LIBRARIES ninferno_spec ninferno_spec_analyzer ninferno_decisions)
 
 # tools/fits/round_cost/joint_exam.py: the committed exam is the script's output of the committed
 # sweeps (no number typed by hand). No GPU.
