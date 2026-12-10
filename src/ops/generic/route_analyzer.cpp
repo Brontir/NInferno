@@ -500,7 +500,15 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
                       issue ? cps * warps * tot / kPartitions / clk : 0.0,
                       emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0});
         const double sm_rate = cps * warps * b / c.p_sm;
-        return std::max({tau, issued, sm_rate});
+        // The SM's tensor pipe (#1537): a trip's MMAs of every resident warp at the chip's
+        // mma.sync rate a partition (isa facts mma_cycles_per_partition). Two token tiles run two
+        // MMAs on each decoded weight fragment: ncu RTX 3090, the gemma 12B head (Q4_K
+        // 262144 x 3840) w1x4 at T 8, n2 against n1: math-pipe-throttle stalls 3.57 against 2.06
+        // an issue, 1.15 against 0.67 ms at the same 9.7 clocks an instruction.
+        const double pipe = !emulated && mma > 0 && c.hmma > 0
+                                ? cps * warps * mma * c.hmma / kPartitions / clk
+                                : 0.0;
+        return std::max({tau, issued, sm_rate, pipe});
     };
     // The die serves a weight row's visit as whole line transactions (lineprobe, #1291): the
     // round's CTA visits a row B x 4 x (a lane's load bytes) at a time (its B warps on K take
