@@ -3304,6 +3304,9 @@ inline constexpr bool kRmmaAhead =
 // registers on sm_75..sm_89). Without the cap the ring took the four-warp CTA to 141-144
 // registers, three CTAs per SM against four (RTX 3060 Q4_K add w1x4 at T = 8: 112.4 -> 142.1 us;
 // held to 128: 107.2 us). ptxas for sm_89 gave the wide w1x4 159 registers against 124.
+// The two-token-tile (n2) one-warp-M kernels of the quad-run K-quant decoders (Q4_K, Q5_K) too
+// (#1537): RTX 4070 Ti SUPER, n2.w1x4 at T >= 9, Q4_K add x0.71, Q4_K store x0.87-0.91, Q5_K add
+// x0.79 (the gemma 12B head 1704 -> 1580 us at T 9); the non-wide Q6_K's n2 got x1.18 at 128.
 // The decode K split's kernels (one warp along M, one M tile, one token tile) are held to it too:
 // rmma_k_split_fit counts 16 / WarpsK of them a SM. Uncapped, ptxas gave three more than 128:
 // Q2_K w1x4 152 (sm_89) / 146 (sm_120), Q5_K w1x4 129 (sm_120); capped, none spills on sm_75,
@@ -3312,7 +3315,9 @@ inline constexpr bool kRmmaAhead =
 template <class Decoder, class Schedule, Epilogue E, bool Latency = false>
 inline constexpr int
     kRmmaMinBlocks = (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
-                      (Schedule::kWarpsM == 1 && Schedule::kNTiles <= 2)) &&
+                      (Schedule::kWarpsM == 1 &&
+                       (Schedule::kNTiles == 1 ||
+                        (Schedule::kNTiles == 2 && QuadRunsOf<Decoder>::value)))) &&
                              Schedule::kMTiles == 1 && E != Epilogue::SwiGlu &&
                              65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
                          ? 65536 / (Schedule::kThreads * 128)
