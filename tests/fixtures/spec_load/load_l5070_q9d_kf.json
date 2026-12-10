@@ -3,7 +3,7 @@
   "1": "dflash:7",
   "2": "dflash:7"
  },
- "auto_table": "3:4,4:3",
+ "auto_table": "2:3,3:4,4:3,5:2,6:3",
  "board": "0x2C05",
  "build": "1b326e7d1",
  "host": "l5070",

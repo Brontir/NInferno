@@ -245,6 +245,41 @@ def served_table(path):
     return ""
 
 
+def runtime_table(path, k):
+    """The table a served oracle's default server ran, count by count: the priced depth its log
+    names ("speculation | load bounds X", at most k) where a graph was built for it at that count;
+    the deepest graph where every graph there is shallower (the server cut it, e.g. for memory);
+    and the graphs' own table (served_table) where only deeper graphs exist (an older build serving
+    a measured class table over the priced one). The graphs alone over-read a newer build: it also
+    builds the choice's own depth a count past where its table cuts it ("depth 5 batches 1-2"
+    beside "2:3", which served 2.79 tokens a round at two streams, depth 3's)."""
+    priced, ranges = "", []
+    for line in open(path, encoding="utf-8", errors="replace"):
+        m = re.search(r"speculation \| load bounds (\S+) ", line)
+        if m:
+            priced = m.group(1)
+        m = re.search(r"graphs ((?:depth \d+ batches \d+-\d+(?:, )?)+)", line)
+        if m and not ranges:
+            ranges = [(int(d), int(lo), int(hi)) for d, lo, hi in
+                      re.findall(r"depth (\d+) batches (\d+)-(\d+)", m.group(1))]
+    if not priced or not ranges or not k:
+        return served_table(path)
+    bounds = [(int(n), int(d)) for n, d in (b.split(":") for b in priced.split(","))]
+    out, last = [], k
+    for n in range(2, max(hi for _, _, hi in ranges) + 1):
+        want = min(k, next((d for b, d in reversed(bounds) if b <= n), k))
+        built = {gd for gd, lo, hi in ranges if lo <= n <= hi}
+        if want and want not in built:
+            if built and max(built) < want:
+                want = max(built)
+            else:
+                return served_table(path)
+        if want != last:
+            out.append(f"{n}:{want}")
+        last = want
+    return ",".join(out)
+
+
 def parse_ab(path):
     """A served oracle (ab1511.sh): {config: {C: [aggregate tok/s of each arm]}} with the default
     arms as `auto`, and {C: the configuration the default arms served}."""
@@ -342,7 +377,8 @@ def build_load(lxdir, registry):
             model["weights"] = next(p["target"] for p in registry["pairs"] if p["target_repo"] == at)
         if lx.endswith("/"):
             speeds, served = parse_ab(os.path.join(lxdir, lx))
-            sha, table = build_sha[0], served_table(os.path.join(lxdir, lx, "srv_01def.log"))
+            k = max((int(m.group(1)) for v in served.values() if (m := re.search(r":(\d+)", v))), default=0)
+            sha, table = build_sha[0], runtime_table(os.path.join(lxdir, lx, "srv_01def.log"), k)
         else:
             speeds, sha, _ = parse_lx(os.path.join(lxdir, lx))
             table = auto_table(os.path.join(lxdir, lx))
