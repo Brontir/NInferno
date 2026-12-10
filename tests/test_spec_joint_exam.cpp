@@ -304,9 +304,8 @@ int main() {
         std::cout << name << ": verify past 8 rows by "
                   << (sp::verify_linears(choice->facts->target, card) ? "the analyzer's linears"
                                                                       : "the tiles")
-                  << "
-                     ";
-            const bool own = choice->step == sp::PairStep::Own;
+                  << "\n";
+        const bool own   = choice->step == sp::PairStep::Own;
         const auto costs = sp::profile_round_costs(profile);
         std::cout << name << ": " << choice->source << " | priced table "
                   << sp::load_label(profile.load) << " runs " << profile.overall.config.label()
