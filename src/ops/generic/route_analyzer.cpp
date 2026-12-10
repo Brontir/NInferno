@@ -531,9 +531,17 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         }
         return 0.5 * (lo + hi);
     };
-    const auto sides = [&](double cps, double nc, double o) {
-        const double x = share_of(cps, nc);
-        return std::pair{nc * bcta * pattern(cps) / (x * bus), o / std::max(cps, 1.0)};
+    // Every CTA reads its K share of the live tokens' activations (2 B a value; the loads skip a
+    // token past the call's T, generic_gemm.cuh `token < a.tokens`) through L2, beside the weights
+    // the round streams from DRAM: the round's SMs take both at their L2 rate (isa facts
+    // l2_bytes_per_sm_clock), a floor under the bus side. It grows with T inside a token tile where
+    // the weights do not: the 248320 x 4096 Q6_K head at T 9 -> 16 on GA102 (84 SMs at 15.8 B a
+    // clock) takes 2.0 GB of activations beside 0.83 GB of weights at T 16 (#1537).
+    const double act_cta = (T / passes) * (k / C) * 2.0;
+    const auto sides     = [&](double cps, double nc, double o) {
+        const double x  = share_of(cps, nc);
+        const double l2 = nc * (bcta + act_cta) / (c.l2bpc * std::min(nc / std::max(cps, 1.0), sms) * clk);
+        return std::pair{std::max(nc * bcta * pattern(cps) / (x * bus), l2), o / std::max(cps, 1.0)};
     };
     const auto rnd = [&](double cps, double nc, double o) {
         const auto [bytes, outside] = sides(cps, nc, o);
