@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdlib>
+
 // Host side of ggml's matrix kernel (mmq.cuh mul_mat_q) without ggml's backend context: the caller
 // owns the activation, the FP32 output and the stream-k fixup plane. After ninfer-all's bridge
 // (its src/ops/linear/gguf/ggml_bridge_mmq.cuh, Apache-2.0), reduced to the dense product.
@@ -179,8 +181,14 @@ Launch select_launch(int rows, int columns, int k) {
     // min(SMs, units) CTAs over the units (a block beyond the call's units has nothing to do and
     // lengthens the fixup's scan, llama.cpp #30553), and the fixup where they do not divide the
     // tiles.
+    // EXPERIMENT #1554 (not for merge): NINFERNO_MMQ_FULL_PCT moves the last-wave fill at which a
+    // call runs a tile a CTA (no stream-k fixup) instead of the 90 % the law prices.
+    static const int full_pct = [] {
+        const char* v = std::getenv("NINFERNO_MMQ_FULL_PCT");
+        return v != nullptr && *v != 0 ? std::atoi(v) : 90;
+    }();
     const mmq_columns::ColumnLaunch l = mmq_columns::launch_of(
-        rows, k, columns, best.J, device.sm_count, best.stream_k, best.k_vram, best.I);
+        rows, k, columns, best.J, device.sm_count, best.stream_k, best.k_vram, best.I, full_pct);
     best.blocks = l.blocks;
     best.fixup  = l.fixup;
     return best;

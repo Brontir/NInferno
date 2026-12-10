@@ -131,7 +131,7 @@ inline constexpr int kFixupCtasPerTile = kTile / 32;
 // blocks: the same units).
 [[nodiscard]] constexpr ColumnLaunch launch_of(int rows, int k, int columns, int j, int sms,
                                                bool stream_k = true, int unit_k = kUnitK,
-                                               int tile_rows = kTile) noexcept {
+                                               int tile_rows = kTile, int full_pct = 90) noexcept {
     ColumnLaunch l;
     l.j             = j;
     l.tiles         = tile_count(rows, tile_rows) * tile_count(columns, j);
@@ -141,7 +141,7 @@ inline constexpr int kFixupCtasPerTile = kTile / 32;
     if (sms <= 0 || l.tiles <= 0) { return l; }
     const int waves = (l.tiles + sms - 1) / sms;
     l.units         = waves * steps;
-    if (!stream_k || 100 * l.tiles / (sms * waves) >= 90) { return l; }
+    if (!stream_k || 100 * l.tiles / (sms * waves) >= full_pct) { return l; }
     const long long work = static_cast<long long>(l.tiles) * steps;
     l.blocks             = static_cast<int>(std::min<long long>(sms, work));
     l.units              = static_cast<int>((work + l.blocks - 1) / l.blocks);
