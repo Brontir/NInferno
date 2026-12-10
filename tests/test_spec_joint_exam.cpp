@@ -301,10 +301,15 @@ int main() {
         sp::Profile profile = choice->profile;
         // The joint verify as a plan prices it: the resolved facts on the card's rates.
         sp::price_load(profile, *choice->facts, card, nullptr);
-        std::cout << name << ": verify past 8 rows by "
-                  << (sp::verify_linears(choice->facts->target, card) ? "the analyzer's linears"
-                                                                      : "the tiles")
-                  << "\n";
+        if (const auto curve = sp::verify_linears(choice->facts->target, card)) {
+            std::cout << name << ": verify past 8 rows by the analyzer's linears (ms";
+            for (const int t : {1, 8, 9, 16, 17, 32}) {
+                std::cout << " " << t << ":" << curve->seconds[t - 1] * 1e3;
+            }
+            std::cout << ")\n";
+        } else {
+            std::cout << name << ": verify past 8 rows by the tiles\n";
+        }
         const bool own   = choice->step == sp::PairStep::Own;
         const auto costs = sp::profile_round_costs(profile);
         std::cout << name << ": " << choice->source << " | priced table "
