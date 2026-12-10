@@ -100,7 +100,11 @@ constexpr Known kKnown[] = {
     // The older sweep's C6 cell (an older engine's row); the fresh oracle meets it.
     {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *", kStep2},
     {"l4090 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C6 *", kStep17},
-    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C5 *", kStep17},
+    {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C2 *",
+     "the price's table runs depth 4 at two streams on the RTX 5070 Ti where the k1526 oracle "
+     "has mtp:3 faster; the law's own server serves C2 at master's rate (A/B q5070x: 492.1 "
+     "against 491.9 tok/s), so its run table cuts the priced depth there and the exam's model "
+     "of that cut is the open part (#1526)"},
     {"l5070 Q4_K_M mtp pr1471 mtp:5+head R_1",
      "the facts +6 % over the stand at 6 rows on the RTX 5070 Ti (gb20x's one small-T eta; the "
      "audit's item 1 exception): step 2's route times"},
