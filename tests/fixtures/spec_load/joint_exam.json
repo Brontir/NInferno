@@ -114,6 +114,66 @@
   },
   {
    "auto_served": {
+    "1": "dflash:7",
+    "2": "dflash:7",
+    "4": "dflash:7",
+    "6": "dflash:7",
+    "8": "dflash:7"
+   },
+   "auto_table": "4:3",
+   "board": "0x1E07",
+   "build": "1b326e7d1",
+   "host": "l2080",
+   "model": {
+    "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
+    "engine": "qwen3_5",
+    "kinds": [
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-GGUF",
+    "weights": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+   },
+   "rates": {
+    "1": {
+     "auto": 174.2,
+     "dflash:3": 155.6,
+     "dflash:5": 170.5,
+     "dflash:7": 174.4,
+     "dflash:9": 132.0
+    },
+    "2": {
+     "auto": 254.75,
+     "dflash:3": 253.3,
+     "dflash:5": 234.3,
+     "dflash:7": 238.2,
+     "dflash:9": 176.2
+    },
+    "4": {
+     "auto": 316.95,
+     "dflash:3": 366.2,
+     "dflash:5": 297.8,
+     "dflash:7": 298.6,
+     "dflash:9": 253.3
+    },
+    "6": {
+     "auto": 346.55,
+     "dflash:3": 389.1,
+     "dflash:5": 334.1,
+     "dflash:7": 341.2,
+     "dflash:9": 309.1
+    },
+    "8": {
+     "auto": 469.2,
+     "dflash:3": 485.5,
+     "dflash:5": 404.0,
+     "dflash:7": 396.8,
+     "dflash:9": 337.7
+    }
+   }
+  },
+  {
+   "auto_served": {
     "2": "dflash:7",
     "4": "dflash:7",
     "8": "dflash:7"
@@ -603,6 +663,66 @@
      "mtp:3": 326.4,
      "mtp:4": 273.7,
      "mtp:5": 270.9
+    }
+   }
+  },
+  {
+   "auto_served": {
+    "1": "dflash:7",
+    "2": "dflash:7",
+    "4": "dflash:7",
+    "6": "dflash:7",
+    "8": "dflash:7"
+   },
+   "auto_table": "4:3",
+   "board": "0x2504",
+   "build": "1b326e7d1",
+   "host": "l3060",
+   "model": {
+    "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
+    "engine": "qwen3_5",
+    "kinds": [
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-GGUF",
+    "weights": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+   },
+   "rates": {
+    "1": {
+     "auto": 123.65,
+     "dflash:3": 105.8,
+     "dflash:5": 118.1,
+     "dflash:7": 124.0,
+     "dflash:9": 100.0
+    },
+    "2": {
+     "auto": 173.65,
+     "dflash:3": 185.3,
+     "dflash:5": 170.3,
+     "dflash:7": 174.4,
+     "dflash:9": 149.6
+    },
+    "4": {
+     "auto": 255.7,
+     "dflash:3": 268.2,
+     "dflash:5": 255.5,
+     "dflash:7": 261.8,
+     "dflash:9": 220.1
+    },
+    "6": {
+     "auto": 307.25,
+     "dflash:3": 318.8,
+     "dflash:5": 287.1,
+     "dflash:7": 287.2,
+     "dflash:9": 275.4
+    },
+    "8": {
+     "auto": 392.5,
+     "dflash:3": 400.2,
+     "dflash:5": 345.3,
+     "dflash:7": 344.6,
+     "dflash:9": 292.8
     }
    }
   },

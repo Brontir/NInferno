@@ -110,11 +110,11 @@ constexpr Known kKnown[] = {
     {"l2080 Q4_K_M mtp pr1471 C1 pick",
      "the tokens a round of the lab's section mix rise slower with depth than the chat's (the "
      "audit's item 4): mtp:3 priced first, mtp:4 4 % faster"},
-    {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 load",
+    {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 load*",
      "the one-request pick: the price puts mtp:4 (gain 2.20) first on the RTX 3060, where the "
      "served oracle runs dflash:7 4.7 % faster (125.0 against 119.1 tok/s); #1523, a 4-6 % "
      "one-stream near-tie that goes either way by card"},
-    {"l4070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 load",
+    {"l4070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C1 load*",
      "the one-stream depth: the price runs mtp:4 on the RTX 4070 Ti, where mtp:3 served 2.5 % "
      "faster (174.1 against 169.8 tok/s); #1523, the same near-tie"},
     // #1471 step 2 (DECISIONS 119): past kPricedVerifyRows the joint verify is priced as whole
@@ -498,9 +498,10 @@ int main() {
     // fastest the sweep forced there (plain decode among them). A cell the new table runs as the
     // old one keeps the old rate (plain rows in a speculative server are not a plain server's);
     // one it runs otherwise is the forced configuration's rate in the sweep, or not judged where
-    // the sweep forced no such configuration. The choice is what the engine runs (engine_runs: a
-    // family's served choice over a fastest one it does not run, as the server picks it). A sweep
-    // whose server's table was not logged whole
+    // the sweep forced no such configuration. The choice is what the server starts with and, not
+    // choosing per request, serves every request: the thinking default's (enable_thinking defaults
+    // on; product served_speculation picks it), as the engine runs it (engine_runs). A sweep whose
+    // server's table was not logged whole
     // is judged against the forced configurations alone.
     int load_cells = 0;
     for (const auto& row : exam.at("load_rows")) {
@@ -539,7 +540,7 @@ int main() {
             if (!rates.contains("auto") || !row.at("auto_served").contains(c)) { continue; }
             const auto old_choice =
                 sp::SpecConfig::parse(row.at("auto_served").at(c).get<std::string>());
-            const auto new_choice = sp::engine_runs(profile).overall.config;
+            const auto new_choice = sp::engine_runs(profile).thinking.config;
             const int old_depth =
                 old_choice.enabled() ? depth_at(old_table, streams, old_choice.k) : 0;
             const int new_depth =
