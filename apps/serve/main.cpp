@@ -267,6 +267,13 @@ int main(int argc, char** argv) {
                 }
                 std::printf("\n");
             }
+            // The plain step's price by streams, in one-request plain steps (what the pool rule
+            // weighs a pool's turns by).
+            std::printf("plain_step");
+            for (const auto& [streams, scale] : p.plain_step_scale) {
+                std::printf(" %d:%.3f", streams, scale);
+            }
+            std::printf("\n");
             return 0;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "spec-round-facts: %s\n", e.what());

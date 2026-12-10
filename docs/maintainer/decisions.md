@@ -4366,3 +4366,29 @@ route the selector runs on the board, at the analyzer's price_ns of it, graph la
 
 **Rule.** No price change. The exam of every count and of what the load table runs is the gate any
 law past 8 rows passes; its open cells are the list a law must shrink.
+
+## 120. The pool rule prices the prompts' prefill at each pool's chunk (#1531, epic E3, 09.12, oracle and plan matrix)
+
+**Question.** DECISIONS 116 priced a pool on a survival rung like any other pool, by the requests its tokens hold at every load. It left the rung's narrower prefill chunk out of the rule's mix ("Not priced ... The oracle decides it"). With #1469's prices (80dd426e9) the rule kept DFlash on such a rung. On an RTX 4070 Ti, Qwen3.6-35B-A3B UD-IQ2_XXS at 8K x 8 ran dflash:3+head on survival rung 68: one context of 8,192 tokens for eight lanes, prefill chunk 128. Plain decode holds eight contexts at chunk 1024 there.
+
+**Oracle** (same stand, master 80dd426e9):
+- The nightly's short chats: decode +56 / +33 / +21 / +15 % at C 1 / 2 / 4 / 8 against be369cc49's plain start, prefill at 512 / 4096 tokens -55 / -66 %.
+- Documents of 6,000 tokens: the default start (the drafter) 96.1 / 96.0 / 96.6 / 95.8 tok/s, `--spec none` 135.0 / 180.5 / 223.5 / 252.3. That is x0.71 / 0.53 / 0.43 / 0.38: the default start's regret is 29-62 %.
+
+**Rule.**
+- A prompt token prefilled in chunks of c tokens is priced in one request's plain decode steps, as the configuration choice prices both on the card (`product::prefill_token_price_of`): its prefill rate at DECISIONS 73's short prompt and chunk c, over its plain decode rate at one stream.
+- `PoolSize::chunk` is the rung's prefill chunk, read by the plan (`pool_size_of`) and by the server (`pool_size`, from the plan's rung where no Program exists yet).
+- `pool_rule(..., prefill)` passes the price to `pool_head_price`. Each part of DECISIONS 73's mix then costs its answers' steps times the answer's tokens, plus its requests' prompts at that pool's chunk. A chunk the choice does not price leaves the answers alone, as before.
+
+**Why the choice's prefill and not the round facts'.** The round facts' pass over c rows (`kSmallTEta`'s compute rate at every width) put chunk 128 at 1.46x chunk 1024 per token on this cell. The choice's route-and-tile prefill puts it at 1.93x (4675 against 9008 tok/s). The stand measured 2.24x at 512 tokens and 2.9x at 4096. With the card's own step and joint prices (`plain_step_scale` 8:2.28, a MoE's step reading more experts per row), the rule's price over the loads comes out as:
+
+| prefill price | rule's price |
+|---|---|
+| answers alone | x1.22 |
+| the round facts' | x1.03 |
+| the choice's | **x0.987: plain decode** |
+| the measured rates | x0.78 |
+
+The choice's estimate of a narrow chunk is itself high (4675 against about 2500 tok/s measured at chunk 128); that is the prefill law's to close (#1531).
+
+The prompt's attention is left out: it grows with the prompt, not with the chunk, and costs both pools alike. No constant is added: the chunks are the ladders', the prompts and answers DECISIONS 73's, the rates the choice's.

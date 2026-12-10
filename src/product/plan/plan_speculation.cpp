@@ -7,6 +7,7 @@
 #include "core/hub_revision.h"
 #include "core/device_class.h"
 #include "product/choice/choice.h"
+#include "product/plan/plan_choice.h"
 #include "product/plan/plan_quants.h"
 #include "product/speculative_options.h"
 #include "runtime/engine/kv_capacity.h"
@@ -89,8 +90,8 @@ std::uint32_t pool_contexts_of(const runtime::DryRunPlan& plan, const EngineOpti
 }
 
 // The pool as the pool rule reads it: its whole contexts (pool_contexts_of), its KV tokens, pages
-// of one grain each, the asked context and whether the rung is a survival one, as the server's
-// pool_size reads it (none where pool_contexts_of has none).
+// of one grain each, the asked context, whether the rung is a survival one and its prefill chunk,
+// as the server's pool_size reads it (none where pool_contexts_of has none).
 PoolSize pool_size_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
     const std::uint32_t contexts = pool_contexts_of(plan, options);
     if (contexts == 0) { return {}; }
@@ -98,7 +99,8 @@ PoolSize pool_size_of(const runtime::DryRunPlan& plan, const EngineOptions& opti
             .tokens   = static_cast<std::uint64_t>(plan.chosen()->rung.kv_pages) *
                       runtime::kAutomaticContextGrain,
             .context  = static_cast<std::uint32_t>(plan.chosen()->rung.max_context),
-            .survival = plan.chosen()->rung.survival};
+            .survival = plan.chosen()->rung.survival,
+            .chunk    = plan.chosen()->rung.prefill_chunk};
 }
 
 std::string label_of(const SpeculativeOptions& speculative) {
@@ -644,7 +646,15 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                         if (!head_plan->fits) { return std::nullopt; }
                         return pool_size_of(*head_plan, options);
                     },
-                    pool_running_mode(*served), &*served, pool_size_of(out.plan, options));
+                    pool_running_mode(*served), &*served, pool_size_of(out.plan, options),
+                    prefill_token_price_of(facts, device, gpu_key_of(device), [&] {
+                        // The pool's own storages: the plan's resolved KV and state.
+                        choice::Candidate c = candidate_storages_of(
+                            facts, options, gpu_key_of(device).compute_capability);
+                        c.kv    = out.plan.kv_cache;
+                        c.state = out.plan.recurrent;
+                        return c;
+                    }()));
                 if (pool.keep == PoolKeep::Head) {
                     for (auto& s : r.fallbacks) { s.served = false; }
                     served = pool.head;
