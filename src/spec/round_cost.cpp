@@ -339,11 +339,10 @@ std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& con
     // EXPERIMENT (#1546): a block drafter's pass at its weights' bytes alone (the kit's rounds fit
     // x0.95-1.15 of them on seven cards), not bytes + kappa x its rows.
     const double draft =
-        (draft_facts.per_draft
-             ? passes * pass_cost(draft_facts.pass, draft_rows, kappa, streams)
-             : draft_facts.pass.bytes +
-                   draft_facts.pass.expert_bytes *
-                       moe_read_fraction(draft_facts.pass, draft_rows, streams)) +
+        (draft_facts.per_draft ? passes * pass_cost(draft_facts.pass, draft_rows, kappa, streams)
+                               : draft_facts.pass.bytes +
+                                     draft_facts.pass.expert_bytes *
+                                         moe_read_fraction(draft_facts.pass, draft_rows, streams)) +
         head;
     if (launch_bytes > 0 && launches.known()) {
         return (verify_pass + draft + launch_bytes * launches.round) /
