@@ -393,6 +393,10 @@ def build_load(lxdir, registry):
             model["weights"] = next(p["target"] for p in registry["pairs"] if p["target_repo"] == at)
         if lx.endswith("/"):
             speeds, served = parse_ab(os.path.join(lxdir, lx))
+            # A copied oracle without its req_*.txt files would enter the exam with no rates and
+            # judge nothing, silently (10.12: ten rows lost so).
+            if "auto" not in speeds or len(speeds) < 2:
+                raise SystemExit(f"{lx}: no default and forced rates (req_*.txt missing?)")
             sha, table = build_sha[0], runtime_table(os.path.join(lxdir, lx, "srv_01def.log"))
         else:
             speeds, sha, _ = parse_lx(os.path.join(lxdir, lx))
