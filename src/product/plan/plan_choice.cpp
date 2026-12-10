@@ -294,79 +294,6 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
     return out;
 }
 
-std::shared_ptr<const spec::VerifyLinears> verify_linears_of(const PlanSourceFacts& facts,
-                                                             const spec::GpuKey& gpu) {
-    // The engine's analyzer (runtime::set_plan_linear_price_query): unset in a program that does
-    // not link the Ops (ninferno-ui), where the tiles price the verify.
-    const runtime::PlanLinearPriceQuery& price = runtime::plan_linear_price_query();
-    if (!price || gpu.compute_capability <= 0 || gpu.sms <= 0 || gpu.sm_clock_khz <= 0 ||
-        gpu.dram_gbps <= 0) {
-        return nullptr;
-    }
-    const runtime::PlanAnalyzerBoard board{gpu.compute_capability, gpu.sms, gpu.sm_clock_khz * 1e-3,
-                                           gpu.dram_gbps};
-
-    struct Shape {
-        QType qtype;
-        bool swiglu    = false;
-        std::int32_t n = 0, k = 0;
-        double count = 0;
-    };
-
-    // The dense linears' weights by their named format: the most common one stands for a linear
-    // the file does not name and for the head.
-    std::map<std::string, double> by_format;
-    for (const runtime::PlanLinear& l : facts.model.linears) {
-        if (!l.expert && l.per_token > 0 && find_format(l.format)) {
-            by_format[l.format] += l.n * l.k * l.per_token;
-        }
-    }
-    // A file read by its header alone names no format a linear: the quantization label's
-    // (choice::label_formats, its first: the label's main format) stands for every one.
-    std::optional<QType> named;
-    if (!by_format.empty()) {
-        named = find_format(
-            std::max_element(by_format.begin(), by_format.end(), [](const auto& a, const auto& b) {
-                return a.second < b.second;
-            })->first);
-    } else if (const auto label = choice::label_formats(facts.shape.quant_label);
-               label && !label->empty()) {
-        named = *label->begin();
-    }
-    if (!named) { return nullptr; }
-    const QType common = *named;
-    std::vector<Shape> shapes;
-    for (const runtime::PlanLinear& l : facts.model.linears) {
-        if (l.expert || l.per_token <= 0) { continue; }
-        // A gated FFN's gate and up: one SwiGLU call of n / 2 gate rows.
-        shapes.push_back({find_format(l.format).value_or(common), l.gated,
-                          static_cast<std::int32_t>(l.gated ? l.n / 2 : l.n),
-                          static_cast<std::int32_t>(l.k), l.per_token});
-    }
-    if (facts.shape.vocab_size > 0 && facts.shape.hidden_size > 0) {
-        shapes.push_back({common, false, static_cast<std::int32_t>(facts.shape.vocab_size),
-                          static_cast<std::int32_t>(facts.shape.hidden_size), 1});
-    }
-    auto out              = std::make_shared<spec::VerifyLinears>();
-    out->dram_bytes_per_s = gpu.dram_gbps * 1e9;
-    out->seconds.assign(spec::kVerifyColumnRows, 0.0);
-    for (std::int32_t t = 1; t <= spec::kVerifyColumnRows; ++t) {
-        double ns   = 0;
-        bool priced = true;
-        for (const Shape& sh : shapes) {
-            const double call = price(board, sh.qtype, sh.swiglu, sh.n, sh.k, t);
-            if (call <= 0) {
-                priced = false;
-                break;
-            }
-            ns += sh.count * call;
-        }
-        if (priced) { out->seconds[t - 1] = ns * 1e-9; }
-    }
-    if (out->seconds[0] <= 0 || out->seconds[spec::kPricedVerifyRows - 1] <= 0) { return nullptr; }
-    return out;
-}
-
 choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     const runtime::PlanModelFacts m = facts.model;
     const PlanTargetShape& s        = facts.shape;
@@ -1106,8 +1033,8 @@ ArtifactPlan plan_artifact(const std::filesystem::path& artifact, DryRunInputs i
                            const std::filesystem::path& spec_profile) {
     ArtifactPlan out;
     out.facts         = plan_facts_of_artifact(artifact);
-    out.subject       = std::make_unique<SpeculationSubject>(speculation_subject(
-        artifact, inputs.gpu, spec_profile, verify_linears_of(out.facts, inputs.gpu)));
+    out.subject       = std::make_unique<SpeculationSubject>(
+        speculation_subject(artifact, inputs.gpu, spec_profile));
     inputs.subject    = out.subject.get();
     inputs.subject_of = {};
     out.inputs        = inputs;
@@ -1261,8 +1188,7 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
-        const SpeculationSubject subject  = speculation_subject(
-            artifact, inputs.gpu, spec_profile, verify_linears_of(facts, inputs.gpu));
+        const SpeculationSubject subject  = speculation_subject(artifact, inputs.gpu, spec_profile);
         inputs.subject                    = &subject;
         return choose_at_weights(facts, inputs, pins);
     } catch (const std::exception& e) {

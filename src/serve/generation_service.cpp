@@ -469,14 +469,8 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         // pair (spec::GpuKey::streams), as the plan before the start decided it.
         spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
         gpu.streams      = options_.max_concurrency;
-        // The joint verify's price past 8 rows from the route analyzer on this board (#1526).
-        std::shared_ptr<const spec::VerifyLinears> verify;
-        try {
-            verify = product::verify_linears_of(
-                product::plan_facts_of_artifact(options_.artifact_path), gpu);
-        } catch (const std::exception&) {}
-        auto subject = product::speculation_subject(options_.artifact_path, gpu,
-                                                    options_.spec_profile, std::move(verify));
+        auto subject =
+            product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
         if (options_.speculation_mode) {
             subject = product::subject_of_mode(std::move(subject), *options_.speculation_mode);
         }

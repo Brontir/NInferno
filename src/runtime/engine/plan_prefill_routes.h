@@ -11,8 +11,4 @@ namespace ninferno::runtime {
 
 void register_plan_prefill_route_query();
 
-// The route analyzer's price of a dense linear call (set_plan_linear_price_query, #1526): the
-// joint verify's linears past 8 rows on the planned board. Registered where the prefill's is.
-void register_plan_linear_price_query();
-
 } // namespace ninferno::runtime

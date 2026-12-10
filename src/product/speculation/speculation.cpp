@@ -294,7 +294,9 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
         "load bounds " + spec::load_label(resolved.profile.load) +
         " from the joint verify's price on this card (" + whose + "; " + def.config.label() +
         " gains " + gain + " at one request, R1/RC " + (scales.empty() ? "unpriced" : scales) +
-        (card.verify ? "; past 8 verify rows the analyzer's linears" : "") + ")");
+        (spec::verify_linears(facts->target, card) ? "; past 8 verify rows the analyzer's linears"
+                                                   : "") +
+        ")");
 }
 
 // The load table of whatever resolved (#1315), the profile and each drafter kind it does not draft
@@ -302,8 +304,7 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
 // artifact's own round facts (spec::artifact_round_facts: its target, its built-in drafter
 // components and the drafter artifacts attached beside it), the class's measured table over it.
 void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
-                         spec::ResolvedSpeculation& resolved,
-                         std::shared_ptr<const spec::VerifyLinears> verify) {
+                         spec::ResolvedSpeculation& resolved) {
     std::optional<spec::RoundFacts> facts;
     std::string why =
         "no round facts of a drafter it speculates with, in the artifact or beside it";
@@ -335,8 +336,7 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
         facts.reset();
         why = std::string("the artifact's round facts: ") + e.what();
     }
-    spec::CardRates card = spec::card_rates(gpu);
-    card.verify          = std::move(verify);
+    const spec::CardRates card = spec::card_rates(gpu);
     // The artifact's own head rows, an empty set where it has none (the full head).
     price_one(resolved, facts, why, card, &rows, "the artifact's round facts");
     for (auto& other : resolved.other_kinds) {
@@ -344,10 +344,9 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
     }
 }
 
-std::optional<spec::ResolvedSpeculation>
-resolve(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
-        const std::filesystem::path& local_profile,
-        std::shared_ptr<const spec::VerifyLinears> verify = {}) {
+std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& artifact,
+                                                 const spec::GpuKey& gpu,
+                                                 const std::filesystem::path& local_profile) {
     std::string id;
     try {
         id = spec::artifact_id_hex(artifact);
@@ -368,7 +367,7 @@ resolve(const std::filesystem::path& artifact, const spec::GpuKey& gpu,
             std::erase(resolved.notes, resolved.missing_manifest);
         }
     }
-    price_resolved_load(artifact, gpu, resolved, std::move(verify));
+    price_resolved_load(artifact, gpu, resolved);
     return resolved;
 }
 
@@ -631,19 +630,17 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact, in
 
 SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
                                        const spec::GpuKey& gpu,
-                                       const std::filesystem::path& local_profile,
-                                       std::shared_ptr<const spec::VerifyLinears> verify) {
+                                       const std::filesystem::path& local_profile) {
     SpeculationSubject out;
     out.artifact      = artifact;
-    out.resolved          = resolve(artifact, gpu, local_profile, std::move(verify));
+    out.resolved          = resolve(artifact, gpu, local_profile);
     out.components    = artifact_components(artifact);
     out.proposal_drafters = proposal_head_drafters(artifact);
     out.support       = engine_support(artifact);
     return out;
 }
 
-void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu,
-                           std::shared_ptr<const spec::VerifyLinears> verify) {
+void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu) {
     if (!subject.resolved) { return; }
     auto& resolved = *subject.resolved;
     if (!resolved.found()) {
@@ -651,10 +648,9 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu,
     }
     // The planned target's load tables by the same rule as a start's (price_one), on the registry
     // record's round facts of this model until the artifact exists.
-    spec::CardRates card    = spec::card_rates(gpu);
-    card.verify             = std::move(verify);
-    const std::string why   = "no registry pair of this model prices its joint verify; the "
-                              "start prices it from the artifact's facts";
+    const spec::CardRates card = spec::card_rates(gpu);
+    const std::string why      = "no registry pair of this model prices its joint verify; the "
+                                 "start prices it from the artifact's facts";
     const std::string whose = "the registry pair's round facts; the artifact's own once converted";
     price_one(resolved, resolved.planned_facts, why, card, nullptr, whose);
     for (auto& other : resolved.other_kinds) {

@@ -275,8 +275,12 @@ std::map<std::string, std::vector<RoundLaunches>> round_launches(const Profile& 
 // fixed cost per round (launches, a sync) it weighs more on the one-stream round than on a joint
 // one of the same launches, R_1 / R_C is then too low and the table errs towards plain decode (the
 // launch term of round_launches is added to both where counted, which is the part of it known).
-void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune, const CardRates& lab,
-                 const ProposalRows* head_rows) {
+void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
+                 const CardRates& lab_rates, const ProposalRows* head_rows) {
+    // Past 8 verify rows the target's own linears at the analyzer's price on this board (#1526),
+    // from the facts priced here, unless the caller gave the curve.
+    CardRates lab = lab_rates;
+    if (!lab.verify) { lab.verify = verify_linears(facts.target, lab); }
     p.joint_scale.clear();
     p.round_price_one.clear();
     p.plain_step_scale.clear();

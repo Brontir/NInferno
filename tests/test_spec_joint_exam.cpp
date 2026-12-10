@@ -22,6 +22,7 @@
 // passes fails the test, so the list shrinks as the law does). No GPU.
 #include "core/hub_revision.h"
 #include "core/machine_facts.h"
+#include "spec/analyzer_price.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
 
@@ -269,6 +270,8 @@ std::optional<Regret> regret_of(const std::map<std::string, double>& rates,
 } // namespace
 
 int main() {
+    // The joint verify past 8 rows as a start prices it (#1526).
+    sp::register_analyzer_linear_price();
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
                      "/tests/fixtures/spec_load/joint_exam.json");
     const nlohmann::json exam = nlohmann::json::parse(in);
@@ -298,7 +301,12 @@ int main() {
         sp::Profile profile = choice->profile;
         // The joint verify as a plan prices it: the resolved facts on the card's rates.
         sp::price_load(profile, *choice->facts, card, nullptr);
-        const bool own   = choice->step == sp::PairStep::Own;
+        std::cout << name << ": verify past 8 rows by "
+                  << (sp::verify_linears(choice->facts->target, card) ? "the analyzer's linears"
+                                                                      : "the tiles")
+                  << "
+                     ";
+            const bool own = choice->step == sp::PairStep::Own;
         const auto costs = sp::profile_round_costs(profile);
         std::cout << name << ": " << choice->source << " | priced table "
                   << sp::load_label(profile.load) << " runs " << profile.overall.config.label()

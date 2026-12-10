@@ -8,15 +8,12 @@
 
 #include "product/choice/choice.h"
 #include "product/plan/plan_quants.h"
-#include "spec/profile.h"
-#include "spec/round_cost.h"
 
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
 #include <filesystem>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -31,17 +28,6 @@ namespace ninferno::product {
                                                   const std::string& label = "");
 // The choice's facts of a model (its shape, the bytes a step reads per storage) and of a card.
 [[nodiscard]] choice::ModelFacts choice_model_of(const PlanSourceFacts& facts);
-
-// The target's linears priced by the route analyzer at each verify width on `gpu`'s board
-// (spec::VerifyLinears, #1526): every dense linear of the plan facts and the output head (its
-// rows the vocabulary, at the quantization's most common format), each at the cheapest route the
-// analyzer prices (the engine's runtime::plan_linear_price_query: route_analyzer rank) times its
-// count a token, for T = 1.. spec::kVerifyColumnRows. Null where no query is registered (a program
-// that does not link the Ops: ninferno-ui), the board's numbers are unknown, a dense linear names
-// no format, or the analyzer prices no route of one of them at 1 or kPricedVerifyRows rows; a wider
-// T it prices none at is left 0 (not covered: the tiles' price there).
-[[nodiscard]] std::shared_ptr<const spec::VerifyLinears>
-verify_linears_of(const PlanSourceFacts& facts, const spec::GpuKey& gpu);
 [[nodiscard]] choice::CardFacts choice_card_of(const spec::GpuKey& gpu);
 // The model's MoE step routes on `device` (choice::ModelFacts::moe_routes, #616 step 7): the
 // registered MoE route query (runtime::set_plan_moe_route_query: the op's own) over the facts'

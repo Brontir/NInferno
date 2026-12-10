@@ -40,6 +40,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -223,6 +224,11 @@ struct CardRates {
     // route's 128-token blocks (volta_tiled_route), Pascal has no MMA: there a joint verify past
     // kPricedVerifyRows is not priced.
     bool mma_tiles = false;
+    // The board the rates are of (the route analyzer's card: route_analyzer card_of): compute
+    // capability, SMs and reference SM clock; 0 where unknown.
+    int compute_capability = 0;
+    std::int32_t sms       = 0;
+    double clock_hz        = 0;
     // The target's linears priced by the route analyzer at each verify width on this card, for
     // the model priced (VerifyLinears); null: the tiles' price (verify_tile_rows).
     std::shared_ptr<const VerifyLinears> verify;
@@ -329,6 +335,22 @@ struct VerifyLinears {
 // prices, the card's DRAM rate. `verify` covers `rows` (VerifyLinears::covers).
 [[nodiscard]] double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
                                        const VerifyLinears& verify) noexcept;
+
+// The time (ns) of one call of a dense linear on `card`'s board: an `n` x `k` weight stored as
+// `format` (a facts' LinearGroup format: "gguf:q4_k", "nvfp4", "bf16") at `tokens` columns; 0
+// where its board or the call has no price. The engine registers the route analyzer's cheapest
+// route (spec/analyzer_price.h register_analyzer_linear_price); unset, no curve is built.
+using LinearPriceNs = std::function<double(const CardRates& card, std::string_view format,
+                                           std::int64_t n, std::int64_t k, std::int32_t tokens)>;
+void set_linear_price(LinearPriceNs price);
+// The target pass's verify curve on `card` (#1526): every dense linear of the facts (the head
+// with them, the routed experts apart) at the registered price times its count, for T = 1..
+// kVerifyColumnRows, the same facts the round's price reads. Null where no price is registered,
+// the board or the linears are unknown, or a linear has no price at 1 or kPricedVerifyRows
+// columns; a wider T one has none at is left 0 (not covered: the tiles' price there). Cached by
+// board and linears.
+[[nodiscard]] std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
+                                                                  const CardRates& card);
 
 // The rows a joint verify of `rows` rows computes, by its tiles (DECISIONS 81), on a card whose
 // verify GEMMs run mma.sync's tiles (CardRates::mma_tiles). Within kPricedVerifyRows the rows

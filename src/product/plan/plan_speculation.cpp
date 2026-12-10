@@ -1,7 +1,5 @@
 #include "product/plan/plan_speculation.h"
 
-#include "product/plan/plan_choice.h"
-
 #include "convert/checks.h"
 #include "convert/drafters.h"
 #include "core/hub_revision.h"
@@ -258,7 +256,7 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
     }
-    apply_builtin_default(out, gpu, verify_linears_of(target.facts, gpu));
+    apply_builtin_default(out, gpu);
     return out;
 }
 
@@ -266,8 +264,7 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
                                      const std::optional<std::filesystem::path>& cached,
                                      const std::filesystem::path& spec_profile) {
     if (!cached) { return planned_subject(target, gpu); }
-    SpeculationSubject out =
-        speculation_subject(*cached, gpu, spec_profile, verify_linears_of(target.facts, gpu));
+    SpeculationSubject out = speculation_subject(*cached, gpu, spec_profile);
     try {
         // The conversion carries its drafters already: nothing is downloaded for them.
         PlannedTarget present     = target;

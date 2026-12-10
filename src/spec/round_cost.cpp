@@ -8,6 +8,8 @@
 #include "spec/profile.h"
 
 #include <algorithm>
+#include <map>
+#include <mutex>
 #include <cmath>
 #include <stdexcept>
 
@@ -213,6 +215,9 @@ CardRates rates(int major, int minor, int sms, double clock_hz, double dram_byte
         out.eta       = 0;
         out.eta_cards = 0;
     }
+    out.compute_capability = major * 10 + minor;
+    out.sms                = sms;
+    out.clock_hz           = clock_hz;
     out.launch_seconds = launch_node_seconds(out.generation);
     for (const auto& l : kLaunchTime) {
         if (l.generation == out.generation) { out.eta_dram = l.eta_dram; }
@@ -363,6 +368,63 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
     return row * double(kPricedVerifyRows) +
            verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
            outside * double(rows - kPricedVerifyRows);
+}
+
+namespace {
+
+LinearPriceNs& linear_price() {
+    static LinearPriceNs price;
+    return price;
+}
+
+} // namespace
+
+void set_linear_price(LinearPriceNs price) { linear_price() = std::move(price); }
+
+std::shared_ptr<const VerifyLinears> verify_linears(const PassFacts& target,
+                                                    const CardRates& card) {
+    const LinearPriceNs& price = linear_price();
+    if (!price || card.compute_capability <= 0 || card.sms <= 0 || card.clock_hz <= 0 ||
+        card.dram_bytes_per_s <= 0) {
+        return nullptr;
+    }
+    std::vector<const LinearGroup*> dense;
+    std::string key = std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
+                      ":" + std::to_string(card.clock_hz) + ":" +
+                      std::to_string(card.dram_bytes_per_s);
+    for (const LinearGroup& g : target.linears) {
+        if (g.expert || g.count <= 0 || g.n <= 0 || g.k <= 0) { continue; }
+        dense.push_back(&g);
+        key += "|" + g.format + ":" + std::to_string(g.n) + ":" + std::to_string(g.k) + ":" +
+               std::to_string(g.count);
+    }
+    if (dense.empty()) { return nullptr; }
+    static std::mutex mutex;
+    static std::map<std::string, std::shared_ptr<const VerifyLinears>> cache;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (const auto it = cache.find(key); it != cache.end()) { return it->second; }
+    }
+    auto out              = std::make_shared<VerifyLinears>();
+    out->dram_bytes_per_s = card.dram_bytes_per_s;
+    out->seconds.assign(kVerifyColumnRows, 0.0);
+    for (std::int32_t t = 1; t <= kVerifyColumnRows; ++t) {
+        double ns = 0;
+        for (const LinearGroup* g : dense) {
+            const double call = price(card, g->format, g->n, g->k, t);
+            if (!(call > 0)) {
+                ns = 0;
+                break;
+            }
+            ns += double(g->count) * call;
+        }
+        out->seconds[t - 1] = ns * 1e-9;
+    }
+    std::shared_ptr<const VerifyLinears> done;
+    if (out->seconds[0] > 0 && out->seconds[kPricedVerifyRows - 1] > 0) { done = std::move(out); }
+    const std::lock_guard<std::mutex> lock(mutex);
+    cache.emplace(key, done);
+    return done;
 }
 
 std::optional<double> joint_round_cost(const RoundFacts& facts, const SpecConfig& config,

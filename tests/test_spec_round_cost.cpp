@@ -379,6 +379,28 @@ int main() {
                 expect(curve_ratio < tiles_ratio, "24 and 32 rows in one band: depth 3 at 8 "
                                                   "streams dearer by less than the tiles say");
             }
+            // The curve from the facts' own linears (verify_linears): every dense group at the
+            // registered price times its count, the experts apart; none without a price or a
+            // board; none where a linear has no price at 1 or 8 columns.
+            {
+                sp::PassFacts pass;
+                pass.linears       = {{"gguf:q4_k", 4096, 4096, 10, false, false},
+                                      {"gguf:q6_k", 1000, 4096, 1, true, false},
+                                      {"gguf:q4_k", 512, 4096, 64, false, true}};
+                sp::CardRates card = sp::card_rates(89, 66, 2610000, 504.0);
+                sp::set_linear_price({});
+                expect(!sp::verify_linears(pass, card), "no price registered: no curve");
+                sp::set_linear_price([](const sp::CardRates&, std::string_view format,
+                                        std::int64_t n, std::int64_t, std::int32_t tokens) {
+                    return format == "gguf:q6_k" ? 100.0 : double(n) * (tokens <= 8 ? 1.0 : 2.0);
+                });
+                const auto v = sp::verify_linears(pass, card);
+                expect(v && v->covers(64) && near(v->seconds[0], (10 * 4096 + 100) * 1e-9, 1e-15) &&
+                           near(v->seconds[8], (10 * 8192 + 100) * 1e-9, 1e-15),
+                       "the dense groups and the head by their counts, the experts apart");
+                expect(!sp::verify_linears(pass, sp::CardRates{}), "no board: no curve");
+                sp::set_linear_price({});
+            }
         }
         // Which cards' verify GEMMs run mma.sync's tiles (#795): sm_75 on. The Quadro GV100
         // (Volta: its verify of 17 tokens or more takes the tiled route's 128-token blocks) does
