@@ -22,6 +22,9 @@
 // passes fails the test, so the list shrinks as the law does). No GPU.
 #include "core/hub_revision.h"
 #include "core/machine_facts.h"
+#include "core/ascii.h"
+#include "core/format_facts.h"
+#include "ops/generic/route_analyzer.h"
 #include "spec/analyzer_price.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
@@ -288,6 +291,34 @@ int main() {
             std::cout << ")\n";
         } else {
             std::cout << name << ": verify past 8 rows by the tiles\n";
+        }
+        // NINFERNO_EXAM_LINEARS=1: each dense linear group's cheapest route and its price (us) at
+        // the verify widths, beside route-tune's timing of the same call on the stand (#1526).
+        if (std::getenv("NINFERNO_EXAM_LINEARS") != nullptr) {
+            namespace ra     = ninferno::ops::route_analyzer;
+            const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
+                                           card.dram_bytes_per_s * 1e-9);
+            for (const auto& g : choice->facts->target.linears) {
+                if (g.expert || !board) { continue; }
+                std::cout << "   linear " << g.format << " n " << g.n << " k " << g.k << " x"
+                          << g.count << (g.head ? " head" : "");
+                std::string fmt = ninferno::ascii_lower(g.format);
+                if (fmt.starts_with("gguf:")) {
+                    fmt = fmt.substr(5);
+                    fmt = fmt == "f32" || fmt == "f16" || fmt == "bf16" ? "bf16" : "ggml_" + fmt;
+                }
+                const auto q = ninferno::find_format(fmt);
+                for (const int t : {1, 8, 9, 12, 16, 17}) {
+                    if (!q) { break; }
+                    const auto ranked = ra::rank(
+                        *board, ra::Call{*q, ninferno::ops::detail::generic::Epilogue::Store,
+                                         std::int32_t(g.n), std::int32_t(g.k), t});
+                    if (ranked.empty()) { continue; }
+                    std::printf(" | T%d %s %.2f", t, ranked.front().route.c_str(),
+                                ranked.front().ns * 1e-3);
+                }
+                std::cout << '\n';
+            }
         }
         const bool own   = choice->step == sp::PairStep::Own;
         const auto costs = sp::profile_round_costs(profile);
