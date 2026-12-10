@@ -5,7 +5,7 @@
   "4": "mtp:5+head",
   "8": "mtp:5+head"
  },
- "auto_table": "2:2",
+ "auto_table": "2:2,9:0",
  "board": "0x2B85",
  "build": "d6b9cc899",
  "host": "l5090",

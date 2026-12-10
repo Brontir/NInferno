@@ -67,6 +67,9 @@ Q9D = {"repo": "unsloth/Qwen3.5-9B-GGUF", "commit": "3885219b6810b007914f3a7950a
        "quant": "Q4_K_M", "engine": "qwen3_5", "kinds": ["dflash"]}
 # Qwen3.5-9B-MTP Q4_K_M as the default start serves it: its MTP and the DFlash drafter beside it.
 Q9W = dict(Q9, kinds=["mtp", "dflash"])
+# gemma-4 12B-it Q4_K_M with Google's assistant drafter (the registry's pairs of its revision).
+G12 = {"repo": "unsloth/gemma-4-12b-it-GGUF", "commit": "fc034cfff751157913579611efad8462ac1be606",
+       "quant": "Q4_K_M", "engine": "gemma4", "kinds": ["gemma4_assistant"]}
 # (host, its board's PCI product id, model, model's name in the fixture, lx file, log prefix)
 SWEEPS = [
     ("l5090", "0x2B85", Q9, "q9b", "pr1471_l5090.txt", "l5090_"),
@@ -145,6 +148,49 @@ LOAD_SWEEPS = [
     ("l4070s", "0x2705", Q9, "q9mtp_k1526b", "k1526b_l4070s/", "1b326e7d1"),
     ("l2080", "0x1E07", Q9, "q9mtp_k1526b", "k1526b_l2080/", "1b326e7d1"),
     ("l3060", "0x2504", Q9, "q9mtp_k1526b", "k1526b_l3060/", "1b326e7d1"),
+    ("l5090", "0x2B85", Q9, "q9mtp_k1526b", "k1526b_l5090/", "1b326e7d1"),
+    # The RTX 2080 Ti at C 4, 6, 8: plain, mtp:1/2+head, dflash:1+head (mtp:1+head the fastest).
+    ("l2080", "0x1E07", Q9, "q9mtp_k1526c", "k1526c_l2080/", "1b326e7d1"),
+    # gemma-4 12B: each assistant depth 1..5 forced at C 3-8, and 3..7 at C 1-2 (10.12).
+    ("l5090", "0x2B85", G12, "g12_kg", "kg_l5090/", "1b326e7d1"),
+    ("l5070", "0x2C05", G12, "g12_kg", "kg_l5070/", "1b326e7d1"),
+    ("l4090", "0x2684", G12, "g12_kg", "kg_l4090/", "1b326e7d1"),
+    ("l4070s", "0x2705", G12, "g12_kg", "kg_l4070s/", "1b326e7d1"),
+    ("l4070", "0x2782", G12, "g12_kg", "kg_l4070/", "1b326e7d1"),
+    ("l3090", "0x2204", G12, "g12_kg", "kg_l3090/", "1b326e7d1"),
+    ("l3060", "0x2504", G12, "g12_kg", "kg_l3060/", "1b326e7d1"),
+    ("l2080", "0x1E07", G12, "g12_kg", "kg_l2080/", "1b326e7d1"),
+    ("l5090", "0x2B85", G12, "g12_kj", "kj_l5090/", "1b326e7d1"),
+    ("l5070", "0x2C05", G12, "g12_kj", "kj_l5070/", "1b326e7d1"),
+    ("l4090", "0x2684", G12, "g12_kj", "kj_l4090/", "1b326e7d1"),
+    ("l4070s", "0x2705", G12, "g12_kj", "kj_l4070s/", "1b326e7d1"),
+    ("l4070", "0x2782", G12, "g12_kj", "kj_l4070/", "1b326e7d1"),
+    ("l3090", "0x2204", G12, "g12_kj", "kj_l3090/", "1b326e7d1"),
+    ("l2080", "0x1E07", G12, "g12_kj", "kj_l2080/", "1b326e7d1"),
+    # Qwen3.5-9B + DFlash: the window 3/5/7 forced at C 2-8 and 3/5/7/9 with the head at C 1-2.
+    ("l5090", "0x2B85", Q9D, "q9d_kd", "kd_l5090/", "1b326e7d1"),
+    ("l5070", "0x2C05", Q9D, "q9d_kd", "kd_l5070/", "1b326e7d1"),
+    ("l4090", "0x2684", Q9D, "q9d_kd", "kd_l4090/", "1b326e7d1"),
+    ("l5090", "0x2B85", Q9D, "q9d_kf", "kf_l5090/", "1b326e7d1"),
+    ("l5070", "0x2C05", Q9D, "q9d_kf", "kf_l5070/", "1b326e7d1"),
+    ("l4090", "0x2684", Q9D, "q9d_kf", "kf_l4090/", "1b326e7d1"),
+    ("l4070s", "0x2705", Q9D, "q9d_kf", "kf_l4070s/", "1b326e7d1"),
+    ("l4070", "0x2782", Q9D, "q9d_kf", "kf_l4070/", "1b326e7d1"),
+    ("l3090", "0x2204", Q9D, "q9d_kf", "kf_l3090/", "1b326e7d1"),
+    ("l3060", "0x2504", Q9D, "q9d_kf", "kf_l3060/", "1b326e7d1"),
+    ("l2080", "0x1E07", Q9D, "q9d_kf", "kf_l2080/", "1b326e7d1"),
+    # Qwen3.5-9B + DFlash: depths 2-5 at C 4-8 (GA102) and windows 3/5/7 at C 3-8 (AD104), with the head.
+    ("l3090", "0x2204", Q9D, "q9d_kd2", "kd2_l3090/", "1b326e7d1"),
+    ("l4070", "0x2782", Q9D, "q9d_kd2", "kd2_l4070/", "1b326e7d1"),
+    # Qwen3.5-9B-MTP, the drafter pick at C 1-2: plain, mtp:3/4+head, dflash:7+head (#1523).
+    ("l5090", "0x2B85", Q9W, "q9w_ke", "ke_l5090/", "1b326e7d1"),
+    ("l5070", "0x2C05", Q9W, "q9w_ke", "ke_l5070/", "1b326e7d1"),
+    ("l4090", "0x2684", Q9W, "q9w_ke", "ke_l4090/", "1b326e7d1"),
+    ("l4070s", "0x2705", Q9W, "q9w_ke", "ke_l4070s/", "1b326e7d1"),
+    ("l4070", "0x2782", Q9W, "q9w_ke", "ke_l4070/", "1b326e7d1"),
+    ("l3090", "0x2204", Q9W, "q9w_ke", "ke_l3090/", "1b326e7d1"),
+    ("l3060", "0x2504", Q9W, "q9w_ke", "ke_l3060/", "1b326e7d1"),
+    ("l2080", "0x1E07", Q9W, "q9w_ke", "ke_l2080/", "1b326e7d1"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
@@ -199,6 +245,20 @@ def served_table(path):
             last = d
         return ",".join(bounds)
     return ""
+
+
+def runtime_table(path):
+    """The table a served oracle's default server ran: its speculation summary's "| load X" field
+    (what the engine runs, after the price, a measured class table or the server's own cuts), else
+    the graphs' table (served_table). The priced "load bounds" alone under-read it (k1526 on
+    AD102: priced 3 at C5, run 2) and the graphs alone over-read it (a newer build also builds the
+    choice's own depth a count past where its table cuts it: "depth 5 batches 1-2" beside "2:3",
+    which served 2.79 tokens a round at two streams, depth 3's)."""
+    for line in open(path, encoding="utf-8", errors="replace"):
+        m = re.search(r"speculation \| .*\| load (\d+:\d+(?:,\d+:\d+)*)", line)
+        if m:
+            return m.group(1)
+    return served_table(path)
 
 
 def parse_ab(path):
@@ -298,7 +358,7 @@ def build_load(lxdir, registry):
             model["weights"] = next(p["target"] for p in registry["pairs"] if p["target_repo"] == at)
         if lx.endswith("/"):
             speeds, served = parse_ab(os.path.join(lxdir, lx))
-            sha, table = build_sha[0], served_table(os.path.join(lxdir, lx, "srv_01def.log"))
+            sha, table = build_sha[0], runtime_table(os.path.join(lxdir, lx, "srv_01def.log"))
         else:
             speeds, sha, _ = parse_lx(os.path.join(lxdir, lx))
             table = auto_table(os.path.join(lxdir, lx))
