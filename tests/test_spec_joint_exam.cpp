@@ -576,8 +576,8 @@ int main() {
                             streams, new_run.c_str(), r->best.c_str(), 100 * r->regret);
                 if (streams == 1) {
                     check(r->regret <= kPickRegret, name + " C1 pick",
-                          name + " C1: the served " + new_run + " within 3 % of the sweep's fastest " +
-                              r->best);
+                          name + " C1: the served " + new_run +
+                              " within 3 % of the sweep's fastest " + r->best);
                 } else {
                     check(r->regret <= kPickRegret, name + " C" + c + " table",
                           name + " C" + c + ": the priced table's " + new_run +
