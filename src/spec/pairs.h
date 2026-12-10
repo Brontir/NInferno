@@ -288,6 +288,13 @@ struct PairChoice {
     // group member's by bits): what a plan prices the load table with before the artifact exists
     // (spec::price_load; a start reads the artifact's own, spec/artifact_round_facts.h).
     std::optional<RoundFacts> facts;
+    // When the pair's lab cards of the asking GPU's architecture generation were measured: the
+    // newest of their tunes' Profile::created (ISO 8601 UTC; empty past PairStep::Own, or where
+    // none is of this generation). A GPU class's own profile measured later with its load table
+    // outranks the pair (manifest.cpp gives_way, #1527: the Quadro GV100's 9B-MTP card of 30.10
+    // ranks dflash:7 first, on the same card the engine of 10.12 runs mtp:3+head's round in 15.9 ms
+    // where it took 18.0, and the class's spec-tune of 10.12 serves mtp:3+head +17 % at C 1).
+    std::string generation_measured;
 };
 
 [[nodiscard]] std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
