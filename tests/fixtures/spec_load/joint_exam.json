@@ -683,6 +683,51 @@
   },
   {
    "auto_served": {
+    "5": "mtp:3+head",
+    "6": "mtp:3+head",
+    "7": "mtp:3+head"
+   },
+   "auto_table": "2:3,3:4,4:3,5:2,6:4,7:3,9:0",
+   "board": "0x1E07",
+   "build": "dc86dd1f7",
+   "host": "l2080",
+   "model": {
+    "commit": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+    "engine": "qwen3_5",
+    "kinds": [
+     "mtp",
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+    "weights": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe"
+   },
+   "rates": {
+    "5": {
+     "auto": 466.95,
+     "dflash:7": 308.6,
+     "mtp:2": 458.6,
+     "mtp:3": 405.5,
+     "mtp:4": 390.3
+    },
+    "6": {
+     "auto": 461.0,
+     "dflash:7": 338.5,
+     "mtp:2": 441.2,
+     "mtp:3": 452.3,
+     "mtp:4": 450.1
+    },
+    "7": {
+     "auto": 539.15,
+     "dflash:7": 391.6,
+     "mtp:2": 521.2,
+     "mtp:3": 535.8,
+     "mtp:4": 447.5
+    }
+   }
+  },
+  {
+   "auto_served": {
     "3": "mtp:5",
     "4": "mtp:5",
     "5": "mtp:5",
@@ -990,6 +1035,120 @@
      "dflash:7": 335.2,
      "mtp:4": 365.0,
      "plain": 382.2
+    }
+   }
+  },
+  {
+   "auto_served": {
+    "1": "mtp:4+head",
+    "2": "mtp:4+head",
+    "3": "mtp:4+head",
+    "4": "mtp:4+head"
+   },
+   "auto_table": "2:3,3:1,5:2,6:3,7:2,9:0",
+   "board": "0x2504",
+   "build": "dc86dd1f7",
+   "host": "l3060",
+   "model": {
+    "commit": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+    "engine": "qwen3_5",
+    "kinds": [
+     "mtp",
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+    "weights": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe"
+   },
+   "rates": {
+    "1": {
+     "auto": 119.3,
+     "dflash:3": 107.2,
+     "dflash:7": 124.8,
+     "mtp:2": 113.1,
+     "mtp:3": 118.7,
+     "mtp:4": 119.1
+    },
+    "2": {
+     "auto": 203.8,
+     "dflash:3": 188.8,
+     "dflash:7": 176.6,
+     "mtp:2": 197.9,
+     "mtp:3": 206.6,
+     "mtp:4": 170.5
+    },
+    "3": {
+     "auto": 251.35,
+     "dflash:3": 226.3,
+     "dflash:7": 216.6,
+     "mtp:2": 232.0,
+     "mtp:3": 246.2,
+     "mtp:4": 245.3
+    },
+    "4": {
+     "auto": 317.8,
+     "dflash:3": 270.7,
+     "dflash:7": 253.8,
+     "mtp:2": 287.4,
+     "mtp:3": 297.2,
+     "mtp:4": 270.5
+    }
+   }
+  },
+  {
+   "auto_served": {
+    "5": "mtp:4+head",
+    "6": "mtp:4+head",
+    "7": "mtp:4+head",
+    "8": "mtp:4+head"
+   },
+   "auto_table": "2:3,3:1,5:2,6:3,7:2,9:0",
+   "board": "0x2504",
+   "build": "dc86dd1f7",
+   "host": "l3060",
+   "model": {
+    "commit": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+    "engine": "qwen3_5",
+    "kinds": [
+     "mtp",
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+    "weights": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe"
+   },
+   "rates": {
+    "5": {
+     "auto": 329.75,
+     "dflash:3": 287.4,
+     "dflash:7": 269.9,
+     "mtp:2": 329.2,
+     "mtp:3": 314.7,
+     "mtp:4": 305.3
+    },
+    "6": {
+     "auto": 361.3,
+     "dflash:3": 326.6,
+     "dflash:7": 289.1,
+     "mtp:2": 346.9,
+     "mtp:3": 349.4,
+     "mtp:4": 352.4
+    },
+    "7": {
+     "auto": 413.3,
+     "dflash:3": 391.4,
+     "dflash:7": 342.0,
+     "mtp:2": 413.8,
+     "mtp:3": 418.6,
+     "mtp:4": 357.8
+    },
+    "8": {
+     "auto": 438.65,
+     "dflash:3": 407.3,
+     "dflash:7": 340.1,
+     "mtp:2": 437.0,
+     "mtp:3": 438.7,
+     "mtp:4": 366.2
     }
    }
   },
@@ -1555,6 +1714,95 @@
      "mtp:5": 225.8,
      "mtp:6": 226.6,
      "mtp:7": 223.3
+    }
+   }
+  },
+  {
+   "auto_served": {
+    "2": "mtp:5",
+    "3": "mtp:5",
+    "5": "mtp:5"
+   },
+   "auto_table": "2:5,3:4,4:3,5:5,6:4,7:3,9:0",
+   "board": "0x2782",
+   "build": "dc86dd1f7",
+   "host": "l4070",
+   "model": {
+    "commit": "fc034cfff751157913579611efad8462ac1be606",
+    "engine": "gemma4",
+    "kinds": [
+     "gemma4_assistant"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/gemma-4-12b-it-GGUF",
+    "weights": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42"
+   },
+   "rates": {
+    "2": {
+     "auto": 222.0,
+     "mtp:3": 239.6,
+     "mtp:4": 218.9,
+     "mtp:5": 222.0
+    },
+    "3": {
+     "auto": 313.2,
+     "mtp:3": 304.2,
+     "mtp:4": 315.5,
+     "mtp:5": 328.0
+    },
+    "5": {
+     "auto": 473.05,
+     "mtp:3": 440.0,
+     "mtp:4": 464.7,
+     "mtp:5": 485.8
+    }
+   }
+  },
+  {
+   "auto_served": {
+    "4": "mtp:5",
+    "6": "mtp:5",
+    "7": "mtp:5",
+    "8": "mtp:5"
+   },
+   "auto_table": "2:5,3:4,4:3,5:5,6:4,7:3,9:0",
+   "board": "0x2782",
+   "build": "dc86dd1f7",
+   "host": "l4070",
+   "model": {
+    "commit": "fc034cfff751157913579611efad8462ac1be606",
+    "engine": "gemma4",
+    "kinds": [
+     "gemma4_assistant"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/gemma-4-12b-it-GGUF",
+    "weights": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42"
+   },
+   "rates": {
+    "4": {
+     "auto": 359.0,
+     "mtp:3": 356.9,
+     "mtp:4": 380.7,
+     "mtp:5": 392.0
+    },
+    "6": {
+     "auto": 514.45,
+     "mtp:3": 497.4,
+     "mtp:4": 515.1,
+     "mtp:5": 485.0
+    },
+    "7": {
+     "auto": 616.65,
+     "mtp:3": 617.2,
+     "mtp:4": 594.7,
+     "mtp:5": 608.4
+    },
+    "8": {
+     "auto": 624.2,
+     "mtp:3": 622.4,
+     "mtp:4": 597.8,
+     "mtp:5": 599.3
     }
    }
   },
@@ -4017,6 +4265,45 @@
      "dflash:7": 1712.3,
      "mtp:4": 1917.1,
      "plain": 1687.0
+    }
+   }
+  },
+  {
+   "auto_served": {
+    "1": "mtp:3+head",
+    "2": "mtp:3+head"
+   },
+   "auto_table": "2:3,3:4,4:3,5:2,6:4,7:3,9:0",
+   "board": "0x2B85",
+   "build": "dc86dd1f7",
+   "host": "l5090",
+   "model": {
+    "commit": "9716a636ee4bddc3fed678220b7a33dd2a4160ae",
+    "engine": "qwen3_5",
+    "kinds": [
+     "mtp",
+     "dflash"
+    ],
+    "quant": "Q4_K_M",
+    "repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+    "weights": "e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe"
+   },
+   "rates": {
+    "1": {
+     "auto": 499.85,
+     "dflash:3": 460.3,
+     "dflash:5": 498.3,
+     "dflash:7": 497.4,
+     "mtp:3": 503.6,
+     "mtp:4": 508.8
+    },
+    "2": {
+     "auto": 869.85,
+     "dflash:3": 771.5,
+     "dflash:5": 771.4,
+     "dflash:7": 797.6,
+     "mtp:3": 870.0,
+     "mtp:4": 823.2
     }
    }
   },
