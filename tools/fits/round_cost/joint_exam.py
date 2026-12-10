@@ -175,6 +175,8 @@ LOAD_SWEEPS = [
     ("l4070s", "0x2705", Q9D, "q9d_kf", "kf_l4070s/", "1b326e7d1"),
     ("l4070", "0x2782", Q9D, "q9d_kf", "kf_l4070/", "1b326e7d1"),
     ("l3090", "0x2204", Q9D, "q9d_kf", "kf_l3090/", "1b326e7d1"),
+    ("l3060", "0x2504", Q9D, "q9d_kf", "kf_l3060/", "1b326e7d1"),
+    ("l2080", "0x1E07", Q9D, "q9d_kf", "kf_l2080/", "1b326e7d1"),
     # Qwen3.5-9B-MTP, the drafter pick at C 1-2: plain, mtp:3/4+head, dflash:7+head (#1523).
     ("l5090", "0x2B85", Q9W, "q9w_ke", "ke_l5090/", "1b326e7d1"),
     ("l5070", "0x2C05", Q9W, "q9w_ke", "ke_l5070/", "1b326e7d1"),
