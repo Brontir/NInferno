@@ -70,6 +70,9 @@ Q9W = dict(Q9, kinds=["mtp", "dflash"])
 # gemma-4 12B-it Q4_K_M with Google's assistant drafter (the registry's pairs of its revision).
 G12 = {"repo": "unsloth/gemma-4-12b-it-GGUF", "commit": "fc034cfff751157913579611efad8462ac1be606",
        "quant": "Q4_K_M", "engine": "gemma4", "kinds": ["gemma4_assistant"]}
+# gemma-4 26B-A4B-it UD-IQ4_NL (the MoE gemma) with Google's assistant drafter (the registry's pair).
+G26 = {"repo": "unsloth/gemma-4-26B-A4B-it-GGUF", "commit": "c099eb48e663fd284577b04978a94ffccb261841",
+       "quant": "UD-IQ4_NL", "engine": "gemma4", "kinds": ["gemma4_assistant"]}
 # (host, its board's PCI product id, model, model's name in the fixture, lx file, log prefix)
 SWEEPS = [
     ("l5090", "0x2B85", Q9, "q9b", "pr1471_l5090.txt", "l5090_"),
@@ -191,6 +194,11 @@ LOAD_SWEEPS = [
     ("l3090", "0x2204", Q9W, "q9w_ke", "ke_l3090/", "1b326e7d1"),
     ("l3060", "0x2504", Q9W, "q9w_ke", "ke_l3060/", "1b326e7d1"),
     ("l2080", "0x1E07", Q9W, "q9w_ke", "ke_l2080/", "1b326e7d1"),
+    # gemma-4 26B-A4B: assistant depths 2-5 at C 1, 2, 4, 8 (GB203) and 1-4, 8 (AD103).
+    ("l5070", "0x2C05", G26, "g26_kg", "kg26_l5070/", "1b326e7d1"),
+    ("l4070s", "0x2705", G26, "g26_kg", "kg26_l4070s/", "1b326e7d1"),
+    # gemma-4 12B on AD104 at C2: depths 1-5 forced (the 8-row tile step, #1537).
+    ("l4070", "0x2782", G12, "g12_k12c2", "k12c2_l4070/", "1b326e7d1"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
