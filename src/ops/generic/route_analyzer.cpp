@@ -513,8 +513,13 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
                                   ? static_cast<double>(wl.bytes) / static_cast<double>(wl.loads)
                               : ldg_n > 0.0 ? loop_z(r, &LoopCounts::ldg_bytes) / ldg_n / 32.0
                                             : 0.0;
-    const double cap =
-        c.ceil * (lane_bytes > 0.0 ? visit_share(c.visit, B * 4.0 * lane_bytes) : 1.0);
+    // EXPERIMENT #1549: the round's next K trips continue the same rows (its B warps on K take
+    // the next adjacent K steps), so a visit narrower than a 128-B line is completed by the
+    // following trip while the line is in L2: the die serves the row a line at a time.
+    const double visit_bytes = B * 4.0 * lane_bytes;
+    const double line_visit =
+        trips > 1.0 ? std::max(visit_bytes, std::min(128.0, visit_bytes * trips)) : visit_bytes;
+    const double cap    = c.ceil * (lane_bytes > 0.0 ? visit_share(c.visit, line_visit) : 1.0);
     const auto share_of = [&](double cps, double nc) {
         const double b   = bcta / (trips * warps);
         const auto gives = [&](double x) {
