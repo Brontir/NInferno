@@ -539,9 +539,11 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     // clock) takes 2.0 GB of activations beside 0.83 GB of weights at T 16 (#1537).
     const double act_cta = (T / passes) * (k / C) * 2.0;
     const auto sides     = [&](double cps, double nc, double o) {
-        const double x  = share_of(cps, nc);
-        const double l2 = nc * (bcta + act_cta) / (c.l2bpc * std::min(nc / std::max(cps, 1.0), sms) * clk);
-        return std::pair{std::max(nc * bcta * pattern(cps) / (x * bus), l2), o / std::max(cps, 1.0)};
+        const double x = share_of(cps, nc);
+        const double l2 =
+            nc * (bcta + act_cta) / (c.l2bpc * std::min(nc / std::max(cps, 1.0), sms) * clk);
+        return std::pair{std::max(nc * bcta * pattern(cps) / (x * bus), l2),
+                         o / std::max(cps, 1.0)};
     };
     const auto rnd = [&](double cps, double nc, double o) {
         const auto [bytes, outside] = sides(cps, nc, o);
