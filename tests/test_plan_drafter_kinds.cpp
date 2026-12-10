@@ -422,8 +422,8 @@ void test_pair_generation_fresh() {
     const auto choice      = [&](const char* board) {
         const spec::GpuKey gpu = key_of(board);
         return spec::pair_choice(spec::Registry::builtin().pairs(), target, "qwen3_5",
-                                      {"mtp", "dflash"}, spec::label_bits("Q4_K_M"),
-                                      spec::gpu_generation(gpu), {}, {}, repo, &gpu);
+                                 {"mtp", "dflash"}, spec::label_bits("Q4_K_M"),
+                                 spec::gpu_generation(gpu), {}, {}, repo, &gpu);
     };
     const auto volta = choice("Quadro GV100");
     check(volta && volta->step == spec::PairStep::Own && !volta->generation_fresh,

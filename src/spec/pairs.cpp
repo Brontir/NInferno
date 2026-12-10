@@ -1639,8 +1639,8 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
                           .basis   = "measured",
                           .source  = "registry pair " + own.front().target_repo + " (" +
                                     std::to_string(own.size()) + " lab card(s))" + priced(note),
-                          .step           = PairStep::Own,
-                          .facts          = own.front().round_facts,
+                          .step             = PairStep::Own,
+                          .facts            = own.front().round_facts,
                           .generation_fresh = generation_fresh};
     }
     // 2. Not measured, but another quantization of the same model was: the sibling nearest in
