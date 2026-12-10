@@ -128,6 +128,11 @@ LOAD_SWEEPS = [
     ("l4070", "0x2782", Q9W, "q9w_x", "q9x4070_l4070/", "d6b9cc899"),
     ("l5070", "0x2C05", Q9W, "q9w_x", "q9x5070_l5070/", "97cedbd65"),
     ("l4090", "0x2684", Q9W, "q9w_x", "q9x4090_l4090/", "d6b9cc899"),
+    # Each MTP depth forced at C 3 and 4 (#1526: the depth-1 cells the sweeps above never forced).
+    ("l5090", "0x2B85", Q9, "q9mtp_k1526", "k1526_l5090/", "1b326e7d1"),
+    ("l5070", "0x2C05", Q9, "q9mtp_k1526", "k1526_l5070/", "1b326e7d1"),
+    ("l4070", "0x2782", Q9, "q9mtp_k1526", "k1526_l4070/", "1b326e7d1"),
+    ("l3060", "0x2504", Q9, "q9mtp_k1526", "k1526_l3060/", "1b326e7d1"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
