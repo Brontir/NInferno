@@ -42,13 +42,13 @@ namespace ninferno::spec {
 inline constexpr std::size_t kAdaptiveDepthPositions = 16;
 
 struct AdaptiveDepthPolicy {
-    double decay         = 0.95; // a round's weight against the one after it (20 rounds of memory)
-    double prior_mean    = 0.7;  // q: the first draft's survival before any round
-    double prior_mass    = 1.5;  // m: the prior's weight in rounds
-    double switch_down   = 0.04; // a shallower depth's value must exceed the current one's by this
-    double switch_up     = 0.04; // a deeper depth's
-    double min_rounds    = 6;    // rounds of evidence (decayed) before the first move
-    double inherit       = 0.92; // the share of a draft's logit evidence the next draft inherits
+    double decay       = 0.95; // a round's weight against the one after it (20 rounds of memory)
+    double prior_mean  = 0.7;  // q: the first draft's survival before any round
+    double prior_mass  = 1.5;  // m: the prior's weight in rounds
+    double switch_down = 0.04; // a shallower depth's value must exceed the current one's by this
+    double switch_up   = 0.04; // a deeper depth's
+    double min_rounds  = 6;    // rounds of evidence (decayed) before the first move
+    double inherit     = 0.92; // the share of a draft's logit evidence the next draft inherits
 };
 
 class DraftDepthEvidence {
