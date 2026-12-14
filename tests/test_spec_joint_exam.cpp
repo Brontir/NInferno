@@ -81,6 +81,10 @@ constexpr const char* kStepGb203 =
 constexpr const char* kStepTu102 =
     "the 9-row step on the RTX 2080 Ti priced 3.01 ms where the served round steps 5.09 (#1474, "
     "#1537): the table runs mtp:3 at 3-4 streams where mtp:1 is 5-8 % faster, as master's does";
+constexpr const char* kStepGa106 =
+    "the 9-row step on the RTX 3060 priced x1.27 where its linears step x1.50 (route-tune, "
+    "#1549): the table runs mtp:3-4 at 3-5 streams (15-20 rows) where the sweep's mtp:1-2 is "
+    "2.4-6.5 % faster";
 
 constexpr const char* kStep17 =
     "the 17-row step's price picks the depth at 5-6 streams (C5: depth 2 at 15 rows against 3 at "
@@ -93,6 +97,9 @@ constexpr Known kKnown[] = {
     {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 *", kStepGb203},
     {"l5070 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kStepGb203},
     {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 *", kStepTu102},
+    {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C3 *", kStepGa106},
+    {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kStepGa106},
+    {"l3060 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C5 *", kStepGa106},
     {"l2080 unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M C4 *", kStepTu102},
     // The fresh C 5-8 oracles (k1526b): past 16 rows the 17-row step's price decides the depth
     // at 5-6 streams within a few per cent (#1474, #1537).
