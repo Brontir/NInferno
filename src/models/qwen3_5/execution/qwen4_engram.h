@@ -12,9 +12,12 @@
 // * j of the staged table is column j's head h. The copy is graph-capturable (fixed addresses); a
 // verify round's graph copies its columns' rows, which the host staged before the launch.
 //
-// Two pinned tables: a prefill chunk stages into one while the chunk before it still copies out of
-// the other (each copy records an event the next staging into that table waits for). Decode stages
-// into the first, after the host waited for the round before.
+// Three pinned tables. Decode stages into table 0 after the host waited for the round before, and
+// its graphs copy out of table 0 alone (a graph's copy has a fixed source). Prefill chunks
+// alternate tables 1 and 2: a chunk stages into one while the chunk before it still copies out of
+// the other (each prefill copy records an event the next staging into that table waits for), and a
+// prefill staged between a round's launch and its end never touches the round's rows. The Device
+// table is one: every call copies its rows in on the one stream before it gathers them.
 
 #include "artifact/table_rows.h"
 #include "core/arena.h"
@@ -44,13 +47,17 @@ public:
     Qwen4EngramStage(const Qwen4EngramStage&)            = delete;
     Qwen4EngramStage& operator=(const Qwen4EngramStage&) = delete;
 
-    // Host: the rows of `columns` columns into pinned table `buffer` (0 or 1), contexts[ngram * j
-    // + s] column j's token s positions back (s = 0 its own; any negative: none). Waits for the
-    // last copy out of that table first.
-    void stage(std::span<const std::int32_t> contexts, std::int32_t columns, int buffer = 0);
-    // Device, on `stream`: pinned table `buffer`'s first `columns` columns of rows into the Device
-    // table. `record`: record the table's event (outside a graph capture).
-    void copy(std::int32_t columns, cudaStream_t stream, int buffer = 0, bool record = true);
+    // Host: the rows of `columns` columns, contexts[ngram * j + s] column j's token s positions
+    // back (s = 0 its own; any negative: none), into the decode table (0), or into the next
+    // prefill table (1 or 2, prefill_table() after it) once the last copy out of it ended.
+    void stage_decode(std::span<const std::int32_t> contexts, std::int32_t columns);
+    void stage_prefill(std::span<const std::int32_t> contexts, std::int32_t columns);
+
+    [[nodiscard]] int prefill_table() const noexcept { return prefill_table_; }
+
+    // Device, on `stream`: pinned table `table`'s first `columns` columns of rows into the Device
+    // table; a prefill table's copy records its event (never inside a graph: prefill runs eager).
+    void copy(std::int32_t columns, cudaStream_t stream, int table);
 
     // The Device table (rows max_columns x heads) and the row index of column j's head h,
     // h + heads * j, I32 [heads, columns].
@@ -85,9 +92,12 @@ private:
     WeightGeometry geometry_; // the staging tables' (max_columns x heads rows)
     std::vector<Plane> planes_;
     DeviceBuffer device_; // the Device table, then the row index
-    std::array<void*, 2> pinned_{};
-    std::array<cudaEvent_t, 2> copied_{};
-    std::array<bool, 2> pending_{};
+    void stage(std::span<const std::int32_t> contexts, std::int32_t columns, int table);
+
+    std::array<void*, 3> pinned_{};
+    std::array<cudaEvent_t, 3> copied_{};
+    std::array<bool, 3> pending_{};
+    int prefill_table_ = 2; // the prefill table last staged (1 or 2)
     WeightParent parent_;
     Weight table_;
     Tensor row_index_;

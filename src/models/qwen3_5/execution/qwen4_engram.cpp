@@ -68,7 +68,7 @@ Qwen4EngramStage::Qwen4EngramStage(artifact::TableRowsLayout layout, const Weigh
     device_.copy_from_host(identity.data(), identity.size() * sizeof(std::int32_t), index_offset);
     row_index_ = Tensor(static_cast<unsigned char*>(device_.p) + index_offset, DType::I32,
                         {static_cast<std::int32_t>(index_count)});
-    for (int b = 0; b < 2; ++b) {
+    for (std::size_t b = 0; b < pinned_.size(); ++b) {
         CUDA_CHECK(cudaHostAlloc(&pinned_[b], geometry_.bytes, cudaHostAllocDefault));
         CUDA_CHECK(cudaEventCreateWithFlags(&copied_[b], cudaEventDisableTiming));
     }
@@ -81,23 +81,32 @@ Qwen4EngramStage::Qwen4EngramStage(artifact::TableRowsLayout layout, const Weigh
 }
 
 Qwen4EngramStage::~Qwen4EngramStage() {
-    for (int b = 0; b < 2; ++b) {
+    for (std::size_t b = 0; b < pinned_.size(); ++b) {
         if (copied_[b] != nullptr) { (void)cudaEventDestroy(copied_[b]); }
         if (pinned_[b] != nullptr) { (void)cudaFreeHost(pinned_[b]); }
     }
 }
 
+void Qwen4EngramStage::stage_decode(std::span<const std::int32_t> contexts, std::int32_t columns) {
+    stage(contexts, columns, 0);
+}
+
+void Qwen4EngramStage::stage_prefill(std::span<const std::int32_t> contexts, std::int32_t columns) {
+    prefill_table_ = prefill_table_ == 1 ? 2 : 1;
+    stage(contexts, columns, prefill_table_);
+}
+
 void Qwen4EngramStage::stage(std::span<const std::int32_t> contexts, std::int32_t columns,
-                             int buffer) {
+                             int table) {
     if (columns < 0 || static_cast<std::uint32_t>(columns) > max_columns_ ||
-        contexts.size() < static_cast<std::size_t>(columns) * hash_.ngram || buffer < 0 ||
-        buffer > 1) {
+        contexts.size() < static_cast<std::size_t>(columns) * hash_.ngram) {
         throw std::invalid_argument("Qwen4 engram stage: " + std::to_string(columns) +
                                     " columns exceed the stage or their contexts");
     }
-    if (pending_[buffer]) {
-        CUDA_CHECK(cudaEventSynchronize(copied_[buffer]));
-        pending_[buffer] = false;
+    const auto t = static_cast<std::size_t>(table);
+    if (pending_[t]) {
+        CUDA_CHECK(cudaEventSynchronize(copied_[t]));
+        pending_[t] = false;
     }
     for (std::int32_t j = 0; j < columns; ++j) {
         ops::qwen4_ple_hash_rows(hash_, contexts.data() + std::size_t(hash_.ngram) * j,
@@ -106,29 +115,29 @@ void Qwen4EngramStage::stage(std::span<const std::int32_t> contexts, std::int32_
     std::vector<std::byte*> planes;
     planes.reserve(planes_.size());
     for (const Plane& plane : planes_) {
-        planes.push_back(static_cast<std::byte*>(pinned_[buffer]) + plane.offset);
+        planes.push_back(static_cast<std::byte*>(pinned_[t]) + plane.offset);
     }
     reader_.gather(std::span<const std::int32_t>(rows_host_.data(),
                                                  std::size_t(heads_) * std::size_t(columns)),
                    planes);
 }
 
-void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int buffer, bool record) {
-    if (columns <= 0 || static_cast<std::uint32_t>(columns) > max_columns_ || buffer < 0 ||
-        buffer > 1) {
+void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int table) {
+    if (columns <= 0 || static_cast<std::uint32_t>(columns) > max_columns_ || table < 0 ||
+        table > 2) {
         throw std::invalid_argument("Qwen4 engram stage: copy of " + std::to_string(columns) +
-                                    " columns");
+                                    " columns from table " + std::to_string(table));
     }
+    const auto t             = static_cast<std::size_t>(table);
     const std::uint64_t rows = std::uint64_t(heads_) * std::uint64_t(columns);
     for (const Plane& plane : planes_) {
-        CUDA_CHECK(
-            cudaMemcpyAsync(static_cast<unsigned char*>(device_.p) + plane.offset,
-                            static_cast<const unsigned char*>(pinned_[buffer]) + plane.offset,
-                            rows * plane.row_bytes, cudaMemcpyHostToDevice, stream));
+        CUDA_CHECK(cudaMemcpyAsync(static_cast<unsigned char*>(device_.p) + plane.offset,
+                                   static_cast<const unsigned char*>(pinned_[t]) + plane.offset,
+                                   rows * plane.row_bytes, cudaMemcpyHostToDevice, stream));
     }
-    if (record) {
-        CUDA_CHECK(cudaEventRecord(copied_[buffer], stream));
-        pending_[buffer] = true;
+    if (t != 0) {
+        CUDA_CHECK(cudaEventRecord(copied_[t], stream));
+        pending_[t] = true;
     }
 }
 

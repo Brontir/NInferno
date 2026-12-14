@@ -881,7 +881,7 @@ void ProgramImpl::stage_engram(
             }
         }
     }
-    engram_stage->stage(engram_contexts, static_cast<std::int32_t>(width * part.size), 0);
+    engram_stage->stage_decode(engram_contexts, static_cast<std::int32_t>(width * part.size));
 }
 
 std::uint32_t ProgramImpl::launch_ordinary(const LaunchRows& part, runtime::MaskedUnit& masks,
