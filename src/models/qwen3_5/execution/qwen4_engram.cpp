@@ -286,7 +286,15 @@ void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int table
                                    static_cast<const unsigned char*>(pinned_[t]) + plane.offset,
                                    rows * plane.row_bytes, cudaMemcpyHostToDevice, stream));
     }
-    CUDA_CHECK(cudaEventRecord(copied_[t], stream));
+    // Inside a capture an external record node: each replay records the event, and the host can
+    // wait for it (a plain record would leave it a captured event the host cannot wait for).
+    cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+    CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+    if (capture == cudaStreamCaptureStatusActive) {
+        CUDA_CHECK(cudaEventRecordWithFlags(copied_[t], stream, cudaEventRecordExternal));
+    } else {
+        CUDA_CHECK(cudaEventRecord(copied_[t], stream));
+    }
     if (t != 0) { pending_[t] = true; }
 }
 
