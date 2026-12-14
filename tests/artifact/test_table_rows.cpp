@@ -88,16 +88,21 @@ Planes gather(TableRowReader& reader, const std::vector<std::int32_t>& rows) {
 
 int main() {
     const fs::path path = write_table();
-    const TableRowsLayout layout{path, kOffset, kRows, kRowBytes};
+    const TableRowsLayout layout{
+        path, kRows, {{kOffset[0], kRowBytes[0]}, {kOffset[1], kRowBytes[1]}}};
 
-    // Rows that straddle a page boundary: the row whose bytes cross byte 4096 * k.
+    // Rows that straddle a page boundary in either plane: the row whose bytes cross 4096 * k.
     std::vector<std::int32_t> straddling;
-    for (std::uint64_t page = 1; straddling.size() < 8; ++page) {
-        const std::uint64_t boundary = page * 4096;
-        if (boundary <= kOffset) { continue; }
-        const std::uint64_t row = (boundary - kOffset) / kRowBytes;
-        if ((boundary - kOffset) % kRowBytes != 0) {
-            straddling.push_back(static_cast<std::int32_t>(row));
+    for (int p = 0; p < 2; ++p) {
+        int found = 0;
+        for (std::uint64_t page = 1; found < 6; ++page) {
+            const std::uint64_t boundary = page * 4096;
+            if (boundary <= kOffset[p]) { continue; }
+            const std::uint64_t row = (boundary - kOffset[p]) / kRowBytes[p];
+            if ((boundary - kOffset[p]) % kRowBytes[p] != 0 && row < kRows) {
+                straddling.push_back(static_cast<std::int32_t>(row));
+                ++found;
+            }
         }
     }
     std::mt19937 rng(7);
