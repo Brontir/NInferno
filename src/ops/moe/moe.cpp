@@ -1460,6 +1460,43 @@ SharedBranch& shared_branch() {
 // kernel, which the test compares it with in one process (read at every call).
 bool fused_combine_enabled() { return g_fused_combine.load(std::memory_order_relaxed); }
 
+// Under NINFERNO_MOE_ROUTE_TRACE=<file>: every eager call's selected experts appended as
+// "L<layer> T<tokens> <id> ...", token-major (top_k ids a token), the layer numbered by the order
+// its router first routes (one model: the trunk's MoE layers, then the MTP block's). The trace of
+// which experts a decode reads, for sizing a GPU expert cache (offload's step 0). It synchronizes
+// the stream (diagnostics only: run with --no-cuda-graph; a captured call records nothing). A file
+// that cannot be written is reported once on stderr.
+void trace_route(const MoeWeights& w, const Workspace& ws, std::int32_t t, std::int32_t a,
+                 cudaStream_t stream) {
+    static const char* path = std::getenv("NINFERNO_MOE_ROUTE_TRACE");
+    if (path == nullptr || *path == 0) return;
+    cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+    if (cudaStreamIsCapturing(stream, &capture) != cudaSuccess ||
+        capture != cudaStreamCaptureStatusNone) {
+        return;
+    }
+    static std::mutex mutex;
+    static std::vector<const void*> layers;
+    static bool warned = false;
+    std::vector<int> ids(static_cast<std::size_t>(a));
+    CUDA_CHECK(cudaMemcpyAsync(ids.data(), ws.ids.data, sizeof(int) * ids.size(),
+                               cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    const std::lock_guard<std::mutex> lock(mutex);
+    const void* key = w.router.payload;
+    auto at         = std::find(layers.begin(), layers.end(), key);
+    if (at == layers.end()) at = layers.insert(layers.end(), key);
+    std::ofstream out(path, std::ios::app);
+    if (!out) {
+        if (!warned) std::fprintf(stderr, "moe: cannot write the route trace to %s\n", path);
+        warned = true;
+        return;
+    }
+    out << 'L' << (at - layers.begin()) << " T" << t;
+    for (const int id : ids) out << ' ' << id;
+    out << '\n';
+}
+
 // Whether an R8 down stage of this layer can combine in its epilogue: not with a shared expert (its
 // branch joins after the down stage), and only while the row grid fits the ticket array.
 bool r8_down_fuses_combine(const MoeWeights& w, const Geometry& g, int down_r8) {
@@ -1724,6 +1761,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         launch_select(select, stream);
         launch_plan(plan, stream);
     }
+    trace_route(w, ws, t, a, stream);
     run_shared_late();
     GemmArgs grouped;
     grouped.job_expert   = static_cast<const int*>(ws.job_expert.data);
