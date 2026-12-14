@@ -428,6 +428,9 @@ struct SequenceState {
     std::uint32_t dflash_context_frontier = 0;
     std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> mtp_drafts{};
     std::uint32_t mtp_draft_count = 0;
+    // The drafter's probability of each of mtp_drafts (MtpDecodeEgress::next_confidences); -1
+    // where unknown (the prefill's drafts, a copy proposal).
+    std::array<float, qwen3_5::kMtpDecodeMaximumDrafts> mtp_confidences{};
     bool tail_hidden_valid        = false;
     bool endpoint_valid           = false;
     RewriteCheckpoint rewrite_checkpoint;

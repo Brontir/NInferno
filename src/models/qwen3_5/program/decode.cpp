@@ -1056,6 +1056,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             if (sequence.mtp_draft_count != 0 && sequence.mtp_drafts[0] != copy[0]) { continue; }
             std::copy_n(copy.begin(), copied, sequence.mtp_drafts.begin());
             sequence.mtp_draft_count = static_cast<std::uint32_t>(copied);
+            sequence.mtp_confidences.fill(-1.0F);
             request.copy_round       = true;
             deepest                  = std::max(deepest, static_cast<std::uint32_t>(copied));
         }
@@ -1363,6 +1364,21 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
         }
         const bool copy_round = mtp && request.copy_round;
         request.copy_round    = false;
+        // Experiment (feat/spec-draft-confidence2): each MTP round's drafts' probabilities and how
+        // many were accepted, for an offline look at cutting a round's tail by them.
+        if (static std::FILE* dump =
+                [] {
+                    const char* path = std::getenv("NINFERNO_DRAFT_CONFIDENCE_DUMP");
+                    return path != nullptr ? std::fopen(path, "a") : nullptr;
+                }();
+            dump != nullptr && mtp && !copy_round && extent > 0 &&
+            sequence.mtp_confidences[0] >= 0.0F) {
+            std::fprintf(dump, "%u %d %u", extent, accepted_i, k);
+            for (std::uint32_t j = 0; j < extent; ++j) {
+                std::fprintf(dump, " %.4f", sequence.mtp_confidences[j]);
+            }
+            std::fprintf(dump, "\n");
+        }
         if (extent == 0) {
             request.speculative_stats.fallback_steps += 1;
         } else {

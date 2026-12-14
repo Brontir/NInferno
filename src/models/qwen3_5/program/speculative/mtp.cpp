@@ -151,7 +151,9 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
 
             Tensor proposal_logits = fb.proposal_logits;
             Tensor draft0          = fb.next_drafts.slice(1, 0, 1).view({batch_size});
-            card.mtp_propose_batch(fb.ar_hidden, proposal_logits, draft0);
+            // Each draft's probability under the drafter (the egress's next_confidences).
+            Tensor confidence0 = fb.next_confidences.slice(1, 0, 1).view({batch_size});
+            card.mtp_propose_batch(fb.ar_hidden, proposal_logits, draft0, &confidence0);
             // Each step reads one hidden buffer and writes the other, then they trade places;
             // the last step's hidden ends in fb.ar_hidden (copied once when it lands in the other).
             Tensor current = fb.ar_hidden;
@@ -174,7 +176,10 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                 card.mtp_forward_decode_batch(previous_batch, hidden_batch, position, rope, valid,
                                               fb.mtp_kv_table_rows, envelopes.ar[step],
                                               next_hidden_batch);
-                card.mtp_propose_batch(spare, proposal_logits, next);
+                Tensor confidence =
+                    fb.next_confidences.slice(1, static_cast<std::int32_t>(step + 1), 1)
+                        .view({batch_size});
+                card.mtp_propose_batch(spare, proposal_logits, next, &confidence);
                 std::swap(current, spare);
             }
             if (current.data != fb.ar_hidden.data) {

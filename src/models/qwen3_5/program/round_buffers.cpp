@@ -321,6 +321,8 @@ MtpDecodeState::MtpDecodeState(DeviceSpan backing, const MtpDecodeStateLayout& l
     next_drafts =
         egress_tensor(offsetof(MtpDecodeEgress, next_drafts), DType::I32, {batch, drafts});
     next_extents     = egress_tensor(offsetof(MtpDecodeEgress, next_extents), DType::I32, {batch});
+    next_confidences =
+        egress_tensor(offsetof(MtpDecodeEgress, next_confidences), DType::FP32, {batch, drafts});
     verify_ids       = layout.verify_ids.bind(backing);
     target_positions = layout.target_positions.bind(backing);
     target_argmax    = layout.target_argmax.bind(backing);
@@ -421,6 +423,7 @@ MtpDecodeState MtpDecodeState::narrowed(std::uint32_t draft_window) const {
     out.licensed_tokens       = prefix_view(licensed_tokens, {width, batch});
     // Step-major [batch, drafts]: the narrower window keeps the first steps.
     out.next_drafts      = prefix_view(next_drafts, {batch, drafts});
+    out.next_confidences  = prefix_view(next_confidences, {batch, drafts});
     out.verify_ids       = prefix_view(verify_ids, {width, batch});
     out.target_positions = prefix_view(target_positions, {width, batch});
     out.target_argmax    = prefix_view(target_argmax, {width, batch});
@@ -456,6 +459,7 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     out.ar_rope_positions          = cut(ar_rope_positions, 0);
     out.ar_valid_columns           = cut(ar_valid_columns, 0);
     out.next_drafts                = cut(next_drafts, 0);
+    out.next_confidences           = cut(next_confidences, 0);
     out.current_drafts             = cut(current_drafts, 1);
     out.target_rope_positions      = cut(target_rope_positions, 1);
     out.verify_ids                 = cut(verify_ids, 1);

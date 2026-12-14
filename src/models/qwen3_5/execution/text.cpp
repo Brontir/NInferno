@@ -646,7 +646,8 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
     }
 }
 
-void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& proposal_tokens) {
+void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& proposal_tokens,
+                                  Tensor* confidence) {
     auto proposal_scope = work_.scope();
     const int T         = hidden.ne[1];
     require_tensor_shape(hidden, DType::BF16, {carried_hidden(), T}, "proposal hidden");
@@ -672,11 +673,14 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
             // The ranked draft head (the artifact's proposal rows), as below.
             Tensor proposal_logits = work_.alloc(DType::BF16, {proposal_head_n_, T});
             project(head, *proposal_head_, proposal_logits, work_, ctx_.stream);
-            ops::argmax(proposal_logits, proposal_tokens,
-                        proposal_head_ids_
-                            ? proposal_head_n_
-                            : dimension(parameters_.model.resources().public_token_count),
-                        ctx_.stream);
+            const std::int32_t rows =
+                proposal_head_ids_ ? proposal_head_n_
+                                   : dimension(parameters_.model.resources().public_token_count);
+            ops::argmax(proposal_logits, proposal_tokens, rows, ctx_.stream);
+            if (confidence != nullptr) {
+                ops::argmax_probability(proposal_logits, proposal_tokens, *confidence, rows,
+                                        ctx_.stream);
+            }
             if (proposal_head_ids_ != nullptr) {
                 ops::proposal_remap_token_ids(proposal_tokens, proposal_head_ids_, proposal_head_n_,
                                               ctx_.stream);
@@ -687,14 +691,22 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
         project(head, *lm_head_, output_logits, work_, ctx_.stream);
         ops::argmax(output_logits, proposal_tokens,
                     dimension(parameters_.model.resources().public_token_count), ctx_.stream);
+        if (confidence != nullptr) {
+            ops::argmax_probability(output_logits, proposal_tokens, *confidence,
+                                    dimension(parameters_.model.resources().public_token_count),
+                                    ctx_.stream);
+        }
     } else if (proposal_head_ != nullptr) {
         Tensor proposal_logits = work_.alloc(DType::BF16, {proposal_head_n_, T});
         project(hidden, *proposal_head_, proposal_logits, work_, ctx_.stream);
-        ops::argmax(proposal_logits, proposal_tokens,
-                    proposal_head_ids_
-                        ? proposal_head_n_
-                        : dimension(parameters_.model.resources().public_token_count),
-                    ctx_.stream);
+        const std::int32_t rows = proposal_head_ids_
+                                      ? proposal_head_n_
+                                      : dimension(parameters_.model.resources().public_token_count);
+        ops::argmax(proposal_logits, proposal_tokens, rows, ctx_.stream);
+        if (confidence != nullptr) {
+            ops::argmax_probability(proposal_logits, proposal_tokens, *confidence, rows,
+                                    ctx_.stream);
+        }
         if (proposal_head_ids_ != nullptr) {
             ops::proposal_remap_token_ids(proposal_tokens, proposal_head_ids_, proposal_head_n_,
                                           ctx_.stream);
@@ -704,6 +716,11 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
         project(hidden, mtp_->output_head, output_logits, work_, ctx_.stream);
         ops::argmax(output_logits, proposal_tokens,
                     dimension(parameters_.model.resources().public_token_count), ctx_.stream);
+        if (confidence != nullptr) {
+            ops::argmax_probability(output_logits, proposal_tokens, *confidence,
+                                    dimension(parameters_.model.resources().public_token_count),
+                                    ctx_.stream);
+        }
     }
 }
 
@@ -1000,14 +1017,15 @@ void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidd
     mtp_forward_core(ids, hidden, cache_positions, rope_positions, envelope, mtp_hidden, nullptr);
 }
 
-void TextContext::mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens) {
+void TextContext::mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens,
+                                    Tensor* confidence) {
     const std::int32_t batch = hidden.ne[1];
     require_tensor_shape(hidden, DType::BF16, {carried_hidden(), batch},
                          "MTP proposal batch hidden");
     require_tensor_shape(logits, DType::BF16, {dimension(config_.vocab_size), batch},
                          "MTP proposal batch logits");
     require_tensor_shape(draft_tokens, DType::I32, {batch}, "MTP proposal batch tokens");
-    proposal_argmax(hidden, logits, draft_tokens);
+    proposal_argmax(hidden, logits, draft_tokens, confidence);
 }
 
 void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase ph) {

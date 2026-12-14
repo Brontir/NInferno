@@ -1040,6 +1040,8 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
                     for (std::uint32_t step = 0; step < sequence.mtp_draft_count; ++step) {
                         sequence.mtp_drafts[step] =
                             mtp_host_egress->next_drafts[step * max_concurrency + row];
+                        sequence.mtp_confidences[step] =
+                            mtp_host_egress->next_confidences[step * max_concurrency + row];
                     }
                 }
             } else {
@@ -1417,6 +1419,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             sequence.mtp_draft_count = staged.initial_mtp_extent;
             std::copy_n(initial_drafts.begin(), staged.initial_mtp_extent,
                         sequence.mtp_drafts.begin());
+            sequence.mtp_confidences.fill(-1.0F);
         } else if (is_masked_draft_backend(speculative_backend) &&
                    sequence.dflash_context_frontier != prompt_tokens) {
             throw std::logic_error("staged DFlash prefill did not reach the prompt frontier");

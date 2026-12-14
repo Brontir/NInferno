@@ -90,6 +90,9 @@ struct MtpDecodeEgress {
     // Step-major: all B rows for proposal step 0, followed by all B rows for step 1, etc.
     std::array<TokenId, kMaximumConcurrency * kMtpDecodeMaximumDrafts> next_drafts{};
     std::array<std::int32_t, kMaximumConcurrency> next_extents{};
+    // The drafter's softmax probability of each next draft (ops::argmax_probability), laid out as
+    // next_drafts. Families whose drafter does not write it leave zeros.
+    std::array<float, kMaximumConcurrency * kMtpDecodeMaximumDrafts> next_confidences{};
 };
 
 // Prefill binds the current chunk independently of the compact decode batch.
@@ -282,6 +285,7 @@ struct MtpDecodeState {
     Tensor accepted_drafts;
     Tensor next_drafts;
     Tensor next_extents;
+    Tensor next_confidences;
     Tensor verify_ids;
     Tensor target_positions;
     Tensor target_argmax;
