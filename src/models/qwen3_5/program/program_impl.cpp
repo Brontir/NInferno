@@ -174,7 +174,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                 std::max({prefill_chunk, verify_columns, max_concurrency});
             const std::uint64_t cache_rows =
                 q4->ple_file->rows * plan.features.host_table_cache_percent / 100U;
-            engram_stage                   = std::make_unique<execution::Qwen4EngramStage>(
+            engram_stage = std::make_unique<execution::Qwen4EngramStage>(
                 *q4->ple_file, *q4->ple_file_geometry, q4->ple_hash, max_columns, cache_rows,
                 kEngramIoThreads);
             qwen4_state->engram = engram_stage.get();
