@@ -299,9 +299,9 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   [local page](docs/ui.md) deletes the download once the converted model has started, unless it runs
   with `--keep-originals`. To free that space after a command-line start:
   [disk space](docs/serving.md#disk-space).
-- **System RAM: 32 GB recommended.** Where the table does not fit on the card beside a 32K context
-  (every card of 32 GB or less), it lives in pinned system memory, which the GPU reads over PCIe
-  (`--host-table auto`, the default; `host` or `device` forces it). That is 11.5 GB (up to
+- **System RAM: 32 GB recommended.** The table lives in pinned system memory, which the GPU reads
+  over PCIe (`--host-table auto`, the default; `host` or `device` forces it): GPU memory goes to
+  the KV instead. That is 11.5 GB (up to
   `UD-Q4_K_XL`) that cannot be
   swapped out. The prompt cache's host tier (`--host-kv-mib`, 8 GiB by default) then takes at most
   half of what is left to pin, after a reserve of max(4 GiB, an eighth of the RAM) for the system,
