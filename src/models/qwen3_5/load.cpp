@@ -130,7 +130,8 @@ std::unique_ptr<Model> materialize_model(LoadPlan&& plan, DeviceContext& device,
     auto data    = std::move(plan.impl_);
     auto backing = artifact::materialize(*data->materialization.source,
                                          std::move(data->materialization), device, observer);
-    auto bound   = loading::resolve_weights(std::move(data->pending), backing);
+    auto bound =
+        loading::resolve_weights(std::move(data->pending), backing, *data->materialization.source);
     DeviceBuffer yarn;
     if (auto& rope = data->config.text.rope_parameters; rope && rope->yarn()) {
         yarn = DeviceBuffer(rope->yarn_inv_freq.size() * sizeof(float));

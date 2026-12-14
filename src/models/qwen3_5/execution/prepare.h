@@ -330,7 +330,13 @@ public:
         }
         if (w.ple_table && text.qwen4 && text.qwen4->ple) {
             const auto& p        = *text.qwen4->ple;
-            out.ple_table        = native_weight(model_.weight(*w.ple_table).view);
+            const BoundWeight& table = model_.weight(*w.ple_table);
+            if (table.file_rows) {
+                out.ple_file          = table.file_rows;
+                out.ple_file_geometry = table.file_geometry;
+            } else {
+                out.ple_table = native_weight(table.view);
+            }
             out.ple_layer        = static_cast<std::int32_t>(p.layer);
             out.ple_missing      = static_cast<std::int32_t>(p.missing_token());
             auto& hash           = out.ple_hash;

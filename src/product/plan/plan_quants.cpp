@@ -1577,8 +1577,9 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
             << reserve_name(plan.reserve) << "): "
             << runtime::describe_plan_rung(plan.ladder[plan.rung].rung, plan.axes.concurrency)
             << (plan.private_contexts() ? "" : "; the streams share one pool") << "\n";
-        if (plan.host_ram_short) {
-            out << "plan   | the host table stays on the GPU: this machine can pin "
+        if (plan.host_table_placement == "disk") {
+            out << "plan   | the host table is read from the disk a call at a time: this machine "
+                   "can pin "
                 << gib(plan.host_pin_limit.value_or(0)) << " of system RAM now (#1373)\n";
         }
     } else {

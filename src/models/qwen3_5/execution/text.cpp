@@ -7,6 +7,7 @@
 #include "models/qwen3_5/execution/mtp.h"
 #include "models/qwen3_5/execution/workspace.h"
 #include "models/qwen3_5/execution/qwen4.h"
+#include "models/qwen3_5/execution/qwen4_engram.h"
 
 #include "core/nvtx.h"
 #include "models/common/layer_dump.h"
@@ -1624,7 +1625,7 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
     // The whole slot (convolution and aux row) moves; the working tails and token history are the
     // round's (loaded from the source by the verify call).
     qwen4_ple_move_slots(q4_state(), source, destination, batch, s);
-    if (parameters_.qwen4->ple_table) {
+    if (parameters_.qwen4->ple_layer >= 0) {
         Tensor parents = work_.alloc(DType::I32, {width, batch});
         qwen4_fill_chain_parents(parents, s);
         ops::Qwen4PleConvState conv;
@@ -1665,7 +1666,15 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
     auto scope          = work_.scope();
     const auto gathered = static_cast<std::int32_t>(config_.qwen4->ple->gathered_width());
     Tensor emb          = work_.alloc(DType::BF16, {gathered, T});
-    ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s);
+    if (Qwen4EngramStage* stage = q4_state_ != nullptr ? q4_state_->engram : nullptr) {
+        // The rows the host staged for this call's columns, copied in and gathered by index: a
+        // prefill chunk's (the context form) from its prefill table, a round's from table 0.
+        const int table = call.tokens.context != nullptr ? stage->prefill_table() : 0;
+        stage->copy(T, s, table);
+        ops::qwen4_ple_gather(stage->rows(T), stage->table(), q.ple_table_scale, emb, s);
+    } else {
+        ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s);
+    }
     dump(emb, T, "ple_emb", s);
     const auto hc = dimension(config_.qwen4->hc.residual_width(config_.hidden_size));
     const auto h  = dimension(config_.hidden_size);
@@ -1946,6 +1955,51 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
         const bool is_last = finalize_at_end && (t0 + len == T);
         nvtx::ScopedRange chunk_range(nvtx::Name::PrefillChunk, nvtx::Category::Prefill,
                                       static_cast<std::uint64_t>(len));
+        if (config_.qwen4) {
+            // The n-gram contexts of the chunk's columns from the prompt's tokens (the tokens
+            // before the cache base come from the full prompt). --host-table disk starts reading
+            // their engram rows now, on the stage's thread, while the chunk before still computes:
+            // before any copy of this chunk's inputs, which may wait for the stream.
+            const std::span<const int> all = multimodal != nullptr     ? multimodal->token_ids
+                                             : text_prefill != nullptr ? text_prefill->token_ids
+                                                                       : ids;
+            const long long origin =
+                multimodal != nullptr || text_prefill != nullptr ? base_i + t0 : t0;
+            const int ngram = parameters_.qwen4->ple_hash.ngram;
+            ple_context_host.assign(static_cast<std::size_t>(ngram) * len, -1);
+            for (int j = 0; j < len; ++j) {
+                for (int back = 0; back < ngram; ++back) {
+                    const long long at = origin + j - back;
+                    if (at >= 0 && at < static_cast<long long>(all.size())) {
+                        ple_context_host[static_cast<std::size_t>(ngram) * j + back] =
+                            all[static_cast<std::size_t>(at)];
+                    }
+                }
+            }
+            if (Qwen4EngramStage* stage = q4_state_ != nullptr ? q4_state_->engram : nullptr) {
+                stage->stage_prefill(ple_context_host, len);
+                // The next chunk's rows into the RAM cache while this one computes (the next
+                // call starts after this one's closing synchronize): the prompt's next `chunk`
+                // positions, whatever length the next call cuts.
+                const long long next = origin + len;
+                const long long end =
+                    std::min<long long>(next + chunk, static_cast<long long>(all.size()));
+                if (next < end) {
+                    std::vector<std::int32_t> ahead(static_cast<std::size_t>(ngram * (end - next)),
+                                                    -1);
+                    for (long long j = 0; j < end - next; ++j) {
+                        for (int back = 0; back < ngram; ++back) {
+                            const long long at = next + j - back;
+                            if (at >= 0) {
+                                ahead[static_cast<std::size_t>(ngram * j + back)] =
+                                    all[static_cast<std::size_t>(at)];
+                            }
+                        }
+                    }
+                    stage->prefetch(ahead, static_cast<std::int32_t>(end - next));
+                }
+            }
+        }
 
         {
             std::vector<std::int32_t> local_scatter_indices;
@@ -2017,25 +2071,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                             ? work_.alloc(DType::BF16, {dimension(config_.hidden_size), len})
                             : xf;
             if (config_.qwen4) {
-                // The n-gram contexts of the chunk's columns from the prompt's tokens (the
-                // tokens before the cache base come from the full prompt).
-                const std::span<const int> all = multimodal != nullptr     ? multimodal->token_ids
-                                                 : text_prefill != nullptr ? text_prefill->token_ids
-                                                                           : ids;
-                const long long origin =
-                    multimodal != nullptr || text_prefill != nullptr ? base_i + t0 : t0;
                 const int ngram = parameters_.qwen4->ple_hash.ngram;
-                ple_context_host.assign(static_cast<std::size_t>(ngram) * len, -1);
-                for (int j = 0; j < len; ++j) {
-                    for (int back = 0; back < ngram; ++back) {
-                        const long long at = origin + j - back;
-                        if (at >= 0 && at < static_cast<long long>(all.size())) {
-                            ple_context_host[static_cast<std::size_t>(ngram) * j + back] =
-                                all[static_cast<std::size_t>(at)];
-                        }
-                    }
-                }
-                Tensor context = work_.alloc(DType::I32, {ngram * len});
+                Tensor context  = work_.alloc(DType::I32, {ngram * len});
                 copy_from_host(ple_context_host.data(), context, s);
                 auto& q4state = q4_state();
                 if (q4state.conv_history.data == nullptr) {
@@ -2217,6 +2254,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
     ctx_.synchronize();
     timing.end_wait();
     work_.reset();
+    // A chunk whose engram rows failed to read computed on stale rows: never return its result.
+    if (q4_state_ != nullptr && q4_state_->engram != nullptr) { q4_state_->engram->check(); }
     return PrefillChunkResult{.processed_tokens = static_cast<std::uint32_t>(t0),
                               .finalized        = finalize_at_end && t0 == T,
                               .timing           = timing.finish()};

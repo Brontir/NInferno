@@ -39,3 +39,10 @@ ninferno_add_test(ninferno_artifact_routed_experts_test LABELS host
 ninferno_add_test(ninferno_artifact_mapped_host_fit_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mapped_host_fit.cpp"
   LIBRARIES ninferno_artifact)
+
+# A table's rows read from its file through the row cache (artifact/table_rows.h): the bytes of
+# every asked row (page-straddling rows, duplicates, eviction under a small cache), the cache's
+# hits, refusals of rows outside the table and of a layout past the file's end. No GPU.
+ninferno_add_test(ninferno_artifact_table_rows_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_table_rows.cpp"
+  LIBRARIES ninferno_artifact)

@@ -3,6 +3,7 @@
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/execution/linear.h"
 #include "models/qwen3_5/execution/qwen4.h"
+#include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
 #include "core/debug_poison.h"
 #include "core/startup.h"
@@ -158,6 +159,33 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
             static_cast<std::int32_t>(decoder->text_kv.layers()),
             decoder->mtp_kv ? static_cast<std::int32_t>(decoder->mtp_kv->layers()) : 0,
             decoder->text_kv.batch_layer_view(0).block_tables.ne[1]);
+        // --host-table disk: the table is read from the artifact a call at a time; the widest
+        // call is a prefill chunk or a speculative launch's columns.
+        const auto& q4 = static_cast<const detail::Qwen35Execution&>(model).parameters().qwen4;
+        if (q4 && q4->ple_file && q4->ple_file_geometry) {
+            if (is_masked_draft_backend(speculative_backend)) {
+                throw std::invalid_argument(
+                    "the engram table read from the disk (--host-table disk) runs MTP or plain "
+                    "decode: a DFlash round drafts inside the round, past the host's staging");
+            }
+            const std::uint32_t verify_columns =
+                (draft_window + 1U) * std::max(speculative_batch_limit, 1U);
+            const std::uint32_t max_columns =
+                std::max({prefill_chunk, verify_columns, max_concurrency});
+            const std::uint64_t cache_rows =
+                q4->ple_file->rows * plan.features.host_table_cache_percent / 100U;
+            engram_stage = std::make_unique<execution::Qwen4EngramStage>(
+                *q4->ple_file, *q4->ple_file_geometry, q4->ple_hash, max_columns, cache_rows,
+                kEngramIoThreads);
+            qwen4_state->engram = engram_stage.get();
+            std::fprintf(stderr,
+                         "[engram] the table is read from %s a call at a time: %llu of its "
+                         "%llu rows cached in RAM (%.2f GiB), %u columns staged at most\n",
+                         q4->ple_file->path.string().c_str(),
+                         static_cast<unsigned long long>(cache_rows),
+                         static_cast<unsigned long long>(q4->ple_file->rows),
+                         double(engram_stage->cache_bytes()) / double(1ULL << 30), max_columns);
+        }
     }
     // Host StateImages and Host KV are pinned: refuse, with the numbers, before pinning more than
     // the host can spare (a pinned-memory overcommit stalls or reboots the host, it does not fail).

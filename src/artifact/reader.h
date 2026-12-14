@@ -55,6 +55,8 @@ public:
     [[nodiscard]] std::vector<std::byte> read_object(ObjectHandle handle) const;
     [[nodiscard]] std::size_t read_direct(std::size_t file_index, std::uint64_t file_offset,
                                           std::span<std::byte> destination) const;
+    // The file of a segment (ReadSegment::file_index): the entry, or a continuation part.
+    [[nodiscard]] std::filesystem::path file_path(std::size_t file_index) const;
 
 private:
     struct Impl;

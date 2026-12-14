@@ -669,6 +669,9 @@ ProgramImpl::decode_raw(std::span<const std::uint32_t> lanes,
         }
         timing.end_wait();
         masks.collect_faults();
+        // A round whose engram rows failed to read computed on stale rows: fail its lanes before
+        // anything is committed or published.
+        if (engram_stage) { engram_stage->check(); }
 
         const auto finished  = Clock::now();
         const double seconds = std::chrono::duration<double>(finished - started).count();
@@ -858,13 +861,41 @@ runtime::BatchedGeneratedRound ProgramImpl::publish_step(std::size_t rows,
     };
 }
 
+void ProgramImpl::stage_engram(
+    const LaunchRows& part, std::uint32_t width,
+    const std::function<std::int32_t(std::size_t row, std::uint32_t j)>& fed) {
+    if (!engram_stage) { return; }
+    const auto ngram = static_cast<std::uint32_t>(engram_stage->ngram());
+    engram_contexts.assign(std::size_t(ngram) * width * part.size, -1);
+    for (std::size_t row = 0; row < part.size; ++row) {
+        const auto& ledger = active_sequence(part.lanes[row]).ledger;
+        // Column 0 feeds the ledger's last token; a predecessor before the launch's columns is
+        // the ledger's, s - j tokens before it.
+        const auto last = static_cast<std::int64_t>(ledger.size()) - 1;
+        for (std::uint32_t j = 0; j < width; ++j) {
+            std::int32_t* context = engram_contexts.data() + std::size_t(ngram) * (j + width * row);
+            for (std::uint32_t s = 0; s < ngram; ++s) {
+                const auto back = static_cast<std::int64_t>(j) - static_cast<std::int64_t>(s);
+                if (back >= 0) {
+                    context[s] = fed(row, static_cast<std::uint32_t>(back));
+                } else if (last + back >= 0) {
+                    context[s] = ledger[static_cast<std::size_t>(last + back)];
+                }
+            }
+        }
+    }
+    engram_stage->stage_decode(engram_contexts, static_cast<std::int32_t>(width * part.size));
+}
+
 std::uint32_t ProgramImpl::launch_ordinary(const LaunchRows& part, runtime::MaskedUnit& masks,
                                            std::uint32_t steps) {
     std::uint32_t maximum_frontier = 0;
     // Every step of a round executes one more position of every row; a row that stops mid-round
     // keeps a prefix, and its executed rows past it must leave nothing a later row reads.
     steps = std::min({steps, qwen3_5::kMaximumOrdinaryDecodeSteps, uncommitted_row_limit + 1U});
-    if (!use_cuda_graph) { steps = 1; }
+    // A later step's token exists only on the device; the engram rows read from the disk are
+    // staged by the host (stage_engram), one step at a time.
+    if (!use_cuda_graph || engram_stage) { steps = 1; }
     for (std::size_t row = 0; row < part.size; ++row) {
         const SequenceState& sequence = active_sequence(part.lanes[row]);
         const RequestControl& request = requests[part.lanes[row]];
@@ -917,6 +948,9 @@ std::uint32_t ProgramImpl::launch_ordinary(const LaunchRows& part, runtime::Mask
         ensure_sequence_kv_mapped(sequence, frontier + steps, 0);
     }
     poison_ingress_tail(*ordinary_host_ingress, part.size);
+    stage_engram(part, 1, [&](std::size_t row, std::uint32_t) {
+        return ordinary_host_ingress->tokens[row];
+    });
 
     execution::OrdinaryBatchContext schedule_state{
         {device, model, work, *state_images, replay_records ? &*replay_records : nullptr, io,
@@ -1146,6 +1180,10 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     }
 
     poison_ingress_tail(*mtp_host_ingress, part.size, k, width);
+    stage_engram(part, width, [&](std::size_t row, std::uint32_t j) {
+        return j == 0 ? mtp_host_ingress->anchors[row]
+                      : mtp_host_ingress->current_drafts[row * k + j - 1];
+    });
     if (masks_first) {
         fill_launch_masks(part, true, masks);
         masks.release();

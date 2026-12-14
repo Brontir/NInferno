@@ -5,6 +5,8 @@
 // model's facts (program/planning/workspace_plan.h). Every byte the workspace planner sizes reads
 // these forms alone, so this header carries no loader.
 
+#include "artifact/table_rows.h"
+#include "core/weight_view.h"
 #include "core/tensor.h"
 #include "core/weight.h"
 #include "ninferno/ops/qwen4_hc.h"
@@ -189,6 +191,10 @@ struct Qwen4TextParameters {
     Qwen4HcMixParameters head;
     std::vector<Qwen4BlockParameters> layers;
     std::optional<Weight> ple_table;
+    // A table read from the artifact's file (--host-table disk; ple_table then empty): where its
+    // rows lie and its encoding (Qwen4EngramStage).
+    std::optional<artifact::TableRowsLayout> ple_file;
+    std::optional<WeightGeometry> ple_file_geometry;
     float ple_table_scale = 1.0F;
     ops::Qwen4PleHash ple_hash;
     std::int32_t ple_layer   = -1;

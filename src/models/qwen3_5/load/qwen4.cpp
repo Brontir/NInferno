@@ -60,8 +60,9 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
         if (name == "text/ple_table") {
             if (!q.ple) { throw std::invalid_argument("bind_qwen4: PLE table without PLE"); }
             const artifact::Shape shape{q.ple->table_rows, q.ple->dim};
-            return table == HostTablePlacement::Device ? b.parameter(name, shape)
-                                                       : b.mapped(name, shape);
+            if (table == HostTablePlacement::Device) { return b.parameter(name, shape); }
+            if (table == HostTablePlacement::Disk) { return b.file(name, shape); }
+            return b.mapped(name, shape);
         }
         if (name == "text/ple_table_scale") { return b.direct(name, {1}, QType::FP32); }
         if (name == "mtp/input_projection") {

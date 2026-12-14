@@ -14,7 +14,9 @@ namespace ninferno::artifact {
 // Device: in the device weight arena. Host: host bytes the loader reads itself. Mapped: pinned
 // host memory the device reads in place (zero copy over the bus) - for a table of which a step
 // gathers a few rows only, so its bytes need not occupy device memory. Values: owning host values.
-enum class Residency { Device, Host, Mapped, Values };
+// File: bound but never materialized; its rows are read from the artifact's file on demand
+// (artifact/table_rows.h, table_rows_layout).
+enum class Residency { Device, Host, Mapped, Values, File };
 
 // What finish() does with artifact bindings no parameter() call asked for. A binding's component
 // is its name up to the first '/' ("text/layers/0/..." -> "text"). A component the model bound

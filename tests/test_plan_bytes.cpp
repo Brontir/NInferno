@@ -1536,9 +1536,9 @@ void test_dry_run_forced_host_table() {
           "auto places the table on the host when the Device is short");
 }
 
-// A host that cannot pin the table now (#1373): Auto keeps it on the Device where a rung fits
-// there, else refuses with host_ram_short; a forced host table is refused; an unread limit or one
-// that holds the table plans as before.
+// A host that cannot pin the table now (#1373): Auto reads it from the disk (a few MiB of staged
+// rows on the Device); a forced host table is refused, a forced disk one plans so whatever the RAM;
+// an unread limit or one that holds the table plans it on the host as before.
 void test_dry_run_host_ram_short() {
     rt::PlanDeviceFacts device;
     device.name               = "RTX 5070 Ti";
@@ -1559,31 +1559,25 @@ void test_dry_run_host_ram_short() {
     check(roomy.host_table_placement == "host" && !roomy.host_ram_short &&
               roomy.host_pin_limit == device.host_pin_limit,
           "a limit that holds the table: on the host");
-    // Short: the Device keeps it where any rung fits there, else a refusal.
+    // Short: from the disk, as the host would hold it, plus the staged rows.
     device.host_pin_limit           = static_cast<std::uint64_t>(0.5 * kGiB);
-    EngineOptions on_device_options = o;
-    on_device_options.host_table    = HostTablePlacement::Device;
-    const bool device_fits = rt::dry_run_plan(facts, device, on_device_options).chosen() != nullptr;
     const rt::DryRunPlan short_auto = rt::dry_run_plan(facts, device, o);
-    check(short_auto.host_ram_short, "auto marks the short host");
-    if (device_fits) {
-        check(short_auto.host_table_placement == "device" && short_auto.fits &&
-                  short_auto.host_table_bytes == facts.host_table_bytes,
-              "auto keeps the table on the Device when the host cannot pin it, its bytes named");
-    } else {
-        check(short_auto.host_table_placement == "host" && !short_auto.fits,
-              "auto does not fit when neither the host nor the Device holds the table");
-    }
-    // Room on the Device for a short context only: auto keeps it there rather than refuse.
-    device.free_bytes         = facts.weight_bytes + static_cast<std::uint64_t>(1.5 * kGiB);
-    const rt::DryRunPlan kept = rt::dry_run_plan(facts, device, o);
-    check(kept.host_table_placement == "device" && kept.fits,
-          "auto keeps the table on the Device beside a short context");
+    check(short_auto.host_table_placement == "disk" && !short_auto.host_ram_short &&
+              short_auto.fits && short_auto.host_table_bytes == facts.host_table_bytes,
+          "auto reads the table from the disk when the host cannot pin it, its bytes named");
+    check(short_auto.weight_bytes == roomy.weight_bytes + rt::kDiskTableStagingBytes,
+          "the disk placement holds the staged rows on the Device");
+    o.host_table                  = HostTablePlacement::Disk;
+    device.host_pin_limit         = static_cast<std::uint64_t>(2.0 * kGiB);
+    const rt::DryRunPlan disk_ask = rt::dry_run_plan(facts, device, o);
+    check(disk_ask.host_table_placement == "disk" && disk_ask.fits,
+          "a forced disk table plans on the disk whatever the RAM");
+    device.host_pin_limit         = static_cast<std::uint64_t>(0.5 * kGiB);
     o.host_table                  = HostTablePlacement::Host;
     const rt::DryRunPlan forced   = rt::dry_run_plan(facts, device, o);
     const pr::PlanReasonCode code = pr::plan_reason_code(forced);
     check(!forced.fits && forced.chosen() == nullptr && forced.refused_code == "host_ram_short" &&
-              forced.reason.find("--host-table device") != std::string::npos,
+              forced.reason.find("--host-table disk") != std::string::npos,
           "a forced host table the host cannot pin is refused");
     check(forced.fits_instead.empty(), "the refusal advises no host-placed concurrency");
     check(code.code == "host_ram_short" &&

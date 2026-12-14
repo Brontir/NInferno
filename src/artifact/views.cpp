@@ -7,6 +7,10 @@ WeightView bind_view(const ParameterReference& reference,
     if (reference.residency == Residency::Values) {
         throw ArtifactError(reference.name + ": owning values do not have parent backing");
     }
+    if (reference.residency == Residency::File) {
+        throw ArtifactError(reference.name +
+                            ": a file-resident table is read from its file (table_rows_layout)");
+    }
     WeightView out;
     out.shape             = reference.shape;
     std::uint64_t covered = 0;

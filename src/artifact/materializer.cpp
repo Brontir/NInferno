@@ -163,7 +163,8 @@ void require_mapped_host_fits(std::uint64_t mapped_bytes, std::size_t mapped_obj
         "the host-placed weight table (" + std::to_string(mapped_objects) +
             " object(s) in pinned Host memory the GPU reads in place)",
         "Use a smaller quantization (Qwen4-35B-A3B's UD-IQ3_XXS and below keep an 11.5 GB table), "
-        "free memory, or start with --host-table device on a card that holds the table.");
+        "free memory, or start with --host-table disk (its rows read from the disk a call at a "
+        "time).");
 }
 
 const WeightParent& MaterializedArtifact::device_parent(ObjectHandle handle) const {
