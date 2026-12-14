@@ -2,6 +2,7 @@
 
 #include "core/device.h" // CUDA_CHECK
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <numeric>
@@ -141,21 +142,46 @@ void Qwen4EngramStage::stage_prefill(std::span<const std::int32_t> contexts, std
     job.columns = columns;
     job.done    = false;
     job.error   = nullptr;
-    queue_.push_back(t);
+    queue_.push_back({t, false, {}, 0});
     lock.unlock();
+    job_cv_.notify_all();
+}
+
+void Qwen4EngramStage::prefetch(std::span<const std::int32_t> contexts, std::int32_t columns) {
+    // In slices, so that a decode call's staging (which takes the row cache in turn) waits for
+    // one slice's reads at most.
+    constexpr std::int32_t kSlice = 256;
+    columns                       = std::min<std::int32_t>(
+        columns, static_cast<std::int32_t>(contexts.size() / std::size_t(hash_.ngram)));
+    {
+        const std::lock_guard<std::mutex> lock(job_mutex_);
+        for (std::int32_t at = 0; at < columns; at += kSlice) {
+            const std::int32_t n = std::min(kSlice, columns - at);
+            const auto* from     = contexts.data() + std::ptrdiff_t(at) * hash_.ngram;
+            queue_.push_back({0, true, std::vector<std::int32_t>(from, from + n * hash_.ngram), n});
+        }
+    }
     job_cv_.notify_all();
 }
 
 void Qwen4EngramStage::run_worker() {
     for (;;) {
-        std::size_t t = 0;
+        Task task;
         {
             std::unique_lock<std::mutex> lock(job_mutex_);
             job_cv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
             if (queue_.empty()) { return; } // stopping, nothing left
-            t = queue_.front();
+            task = std::move(queue_.front());
             queue_.pop_front();
         }
+        if (task.warm) {
+            // A failed prefetch costs nothing: the chunk's own staging reads the rows again.
+            try {
+                warm(task.contexts.data(), task.columns);
+            } catch (...) {}
+            continue;
+        }
+        const std::size_t t = task.table;
         std::exception_ptr error;
         try {
             gather_into(jobs_[t].contexts.data(), jobs_[t].columns, t);
@@ -177,6 +203,25 @@ void CUDART_CB Qwen4EngramStage::wait_for_rows(void* wait) {
     if (w.stage->jobs_[w.table].error && !w.stage->failure_) {
         w.stage->failure_ = w.stage->jobs_[w.table].error;
     }
+}
+
+void Qwen4EngramStage::warm(const std::int32_t* contexts, std::int32_t columns) {
+    const std::lock_guard<std::mutex> lock(reader_mutex_);
+    std::vector<std::int32_t> rows(std::size_t(heads_) * std::size_t(columns));
+    for (std::int32_t j = 0; j < columns; ++j) {
+        ops::qwen4_ple_hash_rows(hash_, contexts + std::size_t(hash_.ngram) * j,
+                                 rows.data() + std::size_t(heads_) * j);
+    }
+    std::uint64_t row_bytes = 0;
+    for (const Plane& plane : planes_) { row_bytes += plane.row_bytes; }
+    warm_rows_.resize(rows.size() * row_bytes);
+    std::vector<std::byte*> planes;
+    std::uint64_t offset = 0;
+    for (const Plane& plane : planes_) {
+        planes.push_back(warm_rows_.data() + offset);
+        offset += rows.size() * plane.row_bytes;
+    }
+    reader_.gather(rows, planes);
 }
 
 void Qwen4EngramStage::gather_into(const std::int32_t* contexts, std::int32_t columns,

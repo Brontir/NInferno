@@ -61,6 +61,10 @@ public:
     // the last copy out of it ended. A prefill read that failed throws from the next call.
     void stage_decode(std::span<const std::int32_t> contexts, std::int32_t columns);
     void stage_prefill(std::span<const std::int32_t> contexts, std::int32_t columns);
+    // Reads the rows of `columns` contexts into the RAM row cache on the stage's thread, after the
+    // jobs before it, staging nothing: the next prefill chunk's, read while this one computes and
+    // its call ends (a call synchronizes its stream before it returns).
+    void prefetch(std::span<const std::int32_t> contexts, std::int32_t columns);
 
     [[nodiscard]] int prefill_table() const noexcept { return prefill_table_; }
 
@@ -122,6 +126,8 @@ private:
     // reader_mutex_).
     void gather_into(const std::int32_t* contexts, std::int32_t columns, std::size_t table);
     void run_worker();
+    // Reads `columns` contexts' rows into the row cache (under reader_mutex_), keeping nothing.
+    void warm(const std::int32_t* contexts, std::int32_t columns);
     static void CUDART_CB wait_for_rows(void* wait);
     void rethrow_failure();
 
@@ -139,7 +145,18 @@ private:
     std::condition_variable job_cv_;
     std::array<Job, 3> jobs_;
     std::array<Wait, 3> waits_;
-    std::deque<std::size_t> queue_;
+
+    // Jobs in order: a prefill table to stage (its contexts in jobs_), or a prefetch (`warm`, its
+    // contexts here).
+    struct Task {
+        std::size_t table = 0;
+        bool warm         = false;
+        std::vector<std::int32_t> contexts;
+        std::int32_t columns = 0;
+    };
+
+    std::deque<Task> queue_;
+    std::vector<std::byte> warm_rows_; // a prefetch's gathered rows, discarded
     bool stop_ = false;
     std::exception_ptr failure_;
     std::thread worker_; // last: started after every member it reads

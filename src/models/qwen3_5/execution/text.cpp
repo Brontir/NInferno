@@ -1978,6 +1978,26 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             }
             if (Qwen4EngramStage* stage = q4_state_ != nullptr ? q4_state_->engram : nullptr) {
                 stage->stage_prefill(ple_context_host, len);
+                // The next chunk's rows into the RAM cache while this one computes (the next
+                // call starts after this one's closing synchronize): the prompt's next `chunk`
+                // positions, whatever length the next call cuts.
+                const long long next = origin + len;
+                const long long end =
+                    std::min<long long>(next + chunk, static_cast<long long>(all.size()));
+                if (next < end) {
+                    std::vector<std::int32_t> ahead(static_cast<std::size_t>(ngram * (end - next)),
+                                                    -1);
+                    for (long long j = 0; j < end - next; ++j) {
+                        for (int back = 0; back < ngram; ++back) {
+                            const long long at = next + j - back;
+                            if (at >= 0) {
+                                ahead[static_cast<std::size_t>(ngram * j + back)] =
+                                    all[static_cast<std::size_t>(at)];
+                            }
+                        }
+                    }
+                    stage->prefetch(ahead, static_cast<std::int32_t>(end - next));
+                }
             }
         }
 
