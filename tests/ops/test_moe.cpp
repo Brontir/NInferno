@@ -1787,15 +1787,15 @@ int check_warp_plan() {
 // The routing router (launch_router_simt with select and plan: its last CTA selects on its warps
 // and plans) against the router's logits selected and planned by the standalone kernels
 // (launch_select, launch_plan), bit for bit: the logits, ids, weights and the whole plan. Every
-// expert count up to the routing bound (256), top-k 1..8, one to four tokens, the three scorings,
-// with and without an expert scale, and ties: router rows repeated, so whole groups of experts
-// share a logit and the lower id must win.
+// expert count up to the routing bound (256), top-k 1..8, one to eight tokens (one warp plans up
+// to four, all four from five), the three scorings, with and without an expert scale, and ties:
+// router rows repeated, so whole groups of experts share a logit and the lower id must win.
 int check_router_route() {
     if (filtering()) return 0;
     namespace mo    = ops::detail::moe;
     int failures    = 0;
     int cases       = 0;
-    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtWarps, kMaxA = 32;
+    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtMaxTokens, kMaxA = 64;
     constexpr int kInts = 6 * kMaxA + 1;
     std::mt19937 rng(20261204U);
     std::uint16_t* w = nullptr;
@@ -1850,7 +1850,9 @@ int check_router_route() {
                   "router");
             for (const int top_k : {1, 2, 4, 6, 8}) {
                 if (top_k > experts) continue;
-                for (int tokens = 1; tokens <= kMaxT && tokens * top_k <= kMaxA; ++tokens) {
+                for (int tokens = 1;
+                     tokens <= kMaxT && (tokens > mo::kRouterSimtWarps || tokens * top_k <= 32);
+                     ++tokens) {
                     for (const int scoring : {0, 1, 2}) {
                         for (const bool scaled : {false, true}) {
                             check(cudaMemset(ints, 0xff, sizeof(int) * 2 * kInts), "clear");
@@ -2194,7 +2196,8 @@ int check_concurrent_streams() {
                                                         side.t) == mo::MoeRouterKernel::Simt;
                 std::cout << label << ": plan " << mo::plan_name(plan) << ", SIMT router "
                           << (simt ? "yes" : "no") << ", routes in the router "
-                          << (simt && side.t <= mo::kRouterSimtWarps && side.t * side.c.top_k <= 32
+                          << (simt && side.t <= mo::kRouterSimtMaxTokens &&
+                                      (side.t > mo::kRouterSimtWarps || side.t * side.c.top_k <= 32)
                                   ? "yes"
                                   : "no")
                           << ", fused combine "

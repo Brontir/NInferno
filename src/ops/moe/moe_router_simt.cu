@@ -153,19 +153,27 @@ __global__ __launch_bounds__(kRouterSimtWarps *
         }
         if (!__syncthreads_or(last)) return;
         __threadfence();
-        int* ids     = reinterpret_cast<int*>(router_smem);
-        int* jobs_at = ids + 32;
-        // The selection on the CTA's warps (moe_route.cuh select_warps): 4 a token at T = 1,
-        // 2 at T = 2, 1 from T = 3.
         if constexpr (T <= kRouterSimtWarps) {
+            int* ids     = reinterpret_cast<int*>(router_smem);
+            int* jobs_at = ids + 32;
+            // The selection on the CTA's warps (moe_route.cuh select_warps): 4 a token at T = 1,
+            // 2 at T = 2, 1 from T = 3; at most 32 assignments, planned by one warp.
             select_warps<router_select_wpt(T)>(s, warp, lane, router_smem + 64 * sizeof(int), ids);
+            __syncthreads();
+            if (warp == 0) plan_warp(p, lane, ids, jobs_at);
         } else {
-            // The host routes in the router only up to kRouterSimtWarps tokens (moe.cpp
-            // route_in_router): a wider launch here would plan unselected ids.
-            __trap();
+            // T = 5..8 (a verify of 4..7 drafts, or two streams' verifies): the standalone
+            // select-and-plan kernel's arithmetic on this CTA's warps, two tokens a warp
+            // (select_token, as select_plan_kernel's warp t), then the plan over the CTA's warps
+            // (plan_body: the same plan whatever the warp count). One launch fewer a MoE layer:
+            // select_plan_kernel took 4.4 us a layer, 187 us a round, at MTP 5 on the RTX 5090
+            // (Qwen4-35B-A3B, #1558).
+            for (int token = warp; token < s.tokens; token += kRouterSimtWarps) {
+                select_token(s, token, lane);
+            }
+            __syncthreads();
+            plan_body<kRouterSimtWarps>(p, reinterpret_cast<int*>(router_smem));
         }
-        __syncthreads();
-        if (warp == 0) plan_warp(p, lane, ids, jobs_at);
     }
 }
 
@@ -176,8 +184,9 @@ void launch_route(const GemmArgs& args, const SelectArgs& select, const PlanArgs
     // The route's ids and job offsets reuse x's staging: 64 ints, then the fast selection's
     // scores, keys and picks.
     const std::size_t route_smem =
-        64 * sizeof(int) +
-        (T <= kRouterSimtWarps ? select_warps_smem_bytes(T, router_select_wpt(T)) : std::size_t{0});
+        T <= kRouterSimtWarps
+            ? 64 * sizeof(int) + select_warps_smem_bytes(T, router_select_wpt(T))
+            : sizeof(int) * static_cast<std::size_t>(kRouterSimtWarps + 2) * plan.experts;
     const std::size_t smem = std::max<std::size_t>(Staged ? router_simt_smem_bytes(T, args.w.k) : 0,
                                                    Route ? route_smem : 0);
     const auto kernel = router_simt_kernel<T, Route, Staged>;
@@ -208,11 +217,15 @@ void launch_t(const GemmArgs& args, const SelectArgs* select, const PlanArgs* pl
 
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream, const SelectArgs* select,
                         const PlanArgs* plan, int* route_ticket) {
+    // Up to four tokens the last CTA plans on one warp (at most 32 assignments); five to eight
+    // plan on all its warps.
     if (select != nullptr &&
-        (plan == nullptr || plan->assignments > 32 || select->tokens > kRouterSimtWarps ||
+        (plan == nullptr || select->tokens != args.tokens ||
+         select->tokens > kRouterSimtMaxTokens ||
+         (select->tokens <= kRouterSimtWarps && plan->assignments > 32) ||
          select->experts > kRouterRouteExperts || select->top_k > kRouterRouteTopK)) {
-        throw std::invalid_argument(
-            "moe: the router routes at most 32 assignments of at most 256 experts, top-k <= 8");
+        throw std::invalid_argument("moe: the router routes up to 8 tokens (32 assignments up to "
+                                    "4) of at most 256 experts, top-k <= 8");
     }
     if (select != nullptr && route_ticket == nullptr) {
         throw std::invalid_argument("moe: a routing router counts on the call's route ticket");
