@@ -50,16 +50,30 @@ std::uint32_t true_best(double p) {
     return best;
 }
 
-// Runs `rounds` rounds of a drafter with survival p, the policy choosing each round's depth;
-// returns the depth it settled on (the last round's).
+struct Realized {
+    double tokens = 0, price = 0;
+};
+
+// Runs `rounds` rounds of a drafter with survival p, the policy choosing each round's depth as the
+// engine does: a round verifies the drafts the round before drafted (its depth), at the price of
+// its own depth, and drafts its own depth for the next. Returns the depth it settled on (the last
+// round's); `realized` sums what the rounds emitted and paid.
 std::uint32_t run(DraftDepthEvidence& evidence, std::uint32_t depth, double p, int rounds,
-                  std::mt19937& rng, const AdaptiveDepthPolicy& policy) {
+                  std::mt19937& rng, const AdaptiveDepthPolicy& policy,
+                  Realized* realized = nullptr) {
     std::bernoulli_distribution survive(p);
+    std::uint32_t drafted = depth;
     for (int r = 0; r < rounds; ++r) {
-        depth                  = choose_depth(evidence, kPrices, kDepths, depth, policy);
-        std::uint32_t accepted = 0;
-        while (accepted < depth && survive(rng)) { ++accepted; }
-        evidence.observe(depth, accepted, policy);
+        depth                      = choose_depth(evidence, kPrices, kDepths, depth, policy);
+        const std::uint32_t extent = std::min(depth, drafted);
+        std::uint32_t accepted     = 0;
+        while (accepted < extent && survive(rng)) { ++accepted; }
+        evidence.observe(extent, accepted, policy);
+        drafted = depth;
+        if (realized != nullptr) {
+            realized->tokens += 1 + accepted;
+            realized->price += kPrices[depth];
+        }
     }
     return choose_depth(evidence, kPrices, kDepths, depth, policy);
 }
@@ -80,29 +94,41 @@ int main() {
     }
 
     // Steady drafters: the depth settles at (or next to, where two are within the margin) the
-    // true best, from either end.
+    // true best, from either end, and what the rounds realize (the lag of a deeper depth paid)
+    // stays within 4 % of the best fixed depth's value.
     for (const double p : {0.35, 0.6, 0.75, 0.95}) {
-        for (const std::uint32_t start : {1U, 5U}) {
+        for (const std::uint32_t start : {1U, 3U, 5U}) {
             DraftDepthEvidence evidence;
-            const std::uint32_t settled = run(evidence, start, p, 400, rng, policy);
+            Realized realized;
+            const std::uint32_t settled = run(evidence, start, p, 400, rng, policy, &realized);
             const std::uint32_t best    = true_best(p);
             const double loss           = 1 - true_value(p, settled) / true_value(p, best);
+            const double realized_loss = 1 - realized.tokens / realized.price / true_value(p, best);
             require(loss < 0.03, "survival " + std::to_string(p) + " from depth " +
                                      std::to_string(start) + ": settled at " +
                                      std::to_string(settled) + ", best " + std::to_string(best));
+            require(realized_loss < 0.04, "survival " + std::to_string(p) + " from depth " +
+                                              std::to_string(start) + ": realized loss " +
+                                              std::to_string(realized_loss));
         }
+    }
+    // A request at the profile's depth keeps it for its first rounds.
+    {
+        DraftDepthEvidence evidence;
+        require(run(evidence, 3, 0.2, 4, rng, policy) == 3, "no move before min_rounds");
     }
 
     // The text changes mid-request: a long summary (p 0.95) then a chat (p 0.45); the depth follows
-    // within a few dozen rounds each way.
+    // within a few dozen rounds each way (min_rounds and the margins hold it a while).
     {
         DraftDepthEvidence evidence;
         std::uint32_t depth = run(evidence, 3, 0.95, 200, rng, policy);
         require(depth >= 4, "a summary goes deep");
-        depth = run(evidence, depth, 0.45, 40, rng, policy);
-        require(depth <= 2, "a chat after it comes back shallow within 40 rounds");
-        depth = run(evidence, depth, 0.95, 60, rng, policy);
-        require(depth >= 4, "and deep again");
+        depth = run(evidence, depth, 0.45, 60, rng, policy);
+        require(depth <= 2,
+                "a chat after it comes back shallow within 60 rounds: " + std::to_string(depth));
+        depth = run(evidence, depth, 0.95, 80, rng, policy);
+        require(depth >= 4, "and deep again within 80: " + std::to_string(depth));
     }
 
     // Near-equal depths do not flap: at the crossover of two depths, few switches over many rounds.
@@ -118,7 +144,7 @@ int main() {
             while (accepted < depth && survive(rng)) { ++accepted; }
             evidence.observe(depth, accepted, policy);
         }
-        require(switches < 300, "few switches at a crossover: " + std::to_string(switches));
+        require(switches < 60, "few switches at a crossover: " + std::to_string(switches));
     }
 
     // A depth without a price is never chosen; none priced: 0.

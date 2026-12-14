@@ -317,9 +317,9 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
             speculation.acceptance_floor,
                 .window_rounds = watchdog_policy.window_rounds,
                 .min_rounds    = watchdog_policy.min_rounds});
-    // Adaptive depth: a drafting request whose depth the client did not name starts at the depth
-    // its prior ranks best (the profile's own, at the corpus's acceptance) and then follows its
-    // rounds; a watchdog trip turns it plain (its depth already went as shallow as paid).
+    // Adaptive depth: a drafting request whose depth the client did not name starts at the
+    // profile's depth and then follows its rounds (spec::choose_depth); a watchdog trip turns it
+    // plain (its depth already went as shallow as paid).
     request.depth_evidence.reset();
     request.adaptive_depth = 0;
     if (!adaptive_depths.empty() && request.draft_depth != 0 && !request.caps_drafts) {

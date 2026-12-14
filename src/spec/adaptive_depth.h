@@ -20,10 +20,15 @@
 // depth past the one it started at). A round of extent e that accepted a drafts tested positions
 // 0..min(a, e-1) and accepted 0..a-1 (ninfer's controller keeps the same counts with a decay of
 // 0.92 and a Beta(2.4, 1) prior; here 0.95 and a prior of 1.5 rounds: at 12 rounds of memory their
-// prior pulls a survival of 0.95 to 0.89, enough to hold depth 3 where 5 pays). The current depth
-// stays unless another beats it by switch_margin, so the depth does not flap between near-equal
-// values; a deeper depth than the drafts at hand costs one round of the wider verify with fewer
-// drafts (the drafter then drafts at the new depth).
+// prior pulls a survival of 0.95 to 0.89, enough to hold depth 3 where 5 pays). A request starts at
+// the profile's depth and keeps it for its first min_rounds rounds; after them the current depth
+// stays unless another beats it by a margin (switch_down to a shallower one, switch_up to a deeper
+// one). A deeper depth than the drafts at hand costs one round of the wider verify with the old
+// drafts (the drafter then drafts at the new depth), and the priced rounds err cheap at depth
+// (served on the RTX 5090 at KV int8 a round of 5 drafts cost 1.71 rounds of 1, priced 1.48): 14.12
+// a 2 % margin, a start at the prior's best depth and no warm-up lost 4 % on short chats, their
+// rounds widening before their drafts existed. A wider margin one way only makes a move the other
+// way stick (a survival of 0.75 held at 2 drafts, 6 % below 3).
 
 #include <algorithm>
 #include <array>
@@ -40,7 +45,9 @@ struct AdaptiveDepthPolicy {
     double decay         = 0.95; // a round's weight against the one after it (20 rounds of memory)
     double prior_mean    = 0.7;  // q: the first draft's survival before any round
     double prior_mass    = 1.5;  // m: the prior's weight in rounds
-    double switch_margin = 0.02; // another depth's value must exceed the current one's by this
+    double switch_down   = 0.04; // a shallower depth's value must exceed the current one's by this
+    double switch_up     = 0.04; // a deeper depth's
+    double min_rounds    = 6;    // rounds of evidence (decayed) before the first move
     double inherit       = 0.92; // the share of a draft's logit evidence the next draft inherits
 };
 
@@ -82,6 +89,9 @@ public:
         return tokens;
     }
 
+    // The rounds observed, decayed (the first draft is tested every round).
+    [[nodiscard]] double rounds() const noexcept { return attempts_[0]; }
+
     void reset() noexcept {
         attempts_.fill(0.0F);
         accepts_.fill(0.0F);
@@ -93,10 +103,11 @@ private:
 };
 
 // The depth of the next round among `depths` (ascending, each >= 1, a captured launch window):
-// the one of the highest E(k) / prices[k], `current` kept unless that beats it by switch_margin.
-// prices[k]: a round's price at k drafts in plain decode steps (index 0 unused); a depth without a
-// positive price is not a candidate. `current` 0 or not a candidate: the best outright. Returns 0
-// when no depth is a candidate.
+// the one of the highest E(k) / prices[k], `current` kept before min_rounds of evidence and unless
+// that beats it by switch_down (shallower) or switch_up (deeper). prices[k]: a round's price at k
+// drafts in plain decode steps (index 0 unused); a depth without a positive price is not a
+// candidate. `current` 0 or not a candidate: the best outright. Returns 0 when no depth is a
+// candidate.
 [[nodiscard]] inline std::uint32_t choose_depth(const DraftDepthEvidence& evidence,
                                                 std::span<const double> prices,
                                                 std::span<const std::uint32_t> depths,
@@ -116,8 +127,10 @@ private:
     }
     const double kept =
         std::find(depths.begin(), depths.end(), current) != depths.end() ? value(current) : -1.0;
-    if (kept > 0 && best_value <= kept * (1.0 + policy.switch_margin)) { return current; }
-    return best;
+    if (kept <= 0) { return best; }
+    if (evidence.rounds() < policy.min_rounds) { return current; }
+    const double margin = best > current ? policy.switch_up : policy.switch_down;
+    return best_value > kept * (1.0 + margin) ? best : current;
 }
 
 } // namespace ninferno::spec
