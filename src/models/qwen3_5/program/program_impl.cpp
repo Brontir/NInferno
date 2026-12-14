@@ -172,7 +172,8 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                 (draft_window + 1U) * std::max(speculative_batch_limit, 1U);
             const std::uint32_t max_columns =
                 std::max({prefill_chunk, verify_columns, max_concurrency});
-            const std::uint64_t cache_rows = q4->ple_file->rows * kEngramCachePercent / 100U;
+            const std::uint64_t cache_rows =
+                q4->ple_file->rows * plan.features.host_table_cache_percent / 100U;
             engram_stage                   = std::make_unique<execution::Qwen4EngramStage>(
                 *q4->ple_file, *q4->ple_file_geometry, q4->ple_hash, max_columns, cache_rows,
                 kEngramIoThreads);

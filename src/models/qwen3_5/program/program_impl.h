@@ -383,12 +383,11 @@ struct DecodeGraphFamily {
 // One speculative launch window: a draft depth whose speculative graphs are captured at start,
 // with the round frame, replay records and replay fold laid out at its width (narrowed views of
 // the engine's window-sized storage).
-// --host-table disk (Qwen4EngramStage): the RAM row cache's share of the engram table's rows (on
-// code, English and Russian text 75 % of the reads at 1 %, 80 % at 3 %, 83 % at 10 %: the rest
-// are n-grams seen for the first time; 3 % of Qwen4's 160M rows is ~0.35 GB), and the reads a
-// call keeps in flight (an NVMe drive's queue).
-inline constexpr std::uint64_t kEngramCachePercent = 3;
-inline constexpr std::uint32_t kEngramIoThreads    = 16;
+// --host-table disk (Qwen4EngramStage): the reads a call keeps in flight (an NVMe drive's queue).
+// Its RAM row cache holds EngineOptions::host_table_cache_percent of the rows (on code, English
+// and Russian text 75 % of the reads at 1 %, 80 % at 3 %, 83 % at 10 %: the rest are n-grams seen
+// for the first time; 3 % of Qwen4's 160M rows is ~0.35 GB).
+inline constexpr std::uint32_t kEngramIoThreads = 16;
 
 struct LaunchWindow {
     std::uint32_t drafts    = 0;

@@ -385,6 +385,9 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["recurrent_state_automatic"] = flag(o.recurrent_state_automatic);
     out["rope_yarn_factor"]          = bits(o.rope_yarn_factor);
     // Only where given: Auto, every model without a host table, keeps the fingerprints it had.
+    if (o.host_table_cache_percent != 3) {
+        out["host_table_cache_percent"] = number(o.host_table_cache_percent);
+    }
     if (o.host_table != HostTablePlacement::Auto) {
         out["host_table"] = number(static_cast<std::uint64_t>(o.host_table));
     }

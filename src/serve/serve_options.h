@@ -152,6 +152,7 @@ struct ServeOptions {
     bool sliding_kv_given  = false;
     float rope_yarn_factor     = 1.0F; // --rope-yarn-factor (EngineOptions::rope_yarn_factor)
     ninferno::HostTablePlacement host_table = ninferno::HostTablePlacement::Auto; // --host-table
+    std::uint32_t host_table_cache_percent  = 3; // --host-table-cache
     SpeculativeOptions speculative;
     // --spec auto (the default without an explicit --spec, --draft-tokens, --drafter or
     // --lm-head-draft): the speculation the artifact came with for this GPU (its profile, see

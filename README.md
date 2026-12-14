@@ -306,11 +306,13 @@ New in 0.1.0-beta.2, text only. Pick the file by your card's memory, from
   swapped out. The prompt cache's host tier (`--host-kv-mib`, 8 GiB by default) then takes at most
   half of what is left to pin, after a reserve of max(4 GiB, an eighth of the RAM) for the system,
   so it shrinks by itself on a smaller machine. By that arithmetic 24 GB can still start, with a
-  small prompt cache; 16 GB is too little (the table alone, 11.52 GB = 10.7 GiB, would pin two
-  thirds of 16 GiB). Nothing checks the RAM for the table before the download: it is pinned when
+  small prompt cache; 16 GB is too little to pin it (the table alone, 11.52 GB = 10.7 GiB, would
+  pin two thirds of 16 GiB): there `auto` reads it from the disk instead, keeping 3 % of its rows
+  in RAM. Nothing checks the RAM for the table before the download: it is pinned when
   the model loads, after the download and the conversion. A start that cannot pin the table
   (available memory minus max(4 GiB, RAM/8), at most 3/5 of RAM) refuses with the numbers and what
-  to do: a smaller quant, freeing memory, or `--host-table device` on a card that holds the table
+  to do: a smaller quant, freeing memory, or `--host-table disk`, which reads the table's rows
+  from the model's file a call at a time through a small RAM cache, a few percent slower
   ([#1373](https://github.com/Brontir/NInferno/issues/1373)).
   The GGUF quants from `UD-Q6_K` on and NInferno's own
   conversions of the FP8 checkpoint keep a 21.8 GB table: 48 GB of RAM or more

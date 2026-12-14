@@ -450,6 +450,7 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     engine_options.activations               = options.activations;
     engine_options.rope_yarn_factor          = options.rope_yarn_factor;
     engine_options.host_table                = options.host_table;
+    engine_options.host_table_cache_percent  = options.host_table_cache_percent;
     engine_options.enable_vision             = options.enable_vision;
     engine_options.use_cuda_graph            = options.use_cuda_graph;
     engine_options.pacing                    = options.pacing;

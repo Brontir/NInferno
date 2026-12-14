@@ -61,7 +61,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--kv-dtype auto|bf16|int8|fp8|nvfp4|k8v4] [--sliding-kv-dtype bf16|fp8] "
            "[--state-dtype f32|bf16|f16] "
            "[--activations exact|fast|int8] [--rope-yarn-factor F] [--host-table "
-           "auto|device|host|disk] "
+           "auto|device|host|disk [--host-table-cache PERCENT]] "
            "[--spec none|mtp|dflash|dflash2 --draft-tokens N] "
            "[--ngram-draft-tokens N [--ngram-min-match M]] "
            "[--drafter DRAFTER.ninferno|REPO[@REV][:FILE]|DIR] [--draft-width block|drafts] "
@@ -190,7 +190,8 @@ std::string serve_usage_text(const char* argv0) {
            "       --host-table places a model's host table (Qwen4's engram): auto (pinned host "
            "memory the GPU reads in place; where this machine cannot pin it now, its file on "
            "the disk, read a call at a time through a RAM row cache), device, host or disk "
-           "(MTP or plain decode only)\n"
+           "(MTP or plain decode only); --host-table-cache keeps that share of its rows in the "
+           "RAM cache (default 3 %)\n"
            "       --kv-capacity defaults to auto with an automatic context, to --max-context "
            "with one slot, and with several to auto within --max-concurrency x --max-context "
            "(at least one context); auto takes the ladder rung's pool (from every slot's "
@@ -518,6 +519,11 @@ ServeOptions parse_serve_options(int argc, char** argv) {
                 options.host_table = ninferno::HostTablePlacement::Disk;
             } else {
                 throw std::invalid_argument("--host-table must be auto, device, host or disk");
+            }
+        } else if (arg == "--host-table-cache") {
+            options.host_table_cache_percent = count("--host-table-cache");
+            if (options.host_table_cache_percent < 1 || options.host_table_cache_percent > 100) {
+                throw std::invalid_argument("--host-table-cache must be a percent from 1 to 100");
             }
         } else if (arg == "--rope-yarn-factor") {
             options.rope_yarn_factor =

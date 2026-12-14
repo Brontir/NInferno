@@ -162,11 +162,20 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 - **Engram table**: in pinned host memory mapped into the Device (TablePlacement::MappedHost;
   materializer.cpp's pinned host mapping): 16 rows a token read over PCIe cost 0.3 % of decode
   and 1.2 % of prefill against the Device placement (RTX 5090, UD-IQ3_XXS), whose bytes go to
-  the KV instead. The Device holds it under `--host-table device`. A host that cannot pin the table now (PlanDeviceFacts::host_pin_limit, core
-  pinned_host_limit) keeps it on the Device under Auto wherever any rung fits there, a survival
-  rung or a short context included; else, and under a forced `host`, the plan is refused
-  (`refused_code` host_ram_short, #1373). `--plan --no-load --json` prints
-  `host_table: {placement, host_bytes, ram_short, pin_limit_bytes}`.
+  the KV instead. The Device holds it under `--host-table device`. A host that cannot pin the
+  table now (PlanDeviceFacts::host_pin_limit, core pinned_host_limit) reads it from the
+  artifact's file under Auto (`--host-table disk`, Residency::File): before every call the host
+  hashes each column's n-gram context to its rows (ops::qwen4_ple_hash_rows), gathers them
+  through a RAM row cache (artifact::TableRowReader: CLOCK over
+  `--host-table-cache` percent of the rows, direct 4 KiB reads from 16 threads) into a pinned
+  staging table, and the call copies them to a Device table of the same encoding and gathers
+  them by index (execution/qwen4_engram.h). Prefill chunks read on the stage's own thread while
+  the chunk before computes; MTP rounds and plain steps (one a round) read after the host waited
+  for the round before. DFlash is refused there (it drafts inside the round). Outputs equal the
+  RAM placement's to the byte (RTX 3090, greedy); decode costs ~4.6 % there, at a cold cache. A
+  forced `host` the host cannot pin is refused (`refused_code` host_ram_short, #1373).
+  `--plan --no-load --json` prints `host_table: {placement, host_bytes, ram_short,
+  pin_limit_bytes}`.
 
 ## State contract (speculation and prefix reuse)
 

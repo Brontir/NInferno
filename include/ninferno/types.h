@@ -559,6 +559,9 @@ struct EngineOptions {
     // context. 1, the default: the checkpoint's RoPE. Other families refuse any other value.
     float rope_yarn_factor = 1.0F;
     HostTablePlacement host_table = HostTablePlacement::Auto; // --host-table
+    // --host-table-cache P: under HostTablePlacement::Disk, the share of the table's rows (percent,
+    // 1-100) a RAM row cache keeps (Qwen4's 160M rows: 0.35 GB a 3 %).
+    std::uint32_t host_table_cache_percent = 3;
     SpeculativeOptions speculative;
     std::size_t media_cache_bytes = kDefaultMediaCacheBytes;
     std::size_t media_live_bytes  = kDefaultMediaLiveBytes;
