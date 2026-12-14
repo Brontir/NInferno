@@ -81,7 +81,7 @@ int main() {
 
     // Steady drafters: the depth settles at (or next to, where two are within the margin) the
     // true best, from either end.
-    for (const double p : {0.35, 0.6, 0.75, 0.9}) {
+    for (const double p : {0.35, 0.6, 0.75, 0.95}) {
         for (const std::uint32_t start : {1U, 5U}) {
             DraftDepthEvidence evidence;
             const std::uint32_t settled = run(evidence, start, p, 400, rng, policy);
@@ -93,15 +93,15 @@ int main() {
         }
     }
 
-    // The text changes mid-request: a long summary (p 0.9) then a chat (p 0.45); the depth follows
+    // The text changes mid-request: a long summary (p 0.95) then a chat (p 0.45); the depth follows
     // within a few dozen rounds each way.
     {
         DraftDepthEvidence evidence;
-        std::uint32_t depth = run(evidence, 3, 0.9, 200, rng, policy);
+        std::uint32_t depth = run(evidence, 3, 0.95, 200, rng, policy);
         require(depth >= 4, "a summary goes deep");
         depth = run(evidence, depth, 0.45, 40, rng, policy);
         require(depth <= 2, "a chat after it comes back shallow within 40 rounds");
-        depth = run(evidence, depth, 0.9, 60, rng, policy);
+        depth = run(evidence, depth, 0.95, 60, rng, policy);
         require(depth >= 4, "and deep again");
     }
 

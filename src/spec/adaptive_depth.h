@@ -18,10 +18,12 @@
 // draft p_{j-1} pulled towards q_0 by a twelfth on the logit scale (an untested depth inherits
 // the evidence above it: capped at q_0, a request whose drafts all survived would never try a
 // depth past the one it started at). A round of extent e that accepted a drafts tested positions
-// 0..min(a, e-1) and accepted 0..a-1 (ninfer's controller keeps the same counts, decay 0.92 and a
-// Beta(2.4, 1) prior). The current depth stays unless another beats it by switch_margin, so the
-// depth does not flap between near-equal values; a deeper depth than the drafts at hand costs one
-// round of the wider verify with fewer drafts (the drafter then drafts at the new depth).
+// 0..min(a, e-1) and accepted 0..a-1 (ninfer's controller keeps the same counts with a decay of
+// 0.92 and a Beta(2.4, 1) prior; here 0.95 and a prior of 1.5 rounds: at 12 rounds of memory their
+// prior pulls a survival of 0.95 to 0.89, enough to hold depth 3 where 5 pays). The current depth
+// stays unless another beats it by switch_margin, so the depth does not flap between near-equal
+// values; a deeper depth than the drafts at hand costs one round of the wider verify with fewer
+// drafts (the drafter then drafts at the new depth).
 
 #include <algorithm>
 #include <array>
@@ -35,9 +37,9 @@ namespace ninferno::spec {
 inline constexpr std::size_t kAdaptiveDepthPositions = 16;
 
 struct AdaptiveDepthPolicy {
-    double decay         = 0.92; // a round's weight against the one after it
+    double decay         = 0.95; // a round's weight against the one after it (20 rounds of memory)
     double prior_mean    = 0.7;  // q: the first draft's survival before any round
-    double prior_mass    = 3.4;  // m: the prior's weight in rounds
+    double prior_mass    = 1.5;  // m: the prior's weight in rounds
     double switch_margin = 0.02; // another depth's value must exceed the current one's by this
     double inherit       = 0.92; // the share of a draft's logit evidence the next draft inherits
 };
