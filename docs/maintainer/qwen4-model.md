@@ -167,13 +167,14 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
   artifact's file under Auto (`--host-table disk`, Residency::File): before every call the host
   hashes each column's n-gram context to its rows (ops::qwen4_ple_hash_rows), gathers them
   through a RAM row cache (artifact::TableRowReader: CLOCK over
-  `--host-table-cache` percent of the rows, direct 4 KiB reads from 16 threads) into a pinned
+  `--host-table-cache` percent of the rows, direct 4 KiB reads, 64 in flight) into a pinned
   staging table, and the call copies them to a Device table of the same encoding and gathers
   them by index (execution/qwen4_engram.h). Prefill chunks read on the stage's own thread while
-  the chunk before computes; MTP rounds and plain steps (one a round) read after the host waited
-  for the round before. DFlash is refused there (it drafts inside the round). Outputs equal the
-  RAM placement's to the byte (RTX 3090, greedy); decode costs ~4.6 % there, at a cold cache. A
-  forced `host` the host cannot pin is refused (`refused_code` host_ram_short, #1373).
+  the chunk before computes, and the next chunk's rows are read into the cache ahead; MTP
+  rounds and plain steps (one a round) read after the host waited for the round before. DFlash
+  is refused there (it drafts inside the round). Outputs equal the RAM placement's to the byte
+  (RTX 3090, greedy); decode costs ~3 % there, at a cold cache. A forced `host` the host
+  cannot pin is refused (`refused_code` host_ram_short, #1373).
   `--plan --no-load --json` prints `host_table: {placement, host_bytes, ram_short,
   pin_limit_bytes}`.
 
