@@ -426,6 +426,11 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     }
     out["speculative.load"]                = joined(load);
     out["speculative.context_limit"]       = number(s.context_limit);
+    if (!s.depth_prices.empty()) {
+        std::vector<std::string> prices;
+        for (const double price : s.depth_prices) { prices.push_back(bits(price)); }
+        out["speculative.depth_prices"] = joined(prices);
+    }
     out["speculative.watchdog_window"]     = number(s.watchdog_window);
     out["speculative.watchdog_min_rounds"] = number(s.watchdog_min_rounds);
     out["speculative.shared_trip_floor"]   = bits(s.shared_trip_floor);

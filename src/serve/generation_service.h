@@ -38,6 +38,7 @@ struct GenerationMetrics {
     SpeculativeBackend speculative_backend    = SpeculativeBackend::None;
     std::uint32_t speculative_draft_window    = 0;
     std::uint64_t speculative_rounds          = 0;
+    bool speculative_adaptive                 = false; // its depth chose itself (depth_prices)
     std::uint64_t speculative_draft_tokens    = 0;
     std::uint64_t speculative_accepted_tokens = 0;
     std::uint64_t speculative_fallback_steps  = 0;

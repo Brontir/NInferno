@@ -10,6 +10,7 @@
 #include "core/decode_graph.h"
 #include "models/qwen3_5/frontend/prepared_prompt.h"
 #include "runtime/contract/token_mask_staging.h"
+#include "spec/adaptive_depth.h"
 #include "spec/watchdog.h"
 
 #include "models/qwen3_5/program/model_family.h"
@@ -498,6 +499,11 @@ struct RequestControl {
     bool drafting_stopped = false;
     // Its round in flight verifies a copy proposal (SpeculativeOptions::ngram_draft_tokens).
     bool copy_round = false;
+    // Adaptive depth (SpeculativeOptions::depth_prices): the depth it runs instead of draft_depth
+    // (0: not adaptive: no prices, not MTP, or caps_drafts), chosen after each round from its
+    // rounds' evidence. draft_depth stays its watchdog's depth.
+    std::uint32_t adaptive_depth = 0;
+    spec::DraftDepthEvidence depth_evidence;
     detail::PhysicalResources active_resources;
     detail::PhysicalResources optional_resources;
     bool publish_continuation = true;
@@ -715,6 +721,11 @@ public:
     const std::vector<SpeculationStep> default_step_down; // SpeculativeOptions::step_down
     const std::vector<SpeculationLoad> speculation_load;  // SpeculativeOptions::load
     const std::uint32_t speculation_context_limit;        // SpeculativeOptions::context_limit
+    // Adaptive depth (SpeculativeOptions::depth_prices; empty: off): a round's price by depth,
+    // and the depths a request may take (the captured launch windows that are priced, ascending).
+    const std::vector<double> depth_prices;
+    std::vector<std::uint32_t> adaptive_depths;
+    const spec::AdaptiveDepthPolicy adaptive_policy{};
     const std::uint32_t speculative_batch_limit;          // the widest speculative launch
     const bool vision_enabled;
     const bool use_cuda_graph;

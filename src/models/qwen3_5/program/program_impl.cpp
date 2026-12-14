@@ -66,9 +66,9 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       shared_trip_floor(plan.shared_trip_floor), copy_window_drafts(plan.ngram_draft_tokens),
       copy_min_match(plan.ngram_min_match), default_step_down(plan.step_down),
       speculation_load(plan.load), speculation_context_limit(plan.context_limit),
-      speculative_batch_limit(plan.speculative_batch_limit), vision_enabled(plan.features.vision),
-      use_cuda_graph(plan.use_cuda_graph), causal_scoring(plan.causal_scoring),
-      kv_payload_bytes(plan.persistent.kv_payload_bytes),
+      depth_prices(plan.depth_prices), speculative_batch_limit(plan.speculative_batch_limit),
+      vision_enabled(plan.features.vision), use_cuda_graph(plan.use_cuda_graph),
+      causal_scoring(plan.causal_scoring), kv_payload_bytes(plan.persistent.kv_payload_bytes),
       graph_allowance_bytes(plan.graph_allowance_bytes), workspace_plan(plan.workspace),
       persistent(plan.persistent.bytes), workspace_storage(plan.workspace.capacity),
       work(DeviceSpan{workspace_storage.base(), plan.workspace.general_capacity,
@@ -351,6 +351,15 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
             window.family_fold = model.replay_fold(*window.records, state_images->linear());
             if (!window.family_fold) {
                 window.fold.emplace(*window.records, state_images->linear().all_layers_view());
+            }
+        }
+    }
+    // Adaptive depth: the MTP launch windows (not the copy window) a price covers.
+    if (speculative_backend == SpeculativeBackend::Mtp) {
+        for (const LaunchWindow& window : launch_windows) {
+            if (!window.copy && window.drafts < depth_prices.size() &&
+                depth_prices[window.drafts] > 0) {
+                adaptive_depths.push_back(window.drafts);
             }
         }
     }

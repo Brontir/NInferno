@@ -22,6 +22,9 @@ struct EngineSupport {
     // A DFlash round drafts its drafter's whole block (DFlashDraftWidth::Block) as well as the
     // anchor and its K drafts only; without it, only the latter.
     bool dflash_block_width = false;
+    // Its MTP round takes each request's depth round by round (SpeculativeOptions::depth_prices,
+    // spec/adaptive_depth.h); a server that asks for fixed depths (--spec-depth fixed) clears it.
+    bool adaptive_depth = false;
 
     // Prompt lookup runs in no Engine family.
     [[nodiscard]] constexpr bool runs(const SpecConfig& c) const noexcept {
@@ -48,14 +51,22 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
 // By the model_type an artifact's text component declares (runtime/engine/family_registry.cpp).
 [[nodiscard]] constexpr EngineSupport engine_support(std::string_view model_type) noexcept {
     if (model_type == "qwen3_5_text" || model_type == "qwen3_5_moe_text") {
-        return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true, .proposal_head = true};
+        return {.mtp_depth      = 5,
+                .dflash_depth   = 15,
+                .dflash2        = true,
+                .proposal_head  = true,
+                .adaptive_depth = true};
     }
-    if (model_type == "gemma4_text") { return {.mtp_depth = 15}; }
+    if (model_type == "gemma4_text") { return {.mtp_depth = 15, .adaptive_depth = true}; }
     // Qwen4 runs in the Qwen 3.5 family's Program (its MTP block, a DFlash2 drafter reading the
     // mean of the hyper-connection streams); its MTP layer drafts through the ranked proposal head
     // a conversion builds (#1364, TextContext::proposal_argmax's Qwen4 branch).
     if (model_type == "qwen4_moe_text") {
-        return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true, .proposal_head = true};
+        return {.mtp_depth      = 5,
+                .dflash_depth   = 15,
+                .dflash2        = true,
+                .proposal_head  = true,
+                .adaptive_depth = true};
     }
     if (model_type == "nemotron_h") { return {.mtp_depth = 7}; }
     // A dense or MoE decoder (gpt-oss) runs a DFlash drafter paired at load: at most a block's

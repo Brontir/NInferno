@@ -6,6 +6,7 @@
 #include "product/activation_options.h"
 #include "product/speculative_options.h"
 
+#include <cstdio>
 #include <spdlog/fmt/fmt.h>
 #include <spdlog/logger.h>
 
@@ -275,6 +276,13 @@ OperationalRecord render_request_done(const RequestLogContext& context,
             << " accepted " << product::format_pretty_count(metrics.speculative_accepted_tokens)
             << '/' << product::format_pretty_count(metrics.speculative_draft_tokens) << " ("
             << product::format_pretty_percent(acceptance) << ')';
+    }
+    if (metrics.speculative_adaptive && metrics.speculative_rounds != 0) {
+        char depth[32];
+        std::snprintf(depth, sizeof depth, "%.2f",
+                      static_cast<double>(metrics.speculative_draft_tokens) /
+                          static_cast<double>(metrics.speculative_rounds));
+        out << " | adaptive depth " << depth << " a round";
     }
     if (metrics.speculative_step_downs != 0) {
         out << " | stepped down " << metrics.speculative_step_downs << "x to depth "

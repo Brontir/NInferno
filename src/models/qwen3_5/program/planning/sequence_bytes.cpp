@@ -709,6 +709,7 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .step_down               = speculative.step_down,
         .load                    = speculative.load,
         .context_limit           = speculative.context_limit,
+        .depth_prices            = speculative.depth_prices,
         .watchdog_window         = speculative.watchdog_window,
         .watchdog_min_rounds     = speculative.watchdog_min_rounds,
         .shared_trip_floor       = speculative.shared_trip_floor,
@@ -764,6 +765,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->step_down               = inputs.step_down;
     impl->load                    = inputs.load;
     impl->context_limit           = inputs.context_limit;
+    impl->depth_prices            = inputs.depth_prices;
     impl->watchdog_window         = inputs.watchdog_window;
     impl->watchdog_min_rounds     = inputs.watchdog_min_rounds;
     impl->shared_trip_floor       = inputs.shared_trip_floor;

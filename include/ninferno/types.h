@@ -307,6 +307,14 @@ struct SpeculativeOptions {
     // decode pays for it once per token, so past some length the rounds cost more than their
     // tokens save. 0: none.
     std::uint32_t context_limit = 0;
+    // Adaptive depth (spec/adaptive_depth.h): depth_prices[k] a round's price at k drafts in plain
+    // decode steps on this card (index 0 unused; the profile's priced rounds,
+    // spec::Profile::round_price_one), for the MTP backend. Non-empty: before every round each
+    // request takes the priced depth, among the captured launch windows, of the most tokens per
+    // price by its own rounds' acceptance (a request whose depth the client named keeps it); its
+    // watchdog judges every round, and a trip turns it plain (no step_down). Empty: every request
+    // runs its own depth.
+    std::vector<double> depth_prices;
     std::uint32_t watchdog_window     = 32;
     std::uint32_t watchdog_min_rounds = 16;
     // The acceptance floor is a break-even against plain decode of one request. A request whose
@@ -1438,6 +1446,9 @@ struct GenerationEngineTiming {
 struct SpeculativeStats {
     SpeculativeBackend backend    = SpeculativeBackend::None;
     bool enabled                  = false;
+    // Its depth chose itself round by round (SpeculativeOptions::depth_prices): rounds and
+    // drafted_tokens then give the depth it ran at on average.
+    bool adaptive                 = false;
     std::uint32_t draft_window    = 0; // the request's draft depth
     // Rounds this request verified in a launch wider than its depth (a batch with a deeper
     // request, or a depth the engine captured no window of its own for). The row then drafts at

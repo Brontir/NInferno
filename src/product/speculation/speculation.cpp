@@ -525,6 +525,46 @@ ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& pr
             out.engine.request_draft_tokens.push_back(step.draft_tokens);
         }
     }
+    // Adaptive depth (SpeculativeOptions::depth_prices, spec/adaptive_depth.h): an MTP profile
+    // that prices two or more depths of its drafter (round_price_one: only their ratios are read)
+    // lets each request pick among them round by round; each is a captured launch window.
+    if (out.engine.backend == SpeculativeBackend::Mtp && can.adaptive_depth) {
+        std::vector<double> prices(1, 0.0);
+        std::vector<std::uint32_t> priced;
+        for (std::int32_t k = 1; k <= spec::kPortableDepth; ++k) {
+            spec::SpecConfig config = out.menu.primary.config;
+            config.k                = k;
+            if (!can.runs(config)) { break; }
+            const auto price = profile.round_price_one.find(config.label());
+            prices.push_back(
+                price != profile.round_price_one.end() && price->second > 0 ? price->second : 0.0);
+            if (prices.back() > 0) { priced.push_back(static_cast<std::uint32_t>(k)); }
+        }
+        if (priced.size() >= 2) {
+            out.engine.depth_prices = std::move(prices);
+            std::string depths;
+            for (const std::uint32_t k : priced) {
+                depths += (depths.empty() ? "" : ",") + std::to_string(k);
+                const auto& captured = out.engine.request_draft_tokens;
+                if (k != out.engine.draft_tokens &&
+                    std::find(captured.begin(), captured.end(), k) == captured.end()) {
+                    out.engine.request_draft_tokens.push_back(k);
+                    out.adaptive_depths.push_back(k);
+                }
+            }
+            char ratios[160] = "";
+            std::size_t used = 0;
+            for (const std::uint32_t k : priced) {
+                used += static_cast<std::size_t>(std::snprintf(
+                    ratios + used, sizeof ratios - used, "%s%u:%.2f", used ? " " : "", k,
+                    out.engine.depth_prices[k] / out.engine.depth_prices[priced.front()]));
+                if (used >= sizeof ratios) { break; }
+            }
+            out.notes.push_back("adaptive depth over " + depths +
+                                " drafts by each request's acceptance; round prices relative to " +
+                                std::to_string(priced.front()) + " drafts " + ratios);
+        }
+    }
     ServedLoad load = served_load(profile, out.menu.primary.config, per_request, thinking);
     out.engine.load = engine_load(load.load, speculative_window(out.engine));
     out.load_one_configuration = load.one_configuration;

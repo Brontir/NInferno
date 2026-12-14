@@ -474,6 +474,7 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         if (options_.speculation_mode) {
             subject = product::subject_of_mode(std::move(subject), *options_.speculation_mode);
         }
+        if (options_.fixed_speculation_depth) { subject.support.adaptive_depth = false; }
         speculation_subject_ = std::move(subject);
     }
     return *speculation_subject_;
@@ -1438,6 +1439,7 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     outcome.metrics.speculative_backend         = result.speculative.backend;
     outcome.metrics.speculative_draft_window    = result.speculative.draft_window;
     outcome.metrics.speculative_rounds          = result.speculative.rounds;
+    outcome.metrics.speculative_adaptive        = result.speculative.adaptive;
     outcome.metrics.speculative_draft_tokens    = result.speculative.drafted_tokens;
     outcome.metrics.speculative_accepted_tokens = result.speculative.accepted_tokens;
     outcome.metrics.speculative_fallback_steps  = result.speculative.fallback_steps;

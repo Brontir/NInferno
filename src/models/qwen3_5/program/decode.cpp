@@ -317,6 +317,18 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
             speculation.acceptance_floor,
                 .window_rounds = watchdog_policy.window_rounds,
                 .min_rounds    = watchdog_policy.min_rounds});
+    // Adaptive depth: a drafting request whose depth the client did not name starts at the depth
+    // its prior ranks best (the profile's own, at the corpus's acceptance) and then follows its
+    // rounds; a watchdog trip turns it plain (its depth already went as shallow as paid).
+    request.depth_evidence.reset();
+    request.adaptive_depth = 0;
+    if (!adaptive_depths.empty() && request.draft_depth != 0 && !request.caps_drafts) {
+        request.adaptive_depth =
+            spec::choose_depth(request.depth_evidence, depth_prices, adaptive_depths,
+                               request.draft_depth, adaptive_policy);
+        request.step_down.clear();
+        request.speculative_stats.adaptive = request.adaptive_depth != 0;
+    }
     // Depth 0 in a speculative engine: plain decode from the first step.
     request.plain        = speculative && request.draft_depth == 0;
     request.load_latch_origin = false;
@@ -740,7 +752,9 @@ void ProgramImpl::fill_dflash_draft_masks(const LaunchRows& part, runtime::Maske
 std::uint32_t ProgramImpl::launch_depth(std::uint32_t lane, std::uint32_t bound) const {
     const RequestControl& request = requests[lane];
     if (speculative_backend == SpeculativeBackend::Mtp) {
-        return request.drafting_stopped ? 0U : std::min(request.draft_depth, bound);
+        const std::uint32_t depth =
+            request.adaptive_depth != 0 ? request.adaptive_depth : request.draft_depth;
+        return request.drafting_stopped ? 0U : std::min(depth, bound);
     }
     const SequenceState& sequence = active_sequence(lane);
     const std::uint32_t frontier  = sequence.execution_frontier;
@@ -1373,11 +1387,19 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
                 request.speculative_stats.copy_rounds += 1;
                 request.speculative_stats.copy_accepted_tokens +=
                     static_cast<std::uint32_t>(accepted_i);
-            } else if (k < request.draft_depth) {
+            } else if (k < request.draft_depth && request.adaptive_depth == 0) {
                 request.speculative_stats.capped_rounds += 1;
             } else {
+                // An adaptive request's every round is judged: its depth moves by itself.
                 request.judged_rounds += 1;
                 request.judged_accepted += static_cast<std::uint32_t>(accepted_i);
+            }
+            if (request.adaptive_depth != 0 && !copy_round) {
+                request.depth_evidence.observe(extent, static_cast<std::uint32_t>(accepted_i),
+                                               adaptive_policy);
+                request.adaptive_depth =
+                    spec::choose_depth(request.depth_evidence, depth_prices, adaptive_depths,
+                                       request.adaptive_depth, adaptive_policy);
             }
             request.speculative_stats.drafted_tokens += extent;
             request.speculative_stats.accepted_tokens += static_cast<std::uint32_t>(accepted_i);

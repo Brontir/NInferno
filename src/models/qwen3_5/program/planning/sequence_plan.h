@@ -145,6 +145,7 @@ struct SequencePlanningInputs {
     std::vector<SpeculationStep> step_down;       // SpeculativeOptions::step_down
     std::vector<SpeculationLoad> load;            // SpeculativeOptions::load
     std::uint32_t context_limit       = 0;        // SpeculativeOptions::context_limit
+    std::vector<double> depth_prices;             // SpeculativeOptions::depth_prices
     std::uint32_t watchdog_window     = 32;
     std::uint32_t watchdog_min_rounds = 16;
     double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor
@@ -188,6 +189,7 @@ struct SequencePlanImpl {
     std::vector<SpeculationStep> step_down;       // SpeculativeOptions::step_down
     std::vector<SpeculationLoad> load;            // SpeculativeOptions::load
     std::uint32_t context_limit       = 0;        // SpeculativeOptions::context_limit
+    std::vector<double> depth_prices;             // SpeculativeOptions::depth_prices
     std::uint32_t watchdog_window     = 32;
     std::uint32_t watchdog_min_rounds = 16;
     double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor

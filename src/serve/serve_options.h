@@ -175,6 +175,10 @@ struct ServeOptions {
     // per request where the profile's measurements say it pays (product::per_request_pays).
     bool per_request_speculation = false;
     bool per_request_given       = false; // --spec-select given
+    // --spec-depth adaptive | fixed: with a profile that prices the MTP drafter's depths, each
+    // request picks its depth round by round by its own acceptance (adaptive, the default;
+    // SpeculativeOptions::depth_prices) or runs the profile's depth (fixed).
+    bool fixed_speculation_depth = false;
     // --spec-load LANES:DEPTH,...|none: the speculation's bounds under decode load
     // (SpeculativeOptions::load) instead of the profile's table (spec::Profile::load); with an
     // explicit --spec, its only bounds. Absent: the profile's table (none with an explicit --spec).

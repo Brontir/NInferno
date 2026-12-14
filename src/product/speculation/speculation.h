@@ -77,6 +77,10 @@ struct ServedSpeculation {
     // Whether engine.load is served_load's one-configuration table (spec::facts_load_one: the
     // primary judged on each group of sections), not the profile's own (spec::facts_load).
     bool load_one_configuration = false;
+    // The depths engine.request_draft_tokens captures for adaptive depth alone
+    // (SpeculativeOptions::depth_prices): a server that turns it off (--spec-depth fixed) drops
+    // them with the prices.
+    std::vector<std::uint32_t> adaptive_depths;
     // Whether it drafts: false for a profile whose choice is plain decode (kept for its source,
     // basis and notes; every start and plan decodes it plainly, with no fallback to try).
     [[nodiscard]] bool drafts() const noexcept { return menu.mode != spec::Mode::None; }
