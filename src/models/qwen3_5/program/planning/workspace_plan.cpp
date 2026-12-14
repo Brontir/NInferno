@@ -317,6 +317,7 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
                                   speculative_batch_limit, default_draft_depth, speculative_backend,
                                   kv_storage, ring_storage, recurrent_state_dtype, proposal_head,
                                   draft_width, acceptance_floor, step_down, load, context_limit,
+                                  depth_prices,
                                   watchdog_window, watchdog_min_rounds, shared_trip_floor,
                                   ngram_draft_tokens, ngram_min_match, kv_lease_window,
                                   decode_pacing, features, use_cuda_graph, causal_scoring, device,
