@@ -209,8 +209,9 @@ private:
 struct TableRowReader::Impl {
     TableRowsLayout layout;
     InputFile file;
-    std::uint64_t capacity = 0;
-    std::vector<std::byte> slab;          // capacity x row_bytes
+    std::uint64_t row_bytes = 0; // a row's bytes over every plane: one cache slot
+    std::uint64_t capacity  = 0;
+    std::vector<std::byte> slab;          // capacity x row_bytes, the planes of a row in order
     std::vector<std::int32_t> slot_row;   // the row a slot holds
     std::vector<std::uint8_t> referenced; // CLOCK bits
     std::uint64_t used = 0;
@@ -231,31 +232,47 @@ struct TableRowReader::Impl {
     Impl(TableRowsLayout l, std::uint64_t cache_rows, std::uint32_t io_threads)
         : layout(std::move(l)), file(layout.path), capacity(cache_rows), map(cache_rows),
           pool(std::max<std::uint32_t>(io_threads, 1)) {
-        if (layout.row_bytes == 0 || layout.row_bytes > kPage) {
-            throw std::invalid_argument(layout.path.string() +
-                                        ": a table row must be 1..4096 bytes");
-        }
         if (layout.rows == 0 ||
             layout.rows > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
             throw std::invalid_argument(layout.path.string() + ": table row count out of range");
         }
-        const std::uint64_t end = layout.offset + layout.rows * layout.row_bytes;
-        if (end < layout.offset || end > file.bytes()) {
-            throw std::invalid_argument(layout.path.string() +
-                                        ": the table's rows run past the end of the file");
+        if (layout.planes.empty()) {
+            throw std::invalid_argument(layout.path.string() + ": a table has at least one plane");
+        }
+        for (const TableRowsPlane& plane : layout.planes) {
+            if (plane.row_bytes == 0 || plane.row_bytes > kPage) {
+                throw std::invalid_argument(layout.path.string() +
+                                            ": a table row's plane must be 1..4096 bytes");
+            }
+            const std::uint64_t end = plane.offset + layout.rows * plane.row_bytes;
+            if (end < plane.offset || end > file.bytes()) {
+                throw std::invalid_argument(layout.path.string() +
+                                            ": the table's rows run past the end of the file");
+            }
+            row_bytes += plane.row_bytes;
         }
         if (capacity >= std::numeric_limits<std::uint32_t>::max()) {
             throw std::invalid_argument("table row cache too large");
         }
-        slab.resize(capacity * layout.row_bytes);
+        slab.resize(capacity * row_bytes);
         slot_row.assign(capacity, -1);
         referenced.assign(capacity, 0);
         // The first direct read opens the direct descriptor; do it here, on one thread.
         std::byte* page = pages_buffer.reserve(1);
-        (void)file.read_direct((layout.offset / kPage) * kPage, std::span<std::byte>(page, kPage));
+        (void)file.read_direct((layout.planes[0].offset / kPage) * kPage,
+                               std::span<std::byte>(page, kPage));
     }
 
-    void put(std::int32_t row, const std::byte* bytes) {
+    // A cached row's bytes to every plane's destination (row index i).
+    void scatter(const std::byte* from, std::span<std::byte* const> planes, std::size_t i) const {
+        for (std::size_t p = 0; p < layout.planes.size(); ++p) {
+            const std::uint32_t bytes = layout.planes[p].row_bytes;
+            std::memcpy(planes[p] + i * bytes, from, bytes);
+            from += bytes;
+        }
+    }
+
+    void put(std::int32_t row, std::span<std::byte* const> planes, std::size_t i) {
         if (capacity == 0 || map.find(row)) { return; }
         std::uint64_t slot = 0;
         if (used < capacity) {
@@ -272,13 +289,40 @@ struct TableRowReader::Impl {
         slot_row[slot]   = row;
         referenced[slot] = 0; // a row read once goes first; a hit marks it
         map.insert(row, static_cast<std::uint32_t>(slot));
-        std::memcpy(slab.data() + slot * layout.row_bytes, bytes, layout.row_bytes);
+        std::byte* to = slab.data() + slot * row_bytes;
+        for (std::size_t p = 0; p < layout.planes.size(); ++p) {
+            const std::uint32_t bytes = layout.planes[p].row_bytes;
+            std::memcpy(to, planes[p] + i * bytes, bytes);
+            to += bytes;
+        }
     }
 
-    void gather(std::span<const std::int32_t> rows, std::span<std::byte> out) {
-        const std::size_t rb = layout.row_bytes;
-        if (out.size() < rows.size() * rb) {
-            throw std::invalid_argument("gather: the destination is short of the rows");
+    // The pages holding `bytes` bytes at `at` (one, or two across a page boundary).
+    void add_pages(std::uint64_t at, std::uint32_t bytes) {
+        const std::uint64_t first = at / kPage;
+        const std::uint64_t last  = (at + bytes - 1) / kPage;
+        pages.push_back(first);
+        if (last != first) { pages.push_back(last); }
+    }
+
+    void copy_out(const std::byte* buffer, std::uint64_t at, std::uint32_t bytes,
+                  std::byte* to) const {
+        std::uint32_t copied = 0;
+        while (copied < bytes) {
+            const std::uint64_t byte = at + copied;
+            const auto p             = static_cast<std::size_t>(
+                std::lower_bound(pages.begin(), pages.end(), byte / kPage) - pages.begin());
+            const auto within = static_cast<std::size_t>(byte % kPage);
+            const auto take =
+                static_cast<std::uint32_t>(std::min<std::uint64_t>(bytes - copied, kPage - within));
+            std::memcpy(to + copied, buffer + p * kPage + within, take);
+            copied += take;
+        }
+    }
+
+    void gather(std::span<const std::int32_t> rows, std::span<std::byte* const> planes) {
+        if (planes.size() != layout.planes.size()) {
+            throw std::invalid_argument("gather: one destination a plane");
         }
         misses.clear();
         for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -288,7 +332,7 @@ struct TableRowReader::Impl {
                                         " outside the table's " + std::to_string(layout.rows));
             }
             if (const auto slot = capacity ? map.find(row) : std::nullopt) {
-                std::memcpy(out.data() + i * rb, slab.data() + *slot * rb, rb);
+                scatter(slab.data() + *slot * row_bytes, planes, i);
                 referenced[*slot] = 1;
             } else {
                 misses.push_back({row, i});
@@ -300,10 +344,10 @@ struct TableRowReader::Impl {
 
         pages.clear();
         for (const Miss& miss : misses) {
-            const std::uint64_t first = byte_of(miss.row) / kPage;
-            const std::uint64_t last  = (byte_of(miss.row) + rb - 1) / kPage;
-            pages.push_back(first);
-            if (last != first) { pages.push_back(last); }
+            for (const TableRowsPlane& plane : layout.planes) {
+                add_pages(plane.offset + static_cast<std::uint64_t>(miss.row) * plane.row_bytes,
+                          plane.row_bytes);
+            }
         }
         std::sort(pages.begin(), pages.end());
         pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
@@ -325,25 +369,14 @@ struct TableRowReader::Impl {
         stats.read_bytes += pages.size() * kPage;
 
         for (const Miss& miss : misses) {
-            const std::uint64_t byte = byte_of(miss.row);
-            std::byte* to            = out.data() + miss.index * rb;
-            std::size_t copied       = 0;
-            while (copied < rb) {
-                const std::uint64_t at   = byte + copied;
-                const std::uint64_t page = at / kPage;
-                const auto p             = static_cast<std::size_t>(
-                    std::lower_bound(pages.begin(), pages.end(), page) - pages.begin());
-                const std::size_t within = static_cast<std::size_t>(at % kPage);
-                const std::size_t take   = std::min<std::size_t>(rb - copied, kPage - within);
-                std::memcpy(to + copied, buffer + p * kPage + within, take);
-                copied += take;
+            for (std::size_t p = 0; p < layout.planes.size(); ++p) {
+                const TableRowsPlane& plane = layout.planes[p];
+                copy_out(buffer,
+                         plane.offset + static_cast<std::uint64_t>(miss.row) * plane.row_bytes,
+                         plane.row_bytes, planes[p] + miss.index * plane.row_bytes);
             }
         }
-        for (const Miss& miss : misses) { put(miss.row, out.data() + miss.index * rb); }
-    }
-
-    [[nodiscard]] std::uint64_t byte_of(std::int32_t row) const {
-        return layout.offset + static_cast<std::uint64_t>(row) * layout.row_bytes;
+        for (const Miss& miss : misses) { put(miss.row, planes, miss.index); }
     }
 };
 
@@ -353,8 +386,9 @@ TableRowReader::TableRowReader(TableRowsLayout layout, std::uint64_t cache_rows,
 
 TableRowReader::~TableRowReader() = default;
 
-void TableRowReader::gather(std::span<const std::int32_t> rows, std::span<std::byte> out) {
-    impl_->gather(rows, out);
+void TableRowReader::gather(std::span<const std::int32_t> rows,
+                            std::span<std::byte* const> planes) {
+    impl_->gather(rows, planes);
 }
 
 const TableRowsLayout& TableRowReader::layout() const noexcept { return impl_->layout; }

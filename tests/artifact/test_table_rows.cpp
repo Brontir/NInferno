@@ -1,9 +1,10 @@
 // A table's rows read from its file through the row cache (artifact/table_rows.h). A file holds a
-// table of 72-byte rows (an IQ4_NL engram row) at an unaligned offset, each byte a function of its
-// row and column; gather() must return every asked row's bytes whatever the cache holds: rows that
-// straddle a page, a row asked twice in one call, a cache much smaller than the rows (eviction),
-// none at all, one I/O thread or many. Its hits are counted; a row outside the table and a layout
-// past the file's end are refused. No GPU.
+// table in two planes as NInferno stores an IQ4_NL engram table (64 code bytes and 8 scale bytes a
+// row, each plane at an unaligned offset), each byte a function of its plane, row and column;
+// gather() must return every asked row's bytes whatever the cache holds: rows that straddle a page,
+// a row asked twice in one call, a cache much smaller than the rows (eviction), none at all, one
+// I/O thread or many. Its hits are counted; a row outside the table and a layout past the file's
+// end are refused. No GPU.
 
 #include "artifact/table_rows.h"
 
@@ -32,22 +33,25 @@ void require(bool condition, const std::string& what) {
     }
 }
 
-constexpr std::uint64_t kOffset   = 1000; // not page-aligned: some rows straddle pages
-constexpr std::uint64_t kRows     = 50000;
-constexpr std::uint32_t kRowBytes = 72;
+constexpr std::uint64_t kRows = 50000;
+// Not page-aligned: some rows straddle pages.
+constexpr std::uint64_t kOffset[2]   = {1000, 1000 + kRows * 64 + 555};
+constexpr std::uint32_t kRowBytes[2] = {64, 8};
 
-std::byte value(std::uint64_t row, std::uint32_t column) {
-    return static_cast<std::byte>((row * 31 + column * 7 + (row >> 8)) & 0xff);
+std::byte value(int plane, std::uint64_t row, std::uint32_t column) {
+    return static_cast<std::byte>((row * 31 + column * 7 + (row >> 8) + plane * 101) & 0xff);
 }
 
 fs::path write_table() {
     const fs::path path =
         fs::temp_directory_path() /
         ("ninferno_table_rows_" + std::to_string(std::random_device{}()) + ".bin");
-    std::vector<char> bytes(kOffset + kRows * kRowBytes + 123, 0x5a); // a tail after the table
-    for (std::uint64_t r = 0; r < kRows; ++r) {
-        for (std::uint32_t c = 0; c < kRowBytes; ++c) {
-            bytes[kOffset + r * kRowBytes + c] = static_cast<char>(value(r, c));
+    std::vector<char> bytes(kOffset[1] + kRows * kRowBytes[1] + 123, 0x5a); // a tail after it
+    for (int p = 0; p < 2; ++p) {
+        for (std::uint64_t r = 0; r < kRows; ++r) {
+            for (std::uint32_t c = 0; c < kRowBytes[p]; ++c) {
+                bytes[kOffset[p] + r * kRowBytes[p] + c] = static_cast<char>(value(p, r, c));
+            }
         }
     }
     std::ofstream(path, std::ios::binary)
@@ -55,20 +59,28 @@ fs::path write_table() {
     return path;
 }
 
-bool rows_match(const std::vector<std::int32_t>& rows, const std::vector<std::byte>& out) {
+struct Planes {
+    std::vector<std::byte> codes, scales;
+};
+
+bool rows_match(const std::vector<std::int32_t>& rows, const Planes& out) {
     for (std::size_t i = 0; i < rows.size(); ++i) {
-        for (std::uint32_t c = 0; c < kRowBytes; ++c) {
-            if (out[i * kRowBytes + c] != value(static_cast<std::uint64_t>(rows[i]), c)) {
-                return false;
-            }
+        const auto row = static_cast<std::uint64_t>(rows[i]);
+        for (std::uint32_t c = 0; c < kRowBytes[0]; ++c) {
+            if (out.codes[i * kRowBytes[0] + c] != value(0, row, c)) { return false; }
+        }
+        for (std::uint32_t c = 0; c < kRowBytes[1]; ++c) {
+            if (out.scales[i * kRowBytes[1] + c] != value(1, row, c)) { return false; }
         }
     }
     return true;
 }
 
-std::vector<std::byte> gather(TableRowReader& reader, const std::vector<std::int32_t>& rows) {
-    std::vector<std::byte> out(rows.size() * kRowBytes);
-    reader.gather(rows, out);
+Planes gather(TableRowReader& reader, const std::vector<std::int32_t>& rows) {
+    Planes out{std::vector<std::byte>(rows.size() * kRowBytes[0]),
+               std::vector<std::byte>(rows.size() * kRowBytes[1])};
+    std::byte* const planes[2] = {out.codes.data(), out.scales.data()};
+    reader.gather(rows, planes);
     return out;
 }
 
@@ -117,7 +129,8 @@ int main() {
             require(after.cache_hits - before.cache_hits == rows.size() &&
                         after.page_reads == before.page_reads,
                     "a repeated call is served from the cache" + arm);
-            require(reader.cache_bytes() == 4096ULL * kRowBytes, "the cache's bytes" + arm);
+            require(reader.cache_bytes() == 4096ULL * (kRowBytes[0] + kRowBytes[1]),
+                    "the cache's bytes" + arm);
         }
         // A cache far smaller than the rows: eviction never returns a wrong row.
         {
@@ -141,16 +154,20 @@ int main() {
         TableRowReader reader(layout, 16, 2);
         bool threw = false;
         try {
-            std::vector<std::byte> out(kRowBytes);
+            std::vector<std::byte> codes(kRowBytes[0]), scales(kRowBytes[1]);
+            std::byte* const planes[2] = {codes.data(), scales.data()};
             const std::vector<std::int32_t> rows{static_cast<std::int32_t>(kRows)};
-            reader.gather(rows, out);
+            reader.gather(rows, planes);
         } catch (const std::out_of_range&) { threw = true; }
         require(threw, "a row past the table is refused");
     }
     {
         bool threw = false;
         try {
-            TableRowReader reader(TableRowsLayout{path, kOffset, kRows + 10, kRowBytes}, 0, 1);
+            TableRowReader reader(
+                TableRowsLayout{
+                    path, kRows + 10, {{kOffset[0], kRowBytes[0]}, {kOffset[1], kRowBytes[1]}}},
+                0, 1);
         } catch (const std::invalid_argument&) { threw = true; }
         require(threw, "a layout past the file's end is refused");
     }

@@ -10,7 +10,7 @@
 // 83 % at 10 %; the rest are n-grams seen for the first time), and its rows are the hot ones
 // whatever the text: CLOCK replacement keeps rows read again.
 //
-// gather() fills one destination buffer with the asked rows in order (row i at i * row_bytes).
+// gather() fills one destination buffer a plane with the asked rows in order.
 // Misses of one call are read in parallel by a fixed pool of I/O threads (an NVMe drive needs a
 // queue of reads to reach its rate); a page holding several asked rows is read once. One caller at
 // a time: the engine's scheduler thread calls it before each launch whose rows it gathers.
@@ -20,14 +20,21 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <vector>
 
 namespace ninferno::artifact {
 
+// A row is stored in one or more planes (a quantized table keeps its codes and its scales apart):
+// plane p holds row r's bytes at planes[p].offset + r * planes[p].row_bytes.
+struct TableRowsPlane {
+    std::uint64_t offset    = 0; // byte offset of row 0's bytes in the file
+    std::uint32_t row_bytes = 0; // at most one page (4096)
+};
+
 struct TableRowsLayout {
     std::filesystem::path path;
-    std::uint64_t offset    = 0; // byte offset of row 0 in the file
-    std::uint64_t rows      = 0;
-    std::uint32_t row_bytes = 0; // at most one page (4096)
+    std::uint64_t rows = 0;
+    std::vector<TableRowsPlane> planes;
 };
 
 struct TableRowsStats {
@@ -47,9 +54,10 @@ public:
     TableRowReader(const TableRowReader&)            = delete;
     TableRowReader& operator=(const TableRowReader&) = delete;
 
-    // Row rows[i]'s bytes to out[i * row_bytes, +row_bytes) for every i. A row outside the table
-    // throws (nothing the hash produces is), as does a failed read.
-    void gather(std::span<const std::int32_t> rows, std::span<std::byte> out);
+    // Row rows[i]'s bytes of plane p to planes[p] + i * layout().planes[p].row_bytes, for every i
+    // and p (each destination holds rows.size() rows of its plane). A row outside the table throws
+    // (nothing the hash produces is), as does a failed read.
+    void gather(std::span<const std::int32_t> rows, std::span<std::byte* const> planes);
 
     [[nodiscard]] const TableRowsLayout& layout() const noexcept;
     [[nodiscard]] std::uint64_t cache_capacity() const noexcept;
