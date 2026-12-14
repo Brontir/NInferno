@@ -188,8 +188,8 @@ int probability_case(std::int32_t physical_rows, std::int32_t valid_rows, std::i
     cuda_synchronize();
     const auto got   = from_device<float>(first.data(), static_cast<std::size_t>(tokens));
     const auto again = from_device<float>(second.data(), static_cast<std::size_t>(tokens));
-    const std::string label = "argmax_probability rows=" + std::to_string(physical_rows) +
-                              " T=" + std::to_string(tokens);
+    const std::string label =
+        "argmax_probability rows=" + std::to_string(physical_rows) + " T=" + std::to_string(tokens);
     int failures = 0;
     for (std::int32_t t = 0; t < tokens; ++t) {
         const double e = expected[static_cast<std::size_t>(t)];
