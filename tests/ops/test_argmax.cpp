@@ -3,6 +3,7 @@
 #include <algorithm>
 #include "ops/op_tester.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -150,6 +151,59 @@ int nan_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
     return failures;
 }
 
+// argmax_probability: 1 / sum exp(l - l[id]) in FP64 within FP32's few-ulp sums (relative 1e-4),
+// the same bits on a second run, NaN rows as -inf; ids from argmax over random-ish logits with a
+// clear winner, a near tie and a flat row.
+int probability_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t tokens) {
+    auto logits = make_logits(physical_rows, tokens, valid_rows);
+    if (tokens > 2) {
+        // Column 2: a few NaNs, which count as no term.
+        for (int v = 5; v < 9; ++v) {
+            logits[2 * static_cast<std::size_t>(physical_rows) + v] = 0x7fc0u;
+        }
+    }
+    const auto ids = argmax_oracle(logits, physical_rows, tokens, valid_rows);
+    std::vector<double> expected(static_cast<std::size_t>(tokens));
+    for (std::int32_t t = 0; t < tokens; ++t) {
+        const std::size_t base = static_cast<std::size_t>(t) * physical_rows;
+        const double top       = bf16_to_f32(logits[base + ids[static_cast<std::size_t>(t)]]);
+        double sum             = 0;
+        for (std::int32_t v = 0; v < valid_rows; ++v) {
+            const double l = bf16_to_f32(logits[base + v]);
+            if (l == l) { sum += std::exp(l - top); }
+        }
+        expected[static_cast<std::size_t>(t)] = 1.0 / sum;
+    }
+    GuardedDeviceBuffer device_logits(logits.size() * sizeof(std::uint16_t));
+    device_logits.copy_from_host(logits.data(), logits.size() * sizeof(std::uint16_t));
+    auto device_ids = to_device_i32(ids);
+    GuardedDeviceBuffer first(static_cast<std::size_t>(tokens) * sizeof(float));
+    GuardedDeviceBuffer second(static_cast<std::size_t>(tokens) * sizeof(float));
+    Tensor logits_tensor(device_logits.data(), DType::BF16, {physical_rows, tokens});
+    Tensor ids_tensor(device_ids.p, DType::I32, {tokens});
+    Tensor first_tensor(first.data(), DType::FP32, {tokens});
+    Tensor second_tensor(second.data(), DType::FP32, {tokens});
+    ops::argmax_probability(logits_tensor, ids_tensor, first_tensor, valid_rows, nullptr);
+    ops::argmax_probability(logits_tensor, ids_tensor, second_tensor, valid_rows, nullptr);
+    cuda_synchronize();
+    const auto got   = from_device<float>(first.data(), static_cast<std::size_t>(tokens));
+    const auto again = from_device<float>(second.data(), static_cast<std::size_t>(tokens));
+    const std::string label = "argmax_probability rows=" + std::to_string(physical_rows) +
+                              " T=" + std::to_string(tokens);
+    int failures = 0;
+    for (std::int32_t t = 0; t < tokens; ++t) {
+        const double e = expected[static_cast<std::size_t>(t)];
+        const double g = got[static_cast<std::size_t>(t)];
+        if (!(std::abs(g - e) <= 1e-4 * e + 1e-30)) {
+            std::cout << "FAIL " << label << " column " << t << ": " << g << " vs " << e << "\n";
+            ++failures;
+        }
+    }
+    failures += verify_exact((label + " deterministic").c_str(), again, got);
+    failures += first.verify_guards((label + " output").c_str());
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -178,6 +232,9 @@ int main() {
     failures += nan_case(248320, 248077, 2);
     failures += nan_case(248320, 248077, 64);
     failures += nan_case(200, 200, 3);
+    failures += probability_case(248320, 248077, 4);
+    failures += probability_case(131072, 131072, 8);
+    failures += probability_case(200, 200, 3);
     std::cout << (failures ? "FAIL" : "OK") << " argmax\n";
     return failures ? 1 : 0;
 }
