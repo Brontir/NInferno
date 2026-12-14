@@ -761,10 +761,6 @@ public:
     // points at it), and the n-gram contexts of a launch's columns it stages them from.
     std::unique_ptr<execution::Qwen4EngramStage> engram_stage;
     std::vector<std::int32_t> engram_contexts;
-    // Stages the engram rows of a launch whose row `row` (of part.size) feeds `fed` (its anchor,
-    // then its drafts; `width` columns a row, column j + width * row) after its ledger.
-    void stage_engram(const LaunchRows& part, std::uint32_t width,
-                      const std::function<std::int32_t(std::size_t row, std::uint32_t j)>& fed);
     std::unique_ptr<qwen3_5::HostStatePool> host_state_images;
     std::unique_ptr<StateImageStore> state_store;
     std::optional<GdnReplayRecords> replay_records;
@@ -1429,6 +1425,10 @@ private:
     void launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks, std::uint32_t bound,
                     bool masks_first);
     void launch_dflash(const LaunchRows& part, runtime::MaskedUnit& masks, std::uint32_t bound);
+    // Stages the engram rows of a launch whose row `row` (of part.size) feeds `fed` (its anchor,
+    // then its drafts; `width` columns a row, column j + width * row) after its ledger.
+    void stage_engram(const LaunchRows& part, std::uint32_t width,
+                      const std::function<std::int32_t(std::size_t row, std::uint32_t j)>& fed);
     // The load bound of a decode step of `rows` rows: the drafts a row verifies at most (0: plain
     // decode; no bound: the largest value).
     [[nodiscard]] std::uint32_t load_bound(std::size_t rows) const noexcept;
