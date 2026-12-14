@@ -160,9 +160,9 @@ keys plus `linear_output_gate`, `hc_count`, `hc_low_rank`, `index_n_heads`, `ind
 - **N-gram predecessors**: two tokens a slot in the execution's own device buffer, rewritten from
   the host tokens at every prefill chunk end (no StateImage plane).
 - **Engram table**: in pinned host memory mapped into the Device (TablePlacement::MappedHost;
-  materializer.cpp's pinned host mapping): 16 rows a token read over PCIe cost nothing measurable
-  against the Device placement, whose bytes go to the KV instead. The Device holds it under
-  `--host-table device`. A host that cannot pin the table now (PlanDeviceFacts::host_pin_limit, core
+  materializer.cpp's pinned host mapping): 16 rows a token read over PCIe cost 0.3 % of decode
+  and 1.2 % of prefill against the Device placement (RTX 5090, UD-IQ3_XXS), whose bytes go to
+  the KV instead. The Device holds it under `--host-table device`. A host that cannot pin the table now (PlanDeviceFacts::host_pin_limit, core
   pinned_host_limit) keeps it on the Device under Auto wherever any rung fits there, a survival
   rung or a short context included; else, and under a forced `host`, the plan is refused
   (`refused_code` host_ram_short, #1373). `--plan --no-load --json` prints
