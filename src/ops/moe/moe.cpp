@@ -1485,6 +1485,7 @@ void trace_route(const MoeWeights& w, const Workspace& ws, std::int32_t t, std::
         std::int32_t layer = 0, t = 0, a = 0;
         bool pending = false;
     };
+
     static std::mutex mutex;
     static std::vector<const void*> layers;
     static std::vector<Slot> ring;
