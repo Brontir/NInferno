@@ -42,6 +42,13 @@ foreach(op IN LISTS ninferno_op_tests)
     LIBRARIES ninferno_ops)
 endforeach()
 
+# --host-table disk: the engram rows staged from the table's file equal the fused embed over the
+# whole table (models/qwen3_5/execution/qwen4_engram.h).
+ninferno_add_op_test(ninferno_qwen4_engram_stage_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_qwen4_engram_stage.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_ops)
+target_include_directories(ninferno_qwen4_engram_stage_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+
 # Four runs of one executable (test_moe.cpp --part): the random formats in three shares and the
 # shipped layers, plans and refusals took 125 s in one process on the RTX 5090; the runs are
 # independent, so ctest -j spreads them. ninferno_moe_test keeps its name for the layers.
