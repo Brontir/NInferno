@@ -177,6 +177,13 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                 *q4->ple_file, *q4->ple_file_geometry, q4->ple_hash, max_columns, cache_rows,
                 kEngramIoThreads);
             qwen4_state->engram = engram_stage.get();
+            std::fprintf(stderr,
+                         "[engram] the table is read from %s a call at a time: %llu of its "
+                         "%llu rows cached in RAM (%.2f GiB), %u columns staged at most\n",
+                         q4->ple_file->path.string().c_str(),
+                         static_cast<unsigned long long>(cache_rows),
+                         static_cast<unsigned long long>(q4->ple_file->rows),
+                         double(engram_stage->cache_bytes()) / double(1ULL << 30), max_columns);
         }
     }
     // Host StateImages and Host KV are pinned: refuse, with the numbers, before pinning more than

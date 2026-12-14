@@ -2,6 +2,7 @@
 
 #include "core/device.h" // CUDA_CHECK
 
+#include <cstdio>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -120,6 +121,19 @@ void Qwen4EngramStage::stage(std::span<const std::int32_t> contexts, std::int32_
     reader_.gather(std::span<const std::int32_t>(rows_host_.data(),
                                                  std::size_t(heads_) * std::size_t(columns)),
                    planes);
+    // Every 4096 calls: what the row cache served and what the disk cost (stderr; this
+    // placement's only report).
+    if (++calls_ % 4096 == 0) {
+        const artifact::TableRowsStats s = reader_.stats();
+        std::fprintf(stderr,
+                     "[engram] %llu calls: %llu rows, %.1f %% from the RAM cache; %llu pages "
+                     "(%.1f MiB) read from the disk in %.2f s\n",
+                     static_cast<unsigned long long>(calls_),
+                     static_cast<unsigned long long>(s.requests),
+                     s.requests ? 100.0 * double(s.cache_hits) / double(s.requests) : 0.0,
+                     static_cast<unsigned long long>(s.page_reads),
+                     double(s.read_bytes) / double(1 << 20), s.read_seconds);
+    }
 }
 
 void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int table) {

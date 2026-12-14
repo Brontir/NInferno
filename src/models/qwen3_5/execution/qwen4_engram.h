@@ -102,6 +102,7 @@ private:
     Weight table_;
     Tensor row_index_;
     std::vector<std::int32_t> rows_host_;
+    std::uint64_t calls_ = 0;
 };
 
 } // namespace ninferno::models::qwen3_5::execution
