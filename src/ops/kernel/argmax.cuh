@@ -144,8 +144,7 @@ __launch_bounds__(kArgmaxProbabilityBlock) __global__
     const std::int64_t base = static_cast<std::int64_t>(t) * physical_rows;
     const float top         = __bfloat162float(logits[base + ids[t]]);
     float sum               = 0.0F;
-    for (std::int32_t v = static_cast<std::int32_t>(threadIdx.x); v < valid_rows;
-         v += blockDim.x) {
+    for (std::int32_t v = static_cast<std::int32_t>(threadIdx.x); v < valid_rows; v += blockDim.x) {
         const float value = __bfloat162float(logits[base + v]);
         if (value == value) { sum += __expf(value - top); }
     }

@@ -62,10 +62,9 @@ void argmax_probability_launch(const Tensor& logits, const Tensor& ids, Tensor& 
     const std::int32_t t_count = logits.ne[1];
     if (t_count == 0) { return; }
     argmax_probability_kernel<<<static_cast<unsigned int>(t_count), kArgmaxProbabilityBlock, 0,
-                                stream>>>(static_cast<const __nv_bfloat16*>(logits.data),
-                                          static_cast<const std::int32_t*>(ids.data),
-                                          static_cast<float*>(probability.data), valid_rows,
-                                          logits.ne[0]);
+                                stream>>>(
+        static_cast<const __nv_bfloat16*>(logits.data), static_cast<const std::int32_t*>(ids.data),
+        static_cast<float*>(probability.data), valid_rows, logits.ne[0]);
     CUDA_CHECK(cudaGetLastError());
 }
 

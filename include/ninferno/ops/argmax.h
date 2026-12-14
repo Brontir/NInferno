@@ -23,7 +23,8 @@ void argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows, cudaStre
 /**
  * The softmax probability of a chosen row per column (a drafter's confidence in its draft):
  *
- *   probability[t] = 1 / sum_{0 <= v < valid_rows} exp(float(logits[v,t]) - float(logits[ids[t],t]))
+ *   probability[t] = 1 / sum_{0 <= v < valid_rows} exp(float(logits[v,t]) -
+ * float(logits[ids[t],t]))
  *
  * `logits` is contiguous BF16 [physical_rows,T], `ids` contiguous I32 [T] with 0 <= ids[t] <
  * valid_rows (argmax's out), `probability` contiguous FP32 [T]. A NaN logit counts as -inf (no
