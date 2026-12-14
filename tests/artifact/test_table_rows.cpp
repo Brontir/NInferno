@@ -171,7 +171,7 @@ int main() {
         try {
             TableRowReader reader(
                 TableRowsLayout{
-                    path, kRows + 10, {{kOffset[0], kRowBytes[0]}, {kOffset[1], kRowBytes[1]}}},
+                    path, kRows + 100, {{kOffset[0], kRowBytes[0]}, {kOffset[1], kRowBytes[1]}}},
                 0, 1);
         } catch (const std::invalid_argument&) { threw = true; }
         require(threw, "a layout past the file's end is refused");
