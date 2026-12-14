@@ -57,6 +57,18 @@ void argmax_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
                                tiled_block_for(physical_rows, valid_rows, t_count), stream);
 }
 
+void argmax_probability_launch(const Tensor& logits, const Tensor& ids, Tensor& probability,
+                               std::int32_t valid_rows, cudaStream_t stream) {
+    const std::int32_t t_count = logits.ne[1];
+    if (t_count == 0) { return; }
+    argmax_probability_kernel<<<static_cast<unsigned int>(t_count), kArgmaxProbabilityBlock, 0,
+                                stream>>>(static_cast<const __nv_bfloat16*>(logits.data),
+                                          static_cast<const std::int32_t*>(ids.data),
+                                          static_cast<float*>(probability.data), valid_rows,
+                                          logits.ne[0]);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 namespace {
 
 void argmax_tiled_atomic_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,

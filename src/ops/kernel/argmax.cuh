@@ -132,4 +132,31 @@ __launch_bounds__(kArgmaxBlock) __global__
     }
 }
 
+// One CTA a column: its threads sum exp(l - l[id]) over a strided slice in a fixed order, then a
+// fixed tree over the CTA (deterministic). The chosen row's own term is exp(0) = 1.
+inline constexpr int kArgmaxProbabilityBlock = 1024;
+
+__launch_bounds__(kArgmaxProbabilityBlock) __global__
+    void argmax_probability_kernel(const __nv_bfloat16* logits, const std::int32_t* ids,
+                                   float* probability, std::int32_t valid_rows,
+                                   std::int32_t physical_rows) {
+    const std::int32_t t    = static_cast<std::int32_t>(blockIdx.x);
+    const std::int64_t base = static_cast<std::int64_t>(t) * physical_rows;
+    const float top         = __bfloat162float(logits[base + ids[t]]);
+    float sum               = 0.0F;
+    for (std::int32_t v = static_cast<std::int32_t>(threadIdx.x); v < valid_rows;
+         v += blockDim.x) {
+        const float value = __bfloat162float(logits[base + v]);
+        if (value == value) { sum += __expf(value - top); }
+    }
+    __shared__ float sums[kArgmaxProbabilityBlock];
+    sums[threadIdx.x] = sum;
+    __syncthreads();
+    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.x < stride) { sums[threadIdx.x] += sums[threadIdx.x + stride]; }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) { probability[t] = sums[0] > 0.0F ? 1.0F / sums[0] : 0.0F; }
+}
+
 } // namespace ninferno::ops
