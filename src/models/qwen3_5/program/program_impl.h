@@ -24,10 +24,12 @@
 #include "models/qwen3_5/program/planning/resource_projection.h"
 #include "models/qwen3_5/program/planning/prefill_exact.h"
 #include "models/qwen3_5/execution/text.h"
+#include "models/qwen3_5/execution/qwen4_engram.h"
 #include "models/qwen3_5/execution/vision.h"
 #include "models/qwen3_5/program/vision_prefill.h"
 
 #include <cstdlib>
+#include <functional>
 #include <string_view>
 #include <algorithm>
 #include <cstdint>
@@ -381,6 +383,13 @@ struct DecodeGraphFamily {
 // One speculative launch window: a draft depth whose speculative graphs are captured at start,
 // with the round frame, replay records and replay fold laid out at its width (narrowed views of
 // the engine's window-sized storage).
+// --host-table disk (Qwen4EngramStage): the RAM row cache's share of the engram table's rows (on
+// code, English and Russian text 75 % of the reads at 1 %, 80 % at 3 %, 83 % at 10 %: the rest
+// are n-grams seen for the first time; 3 % of Qwen4's 160M rows is ~0.35 GB), and the reads a
+// call keeps in flight (an NVMe drive's queue).
+inline constexpr std::uint64_t kEngramCachePercent = 3;
+inline constexpr std::uint32_t kEngramIoThreads    = 16;
+
 struct LaunchWindow {
     std::uint32_t drafts    = 0;
     // MTP: the depth its drafter proposes for the next round. drafts, except in the copy window
@@ -748,6 +757,14 @@ public:
     // empty for other models.
     std::unique_ptr<execution::Qwen4RuntimeState> qwen4_state =
         std::make_unique<execution::Qwen4RuntimeState>();
+    // --host-table disk: the engram rows the host stages before every call (qwen4_state->engram
+    // points at it), and the n-gram contexts of a launch's columns it stages them from.
+    std::unique_ptr<execution::Qwen4EngramStage> engram_stage;
+    std::vector<std::int32_t> engram_contexts;
+    // Stages the engram rows of a launch whose row `row` (of part.size) feeds `fed` (its anchor,
+    // then its drafts; `width` columns a row, column j + width * row) after its ledger.
+    void stage_engram(const LaunchRows& part, std::uint32_t width,
+                      const std::function<std::int32_t(std::size_t row, std::uint32_t j)>& fed);
     std::unique_ptr<qwen3_5::HostStatePool> host_state_images;
     std::unique_ptr<StateImageStore> state_store;
     std::optional<GdnReplayRecords> replay_records;

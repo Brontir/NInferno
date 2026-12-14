@@ -7,6 +7,7 @@
 #include "models/qwen3_5/execution/mtp.h"
 #include "models/qwen3_5/execution/workspace.h"
 #include "models/qwen3_5/execution/qwen4.h"
+#include "models/qwen3_5/execution/qwen4_engram.h"
 
 #include "core/nvtx.h"
 #include "models/common/layer_dump.h"
@@ -1624,7 +1625,7 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
     // The whole slot (convolution and aux row) moves; the working tails and token history are the
     // round's (loaded from the source by the verify call).
     qwen4_ple_move_slots(q4_state(), source, destination, batch, s);
-    if (parameters_.qwen4->ple_table) {
+    if (parameters_.qwen4->ple_layer >= 0) {
         Tensor parents = work_.alloc(DType::I32, {width, batch});
         qwen4_fill_chain_parents(parents, s);
         ops::Qwen4PleConvState conv;
@@ -1665,7 +1666,16 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
     auto scope          = work_.scope();
     const auto gathered = static_cast<std::int32_t>(config_.qwen4->ple->gathered_width());
     Tensor emb          = work_.alloc(DType::BF16, {gathered, T});
-    ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s);
+    if (Qwen4EngramStage* stage = q4_state_ != nullptr ? q4_state_->engram : nullptr) {
+        // The rows the host staged for this call's columns (Qwen4EngramStage::stage), copied in
+        // and gathered by index; a capture records no event (the host waits for the round).
+        cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+        CUDA_CHECK(cudaStreamIsCapturing(s, &capture));
+        stage->copy(T, s, q4_engram_buffer_, capture == cudaStreamCaptureStatusNone);
+        ops::qwen4_ple_gather(stage->rows(T), stage->table(), q.ple_table_scale, emb, s);
+    } else {
+        ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s);
+    }
     dump(emb, T, "ple_emb", s);
     const auto hc = dimension(config_.qwen4->hc.residual_width(config_.hidden_size));
     const auto h  = dimension(config_.hidden_size);
@@ -2037,6 +2047,11 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 }
                 Tensor context = work_.alloc(DType::I32, {ngram * len});
                 copy_from_host(ple_context_host.data(), context, s);
+                if (Qwen4EngramStage* stage = q4_state_ != nullptr ? q4_state_->engram : nullptr) {
+                    // Alternate pinned tables: this chunk's rows while the last one's copy runs.
+                    q4_engram_buffer_ ^= 1;
+                    stage->stage(ple_context_host, len, q4_engram_buffer_);
+                }
                 auto& q4state = q4_state();
                 if (q4state.conv_history.data == nullptr) {
                     throw std::logic_error("Qwen4 PLE state is not bound to this program");

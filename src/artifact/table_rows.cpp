@@ -1,7 +1,9 @@
 #include "artifact/table_rows.h"
 
+#include "artifact/binder.h"
 #include "artifact/file_io.h"
 #include "artifact/framing.h"
+#include "artifact/reader.h"
 #include "core/sys.h"
 
 #include <algorithm>
@@ -379,6 +381,44 @@ struct TableRowReader::Impl {
         for (const Miss& miss : misses) { put(miss.row, planes, miss.index); }
     }
 };
+
+TableRowsLayout table_rows_layout(const Reader& reader, const ParameterReference& reference) {
+    const auto& parts = reference.binding.parts;
+    if (parts.size() != 1 || parts[0].begin != 0) {
+        throw ArtifactError(reference.name + ": a file-resident table must be one whole object");
+    }
+    const ObjectHandle handle = parts[0].object;
+    const WeightGeometry& g   = reader.geometry(handle);
+    if (g.shape.size() != 2 || parts[0].end != g.elements) {
+        throw ArtifactError(reference.name + ": a file-resident table must be one whole matrix");
+    }
+
+    struct Plane {
+        std::uint64_t offset, row_bytes;
+    };
+
+    std::vector<Plane> planes{{0, g.code_bytes_per_row}};
+    if (g.high_bytes_per_row != 0) { planes.push_back({g.high_offset, g.high_bytes_per_row}); }
+    if (g.scale_bytes_per_row != 0) { planes.push_back({g.scale_offset, g.scale_bytes_per_row}); }
+    const std::uint64_t base = object_offset(reader.directory().object(handle));
+    TableRowsLayout out;
+    out.rows = g.shape[0];
+    std::optional<std::size_t> file;
+    for (const Plane& plane : planes) {
+        if (plane.row_bytes == 0 || plane.row_bytes > kPage) {
+            throw ArtifactError(reference.name + ": a table row's plane must be 1..4096 bytes");
+        }
+        const auto segments = reader.segments(base + plane.offset, out.rows * plane.row_bytes);
+        if (segments.size() != 1 || (file && *file != segments[0].file_index)) {
+            throw ArtifactError(reference.name + ": the table spans more than one file");
+        }
+        file = segments[0].file_index;
+        out.planes.push_back(
+            {segments[0].file_offset, static_cast<std::uint32_t>(plane.row_bytes)});
+    }
+    out.path = reader.file_path(*file);
+    return out;
+}
 
 TableRowReader::TableRowReader(TableRowsLayout layout, std::uint64_t cache_rows,
                                std::uint32_t io_threads)

@@ -14,6 +14,8 @@
 
 namespace ninferno::models::qwen3_5::execution {
 
+class Qwen4EngramStage; // qwen4_engram.h
+
 // The per-sequence state, by linear-state slot, in the StateImage pool's history plane (FP32
 // [S*H, conv_rows + 1, slots]: StateImages, snapshots and slot copies carry all of it): the PLE
 // convolution history (its first conv_rows rows) and the aux row, which keeps the n-gram token
@@ -50,6 +52,9 @@ struct Qwen4RuntimeState {
     Tensor round_ple_inputs;
     Tensor round_committed;
     DeviceBuffer round_storage;
+    // --host-table disk: the engram table's rows the host stages before every call
+    // (ProgramImpl::engram_stage); null where the table is in Device or pinned memory.
+    Qwen4EngramStage* engram = nullptr;
 };
 
 // The verify round's raw-key store as [128, columns, layers] (Qwen4RuntimeState::round_index_keys).

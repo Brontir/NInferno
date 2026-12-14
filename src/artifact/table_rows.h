@@ -24,6 +24,9 @@
 
 namespace ninferno::artifact {
 
+class Reader;
+struct ParameterReference;
+
 // A row is stored in one or more planes (a quantized table keeps its codes and its scales apart):
 // plane p holds row r's bytes at planes[p].offset + r * planes[p].row_bytes.
 struct TableRowsPlane {
@@ -44,6 +47,13 @@ struct TableRowsStats {
     std::uint64_t read_bytes = 0;
     double read_seconds      = 0; // wall time gather() spent waiting for its reads
 };
+
+// A file-resident table's rows as they lie in the artifact (Residency::File): one whole object of
+// [rows, columns], each of its planes (codes, then high bits and scales where the format has them;
+// core/weight_view.h's WeightGeometry) within one file of the artifact. Throws naming what does
+// not hold (a table split over two files is refused: read it from pinned memory instead).
+[[nodiscard]] TableRowsLayout table_rows_layout(const Reader& reader,
+                                                const ParameterReference& reference);
 
 class TableRowReader {
 public:

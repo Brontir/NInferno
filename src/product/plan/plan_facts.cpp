@@ -2260,6 +2260,7 @@ HostTablePlacement plan_host_table(const EngineOptions& options) {
         const runtime::DryRunPlan plan = runtime::dry_run_plan(facts.model, device, options);
         if (plan.host_table_placement == "device") { return HostTablePlacement::Device; }
         if (plan.host_table_placement == "host") { return HostTablePlacement::Host; }
+        if (plan.host_table_placement == "disk") { return HostTablePlacement::Disk; }
     } catch (const std::exception&) {} // the loader's own default
     return HostTablePlacement::Auto;
 }

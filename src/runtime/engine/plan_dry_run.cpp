@@ -860,41 +860,40 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
     }
     // The host table lives in pinned host memory the Device reads in place: a lookup table of
     // 16 rows a token (~1.2 KB a decode round) is no use of Device memory, which goes to the KV
-    // instead. The Device holds it only when asked (--host-table device; the engine loads it so),
-    // or under Auto when the host cannot pin it now (#1373) and some rung fits there, a survival
-    // one or a short context included.
+    // instead. Where the host cannot pin it now (#1373) it stays in the artifact's file, its rows
+    // read a call at a time through a RAM row cache (Disk; the Device holds only the staged rows
+    // of the widest call, kDiskTableStagingBytes). The Device holds it only when asked
+    // (--host-table device; the engine loads it so).
     const HostTablePlacement forced          = options.host_table;
     const std::optional<std::uint64_t> limit = device.host_pin_limit;
     const bool ram_short                     = limit.has_value() && model.host_table_bytes > *limit;
-    if (forced == HostTablePlacement::Device || (forced == HostTablePlacement::Auto && ram_short)) {
-        DryRunPlan on_device           = dry_run_plan_placed(model, device, options);
+    if (forced == HostTablePlacement::Device) {
+        DryRunPlan on_device           = dry_run_plan_placed(model, device, std::move(options));
         on_device.host_table_placement = "device";
         on_device.host_pin_limit       = limit;
-        if (forced == HostTablePlacement::Device) { return on_device; }
-        if (on_device.chosen() != nullptr) {
-            on_device.host_ram_short   = true;
-            on_device.host_table_bytes = model.host_table_bytes;
-            return on_device;
-        }
+        return on_device;
     }
-    PlanModelFacts on_host = model;
-    on_host.weight_bytes -= model.host_table_bytes;
-    DryRunPlan out           = dry_run_plan_placed(on_host, device, std::move(options));
-    out.host_table_placement = "host";
+    const bool disk =
+        forced == HostTablePlacement::Disk || (forced == HostTablePlacement::Auto && ram_short);
+    PlanModelFacts off_device = model;
+    off_device.weight_bytes -= model.host_table_bytes;
+    if (disk) { off_device.weight_bytes += kDiskTableStagingBytes; }
+    DryRunPlan out           = dry_run_plan_placed(off_device, device, std::move(options));
+    out.host_table_placement = disk ? "disk" : "host";
     out.host_table_bytes     = model.host_table_bytes;
     out.host_pin_limit       = limit;
     // Refused only where the table's RAM is what stops it: a plan that does not fit the card
-    // even with the table on the host keeps its own reason (the card is the limit).
-    out.host_ram_short = ram_short;
-    if (ram_short && out.fits) {
+    // even with the table off it keeps its own reason (the card is the limit).
+    out.host_ram_short = ram_short && !disk;
+    if (out.host_ram_short && out.fits) {
         out.fits         = false;
         out.refused_code = "host_ram_short";
         out.fits_instead.clear(); // priced with the table on the host, which cannot pin it
         out.reason = "the model's host table (" + gib_text(model.host_table_bytes) +
                      ") is read from pinned system RAM, and this machine can pin " +
-                     gib_text(*limit) + " now: close programs to free RAM" +
-                     (forced == HostTablePlacement::Host ? ", or pass --host-table device"
-                                                         : ", or use a card with more memory");
+                     gib_text(*limit) +
+                     " now: close programs to free RAM, or pass --host-table disk (its rows read "
+                     "from the disk a call at a time)";
     }
     return out;
 }

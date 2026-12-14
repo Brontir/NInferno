@@ -671,6 +671,11 @@ void set_plan_prefill_route_query(PlanPrefillRouteQuery query);
 
 // ---- The dry run.
 
+// The Device bytes of a host table read from the disk (HostTablePlacement::Disk): the staged rows
+// of the widest call (16 rows of up to 136 bytes for each column of a 4096-token chunk: ~9 MB)
+// and their row index, rounded up.
+inline constexpr std::uint64_t kDiskTableStagingBytes = std::uint64_t(16) << 20;
+
 struct DryRunRung {
     PlanRung rung;
     PlanRungBytes bytes;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "artifact/table_rows.h"
 #include "core/weight_view.h"
 #include "ninferno/ops/linear.h"
 
@@ -37,6 +38,10 @@ struct BoundWeight {
     std::vector<std::string> source_objects;
     WeightView view;
     std::vector<WeightUse> uses;
+    // A table read from the artifact's file on demand (Bindings::file, Residency::File): its rows'
+    // place in the file and its encoding; `view` is then empty.
+    std::optional<artifact::TableRowsLayout> file_rows;
+    std::optional<WeightGeometry> file_geometry;
 };
 
 struct AttentionWeights {

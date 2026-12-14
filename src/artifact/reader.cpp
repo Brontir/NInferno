@@ -197,6 +197,14 @@ std::vector<std::byte> Reader::read_object(ObjectHandle handle) const {
     return read_range(object_offset(object), object_bytes(object));
 }
 
+std::filesystem::path Reader::file_path(std::size_t file_index) const {
+    if (impl_->detached) { throw ArtifactError("a directory without its files has no payload"); }
+    const auto& files = impl_->directory.files;
+    if (file_index >= files.size()) { throw ArtifactError("invalid continuation index"); }
+    if (file_index == 0) { return impl_->entry; }
+    return impl_->entry.parent_path() / *files[file_index].path;
+}
+
 std::size_t Reader::read_direct(std::size_t file_index, std::uint64_t file_offset,
                                 std::span<std::byte> destination) const {
     return impl_->file(file_index).read_direct(file_offset, destination);

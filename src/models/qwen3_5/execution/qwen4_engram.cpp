@@ -1,0 +1,139 @@
+#include "models/qwen3_5/execution/qwen4_engram.h"
+
+#include "core/device.h" // CUDA_CHECK
+
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace ninferno::models::qwen3_5::execution {
+namespace {
+
+constexpr std::uint64_t kTableColumns = ops::kQwen4PleHeadDim; // 128 values a row
+
+std::uint64_t aligned(std::uint64_t value, std::uint64_t to) { return (value + to - 1) / to * to; }
+
+WeightGeometry staging_geometry(const WeightGeometry& table, std::int32_t heads,
+                                std::uint32_t max_columns) {
+    const std::uint64_t rows = std::uint64_t(heads) * max_columns;
+    const std::vector<std::uint64_t> shape{rows, kTableColumns};
+    return weight_geometry(table.format, table.layout, shape, table.divisor_count);
+}
+
+} // namespace
+
+std::uint64_t Qwen4EngramStage::device_bytes(const WeightGeometry& table, std::int32_t heads,
+                                             std::uint32_t max_columns) {
+    const WeightGeometry g = staging_geometry(table, heads, max_columns);
+    return aligned(g.bytes, 256) + std::uint64_t(heads) * max_columns * sizeof(std::int32_t);
+}
+
+Qwen4EngramStage::Qwen4EngramStage(artifact::TableRowsLayout layout, const WeightGeometry& table,
+                                   const ops::Qwen4PleHash& hash, std::uint32_t max_columns,
+                                   std::uint64_t cache_rows, std::uint32_t io_threads)
+    : reader_(std::move(layout), cache_rows, io_threads), hash_(hash), heads_(hash.heads()),
+      max_columns_(max_columns) {
+    if (table.shape.size() != 2 || table.shape[1] != kTableColumns || heads_ <= 0 ||
+        max_columns_ == 0) {
+        throw std::invalid_argument("Qwen4 engram stage: the table must be [rows, 128]");
+    }
+    geometry_ = staging_geometry(table, heads_, max_columns_);
+    // The file's planes in order (codes, high bits, scales) are the staging geometry's.
+    planes_.push_back({0, static_cast<std::uint32_t>(geometry_.code_bytes_per_row)});
+    if (geometry_.high_bytes_per_row != 0) {
+        planes_.push_back(
+            {geometry_.high_offset, static_cast<std::uint32_t>(geometry_.high_bytes_per_row)});
+    }
+    if (geometry_.scale_bytes_per_row != 0) {
+        planes_.push_back(
+            {geometry_.scale_offset, static_cast<std::uint32_t>(geometry_.scale_bytes_per_row)});
+    }
+    const auto& file_planes = reader_.layout().planes;
+    if (file_planes.size() != planes_.size()) {
+        throw std::invalid_argument(
+            "Qwen4 engram stage: the file's planes differ from the table's");
+    }
+    for (std::size_t p = 0; p < planes_.size(); ++p) {
+        if (file_planes[p].row_bytes != planes_[p].row_bytes) {
+            throw std::invalid_argument(
+                "Qwen4 engram stage: a plane's row differs from the table's");
+        }
+    }
+    const std::uint64_t index_offset = aligned(geometry_.bytes, 256);
+    const std::uint64_t index_count  = std::uint64_t(heads_) * max_columns_;
+    device_ = DeviceBuffer(index_offset + index_count * sizeof(std::int32_t));
+    std::vector<std::int32_t> identity(index_count);
+    std::iota(identity.begin(), identity.end(), 0);
+    device_.copy_from_host(identity.data(), identity.size() * sizeof(std::int32_t), index_offset);
+    row_index_ = Tensor(static_cast<unsigned char*>(device_.p) + index_offset, DType::I32,
+                        {static_cast<std::int32_t>(index_count)});
+    for (int b = 0; b < 2; ++b) {
+        CUDA_CHECK(cudaHostAlloc(&pinned_[b], geometry_.bytes, cudaHostAllocDefault));
+        CUDA_CHECK(cudaEventCreateWithFlags(&copied_[b], cudaEventDisableTiming));
+    }
+    parent_ = WeightParent{geometry_, static_cast<const std::byte*>(device_.p), 0.0F};
+    WeightView view;
+    view.shape = geometry_.shape;
+    view.parts.push_back({&parent_, 0, geometry_.elements});
+    table_ = native_weight(view);
+    rows_host_.resize(index_count);
+}
+
+Qwen4EngramStage::~Qwen4EngramStage() {
+    for (int b = 0; b < 2; ++b) {
+        if (copied_[b] != nullptr) { (void)cudaEventDestroy(copied_[b]); }
+        if (pinned_[b] != nullptr) { (void)cudaFreeHost(pinned_[b]); }
+    }
+}
+
+void Qwen4EngramStage::stage(std::span<const std::int32_t> contexts, std::int32_t columns,
+                             int buffer) {
+    if (columns < 0 || static_cast<std::uint32_t>(columns) > max_columns_ ||
+        contexts.size() < static_cast<std::size_t>(columns) * hash_.ngram || buffer < 0 ||
+        buffer > 1) {
+        throw std::invalid_argument("Qwen4 engram stage: " + std::to_string(columns) +
+                                    " columns exceed the stage or their contexts");
+    }
+    if (pending_[buffer]) {
+        CUDA_CHECK(cudaEventSynchronize(copied_[buffer]));
+        pending_[buffer] = false;
+    }
+    for (std::int32_t j = 0; j < columns; ++j) {
+        ops::qwen4_ple_hash_rows(hash_, contexts.data() + std::size_t(hash_.ngram) * j,
+                                 rows_host_.data() + std::size_t(heads_) * j);
+    }
+    std::vector<std::byte*> planes;
+    planes.reserve(planes_.size());
+    for (const Plane& plane : planes_) {
+        planes.push_back(static_cast<std::byte*>(pinned_[buffer]) + plane.offset);
+    }
+    reader_.gather(std::span<const std::int32_t>(rows_host_.data(),
+                                                 std::size_t(heads_) * std::size_t(columns)),
+                   planes);
+}
+
+void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int buffer, bool record) {
+    if (columns <= 0 || static_cast<std::uint32_t>(columns) > max_columns_ || buffer < 0 ||
+        buffer > 1) {
+        throw std::invalid_argument("Qwen4 engram stage: copy of " + std::to_string(columns) +
+                                    " columns");
+    }
+    const std::uint64_t rows = std::uint64_t(heads_) * std::uint64_t(columns);
+    for (const Plane& plane : planes_) {
+        CUDA_CHECK(
+            cudaMemcpyAsync(static_cast<unsigned char*>(device_.p) + plane.offset,
+                            static_cast<const unsigned char*>(pinned_[buffer]) + plane.offset,
+                            rows * plane.row_bytes, cudaMemcpyHostToDevice, stream));
+    }
+    if (record) {
+        CUDA_CHECK(cudaEventRecord(copied_[buffer], stream));
+        pending_[buffer] = true;
+    }
+}
+
+Tensor Qwen4EngramStage::rows(std::int32_t columns) const {
+    return row_index_.slice(0, 0, heads_ * columns).view({heads_, columns});
+}
+
+} // namespace ninferno::models::qwen3_5::execution

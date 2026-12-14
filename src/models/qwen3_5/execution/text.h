@@ -313,6 +313,9 @@ private:
     bool q4_mtp_ = false; // the mixers run Qwen4's MTP block (its cache, dense)
     // The program's Qwen4 state (ProgramImpl::qwen4_state; bind_qwen4_state), null elsewhere.
     Qwen4RuntimeState* q4_state_ = nullptr;
+    // The pinned table a call's engram rows were staged in (Qwen4EngramStage; prefill chunks
+    // alternate, decode stages in table 0).
+    int q4_engram_buffer_ = 0;
 
     [[nodiscard]] Qwen4RuntimeState& q4_state() const {
         if (q4_state_ == nullptr) {

@@ -472,9 +472,10 @@ struct MaintainerOptions {
 
 // Where a model's host table (Qwen4's engram: 160M rows, 11-22 GB) lives. Auto: the plan decides
 // (ninferno-serve: product::plan_host_table, the dry run's host_table_placement; a bare Engine:
-// Host); Device: in Device memory; Host: in pinned host memory mapped into the Device (or, where
-// the host cannot pin it, gathered on the host a step).
-enum class HostTablePlacement : std::uint8_t { Auto, Device, Host };
+// Host); Device: in Device memory; Host: in pinned host memory mapped into the Device; Disk: in
+// the artifact's file, the rows a call needs read before it through a RAM row cache
+// (models/qwen3_5/execution/qwen4_engram.h; MTP or plain decode only).
+enum class HostTablePlacement : std::uint8_t { Auto, Device, Host, Disk };
 
 struct PlanSummary;
 
