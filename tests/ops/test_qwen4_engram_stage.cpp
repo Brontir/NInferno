@@ -116,8 +116,28 @@ int stage_case(QType qtype, std::uint32_t seed) {
                 fused(std::size_t(columns) * 2048 * 2);
             Tensor tstaged(staged.p, DType::BF16, {2048, columns});
             Tensor tfused(fused.p, DType::BF16, {2048, columns});
-            stage.copy(columns, nullptr, which);
-            ops::qwen4_ple_gather(stage.rows(columns), stage.table(), scale, tstaged, nullptr);
+            if (prefill) {
+                stage.copy(columns, nullptr, which);
+                ops::qwen4_ple_gather(stage.rows(columns), stage.table(), scale, tstaged, nullptr);
+            } else {
+                // As a decode graph runs it: the copy (its host node and its event's external
+                // record node) and the gather captured, then replayed; the next decode staging
+                // waits for that event.
+                cudaStream_t stream  = nullptr;
+                cudaGraph_t graph    = nullptr;
+                cudaGraphExec_t exec = nullptr;
+                CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+                CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+                stage.copy(columns, stream, which);
+                ops::qwen4_ple_gather(stage.rows(columns), stage.table(), scale, tstaged, stream);
+                CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
+                CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
+                CUDA_CHECK(cudaGraphLaunch(exec, stream));
+                CUDA_CHECK(cudaStreamSynchronize(stream));
+                CUDA_CHECK(cudaGraphExecDestroy(exec));
+                CUDA_CHECK(cudaGraphDestroy(graph));
+                CUDA_CHECK(cudaStreamDestroy(stream));
+            }
             ops::Qwen4PleTokens tk;
             tk.context = static_cast<const std::int32_t*>(dctx.p);
             ops::qwen4_ple_embed(hash, tk, columns, whole, scale, tfused, nullptr);
