@@ -1,0 +1,115 @@
+#pragma once
+
+// Adaptive draft depth: each request verifies the number of drafts that pays most on its own text.
+//
+// A profile picks one depth per card from a corpus, but the depth that pays depends on the text:
+// Qwen4-35B-A3B MTP on an RTX 5090 (14.12) decoded short chats fastest at 3 drafts (536 tok/s; 4:
+// 498) and a summary of a 21K-token prompt at 4 (648 tok/s against 562 at 3, +15 %). A request
+// therefore keeps the evidence of its own rounds and, before each round, takes the depth whose
+// expected tokens per round over the round's price is highest:
+//
+//     value(k) = E(k) / R(k),   E(k) = 1 + sum_{i=1..k} prod_{j<i} p_j
+//
+// R(k) the round's price at k drafts in plain decode steps (the profile's priced rounds on this
+// card, Profile::round_price_one: deterministic, never a timing, so the same requests decode alike
+// on every run); p_j the request's conditional survival of draft j (accepted given drafts 0..j-1
+// were), estimated from its rounds with an exponential decay (recent text weighs most) and a Beta
+// prior: p_j = (accepts_j + m * q_j) / (attempts_j + m), q_0 the prior mean and q_j for a deeper
+// draft min(q, p_{j-1}) (a draft is seldom likelier than the one before it; an untested depth
+// inherits the evidence above it). A round of extent e that accepted a drafts tested positions
+// 0..min(a, e-1) and accepted 0..a-1 (ninfer's controller keeps the same counts, decay 0.92 and a
+// Beta(2.4, 1) prior). The current depth stays unless another beats it by switch_margin, so the
+// depth does not flap between near-equal values; a deeper depth than the drafts at hand costs one
+// round of the wider verify with fewer drafts (the drafter then drafts at the new depth).
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace ninferno::spec {
+
+inline constexpr std::size_t kAdaptiveDepthPositions = 16;
+
+struct AdaptiveDepthPolicy {
+    double decay         = 0.92; // a round's weight against the one after it
+    double prior_mean    = 0.7;  // q: the first draft's survival before any round
+    double prior_mass    = 3.4;  // m: the prior's weight in rounds
+    double switch_margin = 0.02; // another depth's value must exceed the current one's by this
+};
+
+class DraftDepthEvidence {
+public:
+    // A verified round: `extent` drafts verified, `accepted` of them accepted (<= extent).
+    void observe(std::uint32_t extent, std::uint32_t accepted,
+                 const AdaptiveDepthPolicy& policy) noexcept {
+        const auto decay = static_cast<float>(policy.decay);
+        for (std::size_t j = 0; j < kAdaptiveDepthPositions; ++j) {
+            attempts_[j] *= decay;
+            accepts_[j] *= decay;
+        }
+        const std::uint32_t tested =
+            std::min<std::uint32_t>({extent, accepted + 1, kAdaptiveDepthPositions});
+        for (std::uint32_t j = 0; j < tested; ++j) {
+            attempts_[j] += 1.0F;
+            accepts_[j] += j < accepted ? 1.0F : 0.0F;
+        }
+    }
+
+    // E(k): the tokens a round of k drafts is expected to emit (the target's own one included).
+    [[nodiscard]] double expected_tokens(std::uint32_t k,
+                                         const AdaptiveDepthPolicy& policy) const noexcept {
+        double tokens   = 1.0;
+        double survival = 1.0;
+        double prior    = policy.prior_mean;
+        const auto n    = std::min<std::size_t>(k, kAdaptiveDepthPositions);
+        for (std::size_t j = 0; j < n; ++j) {
+            const double p =
+                (accepts_[j] + policy.prior_mass * prior) / (attempts_[j] + policy.prior_mass);
+            survival *= p;
+            tokens += survival;
+            prior = std::min(policy.prior_mean, p);
+        }
+        return tokens;
+    }
+
+    void reset() noexcept {
+        attempts_.fill(0.0F);
+        accepts_.fill(0.0F);
+    }
+
+private:
+    std::array<float, kAdaptiveDepthPositions> attempts_{};
+    std::array<float, kAdaptiveDepthPositions> accepts_{};
+};
+
+// The depth of the next round among `depths` (ascending, each >= 1, a captured launch window):
+// the one of the highest E(k) / prices[k], `current` kept unless that beats it by switch_margin.
+// prices[k]: a round's price at k drafts in plain decode steps (index 0 unused); a depth without a
+// positive price is not a candidate. `current` 0 or not a candidate: the best outright. Returns 0
+// when no depth is a candidate.
+[[nodiscard]] inline std::uint32_t choose_depth(const DraftDepthEvidence& evidence,
+                                                std::span<const double> prices,
+                                                std::span<const std::uint32_t> depths,
+                                                std::uint32_t current,
+                                                const AdaptiveDepthPolicy& policy) noexcept {
+    const auto value = [&](std::uint32_t k) -> double {
+        if (k == 0 || k >= prices.size() || !(prices[k] > 0)) { return -1.0; }
+        return evidence.expected_tokens(k, policy) / prices[k];
+    };
+    std::uint32_t best = 0;
+    double best_value  = -1.0;
+    for (const std::uint32_t k : depths) {
+        if (const double v = value(k); v > best_value) {
+            best       = k;
+            best_value = v;
+        }
+    }
+    const double kept =
+        std::find(depths.begin(), depths.end(), current) != depths.end() ? value(current) : -1.0;
+    if (kept > 0 && best_value <= kept * (1.0 + policy.switch_margin)) { return current; }
+    return best;
+}
+
+} // namespace ninferno::spec

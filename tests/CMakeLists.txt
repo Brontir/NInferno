@@ -55,6 +55,13 @@ ninferno_add_test(ninferno_spec_round_cost_test LABELS host
   LIBRARIES ninferno_spec)
 set_tests_properties(ninferno_spec_round_cost_test PROPERTIES LABELS host)
 
+# Adaptive draft depth (spec/adaptive_depth.h): a simulated drafter's rounds settle on the depth
+# its true tokens per round over the round's price ranks best, follow a change of text, do not flap
+# between near-equal depths. No GPU.
+ninferno_add_test(ninferno_spec_adaptive_depth_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_adaptive_depth.cpp"
+  LIBRARIES ninferno_spec)
+
 # The speculation price against the stands' sweeps (#1471): R_1, the joint verify at every count,
 # the depth pick and what the load table runs at each count, on
 # tests/fixtures/spec_load/joint_exam.json (tools/fits/round_cost/joint_exam.py). No GPU.
