@@ -858,27 +858,20 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& devi
     if (model.host_table_bytes == 0 || model.host_table_bytes > model.weight_bytes) {
         return dry_run_plan_placed(model, device, std::move(options));
     }
-    // The host table on the Device where the plan then still serves a useful context
-    // (kHostTableUsefulContext, or the model's own ceiling when shorter) on a rung that is not a
-    // survival one; else in pinned host memory, the Device's bytes going to the KV.
-    // A forced placement (--host-table device|host) is the one planned: the engine loads it so.
-    // A host that cannot pin the table now (#1373: the engine refuses such a start) keeps it on the
-    // Device under Auto wherever any rung fits there, a survival one or a short context included.
+    // The host table lives in pinned host memory the Device reads in place: a lookup table of
+    // 16 rows a token (~1.2 KB a decode round) is no use of Device memory, which goes to the KV
+    // instead. The Device holds it only when asked (--host-table device; the engine loads it so),
+    // or under Auto when the host cannot pin it now (#1373) and some rung fits there, a survival
+    // one or a short context included.
     const HostTablePlacement forced          = options.host_table;
     const std::optional<std::uint64_t> limit = device.host_pin_limit;
     const bool ram_short                     = limit.has_value() && model.host_table_bytes > *limit;
-    if (forced != HostTablePlacement::Host) {
+    if (forced == HostTablePlacement::Device || (forced == HostTablePlacement::Auto && ram_short)) {
         DryRunPlan on_device           = dry_run_plan_placed(model, device, options);
         on_device.host_table_placement = "device";
         on_device.host_pin_limit       = limit;
-        const DryRunRung* chosen       = on_device.chosen();
-        if (forced == HostTablePlacement::Device ||
-            (chosen != nullptr && !chosen->rung.survival &&
-             chosen->rung.max_context >=
-                 std::min(kHostTableUsefulContext, on_device.axes.context_ceiling))) {
-            return on_device;
-        }
-        if (ram_short && chosen != nullptr) {
+        if (forced == HostTablePlacement::Device) { return on_device; }
+        if (on_device.chosen() != nullptr) {
             on_device.host_ram_short   = true;
             on_device.host_table_bytes = model.host_table_bytes;
             return on_device;

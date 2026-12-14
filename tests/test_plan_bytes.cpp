@@ -1510,7 +1510,7 @@ void test_dry_run_basis() {
 // The advice is the start's: the asked concurrency only when an axis was pinned, then each lower
 // one that fits longer, until one fits the ceiling.
 // A forced --host-table placement is the one the dry run plans (the engine loads it so); Auto
-// keeps the table on the Device while that still serves a useful context.
+// places the table on the host, however much room the Device has.
 void test_dry_run_forced_host_table() {
     rt::PlanDeviceFacts device;
     device.name               = "RTX 5070 Ti";
@@ -1522,8 +1522,8 @@ void test_dry_run_forced_host_table() {
     device.free_bytes         = facts.weight_bytes + static_cast<std::uint64_t>(5.0 * kGiB);
     EngineOptions o =
         pr::launch_options({.max_context = 0, .max_concurrency = 1, .spec = "none"}).options;
-    check(rt::dry_run_plan(facts, device, o).host_table_placement == "device",
-          "auto keeps the table on the Device with room to spare");
+    check(rt::dry_run_plan(facts, device, o).host_table_placement == "host",
+          "auto places the table on the host even with room to spare on the Device");
     o.host_table = HostTablePlacement::Host;
     check(rt::dry_run_plan(facts, device, o).host_table_placement == "host",
           "a forced host table is planned on the host");
@@ -1533,7 +1533,7 @@ void test_dry_run_forced_host_table() {
           "a forced device table is planned on the Device even where auto would not");
     o.host_table = HostTablePlacement::Auto;
     check(rt::dry_run_plan(facts, device, o).host_table_placement == "host",
-          "auto moves the table to the host when the Device is short");
+          "auto places the table on the host when the Device is short");
 }
 
 // A host that cannot pin the table now (#1373): Auto keeps it on the Device where a rung fits

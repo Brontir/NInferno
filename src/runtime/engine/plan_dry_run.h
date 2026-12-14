@@ -671,12 +671,6 @@ void set_plan_prefill_route_query(PlanPrefillRouteQuery query);
 
 // ---- The dry run.
 
-// The context a plan keeps the host table on the Device for: below it (or below the model's own
-// ceiling, when shorter) the table moves to pinned host memory and the KV takes its place. A
-// gathered row read over PCIe costs ~1.2 KB a decode round; 32K tokens is the shortest context the
-// product's agent and RAG requests run at.
-inline constexpr std::uint32_t kHostTableUsefulContext = 32768;
-
 struct DryRunRung {
     PlanRung rung;
     PlanRungBytes bytes;
@@ -700,10 +694,9 @@ struct DryRunPlan {
     // drafter's, the vision encoder's under --vision.
     std::uint64_t weight_bytes       = 0;
     std::uint64_t free_after_weights = 0;
-    // The model's host table (PlanModelFacts::host_table_bytes): "device" where the Device holds
-    // it beside the weights and a useful context (plan_host_table_on_device), "host" (pinned,
-    // read through its device mapping; not in weight_bytes, its bytes in host_table_bytes)
-    // otherwise; "" without one.
+    // The model's host table (PlanModelFacts::host_table_bytes): "host" (pinned, read through its
+    // device mapping; not in weight_bytes, its bytes in host_table_bytes), "device" only under
+    // --host-table device or where the host cannot pin it (host_ram_short); "" without one.
     std::string host_table_placement;
     std::uint64_t host_table_bytes = 0;
     // The host could not pin the table now (PlanDeviceFacts::host_pin_limit, #1373): under Auto
