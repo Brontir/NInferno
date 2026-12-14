@@ -12,15 +12,17 @@
 // * j of the staged table is column j's head h. The copy is graph-capturable (fixed addresses); a
 // verify round's graph copies its columns' rows, which the host staged before the launch.
 //
-// Three pinned tables. Decode stages into table 0 on the calling thread after the host waited for
-// the round before, and its graphs copy out of table 0 alone (a graph's copy has a fixed source).
-// Prefill chunks alternate tables 1 and 2, read on the stage's own thread: a chunk's rows are read
-// while the chunk before it computes, and its copy waits for them in the stream (a host function),
-// so the disk's time hides behind the GPU's (RTX 3090, a 21K-token prompt: read in line, 2.2 s of
-// reads cost 31 % of the prefill). Each prefill copy records an event the next staging into that
-// table waits for; a prefill staged between a round's launch and its end never touches the round's
-// rows. The Device table is one: every call copies its rows in on the one stream before it gathers
-// them. The row cache is one: the two threads take turns.
+// Three pinned tables. Decode stages into table 0 after the host waited for the round before, and
+// its graphs copy out of table 0 alone (a graph's copy has a fixed source): the read runs on the
+// stage's own thread while the round's layers before the engram's compute, and the graph's copy
+// waits for it in a host node (RTX 3090, read before the launch: decode -3.6 % against the RAM
+// placement). Prefill chunks alternate tables 1 and 2, read on the stage's own thread: a chunk's
+// rows are read while the chunk before it computes, and its copy waits for them in the stream (a
+// host function), so the disk's time hides behind the GPU's (RTX 3090, a 21K-token prompt: read in
+// line, 2.2 s of reads cost 31 % of the prefill). Each prefill copy records an event the next
+// staging into that table waits for; a prefill staged between a round's launch and its end never
+// touches the round's rows. The Device table is one: every call copies its rows in on the one
+// stream before it gathers them. The row cache is one: the two threads take turns.
 
 #include "artifact/table_rows.h"
 #include "core/arena.h"
@@ -56,9 +58,9 @@ public:
     Qwen4EngramStage& operator=(const Qwen4EngramStage&) = delete;
 
     // Host: the rows of `columns` columns, contexts[ngram * j + s] column j's token s positions
-    // back (s = 0 its own; any negative: none), into the decode table (0) before it returns, or
-    // into the next prefill table (1 or 2, prefill_table() after it) on the stage's thread once
-    // the last copy out of it ended. A prefill read that failed throws from the next call.
+    // back (s = 0 its own; any negative: none), on the stage's thread: into the decode table (0)
+    // ahead of any queued read, or into the next prefill table (1 or 2, prefill_table() after it)
+    // once the last copy out of it ended. A read that failed throws from the next call.
     void stage_decode(std::span<const std::int32_t> contexts, std::int32_t columns);
     void stage_prefill(std::span<const std::int32_t> contexts, std::int32_t columns);
     // Reads the rows of `columns` contexts into the RAM row cache on the stage's thread, after the
@@ -69,8 +71,9 @@ public:
     [[nodiscard]] int prefill_table() const noexcept { return prefill_table_; }
 
     // Device, on `stream`: pinned table `table`'s first `columns` columns of rows into the Device
-    // table; a prefill table's copy first waits for its rows (a host function in the stream) and
-    // records its event after (never inside a graph: prefill runs eager).
+    // table, after a host function that waits for its rows (in a decode graph, a host node: the
+    // round's first layer runs while the rows are read); a prefill table's copy records its event
+    // after (never inside a graph: prefill runs eager).
     void copy(std::int32_t columns, cudaStream_t stream, int table);
 
     // The Device table (rows max_columns x heads) and the row index of column j's head h,

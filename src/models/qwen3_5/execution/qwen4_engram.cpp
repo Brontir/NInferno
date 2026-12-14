@@ -118,7 +118,19 @@ void Qwen4EngramStage::stage_decode(std::span<const std::int32_t> contexts, std:
         throw std::invalid_argument("Qwen4 engram stage: " + std::to_string(columns) +
                                     " columns exceed the stage or their contexts");
     }
-    gather_into(contexts.data(), columns, 0);
+    // On the stage's thread, ahead of any prefetch: the round's layers before the engram's run
+    // while it reads (the copy waits for it in the stream). The table's last copy has ended: the
+    // host read that round's results before it staged this one.
+    std::unique_lock<std::mutex> lock(job_mutex_);
+    job_cv_.wait(lock, [&] { return jobs_[0].done; });
+    Job& job = jobs_[0];
+    job.contexts.assign(contexts.begin(), contexts.begin() + std::ptrdiff_t(columns) * hash_.ngram);
+    job.columns = columns;
+    job.done    = false;
+    job.error   = nullptr;
+    queue_.push_front({0, false, {}, 0});
+    lock.unlock();
+    job_cv_.notify_all();
 }
 
 void Qwen4EngramStage::stage_prefill(std::span<const std::int32_t> contexts, std::int32_t columns) {
@@ -262,7 +274,8 @@ void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int table
                                     " columns from table " + std::to_string(table));
     }
     const auto t = static_cast<std::size_t>(table);
-    if (t != 0) { CUDA_CHECK(cudaLaunchHostFunc(stream, &wait_for_rows, &waits_[t])); }
+    // A host function (a host node in a decode graph) that returns once the table's rows are in.
+    CUDA_CHECK(cudaLaunchHostFunc(stream, &wait_for_rows, &waits_[t]));
     const std::uint64_t rows = std::uint64_t(heads_) * std::uint64_t(columns);
     for (const Plane& plane : planes_) {
         CUDA_CHECK(cudaMemcpyAsync(static_cast<unsigned char*>(device_.p) + plane.offset,
