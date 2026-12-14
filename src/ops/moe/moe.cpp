@@ -1460,41 +1460,80 @@ SharedBranch& shared_branch() {
 // kernel, which the test compares it with in one process (read at every call).
 bool fused_combine_enabled() { return g_fused_combine.load(std::memory_order_relaxed); }
 
-// Under NINFERNO_MOE_ROUTE_TRACE=<file>: every eager call's selected experts appended as
-// "L<layer> T<tokens> <id> ...", token-major (top_k ids a token), the layer numbered by the order
-// its router first routes (one model: the trunk's MoE layers, then the MTP block's). The trace of
-// which experts a decode reads, for sizing a GPU expert cache (offload's step 0). It synchronizes
-// the stream (diagnostics only: run with --no-cuda-graph; a captured call records nothing). A file
-// that cannot be written is reported once on stderr.
+// Under NINFERNO_MOE_ROUTE_TRACE=<file>: every eager call of at most 16 tokens appends its selected
+// experts as "L<layer> T<tokens> <id> ...", token-major (top_k ids a token), the layer numbered by
+// the order its router first routes (one model: the trunk's MoE layers, then the MTP block's). The
+// trace of which experts a decode or a verify reads, for sizing a GPU expert cache and the round
+// price's routed share. The ids go to a pinned ring by an asynchronous copy and an event; a slot is
+// written once its event completed (checked at each call, waited for only when the ring is full),
+// so the stream is never synchronized (an MTP warm-up's mask handshake keeps its timing). Run with
+// --no-cuda-graph: a captured call records nothing. A file that cannot be written is reported once.
 void trace_route(const MoeWeights& w, const Workspace& ws, std::int32_t t, std::int32_t a,
                  cudaStream_t stream) {
     static const char* path = std::getenv("NINFERNO_MOE_ROUTE_TRACE");
-    if (path == nullptr || *path == 0) return;
+    if (path == nullptr || *path == 0 || t > 16) return;
     cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
     if (cudaStreamIsCapturing(stream, &capture) != cudaSuccess ||
         capture != cudaStreamCaptureStatusNone) {
         return;
     }
+    constexpr int kSlots = 4096, kMaxIds = 16 * 8 * 4;
+
+    struct Slot {
+        int* ids           = nullptr;
+        cudaEvent_t event  = nullptr;
+        std::int32_t layer = 0, t = 0, a = 0;
+        bool pending = false;
+    };
     static std::mutex mutex;
     static std::vector<const void*> layers;
+    static std::vector<Slot> ring;
+    static std::size_t head = 0, tail = 0; // tail: the oldest pending slot
+    static std::ofstream out;
     static bool warned = false;
-    std::vector<int> ids(static_cast<std::size_t>(a));
-    CUDA_CHECK(cudaMemcpyAsync(ids.data(), ws.ids.data, sizeof(int) * ids.size(),
-                               cudaMemcpyDeviceToHost, stream));
-    CUDA_CHECK(cudaStreamSynchronize(stream));
     const std::lock_guard<std::mutex> lock(mutex);
-    const void* key = w.router.payload;
-    auto at         = std::find(layers.begin(), layers.end(), key);
-    if (at == layers.end()) at = layers.insert(layers.end(), key);
-    std::ofstream out(path, std::ios::app);
+    if (a > kMaxIds) return;
+    if (ring.empty()) {
+        ring.resize(kSlots);
+        for (Slot& slot : ring) {
+            CUDA_CHECK(cudaMallocHost(&slot.ids, sizeof(int) * kMaxIds));
+            CUDA_CHECK(cudaEventCreateWithFlags(&slot.event, cudaEventDisableTiming));
+        }
+        out.open(path, std::ios::app);
+    }
     if (!out) {
         if (!warned) std::fprintf(stderr, "moe: cannot write the route trace to %s\n", path);
         warned = true;
         return;
     }
-    out << 'L' << (at - layers.begin()) << " T" << t;
-    for (const int id : ids) out << ' ' << id;
-    out << '\n';
+    auto write = [&](Slot& slot) {
+        out << 'L' << slot.layer << " T" << slot.t;
+        for (int i = 0; i < slot.a; ++i) out << ' ' << slot.ids[i];
+        out << '\n';
+        slot.pending = false;
+    };
+    // Write what completed, oldest first.
+    while (tail != head && cudaEventQuery(ring[tail % kSlots].event) == cudaSuccess) {
+        write(ring[tail % kSlots]);
+        ++tail;
+    }
+    if (head - tail == kSlots) { // full: wait for the oldest
+        CUDA_CHECK(cudaEventSynchronize(ring[tail % kSlots].event));
+        write(ring[tail % kSlots]);
+        ++tail;
+    }
+    const void* key = w.router.payload;
+    auto at         = std::find(layers.begin(), layers.end(), key);
+    if (at == layers.end()) at = layers.insert(layers.end(), key);
+    Slot& slot   = ring[head % kSlots];
+    slot.layer   = static_cast<std::int32_t>(at - layers.begin());
+    slot.t       = t;
+    slot.a       = a;
+    slot.pending = true;
+    CUDA_CHECK(cudaMemcpyAsync(slot.ids, ws.ids.data, sizeof(int) * std::size_t(a),
+                               cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaEventRecord(slot.event, stream));
+    ++head;
 }
 
 // Whether an R8 down stage of this layer can combine in its epilogue: not with a shared expert (its
