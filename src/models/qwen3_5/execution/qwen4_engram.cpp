@@ -81,49 +81,120 @@ Qwen4EngramStage::Qwen4EngramStage(artifact::TableRowsLayout layout, const Weigh
     view.shape = geometry_.shape;
     view.parts.push_back({&parent_, 0, geometry_.elements});
     table_ = native_weight(view);
-    rows_host_.resize(index_count);
+    for (std::size_t t = 0; t < rows_host_.size(); ++t) {
+        rows_host_[t].resize(index_count);
+        waits_[t] = {this, t};
+    }
+    worker_ = std::thread([this] { run_worker(); });
 }
 
 Qwen4EngramStage::~Qwen4EngramStage() {
+    {
+        const std::lock_guard<std::mutex> lock(job_mutex_);
+        stop_ = true;
+    }
+    job_cv_.notify_all();
+    if (worker_.joinable()) { worker_.join(); }
     for (std::size_t b = 0; b < pinned_.size(); ++b) {
         if (copied_[b] != nullptr) { (void)cudaEventDestroy(copied_[b]); }
         if (pinned_[b] != nullptr) { (void)cudaFreeHost(pinned_[b]); }
     }
 }
 
+void Qwen4EngramStage::rethrow_failure() {
+    std::exception_ptr failure;
+    {
+        const std::lock_guard<std::mutex> lock(job_mutex_);
+        failure = std::exchange(failure_, nullptr);
+    }
+    if (failure) { std::rethrow_exception(failure); }
+}
+
 void Qwen4EngramStage::stage_decode(std::span<const std::int32_t> contexts, std::int32_t columns) {
-    stage(contexts, columns, 0);
-}
-
-void Qwen4EngramStage::stage_prefill(std::span<const std::int32_t> contexts, std::int32_t columns) {
-    prefill_table_ = prefill_table_ == 1 ? 2 : 1;
-    stage(contexts, columns, prefill_table_);
-}
-
-void Qwen4EngramStage::stage(std::span<const std::int32_t> contexts, std::int32_t columns,
-                             int table) {
+    rethrow_failure();
     if (columns < 0 || static_cast<std::uint32_t>(columns) > max_columns_ ||
         contexts.size() < static_cast<std::size_t>(columns) * hash_.ngram) {
         throw std::invalid_argument("Qwen4 engram stage: " + std::to_string(columns) +
                                     " columns exceed the stage or their contexts");
     }
-    const auto t = static_cast<std::size_t>(table);
+    gather_into(contexts.data(), columns, 0);
+}
+
+void Qwen4EngramStage::stage_prefill(std::span<const std::int32_t> contexts, std::int32_t columns) {
+    rethrow_failure();
+    if (columns < 0 || static_cast<std::uint32_t>(columns) > max_columns_ ||
+        contexts.size() < static_cast<std::size_t>(columns) * hash_.ngram) {
+        throw std::invalid_argument("Qwen4 engram stage: " + std::to_string(columns) +
+                                    " columns exceed the stage or their contexts");
+    }
+    prefill_table_ = prefill_table_ == 1 ? 2 : 1;
+    const auto t   = static_cast<std::size_t>(prefill_table_);
+    // The table's last copy out (its rows read by then), and its job (one staged, never copied).
     if (pending_[t]) {
         CUDA_CHECK(cudaEventSynchronize(copied_[t]));
         pending_[t] = false;
     }
+    std::unique_lock<std::mutex> lock(job_mutex_);
+    job_cv_.wait(lock, [&] { return jobs_[t].done; });
+    Job& job = jobs_[t];
+    job.contexts.assign(contexts.begin(), contexts.begin() + std::ptrdiff_t(columns) * hash_.ngram);
+    job.columns = columns;
+    job.done    = false;
+    job.error   = nullptr;
+    queue_.push_back(t);
+    lock.unlock();
+    job_cv_.notify_all();
+}
+
+void Qwen4EngramStage::run_worker() {
+    for (;;) {
+        std::size_t t = 0;
+        {
+            std::unique_lock<std::mutex> lock(job_mutex_);
+            job_cv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
+            if (queue_.empty()) { return; } // stopping, nothing left
+            t = queue_.front();
+            queue_.pop_front();
+        }
+        std::exception_ptr error;
+        try {
+            gather_into(jobs_[t].contexts.data(), jobs_[t].columns, t);
+        } catch (...) { error = std::current_exception(); }
+        {
+            const std::lock_guard<std::mutex> lock(job_mutex_);
+            jobs_[t].done  = true;
+            jobs_[t].error = error;
+        }
+        job_cv_.notify_all();
+    }
+}
+
+void CUDART_CB Qwen4EngramStage::wait_for_rows(void* wait) {
+    const auto& w = *static_cast<const Wait*>(wait);
+    std::unique_lock<std::mutex> lock(w.stage->job_mutex_);
+    w.stage->job_cv_.wait(lock, [&] { return w.stage->jobs_[w.table].done; });
+    // A failed read leaves the table's old rows: the chunk is lost, and the next call throws.
+    if (w.stage->jobs_[w.table].error && !w.stage->failure_) {
+        w.stage->failure_ = w.stage->jobs_[w.table].error;
+    }
+}
+
+void Qwen4EngramStage::gather_into(const std::int32_t* contexts, std::int32_t columns,
+                                   std::size_t table) {
+    const std::lock_guard<std::mutex> lock(reader_mutex_);
+    std::vector<std::int32_t>& rows = rows_host_[table];
     for (std::int32_t j = 0; j < columns; ++j) {
-        ops::qwen4_ple_hash_rows(hash_, contexts.data() + std::size_t(hash_.ngram) * j,
-                                 rows_host_.data() + std::size_t(heads_) * j);
+        ops::qwen4_ple_hash_rows(hash_, contexts + std::size_t(hash_.ngram) * j,
+                                 rows.data() + std::size_t(heads_) * j);
     }
     std::vector<std::byte*> planes;
     planes.reserve(planes_.size());
     for (const Plane& plane : planes_) {
-        planes.push_back(static_cast<std::byte*>(pinned_[t]) + plane.offset);
+        planes.push_back(static_cast<std::byte*>(pinned_[table]) + plane.offset);
     }
-    reader_.gather(std::span<const std::int32_t>(rows_host_.data(),
-                                                 std::size_t(heads_) * std::size_t(columns)),
-                   planes);
+    reader_.gather(
+        std::span<const std::int32_t>(rows.data(), std::size_t(heads_) * std::size_t(columns)),
+        planes);
     // Every 4096 calls: what the row cache served and what the disk cost (stderr; this
     // placement's only report).
     if (++calls_ % 4096 == 0) {
@@ -145,7 +216,8 @@ void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int table
         throw std::invalid_argument("Qwen4 engram stage: copy of " + std::to_string(columns) +
                                     " columns from table " + std::to_string(table));
     }
-    const auto t             = static_cast<std::size_t>(table);
+    const auto t = static_cast<std::size_t>(table);
+    if (t != 0) { CUDA_CHECK(cudaLaunchHostFunc(stream, &wait_for_rows, &waits_[t])); }
     const std::uint64_t rows = std::uint64_t(heads_) * std::uint64_t(columns);
     for (const Plane& plane : planes_) {
         CUDA_CHECK(cudaMemcpyAsync(static_cast<unsigned char*>(device_.p) + plane.offset,

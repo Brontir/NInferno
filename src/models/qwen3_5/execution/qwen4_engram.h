@@ -12,12 +12,15 @@
 // * j of the staged table is column j's head h. The copy is graph-capturable (fixed addresses); a
 // verify round's graph copies its columns' rows, which the host staged before the launch.
 //
-// Three pinned tables. Decode stages into table 0 after the host waited for the round before, and
-// its graphs copy out of table 0 alone (a graph's copy has a fixed source). Prefill chunks
-// alternate tables 1 and 2: a chunk stages into one while the chunk before it still copies out of
-// the other (each prefill copy records an event the next staging into that table waits for), and a
-// prefill staged between a round's launch and its end never touches the round's rows. The Device
-// table is one: every call copies its rows in on the one stream before it gathers them.
+// Three pinned tables. Decode stages into table 0 on the calling thread after the host waited for
+// the round before, and its graphs copy out of table 0 alone (a graph's copy has a fixed source).
+// Prefill chunks alternate tables 1 and 2, read on the stage's own thread: a chunk's rows are read
+// while the chunk before it computes, and its copy waits for them in the stream (a host function),
+// so the disk's time hides behind the GPU's (RTX 3090, a 21K-token prompt: read in line, 2.2 s of
+// reads cost 31 % of the prefill). Each prefill copy records an event the next staging into that
+// table waits for; a prefill staged between a round's launch and its end never touches the round's
+// rows. The Device table is one: every call copies its rows in on the one stream before it gathers
+// them. The row cache is one: the two threads take turns.
 
 #include "artifact/table_rows.h"
 #include "core/arena.h"
@@ -29,9 +32,14 @@
 #include <cuda_runtime.h>
 
 #include <array>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <thread>
 #include <vector>
 
 namespace ninferno::models::qwen3_5::execution {
@@ -48,15 +56,17 @@ public:
     Qwen4EngramStage& operator=(const Qwen4EngramStage&) = delete;
 
     // Host: the rows of `columns` columns, contexts[ngram * j + s] column j's token s positions
-    // back (s = 0 its own; any negative: none), into the decode table (0), or into the next
-    // prefill table (1 or 2, prefill_table() after it) once the last copy out of it ended.
+    // back (s = 0 its own; any negative: none), into the decode table (0) before it returns, or
+    // into the next prefill table (1 or 2, prefill_table() after it) on the stage's thread once
+    // the last copy out of it ended. A prefill read that failed throws from the next call.
     void stage_decode(std::span<const std::int32_t> contexts, std::int32_t columns);
     void stage_prefill(std::span<const std::int32_t> contexts, std::int32_t columns);
 
     [[nodiscard]] int prefill_table() const noexcept { return prefill_table_; }
 
     // Device, on `stream`: pinned table `table`'s first `columns` columns of rows into the Device
-    // table; a prefill table's copy records its event (never inside a graph: prefill runs eager).
+    // table; a prefill table's copy first waits for its rows (a host function in the stream) and
+    // records its event after (never inside a graph: prefill runs eager).
     void copy(std::int32_t columns, cudaStream_t stream, int table);
 
     // The Device table (rows max_columns x heads) and the row index of column j's head h,
@@ -71,7 +81,10 @@ public:
 
     [[nodiscard]] std::uint32_t max_columns() const noexcept { return max_columns_; }
 
-    [[nodiscard]] artifact::TableRowsStats stats() const noexcept { return reader_.stats(); }
+    [[nodiscard]] artifact::TableRowsStats stats() const {
+        const std::lock_guard<std::mutex> lock(reader_mutex_);
+        return reader_.stats();
+    }
 
     [[nodiscard]] std::uint64_t cache_bytes() const noexcept { return reader_.cache_bytes(); }
 
@@ -92,7 +105,25 @@ private:
     WeightGeometry geometry_; // the staging tables' (max_columns x heads rows)
     std::vector<Plane> planes_;
     DeviceBuffer device_; // the Device table, then the row index
-    void stage(std::span<const std::int32_t> contexts, std::int32_t columns, int table);
+
+    struct Job {
+        std::vector<std::int32_t> contexts;
+        std::int32_t columns = 0;
+        bool done            = true;
+        std::exception_ptr error;
+    };
+
+    struct Wait {
+        Qwen4EngramStage* stage = nullptr;
+        std::size_t table       = 0;
+    };
+
+    // Hashes `columns` contexts to rows and gathers them into pinned table `table` (under
+    // reader_mutex_).
+    void gather_into(const std::int32_t* contexts, std::int32_t columns, std::size_t table);
+    void run_worker();
+    static void CUDART_CB wait_for_rows(void* wait);
+    void rethrow_failure();
 
     std::array<void*, 3> pinned_{};
     std::array<cudaEvent_t, 3> copied_{};
@@ -101,8 +132,17 @@ private:
     WeightParent parent_;
     Weight table_;
     Tensor row_index_;
-    std::vector<std::int32_t> rows_host_;
+    std::array<std::vector<std::int32_t>, 3> rows_host_;
     std::uint64_t calls_ = 0;
+    mutable std::mutex reader_mutex_; // reader_, rows_host_ and calls_
+    std::mutex job_mutex_;            // jobs_, queue_, stop_ and failure_
+    std::condition_variable job_cv_;
+    std::array<Job, 3> jobs_;
+    std::array<Wait, 3> waits_;
+    std::deque<std::size_t> queue_;
+    bool stop_ = false;
+    std::exception_ptr failure_;
+    std::thread worker_; // last: started after every member it reads
 };
 
 } // namespace ninferno::models::qwen3_5::execution

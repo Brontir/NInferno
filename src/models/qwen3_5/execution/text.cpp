@@ -1955,6 +1955,31 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
         const bool is_last = finalize_at_end && (t0 + len == T);
         nvtx::ScopedRange chunk_range(nvtx::Name::PrefillChunk, nvtx::Category::Prefill,
                                       static_cast<std::uint64_t>(len));
+        if (config_.qwen4) {
+            // The n-gram contexts of the chunk's columns from the prompt's tokens (the tokens
+            // before the cache base come from the full prompt). --host-table disk starts reading
+            // their engram rows now, on the stage's thread, while the chunk before still computes:
+            // before any copy of this chunk's inputs, which may wait for the stream.
+            const std::span<const int> all = multimodal != nullptr     ? multimodal->token_ids
+                                             : text_prefill != nullptr ? text_prefill->token_ids
+                                                                       : ids;
+            const long long origin =
+                multimodal != nullptr || text_prefill != nullptr ? base_i + t0 : t0;
+            const int ngram = parameters_.qwen4->ple_hash.ngram;
+            ple_context_host.assign(static_cast<std::size_t>(ngram) * len, -1);
+            for (int j = 0; j < len; ++j) {
+                for (int back = 0; back < ngram; ++back) {
+                    const long long at = origin + j - back;
+                    if (at >= 0 && at < static_cast<long long>(all.size())) {
+                        ple_context_host[static_cast<std::size_t>(ngram) * j + back] =
+                            all[static_cast<std::size_t>(at)];
+                    }
+                }
+            }
+            if (Qwen4EngramStage* stage = q4_state_ != nullptr ? q4_state_->engram : nullptr) {
+                stage->stage_prefill(ple_context_host, len);
+            }
+        }
 
         {
             std::vector<std::int32_t> local_scatter_indices;
@@ -2026,29 +2051,9 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                             ? work_.alloc(DType::BF16, {dimension(config_.hidden_size), len})
                             : xf;
             if (config_.qwen4) {
-                // The n-gram contexts of the chunk's columns from the prompt's tokens (the
-                // tokens before the cache base come from the full prompt).
-                const std::span<const int> all = multimodal != nullptr     ? multimodal->token_ids
-                                                 : text_prefill != nullptr ? text_prefill->token_ids
-                                                                           : ids;
-                const long long origin =
-                    multimodal != nullptr || text_prefill != nullptr ? base_i + t0 : t0;
                 const int ngram = parameters_.qwen4->ple_hash.ngram;
-                ple_context_host.assign(static_cast<std::size_t>(ngram) * len, -1);
-                for (int j = 0; j < len; ++j) {
-                    for (int back = 0; back < ngram; ++back) {
-                        const long long at = origin + j - back;
-                        if (at >= 0 && at < static_cast<long long>(all.size())) {
-                            ple_context_host[static_cast<std::size_t>(ngram) * j + back] =
-                                all[static_cast<std::size_t>(at)];
-                        }
-                    }
-                }
-                Tensor context = work_.alloc(DType::I32, {ngram * len});
+                Tensor context  = work_.alloc(DType::I32, {ngram * len});
                 copy_from_host(ple_context_host.data(), context, s);
-                if (Qwen4EngramStage* stage = q4_state_ != nullptr ? q4_state_->engram : nullptr) {
-                    stage->stage_prefill(ple_context_host, len);
-                }
                 auto& q4state = q4_state();
                 if (q4state.conv_history.data == nullptr) {
                     throw std::logic_error("Qwen4 PLE state is not bound to this program");
