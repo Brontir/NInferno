@@ -477,6 +477,21 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     return out;
 }
 
+MtpDecodeState MtpDecodeState::narrowed(std::uint32_t draft_window,
+                                        std::uint32_t draft_depth) const {
+    if (draft_depth < draft_window) {
+        throw std::invalid_argument("an MTP round drafts at least the drafts it verifies");
+    }
+    MtpDecodeState out           = narrowed(draft_window);
+    const MtpDecodeState drafter = narrowed(draft_depth);
+    out.next_drafts              = drafter.next_drafts;
+    out.next_confidences         = drafter.next_confidences;
+    out.ar_positions             = drafter.ar_positions;
+    out.ar_rope_positions        = drafter.ar_rope_positions;
+    out.ar_valid_columns         = drafter.ar_valid_columns;
+    return out;
+}
+
 DFlashDecodeState DFlashDecodeState::narrowed(std::uint32_t draft_window) const {
     const std::int32_t batch = anchors.ne[0];
     if (draft_window == 0 || static_cast<std::int32_t>(draft_window) > draft_tokens.ne[0]) {

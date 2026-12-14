@@ -310,6 +310,11 @@ struct MtpDecodeState {
     // that window reads and writes a dense [window + 1, batch] layout. Host ingress rows and egress
     // rows are strided by the narrower window as well.
     [[nodiscard]] MtpDecodeState narrowed(std::uint32_t draft_window) const;
+    // A round that verifies `draft_window` drafts but drafts `draft_depth` (>= it) for the next:
+    // the verify's tensors as narrowed(draft_window), the drafter's (next drafts, their
+    // probabilities, the AR steps' positions) as narrowed(draft_depth).
+    [[nodiscard]] MtpDecodeState narrowed(std::uint32_t draft_window,
+                                          std::uint32_t draft_depth) const;
 
     // The same frame for its first `rows` batch rows: every batch-shaped tensor sliced along its
     // batch axis (what one decode body of that batch size reads and writes).
