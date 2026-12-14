@@ -70,10 +70,14 @@ public:
 
     [[nodiscard]] int prefill_table() const noexcept { return prefill_table_; }
 
+    // Host, after the stream that copied the staged rows synchronized: throws the first read
+    // failure since the last check (the calls that copied rows it left stale must not publish).
+    void check() { rethrow_failure(); }
+
     // Device, on `stream`: pinned table `table`'s first `columns` columns of rows into the Device
     // table, after a host function that waits for its rows (in a decode graph, a host node: the
-    // round's first layer runs while the rows are read); a prefill table's copy records its event
-    // after (never inside a graph: prefill runs eager).
+    // round's first layer runs while the rows are read), and records the table's event after it
+    // (the next staging into the table waits for it).
     void copy(std::int32_t columns, cudaStream_t stream, int table);
 
     // The Device table (rows max_columns x heads) and the row index of column j's head h,

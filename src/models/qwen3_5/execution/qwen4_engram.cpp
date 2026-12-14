@@ -119,8 +119,12 @@ void Qwen4EngramStage::stage_decode(std::span<const std::int32_t> contexts, std:
                                     " columns exceed the stage or their contexts");
     }
     // On the stage's thread, ahead of any prefetch: the round's layers before the engram's run
-    // while it reads (the copy waits for it in the stream). The table's last copy has ended: the
-    // host read that round's results before it staged this one.
+    // while it reads (the copy waits for it in the stream). Its job and rows are reused only once
+    // the table's last copy ended: a step launches its MTP rows and its plain rows before it waits
+    // for either, and the second staging must not replace the rows the first launch still copies.
+    // The event is recorded after every copy (a node of the decode graphs); never recorded, it
+    // reads as complete.
+    CUDA_CHECK(cudaEventSynchronize(copied_[0]));
     std::unique_lock<std::mutex> lock(job_mutex_);
     job_cv_.wait(lock, [&] { return jobs_[0].done; });
     Job& job = jobs_[0];
@@ -282,10 +286,8 @@ void Qwen4EngramStage::copy(std::int32_t columns, cudaStream_t stream, int table
                                    static_cast<const unsigned char*>(pinned_[t]) + plane.offset,
                                    rows * plane.row_bytes, cudaMemcpyHostToDevice, stream));
     }
-    if (t != 0) {
-        CUDA_CHECK(cudaEventRecord(copied_[t], stream));
-        pending_[t] = true;
-    }
+    CUDA_CHECK(cudaEventRecord(copied_[t], stream));
+    if (t != 0) { pending_[t] = true; }
 }
 
 Tensor Qwen4EngramStage::rows(std::int32_t columns) const {

@@ -2254,6 +2254,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
     ctx_.synchronize();
     timing.end_wait();
     work_.reset();
+    // A chunk whose engram rows failed to read computed on stale rows: never return its result.
+    if (q4_state_ != nullptr && q4_state_->engram != nullptr) { q4_state_->engram->check(); }
     return PrefillChunkResult{.processed_tokens = static_cast<std::uint32_t>(t0),
                               .finalized        = finalize_at_end && t0 == T,
                               .timing           = timing.finish()};

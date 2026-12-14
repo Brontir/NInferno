@@ -669,6 +669,9 @@ ProgramImpl::decode_raw(std::span<const std::uint32_t> lanes,
         }
         timing.end_wait();
         masks.collect_faults();
+        // A round whose engram rows failed to read computed on stale rows: fail its lanes before
+        // anything is committed or published.
+        if (engram_stage) { engram_stage->check(); }
 
         const auto finished  = Clock::now();
         const double seconds = std::chrono::duration<double>(finished - started).count();
