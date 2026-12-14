@@ -3,6 +3,7 @@
 #include "core/device.h" // CUDA_CHECK
 
 #include <cstdio>
+#include <cstring>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -71,6 +72,8 @@ Qwen4EngramStage::Qwen4EngramStage(artifact::TableRowsLayout layout, const Weigh
                         {static_cast<std::int32_t>(index_count)});
     for (std::size_t b = 0; b < pinned_.size(); ++b) {
         CUDA_CHECK(cudaHostAlloc(&pinned_[b], geometry_.bytes, cudaHostAllocDefault));
+        // Zeros until staged: a warm-up call before any request (graphs.cpp) gathers finite rows.
+        std::memset(pinned_[b], 0, geometry_.bytes);
         CUDA_CHECK(cudaEventCreateWithFlags(&copied_[b], cudaEventDisableTiming));
     }
     parent_ = WeightParent{geometry_, static_cast<const std::byte*>(device_.p), 0.0F};
