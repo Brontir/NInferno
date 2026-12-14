@@ -8,6 +8,7 @@ add_library(ninferno_artifact STATIC
   materializer.cpp
   routed_experts.cpp
   source_identity.cpp
+  table_rows.cpp
   views.cpp
 )
 ninferno_internal_includes(ninferno_artifact)
