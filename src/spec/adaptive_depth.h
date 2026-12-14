@@ -15,8 +15,9 @@
 // on every run); p_j the request's conditional survival of draft j (accepted given drafts 0..j-1
 // were), estimated from its rounds with an exponential decay (recent text weighs most) and a Beta
 // prior: p_j = (accepts_j + m * q_j) / (attempts_j + m), q_0 the prior mean and q_j for a deeper
-// draft min(q, p_{j-1}) (a draft is seldom likelier than the one before it; an untested depth
-// inherits the evidence above it). A round of extent e that accepted a drafts tested positions
+// draft p_{j-1} pulled towards q_0 by a twelfth on the logit scale (an untested depth inherits
+// the evidence above it: capped at q_0, a request whose drafts all survived would never try a
+// depth past the one it started at). A round of extent e that accepted a drafts tested positions
 // 0..min(a, e-1) and accepted 0..a-1 (ninfer's controller keeps the same counts, decay 0.92 and a
 // Beta(2.4, 1) prior). The current depth stays unless another beats it by switch_margin, so the
 // depth does not flap between near-equal values; a deeper depth than the drafts at hand costs one
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -37,6 +39,7 @@ struct AdaptiveDepthPolicy {
     double prior_mean    = 0.7;  // q: the first draft's survival before any round
     double prior_mass    = 3.4;  // m: the prior's weight in rounds
     double switch_margin = 0.02; // another depth's value must exceed the current one's by this
+    double inherit       = 0.92; // the share of a draft's logit evidence the next draft inherits
 };
 
 class DraftDepthEvidence {
@@ -60,16 +63,19 @@ public:
     // E(k): the tokens a round of k drafts is expected to emit (the target's own one included).
     [[nodiscard]] double expected_tokens(std::uint32_t k,
                                          const AdaptiveDepthPolicy& policy) const noexcept {
-        double tokens   = 1.0;
-        double survival = 1.0;
-        double prior    = policy.prior_mean;
-        const auto n    = std::min<std::size_t>(k, kAdaptiveDepthPositions);
+        const auto logit    = [](double p) { return std::log(p / (1.0 - p)); };
+        const auto logistic = [](double x) { return 1.0 / (1.0 + std::exp(-x)); };
+        const double base   = logit(policy.prior_mean);
+        double tokens       = 1.0;
+        double survival     = 1.0;
+        double prior        = policy.prior_mean;
+        const auto n        = std::min<std::size_t>(k, kAdaptiveDepthPositions);
         for (std::size_t j = 0; j < n; ++j) {
             const double p =
                 (accepts_[j] + policy.prior_mass * prior) / (attempts_[j] + policy.prior_mass);
             survival *= p;
             tokens += survival;
-            prior = std::min(policy.prior_mean, p);
+            prior = logistic(base + policy.inherit * (logit(std::clamp(p, 0.02, 0.98)) - base));
         }
         return tokens;
     }
