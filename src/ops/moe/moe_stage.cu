@@ -54,8 +54,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
     __shared__ int s_scan[kStageThreads];
     __shared__ int s_count, s_cpu_entries, s_missed, s_cpu;
-    const int tid = static_cast<int>(threadIdx.x);
-    auto* plan    = static_cast<StagePlan*>(a.plan);
+    const int tid           = static_cast<int>(threadIdx.x);
+    auto* plan              = static_cast<StagePlan*>(a.plan);
     const MoeDeviceCache& c = a.cache;
     // Every thread a share of the work: the assignments counted per expert, the distinct experts
     // laid out by id (a block scan), each one's table entry read and its slot marked routed. One
@@ -71,7 +71,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     __syncthreads();
     const int per   = (a.experts + kStageThreads - 1) / kStageThreads;
     const int first = tid * per, last = min(first + per, a.experts);
-    int mine        = 0;
+    int mine = 0;
     for (int e = first; e < last; ++e) mine += s_cnt[e] > 0 ? 1 : 0;
     s_scan[tid] = mine;
     __syncthreads();
@@ -96,10 +96,10 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     {
         const int n = s_count;
         for (int j = tid; j < n; j += blockDim.x) {
-            const int e       = s_expert[j];
-            const auto* p     = a.tables[0][e];
-            const bool held   = p >= a.arena_begin && p < a.arena_end; // a slot is whole
-            s_miss[j]         = held ? -1 : -4; // -4: missed, not yet placed
+            const int e     = s_expert[j];
+            const auto* p   = a.tables[0][e];
+            const bool held = p >= a.arena_begin && p < a.arena_end; // a slot is whole
+            s_miss[j]       = held ? -1 : -4;                        // -4: missed, not yet placed
             if (!held) atomicAdd(&s_missed, 1);
             if (held && c.slots > 0) c.ref[c.slot_of[e]] = 2; // routed now
         }
