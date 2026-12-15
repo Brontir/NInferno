@@ -84,6 +84,9 @@ struct PlanArgs {
     // separate combine.
     int* zero_tickets = nullptr;
     int zero_count    = 0;
+    // Optional [E] routing counters (MoeWeights::expert_usage): each expert's count of this
+    // call's assignments is added to its entry.
+    float* usage = nullptr;
 };
 
 // The SIMT router (moe_router_simt.cu): warps per CTA, the widest call, and its dynamic shared

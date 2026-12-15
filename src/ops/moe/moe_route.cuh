@@ -336,6 +336,7 @@ __device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem) {
     for (int e = tid; e < E; e += blockDim.x) {
         const int begin = offsets[e];
         const int total = (e + 1 < E ? offsets[e + 1] : A) - begin;
+        if (a.usage != nullptr && total > 0) a.usage[e] += static_cast<float>(total);
         for (int j = 0; j * width < total; ++j) {
             const int job     = job_offsets[e] + j;
             a.job_expert[job] = e;
@@ -411,6 +412,7 @@ __device__ __forceinline__ void plan_warp(const PlanArgs& a, int lane, const int
         a.packed_token[slot] = lane / a.top_k;
         a.slot_of[lane]      = slot;
     }
+    if (first && a.usage != nullptr) a.usage[e] += static_cast<float>(count);
     for (int j = 0; j < jobs; ++j) {
         a.job_expert[job_at + j] = e;
         a.job_begin[job_at + j]  = slot + j * width;

@@ -123,6 +123,10 @@ struct MoeWeights {
     /// bytes.
     const std::uint8_t* const* gate_up_experts = nullptr;
     const std::uint8_t* const* down_experts    = nullptr;
+    /// Routing counters (optional; the expert offload's adaptive cache): a device array of E
+    /// floats to which every call adds each expert's count of (token, expert) assignments. The
+    /// caller owns, reads and decays it; it has no effect on the result.
+    float* expert_usage = nullptr;
 };
 
 /// A MoE pair's policy from its two projections' (the routed banks, or the shared expert's gate/up

@@ -1655,6 +1655,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         plan.packed_token = static_cast<int*>(ws.packed_token.data);
         plan.slot_of      = static_cast<int*>(ws.slot_of.data);
         plan.job_expert   = static_cast<int*>(ws.job_expert.data);
+        plan.usage        = w.expert_usage;
         plan.job_begin    = static_cast<int*>(ws.job_begin.data);
         plan.job_count    = static_cast<int*>(ws.job_count.data);
         plan.job_total    = static_cast<int*>(ws.job_total.data);
