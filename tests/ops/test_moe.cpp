@@ -2034,16 +2034,30 @@ int check_relocation(const Case& base, std::uint32_t seed,
     l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(tables.p);
     l.weights.down_experts    = reinterpret_cast<const std::uint8_t* const*>(
         static_cast<const char*>(tables.p) + experts * sizeof(void*));
-    int failures = 0;
+    // The routing counters (MoeWeights::expert_usage) add each call's T x top-k assignments.
+    DeviceBuffer usage(experts * sizeof(float));
+    check(cudaMemset(usage.p, 0, usage.bytes), "usage");
+    l.weights.expert_usage = static_cast<float*>(usage.p);
+    int failures           = 0;
+    double assignments     = 0.0;
     for (std::size_t i = 0; i < calls.size(); ++i) {
         const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
         const auto p  = plan_of(calls[i]);
         const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+        assignments += static_cast<double>(calls[i].t) * c.top_k;
         if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
             std::cerr << c.label << " relocated T=" << calls[i].t << (calls[i].w4a8 ? " W4A8" : "")
                       << ": bytes differ from the banks'\n";
             ++failures;
         }
+    }
+    std::vector<float> counted(experts);
+    check(cudaMemcpy(counted.data(), usage.p, usage.bytes, cudaMemcpyDeviceToHost), "usage back");
+    const double total = std::accumulate(counted.begin(), counted.end(), 0.0);
+    if (total != assignments) {
+        std::cerr << c.label << " relocated: the routing counters hold " << total << ", not "
+                  << assignments << " assignments\n";
+        ++failures;
     }
     cudaFreeHost(host_g);
     cudaFreeHost(host_d);
