@@ -867,11 +867,13 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
         if (routed > 0 && routed < model.weight_bytes) {
             const std::uint64_t rest = model.weight_bytes - routed;
             // Staging: its slots of one expert (a Qwen4-35B-A3B geometry guess, 41 x 256 experts).
-            const char* slots_env      = std::getenv("NINFERNO_EXPERT_STAGING_SLOTS");
-            const std::uint64_t slots  = slots_env != nullptr ? std::strtoull(slots_env, nullptr, 10) : 64;
-            const std::uint64_t staging = slots * (routed / 10496 + 1536) + (std::uint64_t{160} << 20);
-            const char* mib            = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
-            std::uint64_t cache        = 0;
+            const char* slots_env = std::getenv("NINFERNO_EXPERT_STAGING_SLOTS");
+            const std::uint64_t slots =
+                slots_env != nullptr ? std::strtoull(slots_env, nullptr, 10) : 64;
+            const std::uint64_t staging =
+                slots * (routed / 10496 + 1536) + (std::uint64_t{160} << 20);
+            const char* mib     = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
+            std::uint64_t cache = 0;
             if (mib != nullptr && std::string(mib) != "auto") {
                 cache = std::strtoull(mib, nullptr, 10) << 20;
             } else {
@@ -880,10 +882,11 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
                     (reserve_env != nullptr ? std::strtoull(reserve_env, nullptr, 10) : 2560) << 20;
                 const std::uint64_t free = device.free_bytes.value_or(plan_idle_free_bytes(device));
                 const std::uint64_t used = rest + staging + reserve;
-                cache = free > used ? std::min(free - used, routed) : 0;
-                const std::string text = std::to_string(cache >> 20);
+                cache                    = free > used ? std::min(free - used, routed) : 0;
+                const std::string text   = std::to_string(cache >> 20);
                 setenv("NINFERNO_EXPERT_CACHE_MIB", text.c_str(), 1);
-                std::fprintf(stderr, "expert cache | auto: %llu MiB of %llu MiB routed (free %llu MiB)\n",
+                std::fprintf(stderr,
+                             "expert cache | auto: %llu MiB of %llu MiB routed (free %llu MiB)\n",
                              static_cast<unsigned long long>(cache >> 20),
                              static_cast<unsigned long long>(routed >> 20),
                              static_cast<unsigned long long>(free >> 20));
