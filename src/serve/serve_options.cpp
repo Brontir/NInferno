@@ -541,18 +541,22 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             if (value == "off") {
                 set_probe_env("NINFERNO_EXPERTS_MAPPED", "0");
             } else if (value == "auto" ||
-                       (!value.empty() && value.find_first_not_of("0123456789") == std::string::npos)) {
+                       (!value.empty() &&
+                        value.find_first_not_of("0123456789") == std::string::npos)) {
                 set_probe_env("NINFERNO_EXPERTS_MAPPED", "1");
                 set_probe_env("NINFERNO_EXPERT_CACHE_MIB", value.c_str());
             } else {
-                throw std::invalid_argument("--expert-offload must be off, auto or a cache size in MiB");
+                throw std::invalid_argument(
+                    "--expert-offload must be off, auto or a cache size in MiB");
             }
         } else if (arg == "--expert-cpu") {
             const std::string value = require_value("--expert-cpu");
             if (value != "auto" && value != "on" && value != "off") {
                 throw std::invalid_argument("--expert-cpu must be auto, on or off");
             }
-            set_probe_env("NINFERNO_EXPERT_CPU", value == "on" ? "1" : value == "off" ? "0" : "auto");
+            set_probe_env("NINFERNO_EXPERT_CPU", value == "on"    ? "1"
+                                                 : value == "off" ? "0"
+                                                                  : "auto");
         } else if (arg == "--host-table-cache") {
             options.host_table_cache_percent = count("--host-table-cache");
             if (options.host_table_cache_percent < 1 || options.host_table_cache_percent > 100) {
