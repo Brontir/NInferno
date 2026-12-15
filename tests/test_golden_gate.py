@@ -335,6 +335,8 @@ EXCLUDED = [
                                        "the expert offload's CPU path): bytes, no route"),
     ("src/ops/host_moe/host_moe.cpp", "the expert offload's CPU workers (ggml dots on mapped experts): "
                                       "arithmetic for an opt-in path, no route"),
+    ("src/ops/moe/moe_*_body.inc", "a routed-expert kernel's body, included into its plain and its "
+                                   "relocated kernel (#1571): kernel code, no table"),
     ("src/core/data/isa_probe/*", "raw ISA probe output the rows were read from"),
     ("src/core/data/warp_inflight/*", "raw bytes-in-flight probe output the SM rate facts rows "
                                        "were read from (sm_rate_facts.json is listed)"),
