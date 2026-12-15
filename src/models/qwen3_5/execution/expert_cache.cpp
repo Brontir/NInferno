@@ -111,25 +111,23 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // CPU experts (`cpu_asked`, ops/host_moe): of a staged call's misses the PCIe share
     // (kExpertPcieShare256 of 256) is copied, the rest computed by the pool (a worker a
     // physical core, at most 6), once a call has kExpertCpuMinMisses misses.
-    // Off unless asked: a missed expert computed by the CPU (ggml dots on quantized activations)
-    // differs in its last bits from the GPU's, and which experts miss depends on what earlier
-    // requests left in the cache, so the output would depend on history (AGENTS.md, deterministic
-    // decisions). Asked, it runs unless a bank is a 3-bit-or-below IQ format (Q4_K/Q5_K/Q6_K:
-    // +9..17 % on 12-24 GB cards; IQ formats are compute-bound on the CPU and lost 2..18 %).
+    // Off unless asked: the CPU's dots quantize the activations their own way (Q8_K), which moves
+    // the output (RTX 3090, Qwen4 UD-Q4_K_M, 4 GiB cache: mean KLD 0.0125, top-1 95.7 % against
+    // every expert on the GPU), and which experts miss depends on what earlier requests left in
+    // the cache, so the output depends on history (AGENTS.md, deterministic decisions). Asked, it
+    // runs unless a bank is an IQ codebook format of 3 bits or fewer: their CPU dots are
+    // compute-bound and lost 2..18 % (UD-Q4_K_M's K-quant, IQ4_XS and Q8_0 banks gain 9..17 %).
     bool cpu = false;
     if (cpu_asked) {
-        // Not a 3-bit-or-below IQ codebook format (their CPU dots are compute-bound: UD-IQ3_XXS
-        // lost 2..18 %). UD-Q4_K_M mixes K-quants with IQ4_XS and Q8_0 banks: all fine.
-        const auto k_quant = [](QType q) {
-            return !(q == QType::GGML_IQ3_XXS || q == QType::GGML_IQ3_S ||
-                     q == QType::GGML_IQ2_XXS || q == QType::GGML_IQ2_XS ||
-                     q == QType::GGML_IQ2_S || q == QType::GGML_IQ1_S || q == QType::GGML_IQ1_M);
+        const auto slow_on_cpu = [](QType q) {
+            return q == QType::GGML_IQ3_XXS || q == QType::GGML_IQ3_S || q == QType::GGML_IQ2_XXS ||
+                   q == QType::GGML_IQ2_XS || q == QType::GGML_IQ2_S || q == QType::GGML_IQ1_S ||
+                   q == QType::GGML_IQ1_M;
         };
-        cpu         = ops::host_moe::available() && !layers_.empty();
         int refused = -1;
         for (const auto& l : layers_) {
             for (const Weight* w : {&l.weights->gate_up, &l.weights->down}) {
-                if (!k_quant(w->qtype)) refused = static_cast<int>(w->qtype);
+                if (slow_on_cpu(w->qtype)) refused = static_cast<int>(w->qtype);
             }
         }
         if (!ops::host_moe::available()) {
@@ -139,8 +137,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
                          "expert cache | CPU experts off: a bank of format %d (an IQ format "
                          "of 3 bits or fewer)\n",
                          refused);
+        } else {
+            cpu = true;
         }
-        cpu = cpu && refused < 0;
     }
     if (cpu) {
         std::vector<ops::host_moe::Layer> views;
@@ -171,8 +170,6 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         CUDA_CHECK(cudaMemset(zero_.p, 0, zero_.bytes));
         state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(state_.p, 0, state_.bytes));
-        pcie_share256_  = kExpertPcieShare256;
-        cpu_min_misses_ = kExpertCpuMinMisses;
     }
     // Attach: tables, staging and the CPU mailbox, per layer.
     for (auto& l : layers_) {
@@ -192,8 +189,8 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             l.weights->cpu_y_offset   = pool_->y_offset();
             l.weights->cpu_state      = static_cast<unsigned*>(state_.p);
             l.weights->zero_expert    = static_cast<const std::uint8_t*>(zero_.p);
-            l.weights->pcie_share256  = pcie_share256_;
-            l.weights->cpu_min_misses = cpu_min_misses_;
+            l.weights->pcie_share256  = kExpertPcieShare256;
+            l.weights->cpu_min_misses = kExpertCpuMinMisses;
             l.weights->cpu_layer      = static_cast<int>(&l - layers_.data());
         }
     }
@@ -299,7 +296,7 @@ std::string ExpertCache::describe() const {
     }
     if (pool_) {
         o << "; CPU " << pool_->threads() << " threads, " << pool_->calls() << " calls, "
-          << pool_->experts_computed() << " experts, PCIe share " << pcie_share256_ << "/256";
+          << pool_->experts_computed() << " experts, PCIe share " << kExpertPcieShare256 << "/256";
     }
     return o.str();
 }
