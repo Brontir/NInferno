@@ -1945,20 +1945,23 @@ int check_router_route() {
 // Every expert is copied to a shuffled place, odd ones into mapped pinned host memory, and the
 // banks are zeroed; the call's bytes equal the banks' at each width, under the plan the op picks
 // (R8 at decode widths, the register MMA wider) and, at the widest, the forced grouped W4A8.
-int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths) {
+int check_relocation(const Case& base, std::uint32_t seed,
+                     const std::vector<std::int32_t>& widths) {
     if (filtered_out(base.label + " relocated")) return 0;
-    namespace moe   = ops::detail::moe;
-    Case c          = base;
-    c.expert_policy = ops::LinearPolicy::AllowA8;
-    Layer l         = make_layer(c, seed);
+    namespace moe             = ops::detail::moe;
+    Case c                    = base;
+    c.expert_policy           = ops::LinearPolicy::AllowA8;
+    Layer l                   = make_layer(c, seed);
     const std::size_t experts = static_cast<std::size_t>(c.experts);
     const auto plane_bytes    = [](const Weight& w) {
-        return w.payload_bytes - static_cast<std::size_t>(static_cast<const std::uint8_t*>(w.qdata) -
-                                                          static_cast<const std::uint8_t*>(w.payload));
+        return w.payload_bytes -
+               static_cast<std::size_t>(static_cast<const std::uint8_t*>(w.qdata) -
+                                           static_cast<const std::uint8_t*>(w.payload));
     };
     const std::size_t gb = plane_bytes(l.weights.gate_up) / experts;
     const std::size_t db = plane_bytes(l.weights.down) / experts;
-    if (gb * experts != plane_bytes(l.weights.gate_up) || db * experts != plane_bytes(l.weights.down)) {
+    if (gb * experts != plane_bytes(l.weights.gate_up) ||
+        db * experts != plane_bytes(l.weights.down)) {
         std::cerr << c.label << " relocated: a bank's plane is not whole experts\n";
         return 1;
     }
@@ -1979,11 +1982,14 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     const auto* bank_d = static_cast<const std::uint8_t*>(l.weights.down.qdata);
     for (std::size_t e = 0; e < experts; ++e) {
         const bool host = (e & 1U) != 0U;
-        auto* dg = host ? static_cast<std::uint8_t*>(host_g) : static_cast<std::uint8_t*>(device_g.p);
-        auto* dd = host ? static_cast<std::uint8_t*>(host_d) : static_cast<std::uint8_t*>(device_d.p);
+        auto* dg =
+            host ? static_cast<std::uint8_t*>(host_g) : static_cast<std::uint8_t*>(device_g.p);
+        auto* dd =
+            host ? static_cast<std::uint8_t*>(host_d) : static_cast<std::uint8_t*>(device_d.p);
         const auto* tg = host ? static_cast<const std::uint8_t*>(mapped_g) : dg;
         const auto* td = host ? static_cast<const std::uint8_t*>(mapped_d) : dd;
-        check(cudaMemcpy(dg + place[e] * gb, bank_g + e * gb, gb, cudaMemcpyDefault), "copy gate/up");
+        check(cudaMemcpy(dg + place[e] * gb, bank_g + e * gb, gb, cudaMemcpyDefault),
+              "copy gate/up");
         check(cudaMemcpy(dd + place[e] * db, bank_d + e * db, db, cudaMemcpyDefault), "copy down");
         table_g[e] = tg + place[e] * gb;
         table_d[e] = td + place[e] * db;
@@ -1996,10 +2002,12 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     const std::int32_t wide = widths.back();
     const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 41, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 42, -2.0, 2.0);
+
     struct Call {
         std::int32_t t;
         bool w4a8;
     };
+
     std::vector<Call> calls;
     for (const std::int32_t t : widths) calls.push_back({t, false});
     if (moe::select_plan(l.weights, c.config, wide, true).w4a8() ||
@@ -2010,7 +2018,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         auto p = moe::select_plan(l.weights, c.config, call.t, call.w4a8);
         if (call.w4a8) {
             p.w4a8_gate_up = p.w4a8_down = true;
-            p.volta_hmma   = false;
+            p.volta_hmma                 = false;
         }
         return p;
     };
@@ -2024,13 +2032,13 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     check(cudaMemset(const_cast<std::uint8_t*>(bank_g), 0, gb * experts), "zero gate/up");
     check(cudaMemset(const_cast<std::uint8_t*>(bank_d), 0, db * experts), "zero down");
     l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(tables.p);
-    l.weights.down_experts = reinterpret_cast<const std::uint8_t* const*>(
+    l.weights.down_experts    = reinterpret_cast<const std::uint8_t* const*>(
         static_cast<const char*>(tables.p) + experts * sizeof(void*));
     int failures = 0;
     for (std::size_t i = 0; i < calls.size(); ++i) {
         const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
-        const auto p   = plan_of(calls[i]);
-        const Run run  = run_op(c, l, x, 0, calls[i].t, residual, &p);
+        const auto p  = plan_of(calls[i]);
+        const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
         if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
             std::cerr << c.label << " relocated T=" << calls[i].t << (calls[i].w4a8 ? " W4A8" : "")
                       << ": bytes differ from the banks'\n";

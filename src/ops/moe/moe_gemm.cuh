@@ -150,7 +150,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
         __syncthreads();
     }
     // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
-    generic::GemmArgs w = a.w;
+    generic::GemmArgs w   = a.w;
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
     if (S != Stage::Router && a.expert_codes != nullptr) {
         w.codes  = a.expert_codes[expert];
@@ -200,8 +200,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
                     const int l  = local0 + m * 16 + h * 8 + group;
                     dst[s][m][h] = l >= a.rows ? Decoder::zero()
                                    : k_ok      ? Decoder::load(w, weight_row(l, s), k0)
-                                               : Decoder::masked(w, weight_row(l, s),
-                                                                 step * KStep);
+                                               : Decoder::masked(w, weight_row(l, s), step * KStep);
                 }
     };
 
