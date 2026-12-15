@@ -17,6 +17,9 @@ public:
     [[nodiscard]] const execution::Parameters& parameters() const noexcept { return parameters_; }
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
+    void between_rounds(cudaStream_t stream) const override {
+        if (parameters_.expert_cache) { parameters_.expert_cache->between_rounds(stream); }
+    }
     [[nodiscard]] std::vector<std::string> tune_routes(cudaStream_t stream) const override {
         return tune_moe_layers(stream, [&](const auto& tune) {
             const auto ffn = [&](const execution::FfnParameters& p) {

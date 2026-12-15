@@ -6,6 +6,8 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -33,8 +35,30 @@ void collect(BlockParameters& block, std::vector<Conversion>& out) {
 
 } // namespace
 
+// Expert offload, step 1a: where the routed experts were bound into mapped host memory, a VRAM
+// cache of them (expert_cache.h). Diagnostic switches until the plan sizes it.
+void Parameters::attach_expert_cache() {
+    const char* mapped = std::getenv("NINFERNO_EXPERTS_MAPPED");
+    if (mapped == nullptr || mapped[0] != '1') { return; }
+    std::vector<ops::MoeWeights*> layers;
+    for (auto& block : text.layers) {
+        if (auto* m = std::get_if<GenericMoeParameters>(&block.ffn)) { layers.push_back(&m->weights); }
+    }
+    if (qwen4_mtp) {
+        if (auto* m = std::get_if<GenericMoeParameters>(&qwen4_mtp->base.ffn)) {
+            layers.push_back(&m->weights);
+        }
+    }
+    if (layers.empty()) { return; }
+    const char* mib     = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
+    const std::size_t b = (mib != nullptr ? std::strtoull(mib, nullptr, 10) : 0ULL) << 20;
+    expert_cache        = std::make_unique<ExpertCache>(std::move(layers), b, ExpertCacheRule{});
+    std::fprintf(stderr, "expert cache | %s\n", expert_cache->describe().c_str());
+}
+
 Parameters::Parameters(const Model& source)
     : PreparedParameters(prepare_parameters(source, true)), model(source) {
+    attach_expert_cache();
     if (!qwen4) { return; }
     std::vector<Conversion> conversions;
     for (auto& block : text.layers) { collect(block, conversions); }
