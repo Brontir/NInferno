@@ -2756,6 +2756,15 @@ int main(int argc, char** argv) {
                 failures += check_case(c, 81U, {1, 2, 33});
                 failures += check_invariance(c, 82U);
                 failures += check_invariant_profile(c, 82U);
+                // The groupwise banks relocate too (moe_expert_plane_bytes): G64 codes with and
+                // without a high plane, and Q8_G32 (a GGUF's Q8_0 experts, the default recipe's
+                // q8).
+                failures += check_relocation(c, 84U, {1, 2, 33});
+                Case g8    = c;
+                g8.label   = "shared-expert q8/q5 E64 k6";
+                g8.gate_up = QType::Q8_G32_FP16;
+                g8.down    = QType::Q5_G64_FP16;
+                failures += check_relocation(g8, 85U, {1, 2, 33});
             }
             // 2a. Nemotron-H's layer class: relu^2 experts (Q4_0 / Q5_0, F of whole 32-value blocks
             //     but not whole 128-value steps), sigmoid routing with a selection bias, routed

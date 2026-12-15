@@ -1,5 +1,7 @@
 #include "models/qwen3_5/execution/expert_cache.h"
 
+#include "core/format_facts.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -124,18 +126,22 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
                    q == QType::GGML_IQ2_XS || q == QType::GGML_IQ2_S || q == QType::GGML_IQ1_S ||
                    q == QType::GGML_IQ1_M;
         };
+        // The pool computes with ggml's dots: a bank of another format (groupwise Q4/Q8) stays
+        // on the GPU path.
         int refused = -1;
         for (const auto& l : layers_) {
             for (const Weight* w : {&l.weights->gate_up, &l.weights->down}) {
-                if (slow_on_cpu(w->qtype)) refused = static_cast<int>(w->qtype);
+                if (slow_on_cpu(w->qtype) || !is_ggml_block(w->qtype)) {
+                    refused = static_cast<int>(w->qtype);
+                }
             }
         }
         if (!ops::host_moe::available()) {
             std::fprintf(stderr, "expert cache | CPU experts off: this build has no CPU dots\n");
         } else if (refused >= 0) {
             std::fprintf(stderr,
-                         "expert cache | CPU experts off: a bank of format %d (an IQ format "
-                         "of 3 bits or fewer)\n",
+                         "expert cache | CPU experts off: a bank of format %d (not a ggml "
+                         "block format, or an IQ format of 3 bits or fewer)\n",
                          refused);
         } else {
             cpu = true;

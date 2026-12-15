@@ -2131,7 +2131,25 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
                     bank.scales != nullptr ? rows * blocks * p.scale : 0};
         }
     }
-    throw std::invalid_argument("moe_expert_plane_bytes: not a ggml or BF16 bank");
+    // The groupwise formats (generic_gemm.cuh GroupwiseG64Decoder, the Q8 decoder): row r's groups
+    // are r * groups_per_row onward in every plane, 32 code bytes a group (4-bit codes of 64
+    // values, or 8-bit codes of 32), 8 (Q5) or 16 (Q6) high bytes a 64-value group, one binary16
+    // scale a group. A Qwen4 artifact of the default recipe (q4) and a GGUF's Q8_0 experts.
+    const bool g64 = bank.qtype == QType::Q4_G64_FP16 || bank.qtype == QType::Q5_G64_FP16 ||
+                     bank.qtype == QType::Q6_G64_FP16;
+    if ((g64 || bank.qtype == QType::Q8_G32_FP16) && bank.layout == QuantLayout::RowSplit &&
+        bank.scales != nullptr) {
+        const std::size_t group = g64 ? 64 : 32;
+        if (k % group != 0) {
+            throw std::invalid_argument("moe_expert_plane_bytes: K is not whole groups");
+        }
+        const std::size_t groups = rows * (k / group);
+        const std::size_t high   = bank.qtype == QType::Q5_G64_FP16   ? 8
+                                   : bank.qtype == QType::Q6_G64_FP16 ? 16
+                                                                      : 0;
+        return {groups * 32, bank.qhigh != nullptr ? groups * high : 0, groups * 2};
+    }
+    throw std::invalid_argument("moe_expert_plane_bytes: not a ggml, groupwise or BF16 bank");
 }
 
 std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down, std::int32_t experts,
