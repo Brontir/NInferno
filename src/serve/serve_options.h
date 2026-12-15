@@ -113,9 +113,9 @@ struct ServeOptions {
     // narrow it when the automatic context would stay below its floor
     // (EngineOptions::prefill_chunk_automatic).
     bool prefill_chunk_explicit        = false;
-    // --expert-offload auto or a size (experts in host memory): an automatic prefill chunk starts at
-    // 4096 tokens at least, since every prefill call copies its layer's missed experts once.
-    bool expert_offload                = false;
+    // --expert-offload auto or a size (experts in host memory): an automatic prefill chunk starts
+    // at 4096 tokens at least, since every prefill call copies its layer's missed experts once.
+    bool expert_offload = false;
     // The configuration choice set prefill_chunk (ninferno-serve's served axes): it is the widest,
     // so no wider automatic rung takes its place (EngineOptions::prefill_chunk_widens).
     bool prefill_chunk_by_choice       = false;
