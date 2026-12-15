@@ -23,8 +23,7 @@ WeightId Bindings::parameter(std::string name, artifact::Shape shape,
         throw artifact::ArtifactError(name + ": duplicate model parameter declaration");
     }
     PendingWeight pending;
-    pending.reference =
-        binder.parameter(name, std::move(shape), residency, exact_format);
+    pending.reference = binder.parameter(name, std::move(shape), residency, exact_format);
     for (const auto& input : inputs) {
         const auto use = read_weight_use(binder, name, input);
         WeightUse result;

@@ -156,8 +156,9 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
                 return b.parameter(name, {h, shared}, {m + "shared/product"});
             }
             if (leaf.starts_with("experts/")) {
-                // Diagnostic (expert offload, step 1a): NINFERNO_EXPERTS_MAPPED=1 holds every routed
-                // expert in pinned host memory that the expert kernels read in place over PCIe.
+                // Diagnostic (expert offload, step 1a): NINFERNO_EXPERTS_MAPPED=1 holds every
+                // routed expert in pinned host memory that the expert kernels read in place over
+                // PCIe.
                 static const bool mapped = [] {
                     const char* v = std::getenv("NINFERNO_EXPERTS_MAPPED");
                     return v != nullptr && v[0] == '1';
