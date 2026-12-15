@@ -1054,14 +1054,21 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     }
     // Copy rounds: a drafting row whose context repeats verifies the copy proposal instead of its
     // MTP drafts when it holds more tokens; it replaces the row's drafts (the verify masks read
-    // them too). Only where the copy window runs the batch and the step's load bound allows it,
-    // and only for a launch of one row: the launch window is the batch's, so one copying row
-    // verifies every row at the copy's width (at C=4, 64 columns instead of 16). 27B MTP 3 with
-    // agreeing copies, C=4 against none: RTX 3090 -3.9 %, V100 -2.2 %, RTX 4090 +0.3 %; one row
-    // +0.4 % (3090) to +2.6 % (4090) on short answers, +36 % on 24K summaries.
-    if (copy_window_drafts != 0 && bound >= copy_window_drafts && part.size == 1 &&
+    // them too). Where the copy window runs the batch (every batch, launch_window_batches), a lone
+    // row where the step's load bound allows it, and a launch of several rows where at least half
+    // of them copy (copy_launch_runs): the launch window is the batch's, so every row verifies at
+    // the copy's width. 27B MTP 3 with agreeing copies, C=4, every row copying against none:
+    // RTX 3090 -3.9 %, V100 -2.2 %, RTX 4090 +0.3 % on short answers; one row +0.4 % (3090) to
+    // +2.6 % (4090) on short answers, +36 % on 24K summaries. Edit requests at C > 1 (#1559,
+    // RTX 3090, Qwen4-35B-A3B IQ3_XXS, decode tok/s): two edits +62 %, four +16 %, one rename
+    // among three summaries +30 % (the summaries copy code too), C1 unchanged.
+    if (copy_window_drafts != 0 && (part.size > 1 || bound >= copy_window_drafts) &&
         window_runs_batch(launch_windows.back().batches, static_cast<std::uint32_t>(part.size))) {
-        for (std::size_t row = 0; row < part.size; ++row) {
+        std::array<std::array<TokenId, kMtpDecodeMaximumDrafts>, detail::kMaximumCopyLaunchRows>
+            copies{};
+        std::array<std::size_t, detail::kMaximumCopyLaunchRows> lengths{};
+        std::size_t copying = 0;
+        for (std::size_t row = 0; row < part.size && row < detail::kMaximumCopyLaunchRows; ++row) {
             RequestControl& request = requests[part.lanes[row]];
             SequenceState& sequence = active_sequence(part.lanes[row]);
             request.copy_round      = false;
@@ -1075,7 +1082,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             const std::size_t limit =
                 std::min({copy_window_drafts, remaining > 1 ? remaining - 1 : 0U,
                           capacity - sequence.execution_frontier - 1});
-            std::array<TokenId, kMtpDecodeMaximumDrafts> copy{};
+            std::array<TokenId, kMtpDecodeMaximumDrafts>& copy = copies[row];
             const std::size_t copied = detail::copy_proposal(
                 std::span<const TokenId>(sequence.ledger.data(), sequence.ledger.size()),
                 copy_min_match, std::min(limit, copy.size()), copy.data());
@@ -1088,10 +1095,22 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             // +0.5..1.5 %, RTX 5070 Ti IQ3_S +0.7 %, short answers even to +1.1 %; with no agreement
             // at all the RTX 5070 Ti lost 3.7 % on short answers.
             if (sequence.mtp_draft_count != 0 && sequence.mtp_drafts[0] != copy[0]) { continue; }
-            std::copy_n(copy.begin(), copied, sequence.mtp_drafts.begin());
-            sequence.mtp_draft_count = static_cast<std::uint32_t>(copied);
-            request.copy_round       = true;
-            deepest                  = std::max(deepest, static_cast<std::uint32_t>(copied));
+            lengths[row] = copied;
+            ++copying;
+        }
+        for (std::size_t row = 0; detail::copy_launch_runs(copying, part.size) && row < part.size &&
+                                  row < detail::kMaximumCopyLaunchRows;
+             ++row) {
+            if (lengths[row] == 0) { continue; }
+            SequenceState& sequence = active_sequence(part.lanes[row]);
+            std::copy_n(copies[row].begin(), lengths[row], sequence.mtp_drafts.begin());
+            sequence.mtp_draft_count             = static_cast<std::uint32_t>(lengths[row]);
+            requests[part.lanes[row]].copy_round = true;
+            // A launch of several rows takes the copy window itself: only it runs every batch
+            // (launch_window_batches); a shorter copy (a nearly spent budget) would otherwise pick
+            // an intermediate window its load bound leaves out at this batch.
+            deepest = std::max(deepest, part.size > 1 ? copy_window_drafts
+                                                      : static_cast<std::uint32_t>(lengths[row]));
         }
     }
     launch_window_index        = launch_window_for(deepest, static_cast<std::uint32_t>(part.size));

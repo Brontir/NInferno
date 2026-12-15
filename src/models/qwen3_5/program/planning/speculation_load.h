@@ -162,11 +162,13 @@ template <class Window>
 // on. A launch of `batch` rows in a step of `rows` >= batch rows (the rest decode plainly) verifies
 // at most the step's bound per row (speculation_load_bound; 0 launches nothing), and takes the
 // window launch_window_of picks for its deepest row. Batches up to `batch_limit` (at most 32).
+// `copy_window`: the last window is the copy window (SpeculativeOptions::ngram_draft_tokens),
+// which runs every batch: a copy round is not bounded by the load (copy_launch_runs decides it).
 [[nodiscard]] inline std::vector<std::uint32_t>
 launch_window_batches(const std::vector<std::uint32_t>& windows,
                       const std::vector<std::uint32_t>& min_batch,
                       const std::vector<SpeculationLoad>& load, std::uint32_t max_concurrency,
-                      std::uint32_t batch_limit) {
+                      std::uint32_t batch_limit, bool copy_window = false) {
     std::vector<std::uint32_t> out(windows.size(), 0U);
     if (windows.empty() || min_batch.size() != windows.size()) { return out; }
     std::vector<LaunchWindowShape> shapes;
@@ -184,6 +186,7 @@ launch_window_batches(const std::vector<std::uint32_t>& windows,
                 out[*w] |= 1U << (batch - 1U);
             }
         }
+        if (copy_window && min_batch.back() <= batch) { out.back() |= 1U << (batch - 1U); }
     }
     return out;
 }
