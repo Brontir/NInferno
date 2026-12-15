@@ -331,6 +331,12 @@ EXCLUDED = [
     ("src/core/host_memory.cpp", "host memory"), ("src/core/host_worker_pool.cpp", "host threads"),
     ("src/core/decode_graph.cpp", "CUDA graph capture"), ("src/core/debug_poison.cpp", "debug"),
     ("src/core/gdn_replay_records.cpp", "state records"),
+    ("src/core/ggml_block_layout.cpp", "GGUF block byte ranges and a published row's bytes (the converter, "
+                                       "the expert offload's CPU path): bytes, no route"),
+    ("src/ops/host_moe/host_moe.cpp", "the expert offload's CPU workers (ggml dots on mapped experts): "
+                                      "arithmetic for an opt-in path, no route"),
+    ("src/ops/moe/moe_*_body.inc", "a routed-expert kernel's body, included into its plain and its "
+                                   "relocated kernel (#1571): kernel code, no table"),
     ("src/core/data/isa_probe/*", "raw ISA probe output the rows were read from"),
     ("src/core/data/warp_inflight/*", "raw bytes-in-flight probe output the SM rate facts rows "
                                        "were read from (sm_rate_facts.json is listed)"),
@@ -440,6 +446,9 @@ DEFINE_INJECTORS_ALLOWED = {
     "apps/CMakeLists.txt":
         "the version string on the program executables, set in a foreach over their names (a variable "
         "target the scan cannot resolve): executables, not decision libraries",
+    "src/ops/host_moe/sources.cmake":
+        "NINFERNO_HAVE_GGML_CPU on ninferno_ops where the compiler builds ggml's AVX2 dots: it only "
+        "gates the opt-in CPU expert path (host_moe.cpp), which the route selector does not read",
     "cmake/Windows.cmake":
         "MSVC platform macros only (NOMINMAX, WIN32_LEAN_AND_MEAN, _CRT_SECURE_NO_WARNINGS, "
         "_USE_MATH_DEFINES, a CCCL warning switch): no value reaches a selector decision",

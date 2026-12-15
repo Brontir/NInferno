@@ -27,9 +27,12 @@ class Bindings {
 public:
     explicit Bindings(artifact::Binder& binder) : binder(binder) {}
 
+    // `residency`: Device unless the caller places the weight elsewhere (routed experts held in
+    // pinned host memory, read in place: artifact::Residency::Mapped).
     [[nodiscard]] WeightId parameter(std::string name, artifact::Shape shape,
                                      std::vector<std::string> inputs   = {},
-                                     std::optional<QType> exact_format = {});
+                                     std::optional<QType> exact_format = {},
+                                     artifact::Residency residency = artifact::Residency::Device);
     [[nodiscard]] WeightId direct(std::string name, artifact::Shape shape,
                                   QType format = QType::BF16);
     // A table read in place from pinned host memory mapped into the device (Residency::Mapped).
@@ -74,9 +77,11 @@ void bind_dflash2(Bindings& bindings, DraftWeights& weights, const DraftConfig& 
 // Qwen4's parameters (load/qwen4.cpp); `mtp`: bind the MTP component; `draft`: the companion
 // drafter the load runs ("dflash2"; empty: none), whose final hidden rows the output head reads.
 // `table`: where the engram table lives (Device: device memory; Host or Auto: mapped pinned host;
-// Disk: read from the artifact's file a call at a time).
+// Disk: read from the artifact's file a call at a time). `experts_mapped`: the routed experts in
+// mapped pinned host memory (LoadOptions::experts_mapped, expert offload).
 [[nodiscard]] Qwen4Weights bind_qwen4(Bindings& bindings, const TextConfig& config, bool mtp,
-                                      HostTablePlacement table, std::string_view draft = {});
+                                      HostTablePlacement table, bool experts_mapped = false,
+                                      std::string_view draft = {});
 [[nodiscard]] std::vector<BoundWeight>
 resolve_weights(std::vector<PendingWeight>&& pending,
                 const artifact::MaterializedArtifact& materialized, const artifact::Reader& reader);

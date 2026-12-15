@@ -178,6 +178,15 @@ struct GemmArgs {
     // Host only: launch as a programmatic dependent of the stream's previous kernel (core/pdl.cuh).
     // Every grouped kernel waits for its producer before its first global load.
     int pdl = 0;
+    // Relocated experts (optional, device array of 3E pointers, plane-major): expert e's rows live
+    // at expert_codes[e] (code plane), expert_codes[E + e] (high plane) and expert_codes[2E + e]
+    // (scale plane) instead of the bank, each plane's row l at local row l * row_step (+ up_offset)
+    // of its base, with the bank's row bytes per plane; the entries of a plane the bank lacks are
+    // not read. table_experts is E. Banks with divisors (NVFP4) are not relocated (moe.cpp
+    // relocatable_bank); null: every expert in the bank. Last in the struct, so the fields above
+    // keep master's parameter offsets and the plain kernels master's code (#1571).
+    const std::uint8_t* const* expert_codes = nullptr;
+    int table_experts                       = 0;
 };
 
 // The compiled schedule list: (warps_m, warps_k, m_tiles, n_tiles) of the register MMA.
@@ -703,6 +712,53 @@ NINFERNO_MOE_FRAG_FORMATS(NINFERNO_MOE_DECLARE)
 #undef NINFERNO_MOE_DECLARE
 
 // Routing kernels (moe_route.cu).
+// The expert offload's miss staging (moe_stage.cu, MoeWeights::staging).
+// Calls of at most this many assignments (decode, verify) admit their misses into the device
+// cache; wider ones (prefill) only stage them, so a long prompt does not flush decode's experts.
+inline constexpr int kStageAdmitAssignments  = 256;
+inline constexpr int kStageMaxExperts        = 1024;
+inline constexpr std::size_t kStagePlanBytes = 16 + kStageMaxExperts * 7 * sizeof(void*);
+
+struct StageArgs {
+    const int* ids                       = nullptr; // [assignments]
+    int assignments                      = 0;
+    int experts                          = 0;
+    const std::uint8_t* const* tables[2] = {};      // gate/up, down: 3E entries each (plane-major)
+    const std::uint8_t** out[2]          = {};      // the call's tables, same layout
+    const std::uint8_t* arena_begin      = nullptr; // an entry inside is held in VRAM
+    const std::uint8_t* arena_end        = nullptr;
+    std::uint8_t* staging                = nullptr;
+    std::size_t slot_bytes               = 0;
+    std::size_t at[6]                    = {}; // each plane's offset in a slot
+    std::int64_t chunks[6]               = {}; // each plane's 16-byte chunks an expert
+    std::int64_t chunks_per_expert       = 0;
+    // CPU experts (MoeWeights::cpu_mailbox; ops/host_moe): the misses past the PCIe share go to
+    // the pool, their table entries to the zero expert.
+    void* mailbox            = nullptr; // host_moe::Mailbox, device pointer
+    std::size_t x_offset     = 0;
+    unsigned* state          = nullptr; // [0] the call counter, [1] this call's sequence or 0
+    const std::uint8_t* zero = nullptr;
+    int pcie_share256        = 256; // of the misses, by most tokens first
+    int cpu_min_misses       = 4; // fewer misses all go over PCIe (the CPU's round trip costs more)
+    int layer                = 0;
+    int top_k                = 1;
+    int tokens               = 0;
+    int hidden               = 0;
+    const float* weights     = nullptr;  // [assignments]
+    const std::uint16_t* x   = nullptr;  // BF16 [tokens][hidden]
+    unsigned long long* stats = nullptr; // += calls, distinct experts, staged, CPU (device)
+    MoeDeviceCache cache{};              // slots == 0: none
+    void* plan        = nullptr; // device scratch of kStagePlanBytes (MoeWeights::stage_plan)
+    int staging_slots = 0;       // slots of slot_bytes in staging
+};
+
+// Waits for the CPU experts of the call the last launch_stage handed over (if any) and adds
+// their sums into out (BF16 [tokens][hidden]).
+void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state,
+                      std::uint16_t* out, int tokens, int hidden, cudaStream_t stream);
+
+void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream);
+
 void launch_select(const SelectArgs& args, cudaStream_t stream);
 
 void launch_plan(const PlanArgs& args, cudaStream_t stream);
@@ -733,5 +789,40 @@ void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
 // the R8 down stage's fused combine. Both are on by default.
 void set_mx8(bool enabled);
 void set_fused_combine(bool enabled);
+
+#ifdef __CUDACC__
+// A weight plane taken from the relocation tables (GemmArgs::expert_codes) is a pointer read from
+// memory, generic to the compiler: decoders that read it emit generic loads (LD). The relocated
+// kernels (relocated_moe_gemm, relocated_moe_r8, relocated_moe_w4a8, relocated_moe_volta) rebase it
+// on the bank's plane pointer (a kernel parameter, global) by an offset the compiler cannot fold
+// back, so their loads stay LDG; the plain kernels never see a table and are the code the banks
+// always ran (#1571).
+__device__ __forceinline__ const std::uint8_t* moe_rebase(const std::uint8_t* base,
+                                                          const std::uint8_t* plane) {
+    auto off = reinterpret_cast<std::uint64_t>(plane) - reinterpret_cast<std::uint64_t>(base);
+    asm("" : "+l"(off));
+    return base + off;
+}
+
+// The plain kernels' planes: none of their own (they read GemmArgs::w as stored).
+struct MoeBankPlanes {};
+
+// An expert's weight planes in a relocated kernel: GemmArgs::w with each plane rebased on the
+// expert's table entries; MoeBankPlanes in the plain kernels, which never read it.
+template <bool kRelocated>
+__device__ __forceinline__ auto moe_expert_planes(const GemmArgs& a, int expert) {
+    if constexpr (kRelocated) {
+        generic::GemmArgs w = a.w;
+        w.codes             = moe_rebase(a.w.codes, a.expert_codes[expert]);
+        if (w.high != nullptr)
+            w.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
+        if (w.scales != nullptr)
+            w.scales = moe_rebase(a.w.scales, a.expert_codes[2 * a.table_experts + expert]);
+        return w;
+    } else {
+        return MoeBankPlanes{};
+    }
+}
+#endif
 
 } // namespace ninferno::ops::detail::moe

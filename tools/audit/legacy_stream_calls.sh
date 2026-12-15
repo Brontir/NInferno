@@ -25,6 +25,7 @@ src/core/arena.cu|4|DeviceBuffer::fill/copy_from_host/copy_to_host: startup and 
 src/artifact/materializer.cpp|1|--debug-poison fill of the weight arena, followed by cudaDeviceSynchronize before the first upload
 src/core/paged_kv_cache.cpp|1|--debug-poison fill at pool construction, followed by cudaDeviceSynchronize
 src/models/qwen3_5/execution/parameters.cpp|1|Qwen4 load: the FP32 norm vectors read once to convert them to BF16, after cudaDeviceSynchronize, before any stream work of the program
+src/models/qwen3_5/execution/expert_cache.cpp|9|expert offload cache construction at load (Parameters): fills, the table upload and the first slot fills, settled by cudaDeviceSynchronize at the end of the constructor before any Engine stream work
 src/models/common/layer_dump.h|1|the debug layer dump (dense, Gemma 4, Qwen): D2H after cudaDeviceSynchronize
 src/models/gemma4/target.cu|1|NINFERNO_GEMMA4_DUMP: the first position of a dumped pass, after cudaStreamSynchronize
 src/models/dense/target.cu|1|NINFERNO_DENSE_DUMP: the first position of a dumped call (not under capture), after cudaStreamSynchronize
@@ -59,7 +60,7 @@ tests/ops/softmax_attention/causal_cache.cpp|1|BatchDeviceCache::copy_from settl
 tests/ops/test_gdn_replay_fold.cpp|19|legacy-stream reference path, fenced by cuda_synchronize before the graph and every read
 tests/ops/test_kv_cache_append.cpp|2|legacy-stream only, after cuda_synchronize
 tests/ops/test_linear_topk.cu|2|legacy stream; the graph streams are cudaStreamCreate (blocking) streams
-tests/ops/test_moe.cpp|17|legacy-stream fills, copies and launches (stream nullptr): run() synchronizes the device before its read; check_warp_plan and check_router_route launch on the legacy stream between their synchronous copies
+tests/ops/test_moe.cpp|30|legacy-stream fills, copies and launches (stream nullptr): run() synchronizes the device before its read; check_warp_plan and check_router_route launch on the legacy stream between their synchronous copies
 tests/ops/test_moe_frag.cpp|2|poison fill and launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before the read
 tests/ops/test_rmsnorm.cpp|2|uploads fenced by the output fill's settle and cuda_synchronize before launch
 tests/ops/test_sparse_moe.cpp|2|legacy-stream eager path, cuda_synchronize before the graph

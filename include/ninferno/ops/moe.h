@@ -15,6 +15,7 @@
 
 #include "core/cuda_stream.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -74,6 +75,26 @@ enum class MoeEpilogue : std::uint8_t {
  *   whose sigmoid(shared_gate . x) multiplies the shared expert's output. Empty Weights (qdata
  *   null) are absent.
  */
+/// The expert offload's device-side cache of one MoE layer (CLOCK with fetch admission): a
+/// staged call copies each missed expert it sends over PCIe straight into a slot, the slot of the
+/// first expert the clock hand finds unreferenced (not routed since the hand last passed), and
+/// rewrites both experts' table entries; a routed held expert sets its slot's reference.
+struct MoeDeviceCache {
+    int* slot_of                = nullptr; // [E] slot or -1 (device)
+    int* expert_of              = nullptr; // [slots] expert or -1 (device)
+    unsigned char* ref          = nullptr; // [slots] (device)
+    int* hand                   = nullptr; // (device)
+    int slots                   = 0;
+    std::uint8_t* slot_base     = nullptr;
+    std::size_t slot_bytes      = 0;
+    const std::uint8_t* bank[6] = {}; // gate/up's code, high, scale, then down's (mapped)
+    std::size_t plane[6]        = {}; // one expert's bytes in each
+    // A call of more assignments (prefill) stages without admitting: a prompt routes nearly every
+    // expert of every layer, so admitting it thrashes the cache (admitting all: prefill -4..0 %,
+    // RTX 5090 / 3090 / 4070 Ti).
+    int admit_assignments = 256;
+};
+
 struct MoeWeights {
     Weight router;
     Tensor router_bias;
@@ -110,8 +131,63 @@ struct MoeWeights {
     /// quantized activation: above 10922 at T = 3 or 4, a route-table band marked A16), and every
     /// call under A16Only, computes A16.
     LinearPolicy expert_policy = LinearPolicy::A16Only;
+    /// Expert relocation (optional; expert offload). Device arrays of 3E pointers, plane-major:
+    /// expert e's rows of a bank (gate/up: its 2F rows, or F for a non-gated expert; down: its H
+    /// rows) start at table[e] in the code plane, table[E + e] in the high plane and table[2E + e]
+    /// in the scale plane (entries of a plane the bank lacks are not read), each laid out as in
+    /// the bank (the same row bytes per plane and order), instead of at its place in the bank.
+    /// gate_up and down still give each bank's format and geometry. A table entry may point at
+    /// device memory or at mapped pinned host memory, and may change between calls (it is read on
+    /// the device at every call, so a captured graph follows it). Banks with per-source divisors
+    /// (NVFP4) do not relocate; a table there throws. Both null: the banks as stored. The result is
+    /// the same with or without a table whose rows hold the bank's bytes.
+    const std::uint8_t* const* gate_up_experts = nullptr;
+    const std::uint8_t* const* down_experts    = nullptr;
+    /// Miss staging (optional, with the relocation tables). A call of at most 256 (token, expert)
+    /// assignments first copies the planes of each routed expert whose code-plane entry lies
+    /// outside [held_begin, held_end) (the cache's VRAM) into a slot of `staging` at a copy
+    /// kernel's full PCIe rate, writes the call's own tables into `call_tables` (6E entries: 3E
+    /// gate/up, 3E down) and runs the expert stages on those. A miss beyond `staging`'s slots of
+    /// moe_expert_slot_bytes(gate_up, down, E) (and the device cache's) is read in place. All are
+    /// device memory the caller owns; the result is the same.
+    const std::uint8_t* held_begin   = nullptr;
+    const std::uint8_t* held_end     = nullptr;
+    std::uint8_t* staging            = nullptr;
+    std::size_t staging_bytes        = 0;
+    const std::uint8_t** call_tables = nullptr;
+    /// CPU experts (with staging; ops/host_moe): of a staged call's misses the share
+    /// pcie_share256 / 256 with the most tokens is copied over PCIe, the rest is computed by the
+    /// host pool behind `cpu_mailbox` (a mapped host_moe::Mailbox, its device pointer) and added
+    /// after the combine. `cpu_state`: two device words the caller zeroes once; `zero_expert`:
+    /// device bytes, zero, of at least one plane of an expert. The CPU experts' arithmetic is
+    /// ggml's, so such a call is close to the all-GPU one, not equal.
+    void* cpu_mailbox        = nullptr;
+    std::size_t cpu_x_offset = 0, cpu_y_offset = 0;
+    unsigned* cpu_state             = nullptr;
+    const std::uint8_t* zero_expert = nullptr;
+    int pcie_share256               = 256;
+    int cpu_min_misses = 4; ///< a staged call with fewer misses sends them all over PCIe
+    int cpu_layer      = 0;
+    /// Staged calls' counters (device, 4 words): calls, distinct routed experts, staged, CPU.
+    unsigned long long* stage_stats = nullptr;
+    /// The device-side cache (optional, with staging): misses are admitted into it.
+    const MoeDeviceCache* device_cache = nullptr;
+    /// Device scratch the staging's two kernels hand the copies over in (64 KiB).
+    void* stage_plan = nullptr;
 };
 
+/// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,
+/// high, scale}, 0 for a plane the bank lacks; rows / experts rows at the bank's row bytes per
+/// plane. The bank's planes start at qdata, qhigh and scales, expert e's rows of a plane at e times
+/// its bytes there. Throws for a layout whose rows are not row-major planes (or with divisors).
+[[nodiscard]] std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank,
+                                                                std::int32_t experts);
+/// One staged or cached expert's bytes: its six planes (gate/up's then down's, from
+/// moe_expert_plane_bytes), each from a 256-byte boundary. `at`, when given, gets each plane's
+/// offset.
+[[nodiscard]] std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down,
+                                                std::int32_t experts,
+                                                std::array<std::size_t, 6>* at = nullptr);
 /// A MoE pair's policy from its two projections' (the routed banks, or the shared expert's gate/up
 /// and down): A16Only unless both allow A8; then AllowA4 where either allows A4, else AllowA8.
 /// Where the build has W4A4 kernels (sm_120a) an AllowA4 pair's NVFP4 projections stay A16 at every

@@ -1,5 +1,7 @@
 #include "convert/gguf_model.h"
 
+#include "core/ggml_block_layout.h"
+
 #include "convert/formats.h"
 #include "convert/ggml_quants.h"
 #include "convert/numerics.h"
@@ -392,63 +394,8 @@ private:
         out.divisor = 0;
     }
 
-    // Where each engine plane's bytes sit in a ggml K-quant block (ggml_planes_v1), and where
-    // its binary16 d (and dmin) are.
-    struct KquantBlock {
-        std::uint64_t size;
-        std::uint64_t code_begin, code_end; // codes
-        std::uint64_t high_begin, high_end; // scale bytes (the high plane, carried as zeros)
-        std::uint64_t d_begin, d_end;       // d (and dmin; IQ4_XS: d, scales_h): the scale plane
-        std::uint64_t halves_end;           // d_begin .. halves_end: binary16 words, finite
-    };
-
-    [[nodiscard]] KquantBlock kquant_block() const {
-        switch (*kquant_) {
-        case QType::GGML_Q4_K:
-            return {144, 0, 144, 0, 0, 0, 4, 4};
-        case QType::GGML_Q5_K:
-            return {176, 0, 176, 0, 0, 0, 4, 4};
-        case QType::GGML_Q6_K: // ql[128] qh[64] scales[16] d
-            return {210, 0, 192, 192, 208, 208, 210, 210};
-        case QType::GGML_Q3_K: // hmask[32] qs[64] scales[12] d
-            return {110, 0, 96, 96, 108, 108, 110, 110};
-        case QType::GGML_IQ4_XS: // d scales_h[2] scales_l[4] qs[128]
-            return {136, 8, 136, 4, 8, 0, 4, 2};
-        case QType::GGML_IQ3_XXS: // d qs[64] scales_and_signs[32]
-            return {98, 2, 66, 66, 98, 0, 2, 2};
-        case QType::GGML_IQ3_S: // d qs[64] qh[8] signs[32] scales[4]
-            return {110, 2, 106, 106, 110, 0, 2, 2};
-        case QType::GGML_Q4_0: // d qs[16]
-        case QType::GGML_IQ4_NL:
-            return {18, 2, 18, 0, 0, 0, 2, 2};
-        case QType::GGML_Q4_1: // d m qs[16]
-            return {20, 4, 20, 0, 0, 0, 4, 4};
-        case QType::GGML_Q5_0: // d qh[4] qs[16]
-            return {22, 6, 22, 2, 6, 0, 2, 2};
-        case QType::GGML_Q5_1: // d m qh[4] qs[16]
-            return {24, 8, 24, 4, 8, 0, 4, 4};
-        case QType::GGML_IQ2_XXS: // d qs[64]
-            return {66, 2, 66, 0, 0, 0, 2, 2};
-        case QType::GGML_IQ2_XS: // d qs[64] scales[8]
-            return {74, 2, 66, 66, 74, 0, 2, 2};
-        case QType::GGML_IQ2_S: // d qs[32] signs[32] qh[8] scales[8]
-            return {82, 2, 74, 74, 82, 0, 2, 2};
-        case QType::GGML_IQ1_S: // d qs[32] qh[16]
-            return {50, 2, 34, 34, 50, 0, 2, 2};
-        case QType::GGML_IQ1_M: // qs[32] qh[16] scales[8] (d in their top nibbles)
-            return {56, 0, 32, 32, 48, 48, 56, 48};
-        case QType::GGML_TQ1_0: // qs[48] qh[4] d
-            return {54, 0, 52, 0, 0, 52, 54, 54};
-        case QType::GGML_TQ2_0: // qs[64] d
-            return {66, 0, 64, 0, 0, 64, 66, 66};
-        case QType::GGML_Q1_0: // d qs[16]
-            return {18, 2, 18, 0, 0, 0, 2, 2};
-        case QType::GGML_Q2_0: // d qs[16]
-            return {18, 2, 18, 0, 0, 0, 2, 2};
-        default: // Q2_K: scales[16] qs[64] d dmin
-            return {84, 16, 80, 0, 16, 80, 84, 84};
-        }
-    }
+    // Where each engine plane's bytes sit in a ggml block (core/ggml_block_layout.h).
+    [[nodiscard]] GgmlBlockRanges kquant_block() const { return ggml_block_ranges(*kquant_); }
 
     // K-quant and i-quant rows as the engine's words, in the logical column order (whole
     // superblocks move). ggml_q4_k / ggml_q5_k: the blocks unchanged (codes). The ggml_planes_v1

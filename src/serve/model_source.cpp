@@ -50,6 +50,9 @@ namespace fs = std::filesystem;
 // to) and nothing is asked when the weights are here. A model the plan cannot read is left to the
 // start.
 void check_fits(const ServeOptions& options, std::optional<std::uint64_t> weight_bytes = {}) {
+    // Expert offload (--expert-offload) keeps the routed experts in host memory: a split GGUF's
+    // first part does not tell their bytes, so the start plans them.
+    if (options.expert_offload != ninferno::ExpertOffload::Off) { return; }
     OfflinePlan plan;
     try {
         plan = plan_without_load(options, weight_bytes);

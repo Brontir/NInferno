@@ -391,6 +391,12 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     if (o.host_table != HostTablePlacement::Auto) {
         out["host_table"] = number(static_cast<std::uint64_t>(o.host_table));
     }
+    // Expert offload only where asked: without it every fingerprint stays as it was.
+    if (o.expert_offload != ExpertOffload::Off) {
+        out["expert_offload"]   = number(static_cast<std::uint64_t>(o.expert_offload));
+        out["expert_cache_mib"] = number(o.expert_cache_mib);
+        out["expert_cpu"]       = flag(o.expert_cpu);
+    }
     out["use_cuda_graph"]            = flag(o.use_cuda_graph);
     out["enable_vision"]             = flag(o.enable_vision);
     const ContextCacheOptions& c     = o.context_cache;

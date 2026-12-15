@@ -26,7 +26,7 @@ bool ends(const std::string& name, std::string_view suffix) { return name.ends_w
 // The parameters of a Qwen4 artifact (docs/maintainer/qwen4-model.md, "Parameters"): each name
 // bind_qwen4_weights asks for, bound with the shape and the inputs convert/qwen4.cpp gives it.
 Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTablePlacement table,
-                        std::string_view draft) {
+                        bool experts_mapped, std::string_view draft) {
     if (!config.qwen4 || !config.attention || !config.gdn) {
         throw std::invalid_argument("bind_qwen4: not a Qwen4 text config");
     }
@@ -155,11 +155,17 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
                 return b.parameter(name, {h, shared}, {m + "shared/product"});
             }
             if (leaf.starts_with("experts/")) {
+                // Expert offload (EngineOptions::expert_offload): every routed expert in pinned
+                // host memory mapped into the Device; the expert cache (execution/expert_cache.h)
+                // holds the hot ones in Device memory.
+                const auto residency =
+                    experts_mapped ? artifact::Residency::Mapped : artifact::Residency::Device;
                 if (ends(leaf, "/gate") || ends(leaf, "/up")) {
-                    return b.parameter(name, {ir, h}, {fin});
+                    return b.parameter(name, {ir, h}, {fin}, std::nullopt, residency);
                 }
                 if (ends(leaf, "/down")) {
-                    return b.parameter(name, {h, ir}, {mixer("down") + "product"});
+                    return b.parameter(name, {h, ir}, {mixer("down") + "product"}, std::nullopt,
+                                       residency);
                 }
             }
         }

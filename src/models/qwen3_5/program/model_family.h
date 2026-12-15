@@ -75,6 +75,10 @@ public:
         return {};
     }
 
+    // Between two decode rounds, on the stream the rounds run on (the expert offload's cache lands
+    // and chooses its swaps there). Never waits for the device. The default has nothing to do.
+    virtual void between_rounds(cudaStream_t stream) const { (void)stream; }
+
     [[nodiscard]] virtual const ModelTraits& traits() const noexcept = 0;
     // The components the model was loaded with (MTP, drafter, Vision); a plan must match them.
     [[nodiscard]] virtual models::LoadOptions load_options() const = 0;

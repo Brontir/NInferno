@@ -46,6 +46,8 @@ release or an installation carries them in share/licenses/<component>):
 - from llama.cpp (MIT): the ggml quantization formats and integer matrix kernel (ggml-quants,
   modified as its README.ninferno.md lists), the Jinja template engine (llama-jinja), and the chat
   window ninferno-ui serves (llama-ui, src/ui/third_party);
+- ggml's x86 CPU dot products (ggml-cpu-dots: MIT, from llama.cpp as extracted by Basalt, MIT), for
+  the expert offload's CPU experts;
 - XGrammar (Apache 2.0, with its NOTICE; it carries picojson and dlpack);
 - the Volta d256 flash-attention kernel (sm70_flash_d256: Apache 2.0, MIT and BSD 3-Clause, with
   its NOTICE and AUTHORS);

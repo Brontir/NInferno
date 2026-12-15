@@ -710,6 +710,9 @@ struct DryRunPlan {
     // host_table_bytes is then the table's either way. host_pin_limit: the limit the plan read.
     bool host_ram_short = false;
     std::optional<std::uint64_t> host_pin_limit;
+    // Under expert offload (EngineOptions::expert_offload not Off): the Device cache of routed
+    // experts the plan holds, MiB (ExpertOffload::Auto: sized here; the load builds this size).
+    std::optional<std::uint32_t> expert_cache_mib;
     // Where the rung bytes come from: "family_planner" (the family planner's byte functions; the
     // workspace estimated) or "approximate" (plan_rung_estimate), and why.
     std::string estimate_basis = "approximate";

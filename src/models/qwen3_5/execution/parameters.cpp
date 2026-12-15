@@ -6,6 +6,7 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
+#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -33,8 +34,31 @@ void collect(BlockParameters& block, std::vector<Conversion>& out) {
 
 } // namespace
 
+// Expert offload (EngineOptions::expert_offload): where the routed experts were bound into mapped
+// host memory, a Device cache of them (expert_cache.h) of the size the plan chose.
+void Parameters::attach_expert_cache() {
+    const LoadOptions& options = model.options();
+    if (!options.experts_mapped) { return; }
+    std::vector<ops::MoeWeights*> layers;
+    for (auto& block : text.layers) {
+        if (auto* m = std::get_if<GenericMoeParameters>(&block.ffn)) {
+            layers.push_back(&m->weights);
+        }
+    }
+    if (qwen4_mtp) {
+        if (auto* m = std::get_if<GenericMoeParameters>(&qwen4_mtp->base.ffn)) {
+            layers.push_back(&m->weights);
+        }
+    }
+    if (layers.empty()) { return; }
+    const std::size_t b = std::size_t{options.expert_cache_mib} << 20;
+    expert_cache        = std::make_unique<ExpertCache>(std::move(layers), b, options.expert_cpu);
+    std::fprintf(stderr, "expert cache | %s\n", expert_cache->describe().c_str());
+}
+
 Parameters::Parameters(const Model& source)
     : PreparedParameters(prepare_parameters(source, true)), model(source) {
+    attach_expert_cache();
     if (!qwen4) { return; }
     std::vector<Conversion> conversions;
     for (auto& block : text.layers) { collect(block, conversions); }

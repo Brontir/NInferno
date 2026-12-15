@@ -113,6 +113,12 @@ struct ServeOptions {
     // narrow it when the automatic context would stay below its floor
     // (EngineOptions::prefill_chunk_automatic).
     bool prefill_chunk_explicit        = false;
+    // --expert-offload off|auto|MIB and --expert-cpu on|off (EngineOptions::expert_offload,
+    // expert_cache_mib, expert_cpu). Under offload an automatic prefill chunk starts at 4096
+    // tokens at least, since every prefill call copies its layer's missed experts once.
+    ninferno::ExpertOffload expert_offload = ninferno::ExpertOffload::Off;
+    std::uint32_t expert_cache_mib         = 0;
+    bool expert_cpu                        = false;
     // The configuration choice set prefill_chunk (ninferno-serve's served axes): it is the widest,
     // so no wider automatic rung takes its place (EngineOptions::prefill_chunk_widens).
     bool prefill_chunk_by_choice       = false;

@@ -62,6 +62,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--state-dtype f32|bf16|f16] "
            "[--activations exact|fast|int8] [--rope-yarn-factor F] [--host-table "
            "auto|device|host|disk [--host-table-cache PERCENT]] "
+           "[--expert-offload off|auto|MIB [--expert-cpu on|off]] "
            "[--spec none|mtp|dflash|dflash2 --draft-tokens N] "
            "[--ngram-draft-tokens N [--ngram-min-match M]] "
            "[--drafter DRAFTER.ninferno|REPO[@REV][:FILE]|DIR] [--draft-width block|drafts] "
@@ -192,6 +193,11 @@ std::string serve_usage_text(const char* argv0) {
            "the disk, read a call at a time through a RAM row cache), device, host or disk "
            "(MTP or plain decode only); --host-table-cache keeps that share of its rows in the "
            "RAM cache (default 3 %)\n"
+           "       --expert-offload keeps a MoE model's routed experts in host memory and the most "
+           "used of them in a GPU cache (auto: what is free beside a 32K-token plan, or a size in "
+           "MiB), for a model whose experts do not fit the GPU (Qwen4 family); --expert-cpu "
+           "computes part of each call's missed experts on the CPU (K-quant banks; the output then "
+           "depends on what the cache held)\n"
            "       --kv-capacity defaults to auto with an automatic context, to --max-context "
            "with one slot, and with several to auto within --max-concurrency x --max-context "
            "(at least one context); auto takes the ladder rung's pool (from every slot's "
@@ -520,6 +526,26 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             } else {
                 throw std::invalid_argument("--host-table must be auto, device, host or disk");
             }
+        } else if (arg == "--expert-offload") {
+            const std::string value = require_value("--expert-offload");
+            if (value == "off") {
+                options.expert_offload = ninferno::ExpertOffload::Off;
+            } else if (value == "auto") {
+                options.expert_offload = ninferno::ExpertOffload::Auto;
+            } else if (!value.empty() && value.size() <= 7 &&
+                       value.find_first_not_of("0123456789") == std::string::npos) {
+                options.expert_offload   = ninferno::ExpertOffload::Fixed;
+                options.expert_cache_mib = static_cast<std::uint32_t>(std::stoul(value));
+            } else {
+                throw std::invalid_argument(
+                    "--expert-offload must be off, auto or a cache size in MiB");
+            }
+        } else if (arg == "--expert-cpu") {
+            const std::string value = require_value("--expert-cpu");
+            if (value != "on" && value != "off") {
+                throw std::invalid_argument("--expert-cpu must be on or off");
+            }
+            options.expert_cpu = value == "on";
         } else if (arg == "--host-table-cache") {
             options.host_table_cache_percent = count("--host-table-cache");
             if (options.host_table_cache_percent < 1 || options.host_table_cache_percent > 100) {

@@ -1941,6 +1941,281 @@ int check_router_route() {
 
 // Each bank's refusal per stage (#311), from facts of the format alone: no weights are read, so
 // the banks are descriptions at an aligned stand-in address.
+// Expert relocation (MoeWeights::gate_up_experts / down_experts: the expert offload's tables).
+// Every expert is copied to a shuffled place, odd ones into mapped pinned host memory, and the
+// banks are zeroed; the call's bytes equal the banks' at each width, under the plan the op picks
+// (R8 at decode widths, the register MMA wider) and, at the widest, the forced grouped W4A8.
+int check_relocation(const Case& base, std::uint32_t seed,
+                     const std::vector<std::int32_t>& widths) {
+    if (filtered_out(base.label + " relocated")) return 0;
+    namespace moe             = ops::detail::moe;
+    Case c                    = base;
+    c.expert_policy           = ops::LinearPolicy::AllowA8;
+    Layer l                   = make_layer(c, seed);
+    const std::size_t experts = static_cast<std::size_t>(c.experts);
+    // Each expert's planes as one blob (code, high, scale, each from a 256-byte boundary) at a
+    // shuffled place, odd experts in mapped host memory; the table's 3E entries per bank point at
+    // the blob's planes.
+    const auto align = [](std::size_t b) { return (b + 255) & ~std::size_t(255); };
+    std::vector<std::size_t> place(experts);
+    std::iota(place.begin(), place.end(), std::size_t{0});
+    std::shuffle(place.begin(), place.end(), std::mt19937(seed));
+    std::vector<void*> pinned;
+    std::vector<DeviceBuffer> device;
+    std::vector<std::vector<const std::uint8_t*>> table;
+    for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+        const auto plane            = ops::moe_expert_plane_bytes(*bank, c.experts);
+        const std::size_t blob      = align(plane[0]) + align(plane[1]) + plane[2];
+        const std::uint8_t* base[3] = {static_cast<const std::uint8_t*>(bank->qdata),
+                                       static_cast<const std::uint8_t*>(bank->qhigh),
+                                       static_cast<const std::uint8_t*>(bank->scales)};
+        const std::size_t at[3]     = {0, align(plane[0]), align(plane[0]) + align(plane[1])};
+        device.emplace_back(blob * experts);
+        void* host = nullptr;
+        check(cudaHostAlloc(&host, blob * experts, cudaHostAllocMapped), "pinned bank");
+        pinned.push_back(host);
+        void* mapped = nullptr;
+        check(cudaHostGetDevicePointer(&mapped, host, 0), "mapped bank");
+        std::vector<const std::uint8_t*> t(3 * experts, nullptr);
+        for (std::size_t e = 0; e < experts; ++e) {
+            const bool on_host = (e & 1U) != 0U;
+            auto* dst          = (on_host ? static_cast<std::uint8_t*>(host)
+                                          : static_cast<std::uint8_t*>(device.back().p)) +
+                        place[e] * blob;
+            const auto* seen = (on_host ? static_cast<const std::uint8_t*>(mapped)
+                                        : static_cast<const std::uint8_t*>(device.back().p)) +
+                               place[e] * blob;
+            for (int q = 0; q < 3; ++q) {
+                if (plane[q] == 0) continue;
+                check(cudaMemcpy(dst + at[q], base[q] + e * plane[q], plane[q], cudaMemcpyDefault),
+                      "copy plane");
+                t[static_cast<std::size_t>(q) * experts + e] = seen + at[q];
+            }
+        }
+        table.push_back(std::move(t));
+    }
+    DeviceBuffer tables(6 * experts * sizeof(void*));
+    tables.copy_from_host(table[0].data(), 3 * experts * sizeof(void*));
+    check(cudaMemcpy(static_cast<char*>(tables.p) + 3 * experts * sizeof(void*), table[1].data(),
+                     3 * experts * sizeof(void*), cudaMemcpyHostToDevice),
+          "tables");
+    const std::int32_t wide = widths.back();
+    const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 41, -1.0, 1.0);
+    const auto residual = random_bf16(x.size(), seed + 42, -2.0, 2.0);
+
+    struct Call {
+        std::int32_t t;
+        bool w4a8;
+    };
+
+    std::vector<Call> calls;
+    for (const std::int32_t t : widths) calls.push_back({t, false});
+    if (moe::select_plan(l.weights, c.config, wide, true).w4a8() ||
+        ops::detail::generic::w4a8_supports(c.gate_up)) {
+        calls.push_back({wide, true});
+    }
+    const auto plan_of = [&](const Call& call) {
+        auto p = moe::select_plan(l.weights, c.config, call.t, call.w4a8);
+        if (call.w4a8) {
+            p.w4a8_gate_up = p.w4a8_down = true;
+            p.volta_hmma                 = false;
+        }
+        return p;
+    };
+    std::vector<Run> reference;
+    for (const Call& call : calls) {
+        const ops::ScopedPrefillRoutes profile(call.w4a8);
+        const auto p = plan_of(call);
+        reference.push_back(run_op(c, l, x, 0, call.t, residual, &p));
+    }
+    // The banks no longer hold the experts: a stage that reads them shows.
+    for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+        const auto plane    = ops::moe_expert_plane_bytes(*bank, c.experts);
+        const void* base[3] = {bank->qdata, bank->qhigh, bank->scales};
+        for (int q = 0; q < 3; ++q) {
+            if (plane[q] != 0) {
+                check(cudaMemset(const_cast<void*>(base[q]), 0, plane[q] * experts), "zero plane");
+            }
+        }
+    }
+    l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(tables.p);
+    l.weights.down_experts    = reinterpret_cast<const std::uint8_t* const*>(
+        static_cast<const char*>(tables.p) + 3 * experts * sizeof(void*));
+    int failures = 0;
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+        const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+        const auto p  = plan_of(calls[i]);
+        const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+        if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
+            std::cerr << c.label << " relocated T=" << calls[i].t << (calls[i].w4a8 ? " W4A8" : "")
+                      << ": bytes differ from the banks'\n";
+            ++failures;
+        }
+    }
+    // The same calls with the misses staged (MoeWeights::staging): the experts in device memory
+    // count as held (their gate/up buffer is the "arena"), the host ones are copied first.
+    std::size_t slot_bytes =
+        ops::moe_expert_slot_bytes(l.weights.gate_up, l.weights.down, c.experts);
+    DeviceBuffer staging(64 * slot_bytes);
+    DeviceBuffer call_tables(6 * experts * sizeof(void*));
+    DeviceBuffer stage_plan(65536);
+    l.weights.held_begin    = static_cast<const std::uint8_t*>(device[0].p);
+    l.weights.held_end      = static_cast<const std::uint8_t*>(device[0].p) + device[0].bytes;
+    l.weights.staging       = static_cast<std::uint8_t*>(staging.p);
+    l.weights.staging_bytes = staging.bytes;
+    l.weights.call_tables   = static_cast<const std::uint8_t**>(call_tables.p);
+    l.weights.stage_plan    = stage_plan.p;
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+        const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+        const auto p  = plan_of(calls[i]);
+        const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+        if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
+            std::cerr << c.label << " staged T=" << calls[i].t << (calls[i].w4a8 ? " W4A8" : "")
+                      << ": bytes differ from the banks'\n";
+            ++failures;
+        }
+    }
+    // The device-side cache (MoeDeviceCache, CLOCK with fetch admission): banks contiguous in
+    // mapped host memory, 12 slots; every call twice, the second finding experts the first
+    // admitted. The slots and the tables must agree afterwards.
+    {
+        const int slots = 12;
+        DeviceBuffer arena(static_cast<std::size_t>(slots) * slot_bytes);
+        std::vector<int> init_slot(experts, -1), init_expert(slots, -1);
+        DeviceBuffer slot_of(experts * sizeof(int)), expert_of(slots * sizeof(int)),
+            ref(static_cast<std::size_t>(slots)), hand(sizeof(int)),
+            stats(4 * sizeof(unsigned long long));
+        slot_of.copy_from_host(init_slot.data(), slot_of.bytes);
+        expert_of.copy_from_host(init_expert.data(), expert_of.bytes);
+        check(cudaMemset(ref.p, 0, ref.bytes), "ref");
+        check(cudaMemset(hand.p, 0, hand.bytes), "hand");
+        check(cudaMemset(stats.p, 0, stats.bytes), "stats");
+        ops::MoeDeviceCache dc;
+        dc.slot_of    = static_cast<int*>(slot_of.p);
+        dc.expert_of  = static_cast<int*>(expert_of.p);
+        dc.ref        = static_cast<unsigned char*>(ref.p);
+        dc.hand       = static_cast<int*>(hand.p);
+        dc.slots      = slots;
+        dc.slot_base  = static_cast<std::uint8_t*>(arena.p);
+        dc.slot_bytes = slot_bytes;
+        std::vector<const std::uint8_t*> contiguous(6 * experts, nullptr);
+        int b = 0;
+        for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+            const auto plane = ops::moe_expert_plane_bytes(*bank, c.experts);
+            for (int q = 0; q < 3; ++q) {
+                dc.plane[3 * b + q] = plane[static_cast<std::size_t>(q)];
+                if (plane[static_cast<std::size_t>(q)] == 0) continue;
+                void* host = nullptr;
+                check(cudaHostAlloc(&host, plane[static_cast<std::size_t>(q)] * experts,
+                                    cudaHostAllocMapped),
+                      "contiguous bank");
+                pinned.push_back(host);
+                void* mapped = nullptr;
+                check(cudaHostGetDevicePointer(&mapped, host, 0), "mapped contiguous");
+                dc.bank[3 * b + q] = static_cast<const std::uint8_t*>(mapped);
+                for (std::size_t e = 0; e < experts; ++e) {
+                    auto* at =
+                        static_cast<std::uint8_t*>(mapped) + e * plane[static_cast<std::size_t>(q)];
+                    check(cudaMemcpy(at,
+                                     table[static_cast<std::size_t>(b)]
+                                          [static_cast<std::size_t>(q) * experts + e],
+                                     plane[static_cast<std::size_t>(q)], cudaMemcpyDefault),
+                          "contiguous plane");
+                    contiguous[static_cast<std::size_t>(3 * b + q) * experts + e] = at;
+                }
+            }
+            ++b;
+        }
+        DeviceBuffer clock_tables(6 * experts * sizeof(void*));
+        // Gate/up's three planes then down's: contiguous is [bank][plane][expert] already.
+        clock_tables.copy_from_host(contiguous.data(), clock_tables.bytes);
+        l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(clock_tables.p);
+        l.weights.down_experts =
+            static_cast<const std::uint8_t* const*>(clock_tables.p) + 3 * experts;
+        l.weights.held_begin   = static_cast<const std::uint8_t*>(arena.p);
+        l.weights.held_end     = static_cast<const std::uint8_t*>(arena.p) + arena.bytes;
+        l.weights.device_cache = &dc;
+        l.weights.stage_stats  = static_cast<unsigned long long*>(stats.p);
+        for (int pass = 0; pass < 2; ++pass) {
+            for (std::size_t i = 0; i < calls.size(); ++i) {
+                const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+                const auto p  = plan_of(calls[i]);
+                const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+                if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
+                    std::cerr << c.label << " clock cache pass " << pass << " T=" << calls[i].t
+                              << (calls[i].w4a8 ? " W4A8" : "")
+                              << ": bytes differ from the banks'\n";
+                    ++failures;
+                }
+            }
+        }
+        // The narrowest call twice more: the second copies nothing (its experts were admitted).
+        std::vector<unsigned long long> before(4), after(4);
+        {
+            const ops::ScopedPrefillRoutes profile(false);
+            const Call one{widths.front(), false};
+            const auto p = plan_of(one);
+            (void)run_op(c, l, x, 0, one.t, residual, &p);
+            check(cudaMemcpy(before.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
+            (void)run_op(c, l, x, 0, one.t, residual, &p);
+            check(cudaMemcpy(after.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
+        }
+        if (after[2] != before[2] || after[1] == before[1]) {
+            std::cerr << c.label << " clock cache: a repeated call copied " << after[2] - before[2]
+                      << " experts (want 0 of " << after[1] - before[1] << ")\n";
+            ++failures;
+        }
+        std::vector<int> got_slot(experts), got_expert(slots);
+        std::vector<unsigned long long> got_stats(4);
+        check(cudaMemcpy(got_slot.data(), slot_of.p, slot_of.bytes, cudaMemcpyDeviceToHost),
+              "slot_of");
+        check(cudaMemcpy(got_expert.data(), expert_of.p, expert_of.bytes, cudaMemcpyDeviceToHost),
+              "expert_of");
+        check(cudaMemcpy(got_stats.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
+        std::vector<const std::uint8_t*> got_tables(6 * experts);
+        check(cudaMemcpy(got_tables.data(), clock_tables.p, clock_tables.bytes,
+                         cudaMemcpyDeviceToHost),
+              "clock tables");
+        int held = 0;
+        for (int sl = 0; sl < slots; ++sl) {
+            const int e = got_expert[static_cast<std::size_t>(sl)];
+            if (e < 0) continue;
+            ++held;
+            const auto* want = static_cast<const std::uint8_t*>(arena.p) +
+                               static_cast<std::size_t>(sl) * slot_bytes;
+            if (got_slot[static_cast<std::size_t>(e)] != sl ||
+                got_tables[static_cast<std::size_t>(e)] != want) {
+                std::cerr << c.label << " clock cache: slot " << sl << " and expert " << e
+                          << " disagree\n";
+                ++failures;
+            }
+        }
+        for (std::size_t e = 0; e < experts; ++e) {
+            if (got_slot[e] < 0 && got_tables[e] != contiguous[e]) {
+                std::cerr << c.label << " clock cache: expert " << e
+                          << " is not held but its entry is not the bank's\n";
+                ++failures;
+            }
+        }
+        const unsigned long long distinct = got_stats[1], copied = got_stats[2];
+        if (held != slots || copied == 0) {
+            std::cerr << c.label << " clock cache: " << held << " slots used, " << copied << " of "
+                      << distinct << " experts copied (want every slot used and hits)\n";
+            ++failures;
+        }
+        l.weights.device_cache = nullptr;
+        l.weights.stage_stats  = nullptr;
+    }
+    for (void* h : pinned) cudaFreeHost(h);
+    if (failures == 0) {
+        std::cout << c.label
+                  << ": relocated, staged and clock-cached experts (device and mapped host) equal "
+                     "the banks at "
+                  << calls.size() << " calls\n";
+    }
+    return failures;
+}
+
 int check_bank_refusals() {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
@@ -2481,6 +2756,15 @@ int main(int argc, char** argv) {
                 failures += check_case(c, 81U, {1, 2, 33});
                 failures += check_invariance(c, 82U);
                 failures += check_invariant_profile(c, 82U);
+                // The groupwise banks relocate too (moe_expert_plane_bytes): G64 codes with and
+                // without a high plane, and Q8_G32 (a GGUF's Q8_0 experts, the default recipe's
+                // q8).
+                failures += check_relocation(c, 84U, {1, 2, 33});
+                Case g8    = c;
+                g8.label   = "shared-expert q8/q5 E64 k6";
+                g8.gate_up = QType::Q8_G32_FP16;
+                g8.down    = QType::Q5_G64_FP16;
+                failures += check_relocation(g8, 85U, {1, 2, 33});
             }
             // 2a. Nemotron-H's layer class: relu^2 experts (Q4_0 / Q5_0, F of whole 32-value blocks
             //     but not whole 128-value steps), sigmoid routing with a selection bias, routed
@@ -2683,11 +2967,13 @@ int main(int argc, char** argv) {
                 q.epilogue       = ops::MoeEpilogue::AddResidual;
                 failures += check_w4a8(q, 112U, {17, 40, 96});
                 failures += check_speed_w4a8(q, 117U);
+                failures += check_relocation(q, 120U, {1, 3, 8, 24, 40});
                 Case iq    = q;
                 iq.label   = "qwen3.6-35b-a3b-like iq2_s/iq3_xxs E256 k8";
                 iq.gate_up = QType::GGML_IQ2_S;
                 iq.down    = QType::GGML_IQ3_XXS;
                 failures += check_w4a8(iq, 113U, {17, 96});
+                failures += check_relocation(iq, 121U, {1, 4, 17});
                 // The 1-bit i-quants (UD-IQ1 mixes): 8g +- 1 int8 codes, a scale per 32 values
                 // (IQ1_S) or per 16 (IQ1_M).
                 Case i1    = q;
