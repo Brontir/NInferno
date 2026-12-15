@@ -793,14 +793,18 @@ void set_mx8(bool enabled);
 void set_fused_combine(bool enabled);
 
 #ifdef __CUDACC__
-// A weight plane taken from the relocation tables (GemmArgs::expert_codes) is a generic pointer to
-// the compiler, which then emits generic loads (LD) for the kernel's weight reads, relocated or
-// not (kernel_facts sm_89: 960 of 2400 moer8 kernels had no LDG left). A slot and a mapped bank
-// are both global memory (Device, or host memory mapped into it): say so after the lookup.
-__device__ __forceinline__ void moe_assume_global(const generic::GemmArgs& w) {
-    __builtin_assume(__isGlobal(w.codes));
-    __builtin_assume(w.high == nullptr || __isGlobal(w.high));
-    __builtin_assume(w.scales == nullptr || __isGlobal(w.scales));
+// A weight plane taken from the relocation tables (GemmArgs::expert_codes) as a pointer read from
+// memory is generic to the compiler, which then emitted generic loads (LD) for the kernel's weight
+// reads, relocated or not (kernel_facts sm_89: 960 of 2400 moer8 kernels had no LDG left; RTX
+// 5090 with the offload off -1.1 % at C4), and __isGlobal assumptions did not carry through the
+// decoders. Rebase it on the bank's plane pointer (a kernel parameter, global) by an offset the
+// compiler cannot fold back: the loads stay global. A slot and a mapped bank are both global
+// memory.
+__device__ __forceinline__ const std::uint8_t* moe_rebase(const std::uint8_t* base,
+                                                          const std::uint8_t* plane) {
+    auto off = reinterpret_cast<std::uint64_t>(plane) - reinterpret_cast<std::uint64_t>(base);
+    asm("" : "+l"(off));
+    return base + off;
 }
 #endif
 

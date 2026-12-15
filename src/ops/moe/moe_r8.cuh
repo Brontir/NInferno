@@ -191,12 +191,13 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     generic::GemmArgs w   = a.w;
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
     if (a.expert_codes != nullptr) {
-        w.codes = a.expert_codes[expert];
-        if (w.high != nullptr) w.high = a.expert_codes[a.table_experts + expert];
-        if (w.scales != nullptr) w.scales = a.expert_codes[2 * a.table_experts + expert];
+        w.codes = moe_rebase(a.w.codes, a.expert_codes[expert]);
+        if (w.high != nullptr)
+            w.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
+        if (w.scales != nullptr)
+            w.scales = moe_rebase(a.w.scales, a.expert_codes[2 * a.table_experts + expert]);
         row_base = 0;
     }
-    moe_assume_global(w);
     auto* x_lo    = reinterpret_cast<uint4*>(moe_r8_shared);
     auto* x_hi    = x_lo + NT * blocks;
     auto* x_scale = reinterpret_cast<float*>(x_hi + NT * blocks);

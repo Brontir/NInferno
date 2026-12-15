@@ -176,12 +176,13 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
     generic::GemmArgs wp  = a.w;
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
     if (a.expert_codes != nullptr) {
-        wp.codes = a.expert_codes[expert];
-        if (wp.high != nullptr) wp.high = a.expert_codes[a.table_experts + expert];
-        if (wp.scales != nullptr) wp.scales = a.expert_codes[2 * a.table_experts + expert];
+        wp.codes = moe_rebase(a.w.codes, a.expert_codes[expert]);
+        if (wp.high != nullptr)
+            wp.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
+        if (wp.scales != nullptr)
+            wp.scales = moe_rebase(a.w.scales, a.expert_codes[2 * a.table_experts + expert]);
         row_base = 0;
     }
-    moe_assume_global(wp);
     const int k_tiles = act.ld / 128;
 
     MoeW4a8Weights<C, S, S::kThreads, kGated> w;
