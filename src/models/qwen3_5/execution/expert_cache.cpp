@@ -37,16 +37,16 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights = w;
         l.experts = w->router.n;
         // Throws for a bank that does not relocate.
-        const auto g = ops::moe_expert_plane_bytes(w->gate_up, l.experts);
-        const auto d = ops::moe_expert_plane_bytes(w->down, l.experts);
+        const auto g         = ops::moe_expert_plane_bytes(w->gate_up, l.experts);
+        const auto d         = ops::moe_expert_plane_bytes(w->down, l.experts);
         const void* bases[6] = {w->gate_up.qdata, w->gate_up.qhigh, w->gate_up.scales,
                                 w->down.qdata,    w->down.qhigh,    w->down.scales};
         std::size_t at       = 0;
         for (int q = 0; q < 6; ++q) {
-            l.plane[q] = q < 3 ? g[static_cast<std::size_t>(q)]
-                               : d[static_cast<std::size_t>(q - 3)];
-            l.bank[q]  = static_cast<const std::uint8_t*>(bases[q]);
-            l.at[q]    = at;
+            l.plane[q] =
+                q < 3 ? g[static_cast<std::size_t>(q)] : d[static_cast<std::size_t>(q - 3)];
+            l.bank[q] = static_cast<const std::uint8_t*>(bases[q]);
+            l.at[q]   = at;
             at += aligned(l.plane[q]);
         }
         l.slot     = at;
@@ -82,9 +82,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     for (auto& m : mirror_) {
         CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&m), table_entries_ * sizeof(void*)));
     }
-    for (auto& e : mirror_sent_) { CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming)); }
-    CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&usage_snapshot_),
-                              expert_count_ * sizeof(float)));
+    for (auto& e : mirror_sent_) {
+        CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+    }
+    CUDA_CHECK(
+        cudaMallocHost(reinterpret_cast<void**>(&usage_snapshot_), expert_count_ * sizeof(float)));
     CUDA_CHECK(cudaEventCreateWithFlags(&snapshot_ready_, cudaEventDisableTiming));
     CUDA_CHECK(cudaEventCreateWithFlags(&evictions_sent_, cudaEventDisableTiming));
     CUDA_CHECK(cudaEventCreateWithFlags(&copies_landed_, cudaEventDisableTiming));
@@ -109,7 +111,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // Attach: tables and counters, per layer.
     std::size_t counters = 0;
     for (auto& l : layers_) {
-        auto* table = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
+        auto* table                = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
         l.weights->gate_up_experts = table;
         l.weights->down_experts    = table + 3 * static_cast<std::size_t>(l.experts);
         l.weights->expert_usage    = static_cast<float*>(usage_.p) + counters;
@@ -184,7 +186,7 @@ void ExpertCache::between_rounds(cudaStream_t stream) {
     // Land the swaps whose copies have finished: their entries now point at the slots.
     if (!pending_.empty() && cudaEventQuery(copies_landed_) == cudaSuccess) {
         for (const auto& p : pending_) {
-            auto& l                                       = layers_[static_cast<std::size_t>(p.layer)];
+            auto& l = layers_[static_cast<std::size_t>(p.layer)];
             l.slot_of[static_cast<std::size_t>(p.expert)] = p.slot;
             l.expert_of[static_cast<std::size_t>(p.slot)] = p.expert;
             write_entry(p.layer, p.expert);
@@ -219,6 +221,7 @@ void ExpertCache::adapt(cudaStream_t stream) {
                 double gain;
                 int layer, in, out;
             };
+
             std::vector<Swap> swaps;
             std::vector<std::pair<double, int>> cand, vict;
             for (int li = 0; li < static_cast<int>(layers_.size()); ++li) {
@@ -274,8 +277,8 @@ void ExpertCache::adapt(cudaStream_t stream) {
         }
     }
     // The next snapshot: the counters since now, then zero.
-    CUDA_CHECK(cudaMemcpyAsync(usage_snapshot_, usage_.p, usage_.bytes, cudaMemcpyDeviceToHost,
-                               stream));
+    CUDA_CHECK(
+        cudaMemcpyAsync(usage_snapshot_, usage_.p, usage_.bytes, cudaMemcpyDeviceToHost, stream));
     CUDA_CHECK(cudaMemsetAsync(usage_.p, 0, usage_.bytes, stream));
     CUDA_CHECK(cudaEventRecord(snapshot_ready_, stream));
     snapshot_pending_ = true;

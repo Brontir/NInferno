@@ -1823,11 +1823,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     // 5. Down, per slot.
     {
-        GemmArgs args     = grouped;
-        args.w            = weight_args(w.down);
+        GemmArgs args      = grouped;
+        args.w             = weight_args(w.down);
         args.expert_codes  = w.down_experts;
         args.table_experts = g.experts;
-        args.x            = ws.mid.data;
+        args.x             = ws.mid.data;
         args.ldx         = g.inter;
         args.rows        = g.hidden;
         args.expert_rows = g.hidden;
@@ -2048,8 +2048,8 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
         throw std::invalid_argument("moe_expert_plane_bytes: a bank with divisors (NVFP4)");
     }
     const auto rows = static_cast<std::size_t>(bank.n / experts);
-    const auto k    = static_cast<std::size_t>(bank.padded_shape[1] > 0 ? bank.padded_shape[1]
-                                                                         : bank.k);
+    const auto k =
+        static_cast<std::size_t>(bank.padded_shape[1] > 0 ? bank.padded_shape[1] : bank.k);
     if (bank.qtype == QType::BF16 && bank.qhigh == nullptr && bank.scales == nullptr) {
         return {rows * k * 2, 0, 0};
     }

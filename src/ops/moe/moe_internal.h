@@ -159,10 +159,10 @@ struct GemmArgs {
     // for GateUp's up row).
     // expert_codes (optional, device array of 3E pointers, plane-major): expert e's rows live at
     // expert_codes[e] (code plane), expert_codes[E + e] (high plane) and expert_codes[2E + e]
-    // (scale plane) instead, each plane's row l at local row l * row_step (+ up_offset) of its base,
-    // with the bank's row bytes per plane; the entries of a plane the bank lacks are not read.
-    // table_experts is E. Banks with divisors (NVFP4) are not relocated (moe.cpp relocatable_bank);
-    // null: every expert in the bank, as above.
+    // (scale plane) instead, each plane's row l at local row l * row_step (+ up_offset) of its
+    // base, with the bank's row bytes per plane; the entries of a plane the bank lacks are not
+    // read. table_experts is E. Banks with divisors (NVFP4) are not relocated (moe.cpp
+    // relocatable_bank); null: every expert in the bank, as above.
     const std::uint8_t* const* expert_codes = nullptr;
     int table_experts                       = 0;
     int rows        = 0;

@@ -1964,12 +1964,12 @@ int check_relocation(const Case& base, std::uint32_t seed,
     std::vector<DeviceBuffer> device;
     std::vector<std::vector<const std::uint8_t*>> table;
     for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
-        const auto plane = ops::moe_expert_plane_bytes(*bank, c.experts);
-        const std::size_t blob = align(plane[0]) + align(plane[1]) + plane[2];
+        const auto plane            = ops::moe_expert_plane_bytes(*bank, c.experts);
+        const std::size_t blob      = align(plane[0]) + align(plane[1]) + plane[2];
         const std::uint8_t* base[3] = {static_cast<const std::uint8_t*>(bank->qdata),
                                        static_cast<const std::uint8_t*>(bank->qhigh),
                                        static_cast<const std::uint8_t*>(bank->scales)};
-        const std::size_t at[3] = {0, align(plane[0]), align(plane[0]) + align(plane[1])};
+        const std::size_t at[3]     = {0, align(plane[0]), align(plane[0]) + align(plane[1])};
         device.emplace_back(blob * experts);
         void* host = nullptr;
         check(cudaHostAlloc(&host, blob * experts, cudaHostAllocMapped), "pinned bank");
@@ -1979,8 +1979,8 @@ int check_relocation(const Case& base, std::uint32_t seed,
         std::vector<const std::uint8_t*> t(3 * experts, nullptr);
         for (std::size_t e = 0; e < experts; ++e) {
             const bool on_host = (e & 1U) != 0U;
-            auto* dst = (on_host ? static_cast<std::uint8_t*>(host)
-                                 : static_cast<std::uint8_t*>(device.back().p)) +
+            auto* dst          = (on_host ? static_cast<std::uint8_t*>(host)
+                                          : static_cast<std::uint8_t*>(device.back().p)) +
                         place[e] * blob;
             const auto* seen = (on_host ? static_cast<const std::uint8_t*>(mapped)
                                         : static_cast<const std::uint8_t*>(device.back().p)) +
@@ -2030,7 +2030,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
     }
     // The banks no longer hold the experts: a stage that reads them shows.
     for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
-        const auto plane = ops::moe_expert_plane_bytes(*bank, c.experts);
+        const auto plane    = ops::moe_expert_plane_bytes(*bank, c.experts);
         const void* base[3] = {bank->qdata, bank->qhigh, bank->scales};
         for (int q = 0; q < 3; ++q) {
             if (plane[q] != 0) {

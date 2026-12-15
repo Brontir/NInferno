@@ -50,12 +50,18 @@ public:
     void between_rounds(cudaStream_t stream);
 
     [[nodiscard]] std::size_t slots() const noexcept { return slot_count_; }
+
     [[nodiscard]] std::size_t experts() const noexcept { return expert_count_; }
+
     [[nodiscard]] std::size_t slot_bytes() const noexcept { return slot_bytes_; }
+
     // Assignments counted so far and the share of them whose expert was held (at count time).
     [[nodiscard]] double routed() const noexcept { return routed_; }
+
     [[nodiscard]] double held_share() const noexcept { return routed_ > 0 ? held_ / routed_ : 0.0; }
+
     [[nodiscard]] std::uint64_t swaps_made() const noexcept { return swaps_made_; }
+
     [[nodiscard]] std::string describe() const;
 
 private:
@@ -71,10 +77,11 @@ private:
         std::size_t slot            = 0;       // one slot's bytes
         std::uint8_t* slot_base     = nullptr; // this layer's slots in the arena
         std::size_t table_at        = 0;       // its first entry in the tables
-        std::vector<int> slot_of;   // expert -> slot or -1
+        std::vector<int> slot_of;              // expert -> slot or -1
         std::vector<int> expert_of; // slot -> expert or -1 (-1 also while its copy is in flight)
         std::vector<double> heat;   // decayed routing counts
     };
+
     struct Pending {
         int layer, expert, slot;
     };
@@ -94,7 +101,7 @@ private:
     // Two pinned mirrors of the tables, alternated: one may still be in a copy to the device.
     const std::uint8_t** mirror_[2] = {nullptr, nullptr};
     cudaEvent_t mirror_sent_[2]     = {nullptr, nullptr};
-    int current_                    = 0; // the mirror the next change goes to
+    int current_                    = 0;       // the mirror the next change goes to
     float* usage_snapshot_          = nullptr; // pinned
     cudaEvent_t snapshot_ready_     = nullptr;
     bool snapshot_pending_          = false;

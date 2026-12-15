@@ -134,7 +134,7 @@ struct MoeWeights {
 /// plane. The bank's planes start at qdata, qhigh and scales, expert e's rows of a plane at e times
 /// its bytes there. Throws for a layout whose rows are not row-major planes (or with divisors).
 [[nodiscard]] std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank,
-                                                               std::int32_t experts);
+                                                                std::int32_t experts);
 /// A MoE pair's policy from its two projections' (the routed banks, or the shared expert's gate/up
 /// and down): A16Only unless both allow A8; then AllowA4 where either allows A4, else AllowA8.
 /// Where the build has W4A4 kernels (sm_120a) an AllowA4 pair's NVFP4 projections stay A16 at every
