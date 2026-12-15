@@ -110,6 +110,19 @@ struct MoeWeights {
     /// quantized activation: above 10922 at T = 3 or 4, a route-table band marked A16), and every
     /// call under A16Only, computes A16.
     LinearPolicy expert_policy = LinearPolicy::A16Only;
+    /// Expert relocation (optional; expert offload). Device arrays of E pointers: expert e's
+    /// gate/up rows (its 2F rows of gate_up, or F for a non-gated expert) start at
+    /// gate_up_experts[e], its H down rows at down_experts[e], each laid out as in its bank (the
+    /// same row bytes and order), instead of at its place in the bank. gate_up and down still
+    /// give each bank's format and geometry; their planes are not read for the routed experts. A
+    /// table entry may point at device memory or at mapped pinned host memory, and may change
+    /// between calls (it is read on the device at every call, so a captured graph follows it).
+    /// Only single-plane banks relocate (a format whose blocks carry their scales: the ggml codecs
+    /// and BF16; no high, scale or divisor plane); a table on another bank throws. Both null: the
+    /// banks as stored. The result is the same with or without a table whose rows hold the bank's
+    /// bytes.
+    const std::uint8_t* const* gate_up_experts = nullptr;
+    const std::uint8_t* const* down_experts    = nullptr;
 };
 
 /// A MoE pair's policy from its two projections' (the routed banks, or the shared expert's gate/up

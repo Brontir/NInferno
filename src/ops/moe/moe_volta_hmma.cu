@@ -116,6 +116,8 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
 
     // The router: one dense call, 32 tokens a CTA column; the stages: one job's 32 slots.
     int col0 = 0, count = 0, row_base = 0;
+    // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
+    generic::GemmArgs w = a.w;
     if constexpr (kRouter) {
         col0  = static_cast<int>(blockIdx.y) * kNTok;
         count = min(kNTok, a.tokens - col0);
@@ -126,6 +128,10 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
         col0     = a.job_begin[job] + sub * kNTok;
         count    = min(kNTok, a.job_begin[job] + a.job_count[job] - col0);
         row_base = a.job_expert[job] * a.expert_rows;
+        if (a.expert_codes != nullptr) {
+            w.codes  = a.expert_codes[a.job_expert[job]];
+            row_base = 0;
+        }
     }
     if (count <= 0) return;
     if (threadIdx.x < kNTok) {
@@ -133,7 +139,6 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
         rows_x[t]   = t < count ? (kFirst ? a.packed_token[col0 + t] : col0 + t) : 0;
     }
 
-    const generic::GemmArgs& w = a.w;
     const int lane             = static_cast<int>(threadIdx.x) & 31;
     const int warp             = static_cast<int>(threadIdx.x) >> 5;
     const int q                = (lane >> 2) & 3;

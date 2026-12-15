@@ -53,8 +53,9 @@ struct MoeW4a8Weights {
         return q % kStride + (q / kStride) * kSpan * kStride;
     }
 
-    __device__ __forceinline__ void load(const GemmArgs& a, std::int64_t row_base, int block_row,
-                                         int tid, int k_tile) {
+    __device__ __forceinline__ void load(const GemmArgs& a, const generic::GemmArgs& wp,
+                                         std::int64_t row_base, int block_row, int tid,
+                                         int k_tile) {
 #pragma unroll
         for (int i = 0; i < kPer; ++i) {
             const int task  = tid + i * Threads;
@@ -63,13 +64,13 @@ struct MoeW4a8Weights {
             const int kb    = k_tile * 4 + first_block(task % kLoads);
             // A K of whole 32-value blocks only: the last tile's blocks past K stay zero (a span
             // codec is a superblock format, whose K is whole superblocks and tiles).
-            ok[i] = task < kTasks && local < a.rows && kb * 32 < a.w.k;
+            ok[i] = task < kTasks && local < a.rows && kb * 32 < wp.k;
             if (ok[i]) {
                 const bool up = Gated && ((n >> 3) & 1);
                 const int wrow =
                     static_cast<int>(row_base + static_cast<std::int64_t>(local) * a.row_step +
                                      (up ? a.up_offset : 0));
-                raw[i] = C::load(a.w, wrow, kb);
+                raw[i] = C::load(wp, wrow, kb);
             }
         }
     }
@@ -171,11 +172,17 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
     const int col0   = a.job_begin[job] + sub * S::kBlockM;
     const int count  = min(S::kBlockM, a.job_begin[job] + a.job_count[job] - col0);
     if (count <= 0) return;
-    const std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
-    const int k_tiles           = act.ld / 128;
+    // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
+    generic::GemmArgs wp  = a.w;
+    std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
+    if (a.expert_codes != nullptr) {
+        wp.codes = a.expert_codes[expert];
+        row_base = 0;
+    }
+    const int k_tiles = act.ld / 128;
 
     MoeW4a8Weights<C, S, S::kThreads, kGated> w;
-    w.load(a, row_base, block_row, tid, 0);
+    w.load(a, wp, row_base, block_row, tid, 0);
     w.store(Buf::at(moe_w4a8_shared, 0), tid);
     moe_w4a8_load_activation<C, S, S::kThreads, kFirst>(a, act, col0, count, tid, 0,
                                                         Buf::at(moe_w4a8_shared, 0));
@@ -196,7 +203,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
             const auto next = Buf::at(moe_w4a8_shared, (k_tile + 1) & 1);
             const bool more = k_tile + 1 < k_tiles;
             if (more) {
-                w.load(a, row_base, block_row, tid, k_tile + 1);
+                w.load(a, wp, row_base, block_row, tid, k_tile + 1);
                 moe_w4a8_load_activation<C, S, S::kThreads, kFirst>(a, act, col0, count, tid,
                                                                     k_tile + 1, next);
             }
@@ -222,13 +229,13 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
         static_assert(!generic::w4a8_block_scaled<C>());
         // w holds tile 1 after the prologue's store of tile 0; w2 takes the odd-ahead tiles.
         MoeW4a8Weights<C, S, S::kThreads, kGated> w2;
-        if (k_tiles > 1) w.load(a, row_base, block_row, tid, 1);
+        if (k_tiles > 1) w.load(a, wp, row_base, block_row, tid, 1);
         const auto step = [&](auto& held, auto& spare, int k_tile, auto parity) {
             constexpr int P = decltype(parity)::value;
             const auto cur  = Buf::at(moe_w4a8_shared, P);
             const auto next = Buf::at(moe_w4a8_shared, P ^ 1);
             const bool more = k_tile + 1 < k_tiles;
-            if (k_tile + 2 < k_tiles) spare.load(a, row_base, block_row, tid, k_tile + 2);
+            if (k_tile + 2 < k_tiles) spare.load(a, wp, row_base, block_row, tid, k_tile + 2);
             if (more) {
                 moe_w4a8_load_activation<C, S, S::kThreads, kFirst>(a, act, col0, count, tid,
                                                                     k_tile + 1, next);

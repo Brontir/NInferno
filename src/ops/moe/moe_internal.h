@@ -154,6 +154,11 @@ struct GemmArgs {
     int xq_group          = 1;
     // Rows: output row l of expert e reads weight row e * expert_rows + l * row_step (+ up_offset
     // for GateUp's up row).
+    // expert_codes (optional, device array of E pointers): expert e's rows live at
+    // expert_codes[e] instead, its row l at local row l * row_step (+ up_offset) of that base. Only
+    // single-plane banks (the ggml codecs, whose blocks hold their scales) are relocated
+    // (moe.cpp relocatable_bank); null: every expert in the bank, as above.
+    const std::uint8_t* const* expert_codes = nullptr;
     int rows        = 0;
     int expert_rows = 0;
     int row_step    = 1;

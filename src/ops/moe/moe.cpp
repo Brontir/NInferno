@@ -487,6 +487,12 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
     return w;
 }
 
+// A bank whose experts can be relocated (MoeWeights::gate_up_experts / down_experts): one plane,
+// so that an expert's rows are one run of bytes at its base (the ggml codecs and BF16).
+bool relocatable_bank(const Weight& w) {
+    return w.qhigh == nullptr && w.scales == nullptr && w.weight_divisors == nullptr;
+}
+
 generic::GemmArgs weight_args(const Weight& w) {
     // The generic path's own argument builder, over a one-token dummy call: only the weight
     // planes and K are read by the grouped kernel.
@@ -1746,6 +1752,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     {
         GemmArgs args     = grouped;
         args.w            = weight_args(w.gate_up);
+        args.expert_codes = w.gate_up_experts;
         args.x                 = gate_up_x;
         args.ldx               = g.input;
         args.packed_token = static_cast<const int*>(ws.packed_token.data);
@@ -1815,9 +1822,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     // 5. Down, per slot.
     {
-        GemmArgs args    = grouped;
-        args.w           = weight_args(w.down);
-        args.x           = ws.mid.data;
+        GemmArgs args     = grouped;
+        args.w            = weight_args(w.down);
+        args.expert_codes = w.down_experts;
+        args.x            = ws.mid.data;
         args.ldx         = g.inter;
         args.rows        = g.hidden;
         args.expert_rows = g.hidden;
@@ -1906,6 +1914,14 @@ void set_fused_combine(bool enabled) { g_fused_combine.store(enabled, std::memor
 void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
                    MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
                    cudaStream_t stream, const MoePlan& p, const Tensor* router_input) {
+    if ((w.gate_up_experts != nullptr) != (w.down_experts != nullptr)) {
+        throw std::invalid_argument("moe: expert relocation needs both the gate/up and down tables");
+    }
+    if (w.gate_up_experts != nullptr &&
+        (!relocatable_bank(w.gate_up) || !relocatable_bank(w.down))) {
+        throw std::invalid_argument(
+            "moe: expert relocation needs single-plane banks (ggml codecs or BF16)");
+    }
     run(x, w, c, epilogue, out, workspace, stream, p, router_input);
 }
 

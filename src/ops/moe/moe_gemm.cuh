@@ -149,7 +149,13 @@ __global__ __launch_bounds__(Schedule::kThreads,
         Decoder::stage();
         __syncthreads();
     }
-    const std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
+    // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
+    generic::GemmArgs w = a.w;
+    std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
+    if (S != Stage::Router && a.expert_codes != nullptr) {
+        w.codes  = a.expert_codes[expert];
+        row_base = 0;
+    }
 
     // This lane's activation column per n-tile.
     const __nv_bfloat16* xcol[NT];
@@ -166,7 +172,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
                             : nullptr;
     }
 
-    const int steps = (a.w.k + KStep - 1) / KStep;
+    const int steps = (w.k + KStep - 1) / KStep;
     float acc[kSets][MT][NT][4];
 #pragma unroll
     for (int s = 0; s < kSets; ++s)
@@ -184,7 +190,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
     using Runs       = Run[kSets][MT][2];
     const auto load_step = [&](Runs& dst, int step) {
         const int k0    = step * KStep + quad * R;
-        const bool k_ok = (generic::GroupTailOf<Decoder>::value ? step * KStep : k0) < a.w.k;
+        const bool k_ok = (generic::GroupTailOf<Decoder>::value ? step * KStep : k0) < w.k;
 #pragma unroll
         for (int s = 0; s < kSets; ++s)
 #pragma unroll
@@ -193,8 +199,8 @@ __global__ __launch_bounds__(Schedule::kThreads,
                 for (int h = 0; h < 2; ++h) {
                     const int l  = local0 + m * 16 + h * 8 + group;
                     dst[s][m][h] = l >= a.rows ? Decoder::zero()
-                                   : k_ok      ? Decoder::load(a.w, weight_row(l, s), k0)
-                                               : Decoder::masked(a.w, weight_row(l, s),
+                                   : k_ok      ? Decoder::load(w, weight_row(l, s), k0)
+                                               : Decoder::masked(w, weight_row(l, s),
                                                                  step * KStep);
                 }
     };
@@ -203,8 +209,8 @@ __global__ __launch_bounds__(Schedule::kThreads,
         const int k0 = (generic::GroupTailOf<Decoder>::value ? 0 : quad * R) + step * KStep;
         const __nv_bfloat16* col[NT];
 #pragma unroll
-        for (int n = 0; n < NT; ++n) col[n] = k0 < a.w.k ? xcol[n] : nullptr;
-        generic::mma_step<Decoder, NT, J, kSets, MT>(acc, src, col, step * KStep, quad, a.w.k);
+        for (int n = 0; n < NT; ++n) col[n] = k0 < w.k ? xcol[n] : nullptr;
+        generic::mma_step<Decoder, NT, J, kSets, MT>(acc, src, col, step * KStep, quad, w.k);
     };
 
     if constexpr (S == Stage::Router) {
@@ -270,12 +276,12 @@ __global__ __launch_bounds__(Schedule::kThreads,
             const int l = local0 + m * 16 + group + (e >= 2 ? 8 : 0);
             if (l >= a.rows || warp_k != 0) continue;
             const int row0     = weight_row(l, 0);
-            const float scale0 = Decoder::row_scale(a.w, row0);
+            const float scale0 = Decoder::row_scale(w, row0);
             float scale1       = 0.0F;
             int row1           = 0;
             if constexpr (S == Stage::GateUp) {
                 row1   = weight_row(l, 1);
-                scale1 = Decoder::row_scale(a.w, row1);
+                scale1 = Decoder::row_scale(w, row1);
             }
             const float bias0 = moe_bias(a, S == Stage::Router ? l : row0);
             const float bias1 = S == Stage::GateUp ? moe_bias(a, row1) : 0.0F;

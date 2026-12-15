@@ -187,7 +187,13 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     const int sl     = lane & (lanes - 1); // lane within its row group
     const int local0 = static_cast<int>(blockIdx.x) * S::kRowsPerCta * (32 / lanes) +
                        (warp * (32 / lanes) + lane / lanes) * kRows;
-    const std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
+    // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
+    generic::GemmArgs w   = a.w;
+    std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
+    if (a.expert_codes != nullptr) {
+        w.codes  = a.expert_codes[expert];
+        row_base = 0;
+    }
     auto* x_lo    = reinterpret_cast<uint4*>(moe_r8_shared);
     auto* x_hi    = x_lo + NT * blocks;
     auto* x_scale = reinterpret_cast<float*>(x_hi + NT * blocks);
@@ -225,7 +231,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
                 if (l < a.rows) {
 #pragma unroll
                     for (int q = 0; q < kStride; ++q) {
-                        ring[s][r][q] = C::load(a.w, weight_row(l, s), group * kGroup + q);
+                        ring[s][r][q] = C::load(w, weight_row(l, s), group * kGroup + q);
                     }
                 }
             }
