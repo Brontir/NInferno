@@ -170,7 +170,12 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
         wrow[s] = row_base + l * a.row_step + (s == 1 ? a.up_offset : 0);
         cur[s].clear();
         nx1[s].clear();
-        if (live) cur[s].load(w, wrow[s], 0, q);
+        if (live) {
+            if (a.expert_codes != nullptr)
+                cur[s].load(w, wrow[s], 0, q);
+            else
+                cur[s].load(a.w, wrow[s], 0, q);
+        }
     }
     __syncthreads(); // rows_x
     uint2 xv[kNTok / 2];
@@ -183,7 +188,12 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
         const bool more = sb + 1 < sbs;
 #    pragma unroll
         for (int s = 0; s < kSets; ++s) {
-            if (more && live) nx1[s].load(w, wrow[s], sb + 1, q);
+            if (more && live) {
+                if (a.expert_codes != nullptr)
+                    nx1[s].load(w, wrow[s], sb + 1, q);
+                else
+                    nx1[s].load(a.w, wrow[s], sb + 1, q);
+            }
         }
         if (more) stage_load_rows<kNTok, Pre>(a, rows_x, count, sb + 1, xv);
 

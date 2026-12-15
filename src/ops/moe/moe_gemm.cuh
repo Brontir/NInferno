@@ -152,7 +152,8 @@ __global__ __launch_bounds__(Schedule::kThreads,
     // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
     generic::GemmArgs w   = a.w;
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
-    if (S != Stage::Router && a.expert_codes != nullptr) {
+    const bool relocated  = S != Stage::Router && a.expert_codes != nullptr;
+    if (relocated) {
         w.codes = moe_rebase(a.w.codes, a.expert_codes[expert]);
         if (w.high != nullptr)
             w.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
@@ -202,9 +203,12 @@ __global__ __launch_bounds__(Schedule::kThreads,
 #pragma unroll
                 for (int h = 0; h < 2; ++h) {
                     const int l  = local0 + m * 16 + h * 8 + group;
-                    dst[s][m][h] = l >= a.rows ? Decoder::zero()
-                                   : k_ok      ? Decoder::load(w, weight_row(l, s), k0)
-                                               : Decoder::masked(w, weight_row(l, s), step * KStep);
+                    dst[s][m][h] =
+                        l >= a.rows ? Decoder::zero()
+                        : k_ok      ? (relocated ? Decoder::load(w, weight_row(l, s), k0)
+                                                 : Decoder::load(a.w, weight_row(l, s), k0))
+                               : (relocated ? Decoder::masked(w, weight_row(l, s), step * KStep)
+                                            : Decoder::masked(a.w, weight_row(l, s), step * KStep));
                 }
     };
 
@@ -279,12 +283,13 @@ __global__ __launch_bounds__(Schedule::kThreads,
             const int l = local0 + m * 16 + group + (e >= 2 ? 8 : 0);
             if (l >= a.rows || warp_k != 0) continue;
             const int row0     = weight_row(l, 0);
-            const float scale0 = Decoder::row_scale(w, row0);
+            const float scale0 =
+                relocated ? Decoder::row_scale(w, row0) : Decoder::row_scale(a.w, row0);
             float scale1       = 0.0F;
             int row1           = 0;
             if constexpr (S == Stage::GateUp) {
                 row1   = weight_row(l, 1);
-                scale1 = Decoder::row_scale(w, row1);
+                scale1 = relocated ? Decoder::row_scale(w, row1) : Decoder::row_scale(a.w, row1);
             }
             const float bias0 = moe_bias(a, S == Stage::Router ? l : row0);
             const float bias1 = S == Stage::GateUp ? moe_bias(a, row1) : 0.0F;

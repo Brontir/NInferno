@@ -190,7 +190,8 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
     generic::GemmArgs w   = a.w;
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
-    if (a.expert_codes != nullptr) {
+    const bool relocated  = a.expert_codes != nullptr;
+    if (relocated) {
         w.codes = moe_rebase(a.w.codes, a.expert_codes[expert]);
         if (w.high != nullptr)
             w.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
@@ -235,7 +236,9 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
                 if (l < a.rows) {
 #pragma unroll
                     for (int q = 0; q < kStride; ++q) {
-                        ring[s][r][q] = C::load(w, weight_row(l, s), group * kGroup + q);
+                        ring[s][r][q] = relocated
+                                            ? C::load(w, weight_row(l, s), group * kGroup + q)
+                                            : C::load(a.w, weight_row(l, s), group * kGroup + q);
                     }
                 }
             }

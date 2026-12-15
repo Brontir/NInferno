@@ -70,7 +70,7 @@ struct MoeW4a8Weights {
                 const int wrow =
                     static_cast<int>(row_base + static_cast<std::int64_t>(local) * a.row_step +
                                      (up ? a.up_offset : 0));
-                raw[i] = C::load(wp, wrow, kb);
+                raw[i] = a.expert_codes != nullptr ? C::load(wp, wrow, kb) : C::load(a.w, wrow, kb);
             }
         }
     }
