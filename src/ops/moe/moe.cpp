@@ -1802,6 +1802,20 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         launch_plan(plan, stream);
     }
     trace_route(w, ws, t, a, stream);
+    // Under NINFERNO_MOE_SYNC_ROUTES=1 (offload step 0.5, eager only): every call reads its
+    // selected experts back to the host and waits for them, as a host-planned expert cache would
+    // before it uploads a layer's misses; the cost of that handoff, 40 times a token.
+    if (static const bool sync = std::getenv("NINFERNO_MOE_SYNC_ROUTES") != nullptr; sync) {
+        cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+        if (cudaStreamIsCapturing(stream, &capture) == cudaSuccess &&
+            capture == cudaStreamCaptureStatusNone && a <= 1024) {
+            static thread_local int* ids = nullptr;
+            if (ids == nullptr) { CUDA_CHECK(cudaMallocHost(&ids, sizeof(int) * 1024)); }
+            CUDA_CHECK(cudaMemcpyAsync(ids, ws.ids.data, sizeof(int) * std::size_t(a),
+                                       cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+        }
+    }
     run_shared_late();
     GemmArgs grouped;
     grouped.job_expert   = static_cast<const int*>(ws.job_expert.data);
