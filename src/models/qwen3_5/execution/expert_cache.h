@@ -102,7 +102,7 @@ private:
     std::unique_ptr<ops::host_moe::Pool> pool_; // CPU experts (NINFERNO_EXPERT_CPU=1)
     DeviceBuffer zero_, state_;
     int pcie_share256_ = 256;
-    bool device_mode_ = false;                 // NINFERNO_EXPERT_CACHE_POLICY=clock
+    bool device_mode_  = false; // NINFERNO_EXPERT_CACHE_POLICY=clock
     DeviceBuffer clock_ints_, clock_bytes_;
     std::vector<ops::MoeDeviceCache> dev_caches_;
     DeviceBuffer stats_;                       // ops::MoeWeights::stage_stats

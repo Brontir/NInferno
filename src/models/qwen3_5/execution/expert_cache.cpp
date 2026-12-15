@@ -118,8 +118,8 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         largest = std::max(largest, l.slot);
         widest  = std::max(widest, l.experts);
     }
-    staging_ = DeviceBuffer(64 * largest);
-    stats_   = DeviceBuffer(4 * sizeof(unsigned long long));
+    staging_    = DeviceBuffer(64 * largest);
+    stats_      = DeviceBuffer(4 * sizeof(unsigned long long));
     stage_plan_ = DeviceBuffer(8192);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
@@ -179,7 +179,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->staging_bytes   = staging_.bytes;
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
         l.weights->stage_stats     = static_cast<unsigned long long*>(stats_.p);
-        l.weights->stage_plan = stage_plan_.p;
+        l.weights->stage_plan      = stage_plan_.p;
         if (pool_) {
             l.weights->cpu_mailbox   = pool_->device_mailbox();
             l.weights->cpu_x_offset  = pool_->x_offset();
@@ -195,8 +195,8 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // call admits the misses it copies, CLOCK picks the slot; the host's adaptive rule is off.
     const char* policy = std::getenv("NINFERNO_EXPERT_CACHE_POLICY");
     if (policy != nullptr && std::string(policy) == "clock" && slot_count_ > 0) {
-        device_mode_ = true;
-        rule_.every  = 0;
+        device_mode_     = true;
+        rule_.every      = 0;
         std::size_t ints = 0, bytes = 0;
         for (const auto& l : layers_) {
             ints += static_cast<std::size_t>(l.experts) + l.expert_of.size() + 1;
@@ -210,7 +210,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         auto* bp = static_cast<unsigned char*>(clock_bytes_.p);
         for (auto& l : layers_) {
             ops::MoeDeviceCache c;
-            c.slots = static_cast<int>(l.expert_of.size());
+            c.slots   = static_cast<int>(l.expert_of.size());
             c.slot_of = ip;
             CUDA_CHECK(cudaMemcpy(ip, l.slot_of.data(), l.slot_of.size() * sizeof(int),
                                   cudaMemcpyHostToDevice));
@@ -302,7 +302,8 @@ void ExpertCache::publish_tables(cudaStream_t stream) {
 void ExpertCache::between_rounds(cudaStream_t stream) {
     ++round_;
     if (device_mode_ && (round_ & 1023U) == 1000) {
-        CUDA_CHECK(cudaMemcpyAsync(stats_host_, stats_.p, stats_.bytes, cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(
+            cudaMemcpyAsync(stats_host_, stats_.p, stats_.bytes, cudaMemcpyDeviceToHost, stream));
     }
     if ((round_ & 1023U) == 0) { std::fprintf(stderr, "expert cache | %s\n", describe().c_str()); }
     // Land the swaps whose copies have finished: their entries now point at the slots.

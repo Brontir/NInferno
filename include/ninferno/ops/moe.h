@@ -80,13 +80,13 @@ enum class MoeEpilogue : std::uint8_t {
 /// first expert the clock hand finds unreferenced (not routed since the hand last passed), and
 /// rewrites both experts' table entries; a routed held expert sets its slot's reference.
 struct MoeDeviceCache {
-    int* slot_of           = nullptr; // [E] slot or -1 (device)
-    int* expert_of         = nullptr; // [slots] expert or -1 (device)
-    unsigned char* ref     = nullptr; // [slots] (device)
-    int* hand              = nullptr; // (device)
-    int slots              = 0;
-    std::uint8_t* slot_base = nullptr;
-    std::size_t slot_bytes  = 0;
+    int* slot_of                = nullptr; // [E] slot or -1 (device)
+    int* expert_of              = nullptr; // [slots] expert or -1 (device)
+    unsigned char* ref          = nullptr; // [slots] (device)
+    int* hand                   = nullptr; // (device)
+    int slots                   = 0;
+    std::uint8_t* slot_base     = nullptr;
+    std::size_t slot_bytes      = 0;
     const std::uint8_t* bank[6] = {}; // gate/up's code, high, scale, then down's (mapped)
     std::size_t plane[6]        = {}; // one expert's bytes in each
 };

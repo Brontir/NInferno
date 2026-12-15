@@ -30,12 +30,14 @@ struct StagePlan {
     const std::uint8_t* src[kStageMaxAssignments][6];
     std::uint8_t* dst[kStageMaxAssignments];
 };
+
 static_assert(sizeof(StagePlan) <= kStagePlanBytes);
 
 __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
     return a.cache.slots > 0
-               ? (a.cache.plane[q] != 0 ? a.cache.bank[q] + static_cast<std::size_t>(e) * a.cache.plane[q]
-                                        : nullptr)
+               ? (a.cache.plane[q] != 0
+                      ? a.cache.bank[q] + static_cast<std::size_t>(e) * a.cache.plane[q]
+                      : nullptr)
                : a.tables[q / 3][(q % 3) * a.experts + e];
 }
 
@@ -113,21 +115,21 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 s_dst[j] = a.staging + static_cast<std::size_t>(s_miss[j]) * a.slot_bytes;
                 continue;
             }
-            const int old = c.expert_of[victim];
+            const int old      = c.expert_of[victim];
             std::uint8_t* slot = c.slot_base + static_cast<std::size_t>(victim) * c.slot_bytes;
-            auto** gate_up      = const_cast<const std::uint8_t**>(a.tables[0]);
-            auto** down         = const_cast<const std::uint8_t**>(a.tables[1]);
+            auto** gate_up     = const_cast<const std::uint8_t**>(a.tables[0]);
+            auto** down        = const_cast<const std::uint8_t**>(a.tables[1]);
             for (int q = 0; q < 6; ++q) {
-                auto** t = q < 3 ? gate_up : down;
+                auto** t         = q < 3 ? gate_up : down;
                 const int at_old = (q % 3) * a.experts + old, at_new = (q % 3) * a.experts + e;
                 if (old >= 0) t[at_old] = bank_plane(a, q, old);
                 t[at_new] = c.plane[q] != 0 ? slot + a.at[q] : nullptr;
             }
             if (old >= 0) c.slot_of[old] = -1;
-            c.slot_of[e]         = victim;
-            c.expert_of[victim]  = e;
-            c.ref[victim]        = 2;
-            s_dst[j]             = slot;
+            c.slot_of[e]        = victim;
+            c.expert_of[victim] = e;
+            c.ref[victim]       = 2;
+            s_dst[j]            = slot;
         }
         if (c.slots > 0) {
             for (int j = 0; j < n; ++j) {
@@ -157,7 +159,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         const std::uint8_t* src = bank_plane(a, q, e);
         const std::uint8_t* dst = a.tables[bank][plane * a.experts + e];
         if (s_miss[i] >= 0) {
-            dst = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
+            dst                     = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
             plan->src[s_miss[i]][q] = src;
             if (q == 0) plan->dst[s_miss[i]] = s_dst[i];
         } else if (s_miss[i] == -2) {
@@ -209,8 +211,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) 
     const auto* plan         = static_cast<const StagePlan*>(a.plan);
     const std::int64_t per   = a.chunks_per_expert;
     const std::int64_t total = per * plan->count;
-    for (std::int64_t c = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; c < total;
-         c += static_cast<std::int64_t>(gridDim.x) * blockDim.x) {
+    for (std::int64_t c = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         c < total; c += static_cast<std::int64_t>(gridDim.x) * blockDim.x) {
         const int m    = static_cast<int>(c / per);
         std::int64_t r = c - static_cast<std::int64_t>(m) * per;
         int q          = 0;
@@ -265,7 +267,8 @@ void launch_stage(const StageArgs& args, int sms, cudaStream_t stream) {
     // Enough CTAs to keep the PCIe reads in flight (a copy kernel of 2 CTAs an SM reached the
     // link's rate on an RTX 3090 and 5090).
     const unsigned grid = static_cast<unsigned>(sms > 0 ? 2 * sms : 128);
-    if (args.plan == nullptr) throw std::invalid_argument("moe: miss staging needs its plan scratch");
+    if (args.plan == nullptr)
+        throw std::invalid_argument("moe: miss staging needs its plan scratch");
     stage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<grid, kStageThreads, 0, stream>>>(args);
