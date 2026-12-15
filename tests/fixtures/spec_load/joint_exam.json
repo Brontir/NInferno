@@ -1109,6 +1109,62 @@
             "auto_served": {
                 "1": "mtp:5",
                 "2": "mtp:5",
+                "4": "mtp:5",
+                "8": "mtp:5"
+            },
+            "auto_table": "2:3,3:4,4:3,5:5,6:4,7:3,9:0",
+            "board": "0x2204",
+            "build": "c0cdeb576",
+            "host": "l3090",
+            "model": {
+                "commit": "c1ac76e99d5513b141e8adde7288b85c3f9c32ec",
+                "engine": "gemma4",
+                "kinds": [
+                    "gemma4_assistant"
+                ],
+                "quant": "UD-Q3_K_XL",
+                "repo": "unsloth/gemma-4-31B-it-GGUF",
+                "weights": "73f1de2bde15da19362e5760febc01cd31e4e72f5c29561b7ead63ee2a28c716"
+            },
+            "rates": {
+                "1": {
+                    "auto": 99.1,
+                    "mtp:2": 88.9,
+                    "mtp:3": 89.6,
+                    "mtp:4": 95.2,
+                    "mtp:5": 98.9,
+                    "plain": 41.5
+                },
+                "2": {
+                    "auto": 147.4,
+                    "mtp:2": 136.1,
+                    "mtp:3": 149.0,
+                    "mtp:4": 135.7,
+                    "mtp:5": 139.2,
+                    "plain": 80.5
+                },
+                "4": {
+                    "auto": 218.05,
+                    "mtp:2": 198.1,
+                    "mtp:3": 218.6,
+                    "mtp:4": 212.7,
+                    "mtp:5": 211.5,
+                    "plain": 124.6
+                },
+                "8": {
+                    "auto": 320.95,
+                    "mtp:2": 299.4,
+                    "mtp:3": 317.3,
+                    "mtp:4": 283.4,
+                    "mtp:5": 279.2,
+                    "plain": 213.6
+                }
+            }
+        },
+        {
+            "auto_served": {
+                "1": "mtp:5",
+                "2": "mtp:5",
                 "4": "mtp:5"
             },
             "auto_table": "2:3,3:4,4:3,5:2,6:3,9:0",
