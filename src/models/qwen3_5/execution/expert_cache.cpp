@@ -137,24 +137,32 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // Off unless asked: a missed expert computed by the CPU (ggml dots on quantized activations)
     // differs in its last bits from the GPU's, and which experts miss depends on what earlier
     // requests left in the cache, so the output would depend on history (AGENTS.md, deterministic
-    // decisions). "1" turns it on unless a bank is an IQ format (Q4_K/Q5_K/Q6_K: +9..17 % on 12-24
+    // decisions). "1" turns it on unless a bank is a 3-bit-or-below IQ format (Q4_K/Q5_K/Q6_K: +9..17 % on 12-24
     // GB cards; IQ formats are compute-bound on the CPU and lost 2..18 %); "force" for any format.
     const char* cpu_env = std::getenv("NINFERNO_EXPERT_CPU");
     bool cpu            = false;
     if (cpu_env != nullptr && (cpu_env[0] == '1' || std::strcmp(cpu_env, "force") == 0)) {
-        // Not an IQ codebook format (their CPU dots are compute-bound). A K-quant artifact mixes
-        // K-quants with Q8_0 and others across its banks (UD-Q4_K_M), all fine.
+        // Not a 3-bit-or-below IQ codebook format (their CPU dots are compute-bound: UD-IQ3_XXS
+        // lost 2..18 %). UD-Q4_K_M mixes K-quants with IQ4_XS and Q8_0 banks: all fine.
         const auto k_quant = [](QType q) {
-            return !(q == QType::GGML_IQ4_XS || q == QType::GGML_IQ3_XXS ||
-                     q == QType::GGML_IQ3_S || q == QType::GGML_IQ4_NL ||
-                     q == QType::GGML_IQ2_XXS || q == QType::GGML_IQ2_XS ||
-                     q == QType::GGML_IQ2_S || q == QType::GGML_IQ1_S || q == QType::GGML_IQ1_M);
+            return !(q == QType::GGML_IQ3_XXS || q == QType::GGML_IQ3_S || q == QType::GGML_IQ2_XXS ||
+                     q == QType::GGML_IQ2_XS || q == QType::GGML_IQ2_S || q == QType::GGML_IQ1_S ||
+                     q == QType::GGML_IQ1_M);
         };
         cpu = ops::host_moe::available() && !layers_.empty();
+        int refused = -1;
         for (const auto& l : layers_) {
-            cpu = cpu && (cpu_env[0] != '1' ||
-                          (k_quant(l.weights->gate_up.qtype) && k_quant(l.weights->down.qtype)));
+            for (const Weight* w : {&l.weights->gate_up, &l.weights->down}) {
+                if (cpu_env[0] == '1' && !k_quant(w->qtype)) refused = static_cast<int>(w->qtype);
+            }
         }
+        if (!ops::host_moe::available()) {
+            std::fprintf(stderr, "expert cache | CPU experts off: this build has no CPU dots\n");
+        } else if (refused >= 0) {
+            std::fprintf(stderr, "expert cache | CPU experts off: a bank of format %d (an IQ format "
+                                 "of 3 bits or fewer)\n", refused);
+        }
+        cpu = cpu && refused < 0;
     }
     if (cpu) {
         std::vector<ops::host_moe::Layer> views;
