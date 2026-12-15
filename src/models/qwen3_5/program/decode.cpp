@@ -1066,8 +1066,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     static const char* const copy_policy = std::getenv("NINFERNO_COPY_POLICY");
     const bool copy_all  = copy_policy != nullptr && std::string_view(copy_policy) == "all";
     const bool copy_wide = copy_policy != nullptr;
-    if (copy_window_drafts != 0 &&
-        (copy_wide || (bound >= copy_window_drafts && part.size == 1)) &&
+    if (copy_window_drafts != 0 && (copy_wide || (bound >= copy_window_drafts && part.size == 1)) &&
         window_runs_batch(launch_windows.back().batches, static_cast<std::uint32_t>(part.size))) {
         // Diagnostic (#1559): under NINFERNO_COPY_POLICY=all a launch copies only where every row
         // has an agreeing copy longer than its drafts; =any lets each row copy on its own.
@@ -1106,7 +1105,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             std::copy_n(proposals[row].begin(), lengths[row], sequence.mtp_drafts.begin());
             sequence.mtp_draft_count = static_cast<std::uint32_t>(lengths[row]);
             request.copy_round       = true;
-            deepest = std::max(deepest, static_cast<std::uint32_t>(lengths[row]));
+            deepest                  = std::max(deepest, static_cast<std::uint32_t>(lengths[row]));
         }
     } else if (false) {
         for (std::size_t row = 0; row < part.size; ++row) {
