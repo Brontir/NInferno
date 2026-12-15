@@ -6,6 +6,7 @@
 #include "runtime/engine/kv_capacity.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -850,8 +851,21 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
 
 } // namespace
 
-DryRunPlan dry_run_plan(const PlanModelFacts& model, const PlanDeviceFacts& device,
+DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,
                         EngineOptions options) {
+    // Expert offload probe (NINFERNO_EXPERTS_MAPPED=1, qwen3_5/execution/expert_cache.h): the
+    // routed experts live in mapped host memory and the Device holds the expert cache
+    // (NINFERNO_EXPERT_CACHE_MIB) and its 64 staging slots in their place.
+    PlanModelFacts model = model_in;
+    if (const char* mapped = std::getenv("NINFERNO_EXPERTS_MAPPED");
+        mapped != nullptr && mapped[0] == '1') {
+        const std::uint64_t routed = model.routed_expert_bytes + model.mtp_routed_expert_bytes;
+        const char* mib            = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
+        const std::uint64_t cache  = (mib != nullptr ? std::strtoull(mib, nullptr, 10) : 0) << 20;
+        if (routed > 0 && routed < model.weight_bytes) {
+            model.weight_bytes = model.weight_bytes - routed + cache + (std::uint64_t{160} << 20);
+        }
+    }
     // Its ladders, the fits-instead advice's and both host table placements lay out many rungs
     // alike (#1505).
     const ScopedPlanWorkspaceMemo memo;
