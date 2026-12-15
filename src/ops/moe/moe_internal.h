@@ -740,14 +740,14 @@ struct StageArgs {
     std::size_t x_offset     = 0;
     unsigned* state          = nullptr; // [0] the call counter, [1] this call's sequence or 0
     const std::uint8_t* zero = nullptr;
-    int pcie_share256 = 256; // of the misses, by most tokens first
-    int cpu_min_misses = 4;  // fewer misses all go over PCIe (the CPU's round trip costs more)
-    int layer                 = 0;
-    int top_k                 = 1;
-    int tokens                = 0;
-    int hidden                = 0;
-    const float* weights      = nullptr; // [assignments]
-    const std::uint16_t* x    = nullptr; // BF16 [tokens][hidden]
+    int pcie_share256        = 256; // of the misses, by most tokens first
+    int cpu_min_misses       = 4; // fewer misses all go over PCIe (the CPU's round trip costs more)
+    int layer                = 0;
+    int top_k                = 1;
+    int tokens               = 0;
+    int hidden               = 0;
+    const float* weights     = nullptr;  // [assignments]
+    const std::uint16_t* x   = nullptr;  // BF16 [tokens][hidden]
     unsigned long long* stats = nullptr; // += calls, distinct experts, staged, CPU (device)
     MoeDeviceCache cache{};              // slots == 0: none
     void* plan        = nullptr; // device scratch of kStagePlanBytes (MoeWeights::stage_plan)

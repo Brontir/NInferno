@@ -1766,19 +1766,19 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.staging_slots = static_cast<int>(w.staging_bytes / s.slot_bytes);
             if (w.device_cache != nullptr) s.cache = *w.device_cache;
             if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
-                s.mailbox          = w.cpu_mailbox;
-                s.x_offset         = w.cpu_x_offset;
-                s.state            = w.cpu_state;
-                s.zero             = w.zero_expert;
-                s.pcie_share256    = w.pcie_share256;
+                s.mailbox        = w.cpu_mailbox;
+                s.x_offset       = w.cpu_x_offset;
+                s.state          = w.cpu_state;
+                s.zero           = w.zero_expert;
+                s.pcie_share256  = w.pcie_share256;
                 s.cpu_min_misses = w.cpu_min_misses;
-                s.layer            = w.cpu_layer;
-                s.top_k            = c.top_k;
-                s.tokens           = t;
-                s.hidden           = g.hidden;
-                s.weights          = static_cast<const float*>(ws.weights.data);
-                s.x                = static_cast<const std::uint16_t*>(x.data);
-                cpu_merge          = true;
+                s.layer          = w.cpu_layer;
+                s.top_k          = c.top_k;
+                s.tokens         = t;
+                s.hidden         = g.hidden;
+                s.weights        = static_cast<const float*>(ws.weights.data);
+                s.x              = static_cast<const std::uint16_t*>(x.data);
+                cpu_merge        = true;
             }
             launch_stage(s, device_class().sms, stream);
             gate_up_table = s.out[0];
