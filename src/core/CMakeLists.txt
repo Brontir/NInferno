@@ -44,6 +44,7 @@ add_library(ninferno_core_host STATIC
   layout.cpp
   weight_view.cpp
   ggml_frag.cpp
+  ggml_block_layout.cpp
   sha256.cpp
   tensor.cpp
   kernel_occupancy.cpp

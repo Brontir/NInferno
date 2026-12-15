@@ -17,6 +17,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/route_table.h"
+#include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/moe/moe_regime_rules.h"
 #include "ops/common/arch_limits.h"
@@ -1731,6 +1732,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         launch_plan(plan, stream);
     }
     // The expert offload's miss staging (moe_stage.cu): a short call's missed experts into VRAM.
+    bool cpu_merge                           = false;
     const std::uint8_t* const* gate_up_table = w.gate_up_experts;
     const std::uint8_t* const* down_table    = w.down_experts;
     if (w.gate_up_experts != nullptr && w.staging != nullptr && w.call_tables != nullptr &&
@@ -1759,7 +1761,21 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.arena_begin = w.held_begin;
             s.arena_end   = w.held_end;
             s.staging     = w.staging;
-            launch_stage(s, 80, stream);
+            if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
+                s.mailbox       = w.cpu_mailbox;
+                s.x_offset      = w.cpu_x_offset;
+                s.state         = w.cpu_state;
+                s.zero          = w.zero_expert;
+                s.pcie_share256 = w.pcie_share256;
+                s.layer         = w.cpu_layer;
+                s.top_k         = c.top_k;
+                s.tokens        = t;
+                s.hidden        = g.hidden;
+                s.weights       = static_cast<const float*>(ws.weights.data);
+                s.x             = static_cast<const std::uint16_t*>(x.data);
+                cpu_merge       = true;
+            }
+            launch_stage(s, device_class().sms, stream);
             gate_up_table = s.out[0];
             down_table    = s.out[1];
         }
@@ -1924,6 +1940,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     if (!fused_combine) {
         // After the join the stream's previous work is the shared branch's too: a plain launch.
         launch_combine(combine_args(ws, g, c, epilogue, out, t, pdl && branch == nullptr), stream);
+    }
+    // 7. The CPU experts' sums (ops/host_moe), once the pool has answered.
+    if (cpu_merge) {
+        launch_cpu_merge(w.cpu_mailbox, w.cpu_y_offset, w.cpu_state,
+                         static_cast<std::uint16_t*>(out.data), t, g.hidden, stream);
     }
 }
 

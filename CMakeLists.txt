@@ -259,7 +259,7 @@ if(NINFERNO_BUILD_APPS)
   # The licenses and notices of the vendored code the executables carry (NOTICE), one directory
   # each under share/licenses; CUTLASS's where an sm_70 tree compiled it in.
   install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/ninferno)
-  foreach(component cpp-httplib ggml-quants llama-jinja nlohmann sm70_flash_d256 spdlog utf8proc
+  foreach(component cpp-httplib ggml-cpu-dots ggml-quants llama-jinja nlohmann sm70_flash_d256 spdlog utf8proc
                     xgrammar)
     file(GLOB component_licenses third_party/${component}/LICENSE* third_party/${component}/NOTICE*
          third_party/${component}/AUTHORS third_party/${component}/UNICODE-LICENSE)

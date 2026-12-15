@@ -139,6 +139,18 @@ struct MoeWeights {
     std::uint8_t* staging            = nullptr;
     std::size_t staging_bytes        = 0;
     const std::uint8_t** call_tables = nullptr;
+    /// CPU experts (with staging; ops/host_moe): of a staged call's misses the share
+    /// pcie_share256 / 256 with the most tokens is copied over PCIe, the rest is computed by the
+    /// host pool behind `cpu_mailbox` (a mapped host_moe::Mailbox, its device pointer) and added
+    /// after the combine. `cpu_state`: two device words the caller zeroes once; `zero_expert`:
+    /// device bytes, zero, of at least one plane of an expert. The CPU experts' arithmetic is
+    /// ggml's, so such a call is close to the all-GPU one, not equal.
+    void* cpu_mailbox              = nullptr;
+    std::size_t cpu_x_offset       = 0, cpu_y_offset = 0;
+    unsigned* cpu_state            = nullptr;
+    const std::uint8_t* zero_expert = nullptr;
+    int pcie_share256              = 256;
+    int cpu_layer                  = 0;
 };
 
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,

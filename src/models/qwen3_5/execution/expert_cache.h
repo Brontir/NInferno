@@ -17,11 +17,13 @@
 // output is the same bytes as with every expert in VRAM.
 #include "core/device.h"
 #include "ninferno/ops/moe.h"
+#include "ops/host_moe/host_moe.h"
 
 #include <cuda_runtime.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -97,6 +99,9 @@ private:
     DeviceBuffer arena_;
     DeviceBuffer tables_; // per layer: 3E gate/up then 3E down pointers (plane-major)
     DeviceBuffer usage_;  // per layer: E floats
+    std::unique_ptr<ops::host_moe::Pool> pool_; // CPU experts (NINFERNO_EXPERT_CPU=1)
+    DeviceBuffer zero_, state_;
+    int pcie_share256_ = 256;
     DeviceBuffer staging_, call_tables_; // the misses' staging (ops::MoeWeights::staging)
     std::size_t table_entries_ = 0;
     // Two pinned mirrors of the tables, alternated: one may still be in a copy to the device.

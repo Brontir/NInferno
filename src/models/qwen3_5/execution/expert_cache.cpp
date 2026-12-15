@@ -120,6 +120,44 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     }
     staging_     = DeviceBuffer(64 * largest);
     call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
+    // CPU experts (NINFERNO_EXPERT_CPU=1, ops/host_moe): of a staged call's misses the PCIe
+    // share (NINFERNO_EXPERT_PCIE_SHARE, of 256; default 64) is copied, the rest computed by the
+    // pool (NINFERNO_EXPERT_CPU_THREADS workers).
+    const char* cpu_env = std::getenv("NINFERNO_EXPERT_CPU");
+    if (cpu_env != nullptr && cpu_env[0] == '1') {
+        std::vector<ops::host_moe::Layer> views;
+        std::size_t widest_plane = 0;
+        for (const auto& l : layers_) {
+            ops::host_moe::Layer v;
+            const auto bank = [&](const Weight& w, int first) {
+                ops::host_moe::Bank b;
+                b.format = w.qtype;
+                b.layout = w.layout;
+                b.k      = w.padded_shape[1];
+                b.rows   = w.n / l.experts;
+                for (int q = 0; q < 3; ++q) {
+                    b.plane[q]       = l.plane[first + q] != 0 ? l.bank[first + q] : nullptr;
+                    b.plane_bytes[q] = l.plane[first + q];
+                    widest_plane     = std::max(widest_plane, l.plane[first + q]);
+                }
+                return b;
+            };
+            v.gate_up = bank(l.weights->gate_up, 0);
+            v.down    = bank(l.weights->down, 3);
+            v.hidden  = l.weights->down.n / l.experts;
+            v.inter   = l.weights->gate_up.n / l.experts / 2;
+            views.push_back(v);
+        }
+        const char* threads_env = std::getenv("NINFERNO_EXPERT_CPU_THREADS");
+        pool_ = std::make_unique<ops::host_moe::Pool>(
+            std::move(views), threads_env != nullptr ? std::atoi(threads_env) : 0);
+        zero_  = DeviceBuffer(widest_plane);
+        CUDA_CHECK(cudaMemset(zero_.p, 0, zero_.bytes));
+        state_ = DeviceBuffer(2 * sizeof(unsigned));
+        CUDA_CHECK(cudaMemset(state_.p, 0, state_.bytes));
+        const char* share_env = std::getenv("NINFERNO_EXPERT_PCIE_SHARE");
+        pcie_share256_        = share_env != nullptr ? std::atoi(share_env) : 64;
+    }
     // Attach: tables, counters and staging, per layer (NINFERNO_EXPERT_STAGING=0 leaves the
     // misses read in place: the A/B of the staging).
     const char* staging_env = std::getenv("NINFERNO_EXPERT_STAGING");
@@ -135,6 +173,15 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->staging         = staged ? static_cast<std::uint8_t*>(staging_.p) : nullptr;
         l.weights->staging_bytes   = staging_.bytes;
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
+        if (pool_) {
+            l.weights->cpu_mailbox   = pool_->device_mailbox();
+            l.weights->cpu_x_offset  = pool_->x_offset();
+            l.weights->cpu_y_offset  = pool_->y_offset();
+            l.weights->cpu_state     = static_cast<unsigned*>(state_.p);
+            l.weights->zero_expert   = static_cast<const std::uint8_t*>(zero_.p);
+            l.weights->pcie_share256 = pcie_share256_;
+            l.weights->cpu_layer     = static_cast<int>(&l - layers_.data());
+        }
         counters += static_cast<std::size_t>(l.experts);
     }
 }
@@ -310,6 +357,10 @@ std::string ExpertCache::describe() const {
       << " MiB), " << layers_.size() << " layers; held "
       << static_cast<double>(static_cast<int>(held_share() * 1000.0 + 0.5)) / 10.0 << " % of "
       << routed_ << " routed, " << swaps_made_ << " swaps";
+    if (pool_) {
+        o << "; CPU " << pool_->threads() << " threads, " << pool_->calls() << " calls, "
+          << pool_->experts_computed() << " experts, PCIe share " << pcie_share256_ << "/256";
+    }
     return o.str();
 }
 
