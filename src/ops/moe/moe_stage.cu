@@ -46,7 +46,7 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
 // and the copy plan.
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
     __shared__ int s_expert[kStageMaxAssignments]; // distinct routed experts, first-seen order
-    __shared__ int s_miss[kStageMaxAssignments]; // copy index; -1 held; -2 the CPU's; -3 in place
+    __shared__ int s_miss[kStageMaxAssignments];   // copy index; -1 held; -2 the CPU's; -3 in place
     __shared__ std::uint8_t* s_dst[kStageMaxAssignments];
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
     __shared__ int s_count, s_misses, s_cpu_entries;

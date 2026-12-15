@@ -1751,18 +1751,18 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.chunks_per_expert += s.chunks[q];
         }
         if (whole && w.staging_bytes >= s.slot_bytes && g.experts <= kStageMaxExperts) {
-            s.ids         = static_cast<const int*>(ws.ids.data);
-            s.assignments = a;
-            s.experts     = g.experts;
-            s.tables[0]   = w.gate_up_experts;
-            s.tables[1]   = w.down_experts;
-            s.out[0]      = w.call_tables;
-            s.out[1]      = w.call_tables + 3 * static_cast<std::size_t>(g.experts);
-            s.arena_begin = w.held_begin;
-            s.arena_end   = w.held_end;
-            s.staging     = w.staging;
-            s.stats       = w.stage_stats;
-            s.plan        = w.stage_plan;
+            s.ids           = static_cast<const int*>(ws.ids.data);
+            s.assignments   = a;
+            s.experts       = g.experts;
+            s.tables[0]     = w.gate_up_experts;
+            s.tables[1]     = w.down_experts;
+            s.out[0]        = w.call_tables;
+            s.out[1]        = w.call_tables + 3 * static_cast<std::size_t>(g.experts);
+            s.arena_begin   = w.held_begin;
+            s.arena_end     = w.held_end;
+            s.staging       = w.staging;
+            s.stats         = w.stage_stats;
+            s.plan          = w.stage_plan;
             s.staging_slots = static_cast<int>(w.staging_bytes / s.slot_bytes);
             if (w.device_cache != nullptr) s.cache = *w.device_cache;
             if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
