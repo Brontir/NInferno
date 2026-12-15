@@ -1059,8 +1059,9 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     // of them copy (copy_launch_runs): the launch window is the batch's, so every row verifies at
     // the copy's width. 27B MTP 3 with agreeing copies, C=4, every row copying against none:
     // RTX 3090 -3.9 %, V100 -2.2 %, RTX 4090 +0.3 % on short answers; one row +0.4 % (3090) to
-    // +2.6 % (4090) on short answers, +36 % on 24K summaries. Edit requests (#1559, RTX 3090,
-    // Qwen4-35B-A3B IQ3_XXS): two of two rows +18 %, four of four +50 % chars/s.
+    // +2.6 % (4090) on short answers, +36 % on 24K summaries. Edit requests at C > 1 (#1559,
+    // RTX 3090, Qwen4-35B-A3B IQ3_XXS, decode tok/s): two edits +62 %, four +16 %, one rename
+    // among three summaries +30 % (the summaries copy code too), C1 unchanged.
     if (copy_window_drafts != 0 && (part.size > 1 || bound >= copy_window_drafts) &&
         window_runs_batch(launch_windows.back().batches, static_cast<std::uint32_t>(part.size))) {
         std::array<std::array<TokenId, kMtpDecodeMaximumDrafts>, detail::kMaximumCopyLaunchRows>
