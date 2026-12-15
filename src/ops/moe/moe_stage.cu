@@ -6,6 +6,7 @@
 // point each routed expert at its staging slot or, when it is held, where the cache holds it; the
 // expert stages read those. The bytes are the same, so is the result.
 #include "core/device.h"
+#include "core/pdl.cuh"
 #include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_internal.h"
 
@@ -54,6 +55,10 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
     __shared__ int s_scan[kStageThreads];
     __shared__ int s_count, s_cpu_entries, s_missed, s_cpu;
+    // A programmatic dependent (launch_stage): the copy kernel may be scheduled now; this call's
+    // routing (a.ids) is read only after the producer's grid has finished.
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const int tid           = static_cast<int>(threadIdx.x);
     auto* plan              = static_cast<StagePlan*>(a.plan);
     const MoeDeviceCache& c = a.cache;
@@ -256,6 +261,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
 
 // The plan's copies, 16 bytes a thread over the whole grid.
 __global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies(); // the plan
     const auto* plan         = static_cast<const StagePlan*>(a.plan);
     const std::int64_t per   = a.chunks_per_expert;
     const std::int64_t total = per * plan->count;
@@ -308,17 +315,20 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
 
 } // namespace
 
-void launch_stage(const StageArgs& args, int sms, cudaStream_t stream) {
+void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream) {
     // One CTA an SM, one 16-byte load a thread in flight: the link's rate (RTX 5090, 8-256
     // experts: 22.3-22.9 GB/s, cudaMemcpyAsync 22.0; two CTAs an SM 19.3-20.7, four loads a
     // thread 12-18).
     const unsigned grid = static_cast<unsigned>(sms > 0 ? sms : 64);
     if (args.plan == nullptr)
         throw std::invalid_argument("moe: miss staging needs its plan scratch");
-    stage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args);
-    CUDA_CHECK(cudaGetLastError());
-    stage_copy_kernel<<<grid, kStageThreads, 0, stream>>>(args);
-    CUDA_CHECK(cudaGetLastError());
+    // Programmatic dependents where the device has them (sm_90+): each kernel lets its consumer
+    // be scheduled at its start, so the plan, the copy and the expert GEMM after them do not each
+    // wait out a launch (#1572).
+    CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, stage_plan_kernel,
+                           args));
+    CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
+                           stage_copy_kernel, args));
 }
 
 void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state,

@@ -757,7 +757,7 @@ struct StageArgs {
 void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state,
                       std::uint16_t* out, int tokens, int hidden, cudaStream_t stream);
 
-void launch_stage(const StageArgs& args, int sms, cudaStream_t stream);
+void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream);
 
 void launch_select(const SelectArgs& args, cudaStream_t stream);
 

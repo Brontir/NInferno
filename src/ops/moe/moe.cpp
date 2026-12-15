@@ -1785,7 +1785,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 s.x              = static_cast<const std::uint16_t*>(x.data);
                 cpu_merge        = true;
             }
-            launch_stage(s, device_class().sms, stream);
+            launch_stage(s, device_class().sms, pdl, stream);
             gate_up_table = s.out[0];
             down_table    = s.out[1];
         }
