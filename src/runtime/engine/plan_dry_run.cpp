@@ -881,7 +881,10 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
                 const std::uint64_t reserve =
                     (reserve_env != nullptr ? std::strtoull(reserve_env, nullptr, 10) : 2560) << 20;
                 const std::uint64_t free = device.free_bytes.value_or(plan_idle_free_bytes(device));
-                const std::uint64_t used = rest + staging + reserve;
+                // The host table (Qwen4's engram) is the host's unless forced onto the Device.
+                const std::uint64_t table =
+                    options.host_table == HostTablePlacement::Device ? 0 : model.host_table_bytes;
+                const std::uint64_t used = (rest > table ? rest - table : rest) + staging + reserve;
                 cache                    = free > used ? std::min(free - used, routed) : 0;
                 const std::string text   = std::to_string(cache >> 20);
                 setenv("NINFERNO_EXPERT_CACHE_MIB", text.c_str(), 1);
