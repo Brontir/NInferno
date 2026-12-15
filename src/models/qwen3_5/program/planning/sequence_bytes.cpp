@@ -696,7 +696,8 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .launch_window_min_batch = launch_window_min_batch,
         .launch_window_batches =
             launch_window_batches(launch_windows, launch_window_min_batch, speculative.load,
-                                  options.max_concurrency, batch_limit),
+                                  options.max_concurrency, batch_limit,
+                                  speculative.ngram_draft_tokens != 0),
         .speculative_batch_limit = batch_limit,
         .default_draft_depth     = speculative.draft_tokens,
         .speculative_backend     = speculative.backend,

@@ -41,4 +41,16 @@ inline std::size_t copy_proposal(std::span<const std::int32_t> history, std::siz
     return take;
 }
 
+// The widest speculative launch whose rows copy (launch_window_batches' masks hold 32 batches).
+inline constexpr std::size_t kMaximumCopyLaunchRows = 32;
+
+// Whether a launch of `rows` rows runs its copy rounds, `copying` of its rows holding an agreeing
+// copy longer than their drafts: one row alone, else at least half the rows. The launch window is
+// the batch's, so every row verifies at the copy's width: a lone copying row among four costs the
+// other three more than it gains (RTX 3090, Qwen4-35B-A3B IQ3_XXS, one rename among three
+// summaries: -18 % chars/s with any row copying), while two rows of two gain +18..+30 % (#1559).
+[[nodiscard]] constexpr bool copy_launch_runs(std::size_t copying, std::size_t rows) noexcept {
+    return copying != 0 && 2 * copying >= rows;
+}
+
 } // namespace ninferno::models::qwen3_5::detail

@@ -1756,6 +1756,15 @@ int main() {
                                                               batches({5, 6}),
                                                               batches({1, 2, 3, 4})},
                           "a non-monotone table keeps the windows its bounds reach at each batch");
+        // The copy window (the last, 15 drafts) runs every batch the launches reach, its load
+        // bound notwithstanding (#1559): the same 2:3 table at C=8 with copy rounds.
+        const std::vector<std::uint32_t> copying =
+            plan::launch_window_batches({2, 3, 15}, {1, 2, 1}, {{.lanes = 2, .draft_tokens = 3}},
+                                        8, 8, true);
+        failures += check(copying == std::vector<std::uint32_t>{batches({1, 2, 3, 4, 5, 6, 7, 8}),
+                                                                batches({2, 3, 4, 5, 6, 7, 8}),
+                                                                batches({1, 2, 3, 4, 5, 6, 7, 8})},
+                          "the copy window runs every batch");
         failures += check(plan::window_runs_batch(batches({2}), 2) &&
                               !plan::window_runs_batch(batches({2}), 1) &&
                               !plan::window_runs_batch(batches({2}), 0),
@@ -1926,7 +1935,14 @@ int main() {
         // The copy proposal: the continuation of the most recent occurrence of the longest
         // recurring suffix, at most `limit` tokens; nothing below the minimum match.
         {
+            using ninferno::models::qwen3_5::detail::copy_launch_runs;
             using ninferno::models::qwen3_5::detail::copy_proposal;
+            // A launch copies alone, or where at least half its rows hold a copy (#1559).
+            failures += check(copy_launch_runs(1, 1) && !copy_launch_runs(0, 1) &&
+                                  copy_launch_runs(1, 2) && copy_launch_runs(2, 4) &&
+                                  !copy_launch_runs(1, 4) && !copy_launch_runs(1, 3) &&
+                                  copy_launch_runs(2, 3) && !copy_launch_runs(0, 4),
+                              "a launch copies where at least half its rows copy");
             std::int32_t out[16] = {};
             // 1 2 3 4 5 6 | 9 | 1 2 3 4 5 6 | 7 8 | 3 4 5 6: suffix 3 4 5 6 recurs twice; the
             // most recent occurrence of the longest match (4) continues with 7 8 3 4 5 6.
