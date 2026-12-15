@@ -803,6 +803,26 @@ __device__ __forceinline__ const std::uint8_t* moe_rebase(const std::uint8_t* ba
     asm("" : "+l"(off));
     return base + off;
 }
+
+// The plain kernels' planes: none of their own (they read GemmArgs::w as stored).
+struct MoeBankPlanes {};
+
+// An expert's weight planes in a relocated kernel: GemmArgs::w with each plane rebased on the
+// expert's table entries; MoeBankPlanes in the plain kernels, which never read it.
+template <bool kRelocated>
+__device__ __forceinline__ auto moe_expert_planes(const GemmArgs& a, int expert) {
+    if constexpr (kRelocated) {
+        generic::GemmArgs w = a.w;
+        w.codes             = moe_rebase(a.w.codes, a.expert_codes[expert]);
+        if (w.high != nullptr)
+            w.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
+        if (w.scales != nullptr)
+            w.scales = moe_rebase(a.w.scales, a.expert_codes[2 * a.table_experts + expert]);
+        return w;
+    } else {
+        return MoeBankPlanes{};
+    }
+}
 #endif
 
 } // namespace ninferno::ops::detail::moe
