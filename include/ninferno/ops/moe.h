@@ -87,8 +87,8 @@ struct MoeDeviceCache {
     int slots                   = 0;
     std::uint8_t* slot_base     = nullptr;
     std::size_t slot_bytes      = 0;
-    const std::uint8_t* bank[6] = {}; // gate/up's code, high, scale, then down's (mapped)
-    std::size_t plane[6]        = {}; // one expert's bytes in each
+    const std::uint8_t* bank[6] = {};  // gate/up's code, high, scale, then down's (mapped)
+    std::size_t plane[6]        = {};  // one expert's bytes in each
     int admit_assignments       = 256; // a call with more assignments (prefill) does not admit
 };
 
