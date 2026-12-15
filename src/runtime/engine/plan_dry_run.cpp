@@ -878,8 +878,13 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
                 cache = std::strtoull(mib, nullptr, 10) << 20;
             } else {
                 const char* reserve_env = std::getenv("NINFERNO_EXPERT_KV_RESERVE_MIB");
+                // Default: 2 GiB plus 96 KiB a token of the prefill chunk (its activations and
+                // workspace; RTX 3090, Qwen4 Q4_K_M: chunk 16384 left 6K tokens of KV beside a
+                // flat 2.5 GiB reserve).
+                const std::uint64_t chunk = std::max<std::uint64_t>(options.prefill_chunk, 4096);
                 const std::uint64_t reserve =
-                    (reserve_env != nullptr ? std::strtoull(reserve_env, nullptr, 10) : 2560) << 20;
+                    reserve_env != nullptr ? std::strtoull(reserve_env, nullptr, 10) << 20
+                                           : (std::uint64_t{2048} << 20) + chunk * 96 * 1024;
                 const std::uint64_t free = device.free_bytes.value_or(plan_idle_free_bytes(device));
                 // The host table (Qwen4's engram) is the host's unless forced onto the Device.
                 const std::uint64_t table =
