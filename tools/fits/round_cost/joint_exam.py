@@ -89,6 +89,8 @@ Q35 = {"repo": "unsloth/Qwen3.6-35B-A3B-GGUF", "commit": "a483e9e6cbd595906af30b
 G31 = {"repo": "unsloth/gemma-4-31B-it-GGUF", "commit": "c1ac76e99d5513b141e8adde7288b85c3f9c32ec",
        "quant": "UD-Q4_K_XL", "engine": "gemma4", "kinds": ["gemma4_assistant"],
        "weights": "9e92cb6236044c6a9870af406029c74a76e0571c157a6f95df724dcc8c7a1575"}
+G31Q3 = dict(G31, quant="UD-Q3_K_XL",
+             weights="73f1de2bde15da19362e5760febc01cd31e4e72f5c29561b7ead63ee2a28c716")
 # (host, its board's PCI product id, model, model's name in the fixture, lx file, log prefix)
 SWEEPS = [
     ("l5090", "0x2B85", Q9, "q9b", "pr1471_l5090.txt", "l5090_"),
@@ -247,6 +249,9 @@ LOAD_SWEEPS = [
     # load table) beside mtp:1..4 at C1/C2/C4/C8 on three cards, and the counts where the priced
     # depth rises again (C3 on the 3090, C6 on the 4090 and 5090) beside mtp:2 and mtp:3, and the 3090's
     # C3/C5/C6/C7 beside mtp:1..3.
+    # gemma-4 31B UD-Q3_K_XL on the 3090 (master c0cdeb576, 15.12): its default start beside
+    # the assistant's depths 2-5 at C1/C2/C4/C8.
+    ("l3090", "0x2204", G31Q3, "g31q3_rc", "og31_3090/", "c0cdeb576"),
     ("l3090", "0x2204", Q4X, "q4x_rc", "oq4_3090/", "c0cdeb576"),
     ("l3090", "0x2204", Q4X, "q4x_rc3", "oq4c3_3090/", "c0cdeb576"),
     ("l3090", "0x2204", Q4X, "q4x_rc57", "oq4c57_3090/", "c0cdeb576"),
