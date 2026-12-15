@@ -101,8 +101,10 @@ __global__ void volta_x_f16_kernel(const __nv_bfloat16* x, int ldx, int rows, in
     }
 }
 
-template <class F, Stage St, bool Pre>
-__global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a) {
+// The body of moe_volta_hmma_kernel (the banks as stored) and relocated_moe_volta (expert planes
+// from GemmArgs::expert_codes): two kernels, so the plain one is the code the banks always ran.
+template <class F, Stage St, bool Pre, bool kRelocated>
+__device__ __forceinline__ void moe_volta_body(const GemmArgs& a) {
 #if NINFERNO_HMMA884
     constexpr bool kGated  = St == Stage::GateUp;
     constexpr bool kRouter = St == Stage::Router;
@@ -128,7 +130,7 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
         col0     = a.job_begin[job] + sub * kNTok;
         count    = min(kNTok, a.job_begin[job] + a.job_count[job] - col0);
         row_base = a.job_expert[job] * a.expert_rows;
-        if (a.expert_codes != nullptr) {
+        if constexpr (kRelocated) {
             const int e = a.job_expert[job];
             w.codes     = moe_rebase(a.w.codes, a.expert_codes[e]);
             if (w.high != nullptr)
@@ -150,7 +152,7 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
     const int f                = (lane & 3) + ((lane >> 4) << 2);
     const int l                = static_cast<int>(blockIdx.x) * kCtaRows + warp * kWarpRows + f;
     const bool live            = l < a.rows;
-    const int sbs              = (w.k + 255) >> 8;
+    const int sbs              = (a.w.k + 255) >> 8;
     const int src_a            = 4 * q + (lane & 1) + ((lane >> 4) << 4);
 
     float acc[kSets][kNG][8];
@@ -171,7 +173,7 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
         cur[s].clear();
         nx1[s].clear();
         if (live) {
-            if (a.expert_codes != nullptr)
+            if constexpr (kRelocated)
                 cur[s].load(w, wrow[s], 0, q);
             else
                 cur[s].load(a.w, wrow[s], 0, q);
@@ -189,7 +191,7 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
 #    pragma unroll
         for (int s = 0; s < kSets; ++s) {
             if (more && live) {
-                if (a.expert_codes != nullptr)
+                if constexpr (kRelocated)
                     nx1[s].load(w, wrow[s], sb + 1, q);
                 else
                     nx1[s].load(a.w, wrow[s], sb + 1, q);
@@ -338,7 +340,23 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
 }
 
 template <class F, Stage St, bool Pre>
+__global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a) {
+    moe_volta_body<F, St, Pre, false>(a);
+}
+
+template <class F, Stage St, bool Pre>
+__global__ __launch_bounds__(kWarps * 32) void relocated_moe_volta(GemmArgs a) {
+    moe_volta_body<F, St, Pre, true>(a);
+}
+
+template <class F, Stage St, bool Pre>
 void launch_stage(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
+    if constexpr (St != Stage::Router) {
+        if (args.expert_codes != nullptr) {
+            relocated_moe_volta<F, St, Pre><<<grid, kWarps * 32, 0, stream>>>(args);
+            return;
+        }
+    }
     moe_volta_hmma_kernel<F, St, Pre><<<grid, kWarps * 32, 0, stream>>>(args);
 }
 

@@ -153,8 +153,10 @@ __device__ __forceinline__ void fused_combine_tail(const GemmArgs& a, int r0, in
     }
 }
 
-template <class C, class S, int NT, Stage St, bool kPre = false>
-__global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
+// The body of moe_r8_kernel (the banks as stored) and relocated_moe_r8 (expert planes from
+// GemmArgs::expert_codes): two kernels, so the plain one is the code the banks always ran (#1571).
+template <class C, class S, int NT, Stage St, bool kPre, bool kRelocated>
+__device__ __forceinline__ void moe_r8_body(const GemmArgs& a) {
     static_assert(St != Stage::Router, "the router runs on the register MMA");
     constexpr int kSets    = St == Stage::GateUp ? 2 : 1;
     constexpr bool kFirst  = St == Stage::GateUp || St == Stage::Up; // slots gather tokens
@@ -190,8 +192,8 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
     generic::GemmArgs w   = a.w;
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
-    const bool relocated  = a.expert_codes != nullptr;
-    if (relocated) {
+    constexpr bool relocated = kRelocated;
+    if constexpr (relocated) {
         w.codes = moe_rebase(a.w.codes, a.expert_codes[expert]);
         if (w.high != nullptr)
             w.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
@@ -422,8 +424,23 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     }
 }
 
+template <class C, class S, int NT, Stage St, bool kPre = false>
+__global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
+    moe_r8_body<C, S, NT, St, kPre, false>(a);
+}
+
+template <class C, class S, int NT, Stage St, bool kPre = false>
+__global__ __launch_bounds__(S::kThreads) void relocated_moe_r8(GemmArgs a) {
+    moe_r8_body<C, S, NT, St, kPre, true>(a);
+}
+
 template <class C, class S, int NT, Stage St, bool kPre>
 void launch_moe_r8_kernel(const GemmArgs& args, dim3 grid, std::size_t smem, cudaStream_t stream) {
+    if (args.expert_codes != nullptr) {
+        CUDA_CHECK(pdl::launch({grid, dim3(S::kThreads), smem, stream}, args.pdl != 0, false,
+                               relocated_moe_r8<C, S, NT, St, kPre>, args));
+        return;
+    }
     CUDA_CHECK(pdl::launch({grid, dim3(S::kThreads), smem, stream}, args.pdl != 0, false,
                            moe_r8_kernel<C, S, NT, St, kPre>, args));
 }

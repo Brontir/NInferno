@@ -86,10 +86,11 @@ inline constexpr int kRouterBatch = 16;
 // keeps two CTAs per SM: without the bound a 256-thread codebook CTA took 208 registers (sm_120a)
 // and ran one CTA per SM. The router stage (kRouterBatch loads in flight per warp) spills under
 // that bound (BF16, 1 x 8 warps: 144 bytes of stack on sm_89) and keeps one.
-template <class Decoder, class Schedule, Stage S>
-__global__ __launch_bounds__(Schedule::kThreads,
-                             S == Stage::Router ? 1 : Schedule::kMinBlocks) void moe_gemm_kernel(
-    GemmArgs a) {
+// The body of moe_gemm_kernel (the banks as stored) and relocated_moe_gemm (expert planes from
+// GemmArgs::expert_codes): two kernels, so the plain one is the code the banks always ran (a second
+// load path in one kernel cost RTX 5090 Qwen4 0.5 % at C1: registers, #1571).
+template <class Decoder, class Schedule, Stage S, bool kRelocated>
+__device__ __forceinline__ void moe_gemm_body(const GemmArgs& a) {
     constexpr int R      = Decoder::kRun;
     constexpr int KStep  = 4 * R;
     constexpr int J      = R / 4;
@@ -152,8 +153,8 @@ __global__ __launch_bounds__(Schedule::kThreads,
     // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
     generic::GemmArgs w   = a.w;
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
-    const bool relocated  = S != Stage::Router && a.expert_codes != nullptr;
-    if (relocated) {
+    constexpr bool relocated = kRelocated && S != Stage::Router;
+    if constexpr (relocated) {
         w.codes = moe_rebase(a.w.codes, a.expert_codes[expert]);
         if (w.high != nullptr)
             w.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
@@ -177,7 +178,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
                             : nullptr;
     }
 
-    const int steps = (w.k + KStep - 1) / KStep;
+    const int steps = (a.w.k + KStep - 1) / KStep;
     float acc[kSets][MT][NT][4];
 #pragma unroll
     for (int s = 0; s < kSets; ++s)
@@ -195,7 +196,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
     using Runs       = Run[kSets][MT][2];
     const auto load_step = [&](Runs& dst, int step) {
         const int k0    = step * KStep + quad * R;
-        const bool k_ok = (generic::GroupTailOf<Decoder>::value ? step * KStep : k0) < w.k;
+        const bool k_ok = (generic::GroupTailOf<Decoder>::value ? step * KStep : k0) < a.w.k;
 #pragma unroll
         for (int s = 0; s < kSets; ++s)
 #pragma unroll
@@ -216,8 +217,8 @@ __global__ __launch_bounds__(Schedule::kThreads,
         const int k0 = (generic::GroupTailOf<Decoder>::value ? 0 : quad * R) + step * KStep;
         const __nv_bfloat16* col[NT];
 #pragma unroll
-        for (int n = 0; n < NT; ++n) col[n] = k0 < w.k ? xcol[n] : nullptr;
-        generic::mma_step<Decoder, NT, J, kSets, MT>(acc, src, col, step * KStep, quad, w.k);
+        for (int n = 0; n < NT; ++n) col[n] = k0 < a.w.k ? xcol[n] : nullptr;
+        generic::mma_step<Decoder, NT, J, kSets, MT>(acc, src, col, step * KStep, quad, a.w.k);
     };
 
     if constexpr (S == Stage::Router) {
@@ -317,7 +318,29 @@ __global__ __launch_bounds__(Schedule::kThreads,
 }
 
 template <class Decoder, class Schedule, Stage S>
+__global__
+__launch_bounds__(Schedule::kThreads,
+                  S == Stage::Router ? 1 : Schedule::kMinBlocks) void moe_gemm_kernel(GemmArgs a) {
+    moe_gemm_body<Decoder, Schedule, S, false>(a);
+}
+
+template <class Decoder, class Schedule, Stage S>
+__global__ __launch_bounds__(Schedule::kThreads,
+                             S == Stage::Router
+                                 ? 1
+                                 : Schedule::kMinBlocks) void relocated_moe_gemm(GemmArgs a) {
+    moe_gemm_body<Decoder, Schedule, S, true>(a);
+}
+
+template <class Decoder, class Schedule, Stage S>
 void launch_moe_schedule(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
+    if constexpr (S != Stage::Router) {
+        if (args.expert_codes != nullptr) {
+            CUDA_CHECK(pdl::launch({grid, dim3(Schedule::kThreads), 0, stream}, args.pdl != 0,
+                                   false, relocated_moe_gemm<Decoder, Schedule, S>, args));
+            return;
+        }
+    }
     CUDA_CHECK(pdl::launch({grid, dim3(Schedule::kThreads), 0, stream}, args.pdl != 0, false,
                            moe_gemm_kernel<Decoder, Schedule, S>, args));
 }

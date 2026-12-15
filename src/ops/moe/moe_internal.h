@@ -794,10 +794,11 @@ void set_fused_combine(bool enabled);
 
 #ifdef __CUDACC__
 // A weight plane taken from the relocation tables (GemmArgs::expert_codes) is a pointer read from
-// memory, generic to the compiler: decoders that read it emit generic loads (LD). Kernels keep a
-// separate load path that reads the planes straight from the kernel parameter (a.w, global: LDG,
-// the code the banks always ran) when no table is given, and rebase a relocated plane on the
-// bank's pointer by an offset the compiler cannot fold back.
+// memory, generic to the compiler: decoders that read it emit generic loads (LD). The relocated
+// kernels (relocated_moe_gemm, relocated_moe_r8, relocated_moe_w4a8, relocated_moe_volta) rebase it
+// on the bank's plane pointer (a kernel parameter, global) by an offset the compiler cannot fold
+// back, so their loads stay LDG; the plain kernels never see a table and are the code the banks
+// always ran (#1571).
 __device__ __forceinline__ const std::uint8_t* moe_rebase(const std::uint8_t* base,
                                                           const std::uint8_t* plane) {
     auto off = reinterpret_cast<std::uint64_t>(plane) - reinterpret_cast<std::uint64_t>(base);

@@ -53,6 +53,7 @@ struct MoeW4a8Weights {
         return q % kStride + (q / kStride) * kSpan * kStride;
     }
 
+    template <bool kRelocated>
     __device__ __forceinline__ void load(const GemmArgs& a, const generic::GemmArgs& wp,
                                          std::int64_t row_base, int block_row, int tid,
                                          int k_tile) {
@@ -64,13 +65,17 @@ struct MoeW4a8Weights {
             const int kb    = k_tile * 4 + first_block(task % kLoads);
             // A K of whole 32-value blocks only: the last tile's blocks past K stay zero (a span
             // codec is a superblock format, whose K is whole superblocks and tiles).
-            ok[i] = task < kTasks && local < a.rows && kb * 32 < wp.k;
+            ok[i] = task < kTasks && local < a.rows && kb * 32 < a.w.k;
             if (ok[i]) {
                 const bool up = Gated && ((n >> 3) & 1);
                 const int wrow =
                     static_cast<int>(row_base + static_cast<std::int64_t>(local) * a.row_step +
                                      (up ? a.up_offset : 0));
-                raw[i] = a.expert_codes != nullptr ? C::load(wp, wrow, kb) : C::load(a.w, wrow, kb);
+                if constexpr (kRelocated) {
+                    raw[i] = C::load(wp, wrow, kb);
+                } else {
+                    raw[i] = C::load(a.w, wrow, kb);
+                }
             }
         }
     }
@@ -154,9 +159,10 @@ moe_w4a8_load_activation(const GemmArgs& a, const MoeW4a8Activation& act, int co
 // decoded into shared memory at tile k + 1's decode step. A job of few slots (a 1024-token prefill
 // call: about 32 per expert) multiplies too little per tile to cover one tile's load, and the
 // shared-memory buffers (2 CTAs per SM on sm_120) cannot grow; registers can.
-template <class C, class S, Stage St, int Flavor = generic::w4a8_classic_flavor<S>(),
-          bool Ahead = false>
-__global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4a8Activation act) {
+// The body of moe_w4a8_kernel (the banks as stored) and relocated_moe_w4a8 (expert planes from
+// GemmArgs::expert_codes): two kernels, so the plain one is the code the banks always ran (#1571).
+template <class C, class S, Stage St, int Flavor, bool Ahead, bool kRelocated>
+__device__ __forceinline__ void moe_w4a8_body(const GemmArgs& a, const MoeW4a8Activation& act) {
     static_assert(St != Stage::Router);
     constexpr bool kGated = St == Stage::GateUp;
     constexpr bool kFirst = St == Stage::GateUp || St == Stage::Up;
@@ -175,7 +181,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
     // The expert's weight planes: the bank's, or its relocated rows (GemmArgs::expert_codes).
     generic::GemmArgs wp  = a.w;
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
-    if (a.expert_codes != nullptr) {
+    if constexpr (kRelocated) {
         wp.codes = moe_rebase(a.w.codes, a.expert_codes[expert]);
         if (wp.high != nullptr)
             wp.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
@@ -186,7 +192,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
     const int k_tiles = act.ld / 128;
 
     MoeW4a8Weights<C, S, S::kThreads, kGated> w;
-    w.load(a, wp, row_base, block_row, tid, 0);
+    w.template load<kRelocated>(a, wp, row_base, block_row, tid, 0);
     w.store(Buf::at(moe_w4a8_shared, 0), tid);
     moe_w4a8_load_activation<C, S, S::kThreads, kFirst>(a, act, col0, count, tid, 0,
                                                         Buf::at(moe_w4a8_shared, 0));
@@ -207,7 +213,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
             const auto next = Buf::at(moe_w4a8_shared, (k_tile + 1) & 1);
             const bool more = k_tile + 1 < k_tiles;
             if (more) {
-                w.load(a, wp, row_base, block_row, tid, k_tile + 1);
+                w.template load<kRelocated>(a, wp, row_base, block_row, tid, k_tile + 1);
                 moe_w4a8_load_activation<C, S, S::kThreads, kFirst>(a, act, col0, count, tid,
                                                                     k_tile + 1, next);
             }
@@ -233,13 +239,14 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
         static_assert(!generic::w4a8_block_scaled<C>());
         // w holds tile 1 after the prologue's store of tile 0; w2 takes the odd-ahead tiles.
         MoeW4a8Weights<C, S, S::kThreads, kGated> w2;
-        if (k_tiles > 1) w.load(a, wp, row_base, block_row, tid, 1);
+        if (k_tiles > 1) w.template load<kRelocated>(a, wp, row_base, block_row, tid, 1);
         const auto step = [&](auto& held, auto& spare, int k_tile, auto parity) {
             constexpr int P = decltype(parity)::value;
             const auto cur  = Buf::at(moe_w4a8_shared, P);
             const auto next = Buf::at(moe_w4a8_shared, P ^ 1);
             const bool more = k_tile + 1 < k_tiles;
-            if (k_tile + 2 < k_tiles) spare.load(a, wp, row_base, block_row, tid, k_tile + 2);
+            if (k_tile + 2 < k_tiles)
+                spare.template load<kRelocated>(a, wp, row_base, block_row, tid, k_tile + 2);
             if (more) {
                 moe_w4a8_load_activation<C, S, S::kThreads, kFirst>(a, act, col0, count, tid,
                                                                     k_tile + 1, next);
@@ -297,6 +304,19 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
     }
 }
 
+template <class C, class S, Stage St, int Flavor = generic::w4a8_classic_flavor<S>(),
+          bool Ahead = false>
+__global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4a8Activation act) {
+    moe_w4a8_body<C, S, St, Flavor, Ahead, false>(a, act);
+}
+
+template <class C, class S, Stage St, int Flavor = generic::w4a8_classic_flavor<S>(),
+          bool Ahead = false>
+__global__ __launch_bounds__(S::kThreads) void relocated_moe_w4a8(GemmArgs a,
+                                                                  MoeW4a8Activation act) {
+    moe_w4a8_body<C, S, St, Flavor, Ahead, true>(a, act);
+}
+
 template <class C, Stage St>
 void moe_w4a8_launch_stage(const GemmArgs& args, const MoeW4a8Activation& act, dim3 grid,
                            cudaStream_t stream) {
@@ -310,10 +330,14 @@ void moe_w4a8_launch_stage(const GemmArgs& args, const MoeW4a8Activation& act, d
         // Qwen3.6 35B prefill +1.0..1.6 %; Q4_0 788 -> 807 us, MXFP4 1176 -> 1196, Nemotron -0.5
         // %).
         constexpr bool kSuperblock = generic::w4a8_span<C>() > 1;
+        const bool relocated       = args.expert_codes != nullptr;
         const auto kernel =
             kSuperblock
-                ? moe_w4a8_kernel<C, S, St, generic::w4a8_classic_flavor<S>(), kSuperblock>
-                : moe_w4a8_kernel<C, S, St>;
+                ? (relocated
+                       ? relocated_moe_w4a8<C, S, St, generic::w4a8_classic_flavor<S>(),
+                                            kSuperblock>
+                       : moe_w4a8_kernel<C, S, St, generic::w4a8_classic_flavor<S>(), kSuperblock>)
+                : (relocated ? relocated_moe_w4a8<C, S, St> : moe_w4a8_kernel<C, S, St>);
         CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                         kSmem));
         kernel<<<grid, S::kThreads, kSmem, stream>>>(args, act);
