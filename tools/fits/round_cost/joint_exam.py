@@ -245,9 +245,11 @@ LOAD_SWEEPS = [
     ("l5090", "0x2B85", Q27, "q27_rc", "k27e_l5090/", "dc86dd1f7"),
     # Qwen4-35B-A3B UD-IQ3_XXS (master c0cdeb576, 15.12, #1561): its default start (the facts-priced
     # load table) beside mtp:1..4 at C1/C2/C4/C8 on three cards, and the counts where the priced
-    # depth rises again (C3 on the 3090, C6 on the 4090 and 5090) beside mtp:2 and mtp:3.
+    # depth rises again (C3 on the 3090, C6 on the 4090 and 5090) beside mtp:2 and mtp:3, and the 3090's
+    # C3/C5/C6/C7 beside mtp:1..3.
     ("l3090", "0x2204", Q4X, "q4x_rc", "oq4_3090/", "c0cdeb576"),
     ("l3090", "0x2204", Q4X, "q4x_rc3", "oq4c3_3090/", "c0cdeb576"),
+    ("l3090", "0x2204", Q4X, "q4x_rc57", "oq4c57_3090/", "c0cdeb576"),
     ("l4090", "0x2684", Q4X, "q4x_rc", "oq4_l4090/", "c0cdeb576"),
     ("l4090", "0x2684", Q4X, "q4x_rc6", "oq4c6_l4090/", "c0cdeb576"),
     ("l5090", "0x2B85", Q4X, "q4x_rc", "oq4_l5090/", "c0cdeb576"),

@@ -1233,6 +1233,55 @@
         },
         {
             "auto_served": {
+                "3": "mtp:3+head",
+                "5": "mtp:3+head",
+                "6": "mtp:3+head",
+                "7": "mtp:3+head"
+            },
+            "auto_table": "2:2,3:3,4:2,9:0",
+            "board": "0x2204",
+            "build": "c0cdeb576",
+            "host": "l3090",
+            "model": {
+                "commit": "400b9113d44de8dfb8541a690aebbeaf8f597d3b",
+                "engine": "qwen4",
+                "kinds": [
+                    "mtp"
+                ],
+                "quant": "UD-IQ3_XXS",
+                "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+                "weights":
+                    "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4,baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30"
+            },
+            "rates": {
+                "3": {
+                    "auto": 426.5,
+                    "mtp:1": 408.8,
+                    "mtp:2": 433.5,
+                    "mtp:3": 425.9
+                },
+                "5": {
+                    "auto": 578.05,
+                    "mtp:1": 543.2,
+                    "mtp:2": 578.5,
+                    "mtp:3": 532.9
+                },
+                "6": {
+                    "auto": 579.65,
+                    "mtp:1": 592.1,
+                    "mtp:2": 577.5,
+                    "mtp:3": 568.8
+                },
+                "7": {
+                    "auto": 651.85,
+                    "mtp:1": 647.1,
+                    "mtp:2": 646.3,
+                    "mtp:3": 636.5
+                }
+            }
+        },
+        {
+            "auto_served": {
                 "4": "dflash:7+head",
                 "5": "dflash:7+head",
                 "6": "dflash:7+head",
