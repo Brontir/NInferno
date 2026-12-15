@@ -46,7 +46,12 @@ __global__ void speculative_override_copy_drafts_kernel(std::int32_t* drafts,
     const int row = static_cast<int>(blockIdx.x);
     int c         = copy_extents[row];
     c             = c < 0 ? 0 : (c > k ? k : c);
-    if (c == 0 || drafts[row * k] != copies[row * k]) { return; }
+    // Agreement on the first two tokens (one where the copy is a single token): a drafter that
+    // diverges from the copy at once keeps its drafts.
+    const int agree = c < 2 ? c : 2;
+    for (int j = 0; j < agree; ++j) {
+        if (drafts[row * k + j] != copies[row * k + j]) { return; }
+    }
     __syncthreads(); // every thread read the agreement before any write
     for (int j = static_cast<int>(threadIdx.x); j < c; j += blockDim.x) {
         drafts[row * k + j] = copies[row * k + j];

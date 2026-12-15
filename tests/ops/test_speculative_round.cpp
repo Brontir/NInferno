@@ -96,6 +96,7 @@ int override_copy_case(int k, int batch) {
             copies[b * k + j] = 500 + 1000 * b + j;
         }
         if (b % 3 != 2) copies[b * k] = drafts[b * k]; // rows 2, 5, ... disagree on the first
+        if (b % 4 == 0 && k > 1) copies[b * k + 1] = drafts[b * k + 1]; // rows 0, 4, ... agree on two
         extents[b] = (b * 5) % (k + 3) - 1;            // includes 0, negatives and > k (clamped)
     }
     DeviceBuffer d_copies = to_device(copies), d_extents = to_device(extents);
@@ -113,7 +114,7 @@ int override_copy_case(int k, int batch) {
     std::vector<std::int32_t> expected = drafts;
     for (int b = 0; b < batch; ++b) {
         const int n = std::clamp(extents[b], 0, k);
-        if (n == 0 || drafts[b * k] != copies[b * k]) continue;
+        if (n == 0 || drafts[b * k] != copies[b * k] || (n >= 2 && drafts[b * k + 1] != copies[b * k + 1])) continue;
         for (int j = 0; j < n; ++j) expected[b * k + j] = copies[b * k + j];
     }
     int failures = 0;
