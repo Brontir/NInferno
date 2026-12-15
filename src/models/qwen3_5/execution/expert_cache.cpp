@@ -191,10 +191,12 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         }
         counters += static_cast<std::size_t>(l.experts);
     }
-    // The device-side cache (NINFERNO_EXPERT_CACHE_POLICY=clock; ops::MoeDeviceCache): a staged
-    // call admits the misses it copies, CLOCK picks the slot; the host's adaptive rule is off.
+    // The device-side cache (ops::MoeDeviceCache), the default: a staged call admits the misses it
+    // copies, CLOCK picks the slot. NINFERNO_EXPERT_CACHE_POLICY=strata keeps the host's adaptive
+    // rule instead (CLOCK held 83 % against 75 % of a call's experts at 4 GiB, +11..27 % tok/s on
+    // RTX 3060/3090/4090/5090).
     const char* policy = std::getenv("NINFERNO_EXPERT_CACHE_POLICY");
-    if (policy != nullptr && std::string(policy) == "clock" && slot_count_ > 0) {
+    if ((policy == nullptr || std::string(policy) != "strata") && slot_count_ > 0) {
         device_mode_     = true;
         rule_.every      = 0;
         std::size_t ints = 0, bytes = 0;
