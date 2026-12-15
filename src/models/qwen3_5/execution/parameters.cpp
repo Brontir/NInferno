@@ -8,6 +8,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
+#include <string>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -53,6 +55,12 @@ void Parameters::attach_expert_cache() {
     }
     if (layers.empty()) { return; }
     const char* mib     = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
+    // "auto" is resolved by the plan's host-table pass (--host-table auto); unresolved here it
+    // would silently mean no cache.
+    if (mib != nullptr && std::string(mib).find_first_not_of("0123456789") != std::string::npos) {
+        throw std::invalid_argument("--expert-offload auto sizes the cache under --host-table auto "
+                                    "only; give the cache size in MiB");
+    }
     const std::size_t b = (mib != nullptr ? std::strtoull(mib, nullptr, 10) : 0ULL) << 20;
     expert_cache        = std::make_unique<ExpertCache>(std::move(layers), b, ExpertCacheRule{});
     std::fprintf(stderr, "expert cache | %s\n", expert_cache->describe().c_str());

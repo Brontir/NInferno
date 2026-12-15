@@ -314,6 +314,12 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
     require_vector(w.expert_scale, g.experts, "expert_scale", true);
     require_vector(w.gate_up_bias, static_cast<std::int64_t>(w.gate_up.n), "gate_up_bias", false);
     require_vector(w.down_bias, static_cast<std::int64_t>(w.down.n), "down_bias", false);
+    // Relocated experts are read at row 0 of their own planes; the expert biases are indexed by
+    // that row, so a bank with biases cannot be relocated (yet).
+    if (w.gate_up_experts != nullptr &&
+        (w.gate_up_bias.data != nullptr || w.down_bias.data != nullptr)) {
+        fail("relocated experts (gate_up_experts) take no expert biases");
+    }
     g.shared = present(w.shared_gate_up);
     if (g.shared != present(w.shared_down)) { fail("shared_gate_up and shared_down go together"); }
     if (g.shared) {

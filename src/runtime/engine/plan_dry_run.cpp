@@ -905,6 +905,11 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
                              static_cast<unsigned long long>(free >> 20));
             }
             model.weight_bytes = rest + cache + staging;
+            // The MTP layer's routed experts left with the others: what an unloaded MTP takes off
+            // the Device is its remaining bytes only.
+            model.mtp_bytes = model.mtp_bytes > model.mtp_routed_expert_bytes
+                                  ? model.mtp_bytes - model.mtp_routed_expert_bytes
+                                  : 0;
         }
     }
     // Its ladders, the fits-instead advice's and both host table placements lay out many rungs
