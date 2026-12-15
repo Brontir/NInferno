@@ -849,9 +849,12 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
 }
 
 // Auto expert offload: the context a request keeps at least beside the cache (tokens), and the
-// slack left beyond the rung that holds it (a kernel warm-up may take more than its allowance).
-constexpr std::uint32_t kExpertOffloadContext = 32768;
-constexpr std::uint64_t kExpertOffloadSlack   = std::uint64_t{256} << 20;
+// slack left beyond the rung that holds it a lane of concurrency: the kernel warm-up keeps more
+// than the rung's allowance (RTX 4070 Ti, Qwen4 UD-Q4_K_M, --max-concurrency 8: 608 MiB kept
+// against a 64 MiB allowance moved the plan from rung 133 to 164).
+constexpr std::uint32_t kExpertOffloadContext   = 32768;
+constexpr std::uint64_t kExpertOffloadSlack     = std::uint64_t{256} << 20;
+constexpr std::uint64_t kExpertOffloadSlackLane = std::uint64_t{80} << 20;
 
 DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFacts& device,
                                EngineOptions options);
@@ -897,8 +900,10 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
             }
             needed = needed ? std::min(*needed, r.needed) : r.needed;
         }
-        if (needed && probe.free_after_weights > *needed + kExpertOffloadSlack) {
-            cache = std::min(probe.free_after_weights - *needed - kExpertOffloadSlack, routed);
+        const std::uint64_t slack =
+            kExpertOffloadSlack + kExpertOffloadSlackLane * std::max(1U, options.max_concurrency);
+        if (needed && probe.free_after_weights > *needed + slack) {
+            cache = std::min(probe.free_after_weights - *needed - slack, routed);
         }
     }
     model.weight_bytes = rest + cache + staging;
