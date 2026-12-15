@@ -716,6 +716,7 @@ NINFERNO_MOE_FRAG_FORMATS(NINFERNO_MOE_DECLARE)
 // Routing kernels (moe_route.cu).
 // The expert offload's miss staging (moe_stage.cu, MoeWeights::staging).
 inline constexpr int kStageMaxAssignments = 64;
+inline constexpr std::size_t kStagePlanBytes = 4096 + 64 * 7 * sizeof(void*);
 
 struct StageArgs {
     const int* ids                       = nullptr; // [assignments]
@@ -744,6 +745,8 @@ struct StageArgs {
     const float* weights      = nullptr; // [assignments]
     const std::uint16_t* x    = nullptr; // BF16 [tokens][hidden]
     unsigned long long* stats = nullptr; // += calls, distinct experts, staged, CPU (device)
+    MoeDeviceCache cache{};               // slots == 0: none
+    void* plan = nullptr; // device scratch of kStagePlanBytes (MoeWeights::stage_plan)
 };
 
 // Waits for the CPU experts of the call the last launch_stage handed over (if any) and adds

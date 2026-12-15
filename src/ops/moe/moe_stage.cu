@@ -23,11 +23,32 @@ namespace {
 
 constexpr int kStageThreads = 256;
 
-__global__ __launch_bounds__(kStageThreads) void stage_kernel(StageArgs a) {
+// The copies a call's plan hands the copy kernel (StageArgs::plan, device scratch).
+struct StagePlan {
+    int count;
+    int pad[3];
+    const std::uint8_t* src[kStageMaxAssignments][6];
+    std::uint8_t* dst[kStageMaxAssignments];
+};
+static_assert(sizeof(StagePlan) <= kStagePlanBytes);
+
+__device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
+    return a.cache.slots > 0
+               ? (a.cache.plane[q] != 0 ? a.cache.bank[q] + static_cast<std::size_t>(e) * a.cache.plane[q]
+                                        : nullptr)
+               : a.tables[q / 3][(q % 3) * a.experts + e];
+}
+
+// One CTA: which routed experts are held, copied (into the device cache's slot or a staging
+// slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
+// and the copy plan.
+__global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
     __shared__ int s_expert[kStageMaxAssignments]; // distinct routed experts, first-seen order
-    __shared__ int s_miss[kStageMaxAssignments];   // staging slot; -1 held; -2 the CPU's
+    __shared__ int s_miss[kStageMaxAssignments];   // copy index; -1 held; -2 the CPU's
+    __shared__ std::uint8_t* s_dst[kStageMaxAssignments];
     __shared__ int s_count, s_misses, s_cpu_entries;
     const int tid = static_cast<int>(threadIdx.x);
+    auto* plan    = static_cast<StagePlan*>(a.plan);
     if (tid == 0) {
         int n = 0, missed = 0;
         int rows[kStageMaxAssignments];
@@ -57,81 +78,138 @@ __global__ __launch_bounds__(kStageThreads) void stage_kernel(StageArgs a) {
             for (int j = 0; j < n; ++j) {
                 if (s_miss[j] == 0 && (best < 0 || rows[j] > rows[best])) best = j;
             }
-            s_miss[best] = m < bus ? -100 - m++ : -2; // -100 - slot while choosing
+            s_miss[best] = m < bus ? -100 - m++ : -2; // -100 - index while choosing
         }
         for (int j = 0; j < n; ++j) s_miss[j] = s_miss[j] <= -100 ? -100 - s_miss[j] : s_miss[j];
+        // Where each copy goes: a staging slot, or (device cache) the slot of the first expert the
+        // clock hand finds unreferenced and not routed by this call; its entries go back to the
+        // bank, the newcomer's to the slot.
+        const MoeDeviceCache& c = a.cache;
+        if (c.slots > 0) {
+            for (int j = 0; j < n; ++j) {
+                if (s_miss[j] == -1) c.ref[c.slot_of[s_expert[j]]] = 2; // routed now
+            }
+        }
+        for (int j = 0; j < n; ++j) {
+            if (s_miss[j] < 0) continue;
+            const int e = s_expert[j];
+            int victim  = -1;
+            if (c.slots > 0) {
+                int hand = *c.hand;
+                for (int tries = 0; tries < 2 * c.slots + 1; ++tries) {
+                    const int sl = hand;
+                    hand         = hand + 1 == c.slots ? 0 : hand + 1;
+                    if (c.ref[sl] == 2) continue;
+                    if (c.ref[sl] == 1) {
+                        c.ref[sl] = 0;
+                        continue;
+                    }
+                    victim = sl;
+                    break;
+                }
+                *c.hand = hand;
+            }
+            if (victim < 0) {
+                s_dst[j] = a.staging + static_cast<std::size_t>(s_miss[j]) * a.slot_bytes;
+                continue;
+            }
+            const int old = c.expert_of[victim];
+            std::uint8_t* slot = c.slot_base + static_cast<std::size_t>(victim) * c.slot_bytes;
+            auto** gate_up      = const_cast<const std::uint8_t**>(a.tables[0]);
+            auto** down         = const_cast<const std::uint8_t**>(a.tables[1]);
+            for (int q = 0; q < 6; ++q) {
+                auto** t = q < 3 ? gate_up : down;
+                const int at_old = (q % 3) * a.experts + old, at_new = (q % 3) * a.experts + e;
+                if (old >= 0) t[at_old] = bank_plane(a, q, old);
+                t[at_new] = c.plane[q] != 0 ? slot + a.at[q] : nullptr;
+            }
+            if (old >= 0) c.slot_of[old] = -1;
+            c.slot_of[e]         = victim;
+            c.expert_of[victim]  = e;
+            c.ref[victim]        = 2;
+            s_dst[j]             = slot;
+        }
+        if (c.slots > 0) {
+            for (int j = 0; j < n; ++j) {
+                const int sl = c.slot_of[s_expert[j]];
+                if (sl >= 0 && c.ref[sl] == 2) c.ref[sl] = 1;
+            }
+        }
         s_count  = n;
         s_misses = m;
-        if (a.stats != nullptr && blockIdx.x == 0) {
+        if (a.stats != nullptr) {
             a.stats[0] += 1;
             a.stats[1] += static_cast<unsigned long long>(n);
             a.stats[2] += static_cast<unsigned long long>(m);
             a.stats[3] += static_cast<unsigned long long>(missed - m);
         }
         s_cpu_entries = 0;
+        plan->count   = m;
     }
     __syncthreads();
     const int n = s_count;
-    // The call's tables (block 0): a held expert keeps its entries, a staged one its slot's, a
-    // CPU one the zero expert's (its GPU share of the sum is zero).
-    if (blockIdx.x == 0) {
-        for (int x = tid; x < n * 6; x += blockDim.x) {
-            const int i = x / 6, q = x % 6;
-            const int e    = s_expert[i];
-            const int bank = q / 3, plane = q % 3;
-            const std::uint8_t* const* in = a.tables[bank];
-            const std::uint8_t* src       = in[plane * a.experts + e];
-            const std::uint8_t* dst       = src;
-            if (src != nullptr && s_miss[i] >= 0) {
-                dst = a.staging + static_cast<std::size_t>(s_miss[i]) * a.slot_bytes + a.at[q];
-            } else if (src != nullptr && s_miss[i] == -2) {
-                dst = a.zero;
-            }
-            a.out[bank][plane * a.experts + e] = dst;
+    // The call's tables: a held expert keeps its entries, a copied one its destination's, a CPU
+    // one the zero expert's (its GPU share of the sum is zero). The copy plan.
+    for (int x = tid; x < n * 6; x += blockDim.x) {
+        const int i = x / 6, q = x % 6;
+        const int e    = s_expert[i];
+        const int bank = q / 3, plane = q % 3;
+        const std::uint8_t* src = bank_plane(a, q, e);
+        const std::uint8_t* dst = a.tables[bank][plane * a.experts + e];
+        if (s_miss[i] >= 0) {
+            dst = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
+            plan->src[s_miss[i]][q] = src;
+            if (q == 0) plan->dst[s_miss[i]] = s_dst[i];
+        } else if (s_miss[i] == -2) {
+            dst = src != nullptr ? a.zero : nullptr;
         }
-        // The CPU's entries and activations, then the sequence word.
-        if (a.mailbox != nullptr) {
-            auto* box = static_cast<host_moe::Mailbox*>(a.mailbox);
-            if (tid == 0) {
-                int entries = 0;
-                for (int i = 0; i < a.assignments; ++i) {
-                    const int e = a.ids[i];
-                    int at      = 0;
-                    while (s_expert[at] != e) ++at;
-                    if (s_miss[at] != -2) continue;
-                    box->expert[entries] = e;
-                    box->token[entries]  = i / a.top_k;
-                    box->weight[entries] = a.weights[i];
-                    ++entries;
-                }
-                box->layer    = a.layer;
-                box->tokens   = a.tokens;
-                box->entries  = entries;
-                s_cpu_entries = entries;
+        a.out[bank][plane * a.experts + e] = dst;
+    }
+    // The CPU's entries and activations, then the sequence word.
+    if (a.mailbox != nullptr) {
+        auto* box = static_cast<host_moe::Mailbox*>(a.mailbox);
+        if (tid == 0) {
+            int entries = 0;
+            for (int i = 0; i < a.assignments; ++i) {
+                const int e = a.ids[i];
+                int at      = 0;
+                while (s_expert[at] != e) ++at;
+                if (s_miss[at] != -2) continue;
+                box->expert[entries] = e;
+                box->token[entries]  = i / a.top_k;
+                box->weight[entries] = a.weights[i];
+                ++entries;
             }
+            box->layer    = a.layer;
+            box->tokens   = a.tokens;
+            box->entries  = entries;
+            s_cpu_entries = entries;
+        }
+        __syncthreads();
+        if (s_cpu_entries > 0) {
+            auto* x = reinterpret_cast<std::uint16_t*>(static_cast<char*>(a.mailbox) + a.x_offset);
+            for (int v = tid; v < a.tokens * a.hidden; v += blockDim.x) x[v] = a.x[v];
             __syncthreads();
-            if (s_cpu_entries > 0) {
-                auto* x =
-                    reinterpret_cast<std::uint16_t*>(static_cast<char*>(a.mailbox) + a.x_offset);
-                for (int v = tid; v < a.tokens * a.hidden; v += blockDim.x) x[v] = a.x[v];
-                __syncthreads();
-                if (tid == 0) {
-                    __threadfence_system();
-                    const unsigned seq = a.state[0] + 1;
-                    a.state[0]         = seq;
-                    a.state[1]         = seq;
-                    box->seq           = seq;
-                    __threadfence_system();
-                }
-            } else if (tid == 0) {
-                a.state[1] = 0;
+            if (tid == 0) {
+                __threadfence_system();
+                const unsigned seq = a.state[0] + 1;
+                a.state[0]         = seq;
+                a.state[1]         = seq;
+                box->seq           = seq;
+                __threadfence_system();
             }
+        } else if (tid == 0) {
+            a.state[1] = 0;
         }
     }
-    // The copies: the staged experts' planes, 16 bytes a thread, over the whole grid.
+}
+
+// The plan's copies, 16 bytes a thread over the whole grid.
+__global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) {
+    const auto* plan         = static_cast<const StagePlan*>(a.plan);
     const std::int64_t per   = a.chunks_per_expert;
-    const std::int64_t total = per * s_misses;
-    for (std::int64_t c = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + tid; c < total;
+    const std::int64_t total = per * plan->count;
+    for (std::int64_t c = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; c < total;
          c += static_cast<std::int64_t>(gridDim.x) * blockDim.x) {
         const int m    = static_cast<int>(c / per);
         std::int64_t r = c - static_cast<std::int64_t>(m) * per;
@@ -140,15 +218,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_kernel(StageArgs a) {
             r -= a.chunks[q];
             ++q;
         }
-        int i = 0;
-        while (s_miss[i] != m) ++i;
-        const int e     = s_expert[i];
-        const auto* s   = a.tables[q / 3][(q % 3) * a.experts + e];
-        const auto* src = reinterpret_cast<const uint4*>(s) + r;
-        auto* dst       = reinterpret_cast<uint4*>(a.staging +
-                                                   static_cast<std::size_t>(m) * a.slot_bytes + a.at[q]) +
-                    r;
-        *dst = *src;
+        const auto* src = reinterpret_cast<const uint4*>(plan->src[m][q]) + r;
+        auto* dst       = reinterpret_cast<uint4*>(plan->dst[m] + a.at[q]) + r;
+        *dst            = *src;
     }
 }
 
@@ -193,7 +265,10 @@ void launch_stage(const StageArgs& args, int sms, cudaStream_t stream) {
     // Enough CTAs to keep the PCIe reads in flight (a copy kernel of 2 CTAs an SM reached the
     // link's rate on an RTX 3090 and 5090).
     const unsigned grid = static_cast<unsigned>(sms > 0 ? 2 * sms : 128);
-    stage_kernel<<<grid, kStageThreads, 0, stream>>>(args);
+    if (args.plan == nullptr) throw std::invalid_argument("moe: miss staging needs its plan scratch");
+    stage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+    stage_copy_kernel<<<grid, kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 

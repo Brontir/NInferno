@@ -75,6 +75,22 @@ enum class MoeEpilogue : std::uint8_t {
  *   whose sigmoid(shared_gate . x) multiplies the shared expert's output. Empty Weights (qdata
  *   null) are absent.
  */
+/// The expert offload's device-side cache of one MoE layer (CLOCK with fetch admission): a
+/// staged call copies each missed expert it sends over PCIe straight into a slot, the slot of the
+/// first expert the clock hand finds unreferenced (not routed since the hand last passed), and
+/// rewrites both experts' table entries; a routed held expert sets its slot's reference.
+struct MoeDeviceCache {
+    int* slot_of           = nullptr; // [E] slot or -1 (device)
+    int* expert_of         = nullptr; // [slots] expert or -1 (device)
+    unsigned char* ref     = nullptr; // [slots] (device)
+    int* hand              = nullptr; // (device)
+    int slots              = 0;
+    std::uint8_t* slot_base = nullptr;
+    std::size_t slot_bytes  = 0;
+    const std::uint8_t* bank[6] = {}; // gate/up's code, high, scale, then down's (mapped)
+    std::size_t plane[6]        = {}; // one expert's bytes in each
+};
+
 struct MoeWeights {
     Weight router;
     Tensor router_bias;
@@ -153,6 +169,10 @@ struct MoeWeights {
     int cpu_layer                   = 0;
     /// Staged calls' counters (device, 4 words): calls, distinct routed experts, staged, CPU.
     unsigned long long* stage_stats = nullptr;
+    /// The device-side cache (optional, with staging): misses are admitted into it.
+    const MoeDeviceCache* device_cache = nullptr;
+    /// Device scratch the staging's two kernels hand the copies over in (8 KiB).
+    void* stage_plan = nullptr;
 };
 
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,

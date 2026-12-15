@@ -2064,11 +2064,13 @@ int check_relocation(const Case& base, std::uint32_t seed,
         ops::moe_expert_slot_bytes(l.weights.gate_up, l.weights.down, c.experts);
     DeviceBuffer staging(64 * slot_bytes);
     DeviceBuffer call_tables(6 * experts * sizeof(void*));
+    DeviceBuffer stage_plan(8192);
     l.weights.held_begin    = static_cast<const std::uint8_t*>(device[0].p);
     l.weights.held_end      = static_cast<const std::uint8_t*>(device[0].p) + device[0].bytes;
     l.weights.staging       = static_cast<std::uint8_t*>(staging.p);
     l.weights.staging_bytes = staging.bytes;
     l.weights.call_tables   = static_cast<const std::uint8_t**>(call_tables.p);
+    l.weights.stage_plan    = stage_plan.p;
     for (std::size_t i = 0; i < calls.size(); ++i) {
         const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
         const auto p  = plan_of(calls[i]);

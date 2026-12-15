@@ -1736,6 +1736,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const std::uint8_t* const* gate_up_table = w.gate_up_experts;
     const std::uint8_t* const* down_table    = w.down_experts;
     if (w.gate_up_experts != nullptr && w.staging != nullptr && w.call_tables != nullptr &&
+        w.stage_plan != nullptr &&
         a <= kStageMaxAssignments) {
         StageArgs s;
         std::array<std::size_t, 6> at{};
@@ -1762,6 +1763,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.arena_end   = w.held_end;
             s.staging     = w.staging;
             s.stats       = w.stage_stats;
+            s.plan        = w.stage_plan;
+            if (w.device_cache != nullptr) s.cache = *w.device_cache;
             if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
                 s.mailbox       = w.cpu_mailbox;
                 s.x_offset      = w.cpu_x_offset;
