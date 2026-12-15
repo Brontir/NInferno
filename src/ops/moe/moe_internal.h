@@ -717,7 +717,7 @@ NINFERNO_MOE_FRAG_FORMATS(NINFERNO_MOE_DECLARE)
 // The expert offload's miss staging (moe_stage.cu, MoeWeights::staging).
 // Calls of at most this many assignments (decode, verify) admit their misses into the device
 // cache; wider ones (prefill) only stage them, so a long prompt does not flush decode's experts.
-inline constexpr int kStageAdmitAssignments = 256;
+inline constexpr int kStageAdmitAssignments  = 256;
 inline constexpr int kStageMaxExperts        = 1024;
 inline constexpr std::size_t kStagePlanBytes = 16 + kStageMaxExperts * 7 * sizeof(void*);
 
