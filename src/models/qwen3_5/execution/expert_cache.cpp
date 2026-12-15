@@ -146,8 +146,8 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         };
         cpu = ops::host_moe::available() && !layers_.empty();
         for (const auto& l : layers_) {
-            cpu = cpu && (cpu_env[0] != '1' || (k_quant(l.weights->gate_up.qtype) &&
-                                                k_quant(l.weights->down.qtype)));
+            cpu = cpu && (cpu_env[0] != '1' ||
+                          (k_quant(l.weights->gate_up.qtype) && k_quant(l.weights->down.qtype)));
         }
     }
     if (cpu) {
