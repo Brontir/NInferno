@@ -42,7 +42,9 @@ void Parameters::attach_expert_cache() {
     if (mapped == nullptr || mapped[0] != '1') { return; }
     std::vector<ops::MoeWeights*> layers;
     for (auto& block : text.layers) {
-        if (auto* m = std::get_if<GenericMoeParameters>(&block.ffn)) { layers.push_back(&m->weights); }
+        if (auto* m = std::get_if<GenericMoeParameters>(&block.ffn)) {
+            layers.push_back(&m->weights);
+        }
     }
     if (qwen4_mtp) {
         if (auto* m = std::get_if<GenericMoeParameters>(&qwen4_mtp->base.ffn)) {

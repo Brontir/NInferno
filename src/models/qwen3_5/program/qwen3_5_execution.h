@@ -17,6 +17,7 @@ public:
     [[nodiscard]] const execution::Parameters& parameters() const noexcept { return parameters_; }
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
+
     void between_rounds(cudaStream_t stream) const override {
         if (parameters_.expert_cache) { parameters_.expert_cache->between_rounds(stream); }
     }

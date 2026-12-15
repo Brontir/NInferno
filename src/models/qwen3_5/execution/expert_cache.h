@@ -50,27 +50,34 @@ public:
     void between_rounds(cudaStream_t stream);
 
     [[nodiscard]] std::size_t slots() const noexcept { return slot_count_; }
+
     [[nodiscard]] std::size_t experts() const noexcept { return expert_count_; }
+
     [[nodiscard]] std::size_t slot_bytes() const noexcept { return slot_bytes_; }
+
     // Assignments counted so far and the share of them whose expert was held (at count time).
     [[nodiscard]] double routed() const noexcept { return routed_; }
+
     [[nodiscard]] double held_share() const noexcept { return routed_ > 0 ? held_ / routed_ : 0.0; }
+
     [[nodiscard]] std::uint64_t swaps_made() const noexcept { return swaps_made_; }
+
     [[nodiscard]] std::string describe() const;
 
 private:
     struct Layer {
-        ops::MoeWeights* weights = nullptr;
-        int experts              = 0;
-        std::size_t gate_up      = 0; // one expert's gate/up bytes
-        std::size_t down         = 0; // its down bytes
+        ops::MoeWeights* weights         = nullptr;
+        int experts                      = 0;
+        std::size_t gate_up              = 0;       // one expert's gate/up bytes
+        std::size_t down                 = 0;       // its down bytes
         const std::uint8_t* bank_gate_up = nullptr; // mapped
         const std::uint8_t* bank_down    = nullptr;
         std::uint8_t* slot_base          = nullptr; // this layer's slots in the arena
-        std::vector<int> slot_of;   // expert -> slot or -1
+        std::vector<int> slot_of;                   // expert -> slot or -1
         std::vector<int> expert_of; // slot -> expert or -1 (-1 also while its copy is in flight)
         std::vector<double> heat;   // decayed routing counts
     };
+
     struct Pending {
         int layer, expert, slot;
     };
