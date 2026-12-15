@@ -9,6 +9,7 @@
 #include "ninferno/ops/sampling.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <initializer_list>
 #include <limits>
 #include <stdexcept>
@@ -686,6 +687,17 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
     const std::uint32_t batch_limit =
         launch_windows.empty() ? 0U
                                : speculative_batch_limit(speculative.load, options.max_concurrency);
+    std::vector<std::uint32_t> window_batches = launch_window_batches(
+        launch_windows, launch_window_min_batch, speculative.load, options.max_concurrency,
+        batch_limit);
+    // Diagnostic (#1559): NINFERNO_COPY_POLICY=all|any lets the copy window run every batch the
+    // speculative launches reach, so copy rounds can run at C > 1.
+    if (std::getenv("NINFERNO_COPY_POLICY") != nullptr && speculative.ngram_draft_tokens != 0 &&
+        !window_batches.empty()) {
+        for (std::uint32_t b = 1; b <= std::min(batch_limit, 32U); ++b) {
+            window_batches.back() |= 1U << (b - 1U);
+        }
+    }
     return SequencePlanningInputs{
         .model                   = nullptr,
         .capacity                = options.max_context,
@@ -694,9 +706,7 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .draft_window            = launch_windows.empty() ? 0U : launch_windows.back(),
         .launch_windows          = launch_windows,
         .launch_window_min_batch = launch_window_min_batch,
-        .launch_window_batches =
-            launch_window_batches(launch_windows, launch_window_min_batch, speculative.load,
-                                  options.max_concurrency, batch_limit),
+        .launch_window_batches   = window_batches,
         .speculative_batch_limit = batch_limit,
         .default_draft_depth     = speculative.draft_tokens,
         .speculative_backend     = speculative.backend,

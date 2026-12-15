@@ -9,6 +9,8 @@
 #include "core/debug_poison.h"
 #include "core/nvtx.h"
 #include "core/device.h"
+#include <cstdlib>
+#include <string_view>
 #include "ninferno/ops/position.h"
 #include "ninferno/ops/scalar.h"
 #include "ninferno/ops/prepare_ragged_prefix.h"
@@ -17,6 +19,8 @@
 #include "runtime/contract/timing.h"
 
 #include <algorithm>
+#include <string_view>
+#include <cstdlib>
 #include <atomic>
 #include <array>
 #include <chrono>
@@ -1059,8 +1063,52 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     // verifies every row at the copy's width (at C=4, 64 columns instead of 16). 27B MTP 3 with
     // agreeing copies, C=4 against none: RTX 3090 -3.9 %, V100 -2.2 %, RTX 4090 +0.3 %; one row
     // +0.4 % (3090) to +2.6 % (4090) on short answers, +36 % on 24K summaries.
-    if (copy_window_drafts != 0 && bound >= copy_window_drafts && part.size == 1 &&
+    static const char* const copy_policy = std::getenv("NINFERNO_COPY_POLICY");
+    const bool copy_all  = copy_policy != nullptr && std::string_view(copy_policy) == "all";
+    const bool copy_wide = copy_policy != nullptr;
+    if (copy_window_drafts != 0 &&
+        (copy_wide || (bound >= copy_window_drafts && part.size == 1)) &&
         window_runs_batch(launch_windows.back().batches, static_cast<std::uint32_t>(part.size))) {
+        // Diagnostic (#1559): under NINFERNO_COPY_POLICY=all a launch copies only where every row
+        // has an agreeing copy longer than its drafts; =any lets each row copy on its own.
+        std::array<std::array<TokenId, kMtpDecodeMaximumDrafts>, 32> proposals{};
+        std::array<std::size_t, 32> lengths{};
+        std::size_t qualifying = 0;
+        for (std::size_t row = 0; row < part.size && row < 32; ++row) {
+            RequestControl& request = requests[part.lanes[row]];
+            SequenceState& sequence = active_sequence(part.lanes[row]);
+            request.copy_round      = false;
+            if (request.drafting_stopped || request.caps_drafts ||
+                sequence.execution_frontier + 1 >= capacity) {
+                continue;
+            }
+            const std::uint32_t remaining = part.budgets[row].generated_tokens_remaining;
+            const std::size_t limit =
+                std::min({copy_window_drafts, remaining > 1 ? remaining - 1 : 0U,
+                          capacity - sequence.execution_frontier - 1});
+            const std::size_t copied = detail::copy_proposal(
+                std::span<const TokenId>(sequence.ledger.data(), sequence.ledger.size()),
+                copy_min_match, std::min(limit, proposals[row].size()), proposals[row].data());
+            if (copied <= sequence.mtp_draft_count) { continue; }
+            if (sequence.mtp_draft_count != 0 && sequence.mtp_drafts[0] != proposals[row][0]) {
+                continue;
+            }
+            lengths[row] = copied;
+            ++qualifying;
+        }
+        const bool apply = copy_wide && part.size > 1
+                               ? (copy_all ? qualifying == part.size : qualifying != 0)
+                               : qualifying != 0;
+        for (std::size_t row = 0; apply && row < part.size && row < 32; ++row) {
+            if (lengths[row] == 0) { continue; }
+            RequestControl& request = requests[part.lanes[row]];
+            SequenceState& sequence = active_sequence(part.lanes[row]);
+            std::copy_n(proposals[row].begin(), lengths[row], sequence.mtp_drafts.begin());
+            sequence.mtp_draft_count = static_cast<std::uint32_t>(lengths[row]);
+            request.copy_round       = true;
+            deepest = std::max(deepest, static_cast<std::uint32_t>(lengths[row]));
+        }
+    } else if (false) {
         for (std::size_t row = 0; row < part.size; ++row) {
             RequestControl& request = requests[part.lanes[row]];
             SequenceState& sequence = active_sequence(part.lanes[row]);
