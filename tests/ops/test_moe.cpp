@@ -2090,7 +2090,8 @@ int check_relocation(const Case& base, std::uint32_t seed,
         DeviceBuffer arena(static_cast<std::size_t>(slots) * slot_bytes);
         std::vector<int> init_slot(experts, -1), init_expert(slots, -1);
         DeviceBuffer slot_of(experts * sizeof(int)), expert_of(slots * sizeof(int)),
-            ref(static_cast<std::size_t>(slots)), hand(sizeof(int)), stats(4 * sizeof(unsigned long long));
+            ref(static_cast<std::size_t>(slots)), hand(sizeof(int)),
+            stats(4 * sizeof(unsigned long long));
         slot_of.copy_from_host(init_slot.data(), slot_of.bytes);
         expert_of.copy_from_host(init_expert.data(), expert_of.bytes);
         check(cudaMemset(ref.p, 0, ref.bytes), "ref");
@@ -2120,10 +2121,11 @@ int check_relocation(const Case& base, std::uint32_t seed,
                 check(cudaHostGetDevicePointer(&mapped, host, 0), "mapped contiguous");
                 dc.bank[3 * b + q] = static_cast<const std::uint8_t*>(mapped);
                 for (std::size_t e = 0; e < experts; ++e) {
-                    auto* at = static_cast<std::uint8_t*>(mapped) +
-                               e * plane[static_cast<std::size_t>(q)];
-                    check(cudaMemcpy(at, table[static_cast<std::size_t>(b)]
-                                             [static_cast<std::size_t>(q) * experts + e],
+                    auto* at =
+                        static_cast<std::uint8_t*>(mapped) + e * plane[static_cast<std::size_t>(q)];
+                    check(cudaMemcpy(at,
+                                     table[static_cast<std::size_t>(b)]
+                                          [static_cast<std::size_t>(q) * experts + e],
                                      plane[static_cast<std::size_t>(q)], cudaMemcpyDefault),
                           "contiguous plane");
                     contiguous[static_cast<std::size_t>(3 * b + q) * experts + e] = at;
@@ -2149,7 +2151,8 @@ int check_relocation(const Case& base, std::uint32_t seed,
                 assignments += static_cast<double>(calls[i].t) * c.top_k;
                 if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
                     std::cerr << c.label << " clock cache pass " << pass << " T=" << calls[i].t
-                              << (calls[i].w4a8 ? " W4A8" : "") << ": bytes differ from the banks'\n";
+                              << (calls[i].w4a8 ? " W4A8" : "")
+                              << ": bytes differ from the banks'\n";
                     ++failures;
                 }
             }
@@ -2173,12 +2176,14 @@ int check_relocation(const Case& base, std::uint32_t seed,
         }
         std::vector<int> got_slot(experts), got_expert(slots);
         std::vector<unsigned long long> got_stats(4);
-        check(cudaMemcpy(got_slot.data(), slot_of.p, slot_of.bytes, cudaMemcpyDeviceToHost), "slot_of");
+        check(cudaMemcpy(got_slot.data(), slot_of.p, slot_of.bytes, cudaMemcpyDeviceToHost),
+              "slot_of");
         check(cudaMemcpy(got_expert.data(), expert_of.p, expert_of.bytes, cudaMemcpyDeviceToHost),
               "expert_of");
         check(cudaMemcpy(got_stats.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
         std::vector<const std::uint8_t*> got_tables(6 * experts);
-        check(cudaMemcpy(got_tables.data(), clock_tables.p, clock_tables.bytes, cudaMemcpyDeviceToHost),
+        check(cudaMemcpy(got_tables.data(), clock_tables.p, clock_tables.bytes,
+                         cudaMemcpyDeviceToHost),
               "clock tables");
         int held = 0;
         for (int sl = 0; sl < slots; ++sl) {
@@ -2203,8 +2208,8 @@ int check_relocation(const Case& base, std::uint32_t seed,
         }
         const unsigned long long distinct = got_stats[1], copied = got_stats[2];
         if (held != slots || copied == 0) {
-            std::cerr << c.label << " clock cache: " << held << " slots used, " << copied
-                      << " of " << distinct << " experts copied (want every slot used and hits)\n";
+            std::cerr << c.label << " clock cache: " << held << " slots used, " << copied << " of "
+                      << distinct << " experts copied (want every slot used and hits)\n";
             ++failures;
         }
         l.weights.device_cache = nullptr;
@@ -2221,7 +2226,8 @@ int check_relocation(const Case& base, std::uint32_t seed,
     for (void* h : pinned) cudaFreeHost(h);
     if (failures == 0) {
         std::cout << c.label
-                  << ": relocated, staged and clock-cached experts (device and mapped host) equal the banks at "
+                  << ": relocated, staged and clock-cached experts (device and mapped host) equal "
+                     "the banks at "
                   << calls.size() << " calls\n";
     }
     return failures;
