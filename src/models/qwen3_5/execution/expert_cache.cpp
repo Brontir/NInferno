@@ -118,8 +118,8 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         largest = std::max(largest, l.slot);
         widest  = std::max(widest, l.experts);
     }
-    staging_     = DeviceBuffer(64 * largest);
-    stats_ = DeviceBuffer(4 * sizeof(unsigned long long));
+    staging_ = DeviceBuffer(64 * largest);
+    stats_   = DeviceBuffer(4 * sizeof(unsigned long long));
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
     std::memset(stats_host_, 0, stats_.bytes);
@@ -177,7 +177,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->staging         = staged ? static_cast<std::uint8_t*>(staging_.p) : nullptr;
         l.weights->staging_bytes   = staging_.bytes;
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
-        l.weights->stage_stats = static_cast<unsigned long long*>(stats_.p);
+        l.weights->stage_stats     = static_cast<unsigned long long*>(stats_.p);
         if (pool_) {
             l.weights->cpu_mailbox   = pool_->device_mailbox();
             l.weights->cpu_x_offset  = pool_->x_offset();
@@ -353,7 +353,8 @@ void ExpertCache::adapt(cudaStream_t stream) {
     CUDA_CHECK(
         cudaMemcpyAsync(usage_snapshot_, usage_.p, usage_.bytes, cudaMemcpyDeviceToHost, stream));
     CUDA_CHECK(cudaMemsetAsync(usage_.p, 0, usage_.bytes, stream));
-    CUDA_CHECK(cudaMemcpyAsync(stats_host_, stats_.p, stats_.bytes, cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(
+        cudaMemcpyAsync(stats_host_, stats_.p, stats_.bytes, cudaMemcpyDeviceToHost, stream));
     CUDA_CHECK(cudaEventRecord(snapshot_ready_, stream));
     snapshot_pending_ = true;
 }

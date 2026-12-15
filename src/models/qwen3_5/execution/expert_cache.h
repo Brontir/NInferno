@@ -104,7 +104,7 @@ private:
     int pcie_share256_ = 256;
     DeviceBuffer stats_;                       // ops::MoeWeights::stage_stats
     unsigned long long* stats_host_ = nullptr; // its pinned copy, sent with each snapshot
-    DeviceBuffer staging_, call_tables_; // the misses' staging (ops::MoeWeights::staging)
+    DeviceBuffer staging_, call_tables_;       // the misses' staging (ops::MoeWeights::staging)
     std::size_t table_entries_ = 0;
     // Two pinned mirrors of the tables, alternated: one may still be in a copy to the device.
     const std::uint8_t** mirror_[2] = {nullptr, nullptr};
