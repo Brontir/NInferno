@@ -1,6 +1,7 @@
 #include "models/qwen3_5/load/bindings.h"
 #include "models/qwen3_5/qwen4_weights.h"
 
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -155,11 +156,20 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
                 return b.parameter(name, {h, shared}, {m + "shared/product"});
             }
             if (leaf.starts_with("experts/")) {
+                // Diagnostic (expert offload, step 1a): NINFERNO_EXPERTS_MAPPED=1 holds every routed
+                // expert in pinned host memory that the expert kernels read in place over PCIe.
+                static const bool mapped = [] {
+                    const char* v = std::getenv("NINFERNO_EXPERTS_MAPPED");
+                    return v != nullptr && v[0] == '1';
+                }();
+                const auto residency =
+                    mapped ? artifact::Residency::Mapped : artifact::Residency::Device;
                 if (ends(leaf, "/gate") || ends(leaf, "/up")) {
-                    return b.parameter(name, {ir, h}, {fin});
+                    return b.parameter(name, {ir, h}, {fin}, std::nullopt, residency);
                 }
                 if (ends(leaf, "/down")) {
-                    return b.parameter(name, {h, ir}, {mixer("down") + "product"});
+                    return b.parameter(name, {h, ir}, {mixer("down") + "product"}, std::nullopt,
+                                       residency);
                 }
             }
         }
