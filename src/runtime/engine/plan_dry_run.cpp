@@ -893,7 +893,11 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
                 const std::uint64_t used = (rest > table ? rest - table : rest) + staging + reserve;
                 cache                    = free > used ? std::min(free - used, routed) : 0;
                 const std::string text   = std::to_string(cache >> 20);
+#ifdef _WIN32
+                _putenv_s("NINFERNO_EXPERT_CACHE_MIB", text.c_str());
+#else
                 setenv("NINFERNO_EXPERT_CACHE_MIB", text.c_str(), 1);
+#endif
                 std::fprintf(stderr,
                              "expert cache | auto: %llu MiB of %llu MiB routed (free %llu MiB)\n",
                              static_cast<unsigned long long>(cache >> 20),

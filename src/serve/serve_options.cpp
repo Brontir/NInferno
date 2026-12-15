@@ -62,6 +62,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--state-dtype f32|bf16|f16] "
            "[--activations exact|fast|int8] [--rope-yarn-factor F] [--host-table "
            "auto|device|host|disk [--host-table-cache PERCENT]] "
+           "[--expert-offload off|auto|MIB [--expert-cpu auto|on|off]] "
            "[--spec none|mtp|dflash|dflash2 --draft-tokens N] "
            "[--ngram-draft-tokens N [--ngram-min-match M]] "
            "[--drafter DRAFTER.ninferno|REPO[@REV][:FILE]|DIR] [--draft-width block|drafts] "
@@ -192,6 +193,10 @@ std::string serve_usage_text(const char* argv0) {
            "the disk, read a call at a time through a RAM row cache), device, host or disk "
            "(MTP or plain decode only); --host-table-cache keeps that share of its rows in the "
            "RAM cache (default 3 %)\n"
+           "       --expert-offload keeps a MoE model's routed experts in host memory and the most "
+           "used of them in a GPU cache (auto: the free memory beside a KV reserve, or a size in "
+           "MiB), for a model whose experts do not fit the GPU (Qwen4 family); --expert-cpu "
+           "computes part of each call's missed experts on the CPU (auto: for K-quant banks)\n"
            "       --kv-capacity defaults to auto with an automatic context, to --max-context "
            "with one slot, and with several to auto within --max-concurrency x --max-context "
            "(at least one context); auto takes the ladder rung's pool (from every slot's "
@@ -298,6 +303,16 @@ std::string read_api_key_file(const std::string& path) {
     return key;
 }
 
+} // namespace
+
+namespace {
+void set_probe_env(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
 } // namespace
 
 ServeOptions parse_serve_options(int argc, char** argv) {
@@ -520,6 +535,24 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             } else {
                 throw std::invalid_argument("--host-table must be auto, device, host or disk");
             }
+        } else if (arg == "--expert-offload") {
+            // Probe stage: the switches the expert cache reads (qwen3_5/execution/expert_cache.h).
+            const std::string value = require_value("--expert-offload");
+            if (value == "off") {
+                set_probe_env("NINFERNO_EXPERTS_MAPPED", "0");
+            } else if (value == "auto" ||
+                       (!value.empty() && value.find_first_not_of("0123456789") == std::string::npos)) {
+                set_probe_env("NINFERNO_EXPERTS_MAPPED", "1");
+                set_probe_env("NINFERNO_EXPERT_CACHE_MIB", value.c_str());
+            } else {
+                throw std::invalid_argument("--expert-offload must be off, auto or a cache size in MiB");
+            }
+        } else if (arg == "--expert-cpu") {
+            const std::string value = require_value("--expert-cpu");
+            if (value != "auto" && value != "on" && value != "off") {
+                throw std::invalid_argument("--expert-cpu must be auto, on or off");
+            }
+            set_probe_env("NINFERNO_EXPERT_CPU", value == "on" ? "1" : value == "off" ? "0" : "auto");
         } else if (arg == "--host-table-cache") {
             options.host_table_cache_percent = count("--host-table-cache");
             if (options.host_table_cache_percent < 1 || options.host_table_cache_percent > 100) {
