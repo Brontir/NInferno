@@ -1435,9 +1435,10 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
         if (!mtp && dflash_copies()) {
             const std::int32_t copied = dflash_host_ingress->copy_extents[row];
             request.copy_round =
-                copied > 0 && std::equal(dflash_host_ingress->copy_tokens.begin() + row * k,
-                                         dflash_host_ingress->copy_tokens.begin() + row * k + copied,
-                                         dflash_host_egress->drafts.begin() + row * k);
+                copied > 0 &&
+                std::equal(dflash_host_ingress->copy_tokens.begin() + row * k,
+                           dflash_host_ingress->copy_tokens.begin() + row * k + copied,
+                           dflash_host_egress->drafts.begin() + row * k);
         }
         const bool copy_round = request.copy_round;
         request.copy_round    = false;

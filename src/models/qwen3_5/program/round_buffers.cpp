@@ -389,8 +389,7 @@ DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeState
         ingress_tensor(offsetof(DFlashDecodeIngress, state_destination_slots), DType::I32, {batch});
     sampling = reinterpret_cast<const ops::SamplingConfig*>(
         static_cast<const unsigned char*>(ingress.data) + offsetof(DFlashDecodeIngress, sampling));
-    copy_extents =
-        ingress_tensor(offsetof(DFlashDecodeIngress, copy_extents), DType::I32, {batch});
+    copy_extents = ingress_tensor(offsetof(DFlashDecodeIngress, copy_extents), DType::I32, {batch});
     copy_tokens =
         ingress_tensor(offsetof(DFlashDecodeIngress, copy_tokens), DType::I32, {drafts, batch});
     licensed_tokens =

@@ -723,6 +723,7 @@ public:
     // the shortest suffix a copy proposal matches.
     const std::uint32_t copy_window_drafts;
     const std::uint32_t copy_min_match;
+
     // Whether DFlash rounds copy: a masked-draft backend whose plan kept the minimum match (the
     // family's rounds copy and --ngram-draft-tokens did not turn copies off).
     [[nodiscard]] bool dflash_copies() const noexcept {

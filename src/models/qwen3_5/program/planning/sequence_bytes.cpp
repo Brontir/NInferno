@@ -716,20 +716,19 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         // A masked-draft (DFlash) round copies with its own window where the family's rounds copy
         // and copies were not turned off (--ngram-draft-tokens 0): the plan keeps its minimum
         // match only then (ProgramImpl::dflash_copies).
-        .ngram_min_match =
-            models::is_masked_draft_backend(speculative.backend) &&
-                    (!copy_rounds || options.speculative.ngram_draft_tokens == 0)
-                ? 0U
-                : speculative.ngram_min_match,
-        .kv_lease_window         = options.kv_lease_window,
-        .decode_pacing           = options.pacing,
-        .features                = models::load_options(options),
-        .use_cuda_graph          = options.use_cuda_graph,
-        .causal_scoring          = options.purpose == EnginePurpose::CausalScoring,
-        .device                  = options.device,
-        .multiprocessor_count    = multiprocessor_count,
-        .context_cache           = options.context_cache,
-        .graph_memory_held       = graph_memory_held,
+        .ngram_min_match      = models::is_masked_draft_backend(speculative.backend) &&
+                                   (!copy_rounds || options.speculative.ngram_draft_tokens == 0)
+                                    ? 0U
+                                    : speculative.ngram_min_match,
+        .kv_lease_window      = options.kv_lease_window,
+        .decode_pacing        = options.pacing,
+        .features             = models::load_options(options),
+        .use_cuda_graph       = options.use_cuda_graph,
+        .causal_scoring       = options.purpose == EnginePurpose::CausalScoring,
+        .device               = options.device,
+        .multiprocessor_count = multiprocessor_count,
+        .context_cache        = options.context_cache,
+        .graph_memory_held    = graph_memory_held,
     };
 }
 

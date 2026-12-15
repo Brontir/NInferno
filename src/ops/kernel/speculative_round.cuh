@@ -40,9 +40,9 @@ __global__ void speculative_prepare_verify_inputs_kernel(const std::int32_t* anc
 
 // One block per row: a row's copy replaces its first c drafts where its first draft agrees.
 __global__ void speculative_override_copy_drafts_kernel(std::int32_t* drafts,
-                                                         const std::int32_t* copies,
-                                                         const std::int32_t* copy_extents,
-                                                         std::int32_t k) {
+                                                        const std::int32_t* copies,
+                                                        const std::int32_t* copy_extents,
+                                                        std::int32_t k) {
     const int row = static_cast<int>(blockIdx.x);
     int c         = copy_extents[row];
     c             = c < 0 ? 0 : (c > k ? k : c);
