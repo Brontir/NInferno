@@ -54,7 +54,7 @@ void Parameters::attach_expert_cache() {
         }
     }
     if (layers.empty()) { return; }
-    const char* mib     = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
+    const char* mib = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
     // "auto" is resolved by the plan's host-table pass (--host-table auto); unresolved here it
     // would silently mean no cache.
     if (mib != nullptr && std::string(mib).find_first_not_of("0123456789") != std::string::npos) {
