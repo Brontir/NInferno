@@ -181,6 +181,7 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
         if (wp.scales != nullptr) wp.scales = a.expert_codes[2 * a.table_experts + expert];
         row_base = 0;
     }
+    moe_assume_global(wp);
     const int k_tiles = act.ld / 128;
 
     MoeW4a8Weights<C, S, S::kThreads, kGated> w;

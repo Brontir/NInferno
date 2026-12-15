@@ -135,6 +135,7 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
             if (w.scales != nullptr) w.scales = a.expert_codes[2 * a.table_experts + e];
             row_base = 0;
         }
+        moe_assume_global(w);
     }
     if (count <= 0) return;
     if (threadIdx.x < kNTok) {

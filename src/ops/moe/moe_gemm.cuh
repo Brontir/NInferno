@@ -158,6 +158,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
         if (w.scales != nullptr) w.scales = a.expert_codes[2 * a.table_experts + expert];
         row_base = 0;
     }
+    moe_assume_global(w);
 
     // This lane's activation column per n-tile.
     const __nv_bfloat16* xcol[NT];

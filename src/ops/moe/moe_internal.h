@@ -792,4 +792,16 @@ void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
 void set_mx8(bool enabled);
 void set_fused_combine(bool enabled);
 
+#ifdef __CUDACC__
+// A weight plane taken from the relocation tables (GemmArgs::expert_codes) is a generic pointer to
+// the compiler, which then emits generic loads (LD) for the kernel's weight reads, relocated or
+// not (kernel_facts sm_89: 960 of 2400 moer8 kernels had no LDG left). A slot and a mapped bank
+// are both global memory (Device, or host memory mapped into it): say so after the lookup.
+__device__ __forceinline__ void moe_assume_global(const generic::GemmArgs& w) {
+    __builtin_assume(__isGlobal(w.codes));
+    __builtin_assume(w.high == nullptr || __isGlobal(w.high));
+    __builtin_assume(w.scales == nullptr || __isGlobal(w.scales));
+}
+#endif
+
 } // namespace ninferno::ops::detail::moe
