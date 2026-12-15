@@ -2975,7 +2975,7 @@ int main(int argc, char** argv) {
                 q.epilogue       = ops::MoeEpilogue::AddResidual;
                 failures += check_w4a8(q, 112U, {17, 40, 96});
                 failures += check_speed_w4a8(q, 117U);
-                failures += check_relocation(q, 120U, {1, 3, 8, 40});
+                failures += check_relocation(q, 120U, {1, 3, 8, 24, 40});
                 Case iq    = q;
                 iq.label   = "qwen3.6-35b-a3b-like iq2_s/iq3_xxs E256 k8";
                 iq.gate_up = QType::GGML_IQ2_S;
