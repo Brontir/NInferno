@@ -1771,7 +1771,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 s.state            = w.cpu_state;
                 s.zero             = w.zero_expert;
                 s.pcie_share256    = w.pcie_share256;
-                \1s.cpu_min_misses = w.cpu_min_misses;
+                s.cpu_min_misses = w.cpu_min_misses;
                 s.layer            = w.cpu_layer;
                 s.top_k            = c.top_k;
                 s.tokens           = t;
