@@ -732,18 +732,19 @@ struct StageArgs {
     std::int64_t chunks_per_expert       = 0;
     // CPU experts (MoeWeights::cpu_mailbox; ops/host_moe): the misses past the PCIe share go to
     // the pool, their table entries to the zero expert.
-    void* mailbox              = nullptr; // host_moe::Mailbox, device pointer
-    std::size_t x_offset       = 0;
-    unsigned* state            = nullptr; // [0] the call counter, [1] this call's sequence or 0
-    const std::uint8_t* zero   = nullptr;
-    int pcie_share256          = 256;     // of the misses, by most tokens first
-    int layer                  = 0;
-    int top_k                  = 1;
-    int tokens                 = 0;
-    int hidden                 = 0;
-    const float* weights       = nullptr; // [assignments]
-    const std::uint16_t* x     = nullptr; // BF16 [tokens][hidden]
+    void* mailbox            = nullptr; // host_moe::Mailbox, device pointer
+    std::size_t x_offset     = 0;
+    unsigned* state          = nullptr; // [0] the call counter, [1] this call's sequence or 0
+    const std::uint8_t* zero = nullptr;
+    int pcie_share256        = 256; // of the misses, by most tokens first
+    int layer                = 0;
+    int top_k                = 1;
+    int tokens               = 0;
+    int hidden               = 0;
+    const float* weights     = nullptr; // [assignments]
+    const std::uint16_t* x   = nullptr; // BF16 [tokens][hidden]
 };
+
 // Waits for the CPU experts of the call the last launch_stage handed over (if any) and adds
 // their sums into out (BF16 [tokens][hidden]).
 void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state,

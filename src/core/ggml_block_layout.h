@@ -27,8 +27,8 @@ struct GgmlBlockRanges {
 // GgmlPlanes or GgmlFrag) with its planes at `code`, `high` and `scale` (each row-major, their
 // rows code_row / high_row / scale_row bytes), as published blocks into `out` (k / block values
 // blocks). Throws for a layout or format it does not read.
-void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k,
-                        const std::uint8_t* code, const std::uint8_t* high,
-                        const std::uint8_t* scale, std::uint64_t row, std::uint8_t* out);
+void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k, const std::uint8_t* code,
+                        const std::uint8_t* high, const std::uint8_t* scale, std::uint64_t row,
+                        std::uint8_t* out);
 
 } // namespace ninferno

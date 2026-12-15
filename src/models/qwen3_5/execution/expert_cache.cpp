@@ -149,9 +149,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             views.push_back(v);
         }
         const char* threads_env = std::getenv("NINFERNO_EXPERT_CPU_THREADS");
-        pool_ = std::make_unique<ops::host_moe::Pool>(
+        pool_                   = std::make_unique<ops::host_moe::Pool>(
             std::move(views), threads_env != nullptr ? std::atoi(threads_env) : 0);
-        zero_  = DeviceBuffer(widest_plane);
+        zero_ = DeviceBuffer(widest_plane);
         CUDA_CHECK(cudaMemset(zero_.p, 0, zero_.bytes));
         state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(state_.p, 0, state_.bytes));

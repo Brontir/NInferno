@@ -7,8 +7,8 @@
 #include <cuda_runtime.h>
 
 #if NINFERNO_HAVE_GGML_CPU
-#include "basalt/ggml/ggml.h"
-#include <immintrin.h>
+#    include "basalt/ggml/ggml.h"
+#    include <immintrin.h>
 #endif
 
 #include <algorithm>
@@ -73,13 +73,14 @@ struct Pool::Call {
     int first[kMaxEntries + 1]; // pairs of expert i: [first[i], first[i + 1])
     int pair_token[kMaxEntries];
     float pair_weight[kMaxEntries];
-    std::vector<std::uint8_t> qx;  // tokens x the gate/up activation rows
-    std::vector<float> h;          // pairs x 2F
-    std::vector<std::uint8_t> qa;  // pairs x the down activation rows
+    std::vector<std::uint8_t> qx; // tokens x the gate/up activation rows
+    std::vector<float> h;         // pairs x 2F
+    std::vector<std::uint8_t> qa; // pairs x the down activation rows
     std::size_t qx_row = 0, qa_row = 0;
     // A sense-reversing barrier.
     std::atomic<int> arrived{0};
     std::atomic<int> generation{0};
+
     void barrier(int n) {
         const int g = generation.load(std::memory_order_acquire);
         if (arrived.fetch_add(1, std::memory_order_acq_rel) + 1 == n) {
@@ -94,7 +95,8 @@ struct Pool::Call {
 Pool::Pool(std::vector<Layer> layers, int threads) : layers_(std::move(layers)) {
     if (!available()) throw std::runtime_error("host_moe: this CPU lacks AVX2, FMA or F16C");
     for (const auto& l : layers_) {
-        if (!supported(l)) throw std::invalid_argument("host_moe: a layer's banks have no CPU path");
+        if (!supported(l))
+            throw std::invalid_argument("host_moe: a layer's banks have no CPU path");
         max_hidden_ = std::max<std::size_t>(max_hidden_, static_cast<std::size_t>(l.hidden));
     }
     x_offset_ = (sizeof(Mailbox) + 255) & ~std::size_t(255);
@@ -105,14 +107,15 @@ Pool::Pool(std::vector<Layer> layers, int threads) : layers_(std::move(layers)) 
     std::memset(p, 0, bytes);
     box_ = static_cast<Mailbox*>(p);
     CUDA_CHECK(cudaHostGetDevicePointer(&device_box_, p, 0));
-    call_ = new Call();
+    call_                    = new Call();
     std::size_t widest_inter = 0;
     for (const auto& l : layers_) widest_inter = std::max<std::size_t>(widest_inter, l.inter);
     call_->h.resize(kMaxEntries * 2 * widest_inter);
     // Activation rows: the widest any layer's vec_dot type takes (Q8_K: 292 bytes per 256).
     call_->qx.resize(kMaxTokens * (max_hidden_ / 32 + 1) * 40 + 4096);
     call_->qa.resize(kMaxEntries * (widest_inter / 32 + 1) * 40 + 4096);
-    if (threads <= 0) threads = std::max(1, static_cast<int>(std::thread::hardware_concurrency()) / 2);
+    if (threads <= 0)
+        threads = std::max(1, static_cast<int>(std::thread::hardware_concurrency()) / 2);
     for (int i = 0; i < threads; ++i) workers_.emplace_back([this, i] { work(i); });
 }
 
@@ -155,11 +158,11 @@ void Pool::run_call(int id, int n) {
     Call& c = *call_;
     // A. Entries -> distinct experts and their pairs (thread 0).
     if (id == 0) {
-        c.layer          = box_->layer;
-        c.tokens         = box_->tokens;
+        c.layer           = box_->layer;
+        c.tokens          = box_->tokens;
         const int entries = std::min<int>(box_->entries, kMaxEntries);
-        c.experts        = 0;
-        c.pairs          = 0;
+        c.experts         = 0;
+        c.pairs           = 0;
         int order[kMaxEntries];
         for (int i = 0; i < entries; ++i) order[i] = i;
         std::stable_sort(order, order + entries,
@@ -179,22 +182,23 @@ void Pool::run_call(int id, int n) {
         experts_.fetch_add(static_cast<std::uint64_t>(c.experts), std::memory_order_relaxed);
     }
     c.barrier(n);
-    const Layer& L = layers_.at(static_cast<std::size_t>(c.layer));
-    const auto* tg = traits_of(L.gate_up.format);
-    const auto* td = traits_of(L.down.format);
-    const auto* ag = activation_traits(tg);
-    const auto* ad = activation_traits(td);
+    const Layer& L           = layers_.at(static_cast<std::size_t>(c.layer));
+    const auto* tg           = traits_of(L.gate_up.format);
+    const auto* td           = traits_of(L.down.format);
+    const auto* ag           = activation_traits(tg);
+    const auto* ad           = activation_traits(td);
     const std::size_t qx_row = ggml_row_size(tg->vec_dot_type, L.hidden);
     const std::size_t qa_row = ggml_row_size(td->vec_dot_type, L.inter);
     const int H = L.hidden, F = L.inter, T = c.tokens;
-    auto* base = reinterpret_cast<std::uint8_t*>(box_);
+    auto* base    = reinterpret_cast<std::uint8_t*>(box_);
     const auto* x = reinterpret_cast<const std::uint16_t*>(base + x_offset_);
     auto* y       = reinterpret_cast<float*>(base + y_offset_);
     // B. The tokens' activations quantized to the gate/up vec_dot type.
     {
         std::vector<float> row(static_cast<std::size_t>(H));
         for (int t = id; t < T; t += n) {
-            for (int i = 0; i < H; ++i) row[i] = bf16_to_f32(x[static_cast<std::size_t>(t) * H + i]);
+            for (int i = 0; i < H; ++i)
+                row[i] = bf16_to_f32(x[static_cast<std::size_t>(t) * H + i]);
             ag->from_float(row.data(), c.qx.data() + t * qx_row, H);
         }
     }
@@ -214,8 +218,8 @@ void Pool::run_call(int id, int n) {
         const std::int64_t rows = 2LL * F, total = rows * c.experts;
         const std::int64_t lo = total * id / n, hi = total * (id + 1) / n;
         for (std::int64_t u = lo; u < hi; ++u) {
-            const int i = static_cast<int>(u / rows);
-            const auto r = u % rows;
+            const int i   = static_cast<int>(u / rows);
+            const auto r  = u % rows;
             const void* w = row_of(L.gate_up, c.expert[i], r);
             for (int p = c.first[i]; p < c.first[i + 1]; ++p) {
                 tg->vec_dot(H, &c.h[static_cast<std::size_t>(p) * 2 * F + r], 0, w, 0,
@@ -257,14 +261,21 @@ void Pool::run_call(int id, int n) {
 #else // !NINFERNO_HAVE_GGML_CPU
 
 bool available() noexcept { return false; }
+
 bool supported(const Layer&) noexcept { return false; }
+
 struct Pool::Call {};
+
 Pool::Pool(std::vector<Layer>, int) {
     throw std::runtime_error("host_moe: this build has no CPU expert kernels");
 }
+
 Pool::~Pool() = default;
+
 void Pool::work(int) {}
+
 void Pool::run_call(int, int) {}
+
 void Pool::compute_now() {}
 
 #endif

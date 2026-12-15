@@ -25,10 +25,10 @@ inline constexpr int kMaxTokens  = 16;
 
 // One stored bank of a layer: its planes in host memory, one expert's bytes in each.
 struct Bank {
-    QType format       = QType::BF16;
-    QuantLayout layout = QuantLayout::GgmlPlanes;
-    std::int64_t k     = 0; // values a row
-    std::int64_t rows  = 0; // rows an expert
+    QType format                 = QType::BF16;
+    QuantLayout layout           = QuantLayout::GgmlPlanes;
+    std::int64_t k               = 0;  // values a row
+    std::int64_t rows            = 0;  // rows an expert
     const std::uint8_t* plane[3] = {}; // code, high, scale
     std::size_t plane_bytes[3]   = {}; // one expert's
 };
@@ -66,11 +66,17 @@ public:
 
     // The mailbox (host view) and its device pointer; x and y offsets from its start.
     [[nodiscard]] Mailbox* mailbox() const noexcept { return box_; }
+
     [[nodiscard]] void* device_mailbox() const noexcept { return device_box_; }
+
     [[nodiscard]] std::size_t x_offset() const noexcept { return x_offset_; }
+
     [[nodiscard]] std::size_t y_offset() const noexcept { return y_offset_; }
+
     [[nodiscard]] int threads() const noexcept { return static_cast<int>(workers_.size()); }
+
     [[nodiscard]] std::uint64_t calls() const noexcept { return calls_.load(); }
+
     [[nodiscard]] std::uint64_t experts_computed() const noexcept { return experts_.load(); }
 
     // One call computed on the calling thread (tests): the mailbox's entries into its y.
@@ -81,8 +87,8 @@ private:
     void run_call(int id, int n);
 
     std::vector<Layer> layers_;
-    Mailbox* box_     = nullptr;
-    void* device_box_ = nullptr;
+    Mailbox* box_         = nullptr;
+    void* device_box_     = nullptr;
     std::size_t x_offset_ = 0, y_offset_ = 0, max_hidden_ = 0;
     std::vector<std::thread> workers_;
     std::atomic<bool> stop_{false};

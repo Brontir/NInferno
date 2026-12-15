@@ -11,41 +11,62 @@ namespace ninferno {
 
 GgmlBlockRanges ggml_block_ranges(QType format) {
     switch (format) {
-    case QType::GGML_Q4_K: return {144, 0, 144, 0, 0, 0, 4, 4};
-    case QType::GGML_Q5_K: return {176, 0, 176, 0, 0, 0, 4, 4};
-    case QType::GGML_Q6_K: return {210, 0, 192, 192, 208, 208, 210, 210};  // ql qh scales d
-    case QType::GGML_Q3_K: return {110, 0, 96, 96, 108, 108, 110, 110};    // hmask qs scales d
-    case QType::GGML_IQ4_XS: return {136, 8, 136, 4, 8, 0, 4, 2};          // d scales_h scales_l qs
-    case QType::GGML_IQ3_XXS: return {98, 2, 66, 66, 98, 0, 2, 2};         // d qs scales_and_signs
-    case QType::GGML_IQ3_S: return {110, 2, 106, 106, 110, 0, 2, 2};       // d qs qh signs scales
-    case QType::GGML_Q4_0:                                                 // d qs
-    case QType::GGML_IQ4_NL: return {18, 2, 18, 0, 0, 0, 2, 2};
-    case QType::GGML_Q4_1: return {20, 4, 20, 0, 0, 0, 4, 4};              // d m qs
-    case QType::GGML_Q5_0: return {22, 6, 22, 2, 6, 0, 2, 2};              // d qh qs
-    case QType::GGML_Q5_1: return {24, 8, 24, 4, 8, 0, 4, 4};              // d m qh qs
-    case QType::GGML_IQ2_XXS: return {66, 2, 66, 0, 0, 0, 2, 2};           // d qs
-    case QType::GGML_IQ2_XS: return {74, 2, 66, 66, 74, 0, 2, 2};          // d qs scales
-    case QType::GGML_IQ2_S: return {82, 2, 74, 74, 82, 0, 2, 2};           // d qs signs qh scales
-    case QType::GGML_IQ1_S: return {50, 2, 34, 34, 50, 0, 2, 2};           // d qs qh
-    case QType::GGML_IQ1_M: return {56, 0, 32, 32, 48, 48, 56, 48};        // qs qh scales
-    case QType::GGML_TQ1_0: return {54, 0, 52, 0, 0, 52, 54, 54};          // qs qh d
-    case QType::GGML_TQ2_0: return {66, 0, 64, 0, 0, 64, 66, 66};          // qs d
-    case QType::GGML_Q1_0:                                                 // d qs
-    case QType::GGML_Q2_0: return {18, 2, 18, 0, 0, 0, 2, 2};
-    case QType::GGML_Q2_K: return {84, 16, 80, 0, 16, 80, 84, 84};         // scales qs d dmin
-    default: break;
+    case QType::GGML_Q4_K:
+        return {144, 0, 144, 0, 0, 0, 4, 4};
+    case QType::GGML_Q5_K:
+        return {176, 0, 176, 0, 0, 0, 4, 4};
+    case QType::GGML_Q6_K:
+        return {210, 0, 192, 192, 208, 208, 210, 210}; // ql qh scales d
+    case QType::GGML_Q3_K:
+        return {110, 0, 96, 96, 108, 108, 110, 110}; // hmask qs scales d
+    case QType::GGML_IQ4_XS:
+        return {136, 8, 136, 4, 8, 0, 4, 2}; // d scales_h scales_l qs
+    case QType::GGML_IQ3_XXS:
+        return {98, 2, 66, 66, 98, 0, 2, 2}; // d qs scales_and_signs
+    case QType::GGML_IQ3_S:
+        return {110, 2, 106, 106, 110, 0, 2, 2}; // d qs qh signs scales
+    case QType::GGML_Q4_0:                       // d qs
+    case QType::GGML_IQ4_NL:
+        return {18, 2, 18, 0, 0, 0, 2, 2};
+    case QType::GGML_Q4_1:
+        return {20, 4, 20, 0, 0, 0, 4, 4}; // d m qs
+    case QType::GGML_Q5_0:
+        return {22, 6, 22, 2, 6, 0, 2, 2}; // d qh qs
+    case QType::GGML_Q5_1:
+        return {24, 8, 24, 4, 8, 0, 4, 4}; // d m qh qs
+    case QType::GGML_IQ2_XXS:
+        return {66, 2, 66, 0, 0, 0, 2, 2}; // d qs
+    case QType::GGML_IQ2_XS:
+        return {74, 2, 66, 66, 74, 0, 2, 2}; // d qs scales
+    case QType::GGML_IQ2_S:
+        return {82, 2, 74, 74, 82, 0, 2, 2}; // d qs signs qh scales
+    case QType::GGML_IQ1_S:
+        return {50, 2, 34, 34, 50, 0, 2, 2}; // d qs qh
+    case QType::GGML_IQ1_M:
+        return {56, 0, 32, 32, 48, 48, 56, 48}; // qs qh scales
+    case QType::GGML_TQ1_0:
+        return {54, 0, 52, 0, 0, 52, 54, 54}; // qs qh d
+    case QType::GGML_TQ2_0:
+        return {66, 0, 64, 0, 0, 64, 66, 66}; // qs d
+    case QType::GGML_Q1_0:                    // d qs
+    case QType::GGML_Q2_0:
+        return {18, 2, 18, 0, 0, 0, 2, 2};
+    case QType::GGML_Q2_K:
+        return {84, 16, 80, 0, 16, 80, 84, 84}; // scales qs d dmin
+    default:
+        break;
     }
     throw std::invalid_argument("ggml_block_ranges: not a ggml block format");
 }
 
-void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k,
-                        const std::uint8_t* code, const std::uint8_t* high,
-                        const std::uint8_t* scale, std::uint64_t row, std::uint8_t* out) {
+void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k, const std::uint8_t* code,
+                        const std::uint8_t* high, const std::uint8_t* scale, std::uint64_t row,
+                        std::uint8_t* out) {
     const GgmlBlockRanges r    = ggml_block_ranges(format);
     const std::uint64_t blocks = k / ggml_block_values(format);
     const std::uint64_t cb = r.code_end - r.code_begin, hb = r.high_end - r.high_begin,
                         db = r.d_end - r.d_begin;
-    const std::uint8_t* c = code + row * blocks * cb;
+    const std::uint8_t* c  = code + row * blocks * cb;
     // Fragment order back to the published code bytes, a row at a time.
     std::uint8_t unfrag[4096];
     if (layout == QuantLayout::GgmlFrag) {

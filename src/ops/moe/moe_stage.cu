@@ -60,8 +60,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_kernel(StageArgs a) {
             s_miss[best] = m < bus ? -100 - m++ : -2; // -100 - slot while choosing
         }
         for (int j = 0; j < n; ++j) s_miss[j] = s_miss[j] <= -100 ? -100 - s_miss[j] : s_miss[j];
-        s_count  = n;
-        s_misses = m;
+        s_count       = n;
+        s_misses      = m;
         s_cpu_entries = 0;
     }
     __syncthreads();
@@ -98,14 +98,15 @@ __global__ __launch_bounds__(kStageThreads) void stage_kernel(StageArgs a) {
                     box->weight[entries] = a.weights[i];
                     ++entries;
                 }
-                box->layer   = a.layer;
-                box->tokens  = a.tokens;
-                box->entries = entries;
+                box->layer    = a.layer;
+                box->tokens   = a.tokens;
+                box->entries  = entries;
                 s_cpu_entries = entries;
             }
             __syncthreads();
             if (s_cpu_entries > 0) {
-                auto* x = reinterpret_cast<std::uint16_t*>(static_cast<char*>(a.mailbox) + a.x_offset);
+                auto* x =
+                    reinterpret_cast<std::uint16_t*>(static_cast<char*>(a.mailbox) + a.x_offset);
                 for (int v = tid; v < a.tokens * a.hidden; v += blockDim.x) x[v] = a.x[v];
                 __syncthreads();
                 if (tid == 0) {
@@ -154,9 +155,9 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
     if (seq == 0) return;
     __shared__ int ok;
     if (threadIdx.x == 0) {
-        const auto* box     = static_cast<const host_moe::Mailbox*>(mailbox);
-        const long long t0  = clock64();
-        unsigned spins      = 0;
+        const auto* box    = static_cast<const host_moe::Mailbox*>(mailbox);
+        const long long t0 = clock64();
+        unsigned spins     = 0;
         while (box->done != seq) {
             __nanosleep(100);
             if ((++spins & 0xFFFFU) == 0 && clock64() - t0 > 20'000'000'000LL) {
