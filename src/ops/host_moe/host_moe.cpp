@@ -116,6 +116,11 @@ Pool::Pool(std::vector<Layer> layers, int threads) : layers_(std::move(layers)) 
     call_->qa.resize(kMaxEntries * (widest_inter / 32 + 1) * 40 + 4096);
     if (threads <= 0)
         threads = std::max(1, static_cast<int>(std::thread::hardware_concurrency()) / 2);
+    // A worker starts from the mailbox's first sequence (0, zeroed above), never from what it reads
+    // when it is first scheduled: a call published before then is still its to run. The count is
+    // fixed before any worker starts (run_call's barrier counts on it).
+    threads_ = threads;
+    workers_.reserve(static_cast<std::size_t>(threads));
     for (int i = 0; i < threads; ++i) workers_.emplace_back([this, i] { work(i); });
 }
 
@@ -127,7 +132,7 @@ Pool::~Pool() {
 }
 
 void Pool::work(int id) {
-    std::uint32_t last = box_->seq;
+    std::uint32_t last = 0;
     auto idle_since    = std::chrono::steady_clock::now();
     while (!stop_.load(std::memory_order_relaxed)) {
         const std::uint32_t s = box_->seq;
@@ -142,7 +147,7 @@ void Pool::work(int id) {
         }
         last = s;
         std::atomic_thread_fence(std::memory_order_acquire);
-        run_call(id, static_cast<int>(workers_.size()));
+        run_call(id, threads_);
         if (id == 0) {
             std::atomic_thread_fence(std::memory_order_release);
             box_->done = s;

@@ -73,7 +73,7 @@ public:
 
     [[nodiscard]] std::size_t y_offset() const noexcept { return y_offset_; }
 
-    [[nodiscard]] int threads() const noexcept { return static_cast<int>(workers_.size()); }
+    [[nodiscard]] int threads() const noexcept { return threads_; }
 
     [[nodiscard]] std::uint64_t calls() const noexcept { return calls_.load(); }
 
@@ -90,6 +90,7 @@ private:
     Mailbox* box_         = nullptr;
     void* device_box_     = nullptr;
     std::size_t x_offset_ = 0, y_offset_ = 0, max_hidden_ = 0;
+    int threads_ = 0;
     std::vector<std::thread> workers_;
     std::atomic<bool> stop_{false};
     std::atomic<std::uint64_t> calls_{0}, experts_{0};

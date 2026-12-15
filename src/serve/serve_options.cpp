@@ -62,7 +62,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--state-dtype f32|bf16|f16] "
            "[--activations exact|fast|int8] [--rope-yarn-factor F] [--host-table "
            "auto|device|host|disk [--host-table-cache PERCENT]] "
-           "[--expert-offload off|auto|MIB [--expert-cpu auto|on|off]] "
+           "[--expert-offload off|auto|MIB [--expert-cpu on|off]] "
            "[--spec none|mtp|dflash|dflash2 --draft-tokens N] "
            "[--ngram-draft-tokens N [--ngram-min-match M]] "
            "[--drafter DRAFTER.ninferno|REPO[@REV][:FILE]|DIR] [--draft-width block|drafts] "
@@ -196,7 +196,7 @@ std::string serve_usage_text(const char* argv0) {
            "       --expert-offload keeps a MoE model's routed experts in host memory and the most "
            "used of them in a GPU cache (auto: the free memory beside a KV reserve, or a size in "
            "MiB), for a model whose experts do not fit the GPU (Qwen4 family); --expert-cpu "
-           "computes part of each call's missed experts on the CPU (auto: for K-quant banks)\n"
+           "computes part of each call's missed experts on the CPU (K-quant banks; the output then depends on what the cache held)\n"
            "       --kv-capacity defaults to auto with an automatic context, to --max-context "
            "with one slot, and with several to auto within --max-concurrency x --max-context "
            "(at least one context); auto takes the ladder rung's pool (from every slot's "
@@ -551,12 +551,10 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             }
         } else if (arg == "--expert-cpu") {
             const std::string value = require_value("--expert-cpu");
-            if (value != "auto" && value != "on" && value != "off") {
-                throw std::invalid_argument("--expert-cpu must be auto, on or off");
+            if (value != "on" && value != "off") {
+                throw std::invalid_argument("--expert-cpu must be on or off");
             }
-            set_probe_env("NINFERNO_EXPERT_CPU", value == "on"    ? "1"
-                                                 : value == "off" ? "0"
-                                                                  : "auto");
+            set_probe_env("NINFERNO_EXPERT_CPU", value == "on" ? "1" : "0");
         } else if (arg == "--host-table-cache") {
             options.host_table_cache_percent = count("--host-table-cache");
             if (options.host_table_cache_percent < 1 || options.host_table_cache_percent > 100) {

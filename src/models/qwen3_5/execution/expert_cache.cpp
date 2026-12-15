@@ -133,19 +133,21 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // CPU experts (NINFERNO_EXPERT_CPU=1, ops/host_moe): of a staged call's misses the PCIe
     // share (NINFERNO_EXPERT_PCIE_SHARE, of 256; default 64) is copied, the rest computed by the
     // pool (NINFERNO_EXPERT_CPU_THREADS workers).
-    // Unset or "auto": on where every routed bank is a K-quant (Q4_K/Q5_K/Q6_K: the CPU's dots
-    // read them at 25-30 GB/s and gained 9-17 % on 12-24 GB cards) and the host has the dots;
-    // IQ formats are compute-bound on the CPU (13-18 GB/s) and lost 2-18 %.
-    const char* cpu_env  = std::getenv("NINFERNO_EXPERT_CPU");
-    const bool automatic = cpu_env == nullptr || std::strcmp(cpu_env, "auto") == 0;
-    bool cpu             = !automatic && cpu_env[0] == '1';
-    if (automatic) {
+    // Off unless asked: a missed expert computed by the CPU (ggml dots on quantized activations)
+    // differs in its last bits from the GPU's, and which experts miss depends on what earlier
+    // requests left in the cache, so the output would depend on history (AGENTS.md, deterministic
+    // decisions). "1" turns it on for K-quant banks (Q4_K/Q5_K/Q6_K: +9..17 % on 12-24 GB cards;
+    // IQ formats are compute-bound on the CPU and lost 2..18 %); "force" for any format.
+    const char* cpu_env = std::getenv("NINFERNO_EXPERT_CPU");
+    bool cpu            = false;
+    if (cpu_env != nullptr && (cpu_env[0] == '1' || std::strcmp(cpu_env, "force") == 0)) {
         const auto k_quant = [](QType q) {
             return q == QType::GGML_Q4_K || q == QType::GGML_Q5_K || q == QType::GGML_Q6_K;
         };
         cpu = ops::host_moe::available() && !layers_.empty();
         for (const auto& l : layers_) {
-            cpu = cpu && k_quant(l.weights->gate_up.qtype) && k_quant(l.weights->down.qtype);
+            cpu = cpu && (cpu_env[0] != '1' || (k_quant(l.weights->gate_up.qtype) &&
+                                                k_quant(l.weights->down.qtype)));
         }
     }
     if (cpu) {

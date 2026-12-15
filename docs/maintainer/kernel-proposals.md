@@ -1642,3 +1642,47 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: exact, no card slower beyond its spread, plain decode faster on the four
   cards below 170 SMs and neutral on the RTX 5090. The missed auto predictions are recorded here; the router's share at verify widths is
   the next term to count before another router variant.
+
+### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
+- **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
+  (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32
+  GB cards with the KV the user wants), every call width; RTX 3060, 4070 Ti, 3090, 4090, 5090.
+  Not in the gap map: without it these models do not start, or start with a tenth of the KV.
+- **Law.** A call reading an expert in mapped host memory pays its bytes at the PCIe read rate the
+  GEMM's access pattern reaches (scattered 16-byte reads: a few GB/s); copied first, it pays them
+  at the link's copy rate (measured with `zc2.cu`, 8 experts: 10.5-16.7 GB/s by a copy kernel,
+  12.3-21.7 by DMA), once per miss, plus the slot's Device read. A miss costs about
+  `expert bytes / copy rate` (Q4_K_M expert 1.9 MB: ~0.15 ms at 13 GB/s); the round's cost is
+  `misses x that`, so the hit rate decides, and the policy that keeps the hit rate is the term.
+  The CPU computes a K-quant expert in place at 25-30 GB/s of host DRAM (ggml AVX2 dots), an IQ3
+  expert at 13-18 (compute-bound), beside the copy, both on one host memory (33-35 GB/s).
+- **Variant.** `stage_plan_kernel` (one CTA): a call's distinct experts, its misses by tokens,
+  CLOCK victims in Device memory (a routed expert is protected), admission while the call has
+  <= 256 assignments (a prefill chunk stages without admitting), table rewrites, the copy plan and
+  the CPU mailbox; `stage_copy_kernel` copies the plan in 16-byte pieces; `cpu_merge_kernel` adds
+  the host's FP32 sum after the combine. Off unless `--expert-offload`; the expert GEMMs are
+  unchanged (they read where the tables point).
+- **Prediction (written before each A/B in `NIGHTLY_prediction.md`, not frozen in an entry).**
+  Staging over reading in place: decode +10-40 % by card; CLOCK over the host-side Strata rule at
+  4 GiB: +15-25 %; CPU experts for K-quants +5-15 %, for IQ3 a loss; prefill staged 2-4x in place.
+- **Acceptance.** Exact for staging and the cache: every expert's bytes equal the bank's
+  (`ninferno_moe_test` relocation case: relocated, staged incl. 192/320-assignment calls, CLOCK
+  slots and tables consistent, a repeated call copies nothing; sm_86/89/120a), served texts
+  byte-equal to experts on the Device. CPU experts are not exact (quantized activations) and make
+  the output depend on what earlier requests left in the cache: opt-in (`--expert-cpu on`), off by
+  default (deterministic decisions). With offload off: ABBA within spread.
+- **Measured** (Qwen4-35B-A3B, MTP 3, short chats C1, ABBA where marked):
+
+  | card, model, cache | in place | staged | CLOCK | + CPU |
+  |---|---:|---:|---:|---:|
+  | RTX 5090, IQ3_XXS, 4 GiB | 78.1 | 113.2 | 167.5 (Strata rule 129.8, ABAB) | -9 % |
+  | RTX 4090, IQ3_XXS, 4 GiB | 66 | 75.5 | 93.7 (73.9) | -18 % |
+  | RTX 3090, Q4_K_M, 4 GiB | | | 70.5 (57.4) | 77.4 |
+  | RTX 3060, Q4_K_M, auto 5.3 GiB | does not start | | 63.6 | 70.6 |
+  | RTX 4070 Ti, Q4_K_M, auto 5.3 GiB | does not start | | 90.4 | 98.6 |
+
+  Prefill, 22K prompt, RTX 5090 8 GiB: in place 2555, staged 7281, chunk 16384 9440 (Device
+  16431). Offload off, RTX 5090: master 537.6/537.2, branch 536.3/535.8, texts equal.
+- **Decision.** Kept, opt-in (`--expert-offload`). Open: a history-independent CPU assignment (a
+  fixed CPU set per layer, never cached) to make CPU experts deterministic; overlap of prefill
+  copies with compute; the miss price in the cost model.
