@@ -118,11 +118,12 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         largest = std::max(largest, l.slot);
         widest  = std::max(widest, l.experts);
     }
-    // Staging slots (NINFERNO_EXPERT_STAGING_SLOTS, default 256): a decode call's misses go to cache
-    // slots, so these serve prefill, whose misses beyond them are read in place.
+    // Staging slots (NINFERNO_EXPERT_STAGING_SLOTS, default 256): a decode call's misses go to
+    // cache slots, so these serve prefill, whose misses beyond them are read in place.
     const char* slots_env = std::getenv("NINFERNO_EXPERT_STAGING_SLOTS");
     const std::size_t staging_slots =
-        slots_env != nullptr ? std::max<std::size_t>(1, std::strtoull(slots_env, nullptr, 10)) : 256;
+        slots_env != nullptr ? std::max<std::size_t>(1, std::strtoull(slots_env, nullptr, 10))
+                             : 256;
     staging_    = DeviceBuffer(staging_slots * largest);
     stats_      = DeviceBuffer(4 * sizeof(unsigned long long));
     stage_plan_ = DeviceBuffer(65536);
