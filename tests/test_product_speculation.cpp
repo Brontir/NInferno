@@ -1758,9 +1758,8 @@ int main() {
                           "a non-monotone table keeps the windows its bounds reach at each batch");
         // The copy window (the last, 15 drafts) runs every batch the launches reach, its load
         // bound notwithstanding (#1559): the same 2:3 table at C=8 with copy rounds.
-        const std::vector<std::uint32_t> copying =
-            plan::launch_window_batches({2, 3, 15}, {1, 2, 1}, {{.lanes = 2, .draft_tokens = 3}},
-                                        8, 8, true);
+        const std::vector<std::uint32_t> copying = plan::launch_window_batches(
+            {2, 3, 15}, {1, 2, 1}, {{.lanes = 2, .draft_tokens = 3}}, 8, 8, true);
         failures += check(copying == std::vector<std::uint32_t>{batches({1, 2, 3, 4, 5, 6, 7, 8}),
                                                                 batches({2, 3, 4, 5, 6, 7, 8}),
                                                                 batches({1, 2, 3, 4, 5, 6, 7, 8})},

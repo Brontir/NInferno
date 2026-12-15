@@ -1063,7 +1063,8 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     // Qwen4-35B-A3B IQ3_XXS): two of two rows +18 %, four of four +50 % chars/s.
     if (copy_window_drafts != 0 && (part.size > 1 || bound >= copy_window_drafts) &&
         window_runs_batch(launch_windows.back().batches, static_cast<std::uint32_t>(part.size))) {
-        std::array<std::array<TokenId, kMtpDecodeMaximumDrafts>, detail::kMaximumCopyLaunchRows> copies{};
+        std::array<std::array<TokenId, kMtpDecodeMaximumDrafts>, detail::kMaximumCopyLaunchRows>
+            copies{};
         std::array<std::size_t, detail::kMaximumCopyLaunchRows> lengths{};
         std::size_t copying = 0;
         for (std::size_t row = 0; row < part.size && row < detail::kMaximumCopyLaunchRows; ++row) {
@@ -1096,14 +1097,14 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             lengths[row] = copied;
             ++copying;
         }
-        for (std::size_t row = 0;
-             detail::copy_launch_runs(copying, part.size) && row < part.size && row < detail::kMaximumCopyLaunchRows;
+        for (std::size_t row = 0; detail::copy_launch_runs(copying, part.size) && row < part.size &&
+                                  row < detail::kMaximumCopyLaunchRows;
              ++row) {
             if (lengths[row] == 0) { continue; }
             SequenceState& sequence = active_sequence(part.lanes[row]);
             std::copy_n(copies[row].begin(), lengths[row], sequence.mtp_drafts.begin());
-            sequence.mtp_draft_count               = static_cast<std::uint32_t>(lengths[row]);
-            requests[part.lanes[row]].copy_round   = true;
+            sequence.mtp_draft_count             = static_cast<std::uint32_t>(lengths[row]);
+            requests[part.lanes[row]].copy_round = true;
             deepest = std::max(deepest, static_cast<std::uint32_t>(lengths[row]));
         }
     }
