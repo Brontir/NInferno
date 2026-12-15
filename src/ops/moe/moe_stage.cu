@@ -86,7 +86,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             }
             order[at] = j;
         }
-        const int bus = a.mailbox == nullptr ? missed : (missed * a.pcie_share256) / 256;
+        const int bus = a.mailbox == nullptr || missed < a.cpu_min_misses
+                            ? missed
+                            : (missed * a.pcie_share256) / 256;
         int cpu = 0, cpu_rows = 0;
         for (int r = bus; r < missed; ++r) {
             const int j = order[r];

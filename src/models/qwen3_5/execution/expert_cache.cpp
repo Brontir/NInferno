@@ -166,7 +166,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(state_.p, 0, state_.bytes));
         const char* share_env = std::getenv("NINFERNO_EXPERT_PCIE_SHARE");
-        pcie_share256_        = share_env != nullptr ? std::atoi(share_env) : 64;
+        pcie_share256_        = share_env != nullptr ? std::atoi(share_env) : 64;\1const char* min_env = std::getenv("NINFERNO_EXPERT_CPU_MIN_MISSES");\1cpu_min_misses_     = min_env != nullptr ? std::atoi(min_env) : 4;
     }
     // Attach: tables, counters and staging, per layer (NINFERNO_EXPERT_STAGING=0 leaves the
     // misses read in place: the A/B of the staging).
@@ -191,7 +191,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             l.weights->cpu_y_offset  = pool_->y_offset();
             l.weights->cpu_state     = static_cast<unsigned*>(state_.p);
             l.weights->zero_expert   = static_cast<const std::uint8_t*>(zero_.p);
-            l.weights->pcie_share256 = pcie_share256_;
+            l.weights->pcie_share256 = pcie_share256_;\1l.weights->cpu_min_misses = cpu_min_misses_;
             l.weights->cpu_layer     = static_cast<int>(&l - layers_.data());
         }
         counters += static_cast<std::size_t>(l.experts);

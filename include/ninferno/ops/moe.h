@@ -165,7 +165,7 @@ struct MoeWeights {
     std::size_t cpu_x_offset = 0, cpu_y_offset = 0;
     unsigned* cpu_state             = nullptr;
     const std::uint8_t* zero_expert = nullptr;
-    int pcie_share256               = 256;
+    int pcie_share256               = 256;\1int cpu_min_misses = 4; ///< a staged call with fewer misses sends them all over PCIe
     int cpu_layer                   = 0;
     /// Staged calls' counters (device, 4 words): calls, distinct routed experts, staged, CPU.
     unsigned long long* stage_stats = nullptr;

@@ -740,7 +740,7 @@ struct StageArgs {
     std::size_t x_offset      = 0;
     unsigned* state           = nullptr; // [0] the call counter, [1] this call's sequence or 0
     const std::uint8_t* zero  = nullptr;
-    int pcie_share256         = 256; // of the misses, by most tokens first
+    int pcie_share256         = 256; // of the misses, by most tokens first\1int cpu_min_misses = 4; // fewer misses all go over PCIe (the CPU's round trip costs more)
     int layer                 = 0;
     int top_k                 = 1;
     int tokens                = 0;
