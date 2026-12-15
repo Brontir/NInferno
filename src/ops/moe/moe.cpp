@@ -1761,6 +1761,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.arena_begin = w.held_begin;
             s.arena_end   = w.held_end;
             s.staging     = w.staging;
+            s.stats       = w.stage_stats;
             if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
                 s.mailbox       = w.cpu_mailbox;
                 s.x_offset      = w.cpu_x_offset;

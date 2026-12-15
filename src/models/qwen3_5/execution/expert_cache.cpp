@@ -119,6 +119,10 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         widest  = std::max(widest, l.experts);
     }
     staging_     = DeviceBuffer(64 * largest);
+    stats_ = DeviceBuffer(4 * sizeof(unsigned long long));
+    CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
+    CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
+    std::memset(stats_host_, 0, stats_.bytes);
     call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
     // CPU experts (NINFERNO_EXPERT_CPU=1, ops/host_moe): of a staged call's misses the PCIe
     // share (NINFERNO_EXPERT_PCIE_SHARE, of 256; default 64) is copied, the rest computed by the
@@ -173,6 +177,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->staging         = staged ? static_cast<std::uint8_t*>(staging_.p) : nullptr;
         l.weights->staging_bytes   = staging_.bytes;
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
+        l.weights->stage_stats = static_cast<unsigned long long*>(stats_.p);
         if (pool_) {
             l.weights->cpu_mailbox   = pool_->device_mailbox();
             l.weights->cpu_x_offset  = pool_->x_offset();
@@ -199,6 +204,7 @@ ExpertCache::~ExpertCache() {
         if (m != nullptr) { (void)cudaFreeHost(m); }
     }
     if (usage_snapshot_ != nullptr) { (void)cudaFreeHost(usage_snapshot_); }
+    if (stats_host_ != nullptr) { (void)cudaFreeHost(stats_host_); }
 }
 
 // Expert e's six entries in the current mirror: its slot's planes when it is held, the bank's
@@ -347,6 +353,7 @@ void ExpertCache::adapt(cudaStream_t stream) {
     CUDA_CHECK(
         cudaMemcpyAsync(usage_snapshot_, usage_.p, usage_.bytes, cudaMemcpyDeviceToHost, stream));
     CUDA_CHECK(cudaMemsetAsync(usage_.p, 0, usage_.bytes, stream));
+    CUDA_CHECK(cudaMemcpyAsync(stats_host_, stats_.p, stats_.bytes, cudaMemcpyDeviceToHost, stream));
     CUDA_CHECK(cudaEventRecord(snapshot_ready_, stream));
     snapshot_pending_ = true;
 }
@@ -357,6 +364,14 @@ std::string ExpertCache::describe() const {
       << " MiB), " << layers_.size() << " layers; held "
       << static_cast<double>(static_cast<int>(held_share() * 1000.0 + 0.5)) / 10.0 << " % of "
       << routed_ << " routed, " << swaps_made_ << " swaps";
+    if (stats_host_ != nullptr && stats_host_[1] > 0) {
+        const double d = static_cast<double>(stats_host_[1]);
+        o << "; staged calls " << stats_host_[0] << ": per call "
+          << d / static_cast<double>(stats_host_[0]) << " distinct experts, held "
+          << static_cast<int>(1000.0 * (d - stats_host_[2] - stats_host_[3]) / d) / 10.0
+          << " %, PCIe " << static_cast<int>(1000.0 * stats_host_[2] / d) / 10.0 << " %, CPU "
+          << static_cast<int>(1000.0 * stats_host_[3] / d) / 10.0 << " %";
+    }
     if (pool_) {
         o << "; CPU " << pool_->threads() << " threads, " << pool_->calls() << " calls, "
           << pool_->experts_computed() << " experts, PCIe share " << pcie_share256_ << "/256";

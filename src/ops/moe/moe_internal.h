@@ -742,7 +742,8 @@ struct StageArgs {
     int tokens               = 0;
     int hidden               = 0;
     const float* weights     = nullptr; // [assignments]
-    const std::uint16_t* x   = nullptr; // BF16 [tokens][hidden]
+    const std::uint16_t* x     = nullptr; // BF16 [tokens][hidden]
+    unsigned long long* stats  = nullptr; // += calls, distinct experts, staged, CPU (device)
 };
 
 // Waits for the CPU experts of the call the last launch_stage handed over (if any) and adds

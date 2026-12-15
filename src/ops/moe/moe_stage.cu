@@ -62,6 +62,12 @@ __global__ __launch_bounds__(kStageThreads) void stage_kernel(StageArgs a) {
         for (int j = 0; j < n; ++j) s_miss[j] = s_miss[j] <= -100 ? -100 - s_miss[j] : s_miss[j];
         s_count       = n;
         s_misses      = m;
+        if (a.stats != nullptr && blockIdx.x == 0) {
+            a.stats[0] += 1;
+            a.stats[1] += static_cast<unsigned long long>(n);
+            a.stats[2] += static_cast<unsigned long long>(m);
+            a.stats[3] += static_cast<unsigned long long>(missed - m);
+        }
         s_cpu_entries = 0;
     }
     __syncthreads();
