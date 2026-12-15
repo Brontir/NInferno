@@ -2058,6 +2058,27 @@ int check_relocation(const Case& base, std::uint32_t seed,
             ++failures;
         }
     }
+    // The same calls with the misses staged (MoeWeights::staging): the experts in device memory
+    // count as held (their gate/up buffer is the "arena"), the host ones are copied first.
+    std::size_t slot_bytes = ops::moe_expert_slot_bytes(l.weights.gate_up, l.weights.down, c.experts);
+    DeviceBuffer staging(64 * slot_bytes);
+    DeviceBuffer call_tables(6 * experts * sizeof(void*));
+    l.weights.held_begin    = static_cast<const std::uint8_t*>(device[0].p);
+    l.weights.held_end      = static_cast<const std::uint8_t*>(device[0].p) + device[0].bytes;
+    l.weights.staging       = static_cast<std::uint8_t*>(staging.p);
+    l.weights.staging_bytes = staging.bytes;
+    l.weights.call_tables   = static_cast<const std::uint8_t**>(call_tables.p);
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+        const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+        const auto p  = plan_of(calls[i]);
+        const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+        assignments += static_cast<double>(calls[i].t) * c.top_k;
+        if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
+            std::cerr << c.label << " staged T=" << calls[i].t << (calls[i].w4a8 ? " W4A8" : "")
+                      << ": bytes differ from the banks'\n";
+            ++failures;
+        }
+    }
     std::vector<float> counted(experts);
     check(cudaMemcpy(counted.data(), usage.p, usage.bytes, cudaMemcpyDeviceToHost), "usage back");
     const double total = std::accumulate(counted.begin(), counted.end(), 0.0);
@@ -2068,7 +2089,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
     }
     for (void* h : pinned) cudaFreeHost(h);
     if (failures == 0) {
-        std::cout << c.label << ": relocated experts (device and mapped host) equal the banks at "
+        std::cout << c.label << ": relocated and staged experts (device and mapped host) equal the banks at "
                   << calls.size() << " calls\n";
     }
     return failures;

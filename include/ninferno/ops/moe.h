@@ -127,6 +127,18 @@ struct MoeWeights {
     /// floats to which every call adds each expert's count of (token, expert) assignments. The
     /// caller owns, reads and decays it; it has no effect on the result.
     float* expert_usage = nullptr;
+    /// Miss staging (optional, with the relocation tables). A call of at most 64 (token, expert)
+    /// assignments first copies the planes of each routed expert whose code-plane entry lies
+    /// outside [held_begin, held_end) (the cache's VRAM) into a slot of `staging` at a copy
+    /// kernel's full PCIe rate, writes the call's own tables into `call_tables` (6E entries: 3E
+    /// gate/up, 3E down) and runs the expert stages on those. `staging` holds at least as many
+    /// slots of moe_expert_slot_bytes(gate_up, down, E) as the call has assignments, or the call
+    /// reads the experts in place. All are device memory the caller owns; the result is the same.
+    const std::uint8_t* held_begin = nullptr;
+    const std::uint8_t* held_end   = nullptr;
+    std::uint8_t* staging          = nullptr;
+    std::size_t staging_bytes      = 0;
+    const std::uint8_t** call_tables = nullptr;
 };
 
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,
@@ -135,6 +147,12 @@ struct MoeWeights {
 /// its bytes there. Throws for a layout whose rows are not row-major planes (or with divisors).
 [[nodiscard]] std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank,
                                                                 std::int32_t experts);
+/// One staged or cached expert's bytes: its six planes (gate/up's then down's, from
+/// moe_expert_plane_bytes), each from a 256-byte boundary. `at`, when given, gets each plane's
+/// offset.
+[[nodiscard]] std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down,
+                                                std::int32_t experts,
+                                                std::array<std::size_t, 6>* at = nullptr);
 /// A MoE pair's policy from its two projections' (the routed banks, or the shared expert's gate/up
 /// and down): A16Only unless both allow A8; then AllowA4 where either allows A4, else AllowA8.
 /// Where the build has W4A4 kernels (sm_120a) an AllowA4 pair's NVFP4 projections stay A16 at every

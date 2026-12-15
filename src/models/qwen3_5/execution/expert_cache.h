@@ -97,6 +97,7 @@ private:
     DeviceBuffer arena_;
     DeviceBuffer tables_; // per layer: 3E gate/up then 3E down pointers (plane-major)
     DeviceBuffer usage_;  // per layer: E floats
+    DeviceBuffer staging_, call_tables_; // the misses' staging (ops::MoeWeights::staging)
     std::size_t table_entries_ = 0;
     // Two pinned mirrors of the tables, alternated: one may still be in a copy to the device.
     const std::uint8_t** mirror_[2] = {nullptr, nullptr};

@@ -1730,6 +1730,40 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         launch_select(select, stream);
         launch_plan(plan, stream);
     }
+    // The expert offload's miss staging (moe_stage.cu): a short call's missed experts into VRAM.
+    const std::uint8_t* const* gate_up_table = w.gate_up_experts;
+    const std::uint8_t* const* down_table    = w.down_experts;
+    if (w.gate_up_experts != nullptr && w.staging != nullptr && w.call_tables != nullptr &&
+        a <= kStageMaxAssignments) {
+        StageArgs s;
+        std::array<std::size_t, 6> at{};
+        s.slot_bytes = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
+        const auto gp = moe_expert_plane_bytes(w.gate_up, g.experts);
+        const auto dp = moe_expert_plane_bytes(w.down, g.experts);
+        bool whole    = true;
+        for (std::size_t q = 0; q < 6; ++q) {
+            const std::size_t b = q < 3 ? gp[q] : dp[q - 3];
+            whole               = whole && b % 16 == 0;
+            s.at[q]             = at[q];
+            s.chunks[q]         = static_cast<std::int64_t>(b / 16);
+            s.chunks_per_expert += s.chunks[q];
+        }
+        if (whole && w.staging_bytes >= static_cast<std::size_t>(a) * s.slot_bytes) {
+            s.ids         = static_cast<const int*>(ws.ids.data);
+            s.assignments = a;
+            s.experts     = g.experts;
+            s.tables[0]   = w.gate_up_experts;
+            s.tables[1]   = w.down_experts;
+            s.out[0]      = w.call_tables;
+            s.out[1]      = w.call_tables + 3 * static_cast<std::size_t>(g.experts);
+            s.arena_begin = w.held_begin;
+            s.arena_end   = w.held_end;
+            s.staging     = w.staging;
+            launch_stage(s, 80, stream);
+            gate_up_table = s.out[0];
+            down_table    = s.out[1];
+        }
+    }
     run_shared_late();
     GemmArgs grouped;
     grouped.job_expert   = static_cast<const int*>(ws.job_expert.data);
@@ -1752,7 +1786,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     {
         GemmArgs args     = grouped;
         args.w            = weight_args(w.gate_up);
-        args.expert_codes      = w.gate_up_experts;
+        args.expert_codes      = gate_up_table;
         args.table_experts     = g.experts;
         args.x                 = gate_up_x;
         args.ldx               = g.input;
@@ -1825,7 +1859,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     {
         GemmArgs args      = grouped;
         args.w             = weight_args(w.down);
-        args.expert_codes  = w.down_experts;
+        args.expert_codes  = down_table;
         args.table_experts = g.experts;
         args.x             = ws.mid.data;
         args.ldx         = g.inter;
@@ -2067,6 +2101,18 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
         }
     }
     throw std::invalid_argument("moe_expert_plane_bytes: not a ggml or BF16 bank");
+}
+
+std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down,
+                                  std::int32_t experts, std::array<std::size_t, 6>* at) {
+    const auto g = moe_expert_plane_bytes(gate_up, experts);
+    const auto d = moe_expert_plane_bytes(down, experts);
+    std::size_t total = 0;
+    for (std::size_t q = 0; q < 6; ++q) {
+        if (at != nullptr) (*at)[q] = total;
+        total += ((q < 3 ? g[q] : d[q - 3]) + 255) & ~std::size_t(255);
+    }
+    return total;
 }
 
 LinearPolicy moe_policy(LinearPolicy gate_up, LinearPolicy down) {

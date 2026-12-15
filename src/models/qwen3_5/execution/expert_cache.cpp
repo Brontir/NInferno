@@ -108,13 +108,29 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     }
     std::memcpy(mirror_[1], mirror_[0], table_entries_ * sizeof(void*));
     CUDA_CHECK(cudaMemcpy(tables_.p, mirror_[0], tables_.bytes, cudaMemcpyHostToDevice));
-    // Attach: tables and counters, per layer.
+    // The misses' staging (ops::MoeWeights::staging): 64 slots of the largest expert, and the
+    // call's tables for the most experts a layer has; shared by the layers, whose calls run one
+    // after another on the stream.
+    std::size_t largest = 0;
+    int widest          = 0;
+    for (const auto& l : layers_) {
+        largest = std::max(largest, l.slot);
+        widest  = std::max(widest, l.experts);
+    }
+    staging_     = DeviceBuffer(64 * largest);
+    call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
+    // Attach: tables, counters and staging, per layer.
     std::size_t counters = 0;
     for (auto& l : layers_) {
         auto* table                = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
         l.weights->gate_up_experts = table;
         l.weights->down_experts    = table + 3 * static_cast<std::size_t>(l.experts);
         l.weights->expert_usage    = static_cast<float*>(usage_.p) + counters;
+        l.weights->held_begin      = static_cast<const std::uint8_t*>(arena_.p);
+        l.weights->held_end        = static_cast<const std::uint8_t*>(arena_.p) + slot_bytes_;
+        l.weights->staging         = static_cast<std::uint8_t*>(staging_.p);
+        l.weights->staging_bytes   = staging_.bytes;
+        l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
         counters += static_cast<std::size_t>(l.experts);
     }
 }

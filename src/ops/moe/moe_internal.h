@@ -714,6 +714,24 @@ NINFERNO_MOE_FRAG_FORMATS(NINFERNO_MOE_DECLARE)
 #undef NINFERNO_MOE_DECLARE
 
 // Routing kernels (moe_route.cu).
+// The expert offload's miss staging (moe_stage.cu, MoeWeights::staging).
+inline constexpr int kStageMaxAssignments = 64;
+struct StageArgs {
+    const int* ids    = nullptr; // [assignments]
+    int assignments   = 0;
+    int experts       = 0;
+    const std::uint8_t* const* tables[2] = {}; // gate/up, down: 3E entries each (plane-major)
+    const std::uint8_t** out[2]          = {}; // the call's tables, same layout
+    const std::uint8_t* arena_begin      = nullptr; // an entry inside is held in VRAM
+    const std::uint8_t* arena_end        = nullptr;
+    std::uint8_t* staging                = nullptr;
+    std::size_t slot_bytes               = 0;
+    std::size_t at[6]                    = {}; // each plane's offset in a slot
+    std::int64_t chunks[6]               = {}; // each plane's 16-byte chunks an expert
+    std::int64_t chunks_per_expert       = 0;
+};
+void launch_stage(const StageArgs& args, int sms, cudaStream_t stream);
+
 void launch_select(const SelectArgs& args, cudaStream_t stream);
 
 void launch_plan(const PlanArgs& args, cudaStream_t stream);
