@@ -1,5 +1,5 @@
 // The expert offload's miss staging (MoeWeights::staging): before the expert stages of a call of
-// at most kStageMaxAssignments assignments, every routed expert whose table entry lies outside the
+// any width, every routed expert whose table entry lies outside the
 // VRAM arena [arena_begin, arena_end) has its planes copied into a staging slot, at a copy
 // kernel's full PCIe rate (the expert kernels reading mapped host memory in place reach about
 // two thirds of it: RTX 3090, Qwen4 IQ3_XXS, 14 against 22 GB/s). The call's own tables then
@@ -27,8 +27,8 @@ constexpr int kStageThreads = 256;
 struct StagePlan {
     int count;
     int pad[3];
-    const std::uint8_t* src[kStageMaxAssignments][6];
-    std::uint8_t* dst[kStageMaxAssignments];
+    const std::uint8_t* src[kStageMaxExperts][6];
+    std::uint8_t* dst[kStageMaxExperts];
 };
 
 static_assert(sizeof(StagePlan) <= kStagePlanBytes);
@@ -45,9 +45,11 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
 // slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
 // and the copy plan.
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
-    __shared__ int s_expert[kStageMaxAssignments]; // distinct routed experts, first-seen order
-    __shared__ int s_miss[kStageMaxAssignments];   // copy index; -1 held; -2 the CPU's; -3 in place
-    __shared__ std::uint8_t* s_dst[kStageMaxAssignments];
+    __shared__ int s_expert[kStageMaxExperts]; // distinct routed experts, first-seen order
+    __shared__ int s_miss[kStageMaxExperts];   // copy index; -1 held; -2 the CPU's; -3 in place
+    __shared__ std::uint8_t* s_dst[kStageMaxExperts];
+    __shared__ int rows[kStageMaxExperts];  // a distinct expert's assignments
+    __shared__ int order[kStageMaxExperts]; // the misses, most assignments first
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
     __shared__ int s_count, s_misses, s_cpu_entries;
     const int tid = static_cast<int>(threadIdx.x);
@@ -56,7 +58,6 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     __syncthreads();
     if (tid == 0) {
         int n = 0, missed = 0;
-        int rows[kStageMaxAssignments];
         for (int i = 0; i < a.assignments; ++i) {
             const int e = a.ids[i];
             if (s_pos[e] >= 0) {
@@ -75,7 +76,6 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
         // The PCIe share of the misses, those with the most tokens first (Basalt's bus_by_rows);
         // the rest the CPU's when there is a pool, as many assignments as its mailbox takes.
-        int order[kStageMaxAssignments];
         int k = 0;
         for (int j = 0; j < n; ++j) {
             if (s_miss[j] != -4) continue;
@@ -110,7 +110,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             if (s_miss[j] != -4) continue;
             const int e = s_expert[j];
             int victim  = -1;
-            if (c.slots > 0) {
+            if (c.slots > 0 && a.assignments <= kStageAdmitAssignments) {
                 int hand = *c.hand;
                 for (int tries = 0; tries < 2 * c.slots + 1; ++tries) {
                     const int sl = hand;
@@ -279,9 +279,6 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
 } // namespace
 
 void launch_stage(const StageArgs& args, int sms, cudaStream_t stream) {
-    if (args.assignments > kStageMaxAssignments) {
-        throw std::invalid_argument("moe: miss staging covers at most 64 assignments");
-    }
     // Enough CTAs to keep the PCIe reads in flight (a copy kernel of 2 CTAs an SM reached the
     // link's rate on an RTX 3090 and 5090).
     const unsigned grid = static_cast<unsigned>(sms > 0 ? 2 * sms : 128);

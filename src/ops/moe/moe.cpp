@@ -1736,7 +1736,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const std::uint8_t* const* gate_up_table = w.gate_up_experts;
     const std::uint8_t* const* down_table    = w.down_experts;
     if (w.gate_up_experts != nullptr && w.staging != nullptr && w.call_tables != nullptr &&
-        w.stage_plan != nullptr && a <= kStageMaxAssignments) {
+        w.stage_plan != nullptr) {
         StageArgs s;
         std::array<std::size_t, 6> at{};
         s.slot_bytes  = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);

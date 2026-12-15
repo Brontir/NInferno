@@ -171,7 +171,7 @@ struct MoeWeights {
     unsigned long long* stage_stats = nullptr;
     /// The device-side cache (optional, with staging): misses are admitted into it.
     const MoeDeviceCache* device_cache = nullptr;
-    /// Device scratch the staging's two kernels hand the copies over in (16 KiB).
+    /// Device scratch the staging's two kernels hand the copies over in (64 KiB).
     void* stage_plan = nullptr;
 };
 
