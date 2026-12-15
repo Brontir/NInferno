@@ -118,6 +118,9 @@ struct DFlashDecodeIngress {
     std::array<std::int32_t, kMaximumConcurrency> state_source_slots{};
     std::array<std::int32_t, kMaximumConcurrency> state_destination_slots{};
     std::array<ops::SamplingConfig, kMaximumConcurrency> sampling{};
+    // Diagnostic: the size feat/dflash-copies adds, unused.
+    std::array<std::int32_t, kMaximumConcurrency> pad_extents{};
+    std::array<TokenId, kMaximumConcurrency * kDFlashDecodeMaximumDrafts> pad_tokens{};
     // Stamped on the round's drafts when they reach the host (DFlashDecodeEgress::drafts).
     std::uint32_t round_epoch = 0;
 };
