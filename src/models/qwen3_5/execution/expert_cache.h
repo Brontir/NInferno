@@ -96,7 +96,7 @@ private:
     // Two pinned mirrors of the tables, alternated: one may still be in a copy to the device.
     const std::uint8_t** mirror_[2] = {nullptr, nullptr};
     cudaEvent_t mirror_sent_[2]     = {nullptr, nullptr};
-    int mirror_                     = 0;
+    int current_                    = 0; // the mirror the next change goes to
     float* usage_snapshot_          = nullptr; // pinned
     cudaEvent_t snapshot_ready_     = nullptr;
     bool snapshot_pending_          = false;

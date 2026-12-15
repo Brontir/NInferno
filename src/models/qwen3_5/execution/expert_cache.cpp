@@ -166,20 +166,20 @@ void ExpertCache::write_entry(int layer, int expert) {
         g = l.slot_base + static_cast<std::size_t>(slot) * (l.gate_up + l.down);
         d = g + l.gate_up;
     }
-    mirror_[mirror_][at + e]                                       = g;
-    mirror_[mirror_][at + static_cast<std::size_t>(l.experts) + e] = d;
+    mirror_[current_][at + e]                                       = g;
+    mirror_[current_][at + static_cast<std::size_t>(l.experts) + e] = d;
 }
 
 // Sends the current mirror and switches to the other one, which takes its contents (after its own
 // last copy has finished: the next send would otherwise race it).
 void ExpertCache::publish_tables(cudaStream_t stream) {
-    CUDA_CHECK(cudaMemcpyAsync(tables_.p, mirror_[mirror_], tables_.bytes, cudaMemcpyHostToDevice,
+    CUDA_CHECK(cudaMemcpyAsync(tables_.p, mirror_[current_], tables_.bytes, cudaMemcpyHostToDevice,
                                stream));
-    CUDA_CHECK(cudaEventRecord(mirror_sent_[mirror_], stream));
-    const int next = 1 - mirror_;
+    CUDA_CHECK(cudaEventRecord(mirror_sent_[current_], stream));
+    const int next = 1 - current_;
     CUDA_CHECK(cudaEventSynchronize(mirror_sent_[next])); // sent rounds ago: done in practice
-    std::memcpy(mirror_[next], mirror_[mirror_], table_entries_ * sizeof(void*));
-    mirror_ = next;
+    std::memcpy(mirror_[next], mirror_[current_], table_entries_ * sizeof(void*));
+    current_ = next;
 }
 
 void ExpertCache::between_rounds(cudaStream_t stream) {
