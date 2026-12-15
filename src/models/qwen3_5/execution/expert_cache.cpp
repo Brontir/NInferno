@@ -120,7 +120,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     }
     staging_    = DeviceBuffer(64 * largest);
     stats_      = DeviceBuffer(4 * sizeof(unsigned long long));
-    stage_plan_ = DeviceBuffer(8192);
+    stage_plan_ = DeviceBuffer(16384);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
     std::memset(stats_host_, 0, stats_.bytes);

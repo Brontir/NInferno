@@ -46,54 +46,68 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
 // and the copy plan.
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
     __shared__ int s_expert[kStageMaxAssignments]; // distinct routed experts, first-seen order
-    __shared__ int s_miss[kStageMaxAssignments];   // copy index; -1 held; -2 the CPU's
+    __shared__ int s_miss[kStageMaxAssignments]; // copy index; -1 held; -2 the CPU's; -3 in place
     __shared__ std::uint8_t* s_dst[kStageMaxAssignments];
+    __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
     __shared__ int s_count, s_misses, s_cpu_entries;
     const int tid = static_cast<int>(threadIdx.x);
     auto* plan    = static_cast<StagePlan*>(a.plan);
+    for (int e = tid; e < a.experts; e += blockDim.x) s_pos[e] = -1;
+    __syncthreads();
     if (tid == 0) {
         int n = 0, missed = 0;
         int rows[kStageMaxAssignments];
         for (int i = 0; i < a.assignments; ++i) {
             const int e = a.ids[i];
-            int at      = -1;
-            for (int j = 0; j < n; ++j) at = s_expert[j] == e ? j : at;
-            if (at >= 0) {
-                ++rows[at];
+            if (s_pos[e] >= 0) {
+                ++rows[s_pos[e]];
                 continue;
             }
             const auto* p = a.tables[0][e];
             const bool held =
                 p >= a.arena_begin && p < a.arena_end; // the code plane decides: a slot is whole
+            s_pos[e]    = static_cast<short>(n);
             s_expert[n] = e;
-            s_miss[n]   = held ? -1 : 0;
+            s_miss[n]   = held ? -1 : -4; // -4: missed, not yet placed
             rows[n]     = 1;
             missed += held ? 0 : 1;
             ++n;
         }
         // The PCIe share of the misses, those with the most tokens first (Basalt's bus_by_rows);
-        // the rest the CPU's when there is a pool.
-        const int bus = a.mailbox == nullptr ? missed : (missed * a.pcie_share256) / 256;
-        int m         = 0;
-        for (int k = 0; k < missed; ++k) {
-            int best = -1;
-            for (int j = 0; j < n; ++j) {
-                if (s_miss[j] == 0 && (best < 0 || rows[j] > rows[best])) best = j;
+        // the rest the CPU's when there is a pool, as many assignments as its mailbox takes.
+        int order[kStageMaxAssignments];
+        int k = 0;
+        for (int j = 0; j < n; ++j) {
+            if (s_miss[j] != -4) continue;
+            int at = k++;
+            while (at > 0 && rows[order[at - 1]] < rows[j]) {
+                order[at] = order[at - 1];
+                --at;
             }
-            s_miss[best] = m < bus ? -100 - m++ : -2; // -100 - index while choosing
+            order[at] = j;
         }
-        for (int j = 0; j < n; ++j) s_miss[j] = s_miss[j] <= -100 ? -100 - s_miss[j] : s_miss[j];
-        // Where each copy goes: a staging slot, or (device cache) the slot of the first expert the
-        // clock hand finds unreferenced and not routed by this call; its entries go back to the
-        // bank, the newcomer's to the slot.
+        const int bus = a.mailbox == nullptr ? missed : (missed * a.pcie_share256) / 256;
+        int cpu = 0, cpu_rows = 0;
+        for (int r = bus; r < missed; ++r) {
+            const int j = order[r];
+            if (cpu_rows + rows[j] > host_moe::kMaxEntries) continue;
+            s_miss[j] = -2;
+            cpu_rows += rows[j];
+            ++cpu;
+        }
+        // Where each copy goes: (device cache) the slot of the first expert the clock hand finds
+        // unreferenced and not routed by this call, whose entries go back to the bank and the
+        // newcomer's to the slot; else a staging slot; else nowhere (read in place).
         const MoeDeviceCache& c = a.cache;
         if (c.slots > 0) {
             for (int j = 0; j < n; ++j) {
                 if (s_miss[j] == -1) c.ref[c.slot_of[s_expert[j]]] = 2; // routed now
             }
         }
-        for (int j = 0; j < n; ++j) {
-            if (s_miss[j] < 0) continue;
+        int m = 0, staged = 0;
+        for (int r = 0; r < missed; ++r) {
+            const int j = order[r];
+            if (s_miss[j] != -4) continue;
             const int e = s_expert[j];
             int victim  = -1;
             if (c.slots > 0) {
@@ -112,7 +126,12 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 *c.hand = hand;
             }
             if (victim < 0) {
-                s_dst[j] = a.staging + static_cast<std::size_t>(s_miss[j]) * a.slot_bytes;
+                if (staged >= a.staging_slots) {
+                    s_miss[j] = -3;
+                    continue;
+                }
+                s_dst[j]  = a.staging + static_cast<std::size_t>(staged++) * a.slot_bytes;
+                s_miss[j] = m++;
                 continue;
             }
             const int old      = c.expert_of[victim];
@@ -130,6 +149,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             c.expert_of[victim] = e;
             c.ref[victim]       = 2;
             s_dst[j]            = slot;
+            s_miss[j]           = m++;
         }
         if (c.slots > 0) {
             for (int j = 0; j < n; ++j) {
@@ -142,8 +162,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         if (a.stats != nullptr) {
             a.stats[0] += 1;
             a.stats[1] += static_cast<unsigned long long>(n);
-            a.stats[2] += static_cast<unsigned long long>(m);
-            a.stats[3] += static_cast<unsigned long long>(missed - m);
+            a.stats[2] += static_cast<unsigned long long>(missed - cpu);
+            a.stats[3] += static_cast<unsigned long long>(cpu);
         }
         s_cpu_entries = 0;
         plan->count   = m;
@@ -174,9 +194,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             int entries = 0;
             for (int i = 0; i < a.assignments; ++i) {
                 const int e = a.ids[i];
-                int at      = 0;
-                while (s_expert[at] != e) ++at;
-                if (s_miss[at] != -2) continue;
+                if (s_miss[s_pos[e]] != -2) continue;
                 box->expert[entries] = e;
                 box->token[entries]  = i / a.top_k;
                 box->weight[entries] = a.weights[i];

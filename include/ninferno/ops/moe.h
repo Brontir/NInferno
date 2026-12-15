@@ -143,13 +143,13 @@ struct MoeWeights {
     /// floats to which every call adds each expert's count of (token, expert) assignments. The
     /// caller owns, reads and decays it; it has no effect on the result.
     float* expert_usage = nullptr;
-    /// Miss staging (optional, with the relocation tables). A call of at most 64 (token, expert)
+    /// Miss staging (optional, with the relocation tables). A call of at most 256 (token, expert)
     /// assignments first copies the planes of each routed expert whose code-plane entry lies
     /// outside [held_begin, held_end) (the cache's VRAM) into a slot of `staging` at a copy
     /// kernel's full PCIe rate, writes the call's own tables into `call_tables` (6E entries: 3E
-    /// gate/up, 3E down) and runs the expert stages on those. `staging` holds at least as many
-    /// slots of moe_expert_slot_bytes(gate_up, down, E) as the call has assignments, or the call
-    /// reads the experts in place. All are device memory the caller owns; the result is the same.
+    /// gate/up, 3E down) and runs the expert stages on those. A miss beyond `staging`'s slots of
+    /// moe_expert_slot_bytes(gate_up, down, E) (and the device cache's) is read in place. All are
+    /// device memory the caller owns; the result is the same.
     const std::uint8_t* held_begin   = nullptr;
     const std::uint8_t* held_end     = nullptr;
     std::uint8_t* staging            = nullptr;
@@ -171,7 +171,7 @@ struct MoeWeights {
     unsigned long long* stage_stats = nullptr;
     /// The device-side cache (optional, with staging): misses are admitted into it.
     const MoeDeviceCache* device_cache = nullptr;
-    /// Device scratch the staging's two kernels hand the copies over in (8 KiB).
+    /// Device scratch the staging's two kernels hand the copies over in (16 KiB).
     void* stage_plan = nullptr;
 };
 

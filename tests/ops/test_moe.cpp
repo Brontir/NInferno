@@ -2064,7 +2064,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
         ops::moe_expert_slot_bytes(l.weights.gate_up, l.weights.down, c.experts);
     DeviceBuffer staging(64 * slot_bytes);
     DeviceBuffer call_tables(6 * experts * sizeof(void*));
-    DeviceBuffer stage_plan(8192);
+    DeviceBuffer stage_plan(16384);
     l.weights.held_begin    = static_cast<const std::uint8_t*>(device[0].p);
     l.weights.held_end      = static_cast<const std::uint8_t*>(device[0].p) + device[0].bytes;
     l.weights.staging       = static_cast<std::uint8_t*>(staging.p);

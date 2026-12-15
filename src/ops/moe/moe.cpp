@@ -1750,7 +1750,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.chunks[q]         = static_cast<std::int64_t>(b / 16);
             s.chunks_per_expert += s.chunks[q];
         }
-        if (whole && w.staging_bytes >= static_cast<std::size_t>(a) * s.slot_bytes) {
+        if (whole && w.staging_bytes >= s.slot_bytes && g.experts <= kStageMaxExperts) {
             s.ids         = static_cast<const int*>(ws.ids.data);
             s.assignments = a;
             s.experts     = g.experts;
@@ -1763,6 +1763,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.staging     = w.staging;
             s.stats       = w.stage_stats;
             s.plan        = w.stage_plan;
+            s.staging_slots = static_cast<int>(w.staging_bytes / s.slot_bytes);
             if (w.device_cache != nullptr) s.cache = *w.device_cache;
             if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
                 s.mailbox       = w.cpu_mailbox;
