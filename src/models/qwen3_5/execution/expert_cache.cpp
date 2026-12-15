@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <sstream>
@@ -119,7 +120,10 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     }
     staging_     = DeviceBuffer(64 * largest);
     call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
-    // Attach: tables, counters and staging, per layer.
+    // Attach: tables, counters and staging, per layer (NINFERNO_EXPERT_STAGING=0 leaves the
+    // misses read in place: the A/B of the staging).
+    const char* staging_env = std::getenv("NINFERNO_EXPERT_STAGING");
+    const bool staged       = staging_env == nullptr || staging_env[0] != '0';
     std::size_t counters = 0;
     for (auto& l : layers_) {
         auto* table                = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
@@ -128,7 +132,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->expert_usage    = static_cast<float*>(usage_.p) + counters;
         l.weights->held_begin      = static_cast<const std::uint8_t*>(arena_.p);
         l.weights->held_end        = static_cast<const std::uint8_t*>(arena_.p) + slot_bytes_;
-        l.weights->staging         = static_cast<std::uint8_t*>(staging_.p);
+        l.weights->staging = staged ? static_cast<std::uint8_t*>(staging_.p) : nullptr;
         l.weights->staging_bytes   = staging_.bytes;
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
         counters += static_cast<std::size_t>(l.experts);
