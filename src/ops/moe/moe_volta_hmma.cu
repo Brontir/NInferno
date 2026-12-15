@@ -129,7 +129,10 @@ __global__ __launch_bounds__(kWarps * 32) void moe_volta_hmma_kernel(GemmArgs a)
         count    = min(kNTok, a.job_begin[job] + a.job_count[job] - col0);
         row_base = a.job_expert[job] * a.expert_rows;
         if (a.expert_codes != nullptr) {
-            w.codes  = a.expert_codes[a.job_expert[job]];
+            const int e = a.job_expert[job];
+            w.codes     = a.expert_codes[e];
+            if (w.high != nullptr) w.high = a.expert_codes[a.table_experts + e];
+            if (w.scales != nullptr) w.scales = a.expert_codes[2 * a.table_experts + e];
             row_base = 0;
         }
     }

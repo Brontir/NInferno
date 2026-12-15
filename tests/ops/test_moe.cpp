@@ -1953,51 +1953,51 @@ int check_relocation(const Case& base, std::uint32_t seed,
     c.expert_policy           = ops::LinearPolicy::AllowA8;
     Layer l                   = make_layer(c, seed);
     const std::size_t experts = static_cast<std::size_t>(c.experts);
-    const auto plane_bytes    = [](const Weight& w) {
-        return w.payload_bytes -
-               static_cast<std::size_t>(static_cast<const std::uint8_t*>(w.qdata) -
-                                           static_cast<const std::uint8_t*>(w.payload));
-    };
-    const std::size_t gb = plane_bytes(l.weights.gate_up) / experts;
-    const std::size_t db = plane_bytes(l.weights.down) / experts;
-    if (gb * experts != plane_bytes(l.weights.gate_up) ||
-        db * experts != plane_bytes(l.weights.down)) {
-        std::cerr << c.label << " relocated: a bank's plane is not whole experts\n";
-        return 1;
-    }
+    // Each expert's planes as one blob (code, high, scale, each from a 256-byte boundary) at a
+    // shuffled place, odd experts in mapped host memory; the table's 3E entries per bank point at
+    // the blob's planes.
+    const auto align = [](std::size_t b) { return (b + 255) & ~std::size_t(255); };
     std::vector<std::size_t> place(experts);
     std::iota(place.begin(), place.end(), std::size_t{0});
     std::shuffle(place.begin(), place.end(), std::mt19937(seed));
-    DeviceBuffer device_g(gb * experts), device_d(db * experts);
-    void* host_g = nullptr;
-    void* host_d = nullptr;
-    check(cudaHostAlloc(&host_g, gb * experts, cudaHostAllocMapped), "pinned gate/up");
-    check(cudaHostAlloc(&host_d, db * experts, cudaHostAllocMapped), "pinned down");
-    void* mapped_g = nullptr;
-    void* mapped_d = nullptr;
-    check(cudaHostGetDevicePointer(&mapped_g, host_g, 0), "mapped gate/up");
-    check(cudaHostGetDevicePointer(&mapped_d, host_d, 0), "mapped down");
-    std::vector<const std::uint8_t*> table_g(experts), table_d(experts);
-    const auto* bank_g = static_cast<const std::uint8_t*>(l.weights.gate_up.qdata);
-    const auto* bank_d = static_cast<const std::uint8_t*>(l.weights.down.qdata);
-    for (std::size_t e = 0; e < experts; ++e) {
-        const bool host = (e & 1U) != 0U;
-        auto* dg =
-            host ? static_cast<std::uint8_t*>(host_g) : static_cast<std::uint8_t*>(device_g.p);
-        auto* dd =
-            host ? static_cast<std::uint8_t*>(host_d) : static_cast<std::uint8_t*>(device_d.p);
-        const auto* tg = host ? static_cast<const std::uint8_t*>(mapped_g) : dg;
-        const auto* td = host ? static_cast<const std::uint8_t*>(mapped_d) : dd;
-        check(cudaMemcpy(dg + place[e] * gb, bank_g + e * gb, gb, cudaMemcpyDefault),
-              "copy gate/up");
-        check(cudaMemcpy(dd + place[e] * db, bank_d + e * db, db, cudaMemcpyDefault), "copy down");
-        table_g[e] = tg + place[e] * gb;
-        table_d[e] = td + place[e] * db;
+    std::vector<void*> pinned;
+    std::vector<DeviceBuffer> device;
+    std::vector<std::vector<const std::uint8_t*>> table;
+    for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+        const auto plane = ops::moe_expert_plane_bytes(*bank, c.experts);
+        const std::size_t blob = align(plane[0]) + align(plane[1]) + plane[2];
+        const std::uint8_t* base[3] = {static_cast<const std::uint8_t*>(bank->qdata),
+                                       static_cast<const std::uint8_t*>(bank->qhigh),
+                                       static_cast<const std::uint8_t*>(bank->scales)};
+        const std::size_t at[3] = {0, align(plane[0]), align(plane[0]) + align(plane[1])};
+        device.emplace_back(blob * experts);
+        void* host = nullptr;
+        check(cudaHostAlloc(&host, blob * experts, cudaHostAllocMapped), "pinned bank");
+        pinned.push_back(host);
+        void* mapped = nullptr;
+        check(cudaHostGetDevicePointer(&mapped, host, 0), "mapped bank");
+        std::vector<const std::uint8_t*> t(3 * experts, nullptr);
+        for (std::size_t e = 0; e < experts; ++e) {
+            const bool on_host = (e & 1U) != 0U;
+            auto* dst = (on_host ? static_cast<std::uint8_t*>(host)
+                                 : static_cast<std::uint8_t*>(device.back().p)) +
+                        place[e] * blob;
+            const auto* seen = (on_host ? static_cast<const std::uint8_t*>(mapped)
+                                        : static_cast<const std::uint8_t*>(device.back().p)) +
+                               place[e] * blob;
+            for (int q = 0; q < 3; ++q) {
+                if (plane[q] == 0) continue;
+                check(cudaMemcpy(dst + at[q], base[q] + e * plane[q], plane[q], cudaMemcpyDefault),
+                      "copy plane");
+                t[static_cast<std::size_t>(q) * experts + e] = seen + at[q];
+            }
+        }
+        table.push_back(std::move(t));
     }
-    DeviceBuffer tables(2 * experts * sizeof(void*));
-    tables.copy_from_host(table_g.data(), experts * sizeof(void*));
-    check(cudaMemcpy(static_cast<char*>(tables.p) + experts * sizeof(void*), table_d.data(),
-                     experts * sizeof(void*), cudaMemcpyHostToDevice),
+    DeviceBuffer tables(6 * experts * sizeof(void*));
+    tables.copy_from_host(table[0].data(), 3 * experts * sizeof(void*));
+    check(cudaMemcpy(static_cast<char*>(tables.p) + 3 * experts * sizeof(void*), table[1].data(),
+                     3 * experts * sizeof(void*), cudaMemcpyHostToDevice),
           "tables");
     const std::int32_t wide = widths.back();
     const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 41, -1.0, 1.0);
@@ -2029,11 +2029,18 @@ int check_relocation(const Case& base, std::uint32_t seed,
         reference.push_back(run_op(c, l, x, 0, call.t, residual, &p));
     }
     // The banks no longer hold the experts: a stage that reads them shows.
-    check(cudaMemset(const_cast<std::uint8_t*>(bank_g), 0, gb * experts), "zero gate/up");
-    check(cudaMemset(const_cast<std::uint8_t*>(bank_d), 0, db * experts), "zero down");
+    for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+        const auto plane = ops::moe_expert_plane_bytes(*bank, c.experts);
+        const void* base[3] = {bank->qdata, bank->qhigh, bank->scales};
+        for (int q = 0; q < 3; ++q) {
+            if (plane[q] != 0) {
+                check(cudaMemset(const_cast<void*>(base[q]), 0, plane[q] * experts), "zero plane");
+            }
+        }
+    }
     l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(tables.p);
     l.weights.down_experts    = reinterpret_cast<const std::uint8_t* const*>(
-        static_cast<const char*>(tables.p) + experts * sizeof(void*));
+        static_cast<const char*>(tables.p) + 3 * experts * sizeof(void*));
     // The routing counters (MoeWeights::expert_usage) add each call's T x top-k assignments.
     DeviceBuffer usage(experts * sizeof(float));
     check(cudaMemset(usage.p, 0, usage.bytes), "usage");
@@ -2059,8 +2066,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
                   << assignments << " assignments\n";
         ++failures;
     }
-    cudaFreeHost(host_g);
-    cudaFreeHost(host_d);
+    for (void* h : pinned) cudaFreeHost(h);
     if (failures == 0) {
         std::cout << c.label << ": relocated experts (device and mapped host) equal the banks at "
                   << calls.size() << " calls\n";

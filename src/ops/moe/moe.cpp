@@ -5,6 +5,7 @@
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
 #include "core/measured_boards.h"
+#include "core/format_facts.h"
 #include "core/ggml_frag.h"
 #include "core/layout.h"
 #include "core/moe_w4a8_blocks.h"
@@ -487,11 +488,9 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
     return w;
 }
 
-// A bank whose experts can be relocated (MoeWeights::gate_up_experts / down_experts): one plane,
-// so that an expert's rows are one run of bytes at its base (the ggml codecs and BF16).
-bool relocatable_bank(const Weight& w) {
-    return w.qhigh == nullptr && w.scales == nullptr && w.weight_divisors == nullptr;
-}
+// A bank whose experts can be relocated (MoeWeights::gate_up_experts / down_experts): row-major
+// planes whose rows are intrinsic, without per-source divisors (not NVFP4).
+bool relocatable_bank(const Weight& w) { return w.weight_divisors == nullptr; }
 
 generic::GemmArgs weight_args(const Weight& w) {
     // The generic path's own argument builder, over a one-token dummy call: only the weight
@@ -1754,6 +1753,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         GemmArgs args     = grouped;
         args.w            = weight_args(w.gate_up);
         args.expert_codes      = w.gate_up_experts;
+        args.table_experts     = g.experts;
         args.x                 = gate_up_x;
         args.ldx               = g.input;
         args.packed_token = static_cast<const int*>(ws.packed_token.data);
@@ -1825,7 +1825,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     {
         GemmArgs args     = grouped;
         args.w            = weight_args(w.down);
-        args.expert_codes = w.down_experts;
+        args.expert_codes  = w.down_experts;
+        args.table_experts = g.experts;
         args.x            = ws.mid.data;
         args.ldx         = g.inter;
         args.rows        = g.hidden;
@@ -1922,7 +1923,7 @@ void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
     if (w.gate_up_experts != nullptr &&
         (!relocatable_bank(w.gate_up) || !relocatable_bank(w.down))) {
         throw std::invalid_argument(
-            "moe: expert relocation needs single-plane banks (ggml codecs or BF16)");
+            "moe: expert relocation needs banks without divisors (not NVFP4)");
     }
     run(x, w, c, epilogue, out, workspace, stream, p, router_input);
 }
@@ -2037,6 +2038,35 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());
     detail::moe::record_plan(w, c, t, prefill_routes_active());
     detail::moe::moe_with_plan(x, w, c, epilogue, out, workspace, stream, plan, router_input);
+}
+
+std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32_t experts) {
+    if (experts <= 0 || bank.n % experts != 0) {
+        throw std::invalid_argument("moe_expert_plane_bytes: the bank is not whole experts");
+    }
+    if (bank.weight_divisors != nullptr) {
+        throw std::invalid_argument("moe_expert_plane_bytes: a bank with divisors (NVFP4)");
+    }
+    const auto rows = static_cast<std::size_t>(bank.n / experts);
+    const auto k    = static_cast<std::size_t>(bank.padded_shape[1] > 0 ? bank.padded_shape[1]
+                                                                         : bank.k);
+    if (bank.qtype == QType::BF16 && bank.qhigh == nullptr && bank.scales == nullptr) {
+        return {rows * k * 2, 0, 0};
+    }
+    if (is_ggml_block(bank.qtype)) {
+        const auto blocks = k / ggml_block_values(bank.qtype);
+        if (bank.layout == QuantLayout::GgmlBlocks ||
+            (bank.layout == QuantLayout::GgmlFrag && bank.qhigh == nullptr &&
+             bank.scales == nullptr)) {
+            return {rows * blocks * ggml_block_bytes(bank.qtype), 0, 0};
+        }
+        if (bank.layout == QuantLayout::GgmlPlanes || bank.layout == QuantLayout::GgmlFrag) {
+            const auto p = ggml_plane_bytes(bank.qtype);
+            return {rows * blocks * p.code, bank.qhigh != nullptr ? rows * blocks * p.high : 0,
+                    bank.scales != nullptr ? rows * blocks * p.scale : 0};
+        }
+    }
+    throw std::invalid_argument("moe_expert_plane_bytes: not a ggml or BF16 bank");
 }
 
 LinearPolicy moe_policy(LinearPolicy gate_up, LinearPolicy down) {

@@ -1,30 +1,15 @@
 #include "models/qwen3_5/execution/expert_cache.h"
 
-#include "core/format_facts.h"
-
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
 namespace ninferno::models::qwen3_5::execution {
 namespace {
-
-// One row's bytes of a single-plane bank (ggml blocks or BF16), K padded as stored.
-std::size_t row_bytes(const Weight& w) {
-    const auto k = static_cast<std::size_t>(w.padded_shape[1] > 0 ? w.padded_shape[1] : w.k);
-    if (w.qtype == QType::BF16) { return k * 2; }
-    if (is_ggml_block(w.qtype) && ggml_block_bytes(w.qtype) != 0) {
-        return k / ggml_block_values(w.qtype) * ggml_block_bytes(w.qtype);
-    }
-    throw std::invalid_argument("expert cache: a bank format without a fixed row size");
-}
-
-bool single_plane(const Weight& w) {
-    return w.qhigh == nullptr && w.scales == nullptr && w.weight_divisors == nullptr;
-}
 
 bool host_memory(const void* p) {
     cudaPointerAttributes a{};
@@ -35,18 +20,15 @@ bool host_memory(const void* p) {
     return a.type == cudaMemoryTypeHost;
 }
 
+std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
+
 } // namespace
 
 ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes,
                          ExpertCacheRule rule)
     : rule_(rule) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
-    std::size_t per_expert_max = 0;
     for (auto* w : layers) {
-        if (!single_plane(w->gate_up) || !single_plane(w->down)) {
-            throw std::invalid_argument(
-                "expert cache: the expert banks are not single-plane (ggml codecs or BF16)");
-        }
         if (!host_memory(w->gate_up.qdata) || !host_memory(w->down.qdata)) {
             throw std::invalid_argument("expert cache: the expert banks are not in mapped host "
                                         "memory");
@@ -54,18 +36,25 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         Layer l;
         l.weights = w;
         l.experts = w->router.n;
-        if (l.experts <= 0 || w->gate_up.n % l.experts != 0 || w->down.n % l.experts != 0) {
-            throw std::invalid_argument("expert cache: a bank is not whole experts");
+        // Throws for a bank that does not relocate.
+        const auto g = ops::moe_expert_plane_bytes(w->gate_up, l.experts);
+        const auto d = ops::moe_expert_plane_bytes(w->down, l.experts);
+        const void* bases[6] = {w->gate_up.qdata, w->gate_up.qhigh, w->gate_up.scales,
+                                w->down.qdata,    w->down.qhigh,    w->down.scales};
+        std::size_t at       = 0;
+        for (int q = 0; q < 6; ++q) {
+            l.plane[q] = q < 3 ? g[static_cast<std::size_t>(q)]
+                               : d[static_cast<std::size_t>(q - 3)];
+            l.bank[q]  = static_cast<const std::uint8_t*>(bases[q]);
+            l.at[q]    = at;
+            at += aligned(l.plane[q]);
         }
-        l.gate_up      = static_cast<std::size_t>(w->gate_up.n / l.experts) * row_bytes(w->gate_up);
-        l.down         = static_cast<std::size_t>(w->down.n / l.experts) * row_bytes(w->down);
-        l.bank_gate_up = static_cast<const std::uint8_t*>(w->gate_up.qdata);
-        l.bank_down    = static_cast<const std::uint8_t*>(w->down.qdata);
+        l.slot     = at;
+        l.table_at = table_entries_;
         l.slot_of.assign(static_cast<std::size_t>(l.experts), -1);
         l.heat.assign(static_cast<std::size_t>(l.experts), 0.0);
-        per_expert_max = std::max(per_expert_max, l.gate_up + l.down);
         expert_count_ += static_cast<std::size_t>(l.experts);
-        table_entries_ += 2 * static_cast<std::size_t>(l.experts);
+        table_entries_ += 6 * static_cast<std::size_t>(l.experts);
         layers_.push_back(std::move(l));
     }
     // Slots: the bytes split evenly over the layers, whole experts (a slot keeps its layer's
@@ -74,12 +63,12 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     std::size_t arena           = 0;
     std::vector<std::size_t> offset(layers_.size());
     for (std::size_t i = 0; i < layers_.size(); ++i) {
-        auto& l        = layers_[i];
-        const auto one = l.gate_up + l.down;
-        const auto n = std::min<std::size_t>(per_layer / one, static_cast<std::size_t>(l.experts));
+        auto& l = layers_[i];
+        const auto n =
+            std::min<std::size_t>(per_layer / l.slot, static_cast<std::size_t>(l.experts));
         l.expert_of.assign(n, -1);
         offset[i] = arena;
-        arena += n * one;
+        arena += n * l.slot;
         slot_count_ += n;
     }
     slot_bytes_ = arena;
@@ -93,11 +82,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     for (auto& m : mirror_) {
         CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&m), table_entries_ * sizeof(void*)));
     }
-    for (auto& e : mirror_sent_) {
-        CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
-    }
-    CUDA_CHECK(
-        cudaMallocHost(reinterpret_cast<void**>(&usage_snapshot_), expert_count_ * sizeof(float)));
+    for (auto& e : mirror_sent_) { CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming)); }
+    CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&usage_snapshot_),
+                              expert_count_ * sizeof(float)));
     CUDA_CHECK(cudaEventCreateWithFlags(&snapshot_ready_, cudaEventDisableTiming));
     CUDA_CHECK(cudaEventCreateWithFlags(&evictions_sent_, cudaEventDisableTiming));
     CUDA_CHECK(cudaEventCreateWithFlags(&copies_landed_, cudaEventDisableTiming));
@@ -105,18 +92,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
 
     // The first fill: experts 0.. of each layer (no profile yet; the adaptive rule moves the
     // cache to what the conversation routes within its first rounds).
-    for (std::size_t i = 0; i < layers_.size(); ++i) {
-        auto& l = layers_[i];
+    for (auto& l : layers_) {
         for (std::size_t s = 0; s < l.expert_of.size(); ++s) {
-            const auto e = static_cast<int>(s);
-            auto* slot   = l.slot_base + s * (l.gate_up + l.down);
-            CUDA_CHECK(cudaMemcpy(slot, l.bank_gate_up + static_cast<std::size_t>(e) * l.gate_up,
-                                  l.gate_up, cudaMemcpyDefault));
-            CUDA_CHECK(cudaMemcpy(slot + l.gate_up,
-                                  l.bank_down + static_cast<std::size_t>(e) * l.down, l.down,
-                                  cudaMemcpyDefault));
-            l.expert_of[s]                         = e;
-            l.slot_of[static_cast<std::size_t>(e)] = static_cast<int>(s);
+            fill_slot(l, static_cast<int>(s), static_cast<int>(s), nullptr);
+            l.expert_of[s] = static_cast<int>(s);
+            l.slot_of[s]   = static_cast<int>(s);
         }
     }
     for (int i = 0; i < static_cast<int>(layers_.size()); ++i) {
@@ -127,13 +107,12 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     std::memcpy(mirror_[1], mirror_[0], table_entries_ * sizeof(void*));
     CUDA_CHECK(cudaMemcpy(tables_.p, mirror_[0], tables_.bytes, cudaMemcpyHostToDevice));
     // Attach: tables and counters, per layer.
-    std::size_t at = 0, counters = 0;
+    std::size_t counters = 0;
     for (auto& l : layers_) {
-        auto* table                = static_cast<const std::uint8_t**>(tables_.p) + at;
+        auto* table = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
         l.weights->gate_up_experts = table;
-        l.weights->down_experts    = table + l.experts;
+        l.weights->down_experts    = table + 3 * static_cast<std::size_t>(l.experts);
         l.weights->expert_usage    = static_cast<float*>(usage_.p) + counters;
-        at += 2 * static_cast<std::size_t>(l.experts);
         counters += static_cast<std::size_t>(l.experts);
     }
 }
@@ -153,21 +132,38 @@ ExpertCache::~ExpertCache() {
     if (usage_snapshot_ != nullptr) { (void)cudaFreeHost(usage_snapshot_); }
 }
 
-// Expert e's two entries in the current mirror: its slot when it is held, the bank otherwise.
+// Expert e's six entries in the current mirror: its slot's planes when it is held, the bank's
+// otherwise (a plane the bank lacks stays null).
 void ExpertCache::write_entry(int layer, int expert) {
-    std::size_t at = 0;
-    for (int i = 0; i < layer; ++i) { at += 2 * static_cast<std::size_t>(layers_[i].experts); }
     const auto& l  = layers_[static_cast<std::size_t>(layer)];
     const auto e   = static_cast<std::size_t>(expert);
+    const auto E   = static_cast<std::size_t>(l.experts);
     const int slot = l.slot_of[e];
-    const auto* g  = l.bank_gate_up + e * l.gate_up;
-    const auto* d  = l.bank_down + e * l.down;
-    if (slot >= 0) {
-        g = l.slot_base + static_cast<std::size_t>(slot) * (l.gate_up + l.down);
-        d = g + l.gate_up;
+    for (int q = 0; q < 6; ++q) {
+        const std::uint8_t* p = nullptr;
+        if (l.plane[q] != 0) {
+            p = slot >= 0 ? l.slot_base + static_cast<std::size_t>(slot) * l.slot + l.at[q]
+                          : l.bank[q] + e * l.plane[q];
+        }
+        mirror_[current_][l.table_at + static_cast<std::size_t>(q) * E + e] = p;
     }
-    mirror_[current_][at + e]                                       = g;
-    mirror_[current_][at + static_cast<std::size_t>(l.experts) + e] = d;
+}
+
+// Copies expert e's planes from the mapped bank into slot `slot` (on `stream`, or synchronously
+// when it is null).
+void ExpertCache::fill_slot(const Layer& l, int expert, int slot, cudaStream_t stream) {
+    auto* dst    = l.slot_base + static_cast<std::size_t>(slot) * l.slot;
+    const auto e = static_cast<std::size_t>(expert);
+    for (int q = 0; q < 6; ++q) {
+        if (l.plane[q] == 0) { continue; }
+        if (stream != nullptr) {
+            CUDA_CHECK(cudaMemcpyAsync(dst + l.at[q], l.bank[q] + e * l.plane[q], l.plane[q],
+                                       cudaMemcpyDefault, stream));
+        } else {
+            CUDA_CHECK(cudaMemcpy(dst + l.at[q], l.bank[q] + e * l.plane[q], l.plane[q],
+                                  cudaMemcpyDefault));
+        }
+    }
 }
 
 // Sends the current mirror and switches to the other one, which takes its contents (after its own
@@ -188,7 +184,7 @@ void ExpertCache::between_rounds(cudaStream_t stream) {
     // Land the swaps whose copies have finished: their entries now point at the slots.
     if (!pending_.empty() && cudaEventQuery(copies_landed_) == cudaSuccess) {
         for (const auto& p : pending_) {
-            auto& l = layers_[static_cast<std::size_t>(p.layer)];
+            auto& l                                       = layers_[static_cast<std::size_t>(p.layer)];
             l.slot_of[static_cast<std::size_t>(p.expert)] = p.slot;
             l.expert_of[static_cast<std::size_t>(p.slot)] = p.expert;
             write_entry(p.layer, p.expert);
@@ -202,7 +198,7 @@ void ExpertCache::between_rounds(cudaStream_t stream) {
 }
 
 void ExpertCache::adapt(cudaStream_t stream) {
-    // The counters of the rounds since the last snapshot, when that snapshot has landed.
+    // The counters of the rounds since the last snapshot, once that snapshot has landed.
     if (snapshot_pending_) {
         if (cudaEventQuery(snapshot_ready_) != cudaSuccess) { return; }
         snapshot_pending_ = false;
@@ -223,7 +219,6 @@ void ExpertCache::adapt(cudaStream_t stream) {
                 double gain;
                 int layer, in, out;
             };
-
             std::vector<Swap> swaps;
             std::vector<std::pair<double, int>> cand, vict;
             for (int li = 0; li < static_cast<int>(layers_.size()); ++li) {
@@ -271,22 +266,16 @@ void ExpertCache::adapt(cudaStream_t stream) {
                 // after it reads those slots) and after every round already queued.
                 CUDA_CHECK(cudaStreamWaitEvent(copy_stream_, evictions_sent_, 0));
                 for (const auto& p : pending_) {
-                    const auto& l = layers_[static_cast<std::size_t>(p.layer)];
-                    auto* slot =
-                        l.slot_base + static_cast<std::size_t>(p.slot) * (l.gate_up + l.down);
-                    const auto e = static_cast<std::size_t>(p.expert);
-                    CUDA_CHECK(cudaMemcpyAsync(slot, l.bank_gate_up + e * l.gate_up, l.gate_up,
-                                               cudaMemcpyDefault, copy_stream_));
-                    CUDA_CHECK(cudaMemcpyAsync(slot + l.gate_up, l.bank_down + e * l.down, l.down,
-                                               cudaMemcpyDefault, copy_stream_));
+                    fill_slot(layers_[static_cast<std::size_t>(p.layer)], p.expert, p.slot,
+                              copy_stream_);
                 }
                 CUDA_CHECK(cudaEventRecord(copies_landed_, copy_stream_));
             }
         }
     }
     // The next snapshot: the counters since now, then zero.
-    CUDA_CHECK(
-        cudaMemcpyAsync(usage_snapshot_, usage_.p, usage_.bytes, cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaMemcpyAsync(usage_snapshot_, usage_.p, usage_.bytes, cudaMemcpyDeviceToHost,
+                               stream));
     CUDA_CHECK(cudaMemsetAsync(usage_.p, 0, usage_.bytes, stream));
     CUDA_CHECK(cudaEventRecord(snapshot_ready_, stream));
     snapshot_pending_ = true;
@@ -296,8 +285,8 @@ std::string ExpertCache::describe() const {
     std::ostringstream o;
     o << slot_count_ << " of " << expert_count_ << " experts in VRAM (" << (slot_bytes_ >> 20)
       << " MiB), " << layers_.size() << " layers; held "
-      << static_cast<int>(held_share() * 1000.0 + 0.5) / 10.0 << " % of " << routed_ << " routed, "
-      << swaps_made_ << " swaps";
+      << static_cast<double>(static_cast<int>(held_share() * 1000.0 + 0.5)) / 10.0 << " % of "
+      << routed_ << " routed, " << swaps_made_ << " swaps";
     return o.str();
 }
 

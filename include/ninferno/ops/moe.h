@@ -15,6 +15,7 @@
 
 #include "core/cuda_stream.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -110,17 +111,16 @@ struct MoeWeights {
     /// quantized activation: above 10922 at T = 3 or 4, a route-table band marked A16), and every
     /// call under A16Only, computes A16.
     LinearPolicy expert_policy = LinearPolicy::A16Only;
-    /// Expert relocation (optional; expert offload). Device arrays of E pointers: expert e's
-    /// gate/up rows (its 2F rows of gate_up, or F for a non-gated expert) start at
-    /// gate_up_experts[e], its H down rows at down_experts[e], each laid out as in its bank (the
-    /// same row bytes and order), instead of at its place in the bank. gate_up and down still
-    /// give each bank's format and geometry; their planes are not read for the routed experts. A
-    /// table entry may point at device memory or at mapped pinned host memory, and may change
-    /// between calls (it is read on the device at every call, so a captured graph follows it).
-    /// Only single-plane banks relocate (a format whose blocks carry their scales: the ggml codecs
-    /// and BF16; no high, scale or divisor plane); a table on another bank throws. Both null: the
-    /// banks as stored. The result is the same with or without a table whose rows hold the bank's
-    /// bytes.
+    /// Expert relocation (optional; expert offload). Device arrays of 3E pointers, plane-major:
+    /// expert e's rows of a bank (gate/up: its 2F rows, or F for a non-gated expert; down: its H
+    /// rows) start at table[e] in the code plane, table[E + e] in the high plane and table[2E + e]
+    /// in the scale plane (entries of a plane the bank lacks are not read), each laid out as in
+    /// the bank (the same row bytes per plane and order), instead of at its place in the bank.
+    /// gate_up and down still give each bank's format and geometry. A table entry may point at
+    /// device memory or at mapped pinned host memory, and may change between calls (it is read on
+    /// the device at every call, so a captured graph follows it). Banks with per-source divisors
+    /// (NVFP4) do not relocate; a table there throws. Both null: the banks as stored. The result is
+    /// the same with or without a table whose rows hold the bank's bytes.
     const std::uint8_t* const* gate_up_experts = nullptr;
     const std::uint8_t* const* down_experts    = nullptr;
     /// Routing counters (optional; the expert offload's adaptive cache): a device array of E
@@ -129,6 +129,12 @@ struct MoeWeights {
     float* expert_usage = nullptr;
 };
 
+/// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,
+/// high, scale}, 0 for a plane the bank lacks; rows / experts rows at the bank's row bytes per
+/// plane. The bank's planes start at qdata, qhigh and scales, expert e's rows of a plane at e times
+/// its bytes there. Throws for a layout whose rows are not row-major planes (or with divisors).
+[[nodiscard]] std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank,
+                                                               std::int32_t experts);
 /// A MoE pair's policy from its two projections' (the routed banks, or the shared expert's gate/up
 /// and down): A16Only unless both allow A8; then AllowA4 where either allows A4, else AllowA8.
 /// Where the build has W4A4 kernels (sm_120a) an AllowA4 pair's NVFP4 projections stay A16 at every

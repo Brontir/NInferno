@@ -192,6 +192,8 @@ __global__ __launch_bounds__(S::kThreads) void moe_r8_kernel(GemmArgs a) {
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
     if (a.expert_codes != nullptr) {
         w.codes  = a.expert_codes[expert];
+        if (w.high != nullptr) w.high = a.expert_codes[a.table_experts + expert];
+        if (w.scales != nullptr) w.scales = a.expert_codes[2 * a.table_experts + expert];
         row_base = 0;
     }
     auto* x_lo    = reinterpret_cast<uint4*>(moe_r8_shared);

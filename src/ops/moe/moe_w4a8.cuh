@@ -177,6 +177,8 @@ __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4
     std::int64_t row_base = static_cast<std::int64_t>(expert) * a.expert_rows;
     if (a.expert_codes != nullptr) {
         wp.codes = a.expert_codes[expert];
+        if (wp.high != nullptr) wp.high = a.expert_codes[a.table_experts + expert];
+        if (wp.scales != nullptr) wp.scales = a.expert_codes[2 * a.table_experts + expert];
         row_base = 0;
     }
     const int k_tiles = act.ld / 128;
