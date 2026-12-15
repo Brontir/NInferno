@@ -138,6 +138,20 @@ void speculative_prepare_verify_ids(const Tensor& anchors, const Tensor& drafts,
                                                   stream);
 }
 
+void speculative_override_copy_drafts(Tensor& drafts, const Tensor& copies,
+                                      const Tensor& copy_extents, cudaStream_t stream) {
+    constexpr const char* op = "speculative_override_copy_drafts";
+    const std::int32_t k     = drafts.ne[0];
+    const std::int32_t batch = drafts.ne[1];
+    if (k < 1 || batch < 1) {
+        throw std::invalid_argument("speculative_override_copy_drafts: K and B must be positive");
+    }
+    require_matrix(drafts, DType::I32, k, batch, op, "drafts");
+    require_matrix(copies, DType::I32, k, batch, op, "copies");
+    require_vector(copy_extents, DType::I32, batch, op, "copy_extents");
+    detail::speculative_override_copy_drafts_launch(drafts, copies, copy_extents, stream);
+}
+
 void speculative_accept_greedy_drafts(const Tensor& target_tokens, const Tensor& logits,
                                       const Tensor& drafts, const Tensor& current_extents,
                                       Tensor& lengths, Tensor& anchors, Tensor& licensed_tokens,

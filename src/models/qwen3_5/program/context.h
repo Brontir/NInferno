@@ -116,6 +116,9 @@ struct DFlashBatchContext {
     const qwen3_5::DFlashDecodeIngress& host_ingress;
     qwen3_5::DFlashDecodeEgress& host_egress;
     Tensor& continuation_hidden_store;
+    // The round replaces its drafts by the rows' agreeing copy proposals
+    // (DFlashDecodeIngress::copy_extents; ProgramImpl::dflash_copies).
+    bool copies = false;
 };
 
 struct DFlashAppendContext {

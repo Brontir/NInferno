@@ -473,7 +473,8 @@ void ProgramImpl::prepare_graphs() {
                                                        *window.dflash,
                                                        *dflash_host_ingress,
                                                        *dflash_host_egress,
-                                                       state_images->continuation_hidden_store()};
+                                                       state_images->continuation_hidden_store(),
+                                                       dflash_copies()};
             const GraphExecutionProfile code_warm = batch_one_profiles.front();
             const ops::CausalAttentionExecutionEnvelope code_warm_target{
                 1, static_cast<std::uint32_t>(std::min<std::uint64_t>(

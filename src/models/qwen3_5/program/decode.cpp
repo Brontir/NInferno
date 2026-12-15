@@ -1358,6 +1358,17 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         dflash_host_ingress->state_source_slots[row] = selectors.source;
         dflash_host_ingress->state_destination_slots[row] = selectors.destination;
         dflash_host_ingress->sampling[row] = masks.config(part.rows[row], request.sampling_host);
+        // Copy rounds inside the DFlash round: a row whose context repeats offers its copy
+        // proposal, at most its extent long; the round takes it where the drafter's first draft
+        // agrees (ops::speculative_override_copy_drafts). A row whose depth caps its drafts takes
+        // none, as on MTP.
+        std::size_t copied = 0;
+        if (dflash_copies() && extent > 1U && !request.caps_drafts) {
+            copied = detail::copy_proposal(
+                std::span<const TokenId>(sequence.ledger.data(), sequence.ledger.size()),
+                copy_min_match, extent, dflash_host_ingress->copy_tokens.data() + row * k);
+        }
+        dflash_host_ingress->copy_extents[row] = static_cast<std::int32_t>(copied);
         ensure_sequence_kv_mapped(sequence, frontier + extent + 1U,
                                   backend_kv_cache() ? frontier : 0U);
     }
@@ -1371,7 +1382,8 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         *window.dflash,
         *dflash_host_ingress,
         *dflash_host_egress,
-        state_images->continuation_hidden_store()};
+        state_images->continuation_hidden_store(),
+        dflash_copies()};
 
     dflash_host_ingress->round_epoch = ++dflash_round_epoch;
     mark_workspace_usage(workspace_plan.dflash_round);
@@ -1418,7 +1430,16 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
                 std::span<TokenId>(tokens + row * width, static_cast<std::size_t>(count_i)))) {
             domain_faults[part.rows[row]] = runtime::kRowFaultTokenDomain;
         }
-        const bool copy_round = mtp && request.copy_round;
+        // A DFlash row's copy ran where its drafts reached the host as its copy proposal (the
+        // drafter's first draft agreed: ops::speculative_override_copy_drafts).
+        if (!mtp && dflash_copies()) {
+            const std::int32_t copied = dflash_host_ingress->copy_extents[row];
+            request.copy_round =
+                copied > 0 && std::equal(dflash_host_ingress->copy_tokens.begin() + row * k,
+                                         dflash_host_ingress->copy_tokens.begin() + row * k + copied,
+                                         dflash_host_egress->drafts.begin() + row * k);
+        }
+        const bool copy_round = request.copy_round;
         request.copy_round    = false;
         if (extent == 0) {
             request.speculative_stats.fallback_steps += 1;

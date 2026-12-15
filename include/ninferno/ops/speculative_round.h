@@ -64,6 +64,29 @@ void speculative_prepare_verify_ids(const Tensor& anchors, const Tensor& drafts,
                                     cudaStream_t stream);
 
 /**
+ * Op: speculative_override_copy_drafts
+ *
+ * Algorithm:
+ *   Independently for each row b with copy_extents[b] = c > 0 whose first draft equals its first
+ *   copy token (drafts[0,b] == copies[0,b]), overwrites drafts[0..c-1, b] with copies[0..c-1, b]:
+ *   a copy proposal (prompt lookup) replaces the drafter's drafts where the drafter agrees on the
+ *   first token. Other rows, and drafts past c, are unchanged.
+ *
+ * Logical shapes:
+ *   All tensors are contiguous I32. drafts and copies are [K,B] with K>=1 and B>=1,
+ *   copy_extents is [B]; each extent is clamped to [0,K]. copies and copy_extents do not overlap
+ *   drafts.
+ *
+ * Effects:
+ *   Writes drafts in place, only where a row's copy runs.
+ *
+ * Workspace:
+ *   None.
+ */
+void speculative_override_copy_drafts(Tensor& drafts, const Tensor& copies,
+                                      const Tensor& copy_extents, cudaStream_t stream);
+
+/**
  * Op: speculative_accept_greedy_drafts
  *
  * Algorithm:

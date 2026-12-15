@@ -713,7 +713,14 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .watchdog_min_rounds     = speculative.watchdog_min_rounds,
         .shared_trip_floor       = speculative.shared_trip_floor,
         .ngram_draft_tokens      = speculative.ngram_draft_tokens,
-        .ngram_min_match         = speculative.ngram_min_match,
+        // A masked-draft (DFlash) round copies with its own window where the family's rounds copy
+        // and copies were not turned off (--ngram-draft-tokens 0): the plan keeps its minimum
+        // match only then (ProgramImpl::dflash_copies).
+        .ngram_min_match =
+            models::is_masked_draft_backend(speculative.backend) &&
+                    (!copy_rounds || options.speculative.ngram_draft_tokens == 0)
+                ? 0U
+                : speculative.ngram_min_match,
         .kv_lease_window         = options.kv_lease_window,
         .decode_pacing           = options.pacing,
         .features                = models::load_options(options),

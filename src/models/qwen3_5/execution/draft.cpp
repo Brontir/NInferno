@@ -749,6 +749,11 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                             state_destinations, dflash_rows, envelopes.append);
 
         propose_batch_impl(state, frame, batch_size, k, envelopes);
+        if (state.copies) {
+            ops::speculative_override_copy_drafts(drafts, frame.copy_tokens.slice(1, 0, batch_size),
+                                                  frame.copy_extents.slice(0, 0, batch_size),
+                                                  state.execution.device.stream);
+        }
         ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
                                                target_positions, state.execution.device.stream);
         // The drafts reach the host now, stamped with the round's epoch, so the host computes a

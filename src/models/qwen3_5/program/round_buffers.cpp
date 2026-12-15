@@ -389,6 +389,10 @@ DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeState
         ingress_tensor(offsetof(DFlashDecodeIngress, state_destination_slots), DType::I32, {batch});
     sampling = reinterpret_cast<const ops::SamplingConfig*>(
         static_cast<const unsigned char*>(ingress.data) + offsetof(DFlashDecodeIngress, sampling));
+    copy_extents =
+        ingress_tensor(offsetof(DFlashDecodeIngress, copy_extents), DType::I32, {batch});
+    copy_tokens =
+        ingress_tensor(offsetof(DFlashDecodeIngress, copy_tokens), DType::I32, {drafts, batch});
     licensed_tokens =
         egress_tensor(offsetof(DFlashDecodeEgress, licensed_tokens), DType::I32, {width, batch});
     licensed_counts =
@@ -494,6 +498,7 @@ DFlashDecodeState DFlashDecodeState::narrowed(std::uint32_t draft_window) const 
     }
     out.append_positions = prefix_view(append_positions, {width, batch});
     out.draft_tokens     = prefix_view(draft_tokens, {drafts, batch});
+    out.copy_tokens      = prefix_view(copy_tokens, {drafts, batch});
     out.verify_ids       = prefix_view(verify_ids, {width, batch});
     out.target_argmax    = prefix_view(target_argmax, {width, batch});
     out.target_logits    = prefix_view(target_logits, {target_logits.ne[0], width, batch});

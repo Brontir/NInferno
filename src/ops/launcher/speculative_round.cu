@@ -47,6 +47,18 @@ void speculative_prepare_verify_ids_launch(const Tensor& anchors, const Tensor& 
     CUDA_CHECK(cudaGetLastError());
 }
 
+void speculative_override_copy_drafts_launch(Tensor& drafts, const Tensor& copies,
+                                             const Tensor& copy_extents, cudaStream_t stream) {
+    constexpr int kBlock = 32;
+    const int k          = drafts.ne[0];
+    const int batch      = drafts.ne[1];
+    speculative_override_copy_drafts_kernel<<<static_cast<unsigned int>(batch), kBlock, 0,
+                                              stream>>>(
+        static_cast<std::int32_t*>(drafts.data), static_cast<const std::int32_t*>(copies.data),
+        static_cast<const std::int32_t*>(copy_extents.data), k);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void speculative_accept_greedy_drafts_launch(const Tensor& target_tokens, const Tensor& logits,
                                              const Tensor& drafts, const Tensor& current_extents,
                                              Tensor& lengths, Tensor& anchors,

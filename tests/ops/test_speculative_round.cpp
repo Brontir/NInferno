@@ -86,6 +86,47 @@ int prepare_verify_case(int k, int batch) {
     return failures;
 }
 
+// A row's copy replaces its first c drafts where its first draft agrees; other rows, the drafts
+// past c, the copies and the extents stay (eager and under a captured graph, #1559).
+int override_copy_case(int k, int batch) {
+    std::vector<std::int32_t> drafts(k * batch), copies(k * batch), extents(batch);
+    for (int b = 0; b < batch; ++b) {
+        for (int j = 0; j < k; ++j) {
+            drafts[b * k + j] = 100 + 1000 * b + j;
+            copies[b * k + j] = 500 + 1000 * b + j;
+        }
+        if (b % 3 != 2) copies[b * k] = drafts[b * k]; // rows 2, 5, ... disagree on the first
+        extents[b] = (b * 5) % (k + 3) - 1;              // includes 0, negatives and > k (clamped)
+    }
+    DeviceBuffer d_copies = to_device(copies), d_extents = to_device(extents);
+    GuardedDeviceBuffer d_drafts(drafts.size() * sizeof(std::int32_t));
+    Tensor d(d_drafts.data(), DType::I32, {k, batch}), c(d_copies.p, DType::I32, {k, batch});
+    Tensor e(d_extents.p, DType::I32, {batch});
+    DeviceContext context;
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+    const auto launch = [&] { ops::speculative_override_copy_drafts(d, c, e, context.stream); };
+    if (batch == 8) { definition.capture(context.stream, launch); graph.instantiate(definition); }
+    std::vector<std::int32_t> expected = drafts;
+    for (int b = 0; b < batch; ++b) {
+        const int n = std::clamp(extents[b], 0, k);
+        if (n == 0 || drafts[b * k] != copies[b * k]) continue;
+        for (int j = 0; j < n; ++j) expected[b * k + j] = copies[b * k + j];
+    }
+    int failures = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        CUDA_CHECK(cudaMemcpyAsync(d_drafts.data(), drafts.data(), drafts.size() * sizeof(std::int32_t),
+                                   cudaMemcpyHostToDevice, context.stream));
+        if (graph.ready()) graph.launch(context.stream); else launch();
+        context.synchronize();
+        failures += verify_exact("copy override", read<std::int32_t>(d_drafts, expected.size()), expected);
+    }
+    failures += verify_exact("copies unchanged", from_device<std::int32_t>(d_copies, copies.size()), copies);
+    failures += verify_exact("copy extents unchanged", from_device<std::int32_t>(d_extents, batch), extents);
+    failures += d_drafts.verify_guards("copy override drafts");
+    return failures;
+}
+
 struct AcceptExpected {
     std::vector<std::int32_t> sampled;
     std::int32_t num_sampled;
@@ -1327,6 +1368,7 @@ int transforms_conformance() {
     int failures = 0;
     for (int k = 1; k <= 15; ++k)
         for (int batch : {1, 8}) failures += prepare_verify_case(k, batch);
+        for (int batch : {1, 8}) failures += override_copy_case(k, batch);
     for (int width = 2; width <= 16; ++width)
         for (int batch : {1, 8}) failures += batched_select_hidden_case(width, batch);
     failures += select_hidden_case(5120, 6, 0);

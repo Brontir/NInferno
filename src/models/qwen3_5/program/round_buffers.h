@@ -118,6 +118,11 @@ struct DFlashDecodeIngress {
     std::array<std::int32_t, kMaximumConcurrency> state_source_slots{};
     std::array<std::int32_t, kMaximumConcurrency> state_destination_slots{};
     std::array<ops::SamplingConfig, kMaximumConcurrency> sampling{};
+    // Copy rounds (SpeculativeOptions::ngram_min_match): row r's copy proposal at r * k (the
+    // launch window's drafts) and its length, 0 for none; the round's drafts take the copy where
+    // the drafter's first draft agrees (ops::speculative_override_copy_drafts).
+    std::array<std::int32_t, kMaximumConcurrency> copy_extents{};
+    std::array<TokenId, kMaximumConcurrency * kDFlashDecodeMaximumDrafts> copy_tokens{};
     // Stamped on the round's drafts when they reach the host (DFlashDecodeEgress::drafts).
     std::uint32_t round_epoch = 0;
 };
@@ -338,6 +343,8 @@ struct DFlashDecodeState {
     Tensor proposal_q;
     Tensor append_positions;
     Tensor append_counts;
+    Tensor copy_extents;
+    Tensor copy_tokens;
     Tensor draft_tokens;
     Tensor verify_ids;
     Tensor target_argmax;
