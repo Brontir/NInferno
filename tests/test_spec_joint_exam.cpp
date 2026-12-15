@@ -235,6 +235,10 @@ constexpr Known kKnown[] = {
     {"l4090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C*",
      "Qwen3.8-27B on AD102 (oracle kdr_l4090): z-lab's DFlash2 ahead of the default MTP at one "
      "and two streams (+8.8 / +8.9 %); the resolver's mode (#1523, E2), not the price's depth"},
+    {"l3090 unsloth/Qwen4-35B-A3B-GGUF UD-IQ3_XXS C2 *",
+     "Qwen4-35B-A3B on GA102 (oracle oq4_3090, #1561): the facts-priced table runs mtp:2 at two "
+     "streams where mtp:3 is 3.8 % faster; the price's routed share (kMoeRoutedShare 0.30 against "
+     "~0.5 in the routing traces) is open, and 0.50 alone moves other cells (#1561)"},
     {"l5090 unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL C*",
      "Qwen3.8-27B on GB202 (oracle kdr_l5090): DFlash2 ahead of the default MTP at one and two "
      "streams (+5.0 / +6.4 %); the resolver's mode (#1523, E2), not the price's depth"},

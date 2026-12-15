@@ -62,6 +62,10 @@ Q4 = {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "commit": "252c8a4e6592fd0e6e9a603f0
       "quant": "UD-IQ1_S", "engine": "qwen4", "kinds": ["mtp"],
       "weights": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4,"
                  "4356054864a5999aabbf931e13198f0c05bc3e9a65f95ab625caa412a2ce25ee"}
+Q4X = {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "commit": "400b9113d44de8dfb8541a690aebbeaf8f597d3b",
+       "quant": "UD-IQ3_XXS", "engine": "qwen4", "kinds": ["mtp"],
+       "weights": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4,"
+                  "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30"}
 # Qwen3.5-9B Q4_K_M with z-lab's DFlash drafter (the registry's pairs of its revision).
 Q9D = {"repo": "unsloth/Qwen3.5-9B-GGUF", "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
        "quant": "Q4_K_M", "engine": "qwen3_5", "kinds": ["dflash"]}
@@ -239,6 +243,17 @@ LOAD_SWEEPS = [
     ("l4070s", "0x2705", G12, "g12_rc36", "k12g_l4070s/", "dc86dd1f7"),
     ("l4070s", "0x2705", G26, "g26_rc56", "k26c5_l4070s/", "dc86dd1f7"),
     ("l5090", "0x2B85", Q27, "q27_rc", "k27e_l5090/", "dc86dd1f7"),
+    # Qwen4-35B-A3B UD-IQ3_XXS (master c0cdeb576, 15.12, #1561): its default start (the facts-priced
+    # load table) beside mtp:1..4 at C1/C2/C4/C8 on three cards, and the counts where the priced
+    # depth rises again (C3 on the 3090, C6 on the 4090 and 5090) beside mtp:2 and mtp:3, and the 3090's
+    # C3/C5/C6/C7 beside mtp:1..3.
+    ("l3090", "0x2204", Q4X, "q4x_rc", "oq4_3090/", "c0cdeb576"),
+    ("l3090", "0x2204", Q4X, "q4x_rc3", "oq4c3_3090/", "c0cdeb576"),
+    ("l3090", "0x2204", Q4X, "q4x_rc57", "oq4c57_3090/", "c0cdeb576"),
+    ("l4090", "0x2684", Q4X, "q4x_rc", "oq4_l4090/", "c0cdeb576"),
+    ("l4090", "0x2684", Q4X, "q4x_rc6", "oq4c6_l4090/", "c0cdeb576"),
+    ("l5090", "0x2B85", Q4X, "q4x_rc", "oq4_l5090/", "c0cdeb576"),
+    ("l5090", "0x2B85", Q4X, "q4x_rc6", "oq4c6_l5090/", "c0cdeb576"),
 ]
 LOG_DONE = re.compile(r"req#(\d+) done .*?\| output (\d+) .*?\| decode ([\d.]+)(k?) tok/s")
 
