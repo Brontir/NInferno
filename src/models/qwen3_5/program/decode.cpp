@@ -1106,7 +1106,11 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             std::copy_n(copies[row].begin(), lengths[row], sequence.mtp_drafts.begin());
             sequence.mtp_draft_count             = static_cast<std::uint32_t>(lengths[row]);
             requests[part.lanes[row]].copy_round = true;
-            deepest = std::max(deepest, static_cast<std::uint32_t>(lengths[row]));
+            // A launch of several rows takes the copy window itself: only it runs every batch
+            // (launch_window_batches); a shorter copy (a nearly spent budget) would otherwise pick
+            // an intermediate window its load bound leaves out at this batch.
+            deepest = std::max(deepest, part.size > 1 ? copy_window_drafts
+                                                      : static_cast<std::uint32_t>(lengths[row]));
         }
     }
     launch_window_index        = launch_window_for(deepest, static_cast<std::uint32_t>(part.size));
