@@ -154,14 +154,6 @@ struct GemmArgs {
     int xq_group          = 1;
     // Rows: output row l of expert e reads weight row e * expert_rows + l * row_step (+ up_offset
     // for GateUp's up row).
-    // expert_codes (optional, device array of 3E pointers, plane-major): expert e's rows live at
-    // expert_codes[e] (code plane), expert_codes[E + e] (high plane) and expert_codes[2E + e]
-    // (scale plane) instead, each plane's row l at local row l * row_step (+ up_offset) of its
-    // base, with the bank's row bytes per plane; the entries of a plane the bank lacks are not
-    // read. table_experts is E. Banks with divisors (NVFP4) are not relocated (moe.cpp
-    // relocatable_bank); null: every expert in the bank, as above.
-    const std::uint8_t* const* expert_codes = nullptr;
-    int table_experts                       = 0;
     int rows        = 0;
     int expert_rows = 0;
     int row_step    = 1;
@@ -186,6 +178,15 @@ struct GemmArgs {
     // Host only: launch as a programmatic dependent of the stream's previous kernel (core/pdl.cuh).
     // Every grouped kernel waits for its producer before its first global load.
     int pdl = 0;
+    // Relocated experts (optional, device array of 3E pointers, plane-major): expert e's rows live
+    // at expert_codes[e] (code plane), expert_codes[E + e] (high plane) and expert_codes[2E + e]
+    // (scale plane) instead of the bank, each plane's row l at local row l * row_step (+ up_offset)
+    // of its base, with the bank's row bytes per plane; the entries of a plane the bank lacks are
+    // not read. table_experts is E. Banks with divisors (NVFP4) are not relocated (moe.cpp
+    // relocatable_bank); null: every expert in the bank. Last in the struct, so the fields above
+    // keep master's parameter offsets and the plain kernels master's code (#1571).
+    const std::uint8_t* const* expert_codes = nullptr;
+    int table_experts                       = 0;
 };
 
 // The compiled schedule list: (warps_m, warps_k, m_tiles, n_tiles) of the register MMA.
