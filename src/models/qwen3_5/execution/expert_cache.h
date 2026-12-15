@@ -105,6 +105,7 @@ private:
     bool device_mode_  = false; // NINFERNO_EXPERT_CACHE_POLICY=clock
     DeviceBuffer clock_ints_, clock_bytes_;
     std::vector<ops::MoeDeviceCache> dev_caches_;
+    DeviceBuffer stage_plan_; // ops::MoeWeights::stage_plan
     DeviceBuffer stats_;                       // ops::MoeWeights::stage_stats
     unsigned long long* stats_host_ = nullptr; // its pinned copy, sent with each snapshot
     DeviceBuffer staging_, call_tables_;       // the misses' staging (ops::MoeWeights::staging)
