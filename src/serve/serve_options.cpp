@@ -194,7 +194,7 @@ std::string serve_usage_text(const char* argv0) {
            "(MTP or plain decode only); --host-table-cache keeps that share of its rows in the "
            "RAM cache (default 3 %)\n"
            "       --expert-offload keeps a MoE model's routed experts in host memory and the most "
-           "used of them in a GPU cache (auto: the free memory beside a KV reserve, or a size in "
+           "used of them in a GPU cache (auto: what is free beside a 32K-token plan, or a size in "
            "MiB), for a model whose experts do not fit the GPU (Qwen4 family); --expert-cpu "
            "computes part of each call's missed experts on the CPU (K-quant banks; the output then "
            "depends on what the cache held)\n"

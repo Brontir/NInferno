@@ -848,11 +848,19 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     return out;
 }
 
+// Auto expert offload: the context a request keeps at least beside the cache (tokens), and the
+// slack left beyond the rung that holds it (a kernel warm-up may take more than its allowance).
+constexpr std::uint32_t kExpertOffloadContext = 32768;
+constexpr std::uint64_t kExpertOffloadSlack   = std::uint64_t{256} << 20;
+
+DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFacts& device,
+                               EngineOptions options);
+
 // Expert offload (EngineOptions::expert_offload, models/qwen3_5/execution/expert_cache.h): the
 // routed experts live in mapped host memory and the Device holds the expert cache and its staging
 // slots in their place. Returns the cache's bytes (0 without offload) and leaves `model` as the
-// Device holds it. The cache: expert_cache_mib under Fixed; under Auto the free memory beside the
-// other weights, the staging and a KV reserve.
+// Device holds it. The cache: expert_cache_mib under Fixed; under Auto what the plan leaves free
+// beside a rung of kExpertOffloadContext tokens.
 std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts& device,
                                    const EngineOptions& options) {
     if (options.expert_offload == ExpertOffload::Off) { return 0; }
@@ -866,18 +874,32 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
     if (options.expert_offload == ExpertOffload::Fixed) {
         cache = std::min(std::uint64_t{options.expert_cache_mib} << 20, routed);
     } else {
-        // The KV reserve: 2.5 GiB up to a 4096-token prefill chunk, plus 512 KiB a token beyond
-        // (its activations and workspace: RTX 3060, Qwen4 Q4_K_M, chunk 8192 left 7K tokens of
-        // KV beside 2.75 GiB; RTX 3090, chunk 16384, 6K beside 2.5 GiB).
-        const std::uint64_t chunk   = options.prefill_chunk;
-        const std::uint64_t wider   = chunk > 4096 ? chunk - 4096 : 0;
-        const std::uint64_t reserve = (std::uint64_t{2560} << 20) + wider * 512 * 1024;
-        const std::uint64_t free    = device.free_bytes.value_or(plan_idle_free_bytes(device));
-        // The host table (Qwen4's engram) is the host's unless forced onto the Device.
-        const std::uint64_t table =
-            options.host_table == HostTablePlacement::Device ? 0 : model.host_table_bytes;
-        const std::uint64_t used = (rest > table ? rest - table : rest) + staging + reserve;
-        cache                    = free > used ? std::min(free - used, routed) : 0;
+        // Auto: the plan without a cache prices its ladder at this card; the cache takes what
+        // is free beyond the cheapest rung that still holds kExpertOffloadContext tokens a
+        // request (or the asked ceiling, when lower) at the asked chunk and concurrency, so the
+        // cache never starves the KV of what the requests need (a fixed 2.5 GiB reserve left the
+        // RTX 4070 Ti 8K tokens at --max-concurrency 8: the wider calls' workspace and graphs).
+        PlanModelFacts bare    = model;
+        bare.weight_bytes      = rest + staging;
+        bare.mtp_bytes         = model.mtp_bytes > model.mtp_routed_expert_bytes
+                                     ? model.mtp_bytes - model.mtp_routed_expert_bytes
+                                     : 0;
+        const DryRunPlan probe = dry_run_plan_tables(bare, device, options);
+        const std::uint32_t target =
+            probe.axes.context_ceiling != 0
+                ? std::min(kExpertOffloadContext, probe.axes.context_ceiling)
+                : kExpertOffloadContext;
+        std::optional<std::uint64_t> needed;
+        for (const auto& r : probe.ladder) {
+            if (r.rung.survival || r.rung.max_context < target ||
+                r.rung.prefill_chunk < std::min(options.prefill_chunk, probe.axes.prefill_chunk)) {
+                continue;
+            }
+            needed = needed ? std::min(*needed, r.needed) : r.needed;
+        }
+        if (needed && probe.free_after_weights > *needed + kExpertOffloadSlack) {
+            cache = std::min(probe.free_after_weights - *needed - kExpertOffloadSlack, routed);
+        }
     }
     model.weight_bytes = rest + cache + staging;
     // The MTP layer's routed experts left with the others: what an unloaded MTP takes off the
