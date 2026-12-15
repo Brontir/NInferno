@@ -269,6 +269,10 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             bp += l.expert_of.size();
             c.slot_base  = l.slot_base;
             c.slot_bytes = l.slot;
+            // A/B switch: NINFERNO_EXPERT_PREFILL_ADMIT, the widest call (assignments) that admits.
+            if (const char* admit = std::getenv("NINFERNO_EXPERT_PREFILL_ADMIT"); admit != nullptr) {
+                c.admit_assignments = std::atoi(admit);
+            }
             for (int q = 0; q < 6; ++q) {
                 c.bank[q]  = l.bank[q];
                 c.plane[q] = l.plane[q];

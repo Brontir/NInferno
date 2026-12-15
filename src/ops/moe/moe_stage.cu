@@ -139,7 +139,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             if (s_miss[j] != -4) continue;
             const int e = s_expert[j];
             int victim  = -1;
-            if (c.slots > 0 && a.assignments <= kStageAdmitAssignments) {
+            if (c.slots > 0 && a.assignments <= c.admit_assignments) {
                 int hand = *c.hand;
                 for (int tries = 0; tries < 2 * c.slots + 1; ++tries) {
                     const int sl = hand;
