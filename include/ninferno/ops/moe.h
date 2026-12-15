@@ -134,10 +134,10 @@ struct MoeWeights {
     /// gate/up, 3E down) and runs the expert stages on those. `staging` holds at least as many
     /// slots of moe_expert_slot_bytes(gate_up, down, E) as the call has assignments, or the call
     /// reads the experts in place. All are device memory the caller owns; the result is the same.
-    const std::uint8_t* held_begin = nullptr;
-    const std::uint8_t* held_end   = nullptr;
-    std::uint8_t* staging          = nullptr;
-    std::size_t staging_bytes      = 0;
+    const std::uint8_t* held_begin   = nullptr;
+    const std::uint8_t* held_end     = nullptr;
+    std::uint8_t* staging            = nullptr;
+    std::size_t staging_bytes        = 0;
     const std::uint8_t** call_tables = nullptr;
 };
 

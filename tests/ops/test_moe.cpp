@@ -2060,7 +2060,8 @@ int check_relocation(const Case& base, std::uint32_t seed,
     }
     // The same calls with the misses staged (MoeWeights::staging): the experts in device memory
     // count as held (their gate/up buffer is the "arena"), the host ones are copied first.
-    std::size_t slot_bytes = ops::moe_expert_slot_bytes(l.weights.gate_up, l.weights.down, c.experts);
+    std::size_t slot_bytes =
+        ops::moe_expert_slot_bytes(l.weights.gate_up, l.weights.down, c.experts);
     DeviceBuffer staging(64 * slot_bytes);
     DeviceBuffer call_tables(6 * experts * sizeof(void*));
     l.weights.held_begin    = static_cast<const std::uint8_t*>(device[0].p);
@@ -2089,7 +2090,8 @@ int check_relocation(const Case& base, std::uint32_t seed,
     }
     for (void* h : pinned) cudaFreeHost(h);
     if (failures == 0) {
-        std::cout << c.label << ": relocated and staged experts (device and mapped host) equal the banks at "
+        std::cout << c.label
+                  << ": relocated and staged experts (device and mapped host) equal the banks at "
                   << calls.size() << " calls\n";
     }
     return failures;

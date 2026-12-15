@@ -1737,7 +1737,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         a <= kStageMaxAssignments) {
         StageArgs s;
         std::array<std::size_t, 6> at{};
-        s.slot_bytes = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
+        s.slot_bytes  = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
         const auto gp = moe_expert_plane_bytes(w.gate_up, g.experts);
         const auto dp = moe_expert_plane_bytes(w.down, g.experts);
         bool whole    = true;
@@ -2103,10 +2103,10 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
     throw std::invalid_argument("moe_expert_plane_bytes: not a ggml or BF16 bank");
 }
 
-std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down,
-                                  std::int32_t experts, std::array<std::size_t, 6>* at) {
-    const auto g = moe_expert_plane_bytes(gate_up, experts);
-    const auto d = moe_expert_plane_bytes(down, experts);
+std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down, std::int32_t experts,
+                                  std::array<std::size_t, 6>* at) {
+    const auto g      = moe_expert_plane_bytes(gate_up, experts);
+    const auto d      = moe_expert_plane_bytes(down, experts);
     std::size_t total = 0;
     for (std::size_t q = 0; q < 6; ++q) {
         if (at != nullptr) (*at)[q] = total;

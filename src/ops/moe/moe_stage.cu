@@ -46,7 +46,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_kernel(StageArgs a) {
     if (blockIdx.x == 0) {
         for (int x = tid; x < n * 6; x += blockDim.x) {
             const int i = x / 6, q = x % 6;
-            const int e = s_expert[i];
+            const int e    = s_expert[i];
             const int bank = q / 3, plane = q % 3;
             const std::uint8_t* const* in = a.tables[bank];
             const std::uint8_t* src       = in[plane * a.experts + e];
@@ -58,24 +58,24 @@ __global__ __launch_bounds__(kStageThreads) void stage_kernel(StageArgs a) {
         }
     }
     // The copies: every missed expert's planes, 16 bytes a thread, over the whole grid.
-    const std::int64_t per = a.chunks_per_expert;
+    const std::int64_t per   = a.chunks_per_expert;
     const std::int64_t total = per * s_misses;
     for (std::int64_t c = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + tid; c < total;
          c += static_cast<std::int64_t>(gridDim.x) * blockDim.x) {
-        const int m       = static_cast<int>(c / per);
-        std::int64_t r    = c - static_cast<std::int64_t>(m) * per;
-        int q             = 0;
+        const int m    = static_cast<int>(c / per);
+        std::int64_t r = c - static_cast<std::int64_t>(m) * per;
+        int q          = 0;
         while (r >= a.chunks[q]) {
             r -= a.chunks[q];
             ++q;
         }
         int i = 0;
         while (s_miss[i] != m) ++i;
-        const int e   = s_expert[i];
-        const auto* s = a.tables[q / 3][(q % 3) * a.experts + e];
+        const int e     = s_expert[i];
+        const auto* s   = a.tables[q / 3][(q % 3) * a.experts + e];
         const auto* src = reinterpret_cast<const uint4*>(s) + r;
-        auto* dst = reinterpret_cast<uint4*>(a.staging + static_cast<std::size_t>(m) * a.slot_bytes +
-                                             a.at[q]) +
+        auto* dst       = reinterpret_cast<uint4*>(a.staging +
+                                                   static_cast<std::size_t>(m) * a.slot_bytes + a.at[q]) +
                     r;
         *dst = *src;
     }
