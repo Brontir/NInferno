@@ -869,7 +869,7 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
             // Staging: its slots of one expert (a Qwen4-35B-A3B geometry guess, 41 x 256 experts).
             const char* slots_env = std::getenv("NINFERNO_EXPERT_STAGING_SLOTS");
             const std::uint64_t slots =
-                slots_env != nullptr ? std::strtoull(slots_env, nullptr, 10) : 64;
+                slots_env != nullptr ? std::strtoull(slots_env, nullptr, 10) : 256;
             const std::uint64_t staging =
                 slots * (routed / 10496 + 1536) + (std::uint64_t{160} << 20);
             const char* mib     = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
