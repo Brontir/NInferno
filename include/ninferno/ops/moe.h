@@ -143,10 +143,6 @@ struct MoeWeights {
     /// the same with or without a table whose rows hold the bank's bytes.
     const std::uint8_t* const* gate_up_experts = nullptr;
     const std::uint8_t* const* down_experts    = nullptr;
-    /// Routing counters (optional; the expert offload's adaptive cache): a device array of E
-    /// floats to which every call adds each expert's count of (token, expert) assignments. The
-    /// caller owns, reads and decays it; it has no effect on the result.
-    float* expert_usage = nullptr;
     /// Miss staging (optional, with the relocation tables). A call of at most 256 (token, expert)
     /// assignments first copies the planes of each routed expert whose code-plane entry lies
     /// outside [held_begin, held_end) (the cache's VRAM) into a slot of `staging` at a copy

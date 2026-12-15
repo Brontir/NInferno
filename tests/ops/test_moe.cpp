@@ -2041,17 +2041,11 @@ int check_relocation(const Case& base, std::uint32_t seed,
     l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(tables.p);
     l.weights.down_experts    = reinterpret_cast<const std::uint8_t* const*>(
         static_cast<const char*>(tables.p) + 3 * experts * sizeof(void*));
-    // The routing counters (MoeWeights::expert_usage) add each call's T x top-k assignments.
-    DeviceBuffer usage(experts * sizeof(float));
-    check(cudaMemset(usage.p, 0, usage.bytes), "usage");
-    l.weights.expert_usage = static_cast<float*>(usage.p);
-    int failures           = 0;
-    double assignments     = 0.0;
+    int failures = 0;
     for (std::size_t i = 0; i < calls.size(); ++i) {
         const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
         const auto p  = plan_of(calls[i]);
         const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
-        assignments += static_cast<double>(calls[i].t) * c.top_k;
         if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
             std::cerr << c.label << " relocated T=" << calls[i].t << (calls[i].w4a8 ? " W4A8" : "")
                       << ": bytes differ from the banks'\n";
@@ -2075,7 +2069,6 @@ int check_relocation(const Case& base, std::uint32_t seed,
         const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
         const auto p  = plan_of(calls[i]);
         const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
-        assignments += static_cast<double>(calls[i].t) * c.top_k;
         if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
             std::cerr << c.label << " staged T=" << calls[i].t << (calls[i].w4a8 ? " W4A8" : "")
                       << ": bytes differ from the banks'\n";
@@ -2148,7 +2141,6 @@ int check_relocation(const Case& base, std::uint32_t seed,
                 const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
                 const auto p  = plan_of(calls[i]);
                 const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
-                assignments += static_cast<double>(calls[i].t) * c.top_k;
                 if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
                     std::cerr << c.label << " clock cache pass " << pass << " T=" << calls[i].t
                               << (calls[i].w4a8 ? " W4A8" : "")
@@ -2167,7 +2159,6 @@ int check_relocation(const Case& base, std::uint32_t seed,
             check(cudaMemcpy(before.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
             (void)run_op(c, l, x, 0, one.t, residual, &p);
             check(cudaMemcpy(after.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
-            assignments += 2.0 * one.t * c.top_k;
         }
         if (after[2] != before[2] || after[1] == before[1]) {
             std::cerr << c.label << " clock cache: a repeated call copied " << after[2] - before[2]
@@ -2214,14 +2205,6 @@ int check_relocation(const Case& base, std::uint32_t seed,
         }
         l.weights.device_cache = nullptr;
         l.weights.stage_stats  = nullptr;
-    }
-    std::vector<float> counted(experts);
-    check(cudaMemcpy(counted.data(), usage.p, usage.bytes, cudaMemcpyDeviceToHost), "usage back");
-    const double total = std::accumulate(counted.begin(), counted.end(), 0.0);
-    if (total != assignments) {
-        std::cerr << c.label << " relocated: the routing counters hold " << total << ", not "
-                  << assignments << " assignments\n";
-        ++failures;
     }
     for (void* h : pinned) cudaFreeHost(h);
     if (failures == 0) {

@@ -179,7 +179,6 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         auto* table                = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
         l.weights->gate_up_experts = table;
         l.weights->down_experts    = table + 3 * static_cast<std::size_t>(l.experts);
-        l.weights->expert_usage    = nullptr;
         l.weights->held_begin      = static_cast<const std::uint8_t*>(arena_.p);
         l.weights->held_end        = static_cast<const std::uint8_t*>(arena_.p) + slot_bytes_;
         l.weights->staging         = static_cast<std::uint8_t*>(staging_.p);
