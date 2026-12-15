@@ -545,6 +545,7 @@ ServeOptions parse_serve_options(int argc, char** argv) {
                        (!value.empty() &&
                         value.find_first_not_of("0123456789") == std::string::npos)) {
                 set_probe_env("NINFERNO_EXPERTS_MAPPED", "1");
+                options.expert_offload = true;
                 set_probe_env("NINFERNO_EXPERT_CACHE_MIB", value.c_str());
             } else {
                 throw std::invalid_argument(
