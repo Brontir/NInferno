@@ -441,9 +441,10 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     // Under expert offload a prefill call copies its layer's missed experts once, so the copies
     // scale with the number of calls: an automatic chunk starts at 4096 (RTX 3060, Qwen4 UD-Q4_K_M,
     // 21K prompt: 1024-token calls spent 14.4 s of 25.8 s copying).
-    engine_options.prefill_chunk = options.expert_offload && !options.prefill_chunk_explicit
-                                       ? std::max<std::uint32_t>(options.prefill_chunk, 4096)
-                                       : options.prefill_chunk;
+    const bool offload                     = options.expert_offload != ninferno::ExpertOffload::Off;
+    engine_options.prefill_chunk           = offload && !options.prefill_chunk_explicit
+                                                 ? std::max<std::uint32_t>(options.prefill_chunk, 4096)
+                                                 : options.prefill_chunk;
     engine_options.prefill_chunk_automatic = !options.prefill_chunk_explicit;
     engine_options.prefill_chunk_widens    = !options.prefill_chunk_by_choice;
     engine_options.kv_lease_window         = options.kv_lease_window;
@@ -456,6 +457,9 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     engine_options.rope_yarn_factor          = options.rope_yarn_factor;
     engine_options.host_table                = options.host_table;
     engine_options.host_table_cache_percent  = options.host_table_cache_percent;
+    engine_options.expert_offload            = options.expert_offload;
+    engine_options.expert_cache_mib          = options.expert_cache_mib;
+    engine_options.expert_cpu                = options.expert_cpu;
     engine_options.enable_vision             = options.enable_vision;
     engine_options.use_cuda_graph            = options.use_cuda_graph;
     engine_options.pacing                    = options.pacing;
@@ -567,10 +571,18 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // the speculation the Engine runs (its MTP block, proposal head and their workspace, #1386):
     // placed again for each Engine built below, so a fit fallback, the pool rule's trials and plain
     // decode are each placed for what they run (Opus on #1409).
-    const HostTablePlacement asked_table = engine_options.host_table;
-    const auto placed                    = [&](ninferno::EngineOptions& options) {
-        options.host_table = asked_table;
-        options.host_table = product::plan_host_table(options);
+    // The expert cache (--expert-offload auto) is sized the same way, after the table is placed.
+    const HostTablePlacement asked_table        = engine_options.host_table;
+    const ninferno::ExpertOffload asked_offload = engine_options.expert_offload;
+    const auto placed                           = [&](ninferno::EngineOptions& options) {
+        options.host_table     = asked_table;
+        options.host_table     = product::plan_host_table(options);
+        options.expert_offload = asked_offload;
+        if (asked_offload == ninferno::ExpertOffload::Auto) {
+            options.expert_cache_mib = product::plan_expert_cache(options);
+            options.expert_offload   = ninferno::ExpertOffload::Fixed;
+            std::fprintf(stderr, "expert cache | auto: %u MiB\n", options.expert_cache_mib);
+        }
     };
     // How a build may stop at its plan (EngineOptions::plan_gate, #1480). --spec auto weighs a
     // drafter's pool against plain decode's and the MTP head's (the pool rule below,

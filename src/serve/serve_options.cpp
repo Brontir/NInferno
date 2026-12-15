@@ -306,16 +306,6 @@ std::string read_api_key_file(const std::string& path) {
 
 } // namespace
 
-namespace {
-void set_probe_env(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
-    setenv(name, value, 1);
-#endif
-}
-} // namespace
-
 ServeOptions parse_serve_options(int argc, char** argv) {
     ServeOptions options;
     options.startup_argv.reserve(static_cast<std::size_t>(argc));
@@ -537,16 +527,15 @@ ServeOptions parse_serve_options(int argc, char** argv) {
                 throw std::invalid_argument("--host-table must be auto, device, host or disk");
             }
         } else if (arg == "--expert-offload") {
-            // Probe stage: the switches the expert cache reads (qwen3_5/execution/expert_cache.h).
             const std::string value = require_value("--expert-offload");
             if (value == "off") {
-                set_probe_env("NINFERNO_EXPERTS_MAPPED", "0");
-            } else if (value == "auto" ||
-                       (!value.empty() &&
-                        value.find_first_not_of("0123456789") == std::string::npos)) {
-                set_probe_env("NINFERNO_EXPERTS_MAPPED", "1");
-                options.expert_offload = true;
-                set_probe_env("NINFERNO_EXPERT_CACHE_MIB", value.c_str());
+                options.expert_offload = ninferno::ExpertOffload::Off;
+            } else if (value == "auto") {
+                options.expert_offload = ninferno::ExpertOffload::Auto;
+            } else if (!value.empty() && value.size() <= 7 &&
+                       value.find_first_not_of("0123456789") == std::string::npos) {
+                options.expert_offload   = ninferno::ExpertOffload::Fixed;
+                options.expert_cache_mib = static_cast<std::uint32_t>(std::stoul(value));
             } else {
                 throw std::invalid_argument(
                     "--expert-offload must be off, auto or a cache size in MiB");
@@ -556,7 +545,7 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             if (value != "on" && value != "off") {
                 throw std::invalid_argument("--expert-cpu must be on or off");
             }
-            set_probe_env("NINFERNO_EXPERT_CPU", value == "on" ? "1" : "0");
+            options.expert_cpu = value == "on";
         } else if (arg == "--host-table-cache") {
             options.host_table_cache_percent = count("--host-table-cache");
             if (options.host_table_cache_percent < 1 || options.host_table_cache_percent > 100) {

@@ -1,7 +1,6 @@
 #include "models/qwen3_5/load/bindings.h"
 #include "models/qwen3_5/qwen4_weights.h"
 
-#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -27,7 +26,7 @@ bool ends(const std::string& name, std::string_view suffix) { return name.ends_w
 // The parameters of a Qwen4 artifact (docs/maintainer/qwen4-model.md, "Parameters"): each name
 // bind_qwen4_weights asks for, bound with the shape and the inputs convert/qwen4.cpp gives it.
 Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTablePlacement table,
-                        std::string_view draft) {
+                        bool experts_mapped, std::string_view draft) {
     if (!config.qwen4 || !config.attention || !config.gdn) {
         throw std::invalid_argument("bind_qwen4: not a Qwen4 text config");
     }
@@ -156,15 +155,11 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
                 return b.parameter(name, {h, shared}, {m + "shared/product"});
             }
             if (leaf.starts_with("experts/")) {
-                // Diagnostic (expert offload, step 1a): NINFERNO_EXPERTS_MAPPED=1 holds every
-                // routed expert in pinned host memory that the expert kernels read in place over
-                // PCIe.
-                static const bool mapped = [] {
-                    const char* v = std::getenv("NINFERNO_EXPERTS_MAPPED");
-                    return v != nullptr && v[0] == '1';
-                }();
+                // Expert offload (EngineOptions::expert_offload): every routed expert in pinned
+                // host memory mapped into the Device; the expert cache (execution/expert_cache.h)
+                // holds the hot ones in Device memory.
                 const auto residency =
-                    mapped ? artifact::Residency::Mapped : artifact::Residency::Device;
+                    experts_mapped ? artifact::Residency::Mapped : artifact::Residency::Device;
                 if (ends(leaf, "/gate") || ends(leaf, "/up")) {
                     return b.parameter(name, {ir, h}, {fin}, std::nullopt, residency);
                 }

@@ -477,6 +477,15 @@ struct MaintainerOptions {
 // (models/qwen3_5/execution/qwen4_engram.h; MTP or plain decode only).
 enum class HostTablePlacement : std::uint8_t { Auto, Device, Host, Disk };
 
+// --expert-offload off|auto|MIB (Qwen4 MoE, models/qwen3_5/execution/expert_cache.h): Off keeps
+// the routed experts in Device memory. Otherwise they live in pinned host memory mapped into the
+// Device, a Device cache holds the experts the routing asks for most, and a missed expert is
+// copied over PCIe before its call (or computed by the CPU under expert_cpu). Auto: the plan sizes
+// the cache from the free memory beside the other weights and a KV reserve (ninferno-serve:
+// product::plan_expert_cache, the dry run's expert_cache_mib; a bare Engine: no cache, every
+// call's experts copied); Fixed: expert_cache_mib.
+enum class ExpertOffload : std::uint8_t { Off, Auto, Fixed };
+
 struct PlanSummary;
 
 // Called once the free memory picked the plan's rung, before the kernel warm-up (and the Program):
@@ -562,6 +571,12 @@ struct EngineOptions {
     // --host-table-cache P: under HostTablePlacement::Disk, the share of the table's rows (percent,
     // 1-100) a RAM row cache keeps (Qwen4's 160M rows: 0.35 GB a 3 %).
     std::uint32_t host_table_cache_percent = 3;
+    ExpertOffload expert_offload           = ExpertOffload::Off; // --expert-offload
+    std::uint32_t expert_cache_mib         = 0; // ExpertOffload::Fixed: the Device cache, MiB
+    // --expert-cpu on: under expert offload, the CPU computes a share of a call's missed experts
+    // (ggml dots on quantized activations). Its arithmetic differs from the GPU's in the last bits
+    // and the misses follow the cache's history, so outputs are not reproducible run to run.
+    bool expert_cpu = false;
     SpeculativeOptions speculative;
     std::size_t media_cache_bytes = kDefaultMediaCacheBytes;
     std::size_t media_live_bytes  = kDefaultMediaLiveBytes;

@@ -25,7 +25,7 @@ public:
 
     const Model& model;
     // Expert offload (step 1a): the VRAM cache of the routed experts when they are held in mapped
-    // host memory (NINFERNO_EXPERTS_MAPPED=1, its size NINFERNO_EXPERT_CACHE_MIB); null otherwise.
+    // host memory (EngineOptions::expert_offload, its size expert_cache_mib); null otherwise.
     std::unique_ptr<ExpertCache> expert_cache;
 
 private:

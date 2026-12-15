@@ -26,7 +26,7 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 } // namespace
 
 ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes,
-                         ExpertCacheRule rule)
+                         ExpertCacheRule rule, bool cpu_asked)
     : rule_(rule) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
     for (auto* w : layers) {
@@ -118,31 +118,26 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         largest = std::max(largest, l.slot);
         widest  = std::max(widest, l.experts);
     }
-    // Staging slots (NINFERNO_EXPERT_STAGING_SLOTS, default 256): a decode call's misses go to
-    // cache slots, so these serve prefill, whose misses beyond them are read in place.
-    const char* slots_env = std::getenv("NINFERNO_EXPERT_STAGING_SLOTS");
-    const std::size_t staging_slots =
-        slots_env != nullptr ? std::max<std::size_t>(1, std::strtoull(slots_env, nullptr, 10))
-                             : 256;
-    staging_    = DeviceBuffer(staging_slots * largest);
+    // Staging slots (kExpertStagingSlots): a decode call's misses go to cache slots, so these
+    // serve prefill, whose misses beyond them are read in place (256 against 64: prefill +2..+31
+    // %).
+    staging_    = DeviceBuffer(kExpertStagingSlots * largest);
     stats_      = DeviceBuffer(4 * sizeof(unsigned long long));
     stage_plan_ = DeviceBuffer(65536);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
     std::memset(stats_host_, 0, stats_.bytes);
     call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
-    // CPU experts (NINFERNO_EXPERT_CPU=1, ops/host_moe): of a staged call's misses the PCIe
-    // share (NINFERNO_EXPERT_PCIE_SHARE, of 256; default 64) is copied, the rest computed by the
-    // pool (NINFERNO_EXPERT_CPU_THREADS workers).
+    // CPU experts (`cpu_asked`, ops/host_moe): of a staged call's misses the PCIe share
+    // (kExpertPcieShare256 of 256) is copied, the rest computed by the pool (a worker a
+    // physical core, at most 6), once a call has kExpertCpuMinMisses misses.
     // Off unless asked: a missed expert computed by the CPU (ggml dots on quantized activations)
     // differs in its last bits from the GPU's, and which experts miss depends on what earlier
     // requests left in the cache, so the output would depend on history (AGENTS.md, deterministic
-    // decisions). "1" turns it on unless a bank is a 3-bit-or-below IQ format (Q4_K/Q5_K/Q6_K:
-    // +9..17 % on 12-24 GB cards; IQ formats are compute-bound on the CPU and lost 2..18 %);
-    // "force" for any format.
-    const char* cpu_env = std::getenv("NINFERNO_EXPERT_CPU");
-    bool cpu            = false;
-    if (cpu_env != nullptr && (cpu_env[0] == '1' || std::strcmp(cpu_env, "force") == 0)) {
+    // decisions). Asked, it runs unless a bank is a 3-bit-or-below IQ format (Q4_K/Q5_K/Q6_K:
+    // +9..17 % on 12-24 GB cards; IQ formats are compute-bound on the CPU and lost 2..18 %).
+    bool cpu = false;
+    if (cpu_asked) {
         // Not a 3-bit-or-below IQ codebook format (their CPU dots are compute-bound: UD-IQ3_XXS
         // lost 2..18 %). UD-Q4_K_M mixes K-quants with IQ4_XS and Q8_0 banks: all fine.
         const auto k_quant = [](QType q) {
@@ -154,7 +149,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         int refused = -1;
         for (const auto& l : layers_) {
             for (const Weight* w : {&l.weights->gate_up, &l.weights->down}) {
-                if (cpu_env[0] == '1' && !k_quant(w->qtype)) refused = static_cast<int>(w->qtype);
+                if (!k_quant(w->qtype)) refused = static_cast<int>(w->qtype);
             }
         }
         if (!ops::host_moe::available()) {
@@ -191,23 +186,16 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             v.inter   = l.weights->gate_up.n / l.experts / 2;
             views.push_back(v);
         }
-        const char* threads_env = std::getenv("NINFERNO_EXPERT_CPU_THREADS");
-        pool_                   = std::make_unique<ops::host_moe::Pool>(
-            std::move(views), threads_env != nullptr ? std::atoi(threads_env) : 0);
+        pool_ = std::make_unique<ops::host_moe::Pool>(std::move(views), 0);
         zero_ = DeviceBuffer(widest_plane);
         CUDA_CHECK(cudaMemset(zero_.p, 0, zero_.bytes));
         state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(state_.p, 0, state_.bytes));
-        const char* share_env = std::getenv("NINFERNO_EXPERT_PCIE_SHARE");
-        pcie_share256_        = share_env != nullptr ? std::atoi(share_env) : 64;
-        const char* min_env   = std::getenv("NINFERNO_EXPERT_CPU_MIN_MISSES");
-        cpu_min_misses_       = min_env != nullptr ? std::atoi(min_env) : 4;
+        pcie_share256_  = kExpertPcieShare256;
+        cpu_min_misses_ = kExpertCpuMinMisses;
     }
-    // Attach: tables, counters and staging, per layer (NINFERNO_EXPERT_STAGING=0 leaves the
-    // misses read in place: the A/B of the staging).
-    const char* staging_env = std::getenv("NINFERNO_EXPERT_STAGING");
-    const bool staged       = staging_env == nullptr || staging_env[0] != '0';
-    std::size_t counters    = 0;
+    // Attach: tables, counters and staging, per layer.
+    std::size_t counters = 0;
     for (auto& l : layers_) {
         auto* table                = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
         l.weights->gate_up_experts = table;
@@ -215,7 +203,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->expert_usage    = static_cast<float*>(usage_.p) + counters;
         l.weights->held_begin      = static_cast<const std::uint8_t*>(arena_.p);
         l.weights->held_end        = static_cast<const std::uint8_t*>(arena_.p) + slot_bytes_;
-        l.weights->staging         = staged ? static_cast<std::uint8_t*>(staging_.p) : nullptr;
+        l.weights->staging         = static_cast<std::uint8_t*>(staging_.p);
         l.weights->staging_bytes   = staging_.bytes;
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
         l.weights->stage_stats     = static_cast<unsigned long long*>(stats_.p);
@@ -233,11 +221,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         counters += static_cast<std::size_t>(l.experts);
     }
     // The device-side cache (ops::MoeDeviceCache), the default: a staged call admits the misses it
-    // copies, CLOCK picks the slot. NINFERNO_EXPERT_CACHE_POLICY=strata keeps the host's adaptive
-    // rule instead (CLOCK held 83 % against 75 % of a call's experts at 4 GiB, +11..27 % tok/s on
-    // RTX 3060/3090/4090/5090).
-    const char* policy = std::getenv("NINFERNO_EXPERT_CACHE_POLICY");
-    if ((policy == nullptr || std::string(policy) != "strata") && slot_count_ > 0) {
+    // copies, CLOCK picks the slot (CLOCK held 83 % against 75 % of a call's experts for the host's
+    // Strata rule at 4 GiB, +11..29 % tok/s on RTX 3060/3090/4090/5090).
+    if (slot_count_ > 0) {
         device_mode_     = true;
         rule_.every      = 0;
         std::size_t ints = 0, bytes = 0;
@@ -278,6 +264,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             l.weights->expert_usage = nullptr;
         }
     }
+    // The fills and uploads above run on the legacy stream at load; settle them before any
+    // Engine stream (non-blocking, unordered against it) reads the cache.
+    CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 ExpertCache::~ExpertCache() {

@@ -18,6 +18,12 @@ struct LoadOptions {
     // time through a RAM row cache of host_table_cache_percent of them).
     HostTablePlacement host_table          = HostTablePlacement::Auto;
     std::uint32_t host_table_cache_percent = 3;
+    // EngineOptions::expert_offload (not Off): the routed experts in mapped pinned host memory,
+    // a Device cache of expert_cache_mib of them (ExpertOffload::Auto resolved by the plan
+    // before the load), expert_cpu as EngineOptions::expert_cpu.
+    bool experts_mapped            = false;
+    std::uint32_t expert_cache_mib = 0;
+    bool expert_cpu                = false;
 
     bool operator==(const LoadOptions&) const = default;
 
@@ -63,7 +69,10 @@ struct LoadOptions {
             .activations              = options.activations,
             .rope_yarn_factor         = options.rope_yarn_factor,
             .host_table               = options.host_table,
-            .host_table_cache_percent = options.host_table_cache_percent};
+            .host_table_cache_percent = options.host_table_cache_percent,
+            .experts_mapped           = options.expert_offload != ExpertOffload::Off,
+            .expert_cache_mib         = options.expert_cache_mib,
+            .expert_cpu               = options.expert_cpu};
 }
 
 } // namespace ninferno::models

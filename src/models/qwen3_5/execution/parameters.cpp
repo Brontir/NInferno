@@ -7,9 +7,6 @@
 #include <cuda_runtime.h>
 
 #include <cstdio>
-#include <cstdlib>
-#include <stdexcept>
-#include <string>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -37,11 +34,11 @@ void collect(BlockParameters& block, std::vector<Conversion>& out) {
 
 } // namespace
 
-// Expert offload, step 1a: where the routed experts were bound into mapped host memory, a VRAM
-// cache of them (expert_cache.h). Diagnostic switches until the plan sizes it.
+// Expert offload (EngineOptions::expert_offload): where the routed experts were bound into mapped
+// host memory, a Device cache of them (expert_cache.h) of the size the plan chose.
 void Parameters::attach_expert_cache() {
-    const char* mapped = std::getenv("NINFERNO_EXPERTS_MAPPED");
-    if (mapped == nullptr || mapped[0] != '1') { return; }
+    const LoadOptions& options = model.options();
+    if (!options.experts_mapped) { return; }
     std::vector<ops::MoeWeights*> layers;
     for (auto& block : text.layers) {
         if (auto* m = std::get_if<GenericMoeParameters>(&block.ffn)) {
@@ -54,15 +51,9 @@ void Parameters::attach_expert_cache() {
         }
     }
     if (layers.empty()) { return; }
-    const char* mib = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
-    // "auto" is resolved by the plan's host-table pass (--host-table auto); unresolved here it
-    // would silently mean no cache.
-    if (mib != nullptr && std::string(mib).find_first_not_of("0123456789") != std::string::npos) {
-        throw std::invalid_argument("--expert-offload auto sizes the cache under --host-table auto "
-                                    "only; give the cache size in MiB");
-    }
-    const std::size_t b = (mib != nullptr ? std::strtoull(mib, nullptr, 10) : 0ULL) << 20;
-    expert_cache        = std::make_unique<ExpertCache>(std::move(layers), b, ExpertCacheRule{});
+    const std::size_t b = std::size_t{options.expert_cache_mib} << 20;
+    expert_cache =
+        std::make_unique<ExpertCache>(std::move(layers), b, ExpertCacheRule{}, options.expert_cpu);
     std::fprintf(stderr, "expert cache | %s\n", expert_cache->describe().c_str());
 }
 

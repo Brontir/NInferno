@@ -114,8 +114,10 @@ Pool::Pool(std::vector<Layer> layers, int threads) : layers_(std::move(layers)) 
     // Activation rows: the widest any layer's vec_dot type takes (Q8_K: 292 bytes per 256).
     call_->qx.resize(kMaxTokens * (max_hidden_ / 32 + 1) * 40 + 4096);
     call_->qa.resize(kMaxEntries * (widest_inter / 32 + 1) * 40 + 4096);
+    // Default: a worker a physical core, at most 6 (the misses are bound by the RAM's bandwidth,
+    // which PCIe reads share: 12 workers gave nothing over 6 on the RTX 3090 and 4070 stands).
     if (threads <= 0)
-        threads = std::max(1, static_cast<int>(std::thread::hardware_concurrency()) / 2);
+        threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 2, 1, 6);
     // A worker starts from the mailbox's first sequence (0, zeroed above), never from what it reads
     // when it is first scheduled: a call published before then is still its to run. The count is
     // fixed before any worker starts (run_call's barrier counts on it).

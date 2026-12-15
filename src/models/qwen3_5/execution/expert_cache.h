@@ -29,6 +29,14 @@
 
 namespace ninferno::models::qwen3_5::execution {
 
+// Staging slots of the largest expert for a call's misses that no cache slot takes (prefill); the
+// plan's dry run reserves the same (runtime/engine/plan_dry_run.cpp).
+inline constexpr std::size_t kExpertStagingSlots = 256;
+// CPU experts: the share of a call's misses copied over PCIe (of 256; 32/64/128 measured, 64 best
+// on the RTX 3090 and 4070 stands) and the fewest misses a call hands the CPU at all.
+inline constexpr int kExpertPcieShare256 = 64;
+inline constexpr int kExpertCpuMinMisses = 4;
+
 struct ExpertCacheRule {
     int every       = 2;     // rounds between adaptations (Strata's mid-coverage curve)
     int swaps       = 192;   // at most this many swaps an adaptation
@@ -41,8 +49,11 @@ class ExpertCache {
 public:
     // `layers`: the MoE layers whose banks are mapped host memory; each gets its tables and
     // counters attached. `bytes`: the VRAM the slots take (split evenly over the layers; whole
-    // experts). Throws when a bank cannot relocate (ops::moe_expert_plane_bytes).
-    ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, ExpertCacheRule rule);
+    // experts). `cpu`: the CPU computes a share of a staged call's misses (EngineOptions::
+    // expert_cpu; refused, with a line, for 3-bit-or-below IQ banks and builds without CPU dots).
+    // Throws when a bank cannot relocate (ops::moe_expert_plane_bytes).
+    ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, ExpertCacheRule rule,
+                bool cpu = false);
     ~ExpertCache();
     ExpertCache(const ExpertCache&)            = delete;
     ExpertCache& operator=(const ExpertCache&) = delete;
@@ -99,11 +110,11 @@ private:
     DeviceBuffer arena_;
     DeviceBuffer tables_; // per layer: 3E gate/up then 3E down pointers (plane-major)
     DeviceBuffer usage_;  // per layer: E floats
-    std::unique_ptr<ops::host_moe::Pool> pool_; // CPU experts (NINFERNO_EXPERT_CPU=1)
+    std::unique_ptr<ops::host_moe::Pool> pool_; // CPU experts (EngineOptions::expert_cpu)
     DeviceBuffer zero_, state_;
     int pcie_share256_  = 256;
     int cpu_min_misses_ = 4;
-    bool device_mode_   = false; // NINFERNO_EXPERT_CACHE_POLICY=clock
+    bool device_mode_   = false; // the device-side CLOCK cache (any slot)
     DeviceBuffer clock_ints_, clock_bytes_;
     std::vector<ops::MoeDeviceCache> dev_caches_;
     DeviceBuffer stage_plan_;                  // ops::MoeWeights::stage_plan

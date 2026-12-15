@@ -151,6 +151,11 @@ struct PlanSourceFacts {
 // options.device at its free memory now. Auto stays where the artifact has no host table or the
 // card cannot be read (the loader then maps the table into pinned host memory).
 [[nodiscard]] HostTablePlacement plan_host_table(const EngineOptions& options);
+// The Device expert cache a start under expert offload builds, MiB: options.expert_cache_mib under
+// ExpertOffload::Fixed; under Auto, the dry run's (DryRunPlan::expert_cache_mib) for
+// options.artifact_path on options.device at its free memory now, with options.host_table as
+// placed. Throws std::runtime_error where Auto cannot be sized (no artifact, no card facts).
+[[nodiscard]] std::uint32_t plan_expert_cache(const EngineOptions& options);
 // The same from an artifact's directory as read (no file, no prompt tail calls: those are the
 // frontend's, plan_facts_of_artifact asks them); `where` names it in an error. Throws
 // std::runtime_error when it has no text component.

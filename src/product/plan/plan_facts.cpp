@@ -2265,6 +2265,22 @@ HostTablePlacement plan_host_table(const EngineOptions& options) {
     return HostTablePlacement::Auto;
 }
 
+std::uint32_t plan_expert_cache(const EngineOptions& options) {
+    if (options.expert_offload != ExpertOffload::Auto) { return options.expert_cache_mib; }
+    if (options.artifact_path.empty()) {
+        throw std::runtime_error("--expert-offload auto: no artifact to size the expert cache for");
+    }
+    const PlanSourceFacts facts = plan_facts_of_artifact(options.artifact_path);
+    const runtime::PlanDeviceFacts device =
+        plan_device_of_cuda(options.device, true, runtime::plan_automatic_fit(options));
+    const runtime::DryRunPlan plan = runtime::dry_run_plan(facts.model, device, options);
+    if (!plan.expert_cache_mib) {
+        throw std::runtime_error(
+            "--expert-offload auto: the model has no routed experts to offload");
+    }
+    return *plan.expert_cache_mib;
+}
+
 PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes) {
     auto& m = facts.model;
     if (m.model_type == "qwen4_moe_text" && m.state.ple_conv_rows > 1 && m.host_table_bytes == 0 &&

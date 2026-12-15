@@ -6,8 +6,6 @@
 #include "runtime/engine/kv_capacity.h"
 
 #include <algorithm>
-#include <cstdlib>
-#include <cstdio>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -850,68 +848,49 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     return out;
 }
 
-} // namespace
-
-DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,
-                        EngineOptions options) {
-    // Expert offload probe (NINFERNO_EXPERTS_MAPPED=1, qwen3_5/execution/expert_cache.h): the
-    // routed experts live in mapped host memory and the Device holds the expert cache and its
-    // staging slots in their place. The cache's size: NINFERNO_EXPERT_CACHE_MIB, or (unset or
-    // "auto") the free memory beside the other weights, the staging and a KV reserve
-    // (NINFERNO_EXPERT_KV_RESERVE_MIB, default 2560), published back in NINFERNO_EXPERT_CACHE_MIB
-    // for the cache the load builds.
-    PlanModelFacts model = model_in;
-    if (const char* mapped = std::getenv("NINFERNO_EXPERTS_MAPPED");
-        mapped != nullptr && mapped[0] == '1') {
-        const std::uint64_t routed = model.routed_expert_bytes + model.mtp_routed_expert_bytes;
-        if (routed > 0 && routed < model.weight_bytes) {
-            const std::uint64_t rest = model.weight_bytes - routed;
-            // Staging: its slots of one expert (a Qwen4-35B-A3B geometry guess, 41 x 256 experts).
-            const char* slots_env = std::getenv("NINFERNO_EXPERT_STAGING_SLOTS");
-            const std::uint64_t slots =
-                slots_env != nullptr ? std::strtoull(slots_env, nullptr, 10) : 256;
-            const std::uint64_t staging =
-                slots * (routed / 10496 + 1536) + (std::uint64_t{160} << 20);
-            const char* mib     = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
-            std::uint64_t cache = 0;
-            if (mib != nullptr && std::string(mib) != "auto") {
-                cache = std::strtoull(mib, nullptr, 10) << 20;
-            } else {
-                const char* reserve_env = std::getenv("NINFERNO_EXPERT_KV_RESERVE_MIB");
-                // Default: 2.5 GiB up to a 4096-token prefill chunk, plus 512 KiB a token
-                // beyond (its activations and workspace: RTX 3060, Qwen4 Q4_K_M, chunk 8192 left 7K
-                // tokens of KV beside 2.75 GiB; RTX 3090, chunk 16384, 6K beside 2.5 GiB).
-                const std::uint64_t chunk = options.prefill_chunk;
-                const std::uint64_t wider = chunk > 4096 ? chunk - 4096 : 0;
-                const std::uint64_t reserve =
-                    reserve_env != nullptr ? std::strtoull(reserve_env, nullptr, 10) << 20
-                                           : (std::uint64_t{2560} << 20) + wider * 512 * 1024;
-                const std::uint64_t free = device.free_bytes.value_or(plan_idle_free_bytes(device));
-                // The host table (Qwen4's engram) is the host's unless forced onto the Device.
-                const std::uint64_t table =
-                    options.host_table == HostTablePlacement::Device ? 0 : model.host_table_bytes;
-                const std::uint64_t used = (rest > table ? rest - table : rest) + staging + reserve;
-                cache                    = free > used ? std::min(free - used, routed) : 0;
-                const std::string text   = std::to_string(cache >> 20);
-#ifdef _WIN32
-                _putenv_s("NINFERNO_EXPERT_CACHE_MIB", text.c_str());
-#else
-                setenv("NINFERNO_EXPERT_CACHE_MIB", text.c_str(), 1);
-#endif
-                std::fprintf(stderr,
-                             "expert cache | auto: %llu MiB of %llu MiB routed (free %llu MiB)\n",
-                             static_cast<unsigned long long>(cache >> 20),
-                             static_cast<unsigned long long>(routed >> 20),
-                             static_cast<unsigned long long>(free >> 20));
-            }
-            model.weight_bytes = rest + cache + staging;
-            // The MTP layer's routed experts left with the others: what an unloaded MTP takes off
-            // the Device is its remaining bytes only.
-            model.mtp_bytes = model.mtp_bytes > model.mtp_routed_expert_bytes
-                                  ? model.mtp_bytes - model.mtp_routed_expert_bytes
-                                  : 0;
-        }
+// Expert offload (EngineOptions::expert_offload, models/qwen3_5/execution/expert_cache.h): the
+// routed experts live in mapped host memory and the Device holds the expert cache and its staging
+// slots in their place. Returns the cache's bytes (0 without offload) and leaves `model` as the
+// Device holds it. The cache: expert_cache_mib under Fixed; under Auto the free memory beside the
+// other weights, the staging and a KV reserve.
+std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts& device,
+                                   const EngineOptions& options) {
+    if (options.expert_offload == ExpertOffload::Off) { return 0; }
+    const std::uint64_t routed = model.routed_expert_bytes + model.mtp_routed_expert_bytes;
+    if (routed == 0 || routed >= model.weight_bytes) { return 0; }
+    const std::uint64_t rest = model.weight_bytes - routed;
+    // Staging: 256 slots of one expert (expert_cache.h, kExpertStagingSlots; a Qwen4-35B-A3B
+    // geometry guess, 41 x 256 experts) and the call tables.
+    const std::uint64_t staging = 256 * (routed / 10496 + 1536) + (std::uint64_t{160} << 20);
+    std::uint64_t cache         = 0;
+    if (options.expert_offload == ExpertOffload::Fixed) {
+        cache = std::min(std::uint64_t{options.expert_cache_mib} << 20, routed);
+    } else {
+        // The KV reserve: 2.5 GiB up to a 4096-token prefill chunk, plus 512 KiB a token beyond
+        // (its activations and workspace: RTX 3060, Qwen4 Q4_K_M, chunk 8192 left 7K tokens of
+        // KV beside 2.75 GiB; RTX 3090, chunk 16384, 6K beside 2.5 GiB).
+        const std::uint64_t chunk   = options.prefill_chunk;
+        const std::uint64_t wider   = chunk > 4096 ? chunk - 4096 : 0;
+        const std::uint64_t reserve = (std::uint64_t{2560} << 20) + wider * 512 * 1024;
+        const std::uint64_t free    = device.free_bytes.value_or(plan_idle_free_bytes(device));
+        // The host table (Qwen4's engram) is the host's unless forced onto the Device.
+        const std::uint64_t table =
+            options.host_table == HostTablePlacement::Device ? 0 : model.host_table_bytes;
+        const std::uint64_t used = (rest > table ? rest - table : rest) + staging + reserve;
+        cache                    = free > used ? std::min(free - used, routed) : 0;
     }
+    model.weight_bytes = rest + cache + staging;
+    // The MTP layer's routed experts left with the others: what an unloaded MTP takes off the
+    // Device is its remaining bytes only.
+    model.mtp_bytes = model.mtp_bytes > model.mtp_routed_expert_bytes
+                          ? model.mtp_bytes - model.mtp_routed_expert_bytes
+                          : 0;
+    return cache;
+}
+
+// The plan with the model's host table placed (dry_run_plan, after the expert offload).
+DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFacts& device,
+                               EngineOptions options) {
     // Its ladders, the fits-instead advice's and both host table placements lay out many rungs
     // alike (#1505).
     const ScopedPlanWorkspaceMemo memo;
@@ -958,4 +937,16 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
     return out;
 }
 
+
+} // namespace
+
+DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,
+                        EngineOptions options) {
+    PlanModelFacts model      = model_in;
+    const std::uint64_t cache = place_expert_offload(model, device, options);
+    const bool offload        = options.expert_offload != ExpertOffload::Off;
+    DryRunPlan out            = dry_run_plan_tables(model, device, std::move(options));
+    out.expert_cache_mib      = offload ? std::optional<std::uint32_t>(cache >> 20) : std::nullopt;
+    return out;
+}
 } // namespace ninferno::runtime
