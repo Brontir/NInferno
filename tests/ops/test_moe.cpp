@@ -2082,6 +2082,134 @@ int check_relocation(const Case& base, std::uint32_t seed,
             ++failures;
         }
     }
+    // The device-side cache (MoeDeviceCache, CLOCK with fetch admission): banks contiguous in
+    // mapped host memory, 12 slots; every call twice, the second finding experts the first
+    // admitted. The slots and the tables must agree afterwards.
+    {
+        const int slots = 12;
+        DeviceBuffer arena(static_cast<std::size_t>(slots) * slot_bytes);
+        std::vector<int> init_slot(experts, -1), init_expert(slots, -1);
+        DeviceBuffer slot_of(experts * sizeof(int)), expert_of(slots * sizeof(int)),
+            ref(static_cast<std::size_t>(slots)), hand(sizeof(int)), stats(4 * sizeof(unsigned long long));
+        slot_of.copy_from_host(init_slot.data(), slot_of.bytes);
+        expert_of.copy_from_host(init_expert.data(), expert_of.bytes);
+        check(cudaMemset(ref.p, 0, ref.bytes), "ref");
+        check(cudaMemset(hand.p, 0, hand.bytes), "hand");
+        check(cudaMemset(stats.p, 0, stats.bytes), "stats");
+        ops::MoeDeviceCache dc;
+        dc.slot_of    = static_cast<int*>(slot_of.p);
+        dc.expert_of  = static_cast<int*>(expert_of.p);
+        dc.ref        = static_cast<unsigned char*>(ref.p);
+        dc.hand       = static_cast<int*>(hand.p);
+        dc.slots      = slots;
+        dc.slot_base  = static_cast<std::uint8_t*>(arena.p);
+        dc.slot_bytes = slot_bytes;
+        std::vector<const std::uint8_t*> contiguous(6 * experts, nullptr);
+        int b = 0;
+        for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+            const auto plane = ops::moe_expert_plane_bytes(*bank, c.experts);
+            for (int q = 0; q < 3; ++q) {
+                dc.plane[3 * b + q] = plane[static_cast<std::size_t>(q)];
+                if (plane[static_cast<std::size_t>(q)] == 0) continue;
+                void* host = nullptr;
+                check(cudaHostAlloc(&host, plane[static_cast<std::size_t>(q)] * experts,
+                                    cudaHostAllocMapped),
+                      "contiguous bank");
+                pinned.push_back(host);
+                void* mapped = nullptr;
+                check(cudaHostGetDevicePointer(&mapped, host, 0), "mapped contiguous");
+                dc.bank[3 * b + q] = static_cast<const std::uint8_t*>(mapped);
+                for (std::size_t e = 0; e < experts; ++e) {
+                    auto* at = static_cast<std::uint8_t*>(mapped) +
+                               e * plane[static_cast<std::size_t>(q)];
+                    check(cudaMemcpy(at, table[static_cast<std::size_t>(b)]
+                                             [static_cast<std::size_t>(q) * experts + e],
+                                     plane[static_cast<std::size_t>(q)], cudaMemcpyDefault),
+                          "contiguous plane");
+                    contiguous[static_cast<std::size_t>(3 * b + q) * experts + e] = at;
+                }
+            }
+            ++b;
+        }
+        DeviceBuffer clock_tables(6 * experts * sizeof(void*));
+        // Gate/up's three planes then down's: contiguous is [bank][plane][expert] already.
+        clock_tables.copy_from_host(contiguous.data(), clock_tables.bytes);
+        l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(clock_tables.p);
+        l.weights.down_experts =
+            static_cast<const std::uint8_t* const*>(clock_tables.p) + 3 * experts;
+        l.weights.held_begin   = static_cast<const std::uint8_t*>(arena.p);
+        l.weights.held_end     = static_cast<const std::uint8_t*>(arena.p) + arena.bytes;
+        l.weights.device_cache = &dc;
+        l.weights.stage_stats  = static_cast<unsigned long long*>(stats.p);
+        for (int pass = 0; pass < 2; ++pass) {
+            for (std::size_t i = 0; i < calls.size(); ++i) {
+                const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+                const auto p  = plan_of(calls[i]);
+                const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+                assignments += static_cast<double>(calls[i].t) * c.top_k;
+                if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
+                    std::cerr << c.label << " clock cache pass " << pass << " T=" << calls[i].t
+                              << (calls[i].w4a8 ? " W4A8" : "") << ": bytes differ from the banks'\n";
+                    ++failures;
+                }
+            }
+        }
+        // The narrowest call twice more: the second copies nothing (its experts were admitted).
+        std::vector<unsigned long long> before(4), after(4);
+        {
+            const ops::ScopedPrefillRoutes profile(false);
+            const Call one{widths.front(), false};
+            const auto p = plan_of(one);
+            (void)run_op(c, l, x, 0, one.t, residual, &p);
+            check(cudaMemcpy(before.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
+            (void)run_op(c, l, x, 0, one.t, residual, &p);
+            check(cudaMemcpy(after.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
+            assignments += 2.0 * one.t * c.top_k;
+        }
+        if (after[2] != before[2] || after[1] == before[1]) {
+            std::cerr << c.label << " clock cache: a repeated call copied " << after[2] - before[2]
+                      << " experts (want 0 of " << after[1] - before[1] << ")\n";
+            ++failures;
+        }
+        std::vector<int> got_slot(experts), got_expert(slots);
+        std::vector<unsigned long long> got_stats(4);
+        check(cudaMemcpy(got_slot.data(), slot_of.p, slot_of.bytes, cudaMemcpyDeviceToHost), "slot_of");
+        check(cudaMemcpy(got_expert.data(), expert_of.p, expert_of.bytes, cudaMemcpyDeviceToHost),
+              "expert_of");
+        check(cudaMemcpy(got_stats.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
+        std::vector<const std::uint8_t*> got_tables(6 * experts);
+        check(cudaMemcpy(got_tables.data(), clock_tables.p, clock_tables.bytes, cudaMemcpyDeviceToHost),
+              "clock tables");
+        int held = 0;
+        for (int sl = 0; sl < slots; ++sl) {
+            const int e = got_expert[static_cast<std::size_t>(sl)];
+            if (e < 0) continue;
+            ++held;
+            const auto* want = static_cast<const std::uint8_t*>(arena.p) +
+                               static_cast<std::size_t>(sl) * slot_bytes;
+            if (got_slot[static_cast<std::size_t>(e)] != sl ||
+                got_tables[static_cast<std::size_t>(e)] != want) {
+                std::cerr << c.label << " clock cache: slot " << sl << " and expert " << e
+                          << " disagree\n";
+                ++failures;
+            }
+        }
+        for (std::size_t e = 0; e < experts; ++e) {
+            if (got_slot[e] < 0 && got_tables[e] != contiguous[e]) {
+                std::cerr << c.label << " clock cache: expert " << e
+                          << " is not held but its entry is not the bank's\n";
+                ++failures;
+            }
+        }
+        const unsigned long long distinct = got_stats[1], copied = got_stats[2];
+        if (held != slots || copied == 0) {
+            std::cerr << c.label << " clock cache: " << held << " slots used, " << copied
+                      << " of " << distinct << " experts copied (want every slot used and hits)\n";
+            ++failures;
+        }
+        l.weights.device_cache = nullptr;
+        l.weights.stage_stats  = nullptr;
+    }
     std::vector<float> counted(experts);
     check(cudaMemcpy(counted.data(), usage.p, usage.bytes, cudaMemcpyDeviceToHost), "usage back");
     const double total = std::accumulate(counted.begin(), counted.end(), 0.0);
@@ -2093,7 +2221,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
     for (void* h : pinned) cudaFreeHost(h);
     if (failures == 0) {
         std::cout << c.label
-                  << ": relocated and staged experts (device and mapped host) equal the banks at "
+                  << ": relocated, staged and clock-cached experts (device and mapped host) equal the banks at "
                   << calls.size() << " calls\n";
     }
     return failures;
