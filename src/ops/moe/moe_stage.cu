@@ -309,9 +309,10 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
 } // namespace
 
 void launch_stage(const StageArgs& args, int sms, cudaStream_t stream) {
-    // Enough CTAs to keep the PCIe reads in flight (a copy kernel of 2 CTAs an SM reached the
-    // link's rate on an RTX 3090 and 5090).
-    const unsigned grid = static_cast<unsigned>(sms > 0 ? 2 * sms : 128);
+    // One CTA an SM, one 16-byte load a thread in flight: the link's rate (RTX 5090, 8-256
+    // experts: 22.3-22.9 GB/s, cudaMemcpyAsync 22.0; two CTAs an SM 19.3-20.7, four loads a
+    // thread 12-18).
+    const unsigned grid = static_cast<unsigned>(sms > 0 ? sms : 64);
     if (args.plan == nullptr)
         throw std::invalid_argument("moe: miss staging needs its plan scratch");
     stage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args);
