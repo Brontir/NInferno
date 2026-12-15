@@ -736,11 +736,12 @@ struct StageArgs {
     std::int64_t chunks_per_expert       = 0;
     // CPU experts (MoeWeights::cpu_mailbox; ops/host_moe): the misses past the PCIe share go to
     // the pool, their table entries to the zero expert.
-    void* mailbox             = nullptr; // host_moe::Mailbox, device pointer
-    std::size_t x_offset      = 0;
-    unsigned* state           = nullptr; // [0] the call counter, [1] this call's sequence or 0
-    const std::uint8_t* zero  = nullptr;
-    int pcie_share256         = 256; // of the misses, by most tokens first\1int cpu_min_misses = 4; // fewer misses all go over PCIe (the CPU's round trip costs more)
+    void* mailbox            = nullptr; // host_moe::Mailbox, device pointer
+    std::size_t x_offset     = 0;
+    unsigned* state          = nullptr; // [0] the call counter, [1] this call's sequence or 0
+    const std::uint8_t* zero = nullptr;
+    int pcie_share256 = 256; // of the misses, by most tokens first\1int cpu_min_misses = 4; //
+                             // fewer misses all go over PCIe (the CPU's round trip costs more)
     int layer                 = 0;
     int top_k                 = 1;
     int tokens                = 0;
