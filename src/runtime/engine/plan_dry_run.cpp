@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -854,16 +855,40 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
 DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,
                         EngineOptions options) {
     // Expert offload probe (NINFERNO_EXPERTS_MAPPED=1, qwen3_5/execution/expert_cache.h): the
-    // routed experts live in mapped host memory and the Device holds the expert cache
-    // (NINFERNO_EXPERT_CACHE_MIB) and its 64 staging slots in their place.
+    // routed experts live in mapped host memory and the Device holds the expert cache and its
+    // staging slots in their place. The cache's size: NINFERNO_EXPERT_CACHE_MIB, or (unset or
+    // "auto") the free memory beside the other weights, the staging and a KV reserve
+    // (NINFERNO_EXPERT_KV_RESERVE_MIB, default 2560), published back in NINFERNO_EXPERT_CACHE_MIB
+    // for the cache the load builds.
     PlanModelFacts model = model_in;
     if (const char* mapped = std::getenv("NINFERNO_EXPERTS_MAPPED");
         mapped != nullptr && mapped[0] == '1') {
         const std::uint64_t routed = model.routed_expert_bytes + model.mtp_routed_expert_bytes;
-        const char* mib            = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
-        const std::uint64_t cache  = (mib != nullptr ? std::strtoull(mib, nullptr, 10) : 0) << 20;
         if (routed > 0 && routed < model.weight_bytes) {
-            model.weight_bytes = model.weight_bytes - routed + cache + (std::uint64_t{160} << 20);
+            const std::uint64_t rest = model.weight_bytes - routed;
+            // Staging: its slots of one expert (a Qwen4-35B-A3B geometry guess, 41 x 256 experts).
+            const char* slots_env      = std::getenv("NINFERNO_EXPERT_STAGING_SLOTS");
+            const std::uint64_t slots  = slots_env != nullptr ? std::strtoull(slots_env, nullptr, 10) : 64;
+            const std::uint64_t staging = slots * (routed / 10496 + 1536) + (std::uint64_t{160} << 20);
+            const char* mib            = std::getenv("NINFERNO_EXPERT_CACHE_MIB");
+            std::uint64_t cache        = 0;
+            if (mib != nullptr && std::string(mib) != "auto") {
+                cache = std::strtoull(mib, nullptr, 10) << 20;
+            } else {
+                const char* reserve_env = std::getenv("NINFERNO_EXPERT_KV_RESERVE_MIB");
+                const std::uint64_t reserve =
+                    (reserve_env != nullptr ? std::strtoull(reserve_env, nullptr, 10) : 2560) << 20;
+                const std::uint64_t free = device.free_bytes.value_or(plan_idle_free_bytes(device));
+                const std::uint64_t used = rest + staging + reserve;
+                cache = free > used ? std::min(free - used, routed) : 0;
+                const std::string text = std::to_string(cache >> 20);
+                setenv("NINFERNO_EXPERT_CACHE_MIB", text.c_str(), 1);
+                std::fprintf(stderr, "expert cache | auto: %llu MiB of %llu MiB routed (free %llu MiB)\n",
+                             static_cast<unsigned long long>(cache >> 20),
+                             static_cast<unsigned long long>(routed >> 20),
+                             static_cast<unsigned long long>(free >> 20));
+            }
+            model.weight_bytes = rest + cache + staging;
         }
     }
     // Its ladders, the fits-instead advice's and both host table placements lay out many rungs
