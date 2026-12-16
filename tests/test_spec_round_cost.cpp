@@ -8,6 +8,7 @@
 #include "core/machine_facts.h"
 #include "spec/artifact_round_facts.h"
 #include "spec/manifest.h"
+#include "spec/offload_price.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
 #include "spec/round_cost.h"
