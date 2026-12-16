@@ -2948,6 +2948,18 @@ int main(int argc, char** argv) {
                 // without a high plane, and Q8_G32 (a GGUF's Q8_0 experts, the default recipe's
                 // q8).
                 failures += check_relocation(c, 84U, {1, 2, 33});
+                // The read rate the offload's misses are priced at (#1570): measured, positive,
+                // to 0.5 GB/s.
+                {
+                    const double rate  = measure_host_read_bytes_per_s(0);
+                    const double steps = rate / 0.5e9;
+                    if (!(rate >= 1e9) || steps != std::floor(steps)) {
+                        std::printf("FAIL host read rate %.3g B/s\n", rate);
+                        ++failures;
+                    } else {
+                        std::printf("host read rate %.1f GB/s\n", rate / 1e9);
+                    }
+                }
                 Case g8    = c;
                 g8.label   = "shared-expert q8/q5 E64 k6";
                 g8.gate_up = QType::Q8_G32_FP16;
