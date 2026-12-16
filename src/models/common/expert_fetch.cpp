@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -19,10 +20,10 @@ namespace ninferno::models {
 struct ExpertFetch::File {
     explicit File(const std::vector<std::filesystem::path>& paths) {
         files.reserve(paths.size());
-        for (const auto& p : paths) { files.emplace_back(p); }
+        for (const auto& p : paths) { files.push_back(std::make_unique<artifact::InputFile>(p)); }
     }
 
-    std::vector<artifact::InputFile> files;
+    std::vector<std::unique_ptr<artifact::InputFile>> files; // InputFile neither copies nor moves
 };
 
 ExpertFetch::ExpertFetch(std::vector<std::filesystem::path> files, std::vector<FetchPiece> pieces,
@@ -123,8 +124,8 @@ void ExpertFetch::read_at(std::uint64_t offset, std::span<std::byte> destination
         }
         const std::uint64_t in   = offset - it->offset;
         const std::uint64_t take = std::min<std::uint64_t>(it->bytes - in, destination.size());
-        file_->files[it->file].read_exact(it->file_offset + in,
-                                          destination.first(static_cast<std::size_t>(take)));
+        file_->files[it->file]->read_exact(it->file_offset + in,
+                                           destination.first(static_cast<std::size_t>(take)));
         destination = destination.subspan(static_cast<std::size_t>(take));
         offset += take;
     }
