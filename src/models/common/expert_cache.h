@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-namespace ninferno::models::qwen3_5::execution {
+namespace ninferno::models {
 
 // Staging slots of the largest expert for a call's misses that no cache slot takes (prefill); the
 // plan's dry run reserves the same (runtime/engine/plan_dry_run.cpp).
@@ -97,4 +97,4 @@ private:
     std::uint64_t round_       = 0;
 };
 
-} // namespace ninferno::models::qwen3_5::execution
+} // namespace ninferno::models

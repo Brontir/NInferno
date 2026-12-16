@@ -69,7 +69,10 @@ class Demands {
 public:
     explicit Demands(const artifact::Reader& reader) : reader_(reader), binder_(reader) {}
 
-    Id matrix(const std::string& name, artifact::Shape shape, const std::string& input);
+    // `residency`: Device unless the caller keeps the weight elsewhere (routed experts under expert
+    // offload: pinned host memory the Device reads in place, artifact::Residency::Mapped).
+    Id matrix(const std::string& name, artifact::Shape shape, const std::string& input,
+              artifact::Residency residency = artifact::Residency::Device);
     // `format`: the exact format required, or (nullopt) whichever format the artifact stored.
     Id direct(const std::string& name, artifact::Shape shape, std::optional<QType> format);
     // A direct demand kept in pinned host memory the device reads in place: a gathered table of

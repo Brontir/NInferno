@@ -1,6 +1,5 @@
 target_sources(ninferno_model_runtime PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/execution/parameters.cpp"
-  "${CMAKE_CURRENT_LIST_DIR}/execution/expert_cache.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/execution/attention.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/execution/ffn.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/execution/gdn.cpp"

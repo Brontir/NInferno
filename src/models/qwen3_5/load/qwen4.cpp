@@ -156,8 +156,8 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
             }
             if (leaf.starts_with("experts/")) {
                 // Expert offload (EngineOptions::expert_offload): every routed expert in pinned
-                // host memory mapped into the Device; the expert cache (execution/expert_cache.h)
-                // holds the hot ones in Device memory.
+                // host memory mapped into the Device; the expert cache
+                // (models/common/expert_cache.h) holds the hot ones in Device memory.
                 const auto residency =
                     experts_mapped ? artifact::Residency::Mapped : artifact::Residency::Device;
                 if (ends(leaf, "/gate") || ends(leaf, "/up")) {

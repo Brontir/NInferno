@@ -26,7 +26,6 @@ public:
 
 FamilyLoad load_gemma4(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "Gemma 4");
-    refuse_expert_offload(options, "Gemma 4");
     // Before the weights load, as the dense family checks (validate_options repeats it after).
     if (options.speculative.backend != SpeculativeBackend::None &&
         options.speculative.backend != SpeculativeBackend::Mtp) {
@@ -47,7 +46,10 @@ FamilyLoad load_gemma4(const EngineOptions& options, DeviceContext& device) {
                                         options.activations == ActivationMode::Exact
                                             ? models::gemma4::ActivationProfile::A16Full
                                             : models::gemma4::ActivationProfile::Artifact,
-                                        options.enable_vision);
+                                        options.enable_vision,
+                                        {.mapped    = options.expert_offload != ExpertOffload::Off,
+                                         .cache_mib = options.expert_cache_mib,
+                                         .cpu       = options.expert_cpu});
         if (options.speculative.backend == SpeculativeBackend::Mtp) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(

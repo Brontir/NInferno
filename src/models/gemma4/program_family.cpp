@@ -245,6 +245,10 @@ public:
     }
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
+
+    void between_rounds(cudaStream_t stream) const override {
+        if (ExpertCache* cache = model_.expert_cache()) { cache->between_rounds(stream); }
+    }
     [[nodiscard]] std::vector<std::string> tune_routes(cudaStream_t stream) const override {
         return qwen3_5::detail::tune_moe_layers(stream, [&](const auto& tune) {
             for (const auto& layer : model_.weights().layers) {
@@ -254,10 +258,14 @@ public:
     }
 
     [[nodiscard]] models::LoadOptions load_options() const override {
-        return {.purpose     = purpose_,
-                .vision      = encoder_.has_value(),
-                .speculative = drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
-                .activations = invariant_ ? ActivationMode::Exact : ActivationMode::Fast};
+        const ExpertOffloadLoad& offload = model_.expert_offload();
+        return {.purpose          = purpose_,
+                .vision           = encoder_.has_value(),
+                .speculative      = drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
+                .activations      = invariant_ ? ActivationMode::Exact : ActivationMode::Fast,
+                .experts_mapped   = offload.mapped,
+                .expert_cache_mib = offload.cache_mib,
+                .expert_cpu       = offload.cpu};
     }
 
     void validate_options(DeviceContext& device, const EngineOptions& options) const override {

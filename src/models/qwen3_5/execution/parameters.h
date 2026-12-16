@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/arena.h"
-#include "models/qwen3_5/execution/expert_cache.h"
+#include "models/common/expert_cache.h"
 #include "models/qwen3_5/execution/parameter_types.h"
 #include "models/qwen3_5/model.h"
 #include "ninferno/ops/weight_input.h"

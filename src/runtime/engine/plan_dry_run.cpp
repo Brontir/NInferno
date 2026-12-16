@@ -859,7 +859,7 @@ constexpr std::uint64_t kExpertOffloadSlackLane = std::uint64_t{80} << 20;
 DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFacts& device,
                                EngineOptions options);
 
-// Expert offload (EngineOptions::expert_offload, models/qwen3_5/execution/expert_cache.h): the
+// Expert offload (EngineOptions::expert_offload, models/common/expert_cache.h): the
 // routed experts live in mapped host memory and the Device holds the expert cache and its staging
 // slots in their place. Returns the cache's bytes (0 without offload) and leaves `model` as the
 // Device holds it. The cache: expert_cache_mib under Fixed; under Auto what the plan leaves free
@@ -870,9 +870,17 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
     const std::uint64_t routed = model.routed_expert_bytes + model.mtp_routed_expert_bytes;
     if (routed == 0 || routed >= model.weight_bytes) { return 0; }
     const std::uint64_t rest = model.weight_bytes - routed;
-    // Staging: 256 slots of one expert (expert_cache.h, kExpertStagingSlots; a Qwen4-35B-A3B
-    // geometry guess, 41 x 256 experts) and the call tables.
-    const std::uint64_t staging = 256 * (routed / 10496 + 1536) + (std::uint64_t{160} << 20);
+    // Staging (expert_cache.h, kExpertStagingSlots): a slot for each expert of the largest layer
+    // (Qwen4-35B-A3B: 256, Gemma 4 26B-A4B: 128), that is one layer's bank, and the call tables.
+    // Without the layers' facts (a split GGUF's part), Qwen4-35B-A3B's geometry: 41 x 256 experts.
+    std::uint64_t bank = 256 * (routed / 10496 + 1536);
+    if (!model.expert_layers.empty()) {
+        bank = 0;
+        for (const auto& group : model.expert_layers) {
+            if (group.layers != 0) { bank = std::max(bank, group.bytes / group.layers); }
+        }
+    }
+    const std::uint64_t staging = bank + (std::uint64_t{160} << 20);
     std::uint64_t cache         = 0;
     if (options.expert_offload == ExpertOffload::Fixed) {
         cache = std::min(std::uint64_t{options.expert_cache_mib} << 20, routed);

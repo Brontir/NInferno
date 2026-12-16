@@ -1,15 +1,17 @@
-#include "models/qwen3_5/execution/expert_cache.h"
+#include "models/common/expert_cache.h"
 
 #include "core/format_facts.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
-namespace ninferno::models::qwen3_5::execution {
+namespace ninferno::models {
 namespace {
 
 bool host_memory(const void* p) {
@@ -100,12 +102,13 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         largest = std::max(largest, l.slot);
         widest  = std::max(widest, l.experts);
     }
-    // Staging slots (kExpertStagingSlots): a decode call's misses go to cache slots, so these
-    // serve prefill, whose misses beyond them are read in place (256 against 64: prefill +2..+31
-    // %).
-    staging_    = DeviceBuffer(kExpertStagingSlots * largest);
-    stats_      = DeviceBuffer(4 * sizeof(unsigned long long));
-    stage_plan_ = DeviceBuffer(65536);
+    // Staging slots (kExpertStagingSlots, at most a layer's experts: a call misses no more): a
+    // decode call's misses go to cache slots, so these serve prefill, whose misses beyond them
+    // are read in place (256 against 64: prefill +2..+31 %).
+    const std::size_t staged = std::min(kExpertStagingSlots, static_cast<std::size_t>(widest));
+    staging_                 = DeviceBuffer(staged * largest);
+    stats_                   = DeviceBuffer(4 * sizeof(unsigned long long));
+    stage_plan_              = DeviceBuffer(65536);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
     std::memset(stats_host_, 0, stats_.bytes);
@@ -128,21 +131,20 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         };
         // The pool computes with ggml's dots: a bank of another format (groupwise Q4/Q8) stays
         // on the GPU path.
-        int refused = -1;
+        std::optional<QType> refused;
         for (const auto& l : layers_) {
             for (const Weight* w : {&l.weights->gate_up, &l.weights->down}) {
-                if (slow_on_cpu(w->qtype) || !is_ggml_block(w->qtype)) {
-                    refused = static_cast<int>(w->qtype);
-                }
+                if (slow_on_cpu(w->qtype) || !is_ggml_block(w->qtype)) { refused = w->qtype; }
             }
         }
         if (!ops::host_moe::available()) {
             std::fprintf(stderr, "expert cache | CPU experts off: this build has no CPU dots\n");
-        } else if (refused >= 0) {
+        } else if (refused) {
+            const std::string name(format_facts(*refused).name);
             std::fprintf(stderr,
-                         "expert cache | CPU experts off: a bank of format %d (not a ggml "
-                         "block format, or an IQ format of 3 bits or fewer)\n",
-                         refused);
+                         "expert cache | CPU experts off: a bank of %s (not a ggml block "
+                         "format, or an IQ format of 3 bits or fewer)\n",
+                         name.c_str());
         } else {
             cpu = true;
         }
@@ -307,4 +309,4 @@ std::string ExpertCache::describe() const {
     return o.str();
 }
 
-} // namespace ninferno::models::qwen3_5::execution
+} // namespace ninferno::models
