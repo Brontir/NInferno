@@ -880,7 +880,8 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
             if (group.layers != 0) { bank = std::max(bank, group.bytes / group.layers); }
         }
     }
-    const std::uint64_t staging = bank + (std::uint64_t{160} << 20);
+    // Two banks: the staging and the prestaging's second (expert_cache.cpp, #1578).
+    const std::uint64_t staging = 2 * bank + (std::uint64_t{160} << 20);
     std::uint64_t cache         = 0;
     if (options.expert_offload == ExpertOffload::Fixed) {
         cache = std::min(std::uint64_t{options.expert_cache_mib} << 20, routed);

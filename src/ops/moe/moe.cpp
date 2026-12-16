@@ -1756,6 +1756,62 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.chunks_per_expert += s.chunks[q];
         }
         if (whole && w.staging_bytes >= s.slot_bytes && g.experts <= kStageMaxExperts) {
+            // Prestaging (#1578): a prefill-width call, outside a capture, takes the copies the
+            // previous layer started for it and starts the next layer's.
+            MoePrestage* pre = w.prestage;
+            bool wide        = false;
+            if (pre != nullptr) {
+                cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+                CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+                wide = capture == cudaStreamCaptureStatusNone &&
+                       a >= pre->min_assignments_per_expert * g.experts;
+                // A bank another layer's copies still fill (never taken): wait for them, so no
+                // staging writes it under them.
+                for (int b = 0; b < 2; ++b) {
+                    if (pre->pending[b] == nullptr || (wide && pre->pending[b] == &w)) continue;
+                    CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join[b], 0));
+                    pre->pending[b] = nullptr;
+                }
+                if (wide && w.prestage_next != nullptr) {
+                    const MoeWeights& n = *w.prestage_next;
+                    const int bank      = n.prestage_bank;
+                    StageArgs p;
+                    std::array<std::size_t, 6> nat{};
+                    p.slot_bytes   = moe_expert_slot_bytes(n.gate_up, n.down, g.experts, &nat);
+                    const auto ngp = moe_expert_plane_bytes(n.gate_up, g.experts);
+                    const auto ndp = moe_expert_plane_bytes(n.down, g.experts);
+                    for (std::size_t q = 0; q < 6; ++q) {
+                        p.at[q]     = nat[q];
+                        p.chunks[q] = static_cast<std::int64_t>((q < 3 ? ngp[q] : ndp[q - 3]) / 16);
+                        p.chunks_per_expert += p.chunks[q];
+                    }
+                    p.experts       = g.experts;
+                    p.tables[0]     = n.gate_up_experts;
+                    p.tables[1]     = n.down_experts;
+                    p.arena_begin   = n.held_begin;
+                    p.arena_end     = n.held_end;
+                    p.staging       = pre->bank[bank];
+                    p.plan          = pre->plan[bank];
+                    p.staging_slots = static_cast<int>(std::min<std::size_t>(
+                        pre->slots, pre->slot_bytes * pre->slots / p.slot_bytes));
+                    if (n.device_cache != nullptr) p.cache = *n.device_cache;
+                    // After this layer's start on `stream`: the bank's last reader (two layers
+                    // back) has finished.
+                    CUDA_CHECK(cudaEventRecord(pre->fork[bank], stream));
+                    CUDA_CHECK(cudaStreamWaitEvent(pre->stream, pre->fork[bank], 0));
+                    launch_prestage(p, pre->slot_of[bank], std::max(4, device_class().sms / 8),
+                                    pre->stream);
+                    CUDA_CHECK(cudaEventRecord(pre->join[bank], pre->stream));
+                    pre->pending[bank] = &n;
+                }
+            }
+            if (wide && pre->pending[w.prestage_bank] == &w) {
+                const int bank = w.prestage_bank;
+                CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join[bank], 0));
+                pre->pending[bank] = nullptr;
+                s.prestage         = pre->bank[bank];
+                s.prestage_slot_of = pre->slot_of[bank];
+            }
             s.ids           = static_cast<const int*>(ws.ids.data);
             s.assignments   = a;
             s.experts       = g.experts;
@@ -1768,7 +1824,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.staging       = w.staging;
             s.stats         = w.stage_stats;
             s.plan          = w.stage_plan;
-            s.staging_slots = static_cast<int>(w.staging_bytes / s.slot_bytes);
+            // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
+            // filling for the next layer).
+            s.staging_slots =
+                s.prestage != nullptr ? 0 : static_cast<int>(w.staging_bytes / s.slot_bytes);
             if (w.device_cache != nullptr) s.cache = *w.device_cache;
             if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
                 s.mailbox        = w.cpu_mailbox;
