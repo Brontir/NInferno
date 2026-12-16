@@ -310,6 +310,7 @@ std::string ExpertCache::describe() const {
 }
 
 void ExpertCache::report(RuntimeStats& out) const noexcept {
+    out.expert_cache       = true;
     out.expert_cache_slots = slot_count_;
     if (stats_host_ == nullptr) { return; }
     out.expert_cache_staged_calls = stats_host_[0];

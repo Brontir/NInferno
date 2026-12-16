@@ -341,7 +341,7 @@ std::string make_prometheus_metrics(const ninferno::RuntimeStats& stats,
            static_cast<double>(http_active_requests));
     // The expert offload's cache (--expert-offload only), as of its last snapshot (every 1024
     // decode rounds): held share = 1 - (pcie + cpu) / call experts.
-    if (stats.expert_cache_slots > 0) {
+    if (stats.expert_cache) {
         metric("ninferno_expert_cache_slots", "gauge", "Device slots of the expert offload cache.",
                static_cast<double>(stats.expert_cache_slots));
         metric("ninferno_expert_cache_staged_calls_total", "counter",

@@ -187,6 +187,7 @@ int main() {
     failures += check(metrics.find("ninferno_expert_cache") == std::string::npos,
                       "/metrics must not carry expert cache series without --expert-offload");
     ninferno::RuntimeStats offloaded    = stats;
+    offloaded.expert_cache              = true;
     offloaded.expert_cache_slots        = 1200;
     offloaded.expert_cache_staged_calls = 40;
     offloaded.expert_cache_call_experts = 400;
@@ -206,6 +207,13 @@ int main() {
                   offload_metrics.find("\nninferno_expert_cache_cpu_experts_total 8\n") !=
                       std::string::npos,
               "/metrics must carry the expert cache's slots and counters with --expert-offload");
+    // A cache the plan gave no slots still stages every call: its series stay.
+    ninferno::RuntimeStats no_slots = offloaded;
+    no_slots.expert_cache_slots     = 0;
+    failures +=
+        check(ninferno::serve::make_prometheus_metrics(no_slots, 0, ninferno::ModelMetadata{})
+                      .find("\nninferno_expert_cache_slots 0\n") != std::string::npos,
+              "/metrics must carry a zero-slot expert cache's series");
     const Json props =
         Json::parse(ninferno::serve::make_props("m", 4096, 2, ninferno::ModelMetadata{}));
     failures += check(props.at("default_generation_settings").at("n_ctx") == 4096 &&
