@@ -50,8 +50,8 @@ public:
     ExpertCache(const ExpertCache&)            = delete;
     ExpertCache& operator=(const ExpertCache&) = delete;
 
-    // Between two rounds on the stream the rounds run on: every 1024 rounds a snapshot of the
-    // staging counters for describe(). Never waits for the device.
+    // Between two rounds on the stream the rounds run on: every 64 rounds a snapshot of the
+    // staging counters (report(), describe()), logged every 1024. Never waits for the device.
     void between_rounds(cudaStream_t stream);
 
     [[nodiscard]] std::size_t slots() const noexcept { return slot_count_; }
