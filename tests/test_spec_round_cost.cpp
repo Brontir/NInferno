@@ -2258,6 +2258,7 @@ int main() {
             joint.round_price_one  = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
             joint.plain_step_scale = {{2, 1.2}, {4, 1.5}};
             const auto before      = joint.joint_scale;
+            const auto cap         = facts_load(joint);
             (void)price_expert_offload(joint, facts, card, price);
             // A depth's gain at C streams: its one-request gain (tokens a round over R_1) times
             // R_1 / R_C, as load_over weighs it.
@@ -2275,6 +2276,8 @@ int main() {
             const double g1 = gain4("mtp:1"), g2 = gain4("mtp:2"), g3 = gain4("mtp:3");
             expect(joint.load_min_gain == 1.10 && Profile{}.load_min_gain == 1.0,
                    "offload-priced load bounds keep a depth only at a 10 % gain");
+            expect(joint.load_cap == cap && Profile{}.load_cap.empty(),
+                   "the bounds without the offload cap those with it");
             expect(joint.joint_scale != before && std::abs(g1 - 1.001) < 0.01 &&
                        std::abs(g2 - 1.010) < 0.01 && std::abs(g3 - 0.965) < 0.01,
                    "the misses of four requests price the joint verify as the mirror does: got " +

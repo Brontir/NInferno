@@ -241,6 +241,13 @@ struct Profile {
     // share of the misses at two requests, the step's growth at eight), every error towards the
     // deeper verify. Not written to a profile file.
     double load_min_gain = 1.0;
+    // The deepest a load bound may run at each count (empty: any): where the expert offload priced
+    // the profile, the bounds it had without the offload (price_expert_offload). The misses add to
+    // a deeper verify's round more than to a shallower one's, so no count drafts deeper with them;
+    // without the cap a section's choice alone (the others turned plain) picked its own depth
+    // (RTX 3090, Qwen4 Q4_K_M 4 GiB: 2:3 against 2:2 without offload, 5-7 % under it at C2-C8).
+    // Not written to a profile file.
+    std::vector<LoadBound> load_cap;
     // What the requests decoded together do to a plain decode step's price (#777), by number of
     // streams: the step of C streams over one stream's (spec::plain_step_cost, with the launches
     // of a plain step where joint_scale counts them), at C = 2..kPricedStreams, priced with

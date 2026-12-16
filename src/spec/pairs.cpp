@@ -1106,7 +1106,11 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
          streams <= kPricedStreams + 1 && (depths.empty() || depths.back() > 0); ++streams) {
         std::int32_t depth = 0;
         std::vector<double> served; // the entries' gains at `depth`, ascending (empty: plain)
-        for (std::int32_t d = 1; d <= deepest; ++d) {
+        std::int32_t cap = deepest; // Profile::load_cap's bound at this count
+        for (const LoadBound& b : p.load_cap) {
+            if (b.lanes <= streams) { cap = std::min(deepest, b.depth); }
+        }
+        for (std::int32_t d = 1; d <= cap; ++d) {
             std::vector<double> gains;
             for (const LoadEntry& e : entries) {
                 const auto gain = gain_under(e, d, streams);

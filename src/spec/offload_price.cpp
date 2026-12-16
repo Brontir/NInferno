@@ -1,6 +1,7 @@
 #include "spec/offload_price.h"
 
 #include "spec/config.h"
+#include "spec/pairs.h"
 
 #include <algorithm>
 #include <cmath>
@@ -92,6 +93,8 @@ double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
 bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,
                           const OffloadPrice& price, const SelectOptions& options) {
     if (!offload_priced(facts, price)) { return false; }
+    // The bounds without the offload cap those with it (Profile::load_cap).
+    p.load_cap = facts_load(p);
     // A plain step's seconds as the profile measured each corpus section and its kernels a step.
     std::map<std::string, std::pair<double, double>> step;
     for (const auto& m : p.measurements) {
