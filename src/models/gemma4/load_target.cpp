@@ -376,6 +376,13 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
                 m.gate_up       = gate_up->weight;
                 m.down          = down->weight;
                 m.expert_policy = models::loading::expert_policy(*gate_up, *down);
+                // The expert cache relocates ggml, groupwise and BF16 banks; NVFP4's weight
+                // divisors are not relocated yet (ops::moe_expert_plane_bytes).
+                if (offload.mapped &&
+                    (m.gate_up.weight_divisors != nullptr || m.down.weight_divisors != nullptr)) {
+                    throw std::invalid_argument("--expert-offload: NVFP4 expert banks are not "
+                                                "offloaded yet: drop it, or use a GGUF");
+                }
                 const Tensor scale = prepare.tensor(ids.router_scale);
                 std::vector<float> values(static_cast<std::size_t>(c.hidden_size));
                 if (cudaMemcpy(values.data(), scale.data, values.size() * sizeof(float),
@@ -444,8 +451,14 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
         for (auto& layer : w.layers) {
             if (layer.generic_moe) { layers.push_back(&*layer.generic_moe); }
         }
+        // The CPU experts (ops/host_moe) compute SwiGLU; Gemma 4's experts are GeGLU (tanh), so
+        // the pool stays off here until it computes that too.
+        if (offload.cpu) {
+            std::fprintf(stderr, "expert cache | CPU experts off: Gemma 4's GeGLU experts are not "
+                                 "in the CPU pool\n");
+        }
         model->expert_cache_ = std::make_unique<ExpertCache>(
-            std::move(layers), std::size_t{offload.cache_mib} << 20, offload.cpu);
+            std::move(layers), std::size_t{offload.cache_mib} << 20, false);
         std::fprintf(stderr, "expert cache | %s\n", model->expert_cache_->describe().c_str());
     }
     return model;
