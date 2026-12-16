@@ -31,6 +31,7 @@ public:
 
 FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "the dense decoder");
+    refuse_expert_offload(options, "the dense decoder");
     if (options.speculative.backend != SpeculativeBackend::None &&
         options.speculative.backend != SpeculativeBackend::DFlash) {
         throw std::invalid_argument(

@@ -65,8 +65,12 @@ int qwen_only_options() {
          {ninferno::ExpertOffload::Auto, ninferno::ExpertOffload::Fixed}) {
         EngineOptions experts;
         experts.expert_offload = offload;
-        failures += check(names(refused(experts), "--expert-offload", "Gemma 4"),
-                          "--expert-offload not refused with the family named");
+        failures +=
+            check(refused(experts).empty(), "--expert-offload refused as a Qwen-only option");
+        failures += check(
+            names(refusal([&] { ninferno::runtime::refuse_expert_offload(experts, "Gemma 4"); }),
+                  "--expert-offload", "Gemma 4"),
+            "--expert-offload not refused with the family named");
     }
     return failures;
 }

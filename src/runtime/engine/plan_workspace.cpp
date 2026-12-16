@@ -767,6 +767,7 @@ PlanWorkspaceAnswer decoder_workspace(const PlanModelFacts& m, const EngineOptio
     // anything else.
     try {
         refuse_qwen_only_options(options, dense ? "the dense decoder" : "Nemotron-H");
+        refuse_expert_offload(options, dense ? "the dense decoder" : "Nemotron-H");
     } catch (const std::invalid_argument& error) {
         return {std::nullopt, std::string("the start refuses it: ") + error.what()};
     }
@@ -853,6 +854,7 @@ PlanWorkspaceAnswer inkling2_workspace(const PlanModelFacts& m, const EngineOpti
     if (plan == nullptr) { return {std::nullopt, "no sequence plan laid out for the rung"}; }
     try {
         refuse_qwen_only_options(options, "Inkling 2");
+        refuse_expert_offload(options, "Inkling 2");
     } catch (const std::invalid_argument& error) {
         return {std::nullopt, std::string("the start refuses it: ") + error.what()};
     }

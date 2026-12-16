@@ -51,8 +51,12 @@ void refuse_qwen_only_options(const EngineOptions& options, std::string_view fam
                                     "DeltaNet state; " +
                                     std::string(family) + " keeps no such state: drop it");
     }
-    // Expert offload binds Qwen4's routed experts in mapped host memory (models/qwen3_5/load/
-    // qwen4.cpp); another family would load them into the Device the plan left to the cache.
+}
+
+void refuse_expert_offload(const EngineOptions& options, std::string_view family) {
+    // Expert offload binds the routed experts in mapped host memory where a family's loader does
+    // (Qwen4: models/qwen3_5/load/qwen4.cpp); another family would load them into the Device the
+    // plan left to the cache.
     if (options.expert_offload != ExpertOffload::Off) {
         throw std::invalid_argument("--expert-offload is for Qwen4 models; " + std::string(family) +
                                     " keeps its experts in device memory: drop it");
