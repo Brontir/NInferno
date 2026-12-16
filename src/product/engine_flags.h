@@ -91,7 +91,8 @@ bool parse_engine_flag(std::string_view arg, Value&& value, DecodePacingOptions&
     } else if (arg == "--route-policy") {
         maintainer.route_policy = parse_route_policy(value());
     } else if (arg == "--expert-file-layers") {
-        maintainer.expert_file_layers = static_cast<std::uint32_t>(std::stoul(value()));
+        maintainer.expert_file_layers =
+            static_cast<std::uint32_t>(std::stoul(std::string(value())));
     } else {
         return false;
     }
