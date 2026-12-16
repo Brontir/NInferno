@@ -1056,7 +1056,7 @@ public:
             const auto digit = key.find_first_of("0123456789");
             std::uint64_t n  = std::numeric_limits<std::uint64_t>::max();
             if (digit != std::string::npos) { n = std::stoull(key.substr(digit)); }
-            keyed.push_back({{n, key}, layer.bytes});
+            keyed.push_back({{n, key}, layer.bytes + layer.float_bytes}); // as layers() counts it
         }
         std::sort(keyed.begin(), keyed.end());
         std::vector<std::uint64_t> out;

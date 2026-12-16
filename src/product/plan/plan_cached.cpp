@@ -232,6 +232,7 @@ std::optional<GgufTensorTable> tensor_table_of_artifact(const PlanSourceFacts& f
                            .own_drafter_bytes      = facts.model.own_drafter_bytes,
                            .basis                  = runtime::WeightBasis::Artifact,
                            .expert_layers          = facts.model.expert_layers,
+                           .routed_layer_bytes     = facts.model.routed_layer_bytes,
                            .expert_prefill         = facts.model.expert_prefill,
                            .expert_prefill_int8    = facts.model.expert_prefill_int8,
                            .expert_prefill_assumed = facts.model.expert_prefill_assumed,
