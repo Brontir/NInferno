@@ -26,6 +26,7 @@ public:
 
 FamilyLoad load_gemma4(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "Gemma 4");
+    refuse_expert_offload(options, "Gemma 4");
     // Before the weights load, as the dense family checks (validate_options repeats it after).
     if (options.speculative.backend != SpeculativeBackend::None &&
         options.speculative.backend != SpeculativeBackend::Mtp) {

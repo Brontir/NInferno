@@ -27,6 +27,7 @@ public:
 
 FamilyLoad load_nemotron_h(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "Nemotron-H");
+    refuse_expert_offload(options, "Nemotron-H");
     // Before the weights load, as the dense family checks (validate_options repeats it after).
     if (options.speculative.backend != SpeculativeBackend::None &&
         options.speculative.backend != SpeculativeBackend::Mtp) {
