@@ -9,6 +9,9 @@
 #if NINFERNO_HAVE_GGML_CPU
 #    include "basalt/ggml/ggml.h"
 #    include <immintrin.h>
+#    if defined(_MSC_VER)
+#        include <intrin.h>
+#    endif
 #endif
 
 #include <algorithm>
@@ -45,8 +48,22 @@ inline void relax() { _mm_pause(); }
 } // namespace
 
 bool available() noexcept {
+#    if defined(_MSC_VER)
+    // CPUID: FMA (leaf 1 ECX 12), F16C (ECX 29), OSXSAVE (ECX 27) with the YMM state enabled
+    // (XCR0 bits 1-2), AVX2 (leaf 7 EBX 5).
+    int r[4];
+    __cpuid(r, 0);
+    if (r[0] < 7) return false;
+    __cpuid(r, 1);
+    const unsigned ecx = static_cast<unsigned>(r[2]);
+    if ((ecx & (1U << 12)) == 0 || (ecx & (1U << 29)) == 0 || (ecx & (1U << 27)) == 0) return false;
+    if ((_xgetbv(0) & 6U) != 6U) return false;
+    __cpuidex(r, 7, 0);
+    return (static_cast<unsigned>(r[1]) & (1U << 5)) != 0;
+#    else
     return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") &&
            __builtin_cpu_supports("f16c");
+#    endif
 }
 
 bool supported(const Layer& l) noexcept {
