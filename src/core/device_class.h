@@ -359,6 +359,11 @@ struct PcieLink {
 // Quadro GV100; Gen4 x16 22-30 on RTX 3090/4090/5090, against 15.75 and 31.5 nominal). 0 when the
 // link is unknown.
 [[nodiscard]] double pcie_copy_bytes_per_s(PcieLink link) noexcept;
+// The rate a kernel on ordinal `device` reads mapped pinned host memory, bytes/s, to 0.5 GB/s: the
+// best of three passes over 128 MiB (about 50 ms). The link's nominal rate does not say it: Gen4
+// x16 hosts read 10.8-14.3 GB/s (RTX 5070 Ti, RTX 3090), a Gen3 x16 one 13.1 (RTX 4070 Ti SUPER),
+// against 23.6 for 0.75 of Gen4 x16 (#1570). 0 when the probe fails.
+[[nodiscard]] double measure_host_read_bytes_per_s(int device) noexcept;
 
 // Every ordinal's identity, entry i for ordinal i. A board CUDA cannot report is sorted last
 // (domain 0xFFFFFFFF), so it is never the default.
