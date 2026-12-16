@@ -2149,6 +2149,57 @@ int check_relocation(const Case& base, std::uint32_t seed,
                 }
             }
         }
+        // Prestaging (MoePrestage, #1578): two layers on these banks; the first's wide call ends by
+        // copying the second's misses into the staging on a side stream, and the second's call
+        // reads them from there. The second's bytes equal the banks'.
+        {
+            DeviceBuffer maps(experts * sizeof(int)), plan_scratch(std::size_t{65536});
+            ops::MoePrestage pre;
+            pre.bank       = static_cast<std::uint8_t*>(staging.p);
+            pre.slots      = static_cast<int>(staging.bytes / slot_bytes);
+            pre.slot_bytes = slot_bytes;
+            pre.slot_of    = static_cast<int*>(maps.p);
+            pre.plan       = plan_scratch.p;
+            check(cudaEventCreateWithFlags(&pre.fork, cudaEventDisableTiming), "fork");
+            check(cudaEventCreateWithFlags(&pre.join, cudaEventDisableTiming), "join");
+            check(cudaStreamCreateWithFlags(&pre.stream, cudaStreamNonBlocking), "copy stream");
+            pre.min_assignments_per_expert = 0; // every width prestages here
+            // A second layer of the same banks (run_op reads only the weights and the flags).
+            Layer second              = make_layer(c, seed);
+            second.weights            = l.weights;
+            second.has_router_bias    = l.has_router_bias;
+            second.has_selection_bias = l.has_selection_bias;
+            second.has_expert_scale   = l.has_expert_scale;
+            second.has_expert_bias    = l.has_expert_bias;
+            second.has_shared         = l.has_shared;
+            second.has_shared_gate    = l.has_shared_gate;
+            second.weights.prestage   = &pre;
+            l.weights.prestage        = &pre;
+            l.weights.prestage_next   = &second.weights;
+            const Call call{wide, false};
+            const ops::ScopedPrefillRoutes profile(false);
+            const auto p = plan_of(call);
+            (void)run_op(c, l, x, 0, call.t, residual, &p);
+            const bool queued = pre.pending == &second.weights;
+            const Run run     = run_op(c, second, x, 0, call.t, residual, &p);
+            std::size_t want  = 0;
+            for (std::size_t i = 0; i < calls.size(); ++i) {
+                if (calls[i].t == wide && !calls[i].w4a8) want = i;
+            }
+            if (!queued || pre.pending != nullptr ||
+                std::memcmp(run.out.data(), reference[want].out.data(), run.out.size() * 2) != 0) {
+                std::cerr << c.label << " prestaged T=" << wide
+                          << (queued ? ": bytes differ from the banks'\n"
+                                     : ": the first layer queued no copies\n");
+                ++failures;
+            }
+            l.weights.prestage      = nullptr;
+            l.weights.prestage_next = nullptr;
+            check(cudaStreamSynchronize(pre.stream), "copy stream");
+            (void)cudaEventDestroy(pre.fork);
+            (void)cudaEventDestroy(pre.join);
+            (void)cudaStreamDestroy(pre.stream);
+        }
         // The narrowest call twice more: the second copies nothing (its experts were admitted).
         std::vector<unsigned long long> before(4), after(4);
         {

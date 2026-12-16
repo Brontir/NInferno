@@ -1738,6 +1738,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     // The expert offload's miss staging (moe_stage.cu): a short call's missed experts into VRAM.
     bool cpu_merge                           = false;
+    const MoeWeights* prestage_next          = nullptr; // #1578: started at the call's end
     const std::uint8_t* const* gate_up_table = w.gate_up_experts;
     const std::uint8_t* const* down_table    = w.down_experts;
     if (w.gate_up_experts != nullptr && w.staging != nullptr && w.call_tables != nullptr &&
@@ -1756,6 +1757,25 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.chunks_per_expert += s.chunks[q];
         }
         if (whole && w.staging_bytes >= s.slot_bytes && g.experts <= kStageMaxExperts) {
+            // Prestaging (#1578): a prefill-width call, outside a capture, takes the copies the
+            // previous layer started for it (and starts the next layer's at its end).
+            if (MoePrestage* pre = w.prestage; pre != nullptr) {
+                cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+                CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+                const bool wide = capture == cudaStreamCaptureStatusNone &&
+                                  a >= pre->min_assignments_per_expert * g.experts;
+                if (pre->pending != nullptr) {
+                    // Copies into the bank (this call's or, never taken, another layer's): no
+                    // staging writes it before they have landed.
+                    CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join, 0));
+                    if (wide && pre->pending == &w) {
+                        s.prestage         = pre->bank;
+                        s.prestage_slot_of = pre->slot_of;
+                    }
+                    pre->pending = nullptr;
+                }
+                if (wide && w.prestage_next != nullptr) prestage_next = w.prestage_next;
+            }
             s.ids           = static_cast<const int*>(ws.ids.data);
             s.assignments   = a;
             s.experts       = g.experts;
@@ -1768,7 +1788,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.staging       = w.staging;
             s.stats         = w.stage_stats;
             s.plan          = w.stage_plan;
-            s.staging_slots = static_cast<int>(w.staging_bytes / s.slot_bytes);
+            // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
+            // filling for the next layer).
+            s.staging_slots =
+                s.prestage != nullptr ? 0 : static_cast<int>(w.staging_bytes / s.slot_bytes);
             if (w.device_cache != nullptr) s.cache = *w.device_cache;
             if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
                 s.mailbox        = w.cpu_mailbox;
@@ -1955,6 +1978,36 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     if (cpu_merge) {
         launch_cpu_merge(w.cpu_mailbox, w.cpu_y_offset, w.cpu_state,
                          static_cast<std::uint16_t*>(out.data), t, g.hidden, stream);
+    }
+    // 8. Prestaging (#1578): the next layer's misses into the bank, now free (this call's expert
+    // stages are before the fork on the stream), on the copy stream beside its attention.
+    if (prestage_next != nullptr) {
+        MoePrestage& pre    = *w.prestage;
+        const MoeWeights& n = *prestage_next;
+        StageArgs p;
+        std::array<std::size_t, 6> nat{};
+        p.slot_bytes   = moe_expert_slot_bytes(n.gate_up, n.down, g.experts, &nat);
+        const auto ngp = moe_expert_plane_bytes(n.gate_up, g.experts);
+        const auto ndp = moe_expert_plane_bytes(n.down, g.experts);
+        for (std::size_t q = 0; q < 6; ++q) {
+            p.at[q]     = nat[q];
+            p.chunks[q] = static_cast<std::int64_t>((q < 3 ? ngp[q] : ndp[q - 3]) / 16);
+            p.chunks_per_expert += p.chunks[q];
+        }
+        p.experts       = g.experts;
+        p.tables[0]     = n.gate_up_experts;
+        p.tables[1]     = n.down_experts;
+        p.arena_begin   = n.held_begin;
+        p.arena_end     = n.held_end;
+        p.staging       = pre.bank;
+        p.plan          = pre.plan;
+        p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
+        if (n.device_cache != nullptr) p.cache = *n.device_cache;
+        CUDA_CHECK(cudaEventRecord(pre.fork, stream));
+        CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
+        launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
+        CUDA_CHECK(cudaEventRecord(pre.join, pre.stream));
+        pre.pending = &n;
     }
 }
 

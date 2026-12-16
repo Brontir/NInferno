@@ -93,6 +93,11 @@ private:
     DeviceBuffer stats_;                       // ops::MoeWeights::stage_stats
     unsigned long long* stats_host_ = nullptr; // its pinned copy, sent with each snapshot
     DeviceBuffer staging_, call_tables_;       // the misses' staging (ops::MoeWeights::staging)
+    // Prestaging (ops::MoePrestage, #1578): the slot map and plan, the copy stream and its events.
+    DeviceBuffer prestage_maps_, prestage_plans_;
+    cudaStream_t prestage_stream_   = nullptr;
+    cudaEvent_t prestage_events_[2] = {};
+    ops::MoePrestage prestage_{};
     std::size_t table_entries_ = 0;
     std::uint64_t round_       = 0;
 };

@@ -750,7 +750,17 @@ struct StageArgs {
     MoeDeviceCache cache{};              // slots == 0: none
     void* plan        = nullptr; // device scratch of kStagePlanBytes (MoeWeights::stage_plan)
     int staging_slots = 0;       // slots of slot_bytes in staging
+    // Prestaged (#1578): a missed expert whose prestage_slot_of entry is a slot is read from that
+    // slot of `prestage` (copied there while the previous layer computed); none is copied here.
+    std::uint8_t* prestage      = nullptr;
+    const int* prestage_slot_of = nullptr;
 };
+
+// Copies every expert of `args`' layer that its device cache does not hold into args.staging's
+// slots (at most args.staging_slots), writing args.prestage_slot_of (expert -> slot or -1, as a
+// writable pointer) and the copy plan, on `stream` with `ctas` copy CTAs (a few: the stream runs
+// beside the previous layer's kernels).
+void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t stream);
 
 // Waits for the CPU experts of the call the last launch_stage handed over (if any) and adds
 // their sums into out (BF16 [tokens][hidden]).

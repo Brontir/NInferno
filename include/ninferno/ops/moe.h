@@ -95,6 +95,25 @@ struct MoeDeviceCache {
     int admit_assignments = 256;
 };
 
+/// The expert offload's prestaging (#1578), shared by a trunk's MoE layers: once a prefill-width
+/// call (at least min_assignments_per_expert assignments an expert: nearly every expert routed) of
+/// layer L has launched its expert stages, it copies layer L + 1's missed experts into the bank
+/// (the layers' staging, MoeWeights::staging) on `stream`, beside layer L + 1's attention; layer L
+/// + 1's call then reads them from the bank instead of copying them itself. Host state: `pending`,
+/// the layer whose copies the bank holds and has not taken yet.
+struct MoePrestage {
+    std::uint8_t* bank               = nullptr;
+    int slots                        = 0; // slots of slot_bytes in the bank
+    std::size_t slot_bytes           = 0;
+    int* slot_of                     = nullptr; // [E] expert -> its bank slot or -1 (device)
+    void* plan                       = nullptr; // the copy plan, kStagePlanBytes (device)
+    cudaStream_t stream              = nullptr;
+    cudaEvent_t fork                 = nullptr;
+    cudaEvent_t join                 = nullptr;
+    int min_assignments_per_expert   = 8;
+    const struct MoeWeights* pending = nullptr;
+};
+
 struct MoeWeights {
     Weight router;
     Tensor router_bias;
@@ -174,6 +193,11 @@ struct MoeWeights {
     const MoeDeviceCache* device_cache = nullptr;
     /// Device scratch the staging's two kernels hand the copies over in (64 KiB).
     void* stage_plan = nullptr;
+    /// Prestaging (optional, with staging and the device cache; #1578): the trunk's shared state,
+    /// the next MoE layer (null: none) and this layer's bank (its trunk index % 2).
+    MoePrestage* prestage           = nullptr;
+    const MoeWeights* prestage_next = nullptr;
+    int prestage_bank               = 0;
 };
 
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,

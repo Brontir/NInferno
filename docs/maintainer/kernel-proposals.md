@@ -1686,3 +1686,54 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept, opt-in (`--expert-offload`). Open: a history-independent CPU assignment (a
   fixed CPU set per layer, never cached) to make CPU experts deterministic; overlap of prefill
   copies with compute; the miss price in the cost model.
+
+### AG. MoE expert offload: prefill prestaging beside the next layer's attention (#1578, PR #1580)
+- **Regime.** Generic MoE under `--expert-offload`, a prefill-width call (at least 8 assignments an
+  expert: nearly every routed expert) whose layer misses a large share of its experts (cache well
+  under the routed bytes); every card. Not in the gap map: the offload is not in its exam.
+- **Law.** A prefill chunk pays, per MoE layer, `copy = missed bytes / link rate` (the misses are
+  nearly the layer's uncached experts; 22-23 GB/s on RTX 4090/5090, the same by DMA) and then its
+  compute, in series: `sum(copy_L + A_L + M_L)`, A the layer's attention, norms and router, M its
+  expert stages. nsys, RTX 4090, Qwen4-35B-A3B UD-IQ3_XXS, 6 GiB cache, one 21K-token prompt:
+  5838 ms of kernels, `stage_copy_kernel` 3858 ms (66 %), the rest 1980 ms (about 1.4 s A, 0.6 s
+  M). Copying layer L + 1's misses while A_{L+1} runs makes it `sum(max(copy_{L+1}, A_{L+1}) +
+  M_L)`: here 5838 - 1400 = about 4440 ms, prefill +31 %. The share A takes of the copy sets the
+  gain: more where the copy is short against the attention (a larger cache, a faster link), less
+  where it dominates.
+- **Variant.** `prestage_plan_kernel` (one CTA: the next layer's uncached experts, in id order, into
+  the staging's slots, and the map expert -> slot) and the existing `stage_copy_kernel` on a few
+  CTAs (SMs / 8) of a high-priority copy stream, forked after the call's expert stages are launched
+  (the staging is free past the fork) and joined before the next layer's staged call, whose plan
+  marks those experts prestaged and copies none. The staging is the bank: no Device memory more.
+  A first variant with a second bank (overlapping the layer's own expert stages too) cost the
+  automatic cache that bank.
+- **Prediction (written in `NIGHTLY_prediction.md` before each A/B, not frozen in an entry).** Two
+  banks: prefill +35-50 % at a fixed cache; under auto, the cache one bank smaller, decode -2..-4 %,
+  prefill +20-40 %. One bank: the cache and chats unchanged (within 1 %), prefill +15-25 %.
+- **Acceptance.** Exact: the prestaged experts are the bank's bytes (`ninferno_moe_test`: a
+  two-layer case on the relocated banks, the second layer's output bit-equal at every case's
+  widths), served texts' md5 equal to the base's; no chat cell below the base past its spread.
+- **Measured** (same base 4e8b60193, one worktree path, 22K-token prompt, tok/s):
+
+  | card, model, cache | prefill base | two banks | one bank | C1 chats base / one bank |
+  |---|---:|---:|---:|---:|
+  | RTX 3060, Qwen4 Q4_K_M, auto | 1604 | 2119 (cache -562 MiB, chats -6/-7 %) | 1953 (+22 %) | 70.5 / 70.4 |
+  | RTX 5070 Ti, Qwen4 Q4_K_M, 6 GiB | 3797 | 5018 (+32 %) | | |
+  | RTX 5070 Ti, Qwen4 Q4_K_M, auto | 4404 | | 5306 (+20 %) | 169.7 / 170.1 |
+  | RTX 5070 Ti, Gemma 4 26B IQ3_XXS, 2 GiB | 5037 | | 5976 (+19 %) | 108.5 / 108.4 |
+  | RTX 3090, Qwen4 Q4_K_M, 4 GiB | 2519 | | 3522 (+40 %) | 82.8 / 83.2 |
+  | RTX 5090, Qwen4 IQ3_XXS, 8 GiB | 8611 | 11221 (+30 %) | | |
+  | RTX 5090, Qwen4 Q4_K_M, 8 GiB | 5603 | | 5937 (+6 %) | 186.3 / 186.1 |
+  | RTX 5090, Qwen4 Q4_K_M, auto (19.7 GiB) | 16279 | | 17129 (+5 %) | 473.6 / 474.5 |
+  | Quadro GV100, Qwen4 IQ3_XXS, 8 GiB | 1080 | | 1149 (+6 %) | 87.2 / 87.2 |
+
+  Two banks missed their fixed-cache prediction low (+30/+32 against +35-50) and cost the auto
+  cache as predicted, more in chats than predicted (-6/-7 against -2..-4); one bank met its
+  prediction on three cells and beat it on the 3090 at 4 GiB (+40 %, above +15-25: the copy at
+  4 GiB is the longest, and the attention there hides more of it than the 4090 profile's share)
+  and fell under it on the 5090 (+6 %: its attention is short against a copy at the same ~22 GB/s,
+  so it hides little; the second bank, hiding the expert stages too, gave +30 % there) and on the
+  GV100 (+6 %: PCIe 3, a copy twice as long against the same attention).
+- **Decision.** One bank, on under `--expert-offload` (no option). Open: the second bank where the
+  cache has room for it (a fixed cache, or one already holding every expert), and layer-major
+  prefill (one staging a layer a prompt).

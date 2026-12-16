@@ -47,14 +47,15 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
 // and the copy plan.
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
     __shared__ int s_expert[kStageMaxExperts]; // distinct routed experts, by expert id
-    __shared__ int s_miss[kStageMaxExperts];   // copy index; -1 held; -2 the CPU's; -3 in place
+    __shared__ int s_miss[kStageMaxExperts];   // copy index; -1 held; -2 the CPU's; -3 in place;
+                                               // -5 prestaged
     __shared__ std::uint8_t* s_dst[kStageMaxExperts];
     __shared__ int rows[kStageMaxExperts];    // a distinct expert's assignments
     __shared__ int order[kStageMaxExperts];   // the misses, most assignments first
     __shared__ int s_cnt[kStageMaxExperts];   // expert -> its assignments in this call
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
     __shared__ int s_scan[kStageThreads];
-    __shared__ int s_count, s_cpu_entries, s_missed, s_cpu;
+    __shared__ int s_count, s_cpu_entries, s_missed, s_cpu, s_prestaged;
     // A programmatic dependent (launch_stage): the copy kernel may be scheduled now; this call's
     // routing (a.ids) is read only after the producer's grid has finished.
     pdl::trigger_dependents();
@@ -70,7 +71,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         s_cnt[e] = 0;
         s_pos[e] = -1;
     }
-    if (tid == 0) s_missed = 0;
+    if (tid == 0) s_missed = s_prestaged = 0;
     __syncthreads();
     for (int i = tid; i < a.assignments; i += blockDim.x) atomicAdd(&s_cnt[a.ids[i]], 1);
     __syncthreads();
@@ -104,8 +105,14 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             const int e     = s_expert[j];
             const auto* p   = a.tables[0][e];
             const bool held = p >= a.arena_begin && p < a.arena_end; // a slot is whole
-            s_miss[j]       = held ? -1 : -4;                        // -4: missed, not yet placed
-            if (!held) atomicAdd(&s_missed, 1);
+            const int pre   = held || a.prestage_slot_of == nullptr ? -1 : a.prestage_slot_of[e];
+            s_miss[j]       = held ? -1 : pre >= 0 ? -5 : -4; // -4: missed, not yet placed
+            if (pre >= 0) {
+                s_dst[j] = a.prestage + static_cast<std::size_t>(pre) * a.slot_bytes;
+                atomicAdd(&s_prestaged, 1);
+            } else if (!held) {
+                atomicAdd(&s_missed, 1);
+            }
             if (held && c.slots > 0) c.ref[c.slot_of[e]] = 2; // routed now
         }
     }
@@ -188,7 +195,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         if (a.stats != nullptr) {
             a.stats[0] += 1;
             a.stats[1] += static_cast<unsigned long long>(n);
-            a.stats[2] += static_cast<unsigned long long>(missed - cpu);
+            a.stats[2] += static_cast<unsigned long long>(missed - cpu + s_prestaged);
             a.stats[3] += static_cast<unsigned long long>(cpu);
         }
         s_cpu_entries = 0;
@@ -217,6 +224,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             dst                     = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
             plan->src[s_miss[i]][q] = src;
             if (q == 0) plan->dst[s_miss[i]] = s_dst[i];
+        } else if (s_miss[i] == -5) {
+            dst = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
         } else if (s_miss[i] == -2) {
             dst = src != nullptr ? a.zero : nullptr;
         }
@@ -257,6 +266,44 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             a.state[1] = 0;
         }
     }
+}
+
+// Prestaging (#1578), one CTA: every expert the layer's cache does not hold, in id order, gets a
+// slot of the bank (as many as it has) and a copy in the plan; slot_of maps each expert to its
+// slot or -1. Reads the tables only: the cache and its tables stay as they are.
+__global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs a, int* slot_of) {
+    __shared__ int s_scan[kStageThreads];
+    const int tid   = static_cast<int>(threadIdx.x);
+    auto* plan      = static_cast<StagePlan*>(a.plan);
+    const int per   = (a.experts + kStageThreads - 1) / kStageThreads;
+    const int first = tid * per, last = min(first + per, a.experts);
+    const auto missed = [&](int e) {
+        const auto* p = a.tables[0][e];
+        return !(p >= a.arena_begin && p < a.arena_end);
+    };
+    int mine = 0;
+    for (int e = first; e < last; ++e) mine += missed(e) ? 1 : 0;
+    s_scan[tid] = mine;
+    __syncthreads();
+    for (int step = 1; step < kStageThreads; step <<= 1) {
+        const int add = tid >= step ? s_scan[tid - step] : 0;
+        __syncthreads();
+        s_scan[tid] += add;
+        __syncthreads();
+    }
+    int k = s_scan[tid] - mine;
+    for (int e = first; e < last; ++e) {
+        if (!missed(e) || k >= a.staging_slots) {
+            slot_of[e] = -1;
+            k += missed(e) ? 1 : 0;
+            continue;
+        }
+        std::uint8_t* dst = a.staging + static_cast<std::size_t>(k) * a.slot_bytes;
+        for (int q = 0; q < 6; ++q) plan->src[k][q] = bank_plane(a, q, e);
+        plan->dst[k] = dst;
+        slot_of[e]   = k++;
+    }
+    if (tid == kStageThreads - 1) plan->count = min(s_scan[tid], a.staging_slots);
 }
 
 // The plan's copies, 16 bytes a thread over the whole grid.
@@ -329,6 +376,15 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
                            args));
     CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
                            stage_copy_kernel, args));
+}
+
+void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t stream) {
+    if (args.plan == nullptr || slot_of == nullptr || args.staging == nullptr)
+        throw std::invalid_argument("moe: prestaging needs its bank, plan and slot map");
+    prestage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args, slot_of);
+    CUDA_CHECK(cudaGetLastError());
+    stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state,
