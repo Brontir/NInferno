@@ -7,6 +7,7 @@
 #include "core/weight_view.h"
 #include "ninferno/types.h"
 
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -40,6 +41,8 @@ struct MaterializationPlan {
     std::vector<HostPlacement> host_objects;
     // Objects read into pinned host memory the device addresses in place (Residency::Mapped).
     std::vector<ObjectHandle> mapped_objects;
+    // Objects left in the file at reserved addresses (Residency::Remote).
+    std::vector<ObjectHandle> remote_objects;
     // Bindings of components the model bound nothing of (Binder::finish).
     std::vector<std::string> unbound_bindings;
 };
@@ -73,6 +76,15 @@ public:
     [[nodiscard]] std::span<const std::byte> host_bytes(ObjectHandle handle) const;
     [[nodiscard]] bool has_device(ObjectHandle handle) const noexcept;
 
+    // A Residency::Remote object's byte at `address` (a view's pointer into it): the file and
+    // the offset in it; nullopt for any other address.
+    struct FilePlace {
+        std::filesystem::path path;
+        std::uint64_t offset = 0;
+    };
+
+    [[nodiscard]] std::optional<FilePlace> remote_place(const void* address) const;
+
     [[nodiscard]] const MaterializationStats& stats() const noexcept { return stats_; }
 
 private:
@@ -86,7 +98,20 @@ private:
         std::optional<PinnedHostBuffer> mapped;
     };
 
+    // A reserved, inaccessible address range per artifact file holding Remote objects: a Remote
+    // object's address is its file offset past the range's base.
+    struct RemoteRange {
+        std::filesystem::path path;
+        std::byte* base                            = nullptr;
+        std::uint64_t bytes                        = 0;
+        RemoteRange()                              = default;
+        RemoteRange(const RemoteRange&)            = delete;
+        RemoteRange& operator=(const RemoteRange&) = delete;
+        ~RemoteRange();
+    };
+
     std::unique_ptr<DeviceArena> arena_;
+    std::vector<std::unique_ptr<RemoteRange>> remote_ranges_;
     std::vector<ObjectStorage> objects_;
     MaterializationStats stats_;
 };

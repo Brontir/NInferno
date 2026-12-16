@@ -2281,6 +2281,24 @@ std::uint32_t plan_expert_cache(const EngineOptions& options) {
     return *plan.expert_cache_mib;
 }
 
+std::uint32_t plan_expert_file_layers(const EngineOptions& options) {
+    if (options.expert_offload == ExpertOffload::Off) { return 0; }
+    // A test hook: the stands with RAM for every bank exercise the file path against the pinned
+    // one on the same machine (bytes equal).
+    if (const char* forced = std::getenv("NINFERNO_EXPERT_FILE_LAYERS"); forced != nullptr) {
+        return static_cast<std::uint32_t>(std::strtoul(forced, nullptr, 10));
+    }
+    if (options.artifact_path.empty()) { return 0; }
+    try {
+        const PlanSourceFacts facts = plan_facts_of_artifact(options.artifact_path);
+        const runtime::PlanDeviceFacts device =
+            plan_device_of_cuda(options.device, true, runtime::plan_automatic_fit(options));
+        return runtime::dry_run_plan(facts.model, device, options).expert_file_layers;
+    } catch (const std::exception&) {
+        return 0; // the loader's refusal names what does not fit
+    }
+}
+
 PlanSourceFacts with_host_table(PlanSourceFacts facts, std::uint64_t last_part_bytes) {
     auto& m = facts.model;
     if (m.model_type == "qwen4_moe_text" && m.state.ple_conv_rows > 1 && m.host_table_bytes == 0 &&

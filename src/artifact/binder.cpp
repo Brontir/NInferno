@@ -63,6 +63,8 @@ ParameterReference Binder::binding(std::string name, const Binding& binding, Sha
             (void)host_object(part.object);
         } else if (residency == Residency::Mapped) {
             require_mapped(part.object);
+        } else if (residency == Residency::Remote) {
+            require_remote(part.object);
         }
     }
     return {std::move(name), std::move(shape), binding, residency};
@@ -93,6 +95,11 @@ void Binder::require_device(ObjectHandle object, std::uint64_t alignment) {
 void Binder::require_mapped(ObjectHandle object) {
     (void)reader_.geometry(object);
     demands_.at(object.index).mapped = true;
+}
+
+void Binder::require_remote(ObjectHandle object) {
+    (void)reader_.geometry(object);
+    demands_.at(object.index).remote = true;
 }
 
 std::span<const std::byte> Binder::host_object(ObjectHandle object) {
@@ -202,7 +209,12 @@ MaterializationPlan Binder::finish(UnusedBindings unused) && {
             throw ArtifactError(reader_.directory().tensor(ObjectHandle{i}).id +
                                 ": demanded both in device memory and mapped from the host");
         }
+        if (demand.remote && (demand.device || demand.mapped)) {
+            throw ArtifactError(reader_.directory().tensor(ObjectHandle{i}).id +
+                                ": demanded both in memory and left in the file");
+        }
         if (demand.mapped) { plan.mapped_objects.push_back(ObjectHandle{i}); }
+        if (demand.remote) { plan.remote_objects.push_back(ObjectHandle{i}); }
         if (demand.device) {
             const ObjectHandle handle{i};
             const auto& geometry = reader_.geometry(handle);

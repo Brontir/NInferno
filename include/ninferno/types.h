@@ -573,6 +573,10 @@ struct EngineOptions {
     std::uint32_t host_table_cache_percent = 3;
     ExpertOffload expert_offload           = ExpertOffload::Off; // --expert-offload
     std::uint32_t expert_cache_mib         = 0; // ExpertOffload::Fixed: the Device cache, MiB
+    // Of the routed layers, the last this many stay in the artifact's file, their misses read from
+    // it a call at a time (the host cannot pin them; the plan's DryRunPlan::expert_file_layers,
+    // product::plan_expert_file_layers; #1574). 0: every layer pinned.
+    std::uint32_t expert_file_layers = 0;
     // --expert-cpu on: under expert offload, the CPU computes a share of a call's missed experts
     // (ggml dots on quantized activations). Its arithmetic differs from the GPU's in the last bits
     // and the misses follow the cache's history, so outputs are not reproducible run to run.

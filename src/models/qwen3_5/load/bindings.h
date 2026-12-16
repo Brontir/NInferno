@@ -78,10 +78,13 @@ void bind_dflash2(Bindings& bindings, DraftWeights& weights, const DraftConfig& 
 // drafter the load runs ("dflash2"; empty: none), whose final hidden rows the output head reads.
 // `table`: where the engram table lives (Device: device memory; Host or Auto: mapped pinned host;
 // Disk: read from the artifact's file a call at a time). `experts_mapped`: the routed experts in
-// mapped pinned host memory (LoadOptions::experts_mapped, expert offload).
+// mapped pinned host memory (LoadOptions::experts_mapped, expert offload); of them the last
+// `expert_file_layers` routed layers (the MTP block's last) left in the artifact's file
+// (artifact::Residency::Remote, LoadOptions::expert_file_layers, #1574).
 [[nodiscard]] Qwen4Weights bind_qwen4(Bindings& bindings, const TextConfig& config, bool mtp,
                                       HostTablePlacement table, bool experts_mapped = false,
-                                      std::string_view draft = {});
+                                      std::string_view draft           = {},
+                                      std::uint32_t expert_file_layers = 0);
 [[nodiscard]] std::vector<BoundWeight>
 resolve_weights(std::vector<PendingWeight>&& pending,
                 const artifact::MaterializedArtifact& materialized, const artifact::Reader& reader);

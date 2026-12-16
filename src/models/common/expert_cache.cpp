@@ -1,8 +1,11 @@
 #include "models/common/expert_cache.h"
 
+#include "artifact/materializer.h"
+
 #include "core/format_facts.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -27,14 +30,19 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 
 } // namespace
 
-ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked) {
+ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked,
+                         const artifact::MaterializedArtifact* backing) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
+    std::filesystem::path remote_file;
     for (auto* w : layers) {
-        if (!host_memory(w->gate_up.qdata) || !host_memory(w->down.qdata)) {
-            throw std::invalid_argument("expert cache: the expert banks are not in mapped host "
-                                        "memory");
+        const bool remote = backing != nullptr && backing->remote_place(w->gate_up.qdata) &&
+                            backing->remote_place(w->down.qdata);
+        if (!remote && (!host_memory(w->gate_up.qdata) || !host_memory(w->down.qdata))) {
+            throw std::invalid_argument("expert cache: the expert banks are neither in mapped "
+                                        "host memory nor left in the file");
         }
         Layer l;
+        l.remote  = remote;
         l.weights = w;
         l.experts = w->router.n;
         // Throws for a bank that does not relocate.
@@ -46,8 +54,19 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         for (int q = 0; q < 6; ++q) {
             l.plane[q] =
                 q < 3 ? g[static_cast<std::size_t>(q)] : d[static_cast<std::size_t>(q - 3)];
-            l.bank[q] = static_cast<const std::uint8_t*>(bases[q]);
+            l.bank[q] = remote ? nullptr : static_cast<const std::uint8_t*>(bases[q]);
             l.at[q]   = at;
+            if (remote && l.plane[q] != 0) {
+                const auto place = backing->remote_place(bases[q]);
+                if (!place || (!remote_file.empty() && place->path != remote_file)) {
+                    throw std::invalid_argument("expert cache: a file-resident bank outside "
+                                                "the artifact's one file of them");
+                }
+                remote_file            = place->path;
+                l.fetch.offset[q]      = place->offset;
+                l.fetch.plane_bytes[q] = l.plane[q];
+                l.fetch.at[q]          = at;
+            }
             at += aligned(l.plane[q]);
         }
         l.slot     = at;
@@ -80,7 +99,8 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // The first fill: experts 0.. of each layer (no profile: the device cache takes what the
     // conversation routes within its first rounds).
     for (auto& l : layers_) {
-        for (std::size_t s = 0; s < l.expert_of.size(); ++s) {
+        // A file-resident layer starts empty: its first calls fetch what they route.
+        for (std::size_t s = 0; !l.remote && s < l.expert_of.size(); ++s) {
             fill_slot(l, static_cast<int>(s), static_cast<int>(s));
             l.expert_of[s] = static_cast<int>(s);
             l.slot_of[s]   = static_cast<int>(s);
@@ -123,7 +143,12 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // runs unless a bank is an IQ codebook format of 3 bits or fewer: their CPU dots are
     // compute-bound and lost 2..18 % (UD-Q4_K_M's K-quant, IQ4_XS and Q8_0 banks gain 9..17 %).
     bool cpu = false;
-    if (cpu_asked) {
+    const bool any_file =
+        std::any_of(layers_.begin(), layers_.end(), [](const Layer& l) { return l.remote; });
+    if (cpu_asked && any_file) {
+        std::fprintf(stderr, "expert cache | CPU experts off: some layers' banks stay in the "
+                             "file (the CPU reads banks in memory)\n");
+    } else if (cpu_asked) {
         const auto slow_on_cpu = [](QType q) {
             return q == QType::GGML_IQ3_XXS || q == QType::GGML_IQ3_S || q == QType::GGML_IQ2_XXS ||
                    q == QType::GGML_IQ2_XS || q == QType::GGML_IQ2_S || q == QType::GGML_IQ1_S ||
@@ -179,6 +204,16 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(state_.p, 0, state_.bytes));
     }
+    // The file-resident layers' readers (#1574): a bounce slot per staging slot, 4 readers (a
+    // warm page cache serves 2.6 MiB reads at 22 GB/s with 4 threads, about the PCIe rate).
+    if (any_file) {
+        std::vector<FetchLayer> fetch_layers;
+        for (const auto& l : layers_) { fetch_layers.push_back(l.remote ? l.fetch : FetchLayer{}); }
+        fetch_       = std::make_unique<ExpertFetch>(remote_file, std::move(fetch_layers),
+                                                     static_cast<int>(staged), largest, 4);
+        fetch_state_ = DeviceBuffer(2 * sizeof(unsigned));
+        CUDA_CHECK(cudaMemset(fetch_state_.p, 0, fetch_state_.bytes));
+    }
     // Attach: tables, staging and the CPU mailbox, per layer.
     for (auto& l : layers_) {
         auto* table                = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
@@ -191,6 +226,12 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
         l.weights->stage_stats     = static_cast<unsigned long long*>(stats_.p);
         l.weights->stage_plan      = stage_plan_.p;
+        l.weights->cpu_layer       = static_cast<int>(&l - layers_.data());
+        if (l.remote) {
+            l.weights->fetch_box    = fetch_->device_box();
+            l.weights->fetch_bounce = fetch_->device_bounce();
+            l.weights->fetch_state  = static_cast<unsigned*>(fetch_state_.p);
+        }
         if (pool_) {
             l.weights->cpu_mailbox    = pool_->device_mailbox();
             l.weights->cpu_x_offset   = pool_->x_offset();
@@ -294,8 +335,9 @@ void ExpertCache::write_entry(std::vector<const std::uint8_t*>& tables, int laye
     for (int q = 0; q < 6; ++q) {
         const std::uint8_t* p = nullptr;
         if (l.plane[q] != 0) {
-            p = slot >= 0 ? l.slot_base + static_cast<std::size_t>(slot) * l.slot + l.at[q]
-                          : l.bank[q] + e * l.plane[q];
+            p = slot >= 0  ? l.slot_base + static_cast<std::size_t>(slot) * l.slot + l.at[q]
+                : l.remote ? nullptr
+                           : l.bank[q] + e * l.plane[q];
         }
         tables[l.table_at + static_cast<std::size_t>(q) * E + e] = p;
     }
@@ -340,6 +382,12 @@ std::string ExpertCache::describe() const {
         const double d = static_cast<double>(stats_host_[5]);
         o << "; prefill calls " << stats_host_[4] << ": PCIe "
           << static_cast<int>(1000.0 * stats_host_[6] / d) / 10.0 << " %";
+    }
+    if (fetch_) {
+        const auto file =
+            std::count_if(layers_.begin(), layers_.end(), [](const Layer& l) { return l.remote; });
+        o << "; " << file << " layers' banks in the file, " << fetch_->experts_read()
+          << " experts read (" << (fetch_->bytes_read() >> 20) << " MiB)";
     }
     if (pool_) {
         o << "; CPU " << pool_->threads() << " threads, " << pool_->calls() << " calls, "

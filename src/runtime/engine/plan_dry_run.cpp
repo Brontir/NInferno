@@ -988,6 +988,10 @@ void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
         }
     }
     if (layers.empty()) { layers.assign(41, routed / 41); }
+    // The MTP block's routed experts where the layers' facts leave them out: the binding counts
+    // it as the last routed layer (models::LoadOptions::expert_file_layers).
+    const std::uint64_t listed = std::accumulate(layers.begin(), layers.end(), std::uint64_t{0});
+    if (listed < routed) { layers.push_back(routed - listed); }
     const std::uint64_t largest = *std::max_element(layers.begin(), layers.end());
     out.expert_bank_layers      = static_cast<std::uint32_t>(layers.size());
     if (!limit) {

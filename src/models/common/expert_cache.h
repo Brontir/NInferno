@@ -18,6 +18,7 @@
 #include "core/device.h"
 #include "ninferno/types.h"
 #include "ninferno/ops/moe.h"
+#include "models/common/expert_fetch.h"
 #include "ops/host_moe/host_moe.h"
 
 #include <cuda_runtime.h>
@@ -27,6 +28,10 @@
 #include <memory>
 #include <string>
 #include <vector>
+
+namespace ninferno::artifact {
+class MaterializedArtifact;
+}
 
 namespace ninferno::models {
 
@@ -45,7 +50,10 @@ public:
     // whole experts). `cpu`: the CPU computes a share of a staged call's misses (EngineOptions::
     // expert_cpu; refused, with a line, for 3-bit-or-below IQ banks and builds without CPU dots).
     // Throws when a bank cannot relocate (ops::moe_expert_plane_bytes).
-    ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu = false);
+    // `backing`: the artifact a layer's banks were bound from; a layer whose banks it left in the
+    // file (artifact::Residency::Remote, #1574) has its misses read from there (ExpertFetch).
+    ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu = false,
+                const artifact::MaterializedArtifact* backing = nullptr);
     ~ExpertCache();
     ExpertCache(const ExpertCache&)            = delete;
     ExpertCache& operator=(const ExpertCache&) = delete;
@@ -80,6 +88,8 @@ private:
         std::size_t table_at        = 0;       // its first entry in the tables
         std::vector<int> slot_of;              // expert -> slot or -1
         std::vector<int> expert_of;            // slot -> expert or -1
+        bool remote = false;                   // its banks in the file (bank[] all null)
+        FetchLayer fetch;                      // where they lie there
     };
 
     void write_entry(std::vector<const std::uint8_t*>& tables, int layer, int expert) const;
@@ -90,6 +100,8 @@ private:
     DeviceBuffer arena_;
     DeviceBuffer tables_; // per layer: 3E gate/up then 3E down pointers (plane-major)
     std::unique_ptr<ops::host_moe::Pool> pool_; // CPU experts (EngineOptions::expert_cpu)
+    std::unique_ptr<ExpertFetch> fetch_;        // the file-resident layers' readers
+    DeviceBuffer fetch_state_;
     DeviceBuffer zero_, state_;
     DeviceBuffer clock_ints_, clock_bytes_;
     std::vector<ops::MoeDeviceCache> dev_caches_;
