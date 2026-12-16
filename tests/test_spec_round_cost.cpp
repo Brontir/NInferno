@@ -2159,6 +2159,74 @@ int main() {
                     "rates, %d (target, board) priced by the board's facts\n",
                     boards, compared, by_facts);
     }
+    // The expert offload's miss price (#1570). A Qwen4-35B-A3B-like target on an RTX 5090-like
+    // card: 1.6 GB dense, 21.15 GB of 256 routed experts (8 a token), an MTP layer of 256; a plain
+    // step of 900 kernels. Depths 1-3 measured as a near-full cache runs them (d3 best).
+    {
+        using namespace ninferno::spec;
+        expect(std::abs(offload_miss_share(0.42) - 0.53 * 0.58 * 0.58) < 1e-12 &&
+                   offload_miss_share(1.0) == 0 && offload_miss_share(-1) == 0.53,
+               "offload miss share: 0.53 (1 - c)^2 over a clamped fraction");
+        RoundFacts facts;
+        facts.target = PassFacts{1.6e9, 2.8e9, 21.15e9, 32.2e9, 256, 8, {}};
+        DraftFacts mtp;
+        mtp.pass              = PassFacts{0.4e9, 0.2e9, 0.53e9, 0.8e9, 256, 8, {}};
+        mtp.rows              = 1;
+        mtp.per_draft         = true;
+        facts.drafters["mtp"] = mtp;
+        CardRates card;
+        card.dram_bytes_per_s = 1.79e12;
+        card.int8_ops_per_s   = 1.6e15;
+        card.eta              = 0.157;
+        card.eta_dram         = 0.85;
+        card.launch_seconds   = 2.4e-6;
+        OffloadPrice price{0.42, 25e9};
+        const auto steps = [&](int k) {
+            SpecConfig c;
+            if (k > 0) { c = SpecConfig::parse("mtp:" + std::to_string(k)); }
+            return offload_round_steps(facts, c, card, price, 900);
+        };
+        expect(steps(0) > 0 && steps(1) > steps(0) && steps(2) > steps(1) && steps(3) > steps(2),
+               "offload round steps grow with the depth");
+        OffloadPrice full{1.0, 25e9};
+        expect(offload_round_steps(facts, SpecConfig::parse("mtp:3"), card, full, 900) == 0,
+               "a cache holding every expert adds nothing");
+        const auto profile_of = [] {
+            Profile p;
+            const auto add = [&](const std::string& label, double e, double r) {
+                Measurement m;
+                if (!label.empty()) { m.config = SpecConfig::parse(label); }
+                m.family        = "chat";
+                m.tokens        = 10000;
+                m.rounds        = label.empty() ? 0 : std::int64_t(10000 / e);
+                m.accepted      = label.empty() ? 0 : m.tokens - m.rounds;
+                m.drafted       = label.empty() ? 0 : m.rounds * m.config.k;
+                m.seconds       = (label.empty() ? 10000 : double(m.rounds) * r) * 3.7e-3;
+                m.graph_kernels = label.empty() ? 900 * 10000 : 0;
+                m.graph_rounds  = label.empty() ? 10000 : 0;
+                p.measurements.push_back(m);
+            };
+            add("", 1, 1);
+            add("mtp:1", 1.75, 1.15);
+            add("mtp:2", 2.27, 1.25);
+            add("mtp:3", 2.59, 1.35);
+            select(p);
+            return p;
+        };
+        Profile near_full = profile_of();
+        expect(near_full.overall.config.label() == "mtp:3", "without offload the profile drafts 3");
+        Profile small = profile_of();
+        expect(price_expert_offload(small, facts, card, price) &&
+                   small.overall.config.label() == "mtp:1",
+               "at 42 % of the experts cached the miss price drafts 1 (RTX 5090 8 GiB: d1 201.0, "
+               "d2 200.2, d3 194.1 tok/s); got " +
+                   small.overall.config.label());
+        Profile big = profile_of();
+        (void)price_expert_offload(big, facts, card, OffloadPrice{0.9, 25e9});
+        expect(big.overall.config.label() == "mtp:3",
+               "at 90 % cached it stays at 3 (RTX 3090 auto: d3 best at C1); got " +
+                   big.overall.config.label());
+    }
     if (failures == 0) { std::cout << "round cost: all passed\n"; }
     return failures == 0 ? 0 : 1;
 }

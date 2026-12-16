@@ -5,7 +5,9 @@
 #include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
+#include "core/device_class.h"
 #include "spec/gpu_identity.h"
+#include "spec/pairs.h"
 #include "serve/request_validation.h"
 #include "serve/translate.h"
 
@@ -473,6 +475,55 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     return engine_options;
 }
 
+void GenerationService::price_offload(product::SpeculationSubject& subject) {
+    if (options_.expert_offload == ninferno::ExpertOffload::Off || !subject.resolved ||
+        !subject.resolved->found() || !subject.resolved->facts) {
+        return;
+    }
+    const spec::RoundFacts& facts = *subject.resolved->facts;
+    // The routed experts the cache splits its slots over: the target's and its drafters' (Qwen4's
+    // MTP layer is offloaded with the trunk's).
+    double routed = facts.target.expert_bytes;
+    for (const auto& [mode, drafter] : facts.drafters) { routed += drafter.pass.expert_bytes; }
+    if (routed <= 0) { return; }
+    std::uint32_t mib = options_.expert_cache_mib;
+    if (options_.expert_offload == ninferno::ExpertOffload::Auto) {
+        try {
+            ninferno::EngineOptions sized = engine_options_of(options_);
+            sized.host_table              = product::plan_host_table(sized);
+            mib                           = product::plan_expert_cache(sized);
+        } catch (const std::exception&) {
+            return; // the start sizes it and says why; the profile stays unpriced
+        }
+    }
+    const int device = ninferno::resolve_device(options_.device);
+    spec::OffloadPrice price;
+    price.cache_fraction     = std::min(1.0, double(std::uint64_t{mib} << 20) / routed);
+    price.link_bytes_per_s   = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
+    spec::Profile& profile   = subject.resolved->profile;
+    const std::string before = profile.overall.config.label();
+    spec::SelectOptions select_options;
+    select_options.portable_within = 0;
+    select_options.served          = subject.support;
+    if (!spec::price_expert_offload(profile, facts,
+                                    spec::card_rates(spec::gpu_identity(device).key), price,
+                                    select_options)) {
+        return;
+    }
+    // A table derived from the facts is derived again for the new choices (as subject_of_mode).
+    if (profile.load_basis == "facts") { profile.load = spec::facts_load(profile); }
+    char note[256];
+    std::snprintf(
+        note, sizeof note,
+        "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts, "
+        "%.0f %% of a call's experts missed): %s -> %s",
+        price.link_bytes_per_s / 1e9, 100 * price.cache_fraction,
+        100 * spec::offload_miss_share(price.cache_fraction), before.c_str(),
+        profile.overall.config.label().c_str());
+    subject.resolved->notes.push_back(note);
+    std::fprintf(stderr, "speculation | %s\n", note);
+}
+
 const product::SpeculationSubject& GenerationService::speculation_subject() {
     if (!speculation_subject_) {
         // The start's streams decide where a class's measured profile replaces a preliminary
@@ -484,6 +535,7 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         if (options_.speculation_mode) {
             subject = product::subject_of_mode(std::move(subject), *options_.speculation_mode);
         }
+        price_offload(subject);
         speculation_subject_ = std::move(subject);
     }
     return *speculation_subject_;

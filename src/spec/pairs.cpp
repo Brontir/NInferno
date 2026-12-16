@@ -1120,6 +1120,73 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
 
 } // namespace
 
+double offload_miss_share(double cache_fraction) noexcept {
+    const double c = std::clamp(cache_fraction, 0.0, 1.0);
+    return 0.53 * (1 - c) * (1 - c);
+}
+
+double offload_round_steps(const RoundFacts& facts, const SpecConfig& config, const CardRates& card,
+                           const OffloadPrice& price, double plain_kernels) {
+    const PassFacts& t = facts.target;
+    if (t.experts <= 0 || t.expert_bytes <= 0 || price.link_bytes_per_s <= 0 ||
+        card.dram_bytes_per_s <= 0) {
+        return 0;
+    }
+    const double miss  = offload_miss_share(price.cache_fraction);
+    const double share = [](const PassFacts& p, int rows) {
+        if (p.experts <= 0) { return 0.0; }
+        return 1 - std::pow(1 - double(p.experts_used) / double(p.experts), double(rows));
+    }(t, config.enabled() ? config.k + 1 : 1);
+    double missed = t.expert_bytes * share;
+    if (config.enabled()) {
+        if (const auto d = facts.drafters.find(mode_name(config.mode)); d != facts.drafters.end()) {
+            const PassFacts& p = d->second.pass;
+            const int passes   = d->second.per_draft ? config.k : 1;
+            if (p.experts > 0) {
+                missed += passes * p.expert_bytes *
+                          (1 - std::pow(1 - double(p.experts_used) / double(p.experts),
+                                        double(d->second.rows)));
+            }
+        }
+    }
+    const double active = double(t.experts_used) / double(t.experts);
+    const double read =
+        card.eta_dram > 0 ? card.eta_dram * card.dram_bytes_per_s : card.dram_bytes_per_s;
+    const double plain_seconds = (t.bytes + t.expert_bytes * active +
+                                  card.kappa() * 2 * (t.params + t.expert_params * active)) /
+                                     read +
+                                 plain_kernels * card.launch_seconds;
+    return miss * missed / price.link_bytes_per_s / plain_seconds;
+}
+
+bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,
+                          const OffloadPrice& price, const SelectOptions& options) {
+    // A plain step's seconds as the profile measured each corpus section (the unit its rounds'
+    // misses are added in) and its kernels a step (the plain step's launches on this card).
+    std::map<std::string, std::pair<double, double>> step;
+    for (const auto& m : p.measurements) {
+        if (!m.config.enabled() && m.tokens > 0) {
+            step[m.family] = {m.seconds / double(m.tokens),
+                              m.graph_rounds > 0 ? double(m.graph_kernels) / double(m.graph_rounds)
+                                                 : 0.0};
+        }
+    }
+    if (step.empty() ||
+        offload_round_steps(facts, SpecConfig{}, card, price, step.begin()->second.second) <= 0) {
+        return false;
+    }
+    for (auto& m : p.measurements) {
+        const auto s = step.find(m.family);
+        if (s == step.end()) { continue; }
+        const double steps = offload_round_steps(facts, m.config, card, price, s->second.second);
+        m.seconds += s->second.first * steps * double(m.config.enabled() ? m.rounds : m.tokens);
+    }
+    p.served.reset();
+    p.portable.reset();
+    select(p, options);
+    return true;
+}
+
 std::vector<LoadBound> facts_load(const Profile& p) {
     // The choices the table bounds are those the Engine runs: the served ones where the profile
     // has them (engine_choices: the Engine cannot run its own). The fit fallback is not among

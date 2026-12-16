@@ -114,6 +114,10 @@ struct ResolvedSpeculation {
     // load table with them before the artifact exists (spec::price_load); a start reads the
     // artifact's own instead. nullopt for a resolved artifact.
     std::optional<RoundFacts> planned_facts;
+    // A resolved artifact's own round facts (product's price_resolved_load reads them from its
+    // tensor tables): what the expert offload's miss price (price_expert_offload) reads. nullopt
+    // where they are unreadable and for a planned target.
+    std::optional<RoundFacts> facts;
     // The load table spec-tune --load measured for the resolved profile on this GPU's own class
     // (published for that class, never another's; its default drafting with the same mode),
     // whichever source resolved the profile. It stands over the price (#1315,
