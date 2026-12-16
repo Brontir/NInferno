@@ -1461,13 +1461,14 @@ void every_board(const std::vector<Case>& cases) {
 // automatic placement binds it Mapped, load/qwen4.cpp), and the dry run's rung sizes the workspace
 // by the start's planner, equal to prepared_workspace_plan over the described start's forms to the
 // byte, at 32,768, 262,144 and 370,688 tokens (chunk 4096, one stream, int8 KV), plain and under
-// mtp:2+head; the arena grows with the context (the QSA selection: pools = keys / 4 scores a row).
-// The same model from a hub GGUF's header (no artifact): the facts name the same Qwen4 geometry as
-// the artifact's config, and the dry run adds Qwen4's context-dependent terms to the formula
-// (detail::qwen4_context_workspace_bytes, the start's own functions): between 262,144 and 370,688
-// tokens, where the QSA call is the peak stage of the widest arena in both, the workspace grows by
-// exactly the start's; at 370,688 it is at least the start's and within a quarter above it (the
-// formula's route scratch and activations stand beside the terms: ~330 MB at chunk 4096).
+// mtp:2+head; the plain arena grows with the context (the QSA bitmap and attention: pools = keys /
+// 4 a row; its scores are tiled to a budget since #1577). The same model from a hub GGUF's header
+// (no artifact): the facts name the same Qwen4 geometry as the artifact's config, and the dry run
+// adds Qwen4's context-dependent terms to the formula (detail::qwen4_context_workspace_bytes, the
+// start's own functions): between 262,144 and 370,688 tokens, where the QSA call is the peak stage
+// of the widest arena in both, the workspace grows by exactly the start's; at 370,688 it is at
+// least the start's and within a quarter above it (the formula's route scratch and activations
+// stand beside the terms: ~330 MB at chunk 4096).
 void qwen4(const DeviceClass& device, const Layout& layout, const std::string& name) {
     const ScopedDeviceClass substitute(device);
     constexpr std::uint32_t kProposalRows = 32768;
@@ -1570,9 +1571,17 @@ void qwen4(const DeviceClass& device, const Layout& layout, const std::string& n
             start_at[context] = start.capacity;
             hub_at[context]   = from_hub.workspace;
         }
-        check(start_at[370688] > start_at[262144] && start_at[262144] > start_at[32768],
-              spec + ": the start's arena grows with the context");
-        check(hub_at[370688] - hub_at[262144] == start_at[370688] - start_at[262144],
+        // Plain: the text prefill's QSA call is the widest arena's peak stage in both, and its
+        // bitmap and attention terms grow with the keys (the scores no longer do past
+        // kQwen4QsaScoreBudgetBytes, #1577). Under mtp:2+head the start's peak is the MTP block's
+        // prefill call, whose terms at these contexts stay within the scores' budget: it does not
+        // shrink, and the formula's (the text prefill's) stays at or above it, below.
+        const bool plain = !mtp;
+        check(plain ? start_at[370688] > start_at[262144] && start_at[262144] > start_at[32768]
+                    : start_at[370688] >= start_at[262144] && start_at[262144] >= start_at[32768],
+              spec + (plain ? ": the start's arena grows with the context"
+                            : ": the start's arena does not shrink with the context"));
+        check(!plain || hub_at[370688] - hub_at[262144] == start_at[370688] - start_at[262144],
               spec + ": the hub header's workspace grows by the start's from 262,144 to 370,688 (" +
                   std::to_string(hub_at[370688] - hub_at[262144]) + " against " +
                   std::to_string(start_at[370688] - start_at[262144]) + ")");

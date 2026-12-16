@@ -430,6 +430,20 @@ struct Fixture {
         auto h_bits                  = from_device<std::uint32_t>(selection.row_blocks.data,
                                                                   std::size_t(words) * width * batch);
         auto h_ucount                = from_device<std::int32_t>(selection.union_count.data, batch);
+        // The same rows scored and selected in tiles of 3 (#1577: a tile's scores at a time) take
+        // the same blocks, bit for bit.
+        if (width > 1) {
+            constexpr std::int32_t kTiledRows = 3;
+            DeviceArena tiled_arena(
+                ops::qwen4_qsa_selection_bytes(max_keys, width, batch, kTiledRows) + (1 << 20));
+            const auto tiled =
+                ops::qwen4_qsa_allocate_selection(tiled_arena, max_keys, width, batch, kTiledRows);
+            ops::qwen4_qsa_index_select(query, rows, cache, tiled, stream);
+            cuda_synchronize(stream);
+            const auto tiled_bits = from_device<std::uint32_t>(tiled.row_blocks.data,
+                                                               std::size_t(words) * width * batch);
+            check(tiled_bits == h_bits, label + ": the selection in tiles of 3 rows");
+        }
         const std::size_t vectors    = std::size_t(kPage) * kHkv * physical_pages;
         const std::size_t code_bytes = c.storage == KvCacheStorage::BFloat16 ? 2 : 1;
         auto h_k = from_device<std::uint8_t>(d_kpages.p, vectors * kD * code_bytes);
@@ -823,6 +837,32 @@ int main(int argc, char** argv) {
                 for (const int width : {1, 8}) bench_case(context, width, storage, execution);
         cuda_check(cudaStreamDestroy(stream), "stream destroy");
         return 0;
+    }
+
+    // The selection's bytes (#1577, codex #1579): monotone in max_keys, and every call of fewer
+    // keys than the plan's (a prefill chunk's envelope sees only its own) fits the plan's bytes:
+    // its tile of scores, its bitmap and the union count.
+    {
+        int bound_failures = 0;
+        for (const std::int32_t width : {1, 16, 512, 4096, 16384}) {
+            std::size_t previous = 0;
+            for (std::int32_t keys = 16; keys < 1100000; keys += 997) {
+                const std::size_t planned = ops::qwen4_qsa_selection_bytes(keys, width, 1);
+                const std::int32_t rows   = ops::qwen4_qsa_score_rows(keys, width, 1);
+                const std::size_t pools   = std::max(keys / 4, 1);
+                const std::size_t needed =
+                    (pools * rows * 4 + 255) / 256 * 256 +
+                    ((keys / 4 + 1 + 31) / 32 * std::size_t(width) * 4 + 255) / 256 * 256 + 256;
+                if (planned < previous || needed > planned) ++bound_failures;
+                previous = planned;
+            }
+        }
+        if (bound_failures != 0) {
+            std::cerr << "FAIL: the selection's bytes are not a monotone bound (" << bound_failures
+                      << " cases)\n";
+            return 1;
+        }
+        std::cout << "selection bytes: monotone in max_keys and a bound on every tile\n";
     }
 
     std::vector<Case> cases;

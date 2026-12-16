@@ -35,6 +35,8 @@ struct SelectionView {
     int pools;
     int blocks;
     int words;
+    int score_rows; // rows the scores hold: rows [row0, row0 + score_rows) of every sequence
+    int row0 = 0;   // the tile the index Op scores and selects (#1577)
 };
 
 // Pools, blocks and bitmap words of a selection whose rows see at most max_keys keys.
@@ -115,7 +117,11 @@ inline RowsView rows_view(const Qwen4QsaRows& rows, int width, int batch, const 
 inline SelectionView selection_view(const Qwen4QsaSelection& s, int width, int batch,
                                     const char* op) {
     const auto extent = selection_extent(s.max_keys);
-    require_shape(s.scores, extent.pools > 0 ? extent.pools : 1, width, batch, 1, op, "scores");
+    const int score_rows = s.scores.ne[1];
+    if (score_rows < 1 || score_rows > width)
+        throw std::invalid_argument(std::string(op) + ": scores must hold 1..W rows");
+    require_shape(s.scores, extent.pools > 0 ? extent.pools : 1, score_rows, batch, 1, op,
+                  "scores");
     require_shape(s.row_blocks, extent.words, width, batch, 1, op, "row blocks");
     require_shape(s.union_count, batch, 1, 1, 1, op, "union count");
     return {static_cast<float*>(s.scores.data),
@@ -123,7 +129,8 @@ inline SelectionView selection_view(const Qwen4QsaSelection& s, int width, int b
             static_cast<std::int32_t*>(s.union_count.data),
             extent.pools,
             extent.blocks,
-            extent.words};
+            extent.words,
+            score_rows};
 }
 
 } // namespace ninferno::ops::detail::qsa
