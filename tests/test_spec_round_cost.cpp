@@ -2242,7 +2242,7 @@ int main() {
         Profile near_full = profile_of();
         expect(near_full.overall.config.label() == "mtp:3", "without offload the profile drafts 3");
         Profile small = profile_of();
-        // scratchpad mirror (lawmirror.py): gains d1 1.166, d2 1.192, d3 1.126.
+        // tools/spec/offload_law_mirror.py: gains d1 1.166, d2 1.192, d3 1.126.
         expect(price_expert_offload(small, facts, card, price) && small.overall.config.enabled() &&
                    small.overall.config.label() != "mtp:3",
                "at 41.6 % of the experts cached the miss price drafts fewer than 3 (RTX 5090 8 "
@@ -2268,9 +2268,10 @@ int main() {
                 return m->tokens_per_round() / joint.round_price_one.at(label) *
                        joint.joint_scale.at(label).at(4);
             };
-            // The mirror: 1.001, 1.010, 0.965. Four requests' misses grow less with the depth
-            // than one's (RTX 4090 6 GiB served, a d3 call's misses over a plain one's: 3.7 at
-            // C1, 3.2 at C4), so the price moves the joint scales less than the one-request gains.
+            // tools/spec/offload_law_mirror.py: 1.001, 1.010, 0.965. Four requests' misses grow
+            // less with the depth than one's (RTX 4090 6 GiB served, a d3 call's misses over a
+            // plain one's: 3.7 at C1, 3.2 at C4), so the price moves the joint scales less than the
+            // one-request gains.
             const double g1 = gain4("mtp:1"), g2 = gain4("mtp:2"), g3 = gain4("mtp:3");
             expect(joint.load_min_gain == 1.10 && Profile{}.load_min_gain == 1.0,
                    "offload-priced load bounds keep a depth only at a 10 % gain");
