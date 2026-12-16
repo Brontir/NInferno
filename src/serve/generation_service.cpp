@@ -19,6 +19,7 @@
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -505,7 +506,25 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         return profile.overall.config.label() + ", thinking " + profile.thinking.config.label() +
                ", answer " + profile.non_thinking.config.label();
     };
-    const std::string before = choices();
+    // The overall gain of every measured depth, before and after the price: what the line shows.
+    const auto gains = [&] {
+        std::set<std::string> labels;
+        for (const auto& m : profile.measurements) {
+            if (m.config.enabled()) { labels.insert(m.config.label()); }
+        }
+        std::string out;
+        for (const auto& label : labels) {
+            const auto g =
+                spec::measured_gain(profile, spec::SpecConfig::parse(label), std::nullopt);
+            if (!g) { continue; }
+            char one[96];
+            std::snprintf(one, sizeof one, "%s%s %.2f", out.empty() ? "" : ", ", label.c_str(), *g);
+            out += one;
+        }
+        return out;
+    };
+    const std::string before       = choices();
+    const std::string gains_before = gains();
     spec::SelectOptions select_options;
     select_options.portable_within = 0;
     select_options.served          = subject.support;
@@ -521,14 +540,14 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         bounds +=
             (bounds.empty() ? "" : ",") + std::to_string(b.lanes) + ":" + std::to_string(b.depth);
     }
-    char note[512];
+    char note[2048];
     std::snprintf(
         note, sizeof note,
         "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts, "
-        "%.0f %% of a call's experts missed): %s -> %s; load bounds %s",
+        "%.0f %% of a call's experts missed): %s -> %s; load bounds %s; gains %s -> %s",
         price.link_bytes_per_s / 1e9, 100 * price.cache_fraction,
         100 * spec::offload_miss_share(price.cache_fraction), before.c_str(), choices().c_str(),
-        bounds.empty() ? "none" : bounds.c_str());
+        bounds.empty() ? "none" : bounds.c_str(), gains_before.c_str(), gains().c_str());
     subject.resolved->notes.push_back(note);
     std::fprintf(stderr, "speculation | %s\n", note);
 }
