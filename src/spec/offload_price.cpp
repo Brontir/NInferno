@@ -53,17 +53,19 @@ double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config,
     return missed / price.link_bytes_per_s;
 }
 
-// One request's plain step on `card`: its weights at the DRAM rate it reaches, its operations and
-// its launches.
-double offload_plain_seconds(const PassFacts& t, const CardRates& card, double plain_kernels) {
+// One request's plain step on `card` from the bytes and parameters a token reads: at the DRAM
+// rate the card reaches, its operations (kappa) and its launches.
+double pass_seconds(double bytes, double params, const CardRates& card, double plain_kernels) {
     if (card.dram_bytes_per_s <= 0) { return 0; }
-    const double active = double(t.experts_used) / double(t.experts);
     const double read =
         card.eta_dram > 0 ? card.eta_dram * card.dram_bytes_per_s : card.dram_bytes_per_s;
-    return (t.bytes + t.expert_bytes * active +
-            card.kappa() * 2 * (t.params + t.expert_params * active)) /
-               read +
-           plain_kernels * card.launch_seconds;
+    return (bytes + card.kappa() * 2 * params) / read + plain_kernels * card.launch_seconds;
+}
+
+double offload_plain_seconds(const PassFacts& t, const CardRates& card, double plain_kernels) {
+    const double active = double(t.experts_used) / double(t.experts);
+    return pass_seconds(t.bytes + t.expert_bytes * active, t.params + t.expert_params * active,
+                        card, plain_kernels);
 }
 
 bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
@@ -92,19 +94,20 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         }
     }
     if (step.empty()) { return false; }
-    // This card's seconds in the profile's: a lab pair's seconds were taken on its lab board, so a
-    // miss priced here counts as the lab board's plain step over this card's (the same pass priced
-    // on both: what the price leaves out of either cancels). The card's own tune: 1. RTX 5090
-    // (Qwen4 Q4, its own lab card): the pass priced 1.6 ms against a measured 3.0 ms step, which
-    // as a divisor doubled every miss.
-    double units = 1;
-    if (p.lab_board != 0) {
-        const CardRates lab  = card_rates_of_board(p.lab_board);
-        const double kernels = step.begin()->second.second;
-        const double here    = offload_plain_seconds(facts.target, card, kernels);
-        const double there   = offload_plain_seconds(facts.target, lab, kernels);
-        if (here > 0 && there > 0) { units = there / here; }
-    }
+    // This card's seconds in the profile's: the measured weights' plain pass on the board that
+    // measured them over the served weights' on this card, both priced from facts (what the price
+    // leaves out of either cancels). The card's own tune of the served weights: 1. RTX 5090
+    // (Qwen4, its own lab card): the pass priced 1.6 ms against a measured 3.0 ms step, which as a
+    // divisor doubled every miss; a UD-IQ3_XXS profile served for UD-Q4_K_M weights reads 11 %
+    // fewer bytes a token than the served weights.
+    double units         = 1;
+    const double kernels = step.begin()->second.second;
+    const double here    = offload_plain_seconds(facts.target, card, kernels);
+    const CardRates lab  = p.lab_board != 0 ? card_rates_of_board(p.lab_board) : card;
+    const double there   = p.lab_pass_bytes > 0
+                               ? pass_seconds(p.lab_pass_bytes, p.lab_pass_params, lab, kernels)
+                               : offload_plain_seconds(facts.target, lab, kernels);
+    if (here > 0 && there > 0) { units = there / here; }
     for (auto& m : p.measurements) {
         if (!step.contains(m.family)) { continue; }
         const double drafted =

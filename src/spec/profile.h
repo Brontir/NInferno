@@ -215,6 +215,11 @@ struct Profile {
     // The PCI product id of the board the measurements' seconds were taken on (a registry pair's
     // lab_board; 0: this card's own tune, or unknown). Not written to a profile file.
     std::uint32_t lab_board = 0;
+    // The bytes and parameters one plain token of the measured weights reads (their round facts'
+    // dense part and a token's routed experts; 0: unknown, as the served weights'). A registry
+    // sibling's profile was measured on other weights than those served. Not written.
+    double lab_pass_bytes  = 0;
+    double lab_pass_params = 0;
     // What the requests decoded together do to a round's price (#303), by configuration label and
     // number of streams: R_1(k) / R_C(k), the one-stream round's price over the joint verify's
     // (spec::load_gain at a gain of 1), for the depths 1..k of each choice, served, portable and
