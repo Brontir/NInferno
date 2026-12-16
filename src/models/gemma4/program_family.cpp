@@ -249,6 +249,10 @@ public:
     void between_rounds(cudaStream_t stream) const override {
         if (ExpertCache* cache = model_.expert_cache()) { cache->between_rounds(stream); }
     }
+
+    void report_expert_cache(RuntimeStats& out) const noexcept override {
+        if (ExpertCache* cache = model_.expert_cache()) { cache->report(out); }
+    }
     [[nodiscard]] std::vector<std::string> tune_routes(cudaStream_t stream) const override {
         return qwen3_5::detail::tune_moe_layers(stream, [&](const auto& tune) {
             for (const auto& layer : model_.weights().layers) {

@@ -183,6 +183,29 @@ int main() {
                   metrics.find("\nninferno_http_active_requests 3\n") != std::string::npos &&
                   metrics.find("\nninferno_requests_materializing 5\n") != std::string::npos,
               "/metrics must expose the llama.cpp counters in Prometheus text");
+    // The expert offload cache's series only with a cache.
+    failures += check(metrics.find("ninferno_expert_cache") == std::string::npos,
+                      "/metrics must not carry expert cache series without --expert-offload");
+    ninferno::RuntimeStats offloaded    = stats;
+    offloaded.expert_cache_slots        = 1200;
+    offloaded.expert_cache_staged_calls = 40;
+    offloaded.expert_cache_call_experts = 400;
+    offloaded.expert_cache_pcie_experts = 60;
+    offloaded.expert_cache_cpu_experts  = 8;
+    const std::string offload_metrics =
+        ninferno::serve::make_prometheus_metrics(offloaded, 0, ninferno::ModelMetadata{});
+    failures +=
+        check(offload_metrics.find("# TYPE ninferno_expert_cache_slots gauge\n"
+                                   "ninferno_expert_cache_slots 1200\n") != std::string::npos &&
+                  offload_metrics.find("\nninferno_expert_cache_staged_calls_total 40\n") !=
+                      std::string::npos &&
+                  offload_metrics.find("\nninferno_expert_cache_call_experts_total 400\n") !=
+                      std::string::npos &&
+                  offload_metrics.find("\nninferno_expert_cache_pcie_experts_total 60\n") !=
+                      std::string::npos &&
+                  offload_metrics.find("\nninferno_expert_cache_cpu_experts_total 8\n") !=
+                      std::string::npos,
+              "/metrics must carry the expert cache's slots and counters with --expert-offload");
     const Json props =
         Json::parse(ninferno::serve::make_props("m", 4096, 2, ninferno::ModelMetadata{}));
     failures += check(props.at("default_generation_settings").at("n_ctx") == 4096 &&
