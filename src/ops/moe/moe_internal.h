@@ -755,6 +755,13 @@ struct StageArgs {
     // slot of `prestage` (copied there while the previous layer computed); none is copied here.
     std::uint8_t* prestage      = nullptr;
     const int* prestage_slot_of = nullptr;
+    // A file-resident layer (#1574; ops/host_moe/expert_fetch.h): its banks are not in memory.
+    // Every expert it misses is fetched: the plan hands (expert) per copy index to the readers
+    // through `fetch` and reads its planes from that index's slot of `fetch_bounce` (mapped
+    // pinned, laid out as a staging slot) once the readers answer; never in place, never the CPU's.
+    void* fetch                      = nullptr; // host_moe::FetchBox, device pointer
+    const std::uint8_t* fetch_bounce = nullptr;
+    unsigned* fetch_state = nullptr; // [0] the call counter, [1] this call's sequence or 0
 };
 
 // Copies every expert of `args`' layer that its device cache does not hold into args.staging's

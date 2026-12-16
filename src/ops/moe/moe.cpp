@@ -1774,7 +1774,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                     }
                     pre->pending = nullptr;
                 }
-                if (wide && w.prestage_next != nullptr) prestage_next = w.prestage_next;
+                if (wide && w.prestage_next != nullptr && w.prestage_next->fetch_box == nullptr) {
+                    prestage_next = w.prestage_next;
+                }
             }
             s.ids           = static_cast<const int*>(ws.ids.data);
             s.assignments   = a;
@@ -1793,7 +1795,12 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.staging_slots =
                 s.prestage != nullptr ? 0 : static_cast<int>(w.staging_bytes / s.slot_bytes);
             if (w.device_cache != nullptr) s.cache = *w.device_cache;
-            if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
+            if (w.fetch_box != nullptr) {
+                s.fetch        = w.fetch_box;
+                s.fetch_bounce = w.fetch_bounce;
+                s.fetch_state  = w.fetch_state;
+                s.layer        = w.cpu_layer; // the readers' layer id, as the CPU pool's
+            } else if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
                 s.mailbox        = w.cpu_mailbox;
                 s.x_offset       = w.cpu_x_offset;
                 s.state          = w.cpu_state;
