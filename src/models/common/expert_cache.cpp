@@ -1,4 +1,4 @@
-#include "models/qwen3_5/execution/expert_cache.h"
+#include "models/common/expert_cache.h"
 
 #include "core/format_facts.h"
 
@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace ninferno::models::qwen3_5::execution {
+namespace ninferno::models {
 namespace {
 
 bool host_memory(const void* p) {
@@ -100,12 +100,13 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         largest = std::max(largest, l.slot);
         widest  = std::max(widest, l.experts);
     }
-    // Staging slots (kExpertStagingSlots): a decode call's misses go to cache slots, so these
-    // serve prefill, whose misses beyond them are read in place (256 against 64: prefill +2..+31
-    // %).
-    staging_    = DeviceBuffer(kExpertStagingSlots * largest);
-    stats_      = DeviceBuffer(4 * sizeof(unsigned long long));
-    stage_plan_ = DeviceBuffer(65536);
+    // Staging slots (kExpertStagingSlots, at most a layer's experts: a call misses no more): a
+    // decode call's misses go to cache slots, so these serve prefill, whose misses beyond them
+    // are read in place (256 against 64: prefill +2..+31 %).
+    const std::size_t staged = std::min(kExpertStagingSlots, static_cast<std::size_t>(widest));
+    staging_                 = DeviceBuffer(staged * largest);
+    stats_                   = DeviceBuffer(4 * sizeof(unsigned long long));
+    stage_plan_              = DeviceBuffer(65536);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
     std::memset(stats_host_, 0, stats_.bytes);
@@ -307,4 +308,4 @@ std::string ExpertCache::describe() const {
     return o.str();
 }
 
-} // namespace ninferno::models::qwen3_5::execution
+} // namespace ninferno::models

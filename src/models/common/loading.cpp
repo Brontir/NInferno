@@ -18,8 +18,9 @@ const artifact::Json& open_text_component(const artifact::Reader& reader, const 
     return text->second.config;
 }
 
-Id Demands::matrix(const std::string& name, artifact::Shape shape, const std::string& input) {
-    Pending pending{binder_.parameter(name, std::move(shape), artifact::Residency::Device), {}};
+Id Demands::matrix(const std::string& name, artifact::Shape shape, const std::string& input,
+                   artifact::Residency residency) {
+    Pending pending{binder_.parameter(name, std::move(shape), residency), {}};
     pending.use = read_weight_use(binder_, name, input);
     items_.push_back(std::move(pending));
     return items_.size() - 1;

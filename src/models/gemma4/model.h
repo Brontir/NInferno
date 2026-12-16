@@ -5,6 +5,7 @@
 // execution, which lives in Session.
 
 #include "core/device.h"
+#include "models/common/expert_cache.h"
 #include "models/gemma4/config.h"
 #include "models/gemma4/weights.h"
 #include "ninferno/types.h"
@@ -37,17 +38,31 @@ using models::ArtifactBacking;
 // already run the expert bank in BF16 under every profile.
 enum class ActivationProfile : std::uint8_t { Artifact, A16, A16Full };
 
+// Expert offload (EngineOptions::expert_offload): the routed experts bound in mapped pinned host
+// memory and a Device cache of `cache_mib` of them (models/common/expert_cache.h); `cpu`: the CPU
+// computes a share of each call's misses (EngineOptions::expert_cpu).
+struct ExpertOffloadLoad {
+    bool mapped             = false;
+    std::uint32_t cache_mib = 0;
+    bool cpu                = false;
+};
+
 class Model {
 public:
     // `vision`: also bind the artifact's vision tower (its "vision" component; refused when it
-    // has none). Without it the tower is not loaded at all.
+    // has none). Without it the tower is not loaded at all. `offload`: the routed experts in host
+    // memory and their Device cache (an MoE model's generic expert Op only).
     static std::unique_ptr<Model> load(const std::filesystem::path& path, DeviceContext& device,
-                                       ActivationProfile profile, bool vision = false);
+                                       ActivationProfile profile, bool vision = false,
+                                       const ExpertOffloadLoad& offload = {});
     ~Model();
 
     [[nodiscard]] const Config& config() const noexcept { return config_; }
 
     [[nodiscard]] const Weights& weights() const noexcept { return weights_; }
+
+    // The expert offload's cache (null without offload): between_rounds lands its counters.
+    [[nodiscard]] ExpertCache* expert_cache() const noexcept { return expert_cache_.get(); }
     [[nodiscard]] const std::optional<VisionConfig>& vision_config() const noexcept {
         return vision_config_;
     }
@@ -70,6 +85,7 @@ private:
     Weights weights_;
     std::optional<VisionConfig> vision_config_;
     std::optional<VisionWeights> vision_weights_;
+    std::unique_ptr<ExpertCache> expert_cache_;
 };
 
 class Drafter {

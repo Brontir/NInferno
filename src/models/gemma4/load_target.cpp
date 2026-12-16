@@ -12,8 +12,9 @@
 
 #include <algorithm>
 #include <array>
-#include <cstring>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <deque>
 #include <exception>
 #include <optional>
@@ -142,7 +143,8 @@ VisionWeights prepare_vision(const Prepare& prepare, const VisionIds& ids) {
 } // namespace
 
 std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceContext& device,
-                                   ActivationProfile profile, bool vision) {
+                                   ActivationProfile profile, bool vision,
+                                   const ExpertOffloadLoad& offload) {
     artifact::Reader reader(path);
     const auto& text = open_text_component(reader, "gemma4");
     auto model       = std::unique_ptr<Model>(new Model());
@@ -228,11 +230,16 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
             ids.router        = demands.matrix(p + "moe/router", {e, h}, p + "moe/router_input");
             ids.router_scale  = demands.direct(p + "moe/router_scale", {h}, QType::FP32);
             ids.expert_scale  = demands.direct(p + "moe/expert_scale", {e}, QType::FP32);
+            // Expert offload: every routed expert in pinned host memory the Device reads in
+            // place; the expert cache holds the hot ones in Device memory.
+            const auto residency =
+                offload.mapped ? artifact::Residency::Mapped : artifact::Residency::Device;
             for (std::uint64_t x = 0; x < e; ++x) {
                 const std::string ep = p + "moe/experts/" + std::to_string(x) + "/";
                 ids.expert_gate_up.push_back(
-                    demands.matrix(ep + "gate_up", {2 * ir, h}, p + "moe/expert_input"));
-                ids.expert_down.push_back(demands.matrix(ep + "down", {h, ir}, ep + "product"));
+                    demands.matrix(ep + "gate_up", {2 * ir, h}, p + "moe/expert_input", residency));
+                ids.expert_down.push_back(
+                    demands.matrix(ep + "down", {h, ir}, ep + "product", residency));
             }
         }
     }
@@ -311,6 +318,9 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
             // --moe-path (ops/route_pins.h): auto takes Gemma4Moe where it runs the layer, generic
             // never, fused refuses a layer it cannot run.
             const auto fused_ready = [&]() -> std::pair<bool, std::string> {
+                if (offload.mapped) {
+                    return {false, "expert offload reads the experts through the generic op"};
+                }
                 if (!ops::gemma4_moe_available()) {
                     return {false, "this build has no Gemma4Moe (sm_120a kernels)"};
                 }
@@ -421,6 +431,17 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
         } catch (const std::exception& error) {
             throw std::runtime_error("text/layers/" + std::to_string(i) + ": " + error.what());
         }
+    }
+    if (offload.mapped && c.moe()) {
+        // The Device cache of the mapped experts (models/common/expert_cache.h), of the size the
+        // plan chose; it points each layer's expert tables at a slot or at the mapped bank.
+        std::vector<ops::MoeWeights*> layers;
+        for (auto& layer : w.layers) {
+            if (layer.generic_moe) { layers.push_back(&*layer.generic_moe); }
+        }
+        model->expert_cache_ = std::make_unique<ExpertCache>(
+            std::move(layers), std::size_t{offload.cache_mib} << 20, offload.cpu);
+        std::fprintf(stderr, "expert cache | %s\n", model->expert_cache_->describe().c_str());
     }
     return model;
 }
