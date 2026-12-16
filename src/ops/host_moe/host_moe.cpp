@@ -61,9 +61,14 @@ inline void relax() { _mm_pause(); }
 // A hybrid CPU's workers on its performance cores: run_call's barriers wait for the slowest
 // worker, and the scheduler puts some on efficiency cores (i7-14700KF, Windows, RTX 4070 Ti,
 // Qwen4-35B-A3B UD-Q4_K_M: 60-63 tok/s with the CPU experts against 75 without; held to the
-// P-cores 75-80). Nothing on a CPU whose cores are all one kind.
+// P-cores 75-80). Nothing on a CPU whose cores are all one kind, and never wider than the
+// placement the process inherited (a process held to some cores keeps them).
 void prefer_performance_cores() {
 #    if defined(_WIN32)
+    DWORD_PTR process = 0, system = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &process, &system) || process != system) {
+        return; // placed by its caller: the caller's cores
+    }
     ULONG bytes = 0;
     GetSystemCpuSetInformation(nullptr, 0, &bytes, GetCurrentProcess(), 0);
     if (bytes == 0) return;
@@ -109,6 +114,9 @@ void prefer_performance_cores() {
             at = end + 1;
         }
     } catch (const std::exception&) { return; } // not the list this reads: leave the scheduler's
+    cpu_set_t inherited;
+    if (sched_getaffinity(0, sizeof(inherited), &inherited) != 0) return;
+    CPU_AND(&set, &set, &inherited);
     if (CPU_COUNT(&set) > 0) (void)sched_setaffinity(0, sizeof(set), &set);
 #    endif
 }
