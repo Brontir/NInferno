@@ -70,7 +70,7 @@ constexpr std::array<std::string_view, 27> kNonDecisionVariables{
 
 // The maintainer options' keys in the options section with their release values: one given
 // otherwise is taint.
-constexpr std::array<std::pair<std::string_view, std::string_view>, 12> kMaintainerDefaults{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 13> kMaintainerDefaults{{
     {"route_table", "unset"},
     {"route_dir", "unset"},
     {"dense_tune", "off"},
@@ -83,6 +83,7 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 12> kMaintai
     {"decode_route", "auto"},
     {"moe_path", "auto"},
     {"route_policy", "evidence"},
+    {"expert_file_layers", "auto"},
 }};
 
 std::string number(std::uint64_t value) { return std::to_string(value); }
@@ -396,6 +397,8 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
         out["expert_offload"]   = number(static_cast<std::uint64_t>(o.expert_offload));
         out["expert_cache_mib"] = number(o.expert_cache_mib);
         out["expert_cpu"]       = flag(o.expert_cpu);
+        // The layers left in the file: which experts a call reads from it (#1574).
+        if (o.expert_file_layers != 0) { out["expert_file_layers"] = number(o.expert_file_layers); }
     }
     out["use_cuda_graph"]            = flag(o.use_cuda_graph);
     out["enable_vision"]             = flag(o.enable_vision);
@@ -462,6 +465,9 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["maintainer.moe_path"]      = moe_path_name(m.moe_path);
     // The selector's precedence over evidence (#614 F1): taint whenever not legacy.
     out["maintainer.route_policy"] = route_policy_name(m.route_policy);
+    // The file-resident layers' test pin (#1574): taint whenever given.
+    out["maintainer.expert_file_layers"] =
+        m.expert_file_layers ? number(*m.expert_file_layers) : std::string("auto");
     return out;
 }
 

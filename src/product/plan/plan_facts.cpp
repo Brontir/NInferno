@@ -2283,11 +2283,9 @@ std::uint32_t plan_expert_cache(const EngineOptions& options) {
 
 std::uint32_t plan_expert_file_layers(const EngineOptions& options) {
     if (options.expert_offload == ExpertOffload::Off) { return 0; }
-    // A test hook: the stands with RAM for every bank exercise the file path against the pinned
-    // one on the same machine (bytes equal).
-    if (const char* forced = std::getenv("NINFERNO_EXPERT_FILE_LAYERS"); forced != nullptr) {
-        return static_cast<std::uint32_t>(std::strtoul(forced, nullptr, 10));
-    }
+    // The test pin (--expert-file-layers): the file path against the pinned one on a host with
+    // RAM for both (bytes equal).
+    if (options.maintainer.expert_file_layers) { return *options.maintainer.expert_file_layers; }
     if (options.artifact_path.empty()) { return 0; }
     try {
         const PlanSourceFacts facts = plan_facts_of_artifact(options.artifact_path);

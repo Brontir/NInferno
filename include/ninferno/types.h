@@ -466,6 +466,10 @@ struct MaintainerOptions {
     // --artifact-io auto|direct|buffered: how the weights are read at load (O_DIRECT or the page
     // cache). An I/O mode, not a decision: the bytes read are the same.
     ArtifactIo artifact_io = ArtifactIo::Auto;
+    // --expert-file-layers N: under expert offload, the last N routed layers stay in the
+    // artifact's file whatever the host could pin (a test pin of the file path against the
+    // pinned one on a host with RAM for both, #1574). Unset: the plan's count.
+    std::optional<std::uint32_t> expert_file_layers;
 
     bool operator==(const MaintainerOptions&) const = default;
 };
