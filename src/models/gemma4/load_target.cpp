@@ -151,6 +151,11 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
     model->config_   = parse_config(text);
     const auto& c    = model->config_;
     const auto h     = static_cast<std::uint64_t>(c.hidden_size);
+    if (offload.mapped && !c.moe()) {
+        throw std::invalid_argument(
+            "--expert-offload: this Gemma 4 model has no routed experts: drop it");
+    }
+    model->offload_ = offload;
 
     Demands demands(reader);
     std::optional<VisionIds> vision_ids;
