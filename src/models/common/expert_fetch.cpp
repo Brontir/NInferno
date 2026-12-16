@@ -29,9 +29,14 @@ ExpertFetch::ExpertFetch(std::filesystem::path file, std::vector<FetchLayer> lay
         throw std::invalid_argument("expert fetch: " + std::to_string(slots_) +
                                     " bounce slots of " + std::to_string(slot_bytes_) + " bytes");
     }
-    for (const auto& l : layers_) {
+    for (auto& l : layers_) {
+        if (!l.remote()) { continue; }
+        if (l.slot == 0) { l.slot = slot_bytes_; }
+        if (l.slot > slot_bytes_) {
+            throw std::invalid_argument("expert fetch: a layer's slot past the bounce's");
+        }
         for (int q = 0; q < 6; ++q) {
-            if (l.plane_bytes[q] != 0 && l.at[q] + l.plane_bytes[q] > slot_bytes_) {
+            if (l.plane_bytes[q] != 0 && l.at[q] + l.plane_bytes[q] > l.slot) {
                 throw std::invalid_argument("expert fetch: a plane past its slot");
             }
         }
@@ -77,7 +82,8 @@ void ExpertFetch::read_one(int index) {
     }
     const FetchLayer& l = layers_[static_cast<std::size_t>(layer)];
     const int e         = box_->expert[index];
-    std::uint8_t* slot  = bounce_ + static_cast<std::size_t>(index) * slot_bytes_;
+    // The layer's own slot stride (its formats' planes), as the copy kernel reads the bounce.
+    std::uint8_t* slot  = bounce_ + static_cast<std::size_t>(index) * l.slot;
     std::uint64_t bytes = 0;
     for (int q = 0; q < 6; ++q) {
         if (l.plane_bytes[q] == 0) { continue; }

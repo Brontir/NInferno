@@ -22,11 +22,14 @@ namespace ninferno::models {
 
 // One layer as the readers see it: where each of its six planes (gate/up code, high, scale; down
 // code, high, scale) holds expert 0's bytes in the file, one expert's bytes of each, and where
-// each lies in a slot. A pinned layer's entry is all zero (never fetched).
+// each lies in a slot, and the slot's bytes: the copy kernel reads bounce slot i at i times the
+// call's own slot bytes (ops::moe_expert_slot_bytes), not the largest layer's. A pinned layer's
+// entry is all zero (never fetched).
 struct FetchLayer {
     std::uint64_t offset[6]    = {};
     std::size_t plane_bytes[6] = {};
     std::size_t at[6]          = {};
+    std::size_t slot           = 0;
 
     [[nodiscard]] bool remote() const noexcept {
         for (const auto b : plane_bytes) {
@@ -38,7 +41,8 @@ struct FetchLayer {
 
 class ExpertFetch {
 public:
-    // `layers` by the plan's layer id; `slots` bounce slots of `slot_bytes`; `threads` readers.
+    // `layers` by the plan's layer id; `slots` bounce slots of `slot_bytes` (at least every layer's
+    // slot); `threads` readers.
     ExpertFetch(std::filesystem::path file, std::vector<FetchLayer> layers, int slots,
                 std::size_t slot_bytes, int threads);
     ~ExpertFetch();
@@ -50,6 +54,9 @@ public:
     [[nodiscard]] void* device_box() const noexcept { return device_box_; }
 
     [[nodiscard]] std::uint8_t* device_bounce() const noexcept { return device_bounce_; }
+
+    // The bounce as the host writes it.
+    [[nodiscard]] const std::uint8_t* bounce() const noexcept { return bounce_; }
 
     [[nodiscard]] const std::vector<FetchLayer>& layers() const noexcept { return layers_; }
 

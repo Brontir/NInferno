@@ -69,8 +69,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             }
             at += aligned(l.plane[q]);
         }
-        l.slot     = at;
-        l.table_at = table_entries_;
+        l.slot       = at;
+        l.fetch.slot = remote ? at : 0;
+        l.table_at   = table_entries_;
         l.slot_of.assign(static_cast<std::size_t>(l.experts), -1);
         expert_count_ += static_cast<std::size_t>(l.experts);
         table_entries_ += 6 * static_cast<std::size_t>(l.experts);
