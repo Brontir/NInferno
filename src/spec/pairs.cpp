@@ -408,7 +408,8 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
 Profile selected(const MeasuredPair& pair, bool home, const SelectOptions& options,
                  const RoundCostRatios& round_costs = {},
                  const RoundCostEstimate* facts     = nullptr) {
-    Profile p = pair.tune;
+    Profile p   = pair.tune;
+    p.lab_board = pair.lab_board;
     if (facts != nullptr && facts->known) {
         price_by_facts(p, *facts);
     } else if (round_costs.known) {
