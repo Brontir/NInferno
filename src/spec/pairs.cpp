@@ -376,7 +376,11 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
                 }
                 if (priced) {
                     by_streams[streams] = one / joint;
-                    one_price           = one;
+                    // The sections' rounds averaged, as the scale above: one round in plain
+                    // steps. (Summed, it was the sections' count of rounds: 4.7 plain steps for
+                    // a 4090 depth-1 round priced over four sections, which the expert offload's
+                    // joint price read as one round, #1570.)
+                    one_price = one / double(sections.size());
                 }
             }
             if (by_streams.empty()) {
