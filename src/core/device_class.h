@@ -344,6 +344,22 @@ measured_boards_known(std::span<const Measured, Extent> measured) noexcept {
 // stays zero.
 [[nodiscard]] DeviceIdentity query_device_identity(int device);
 
+// The PCIe link ordinal `device` reaches with this host: NVML's maximum generation and width
+// for this device and system (nvmlDeviceGetMaxPcieLink*: a Gen5 board in a Gen4 slot reads 4).
+// Zeros where NVML is absent or does not say. Its copy rate (pcie_copy_bytes_per_s) prices the
+// expert offload's misses (#1570).
+struct PcieLink {
+    unsigned generation = 0;
+    unsigned width      = 0;
+};
+
+[[nodiscard]] PcieLink query_pcie_link(int device);
+// The rate a host-to-device copy of whole experts reaches over `link`, bytes/s: the generation's
+// per-lane rate after its encoding times the lanes times 0.75 (measured: Gen3 x16 11.5 GB/s on a
+// Quadro GV100; Gen4 x16 22-30 on RTX 3090/4090/5090, against 15.75 and 31.5 nominal). 0 when the
+// link is unknown.
+[[nodiscard]] double pcie_copy_bytes_per_s(PcieLink link) noexcept;
+
 // Every ordinal's identity, entry i for ordinal i. A board CUDA cannot report is sorted last
 // (domain 0xFFFFFFFF), so it is never the default.
 [[nodiscard]] std::vector<DeviceIdentity> visible_device_identities();

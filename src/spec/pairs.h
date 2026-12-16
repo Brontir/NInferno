@@ -158,6 +158,37 @@ struct RoundCostEstimate {
 // decode, so the table ends at plain decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);
 
+// The expert offload (EngineOptions::expert_offload, #1570): a round's routed experts that the
+// Device cache does not hold are copied over PCIe first, at the link's rate, not read at DRAM's.
+// A start prices that copy into every measured configuration of the profile and selects again,
+// so the depth it drafts at is the one that pays where misses do.
+struct OffloadPrice {
+    double cache_fraction   = 0; // the Device cache's slots over the routed experts (0..1)
+    double link_bytes_per_s = 0; // core::pcie_copy_bytes_per_s of the board's link
+};
+
+// The share of a call's distinct routed experts the cache misses, at a cache holding
+// `cache_fraction` of them: 0.53 (1 - c)^2. Qwen4-35B-A3B's counters, UD-Q4_K_M and UD-IQ3_XXS,
+// RTX 3060 to 5090 and Quadro GV100, CLOCK admission, 16.12: c 0.21 42 %, 0.26 30 %, 0.31 26-34 %,
+// 0.42 17-22 %, 0.45 15 %, 0.60 8.6 %, 0.88 2 %, 0.97 0.6 %; flat in the depth.
+[[nodiscard]] double offload_miss_share(double cache_fraction) noexcept;
+// The plain-step equivalents a round of `config` adds under `price` on `card` (0 for no offload):
+// the target's verify of k + 1 rows reads 1 - (1 - top_k/E)^(k+1) of its routed experts (rows of
+// one request route nearly independently: 29.8 distinct a layer at 4 rows, 30.4 independent), and
+// each drafter pass its own routed share, each miss copied at the link's rate; over the plain
+// step on `card`: its weights at the DRAM rate it reaches (eta_dram), its operations (kappa) and
+// its `plain_kernels` launches (a plain measurement's graph kernels a step; RTX 5090, Qwen4: the
+// bytes alone 1.3 ms of a 3.7 ms step). Plain decode's share is config {} (one row, no drafter).
+[[nodiscard]] double offload_round_steps(const RoundFacts& facts, const SpecConfig& config,
+                                         const CardRates& card, const OffloadPrice& price,
+                                         double plain_kernels);
+// Adds each measurement's misses (its rounds, or a plain decode's tokens, times
+// offload_round_steps in its own plain-step seconds) and selects again with `options`. A profile
+// without a plain decode measurement, facts without routed experts or a price with no link are
+// left as they are (false).
+bool price_expert_offload(Profile& profile, const RoundFacts& facts, const CardRates& card,
+                          const OffloadPrice& price, const SelectOptions& options = {});
+
 // facts_load where the Engine runs `runs` for every request (no per-request choice: product
 // served_load): every request decodes its answer (math, code and prose) at that one
 // configuration, and its thinking section too where the server thinks (`thinking`, the server's
