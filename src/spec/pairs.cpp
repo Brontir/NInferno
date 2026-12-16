@@ -1120,47 +1120,67 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
 
 } // namespace
 
-double offload_miss_share(double cache_fraction) noexcept {
+double offload_miss_share(double cache_fraction, std::int32_t streams) noexcept {
     const double c = std::clamp(cache_fraction, 0.0, 1.0);
-    return 0.53 * (1 - c) * (1 - c);
+    const double C = std::max(1, streams);
+    return std::min(1.0, 0.53 * (1 - c) * (1 - c) * (1 + 0.2 * std::log2(C)));
 }
 
-double offload_round_steps(const RoundFacts& facts, const SpecConfig& config, const CardRates& card,
-                           const OffloadPrice& price, double plain_kernels) {
+namespace {
+
+// The share of a pass's routed experts `rows` rows of each of `streams` requests route to:
+// independent rows (a draft's rows route nearly so) and independent requests.
+double routed_share(const PassFacts& p, std::int32_t rows, std::int32_t streams) {
+    if (p.experts <= 0) { return 0; }
+    return 1 - std::pow(1 - double(p.experts_used) / double(p.experts), double(rows * streams));
+}
+
+// The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
+// config {}).
+double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config,
+                            const OffloadPrice& price, std::int32_t streams) {
     const PassFacts& t = facts.target;
-    if (t.experts <= 0 || t.expert_bytes <= 0 || price.link_bytes_per_s <= 0 ||
-        card.dram_bytes_per_s <= 0) {
-        return 0;
-    }
-    const double miss  = offload_miss_share(price.cache_fraction);
-    const double share = [](const PassFacts& p, int rows) {
-        if (p.experts <= 0) { return 0.0; }
-        return 1 - std::pow(1 - double(p.experts_used) / double(p.experts), double(rows));
-    }(t, config.enabled() ? config.k + 1 : 1);
-    double missed = t.expert_bytes * share;
+    double missed = t.expert_bytes * routed_share(t, config.enabled() ? config.k + 1 : 1, streams);
     if (config.enabled()) {
         if (const auto d = facts.drafters.find(mode_name(config.mode)); d != facts.drafters.end()) {
-            const PassFacts& p = d->second.pass;
-            const int passes   = d->second.per_draft ? config.k : 1;
-            if (p.experts > 0) {
-                missed += passes * p.expert_bytes *
-                          (1 - std::pow(1 - double(p.experts_used) / double(p.experts),
-                                        double(d->second.rows)));
-            }
+            const int passes = d->second.per_draft ? config.k : 1;
+            missed += passes * d->second.pass.expert_bytes *
+                      routed_share(d->second.pass, d->second.rows, streams);
         }
     }
+    return offload_miss_share(price.cache_fraction, streams) * missed / price.link_bytes_per_s;
+}
+
+// One request's plain step on `card`: its weights at the DRAM rate it reaches, its operations and
+// its launches.
+double offload_plain_seconds(const PassFacts& t, const CardRates& card, double plain_kernels) {
     const double active = double(t.experts_used) / double(t.experts);
     const double read =
         card.eta_dram > 0 ? card.eta_dram * card.dram_bytes_per_s : card.dram_bytes_per_s;
-    const double plain_seconds = (t.bytes + t.expert_bytes * active +
-                                  card.kappa() * 2 * (t.params + t.expert_params * active)) /
-                                     read +
-                                 plain_kernels * card.launch_seconds;
-    return miss * missed / price.link_bytes_per_s / plain_seconds;
+    return (t.bytes + t.expert_bytes * active +
+            card.kappa() * 2 * (t.params + t.expert_params * active)) /
+               read +
+           plain_kernels * card.launch_seconds;
+}
+
+bool offload_priced(const RoundFacts& facts, const CardRates& card, const OffloadPrice& price) {
+    return facts.target.experts > 0 && facts.target.expert_bytes > 0 &&
+           price.link_bytes_per_s > 0 && card.dram_bytes_per_s > 0 &&
+           offload_miss_share(price.cache_fraction) > 0;
+}
+
+} // namespace
+
+double offload_round_steps(const RoundFacts& facts, const SpecConfig& config, const CardRates& card,
+                           const OffloadPrice& price, double plain_kernels) {
+    if (!offload_priced(facts, card, price)) { return 0; }
+    return offload_miss_seconds(facts, config, price, 1) /
+           offload_plain_seconds(facts.target, card, plain_kernels);
 }
 
 bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,
                           const OffloadPrice& price, const SelectOptions& options) {
+    if (!offload_priced(facts, card, price)) { return false; }
     // A plain step's seconds as the profile measured each corpus section (the unit its rounds'
     // misses are added in) and its kernels a step (the plain step's launches on this card).
     std::map<std::string, std::pair<double, double>> step;
@@ -1171,15 +1191,33 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                                                  : 0.0};
         }
     }
-    if (step.empty() ||
-        offload_round_steps(facts, SpecConfig{}, card, price, step.begin()->second.second) <= 0) {
-        return false;
-    }
+    if (step.empty()) { return false; }
     for (auto& m : p.measurements) {
         const auto s = step.find(m.family);
         if (s == step.end()) { continue; }
         const double steps = offload_round_steps(facts, m.config, card, price, s->second.second);
         m.seconds += s->second.first * steps * double(m.config.enabled() ? m.rounds : m.tokens);
+    }
+    // The joint verify's scale at C streams (R_1 / R_C, the load table's input) with the misses of
+    // C requests in both: their distinct experts grow with the requests, and so does the share the
+    // cache misses (RTX 5070 Ti at 6 GiB: 25.9, 30.4, 34.3 % at C = 1, 2, 4).
+    const double plain = offload_plain_seconds(facts.target, card, step.begin()->second.second);
+    for (auto& [label, by_streams] : p.joint_scale) {
+        const auto one = p.round_price_one.find(label);
+        if (one == p.round_price_one.end() || one->second <= 0) { continue; }
+        const SpecConfig config = SpecConfig::parse(label);
+        const double r1 = (one->second * plain + offload_miss_seconds(facts, config, price, 1)) /
+                          (plain + offload_miss_seconds(facts, SpecConfig{}, price, 1));
+        for (auto& [streams, scale] : by_streams) {
+            if (scale <= 0) { continue; }
+            const auto ps        = p.plain_step_scale.find(streams);
+            const double plain_c = plain * (ps != p.plain_step_scale.end() ? ps->second : 1.0);
+            const double rc      = (one->second / scale * plain_c +
+                               offload_miss_seconds(facts, config, price, streams)) /
+                              (plain_c + offload_miss_seconds(facts, SpecConfig{}, price, streams));
+            scale = r1 / rc;
+        }
+        one->second = r1;
     }
     p.served.reset();
     p.portable.reset();

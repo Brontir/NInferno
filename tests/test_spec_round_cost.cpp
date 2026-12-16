@@ -2167,6 +2167,9 @@ int main() {
         expect(std::abs(offload_miss_share(0.42) - 0.53 * 0.58 * 0.58) < 1e-12 &&
                    offload_miss_share(1.0) == 0 && offload_miss_share(-1) == 0.53,
                "offload miss share: 0.53 (1 - c)^2 over a clamped fraction");
+        expect(std::abs(offload_miss_share(0.42, 4) - 0.53 * 0.58 * 0.58 * 1.4) < 1e-12 &&
+                   offload_miss_share(0.0, 1 << 20) == 1.0,
+               "offload miss share grows with the requests (1 + 0.2 log2 C), at most 1");
         RoundFacts facts;
         facts.target = PassFacts{1.6e9, 2.8e9, 21.15e9, 32.2e9, 256, 8, {}};
         DraftFacts mtp;
@@ -2221,6 +2224,23 @@ int main() {
                "at 42 % of the experts cached the miss price drafts 1 (RTX 5090 8 GiB: d1 201.0, "
                "d2 200.2, d3 194.1 tok/s); got " +
                    small.overall.config.label());
+        // The joint verify's scale at C streams with the misses of C requests: the deeper round's
+        // misses grow faster with the requests, so its scale falls further than the shallower's.
+        {
+            Profile joint          = profile_of();
+            joint.joint_scale      = {{"mtp:1", {{2, 0.95}, {4, 0.85}}},
+                                      {"mtp:2", {{2, 0.93}, {4, 0.80}}},
+                                      {"mtp:3", {{2, 0.90}, {4, 0.75}}}};
+            joint.round_price_one  = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
+            joint.plain_step_scale = {{2, 1.2}, {4, 1.5}};
+            const auto before      = joint.joint_scale;
+            (void)price_expert_offload(joint, facts, card, price);
+            const auto drop = [&](const char* label) {
+                return joint.joint_scale.at(label).at(4) / before.at(label).at(4);
+            };
+            expect(joint.joint_scale != before && drop("mtp:3") < drop("mtp:1"),
+                   "the misses of C requests price the joint scale, the deeper round's lower");
+        }
         Profile big = profile_of();
         (void)price_expert_offload(big, facts, card, OffloadPrice{0.9, 25e9});
         expect(big.overall.config.label() == "mtp:3",

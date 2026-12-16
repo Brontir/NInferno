@@ -168,10 +168,12 @@ struct OffloadPrice {
 };
 
 // The share of a call's distinct routed experts the cache misses, at a cache holding
-// `cache_fraction` of them: 0.53 (1 - c)^2. Qwen4-35B-A3B's counters, UD-Q4_K_M and UD-IQ3_XXS,
-// RTX 3060 to 5090 and Quadro GV100, CLOCK admission, 16.12: c 0.21 42 %, 0.26 30 %, 0.31 26-34 %,
-// 0.42 17-22 %, 0.45 15 %, 0.60 8.6 %, 0.88 2 %, 0.97 0.6 %; flat in the depth.
-[[nodiscard]] double offload_miss_share(double cache_fraction) noexcept;
+// `cache_fraction` of them and `streams` requests decoded together: 0.53 (1 - c)^2 (1 + 0.2
+// log2 C), at most 1. Qwen4-35B-A3B's counters, UD-Q4_K_M and UD-IQ3_XXS, RTX 3060 to 5090 and
+// Quadro GV100, CLOCK admission, 16.12: c 0.21 42 %, 0.26 30 %, 0.31 26 %, 0.42 17-22 %, 0.45
+// 15 %, 0.60 8.6 %, 0.88 2 %, 0.97 0.6 %; flat in the depth; at C = 2 and 4 x1.17-1.22 and
+// x1.32-1.47 (RTX 5070 Ti 6 GiB, RTX 3060 auto, RTX 4070 Ti SUPER 4 GiB).
+[[nodiscard]] double offload_miss_share(double cache_fraction, std::int32_t streams = 1) noexcept;
 // The plain-step equivalents a round of `config` adds under `price` on `card` (0 for no offload):
 // the target's verify of k + 1 rows reads 1 - (1 - top_k/E)^(k+1) of its routed experts (rows of
 // one request route nearly independently: 29.8 distinct a layer at 4 rows, 30.4 independent), and
@@ -183,7 +185,9 @@ struct OffloadPrice {
                                          const CardRates& card, const OffloadPrice& price,
                                          double plain_kernels);
 // Adds each measurement's misses (its rounds, or a plain decode's tokens, times
-// offload_round_steps in its own plain-step seconds) and selects again with `options`. A profile
+// offload_round_steps in its own plain-step seconds), prices them into the joint verify's scale
+// at every stream count it holds (joint_scale, round_price_one: the load table facts_load derives)
+// and selects again with `options`. A profile
 // without a plain decode measurement, facts without routed experts or a price with no link are
 // left as they are (false).
 bool price_expert_offload(Profile& profile, const RoundFacts& facts, const CardRates& card,
