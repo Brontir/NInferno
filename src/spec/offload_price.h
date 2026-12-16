@@ -19,23 +19,25 @@ struct OffloadPrice {
     double link_bytes_per_s = 0; // core::pcie_copy_bytes_per_s of the board's link
 };
 
-// The distinct routed experts one call of `pass` reads, over its experts_used: `rows` rows of each
-// of `streams` requests. One request's rows share experts (consecutive tokens), requests nearly
-// do not, and C requests decode fewer than C rows at a time on average: g(C^0.8 (1 + 0.6 (rows -
-// 1))), g(n) = (1 - (1 - u)^n) / u, u = experts_used / experts. Qwen4-35B-A3B under the offload,
-// RTX 5090, decode counters (#1584), 16.12: plain 1 / 1.84 / 3.16 / 4.33 at C = 1, 2, 4, 8; MTP
-// d1 1.61 / 2.90 / 4.54 / 5.63; d3 2.41 / 4.12 / 6.13 / 6.92.
+// The miss law (#1570): one decode call of `streams` requests of `rows` rows each misses
+// expert_bytes * u * offload_call_spread * offload_miss_share bytes, u = experts_used / experts.
+// Both parts were fitted together to the misses a call copies (the decode counters, #1584, CLOCK
+// admission; 16.12): Qwen4-35B-A3B (8 of 256) UD-Q4_K_M and UD-IQ3_XXS on RTX 5090, 4090, 5070
+// Ti, 4070 Ti SUPER, 3090 and 3060, Gemma 4 26B-A4B (8 of 128) on RTX 5090 and 2080 Ti; c 0.21 to
+// 0.60, plain, d1 and d3 at C = 1 to 8: 90 cells, rms 8.5 %, worst 21 %. (The earlier law fitted
+// the share to the measured spread and priced it at its own formula's: its misses were off by 41 %
+// rms, 131 % at worst, and a d3 verify's 1.3-1.8x too many; Quadro GV100's cells, whose d3 calls
+// read fewer experts than its d1, are left out.)
+//
+// The distinct routed experts a call reads, over experts_used: g(C (1 + 0.504 (rows - 1))),
+// g(n) = (1 - (1 - v)^n) / v at v = min(0.99, 0.932 u^0.376): skewed routing draws from fewer
+// experts than there are (a request's rows and the requests share the popular ones).
 [[nodiscard]] double offload_call_spread(const PassFacts& pass, double rows,
                                          std::int32_t streams) noexcept;
-// The share of a decode call's distinct routed experts the cache misses, at a cache holding
-// `cache_fraction` of them, a call reading `spread` times experts_used and a token routing to
-// `routed` = experts_used / experts of them: 0.317 (1 - c)^2.53 spread^0.515 (32 routed)^0.449,
-// at most 1. Fitted to the decode counters (#1584), CLOCK admission, 16.12: Qwen4-35B-A3B (8 of
-// 256) UD-Q4_K_M and UD-IQ3_XXS on RTX 5090, 4090, 5070 Ti, 4070 Ti SUPER, 3090, 3060 and Quadro
-// GV100, Gemma 4 26B-A4B (8 of 128) on RTX 5090 and 2080 Ti; c 0.21 to 0.60, plain, d1 and d3 at
-// C = 1 to 8: 102 cells, rms 10.2 %, worst 33 % (GV100 at c 0.6, misses 3-11 %).
-[[nodiscard]] double offload_miss_share(double cache_fraction, double spread = 1,
-                                        double routed = 1.0 / 32) noexcept;
+// The share of those the cache misses at a cache holding `cache_fraction` of the experts, a token
+// routing to `routed` of them: 0.402 (1 - c)^2.896 (32 routed)^0.371 C^0.466 rows^0.431, at most 1.
+[[nodiscard]] double offload_miss_share(double cache_fraction, double routed = 1.0 / 32,
+                                        std::int32_t streams = 1, double rows = 1) noexcept;
 // The seconds a round of `config` over `streams` requests spends on this card's PCIe link copying
 // its misses (0 for no offload): the target's verify of 1 + `drafted` rows (config.k where
 // negative: the rows a round drafts on average, which an adaptive drafter keeps under k) and each

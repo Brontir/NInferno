@@ -13,16 +13,20 @@ namespace ninferno::spec {
 double offload_call_spread(const PassFacts& pass, double rows, std::int32_t streams) noexcept {
     if (pass.experts <= 0 || pass.experts_used <= 0) { return 0; }
     const double u = double(pass.experts_used) / double(pass.experts);
-    const double n =
-        std::pow(double(std::max(1, streams)), 0.8) * (1 + 0.6 * std::max(0.0, rows - 1));
-    return (1 - std::pow(1 - u, n)) / u;
+    // Routing is skewed: draws land on a pool smaller than the experts (v > u).
+    const double v = std::min(0.99, 0.932 * std::pow(u, 0.376));
+    const double n = double(std::max(1, streams)) * (1 + 0.504 * std::max(0.0, rows - 1));
+    return (1 - std::pow(1 - v, n)) / v;
 }
 
-double offload_miss_share(double cache_fraction, double spread, double routed) noexcept {
+double offload_miss_share(double cache_fraction, double routed, std::int32_t streams,
+                          double rows) noexcept {
     const double c = std::clamp(cache_fraction, 0.0, 1.0);
     if (c >= 1) { return 0; }
-    return std::min(1.0, 0.317 * std::pow(1 - c, 2.53) * std::pow(std::max(1.0, spread), 0.515) *
-                             std::pow(std::max(1e-6, 32 * routed), 0.449));
+    return std::min(1.0, 0.402 * std::pow(1 - c, 2.896) *
+                             std::pow(std::max(1e-6, 32 * routed), 0.371) *
+                             std::pow(double(std::max(1, streams)), 0.466) *
+                             std::pow(std::max(1.0, rows), 0.431));
 }
 
 namespace {
@@ -33,10 +37,9 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
                           double cache_fraction) {
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
     if (pass.experts <= 0 || pass.experts_used <= 0 || pass.expert_bytes <= 0) { return 0; }
-    const double spread = offload_call_spread(pass, rows, streams);
-    return pass.expert_bytes / double(pass.experts) * double(pass.experts_used) * spread *
-           offload_miss_share(cache_fraction, spread,
-                              double(pass.experts_used) / double(pass.experts));
+    const double routed = double(pass.experts_used) / double(pass.experts);
+    return pass.expert_bytes * routed * offload_call_spread(pass, rows, streams) *
+           offload_miss_share(cache_fraction, routed, streams, rows);
 }
 
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
@@ -72,7 +75,7 @@ double offload_plain_seconds(const PassFacts& t, const CardRates& card, double p
 
 bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
     return facts.target.experts > 0 && facts.target.expert_bytes > 0 &&
-           price.link_bytes_per_s > 0 && offload_miss_share(price.cache_fraction, 1) > 0;
+           price.link_bytes_per_s > 0 && offload_miss_share(price.cache_fraction) > 0;
 }
 
 } // namespace
