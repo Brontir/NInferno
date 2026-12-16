@@ -12,6 +12,19 @@
 #    if defined(_MSC_VER)
 #        include <intrin.h>
 #    endif
+#    if defined(_WIN32)
+#        ifndef NOMINMAX
+#            define NOMINMAX
+#        endif
+#        ifndef WIN32_LEAN_AND_MEAN
+#            define WIN32_LEAN_AND_MEAN
+#        endif
+#        include <windows.h>
+#    elif defined(__linux__)
+#        include <fstream>
+#        include <sched.h>
+#        include <string>
+#    endif
 #endif
 
 #include <algorithm>
@@ -44,6 +57,61 @@ float bf16_to_f32(std::uint16_t v) {
 }
 
 inline void relax() { _mm_pause(); }
+
+// A hybrid CPU's workers on its performance cores: run_call's barriers wait for the slowest
+// worker, and the scheduler puts some on efficiency cores (i7-14700KF, Windows, RTX 4070 Ti,
+// Qwen4-35B-A3B UD-Q4_K_M: 60-63 tok/s with the CPU experts against 75 without; held to the
+// P-cores 75-80). Nothing on a CPU whose cores are all one kind.
+void prefer_performance_cores() {
+#    if defined(_WIN32)
+    ULONG bytes = 0;
+    GetSystemCpuSetInformation(nullptr, 0, &bytes, GetCurrentProcess(), 0);
+    if (bytes == 0) return;
+    std::vector<char> buffer(bytes);
+    auto* first = reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(buffer.data());
+    if (!GetSystemCpuSetInformation(first, bytes, &bytes, GetCurrentProcess(), 0)) return;
+    BYTE best = 0, worst = 255;
+    for (ULONG at = 0; at < bytes;) {
+        const auto* e = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buffer.data() + at);
+        if (e->Type == CpuSetInformation) {
+            best  = std::max(best, e->CpuSet.EfficiencyClass);
+            worst = std::min(worst, e->CpuSet.EfficiencyClass);
+        }
+        at += e->Size;
+    }
+    if (best == worst) return;
+    std::vector<ULONG> ids;
+    for (ULONG at = 0; at < bytes;) {
+        const auto* e = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buffer.data() + at);
+        if (e->Type == CpuSetInformation && e->CpuSet.EfficiencyClass == best) {
+            ids.push_back(e->CpuSet.Id);
+        }
+        at += e->Size;
+    }
+    SetThreadSelectedCpuSets(GetCurrentThread(), ids.data(), static_cast<ULONG>(ids.size()));
+#    elif defined(__linux__)
+    // Intel hybrid parts list their P-cores' logical CPUs here ("0-15"); others have no file.
+    std::ifstream file("/sys/devices/cpu_core/cpus");
+    std::string list;
+    if (!file || !std::getline(file, list) || list.empty()) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    std::size_t at = 0;
+    try {
+        while (at < list.size()) {
+            std::size_t end = list.find(',', at);
+            if (end == std::string::npos) end = list.size();
+            const std::string range = list.substr(at, end - at);
+            const std::size_t dash  = range.find('-');
+            const int lo            = std::stoi(range.substr(0, dash));
+            const int hi = dash == std::string::npos ? lo : std::stoi(range.substr(dash + 1));
+            for (int c = lo; c <= hi && c < CPU_SETSIZE; ++c) CPU_SET(c, &set);
+            at = end + 1;
+        }
+    } catch (const std::exception&) { return; } // not the list this reads: leave the scheduler's
+    if (CPU_COUNT(&set) > 0) (void)sched_setaffinity(0, sizeof(set), &set);
+#    endif
+}
 
 } // namespace
 
@@ -151,6 +219,7 @@ Pool::~Pool() {
 }
 
 void Pool::work(int id) {
+    prefer_performance_cores();
     std::uint32_t last = 0;
     auto idle_since    = std::chrono::steady_clock::now();
     while (!stop_.load(std::memory_order_relaxed)) {
