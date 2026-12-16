@@ -95,23 +95,23 @@ struct MoeDeviceCache {
     int admit_assignments = 256;
 };
 
-/// The expert offload's prestaging (#1578), shared by a trunk's MoE layers: a prefill-width call
-/// (at least min_assignments_per_expert assignments an expert: nearly every expert routed) of
-/// layer L copies layer L + 1's missed experts into one of two banks on `stream` while layer L
-/// computes; layer L + 1's call then takes them from the bank instead of copying them itself.
-/// Bank 0 is the layers' staging (MoeWeights::staging), bank 1 a second one of the same slots.
-/// Host state: pending[b], the layer whose copies bank b holds and has not taken yet.
+/// The expert offload's prestaging (#1578), shared by a trunk's MoE layers: once a prefill-width
+/// call (at least min_assignments_per_expert assignments an expert: nearly every expert routed) of
+/// layer L has launched its expert stages, it copies layer L + 1's missed experts into the bank
+/// (the layers' staging, MoeWeights::staging) on `stream`, beside layer L + 1's attention; layer L
+/// + 1's call then reads them from the bank instead of copying them itself. Host state: `pending`,
+/// the layer whose copies the bank holds and has not taken yet.
 struct MoePrestage {
-    std::uint8_t* bank[2]               = {};
-    int slots                           = 0; // slots of slot_bytes a bank
-    std::size_t slot_bytes              = 0;
-    int* slot_of[2]                     = {}; // [E] expert -> its bank slot or -1 (device)
-    void* plan[2]                       = {}; // copy plans, kStagePlanBytes each (device)
-    cudaStream_t stream                 = nullptr;
-    cudaEvent_t fork[2]                 = {};
-    cudaEvent_t join[2]                 = {};
-    int min_assignments_per_expert      = 8;
-    const struct MoeWeights* pending[2] = {};
+    std::uint8_t* bank               = nullptr;
+    int slots                        = 0; // slots of slot_bytes in the bank
+    std::size_t slot_bytes           = 0;
+    int* slot_of                     = nullptr; // [E] expert -> its bank slot or -1 (device)
+    void* plan                       = nullptr; // the copy plan, kStagePlanBytes (device)
+    cudaStream_t stream              = nullptr;
+    cudaEvent_t fork                 = nullptr;
+    cudaEvent_t join                 = nullptr;
+    int min_assignments_per_expert   = 8;
+    const struct MoeWeights* pending = nullptr;
 };
 
 struct MoeWeights {

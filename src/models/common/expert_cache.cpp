@@ -202,35 +202,30 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             l.weights->cpu_layer      = static_cast<int>(&l - layers_.data());
         }
     }
-    // Prestaging (ops::MoePrestage, #1578): a prefill-width call of layer i copies layer i + 1's
-    // misses into bank (i + 1) % 2 on a high-priority stream while layer i computes (copy and
-    // compute ran in series: 66 % of a 22K prefill's kernel time on an RTX 4090 at a 6 GiB cache).
-    // Bank 0 is the staging above, bank 1 a second of its slots.
+    // Prestaging (ops::MoePrestage, #1578): once a prefill-width call of layer i has launched its
+    // expert stages, layer i + 1's misses are copied into the staging on a high-priority stream
+    // beside layer i + 1's attention (copy and compute ran in series: 66 % of a 22K prefill's
+    // kernel time on an RTX 4090 at a 6 GiB cache). The staging is the bank: no Device memory more.
     if (layers_.size() >= 2) {
-        prestage_bank_  = DeviceBuffer(staging_.bytes);
-        prestage_maps_  = DeviceBuffer(2 * static_cast<std::size_t>(widest) * sizeof(int));
-        prestage_plans_ = DeviceBuffer(2 * std::size_t{65536});
+        prestage_maps_  = DeviceBuffer(static_cast<std::size_t>(widest) * sizeof(int));
+        prestage_plans_ = DeviceBuffer(std::size_t{65536});
         int lowest = 0, highest = 0;
         CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&lowest, &highest));
         CUDA_CHECK(cudaStreamCreateWithPriority(&prestage_stream_, cudaStreamNonBlocking, highest));
         for (auto& e : prestage_events_) {
             CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
         }
-        prestage_.bank[0]    = static_cast<std::uint8_t*>(staging_.p);
-        prestage_.bank[1]    = static_cast<std::uint8_t*>(prestage_bank_.p);
+        prestage_.bank       = static_cast<std::uint8_t*>(staging_.p);
         prestage_.slots      = static_cast<int>(staged);
         prestage_.slot_bytes = largest;
-        for (int b = 0; b < 2; ++b) {
-            prestage_.slot_of[b] = static_cast<int*>(prestage_maps_.p) + b * widest;
-            prestage_.plan[b]    = static_cast<char*>(prestage_plans_.p) + b * std::size_t{65536};
-            prestage_.fork[b]    = prestage_events_[b];
-            prestage_.join[b]    = prestage_events_[2 + b];
-        }
-        prestage_.stream = prestage_stream_;
+        prestage_.slot_of    = static_cast<int*>(prestage_maps_.p);
+        prestage_.plan       = prestage_plans_.p;
+        prestage_.fork       = prestage_events_[0];
+        prestage_.join       = prestage_events_[1];
+        prestage_.stream     = prestage_stream_;
         for (std::size_t i = 0; i < layers_.size(); ++i) {
             auto* w          = layers_[i].weights;
             w->prestage      = &prestage_;
-            w->prestage_bank = static_cast<int>(i % 2);
             w->prestage_next = i + 1 < layers_.size() ? layers_[i + 1].weights : nullptr;
         }
     }
