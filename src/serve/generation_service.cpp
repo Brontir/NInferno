@@ -544,9 +544,9 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     std::snprintf(
         note, sizeof note,
         "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts, "
-        "%.0f %% of a call's experts missed): %s -> %s; load bounds %s; gains %s -> %s",
+        "%.0f %% of a plain call's experts missed): %s -> %s; load bounds %s; gains %s -> %s",
         price.link_bytes_per_s / 1e9, 100 * price.cache_fraction,
-        100 * spec::offload_miss_share(price.cache_fraction), before.c_str(), choices().c_str(),
+        100 * spec::offload_miss_share(price.cache_fraction, 1), before.c_str(), choices().c_str(),
         bounds.empty() ? "none" : bounds.c_str(), gains_before.c_str(), gains().c_str());
     subject.resolved->notes.push_back(note);
     std::fprintf(stderr, "speculation | %s\n", note);
