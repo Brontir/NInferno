@@ -54,6 +54,7 @@ double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config,
 // One request's plain step on `card`: its weights at the DRAM rate it reaches, its operations and
 // its launches.
 double offload_plain_seconds(const PassFacts& t, const CardRates& card, double plain_kernels) {
+    if (card.dram_bytes_per_s <= 0) { return 0; }
     const double active = double(t.experts_used) / double(t.experts);
     const double read =
         card.eta_dram > 0 ? card.eta_dram * card.dram_bytes_per_s : card.dram_bytes_per_s;
@@ -63,26 +64,23 @@ double offload_plain_seconds(const PassFacts& t, const CardRates& card, double p
            plain_kernels * card.launch_seconds;
 }
 
-bool offload_priced(const RoundFacts& facts, const CardRates& card, const OffloadPrice& price) {
+bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
     return facts.target.experts > 0 && facts.target.expert_bytes > 0 &&
-           price.link_bytes_per_s > 0 && card.dram_bytes_per_s > 0 &&
-           offload_miss_share(price.cache_fraction, 1) > 0;
+           price.link_bytes_per_s > 0 && offload_miss_share(price.cache_fraction, 1) > 0;
 }
 
 } // namespace
 
-double offload_round_steps(const RoundFacts& facts, const SpecConfig& config, const CardRates& card,
-                           const OffloadPrice& price, double plain_kernels, double drafted) {
-    if (!offload_priced(facts, card, price)) { return 0; }
-    return offload_miss_seconds(facts, config, price, 1, drafted < 0 ? config.k : drafted) /
-           offload_plain_seconds(facts.target, card, plain_kernels);
+double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
+                             const OffloadPrice& price, std::int32_t streams, double drafted) {
+    if (!offload_priced(facts, price)) { return 0; }
+    return offload_miss_seconds(facts, config, price, streams, drafted < 0 ? config.k : drafted);
 }
 
 bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,
                           const OffloadPrice& price, const SelectOptions& options) {
-    if (!offload_priced(facts, card, price)) { return false; }
-    // A plain step's seconds as the profile measured each corpus section (the unit its rounds'
-    // misses are added in) and its kernels a step (the plain step's launches on this card).
+    if (!offload_priced(facts, price)) { return false; }
+    // A plain step's seconds as the profile measured each corpus section and its kernels a step.
     std::map<std::string, std::pair<double, double>> step;
     for (const auto& m : p.measurements) {
         if (!m.config.enabled() && m.tokens > 0) {
@@ -92,20 +90,30 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         }
     }
     if (step.empty()) { return false; }
+    // This card's seconds in the profile's: a lab pair's seconds were taken on its lab board, so a
+    // miss priced here counts as the lab board's plain step over this card's (the same pass priced
+    // on both: what the price leaves out of either cancels). The card's own tune: 1. RTX 5090
+    // (Qwen4 Q4, its own lab card): the pass priced 1.6 ms against a measured 3.0 ms step, which
+    // as a divisor doubled every miss.
+    double units = 1;
+    if (p.lab_board != 0) {
+        const CardRates lab  = card_rates_of_board(p.lab_board);
+        const double kernels = step.begin()->second.second;
+        const double here    = offload_plain_seconds(facts.target, card, kernels);
+        const double there   = offload_plain_seconds(facts.target, lab, kernels);
+        if (here > 0 && there > 0) { units = there / here; }
+    }
     for (auto& m : p.measurements) {
-        const auto s = step.find(m.family);
-        if (s == step.end()) { continue; }
+        if (!step.contains(m.family)) { continue; }
         const double drafted =
             m.config.enabled() && m.rounds > 0 ? double(m.drafted) / double(m.rounds) : -1.0;
-        const double steps =
-            offload_round_steps(facts, m.config, card, price, s->second.second, drafted);
-        m.seconds += s->second.first * steps * double(m.config.enabled() ? m.rounds : m.tokens);
+        m.seconds += units * offload_round_seconds(facts, m.config, price, 1, drafted) *
+                     double(m.config.enabled() ? m.rounds : m.tokens);
     }
     // The joint verify's scale at C streams (R_1 / R_C, the load table's input) with the misses of
     // C requests in both: their distinct experts grow with the requests, and so does the share the
-    // cache misses (RTX 5070 Ti at 6 GiB: 25.9, 30.4, 34.3 % at C = 1, 2, 4).
-    // Each configuration's drafted rows a round, as the profile measured them (pooled over its
-    // sections); its depth where it measured none.
+    // cache misses. Each configuration's drafted rows a round as the profile measured them (pooled
+    // over its sections); its depth where it measured none.
     std::map<std::string, std::pair<double, double>> drafted_of;
     for (const auto& m : p.measurements) {
         if (m.config.enabled() && m.rounds > 0) {
@@ -114,7 +122,10 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
             d.second += double(m.rounds);
         }
     }
-    const double plain = offload_plain_seconds(facts.target, card, step.begin()->second.second);
+    const double plain = step.begin()->second.first;
+    const auto miss    = [&](const SpecConfig& config, std::int32_t streams, double drafted) {
+        return units * offload_round_seconds(facts, config, price, streams, drafted);
+    };
     for (auto& [label, by_streams] : p.joint_scale) {
         const auto one = p.round_price_one.find(label);
         if (one == p.round_price_one.end() || one->second <= 0) { continue; }
@@ -124,16 +135,13 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                                       ? measured->second.first / measured->second.second
                                       : double(config.k);
         const double r1 =
-            (one->second * plain + offload_miss_seconds(facts, config, price, 1, drafted)) /
-            (plain + offload_miss_seconds(facts, SpecConfig{}, price, 1, 0));
+            (one->second * plain + miss(config, 1, drafted)) / (plain + miss(SpecConfig{}, 1, 0));
         for (auto& [streams, scale] : by_streams) {
             if (scale <= 0) { continue; }
             const auto ps        = p.plain_step_scale.find(streams);
             const double plain_c = plain * (ps != p.plain_step_scale.end() ? ps->second : 1.0);
-            const double rc =
-                (one->second / scale * plain_c +
-                 offload_miss_seconds(facts, config, price, streams, drafted)) /
-                (plain_c + offload_miss_seconds(facts, SpecConfig{}, price, streams, 0));
+            const double rc = (one->second / scale * plain_c + miss(config, streams, drafted)) /
+                              (plain_c + miss(SpecConfig{}, streams, 0));
             scale = r1 / rc;
         }
         one->second = r1;

@@ -212,6 +212,9 @@ struct Profile {
     // every other source) or "none" (set_unpriced_load: nothing to price it from); "" where unsaid.
     // Not written to a profile file.
     std::string load_basis;
+    // The PCI product id of the board the measurements' seconds were taken on (a registry pair's
+    // lab_board; 0: this card's own tune, or unknown). Not written to a profile file.
+    std::uint32_t lab_board = 0;
     // What the requests decoded together do to a round's price (#303), by configuration label and
     // number of streams: R_1(k) / R_C(k), the one-stream round's price over the joint verify's
     // (spec::load_gain at a gain of 1), for the depths 1..k of each choice, served, portable and

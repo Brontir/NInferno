@@ -2194,15 +2194,16 @@ int main() {
         card.eta_dram         = 0.85;
         card.launch_seconds   = 2.4e-6;
         OffloadPrice price{0.416, 25e9};
-        const auto steps = [&](int k) {
+        const auto seconds = [&](int k) {
             SpecConfig c;
             if (k > 0) { c = SpecConfig::parse("mtp:" + std::to_string(k)); }
-            return offload_round_steps(facts, c, card, price, 900);
+            return offload_round_seconds(facts, c, price);
         };
-        expect(steps(0) > 0 && steps(1) > steps(0) && steps(2) > steps(1) && steps(3) > steps(2),
-               "offload round steps grow with the depth");
-        OffloadPrice full{1.0, 25e9};
-        expect(offload_round_steps(facts, SpecConfig::parse("mtp:3"), card, full, 900) == 0,
+        expect(seconds(0) > 0 && seconds(1) > seconds(0) && seconds(2) > seconds(1) &&
+                   seconds(3) > seconds(2),
+               "a round's misses grow with the depth");
+        expect(offload_round_seconds(facts, SpecConfig::parse("mtp:3"), OffloadPrice{1.0, 25e9}) ==
+                   0,
                "a cache holding every expert adds nothing");
         const auto profile_of = [] {
             Profile p;
@@ -2260,6 +2261,24 @@ int main() {
                        gain4("mtp:1") < 1.0,
                    "the misses of four requests price the joint verify: d1 over d3, under plain "
                    "decode at this cache (RTX 5090 8 GiB, C4: plain 213.7, d1 196.7, d3 163.8)");
+        }
+        // A lab pair's seconds are its lab board's: a miss on a slower card counts as the lab's
+        // plain pass over this card's (RTX 5090's pair served on an RTX 3090).
+        {
+            Profile own = profile_of(), lab = profile_of();
+            lab.lab_board          = 0x2B85;
+            const CardRates ampere = card_rates_of_board(0x2204);
+            (void)price_expert_offload(own, facts, ampere, price);
+            (void)price_expert_offload(lab, facts, ampere, price);
+            const auto plain_seconds = [](const Profile& p) {
+                double s = 0;
+                for (const auto& m : p.measurements) {
+                    if (!m.config.enabled()) { s += m.seconds; }
+                }
+                return s;
+            };
+            expect(ampere.dram_bytes_per_s > 0 && plain_seconds(lab) < plain_seconds(own),
+                   "misses priced on an RTX 3090 count less in an RTX 5090 pair's seconds");
         }
         Profile big = profile_of();
         (void)price_expert_offload(big, facts, card, OffloadPrice{0.9, 25e9});

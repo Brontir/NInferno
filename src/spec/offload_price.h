@@ -34,20 +34,19 @@ struct OffloadPrice {
 // 3060 and Quadro GV100 (c 0.21 to 0.60; plain, MTP d1 and d3 at C = 1 to 8; 36 cells, rms 6.7 %,
 // worst 13 %), 16.12.
 [[nodiscard]] double offload_miss_share(double cache_fraction, double spread = 1) noexcept;
-// The plain-step equivalents a round of `config` adds under `price` on `card` (0 for no offload):
-// the target's verify of 1 + `drafted` rows (config.k where negative: the rows a round drafts on
-// average, which an adaptive drafter keeps under k) and each drafter pass read
-// offload_call_bytes of their experts over PCIe at the link's rate; over the plain step on `card`:
-// its weights at the DRAM rate it reaches (eta_dram), its operations (kappa) and its
-// `plain_kernels` launches (a plain measurement's graph kernels a step; RTX 5090, Qwen4: the bytes
-// alone 1.3 ms of a 3.7 ms step). Plain decode's share is config {} (one row, no drafter).
-[[nodiscard]] double offload_round_steps(const RoundFacts& facts, const SpecConfig& config,
-                                         const CardRates& card, const OffloadPrice& price,
-                                         double plain_kernels, double drafted = -1);
-// Adds each measurement's misses (its rounds, or a plain decode's tokens, times
-// offload_round_steps in its own plain-step seconds), prices them into the joint verify's scale
-// at every stream count it holds (joint_scale, round_price_one: the load table facts_load derives)
-// and selects again with `options`. A profile
+// The seconds a round of `config` over `streams` requests spends on this card's PCIe link copying
+// its misses (0 for no offload): the target's verify of 1 + `drafted` rows (config.k where
+// negative: the rows a round drafts on average, which an adaptive drafter keeps under k) and each
+// drafter pass, each call reading offload_call_spread of its experts and missing
+// offload_miss_share of them. Plain decode's is config {} (one row, no drafter).
+[[nodiscard]] double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
+                                           const OffloadPrice& price, std::int32_t streams = 1,
+                                           double drafted = -1);
+// Adds each measurement's misses (offload_round_seconds of each round, or of each token of a
+// plain decode) in the profile's seconds (its lab board's plain pass over this card's, both priced
+// from the facts: what the price leaves out of either cancels; 1 for the card's own tune), prices
+// them into the joint verify's scale at every stream count it holds (joint_scale,
+// round_price_one: the load table facts_load derives) and selects again with `options`. A profile
 // without a plain decode measurement, facts without routed experts or a price with no link are
 // left as they are (false).
 bool price_expert_offload(Profile& profile, const RoundFacts& facts, const CardRates& card,
