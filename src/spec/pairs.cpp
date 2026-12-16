@@ -1110,7 +1110,7 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
             std::vector<double> gains;
             for (const LoadEntry& e : entries) {
                 const auto gain = gain_under(e, d, streams);
-                if (!gain || *gain <= 1.0) {
+                if (!gain || *gain <= std::max(1.0, p.load_min_gain)) {
                     gains.clear();
                     break;
                 }

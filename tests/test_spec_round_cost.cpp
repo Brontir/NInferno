@@ -2272,6 +2272,8 @@ int main() {
             // than one's (RTX 4090 6 GiB served, a d3 call's misses over a plain one's: 3.7 at
             // C1, 3.2 at C4), so the price moves the joint scales less than the one-request gains.
             const double g1 = gain4("mtp:1"), g2 = gain4("mtp:2"), g3 = gain4("mtp:3");
+            expect(joint.load_min_gain == 1.10 && Profile{}.load_min_gain == 1.0,
+                   "offload-priced load bounds keep a depth only at a 10 % gain");
             expect(joint.joint_scale != before && std::abs(g1 - 1.001) < 0.01 &&
                        std::abs(g2 - 1.010) < 0.01 && std::abs(g3 - 0.965) < 0.01,
                    "the misses of four requests price the joint verify as the mirror does: got " +

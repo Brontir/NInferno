@@ -174,6 +174,7 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         }
         served.load_mean[label] = sum / n;
     }
+    p.load_min_gain = 1.10;
     p.served.reset();
     p.portable.reset();
     select(p, served);

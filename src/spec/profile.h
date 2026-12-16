@@ -235,6 +235,12 @@ struct Profile {
     // depths is read: a depth the profile did not measure is priced from a deeper one it did
     // (priced_gain, #1486). Not written to a profile file; empty where nobody priced it.
     std::map<std::string, double> round_price_one;
+    // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
+    // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
+    // #1570): its misses there were priced 8-35 % over what the cards measured (a deep verify's
+    // share of the misses at two requests, the step's growth at eight), every error towards the
+    // deeper verify. Not written to a profile file.
+    double load_min_gain = 1.0;
     // What the requests decoded together do to a plain decode step's price (#777), by number of
     // streams: the step of C streams over one stream's (spec::plain_step_cost, with the launches
     // of a plain step where joint_scale counts them), at C = 2..kPricedStreams, priced with
