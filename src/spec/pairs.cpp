@@ -410,6 +410,12 @@ Profile selected(const MeasuredPair& pair, bool home, const SelectOptions& optio
                  const RoundCostEstimate* facts     = nullptr) {
     Profile p   = pair.tune;
     p.lab_board = pair.lab_board;
+    if (pair.round_facts && pair.round_facts->target.experts > 0) {
+        const PassFacts& t  = pair.round_facts->target;
+        const double active = double(t.experts_used) / double(t.experts);
+        p.lab_pass_bytes    = t.bytes + t.expert_bytes * active;
+        p.lab_pass_params   = t.params + t.expert_params * active;
+    }
     if (facts != nullptr && facts->known) {
         price_by_facts(p, *facts);
     } else if (round_costs.known) {
