@@ -2163,7 +2163,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
             check(cudaEventCreateWithFlags(&pre.fork, cudaEventDisableTiming), "fork");
             check(cudaEventCreateWithFlags(&pre.join, cudaEventDisableTiming), "join");
             check(cudaStreamCreateWithFlags(&pre.stream, cudaStreamNonBlocking), "copy stream");
-            pre.min_assignments_per_expert = 1;
+            pre.min_assignments_per_expert = 0; // every width prestages here
             // A second layer of the same banks (run_op reads only the weights and the flags).
             Layer second              = make_layer(c, seed);
             second.weights            = l.weights;
