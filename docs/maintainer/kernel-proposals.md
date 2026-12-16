@@ -1724,13 +1724,16 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   | RTX 3090, Qwen4 Q4_K_M, 4 GiB | 2519 | | 3522 (+40 %) | 82.8 / 83.2 |
   | RTX 5090, Qwen4 IQ3_XXS, 8 GiB | 8611 | 11221 (+30 %) | | |
   | RTX 5090, Qwen4 Q4_K_M, 8 GiB | 5603 | | 5937 (+6 %) | 186.3 / 186.1 |
+  | RTX 5090, Qwen4 Q4_K_M, auto (19.7 GiB) | 16279 | | 17129 (+5 %) | 473.6 / 474.5 |
+  | Quadro GV100, Qwen4 IQ3_XXS, 8 GiB | 1080 | | 1149 (+6 %) | 87.2 / 87.2 |
 
   Two banks missed their fixed-cache prediction low (+30/+32 against +35-50) and cost the auto
   cache as predicted, more in chats than predicted (-6/-7 against -2..-4); one bank met its
   prediction on three cells and beat it on the 3090 at 4 GiB (+40 %, above +15-25: the copy at
   4 GiB is the longest, and the attention there hides more of it than the 4090 profile's share)
   and fell under it on the 5090 (+6 %: its attention is short against a copy at the same ~22 GB/s,
-  so it hides little; the second bank, hiding the expert stages too, gave +30 % there).
+  so it hides little; the second bank, hiding the expert stages too, gave +30 % there) and on the
+  GV100 (+6 %: PCIe 3, a copy twice as long against the same attention).
 - **Decision.** One bank, on under `--expert-offload` (no option). Open: the second bank where the
   cache has room for it (a fixed cache, or one already holding every expert), and layer-major
   prefill (one staging a layer a prompt).
