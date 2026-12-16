@@ -499,10 +499,10 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     }
     const int device = ninferno::resolve_device(options_.device);
     spec::OffloadPrice price;
-    price.cache_fraction     = std::min(1.0, double(std::uint64_t{mib} << 20) / routed);
-    price.link_bytes_per_s   = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
-    spec::Profile& profile   = subject.resolved->profile;
-    const auto choices       = [&] {
+    price.cache_fraction   = std::min(1.0, double(std::uint64_t{mib} << 20) / routed);
+    price.link_bytes_per_s = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
+    spec::Profile& profile = subject.resolved->profile;
+    const auto choices     = [&] {
         return profile.overall.config.label() + ", thinking " + profile.thinking.config.label() +
                ", answer " + profile.non_thinking.config.label();
     };
