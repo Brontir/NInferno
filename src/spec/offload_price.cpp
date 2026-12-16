@@ -159,9 +159,12 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         }
         one->second = r1;
     }
-    // Each depth weighed at its gain's mean over one to eight requests (SelectOptions::load_mean):
-    // under offload a deeper verify's misses grow slower with the requests than a plain step's
-    // (they overlap), so a depth that loses at one request can win from two on.
+    // Each depth weighed at its gain's mean over one to eight requests where that is above its
+    // one-request gain (SelectOptions::load_mean): under offload a deeper verify's misses grow
+    // slower with the requests than a plain step's (they overlap), so a depth that loses at one
+    // request can win from two on. Never below: a depth that wins at one request and loses from
+    // two on is the load bounds' to drop there (2:0), not a reason to run one request plain
+    // (RTX 4090 and 5070 Ti, Qwen4: weighed at the mean, C1 ran plain, -11 and -12 %).
     SelectOptions served = options;
     for (const auto& [label, by_streams] : p.joint_scale) {
         double sum = 1;
@@ -172,7 +175,7 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                 ++n;
             }
         }
-        served.load_mean[label] = sum / n;
+        served.load_mean[label] = std::max(1.0, sum / n);
     }
     p.load_min_gain = 1.10;
     p.served.reset();
