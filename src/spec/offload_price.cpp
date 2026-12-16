@@ -31,6 +31,8 @@ namespace {
 // the share the cache misses of them, at the pass's bytes an expert.
 double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t streams,
                           double cache_fraction) {
+    // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
+    if (pass.experts <= 0 || pass.experts_used <= 0 || pass.expert_bytes <= 0) { return 0; }
     const double spread = offload_call_spread(pass, rows, streams);
     return pass.expert_bytes / double(pass.experts) * double(pass.experts_used) * spread *
            offload_miss_share(cache_fraction, spread,
