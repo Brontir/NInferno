@@ -746,7 +746,8 @@ struct StageArgs {
     int hidden               = 0;
     const float* weights     = nullptr;  // [assignments]
     const std::uint16_t* x   = nullptr;  // BF16 [tokens][hidden]
-    unsigned long long* stats = nullptr; // += calls, distinct experts, staged, CPU (device)
+    unsigned long long* stats =
+        nullptr; // += calls, distinct experts, staged, CPU: admitting calls, then wider (device)
     MoeDeviceCache cache{};              // slots == 0: none
     void* plan        = nullptr; // device scratch of kStagePlanBytes (MoeWeights::stage_plan)
     int staging_slots = 0;       // slots of slot_bytes in staging

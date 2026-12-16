@@ -340,22 +340,29 @@ std::string make_prometheus_metrics(const ninferno::RuntimeStats& stats,
     metric("ninferno_http_active_requests", "gauge", "HTTP requests being served.",
            static_cast<double>(http_active_requests));
     // The expert offload's cache (--expert-offload only), as of its last snapshot (every 64
-    // decode rounds): held share = 1 - (pcie + cpu) / call experts.
+    // decode rounds): held share = 1 - (pcie + cpu) / call experts, per phase.
     if (stats.expert_cache) {
         metric("ninferno_expert_cache_slots", "gauge", "Device slots of the expert offload cache.",
                static_cast<double>(stats.expert_cache_slots));
-        metric("ninferno_expert_cache_staged_calls_total", "counter",
-               "MoE calls the expert offload staged.",
-               static_cast<double>(stats.expert_cache_staged_calls));
-        metric("ninferno_expert_cache_call_experts_total", "counter",
-               "Distinct experts the staged MoE calls routed.",
-               static_cast<double>(stats.expert_cache_call_experts));
-        metric("ninferno_expert_cache_pcie_experts_total", "counter",
+        // Each counter by phase: the calls the cache admits from (decode, verify) and the wider
+        // ones (prefill), whose misses it does not admit.
+        const auto phased = [&out](const char* name, const char* help, std::uint64_t decode,
+                                   std::uint64_t prefill) {
+            out += std::string("# HELP ") + name + ' ' + help + "\n# TYPE " + name + " counter\n" +
+                   name + "{phase=\"decode\"} " + std::to_string(decode) + '\n' + name +
+                   "{phase=\"prefill\"} " + std::to_string(prefill) + '\n';
+        };
+        phased("ninferno_expert_cache_staged_calls_total", "MoE calls the expert offload staged.",
+               stats.expert_cache_staged_calls, stats.expert_cache_prefill_staged_calls);
+        phased("ninferno_expert_cache_call_experts_total",
+               "Distinct experts the staged MoE calls routed.", stats.expert_cache_call_experts,
+               stats.expert_cache_prefill_call_experts);
+        phased("ninferno_expert_cache_pcie_experts_total",
                "Routed experts read over PCIe (not held in the Device cache).",
-               static_cast<double>(stats.expert_cache_pcie_experts));
-        metric("ninferno_expert_cache_cpu_experts_total", "counter",
-               "Routed experts the CPU computed (--expert-cpu on).",
-               static_cast<double>(stats.expert_cache_cpu_experts));
+               stats.expert_cache_pcie_experts, stats.expert_cache_prefill_pcie_experts);
+        phased("ninferno_expert_cache_cpu_experts_total",
+               "Routed experts the CPU computed (--expert-cpu on).", stats.expert_cache_cpu_experts,
+               stats.expert_cache_prefill_cpu_experts);
     }
     // An info gauge: the value is 1, the labels carry the fingerprint (hex and dashes only, no
     // label escaping needed).

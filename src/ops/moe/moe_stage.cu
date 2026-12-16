@@ -193,10 +193,13 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             s_miss[j]           = m++;
         }
         if (a.stats != nullptr) {
-            a.stats[0] += 1;
-            a.stats[1] += static_cast<unsigned long long>(n);
-            a.stats[2] += static_cast<unsigned long long>(missed - cpu + s_prestaged);
-            a.stats[3] += static_cast<unsigned long long>(cpu);
+            // A call the cache admits from (decode, verify) apart from a wider one (prefill), whose
+            // misses are not admitted and so are no measure of the cache.
+            unsigned long long* s = a.stats + (a.assignments <= c.admit_assignments ? 0 : 4);
+            s[0] += 1;
+            s[1] += static_cast<unsigned long long>(n);
+            s[2] += static_cast<unsigned long long>(missed - cpu + s_prestaged);
+            s[3] += static_cast<unsigned long long>(cpu);
         }
         s_cpu_entries = 0;
         s_cpu         = cpu;
