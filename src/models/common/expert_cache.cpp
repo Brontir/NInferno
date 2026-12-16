@@ -388,7 +388,9 @@ std::string ExpertCache::describe() const {
         const auto file =
             std::count_if(layers_.begin(), layers_.end(), [](const Layer& l) { return l.remote; });
         o << "; " << file << " layers' banks in the file, " << fetch_->experts_read()
-          << " experts read (" << (fetch_->bytes_read() >> 20) << " MiB)";
+          << " experts read (" << (fetch_->bytes_read() >> 20) << " MiB) in " << fetch_->calls()
+          << " calls, " << (fetch_->calls() > 0 ? fetch_->call_ns() / fetch_->calls() / 1000 : 0)
+          << " us a call";
     }
     if (pool_) {
         o << "; CPU " << pool_->threads() << " threads, " << pool_->calls() << " calls, "

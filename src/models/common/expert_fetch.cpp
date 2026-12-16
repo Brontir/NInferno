@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <span>
 #include <stdexcept>
@@ -136,7 +137,8 @@ void ExpertFetch::lead() {
             continue;
         }
         std::atomic_thread_fence(std::memory_order_acquire);
-        last = seq;
+        const auto seen = std::chrono::steady_clock::now();
+        last            = seq;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             layer_ = box_->layer;
@@ -149,6 +151,11 @@ void ExpertFetch::lead() {
         }
         std::atomic_thread_fence(std::memory_order_release);
         box_->done = seq;
+        calls_.fetch_add(1);
+        call_ns_.fetch_add(
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           std::chrono::steady_clock::now() - seen)
+                                           .count()));
     }
 }
 

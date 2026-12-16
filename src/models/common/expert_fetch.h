@@ -66,6 +66,12 @@ public:
 
     [[nodiscard]] std::uint64_t bytes_read() const noexcept { return bytes_.load(); }
 
+    // The calls answered and the nanoseconds from a call's sequence word seen to its done word
+    // written (the readers' share of a file-resident call's wait).
+    [[nodiscard]] std::uint64_t calls() const noexcept { return calls_.load(); }
+
+    [[nodiscard]] std::uint64_t call_ns() const noexcept { return call_ns_.load(); }
+
     // One call's fetches on the calling thread (tests): the box's experts into the bounce.
     void fetch_now();
 
@@ -93,7 +99,7 @@ private:
     std::vector<std::thread> workers_;
     std::thread leader_;
     std::atomic<bool> stop_{false};
-    std::atomic<std::uint64_t> experts_{0}, bytes_{0};
+    std::atomic<std::uint64_t> experts_{0}, bytes_{0}, calls_{0}, call_ns_{0};
 };
 
 } // namespace ninferno::models
