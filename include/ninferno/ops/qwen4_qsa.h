@@ -99,7 +99,10 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
  *
  *   pools  = floor(max_keys / 4)       blocks = pools + 1       words = ceil(blocks / 32)
  *
- * scores:       FP32 [pools, W, B]   s(r, j) for j < nv(r); other entries unspecified.
+ * scores:       FP32 [pools, S, B]   s(r, j) for j < nv(r), S = score_rows of the W rows at a
+ *                                    time: the index Op scores and selects the rows in tiles of S
+ *                                    (#1577), so the buffer keeps the last tile's; other entries
+ *                                    unspecified.
  * row_blocks:   I32  [words, W, B]   bit j % 32 of word j / 32: block j (keys 4j..4j+3) is
  *                                    attended by the row: j selected, or j the row's tail block.
  * union_count:  I32  [B]             written by qwen4_qsa_sparse_attention: the number of blocks
@@ -112,13 +115,23 @@ struct Qwen4QsaSelection {
     std::int32_t max_keys = 0;
 };
 
+/// The rows a selection's scores hold at a time (#1577): all W while their scores take at most
+/// kQwen4QsaScoreBudgetBytes, else as many as fit, a multiple of 16 (at least 16). A prefill
+/// chunk's scores grew with chunk x context (4096 x 844K keys: 3.3 GiB) though only the bitmap
+/// (32 times smaller) outlives the selection.
+inline constexpr std::size_t kQwen4QsaScoreBudgetBytes = std::size_t{128} << 20;
+[[nodiscard]] std::int32_t qwen4_qsa_score_rows(std::int32_t max_keys, std::int32_t width,
+                                                std::int32_t batch);
+/// The selection's bytes; score_rows 0 takes qwen4_qsa_score_rows.
 [[nodiscard]] std::size_t qwen4_qsa_selection_bytes(std::int32_t max_keys, std::int32_t width,
-                                                    std::int32_t batch);
-/// Carves a selection from the arena (its scope must outlive the attention that reads it).
+                                                    std::int32_t batch,
+                                                    std::int32_t score_rows = 0);
+/// Carves a selection from the arena (its scope must outlive the attention that reads it);
+/// score_rows 0 takes qwen4_qsa_score_rows (a test passes fewer to tile a narrow call).
 [[nodiscard]] Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena,
                                                              std::int32_t max_keys,
-                                                             std::int32_t width,
-                                                             std::int32_t batch);
+                                                             std::int32_t width, std::int32_t batch,
+                                                             std::int32_t score_rows = 0);
 
 /**
  * Op: indexer scores and top-k (docs section 4). query is the prepare output; the cache holds the

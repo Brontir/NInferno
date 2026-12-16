@@ -162,11 +162,11 @@ __global__ void __launch_bounds__(P* RS)
     extern __shared__ __align__(16) unsigned char score_smem[];
     auto* qs          = reinterpret_cast<float*>(score_smem); // [R][4][128]
     unsigned char* ks = score_smem + R * kHeads * kDim * 4;   // [P][kKeyStride]
-    const int tid = threadIdx.x, b = blockIdx.z, i0 = blockIdx.y * R;
+    const int tid = threadIdx.x, b = blockIdx.z, i0 = sel.row0 + blockIdx.y * R;
     constexpr int RR = R / RS, Threads = P * RS;
     const int pool = tid % P, rs = tid / P;
     const int j0 = blockIdx.x * P, j = j0 + pool;
-    const int width = rows.width, live = live_rows(rows, b);
+    const int width = rows.width, live = min(live_rows(rows, b), sel.row0 + sel.score_rows);
     if (i0 >= live) return;
     const int first     = rows.positions[b * width];
     const int rows_here = min(R, live - i0);
@@ -232,7 +232,9 @@ __global__ void __launch_bounds__(P* RS)
 #pragma unroll
         for (int h = 0; h < kHeads; ++h) s += acc[r][h] > 0.0F ? acc[r][h] * kInvSqrtDim : 0.0F;
         if (j >= (rank + 1) / kPool) s = -INFINITY;
-        sel.scores[(static_cast<std::int64_t>(b) * width + rank - first) * sel.pools + j] = s;
+        sel.scores[(static_cast<std::int64_t>(b) * sel.score_rows + rank - first - sel.row0) *
+                       sel.pools +
+                   j] = s;
     }
 }
 
@@ -306,7 +308,7 @@ __global__ void __launch_bounds__(kSelectThreads)
     auto* bits = reinterpret_cast<std::uint32_t*>(hist + kRadixBins);
     __shared__ int warp_totals[kSelectWarps];
     __shared__ int found[2];
-    const int tid = threadIdx.x, i = blockIdx.x, b = blockIdx.y;
+    const int tid = threadIdx.x, i = sel.row0 + blockIdx.x, b = blockIdx.y;
     const int width = rows.width, live = live_rows(rows, b);
     const int first = rows.positions[b * width];
     std::uint32_t* row_out =
@@ -319,7 +321,9 @@ __global__ void __launch_bounds__(kSelectThreads)
             for (int w = tid; w * 32 < nv; w += kSelectThreads)
                 bits[w] = nv - w * 32 >= 32 ? 0xffffffffU : (1U << (nv - w * 32)) - 1U;
         } else {
-            const float* s = sel.scores + (static_cast<std::int64_t>(b) * width + i) * sel.pools;
+            const float* s =
+                sel.scores +
+                (static_cast<std::int64_t>(b) * sel.score_rows + i - sel.row0) * sel.pools;
             // Three radix passes (11, 11, 10 bits) find T, the 512th largest key, and how many of
             // the keys equal to T the selection takes. Up to 16384 pools (64K keys) the row's
             // keys stay in registers, loaded once and all at once (the passes are latency-bound).
@@ -453,7 +457,8 @@ void launch_score(const float* query, RowsView rows, CacheView cache, SelectionV
         static ::ninferno::PerDevice<bool> status;
         ::ninferno::allow_dynamic_smem(status, qsa_score_kernel<R, P, RS>, bytes);
     }
-    const dim3 grid((sel.blocks + P - 1) / P, (rows.width + R - 1) / R, rows.batch);
+    const int tile = min(sel.score_rows, rows.width - sel.row0);
+    const dim3 grid((sel.blocks + P - 1) / P, (tile + R - 1) / R, rows.batch);
     qsa_score_kernel<R, P, RS><<<grid, P * RS, bytes, stream>>>(query, rows, cache, sel);
     CUDA_CHECK(cudaGetLastError());
 }
@@ -463,20 +468,34 @@ void launch_score(const float* query, RowsView rows, CacheView cache, SelectionV
 
 using namespace detail::qsa;
 
-std::size_t qwen4_qsa_selection_bytes(std::int32_t max_keys, std::int32_t width,
-                                      std::int32_t batch) {
+std::int32_t qwen4_qsa_score_rows(std::int32_t max_keys, std::int32_t width, std::int32_t batch) {
+    if (width < 1 || batch < 1) throw std::invalid_argument("qwen4 QSA: invalid selection shape");
+    const auto e          = selection_extent(max_keys);
+    const std::size_t row = std::size_t(std::max(e.pools, 1)) * batch * 4;
+    if (row * std::size_t(width) <= kQwen4QsaScoreBudgetBytes) return width;
+    const auto fit = static_cast<std::int32_t>(kQwen4QsaScoreBudgetBytes / row) / 16 * 16;
+    return std::min(width, std::max(16, fit));
+}
+
+std::size_t qwen4_qsa_selection_bytes(std::int32_t max_keys, std::int32_t width, std::int32_t batch,
+                                      std::int32_t score_rows) {
     const auto e   = selection_extent(max_keys);
     const auto pad = [](std::size_t bytes) { return (bytes + 255) / 256 * 256; };
-    return pad(std::size_t(std::max(e.pools, 1)) * width * batch * 4) +
+    const auto held =
+        score_rows > 0 ? std::min(score_rows, width) : qwen4_qsa_score_rows(max_keys, width, batch);
+    return pad(std::size_t(std::max(e.pools, 1)) * held * batch * 4) +
            pad(std::size_t(e.words) * width * batch * 4) + pad(std::size_t(batch) * 4);
 }
 
 Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena, std::int32_t max_keys,
-                                               std::int32_t width, std::int32_t batch) {
+                                               std::int32_t width, std::int32_t batch,
+                                               std::int32_t score_rows) {
     const auto e = selection_extent(max_keys);
+    const auto held =
+        score_rows > 0 ? std::min(score_rows, width) : qwen4_qsa_score_rows(max_keys, width, batch);
     Qwen4QsaSelection s;
     s.max_keys    = max_keys;
-    s.scores      = arena.alloc(DType::FP32, {std::max(e.pools, 1), width, batch});
+    s.scores      = arena.alloc(DType::FP32, {std::max(e.pools, 1), held, batch});
     s.row_blocks  = arena.alloc(DType::I32, {e.words, width, batch});
     s.union_count = arena.alloc(DType::I32, {batch});
     return s;
@@ -526,18 +545,8 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     require_contiguous_nonnull(query, op, "query");
     const auto r  = rows_view(rows, width, batch, op);
     const auto c  = cache_view(cache, r.axes, op);
-    const auto s  = selection_view(selection, width, batch, op);
-    const auto* q = static_cast<const float*>(query.data);
-    if (width == 1)
-        launch_score<1>(q, r, c, s, stream);
-    else if (width <= 2)
-        launch_score<2>(q, r, c, s, stream);
-    else if (width <= 4)
-        launch_score<4, 64, 2>(q, r, c, s, stream);
-    else if (width <= 8)
-        launch_score<8, 64, 4>(q, r, c, s, stream);
-    else
-        launch_score<16, 64, 4>(q, r, c, s, stream);
+    auto s                   = selection_view(selection, width, batch, op);
+    const auto* q            = static_cast<const float*>(query.data);
     const std::size_t shared = (kRadixBins + std::size_t(s.words)) * 4;
     static_assert(kRadixBins * 4 <= 48 * 1024);
     if (shared > 48 * 1024) {
@@ -545,8 +554,22 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
                                         cudaFuncAttributeMaxDynamicSharedMemorySize,
                                         static_cast<int>(shared)));
     }
-    qsa_select_kernel<<<dim3(width, batch), kSelectThreads, shared, stream>>>(r, s);
-    CUDA_CHECK(cudaGetLastError());
+    // The rows in tiles of the scores' rows (#1577): each tile's scores, then its selection.
+    for (s.row0 = 0; s.row0 < width; s.row0 += s.score_rows) {
+        const int tile = std::min(s.score_rows, width - s.row0);
+        if (tile == 1)
+            launch_score<1>(q, r, c, s, stream);
+        else if (tile <= 2)
+            launch_score<2>(q, r, c, s, stream);
+        else if (tile <= 4)
+            launch_score<4, 64, 2>(q, r, c, s, stream);
+        else if (tile <= 8)
+            launch_score<8, 64, 4>(q, r, c, s, stream);
+        else
+            launch_score<16, 64, 4>(q, r, c, s, stream);
+        qsa_select_kernel<<<dim3(tile, batch), kSelectThreads, shared, stream>>>(r, s);
+        CUDA_CHECK(cudaGetLastError());
+    }
 }
 
 void qwen4_qsa_commit(std::span<const Tensor> index_k, std::span<const Qwen4QsaIndexCache> caches,
