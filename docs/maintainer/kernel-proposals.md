@@ -1755,3 +1755,10 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   equal to the banks') on sm_70/75/86/89/120a. The plan kernel's mean time a call (nsys, the same
   arm, base and branch built from the same base commit) at least 0.8 us lower; tok/s not below the
   base past its spread.
+- **Measured** (nsys ABAB, RTX 5090, the arm above, 20 short chats, ~61500 plan calls each):
+  base 6.50 / 6.51 us a call, shuffle scan 6.41 / 6.41 us: -0.10 us (-1.4 %). The prediction is
+  refuted: the doubling scan's barriers were not ~1.3 us of the plan, so its time lies in its
+  global reads (the routing, the tables, the ref bits) and the launch, not its block syncs.
+  `ninferno_moe_test` passed on sm_70/75/86/89/120a.
+- **Decision.** Kept as a refactor only, no speed claim: one scan for both plans (22 lines fewer),
+  the plans unchanged, not slower. #1572's plan cost is to be found by profiling its reads.
