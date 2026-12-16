@@ -559,6 +559,21 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         gains_before.c_str(), gains().c_str());
     subject.resolved->notes.push_back(note);
     std::fprintf(stderr, "speculation | %s\n", note);
+    // The joint verify's priced gains a step (one-request gain times R_1 / R_C) at each stream
+    // count: what the load bounds were chosen from, beside the measured C-stream rates.
+    std::string joint;
+    for (const auto& [label, by_streams] : profile.joint_scale) {
+        const auto one = profile.round_price_one.find(label);
+        const auto g   = spec::measured_gain(profile, spec::SpecConfig::parse(label), std::nullopt);
+        if (one == profile.round_price_one.end() || !g) { continue; }
+        joint += (joint.empty() ? "" : "; ") + label + " 1:" + std::to_string(*g).substr(0, 4);
+        for (const auto& [streams, scale] : by_streams) {
+            joint += " " + std::to_string(streams) + ":" + std::to_string(*g * scale).substr(0, 4);
+        }
+    }
+    if (!joint.empty()) {
+        std::fprintf(stderr, "speculation | expert offload: joint gains %s\n", joint.c_str());
+    }
 }
 
 const product::SpeculationSubject& GenerationService::speculation_subject() {
