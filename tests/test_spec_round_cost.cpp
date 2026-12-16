@@ -2282,6 +2282,29 @@ int main() {
             expect(ampere.dram_bytes_per_s > 0 && plain_seconds(lab) < plain_seconds(own),
                    "misses priced on an RTX 3090 count less in an RTX 5090 pair's seconds");
         }
+        // A dense drafter (Gemma 4's assistant) reads no routed experts: its passes miss nothing,
+        // and every price stays finite (RTX 5090 Gemma 4 3 GiB: a 0 / 0 made every gain NaN and
+        // the start served plain at 62 tok/s where d3 runs 88 at C8).
+        {
+            RoundFacts dense = facts;
+            DraftFacts assistant;
+            assistant.pass        = PassFacts{0.4e9, 0.2e9, 0, 0, 0, 0, {}};
+            assistant.rows        = 1;
+            assistant.per_draft   = true;
+            dense.drafters["mtp"] = assistant;
+            const double d3       = offload_round_seconds(dense, SpecConfig::parse("mtp:3"), price);
+            expect(std::isfinite(d3) && d3 > 0 &&
+                       d3 < offload_round_seconds(facts, SpecConfig::parse("mtp:3"), price),
+                   "a dense drafter's passes add no misses, and the price stays finite");
+            Profile gemma = profile_of();
+            (void)price_expert_offload(gemma, dense, card, price);
+            bool finite = true;
+            for (const auto& m : gemma.measurements) {
+                finite = finite && std::isfinite(m.seconds);
+            }
+            expect(finite && gemma.overall.config.enabled(),
+                   "a dense drafter's profile keeps finite seconds and drafts");
+        }
         Profile big = profile_of();
         (void)price_expert_offload(big, facts, card, OffloadPrice{0.9, 25e9});
         expect(big.overall.config.label() == "mtp:3",
