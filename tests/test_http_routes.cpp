@@ -193,20 +193,29 @@ int main() {
     offloaded.expert_cache_call_experts = 400;
     offloaded.expert_cache_pcie_experts = 60;
     offloaded.expert_cache_cpu_experts  = 8;
+    offloaded.expert_cache_prefill_pcie_experts = 900;
     const std::string offload_metrics =
         ninferno::serve::make_prometheus_metrics(offloaded, 0, ninferno::ModelMetadata{});
     failures +=
         check(offload_metrics.find("# TYPE ninferno_expert_cache_slots gauge\n"
                                    "ninferno_expert_cache_slots 1200\n") != std::string::npos &&
-                  offload_metrics.find("\nninferno_expert_cache_staged_calls_total 40\n") !=
+                  offload_metrics.find(
+                      "\nninferno_expert_cache_staged_calls_total{phase=\"decode\"} 40\n") !=
                       std::string::npos &&
-                  offload_metrics.find("\nninferno_expert_cache_call_experts_total 400\n") !=
+                  offload_metrics.find(
+                      "\nninferno_expert_cache_call_experts_total{phase=\"decode\"} 400\n") !=
                       std::string::npos &&
-                  offload_metrics.find("\nninferno_expert_cache_pcie_experts_total 60\n") !=
+                  offload_metrics.find(
+                      "\nninferno_expert_cache_pcie_experts_total{phase=\"decode\"} 60\n") !=
                       std::string::npos &&
-                  offload_metrics.find("\nninferno_expert_cache_cpu_experts_total 8\n") !=
+                  offload_metrics.find(
+                      "\nninferno_expert_cache_cpu_experts_total{phase=\"decode\"} 8\n") !=
                       std::string::npos,
               "/metrics must carry the expert cache's slots and counters with --expert-offload");
+    failures += check(offload_metrics.find(
+                          "\nninferno_expert_cache_pcie_experts_total{phase=\"prefill\"} 900\n") !=
+                          std::string::npos,
+                      "/metrics must carry the prefill calls' counters apart from decode's");
     // A cache the plan gave no slots still stages every call: its series stay.
     ninferno::RuntimeStats no_slots = offloaded;
     no_slots.expert_cache_slots     = 0;

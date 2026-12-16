@@ -107,7 +107,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // are read in place (256 against 64: prefill +2..+31 %).
     const std::size_t staged = std::min(kExpertStagingSlots, static_cast<std::size_t>(widest));
     staging_                 = DeviceBuffer(staged * largest);
-    stats_                   = DeviceBuffer(4 * sizeof(unsigned long long));
+    stats_                   = DeviceBuffer(8 * sizeof(unsigned long long));
     stage_plan_              = DeviceBuffer(65536);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
@@ -330,11 +330,16 @@ std::string ExpertCache::describe() const {
       << " MiB), " << layers_.size() << " layers";
     if (stats_host_ != nullptr && stats_host_[1] > 0) {
         const double d = static_cast<double>(stats_host_[1]);
-        o << "; staged calls " << stats_host_[0] << ": per call "
+        o << "; decode calls " << stats_host_[0] << ": per call "
           << d / static_cast<double>(stats_host_[0]) << " distinct experts, held "
           << static_cast<int>(1000.0 * (d - stats_host_[2] - stats_host_[3]) / d) / 10.0
           << " %, PCIe " << static_cast<int>(1000.0 * stats_host_[2] / d) / 10.0 << " %, CPU "
           << static_cast<int>(1000.0 * stats_host_[3] / d) / 10.0 << " %";
+    }
+    if (stats_host_ != nullptr && stats_host_[5] > 0) {
+        const double d = static_cast<double>(stats_host_[5]);
+        o << "; prefill calls " << stats_host_[4] << ": PCIe "
+          << static_cast<int>(1000.0 * stats_host_[6] / d) / 10.0 << " %";
     }
     if (pool_) {
         o << "; CPU " << pool_->threads() << " threads, " << pool_->calls() << " calls, "
@@ -347,10 +352,14 @@ void ExpertCache::report(RuntimeStats& out) const noexcept {
     out.expert_cache       = true;
     out.expert_cache_slots = slot_count_;
     if (stats_host_ == nullptr) { return; }
-    out.expert_cache_staged_calls = stats_host_[0];
-    out.expert_cache_call_experts = stats_host_[1];
-    out.expert_cache_pcie_experts = stats_host_[2];
-    out.expert_cache_cpu_experts  = stats_host_[3];
+    out.expert_cache_staged_calls         = stats_host_[0];
+    out.expert_cache_call_experts         = stats_host_[1];
+    out.expert_cache_pcie_experts         = stats_host_[2];
+    out.expert_cache_cpu_experts          = stats_host_[3];
+    out.expert_cache_prefill_staged_calls = stats_host_[4];
+    out.expert_cache_prefill_call_experts = stats_host_[5];
+    out.expert_cache_prefill_pcie_experts = stats_host_[6];
+    out.expert_cache_prefill_cpu_experts  = stats_host_[7];
 }
 
 } // namespace ninferno::models
