@@ -839,6 +839,32 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // The selection's bytes (#1577, codex #1579): monotone in max_keys, and every call of fewer
+    // keys than the plan's (a prefill chunk's envelope sees only its own) fits the plan's bytes:
+    // its tile of scores, its bitmap and the union count.
+    {
+        int bound_failures = 0;
+        for (const std::int32_t width : {1, 16, 512, 4096, 16384}) {
+            std::size_t previous = 0;
+            for (std::int32_t keys = 16; keys < 1100000; keys += 997) {
+                const std::size_t planned = ops::qwen4_qsa_selection_bytes(keys, width, 1);
+                const std::int32_t rows   = ops::qwen4_qsa_score_rows(keys, width, 1);
+                const std::size_t pools   = std::max(keys / 4, 1);
+                const std::size_t needed =
+                    (pools * rows * 4 + 255) / 256 * 256 +
+                    ((keys / 4 + 1 + 31) / 32 * std::size_t(width) * 4 + 255) / 256 * 256 + 256;
+                if (planned < previous || needed > planned) ++bound_failures;
+                previous = planned;
+            }
+        }
+        if (bound_failures != 0) {
+            std::cerr << "FAIL: the selection's bytes are not a monotone bound (" << bound_failures
+                      << " cases)\n";
+            return 1;
+        }
+        std::cout << "selection bytes: monotone in max_keys and a bound on every tile\n";
+    }
+
     std::vector<Case> cases;
     std::uint32_t seed = 11;
     for (const int context : {100, 2051, 2052, 5000, 33000})

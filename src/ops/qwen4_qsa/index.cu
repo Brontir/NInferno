@@ -479,12 +479,18 @@ std::int32_t qwen4_qsa_score_rows(std::int32_t max_keys, std::int32_t width, std
 
 std::size_t qwen4_qsa_selection_bytes(std::int32_t max_keys, std::int32_t width, std::int32_t batch,
                                       std::int32_t score_rows) {
-    const auto e   = selection_extent(max_keys);
-    const auto pad = [](std::size_t bytes) { return (bytes + 255) / 256 * 256; };
-    const auto held =
-        score_rows > 0 ? std::min(score_rows, width) : qwen4_qsa_score_rows(max_keys, width, batch);
-    return pad(std::size_t(std::max(e.pools, 1)) * held * batch * 4) +
-           pad(std::size_t(e.words) * width * batch * 4) + pad(std::size_t(batch) * 4);
+    const auto e          = selection_extent(max_keys);
+    const auto pad        = [](std::size_t bytes) { return (bytes + 255) / 256 * 256; };
+    const std::size_t row = std::size_t(std::max(e.pools, 1)) * batch * 4;
+    // The scores: a given tile's rows; else every row's up to the budget, at least 16 rows' (a
+    // bound monotone in max_keys: a call whose envelope sees fewer keys than the plan's, as each
+    // prefill chunk's does, rounds its tile to more rows and still fits; codex, #1579).
+    const std::size_t scores =
+        score_rows > 0
+            ? row * std::size_t(std::min(score_rows, width))
+            : std::min(row * std::size_t(width), std::max(kQwen4QsaScoreBudgetBytes, row * 16));
+    return pad(scores) + pad(std::size_t(e.words) * width * batch * 4) +
+           pad(std::size_t(batch) * 4);
 }
 
 Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena, std::int32_t max_keys,
