@@ -1919,7 +1919,7 @@ struct RuntimeStats {
     std::uint64_t capture_search_ns        = 0;
     std::uint64_t capture_search_max_ns    = 0;
     // The expert offload's cache (--expert-offload; zero without it), as its last snapshot (every
-    // 1024 decode rounds) counted since start: its Device slots, the MoE calls it staged, the
+    // 64 decode rounds) counted since start: its Device slots, the MoE calls it staged, the
     // experts those calls routed (each distinct expert of a call once) and of those the ones read
     // over PCIe (copied or prestaged) and the ones the CPU computed. Held = the rest.
     bool expert_cache                       = false; // offload on (its cache may have 0 slots)

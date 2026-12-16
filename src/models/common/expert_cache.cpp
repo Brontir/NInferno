@@ -315,11 +315,13 @@ void ExpertCache::fill_slot(const Layer& l, int expert, int slot) const {
 
 void ExpertCache::between_rounds(cudaStream_t stream) {
     ++round_;
-    if ((round_ & 1023U) == 1000) {
+    // The counters' snapshot (32 bytes) every 64 rounds, so /metrics is current on a fresh
+    // server too; describe() logs it every 1024, 40 rounds after a snapshot has landed.
+    if ((round_ & 63U) == 0) {
         CUDA_CHECK(
             cudaMemcpyAsync(stats_host_, stats_.p, stats_.bytes, cudaMemcpyDeviceToHost, stream));
     }
-    if ((round_ & 1023U) == 0) { std::fprintf(stderr, "expert cache | %s\n", describe().c_str()); }
+    if ((round_ & 1023U) == 40) { std::fprintf(stderr, "expert cache | %s\n", describe().c_str()); }
 }
 
 std::string ExpertCache::describe() const {
