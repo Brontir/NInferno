@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace ninferno::models {
@@ -129,21 +131,20 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         };
         // The pool computes with ggml's dots: a bank of another format (groupwise Q4/Q8) stays
         // on the GPU path.
-        int refused = -1;
+        std::optional<QType> refused;
         for (const auto& l : layers_) {
             for (const Weight* w : {&l.weights->gate_up, &l.weights->down}) {
-                if (slow_on_cpu(w->qtype) || !is_ggml_block(w->qtype)) {
-                    refused = static_cast<int>(w->qtype);
-                }
+                if (slow_on_cpu(w->qtype) || !is_ggml_block(w->qtype)) { refused = w->qtype; }
             }
         }
         if (!ops::host_moe::available()) {
             std::fprintf(stderr, "expert cache | CPU experts off: this build has no CPU dots\n");
-        } else if (refused >= 0) {
+        } else if (refused) {
+            const std::string name(format_facts(*refused).name);
             std::fprintf(stderr,
-                         "expert cache | CPU experts off: a bank of format %d (not a ggml "
-                         "block format, or an IQ format of 3 bits or fewer)\n",
-                         refused);
+                         "expert cache | CPU experts off: a bank of %s (not a ggml block "
+                         "format, or an IQ format of 3 bits or fewer)\n",
+                         name.c_str());
         } else {
             cpu = true;
         }
