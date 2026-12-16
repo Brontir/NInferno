@@ -2165,26 +2165,30 @@ int main() {
     // step of 900 kernels. Depths 1-3 measured as a near-full cache runs them (d3 best).
     {
         using namespace ninferno::spec;
-        expect(std::abs(offload_miss_share(0.416) - 0.394 * std::pow(0.584, 2.905)) < 1e-12 &&
+        expect(std::abs(offload_miss_share(0.416) - 0.377 * std::pow(0.584, 2.883)) < 1e-12 &&
                    offload_miss_share(1.0) == 0 &&
-                   std::abs(offload_miss_share(-1) - 0.394) < 1e-12 &&
+                   std::abs(offload_miss_share(-1) - 0.377) < 1e-12 &&
                    offload_miss_share(0.0, 1.0 / 32, 64, 4) == 1.0,
-               "offload miss share: 0.394 (1 - c)^2.905 over a clamped fraction, at most 1");
+               "offload miss share: 0.377 (1 - c)^2.883 over a clamped fraction, at most 1");
         expect(std::abs(offload_miss_share(0.416, 1.0 / 32, 4) / offload_miss_share(0.416) -
-                        std::pow(4.0, 0.343)) < 1e-12 &&
+                        std::pow(4.0, 0.336)) < 1e-12 &&
                    std::abs(offload_miss_share(0.416, 1.0 / 32, 1, 4) / offload_miss_share(0.416) -
-                            std::pow(4.0, 0.240)) < 1e-12 &&
+                            std::pow(4.0, 0.148)) < 1e-12 &&
                    std::abs(offload_miss_share(0.416, 1.0 / 16) / offload_miss_share(0.416) -
-                            std::pow(2.0, 0.325)) < 1e-12,
+                            std::pow(2.0, 0.477)) < 1e-12,
                "more requests, more rows, or a model routing to more experts: more misses");
+        expect(std::abs(offload_miss_share(0.416, 1.0 / 32, 1, 2, true) /
+                            offload_miss_share(0.416, 1.0 / 32, 1, 2) -
+                        1.177) < 1e-12,
+               "a drafter reading routed experts of its own: 1.177x the trunk's share");
         const PassFacts routed{0, 0, 1e9, 1e9, 256, 8, {}};
-        const double v = 0.691 * std::pow(8.0 / 256, 0.559);
+        const double v = 0.719 * std::pow(8.0 / 256, 0.577);
         expect(std::abs(offload_call_spread(routed, 1, 1) - 1) < 1e-12 &&
-                   std::abs(offload_call_spread(routed, 2, 1) - (1 - std::pow(1 - v, 1.665)) / v) <
+                   std::abs(offload_call_spread(routed, 2, 1) - (1 - std::pow(1 - v, 1.649)) / v) <
                        1e-12 &&
                    std::abs(offload_call_spread(routed, 1, 4) - (1 - std::pow(1 - v, 4.0)) / v) <
                        1e-12,
-               "a call's spread: g(C (1 + 0.665 (rows - 1))) over a skewed pool");
+               "a call's spread: g(C (1 + 0.649 (rows - 1))) over a skewed pool");
         RoundFacts facts;
         facts.target = PassFacts{1.6e9, 2.8e9, 21.15e9, 32.2e9, 256, 8, {}};
         DraftFacts mtp;
@@ -2237,7 +2241,7 @@ int main() {
         Profile near_full = profile_of();
         expect(near_full.overall.config.label() == "mtp:3", "without offload the profile drafts 3");
         Profile small = profile_of();
-        // scratchpad mirror (lawmirror.py): gains d1 1.216, d2 1.221, d3 1.135.
+        // scratchpad mirror (lawmirror.py): gains d1 1.166, d2 1.192, d3 1.126.
         expect(price_expert_offload(small, facts, card, price) && small.overall.config.enabled() &&
                    small.overall.config.label() != "mtp:3",
                "at 41.6 % of the experts cached the miss price drafts fewer than 3 (RTX 5090 8 "
@@ -2263,12 +2267,12 @@ int main() {
                 return m->tokens_per_round() / joint.round_price_one.at(label) *
                        joint.joint_scale.at(label).at(4);
             };
-            // The mirror: 1.073, 1.055, 0.991. Four requests' misses grow less with the depth
+            // The mirror: 1.001, 1.010, 0.965. Four requests' misses grow less with the depth
             // than one's (RTX 4090 6 GiB served, a d3 call's misses over a plain one's: 3.7 at
             // C1, 3.2 at C4), so the price moves the joint scales less than the one-request gains.
             const double g1 = gain4("mtp:1"), g2 = gain4("mtp:2"), g3 = gain4("mtp:3");
-            expect(joint.joint_scale != before && std::abs(g1 - 1.073) < 0.01 &&
-                       std::abs(g2 - 1.055) < 0.01 && std::abs(g3 - 0.991) < 0.01,
+            expect(joint.joint_scale != before && std::abs(g1 - 1.001) < 0.01 &&
+                       std::abs(g2 - 1.010) < 0.01 && std::abs(g3 - 0.965) < 0.01,
                    "the misses of four requests price the joint verify as the mirror does: got " +
                        std::to_string(g1) + " " + std::to_string(g2) + " " + std::to_string(g3));
         }

@@ -24,21 +24,26 @@ struct OffloadPrice {
 // Both parts were fitted to the misses a call copies as a server sees them (the decode counters
 // after each stream count of one server taking C = 1, 2, 4, 8 in turn, #1584, CLOCK admission;
 // 16.12): Qwen4-35B-A3B (8 of 256) UD-Q4_K_M and UD-IQ3_XXS on RTX 5090, 4090, 5070 Ti, 4070 Ti
-// SUPER and 3060, Gemma 4 26B-A4B (8 of 128) on RTX 5090 and 5070 Ti; c 0.21 to 0.45, depths 0-3:
-// 92 cells, the spread (distinct experts a call) rms 4.2 %, the share rms 6.9 %, the misses rms
-// 8.5 %, worst 19 %. (The previous fit, to a fresh server per stream count, put a deep verify's
-// misses over a plain call's 15-30 % low as a server sees them: law12's spread was off by 35 % rms
-// there. Quadro GV100 at 8 GiB, whose cache holds nearly every expert, is left out.)
+// SUPER, 3090 and 3060, Gemma 4 26B-A4B (8 of 128) on RTX 5090, 4090, 5070 Ti and 3060; c 0.21 to
+// 0.45, depths 0-3: 150 cells, the spread (distinct experts a call) rms 4.1 %, the misses rms
+// 6.7 %, worst 18 %, a deep call's over a plain one's rms 7.7 %. (The previous fit, to a fresh
+// server per stream count, put that ratio 15-30 % low as a server sees it. Quadro GV100, whose
+// cache at 4-8 GiB holds nearly every expert a call reads, is left out.)
 //
-// The distinct routed experts a call reads, over experts_used: g(C (1 + 0.665 (rows - 1))),
-// g(n) = (1 - (1 - v)^n) / v at v = min(0.99, 0.691 u^0.559): skewed routing draws from fewer
+// The distinct routed experts a call reads, over experts_used: g(C (1 + 0.649 (rows - 1))),
+// g(n) = (1 - (1 - v)^n) / v at v = min(0.99, 0.719 u^0.577): skewed routing draws from fewer
 // experts than there are (a request's rows and the requests share the popular ones).
 [[nodiscard]] double offload_call_spread(const PassFacts& pass, double rows,
                                          std::int32_t streams) noexcept;
 // The share of those the cache misses at a cache holding `cache_fraction` of the experts, a token
-// routing to `routed` of them: 0.394 (1 - c)^2.905 (32 routed)^0.325 C^0.343 rows^0.240, at most 1.
+// routing to `routed` of them: 0.377 (1 - c)^2.883 (32 routed)^0.477 C^0.336 rows^0.148, at most 1;
+// 1.177x that where the round's drafter reads routed experts of its own (Qwen4's MTP layer): its
+// experts take slots of the same cache, which a plain step leaves to the trunk's (a plain call's
+// share to a d1 call's: x1.34-1.49 measured with the MTP drafter, x1.16 with Gemma 4's dense
+// assistant; without the factor a Qwen4 d/d0 ratio was 10-25 % low, with it 7.7 % rms over all).
 [[nodiscard]] double offload_miss_share(double cache_fraction, double routed = 1.0 / 32,
-                                        std::int32_t streams = 1, double rows = 1) noexcept;
+                                        std::int32_t streams = 1, double rows = 1,
+                                        bool drafter_experts = false) noexcept;
 // The seconds a round of `config` over `streams` requests spends on this card's PCIe link copying
 // its misses (0 for no offload): the target's verify of 1 + `drafted` rows (config.k where
 // negative: the rows a round drafts on average, which an adaptive drafter keeps under k) and each

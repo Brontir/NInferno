@@ -14,19 +14,19 @@ double offload_call_spread(const PassFacts& pass, double rows, std::int32_t stre
     if (pass.experts <= 0 || pass.experts_used <= 0) { return 0; }
     const double u = double(pass.experts_used) / double(pass.experts);
     // Routing is skewed: draws land on a pool smaller than the experts (v > u).
-    const double v = std::min(0.99, 0.691 * std::pow(u, 0.559));
-    const double n = double(std::max(1, streams)) * (1 + 0.665 * std::max(0.0, rows - 1));
+    const double v = std::min(0.99, 0.719 * std::pow(u, 0.577));
+    const double n = double(std::max(1, streams)) * (1 + 0.649 * std::max(0.0, rows - 1));
     return (1 - std::pow(1 - v, n)) / v;
 }
 
-double offload_miss_share(double cache_fraction, double routed, std::int32_t streams,
-                          double rows) noexcept {
+double offload_miss_share(double cache_fraction, double routed, std::int32_t streams, double rows,
+                          bool drafter_experts) noexcept {
     const double c = std::clamp(cache_fraction, 0.0, 1.0);
     if (c >= 1) { return 0; }
-    return std::min(1.0, 0.394 * std::pow(1 - c, 2.905) *
-                             std::pow(std::max(1e-6, 32 * routed), 0.325) *
-                             std::pow(double(std::max(1, streams)), 0.343) *
-                             std::pow(std::max(1.0, rows), 0.240));
+    return std::min(1.0,
+                    0.377 * std::pow(1 - c, 2.883) * std::pow(std::max(1e-6, 32 * routed), 0.477) *
+                        std::pow(double(std::max(1, streams)), 0.336) *
+                        std::pow(std::max(1.0, rows), 0.148) * (drafter_experts ? 1.177 : 1.0));
 }
 
 namespace {
@@ -34,26 +34,29 @@ namespace {
 // The bytes one call of `pass` reads over PCIe: its distinct experts (offload_call_spread) times
 // the share the cache misses of them, at the pass's bytes an expert.
 double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t streams,
-                          double cache_fraction) {
+                          double cache_fraction, bool drafter_experts) {
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
     if (pass.experts <= 0 || pass.experts_used <= 0 || pass.expert_bytes <= 0) { return 0; }
     const double routed = double(pass.experts_used) / double(pass.experts);
     return pass.expert_bytes * routed * offload_call_spread(pass, rows, streams) *
-           offload_miss_share(cache_fraction, routed, streams, rows);
+           offload_miss_share(cache_fraction, routed, streams, rows, drafter_experts);
 }
 
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
 // config {}): the verify's 1 + `drafted` rows, each drafter pass its own rows.
 double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config,
                             const OffloadPrice& price, std::int32_t streams, double drafted) {
+    const auto d =
+        config.enabled() ? facts.drafters.find(mode_name(config.mode)) : facts.drafters.end();
+    // A drafter reading routed experts of its own shares the cache with the trunk's layers.
+    const bool drafter_experts = d != facts.drafters.end() && d->second.pass.experts > 0 &&
+                                 d->second.pass.experts_used > 0 && d->second.pass.expert_bytes > 0;
     double missed = offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams,
-                                       price.cache_fraction);
-    if (config.enabled()) {
-        if (const auto d = facts.drafters.find(mode_name(config.mode)); d != facts.drafters.end()) {
-            const int passes = d->second.per_draft ? config.k : 1;
-            missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams,
-                                                  price.cache_fraction);
-        }
+                                       price.cache_fraction, drafter_experts);
+    if (d != facts.drafters.end()) {
+        const int passes = d->second.per_draft ? config.k : 1;
+        missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams,
+                                              price.cache_fraction, drafter_experts);
     }
     return missed / price.link_bytes_per_s;
 }
