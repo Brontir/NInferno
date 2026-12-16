@@ -2164,12 +2164,21 @@ int main() {
     // step of 900 kernels. Depths 1-3 measured as a near-full cache runs them (d3 best).
     {
         using namespace ninferno::spec;
-        expect(std::abs(offload_miss_share(0.42) - 0.53 * 0.58 * 0.58) < 1e-12 &&
-                   offload_miss_share(1.0) == 0 && offload_miss_share(-1) == 0.53,
-               "offload miss share: 0.53 (1 - c)^2 over a clamped fraction");
-        expect(std::abs(offload_miss_share(0.42, 4) - 0.53 * 0.58 * 0.58 * 1.4) < 1e-12 &&
-                   offload_miss_share(0.0, 1 << 20) == 1.0,
-               "offload miss share grows with the requests (1 + 0.2 log2 C), at most 1");
+        expect(std::abs(offload_miss_share(0.416) - 0.36 * std::pow(0.584, 2.89)) < 1e-12 &&
+                   offload_miss_share(1.0) == 0 &&
+                   std::abs(offload_miss_share(-1) - 0.36) < 1e-12 &&
+                   offload_miss_share(0.0, 1e6) == 1.0,
+               "offload miss share: 0.36 (1 - c)^2.89 over a clamped fraction, at most 1");
+        expect(std::abs(offload_miss_share(0.416, 4) / offload_miss_share(0.416) -
+                        std::pow(4.0, 0.52)) < 1e-12,
+               "a call reading more experts misses a larger share of them (spread^0.52)");
+        const PassFacts routed{0, 0, 1e9, 1e9, 256, 8, {}};
+        expect(std::abs(offload_call_spread(routed, 1, 1) - 1) < 1e-12 &&
+                   std::abs(offload_call_spread(routed, 2, 1) -
+                            (1 - std::pow(1 - 8.0 / 256, 1.6)) * 32) < 1e-12 &&
+                   std::abs(offload_call_spread(routed, 1, 4) -
+                            (1 - std::pow(1 - 8.0 / 256, std::pow(4.0, 0.8))) * 32) < 1e-12,
+               "a call's spread: g(C^0.8 (1 + 0.6 (rows - 1)))");
         RoundFacts facts;
         facts.target = PassFacts{1.6e9, 2.8e9, 21.15e9, 32.2e9, 256, 8, {}};
         DraftFacts mtp;
@@ -2183,7 +2192,7 @@ int main() {
         card.eta              = 0.157;
         card.eta_dram         = 0.85;
         card.launch_seconds   = 2.4e-6;
-        OffloadPrice price{0.42, 25e9};
+        OffloadPrice price{0.416, 25e9};
         const auto steps = [&](int k) {
             SpecConfig c;
             if (k > 0) { c = SpecConfig::parse("mtp:" + std::to_string(k)); }
@@ -2223,8 +2232,8 @@ int main() {
         Profile small = profile_of();
         expect(price_expert_offload(small, facts, card, price) &&
                    small.overall.config.label() == "mtp:1",
-               "at 42 % of the experts cached the miss price drafts 1 (RTX 5090 8 GiB: d1 201.0, "
-               "d2 200.2, d3 194.1 tok/s); got " +
+               "at 41.6 % of the experts cached the miss price drafts 1 (RTX 5090 8 GiB, C1: d1 "
+               "194.1, d3 186.5, plain 179.4 tok/s); got " +
                    small.overall.config.label());
         // The joint verify's scale at C streams with the misses of C requests: the deeper round's
         // misses grow faster with the requests, so its scale falls further than the shallower's.
@@ -2249,7 +2258,7 @@ int main() {
             expect(joint.joint_scale != before && gain4("mtp:3") < gain4("mtp:1") &&
                        gain4("mtp:1") < 1.0,
                    "the misses of four requests price the joint verify: d1 over d3, under plain "
-                   "decode at this cache");
+                   "decode at this cache (RTX 5090 8 GiB, C4: plain 213.7, d1 196.7, d3 163.8)");
         }
         Profile big = profile_of();
         (void)price_expert_offload(big, facts, card, OffloadPrice{0.9, 25e9});
