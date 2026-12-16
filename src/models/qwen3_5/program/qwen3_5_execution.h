@@ -21,6 +21,10 @@ public:
     void between_rounds(cudaStream_t stream) const override {
         if (parameters_.expert_cache) { parameters_.expert_cache->between_rounds(stream); }
     }
+
+    void report_expert_cache(RuntimeStats& out) const noexcept override {
+        if (parameters_.expert_cache) { parameters_.expert_cache->report(out); }
+    }
     [[nodiscard]] std::vector<std::string> tune_routes(cudaStream_t stream) const override {
         return tune_moe_layers(stream, [&](const auto& tune) {
             const auto ffn = [&](const execution::FfnParameters& p) {

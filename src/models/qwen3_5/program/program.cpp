@@ -540,6 +540,10 @@ runtime::ProgramResourceRevision Program::resource_revision() const noexcept {
 
 PhysicalUsageSnapshot Program::physical_usage() const noexcept { return impl_->physical_usage(); }
 
+void Program::report_expert_cache(RuntimeStats& out) const noexcept {
+    impl_->model.report_expert_cache(out);
+}
+
 MemorySummary Program::memory_summary() const noexcept { return impl_->memory_summary(); }
 
 void Program::reset_memory_peaks() noexcept { impl_->reset_memory_peaks(); }

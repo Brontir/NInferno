@@ -16,6 +16,7 @@
 // read from changes no arithmetic: without the CPU the output is the same bytes as with every
 // expert in Device memory.
 #include "core/device.h"
+#include "ninferno/types.h"
 #include "ninferno/ops/moe.h"
 #include "ops/host_moe/host_moe.h"
 
@@ -60,6 +61,9 @@ public:
     [[nodiscard]] std::size_t slot_bytes() const noexcept { return slot_bytes_; }
 
     [[nodiscard]] std::string describe() const;
+
+    // Its counters (RuntimeStats::expert_cache_*) as of the last snapshot.
+    void report(RuntimeStats& out) const noexcept;
 
 private:
     struct Layer {

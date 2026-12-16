@@ -1448,6 +1448,10 @@ public:
         out.truncated_source_aborts         = context_stats_.truncated_source_aborts;
         out.actual_context_transfer_seconds = context_stats_.actual_context_transfer_seconds;
 
+        // The expert offload cache's counters, where the program has a model that keeps them.
+        if constexpr (requires { program.report_expert_cache(out); }) {
+            program.report_expert_cache(out);
+        }
         const auto usage                     = program.physical_usage();
         out.device_state_occupied_slots      = usage.device_state_slots;
         out.host_state_occupied_slots        = usage.host_state_slots;

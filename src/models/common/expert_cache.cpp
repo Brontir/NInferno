@@ -341,4 +341,14 @@ std::string ExpertCache::describe() const {
     return o.str();
 }
 
+void ExpertCache::report(RuntimeStats& out) const noexcept {
+    out.expert_cache       = true;
+    out.expert_cache_slots = slot_count_;
+    if (stats_host_ == nullptr) { return; }
+    out.expert_cache_staged_calls = stats_host_[0];
+    out.expert_cache_call_experts = stats_host_[1];
+    out.expert_cache_pcie_experts = stats_host_[2];
+    out.expert_cache_cpu_experts  = stats_host_[3];
+}
+
 } // namespace ninferno::models

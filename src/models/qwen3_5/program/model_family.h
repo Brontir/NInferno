@@ -79,6 +79,10 @@ public:
     // and chooses its swaps there). Never waits for the device. The default has nothing to do.
     virtual void between_rounds(cudaStream_t stream) const { (void)stream; }
 
+    // The expert offload cache's counters into `out` (RuntimeStats::expert_cache_*); the default
+    // has none.
+    virtual void report_expert_cache(RuntimeStats& out) const noexcept { (void)out; }
+
     [[nodiscard]] virtual const ModelTraits& traits() const noexcept = 0;
     // The components the model was loaded with (MTP, drafter, Vision); a plan must match them.
     [[nodiscard]] virtual models::LoadOptions load_options() const = 0;
