@@ -1586,6 +1586,44 @@ void test_dry_run_host_ram_short() {
           "the refusal's code carries the table and the limit");
 }
 
+// Expert offload on a host that cannot pin every routed expert (#1574): the layers whose banks it
+// can pin, in order, after the pinned host table and a bounce of the largest bank; the rest stay
+// in the file. An unread limit or one that holds them all pins every layer.
+void test_dry_run_expert_file_layers() {
+    rt::PlanDeviceFacts device;
+    device.name                   = "RTX 2080 Ti";
+    device.total_bytes            = rt::plan_board_total_bytes(11);
+    device.compute_capability     = 75;
+    rt::PlanModelFacts facts      = pr::plan_facts_of_gguf_metadata(qwen27b_gguf(), 0).model;
+    facts.weight_bytes            = static_cast<std::uint64_t>(14.0 * kGiB);
+    facts.routed_expert_bytes     = static_cast<std::uint64_t>(10.0 * kGiB);
+    facts.expert_layers           = {rt::PlanExpertLayers{}};
+    facts.expert_layers[0].layers = 40;
+    facts.expert_layers[0].bytes  = facts.routed_expert_bytes;
+    device.free_bytes             = static_cast<std::uint64_t>(10.0 * kGiB);
+    EngineOptions o =
+        pr::launch_options({.max_context = 0, .max_concurrency = 1, .spec = "none"}).options;
+    o.expert_offload   = ExpertOffload::Fixed;
+    o.expert_cache_mib = 2048;
+    const auto unread  = rt::dry_run_plan(facts, device, o);
+    check(unread.expert_bank_layers == 40 && unread.expert_file_layers == 0 &&
+              unread.expert_pinned_bytes == facts.routed_expert_bytes,
+          "an unread pin limit pins every routed layer");
+    device.host_pin_limit = static_cast<std::uint64_t>(12.0 * kGiB);
+    check(rt::dry_run_plan(facts, device, o).expert_file_layers == 0,
+          "a limit that holds every bank pins them all");
+    // 5 GiB: a bounce of one layer's bank (256 MiB), then 19 of the 40 layers (4.75 GiB).
+    device.host_pin_limit = static_cast<std::uint64_t>(5.0 * kGiB);
+    const auto short_ram  = rt::dry_run_plan(facts, device, o);
+    check(short_ram.expert_file_layers == 21 &&
+              short_ram.expert_pinned_bytes == 19 * (facts.routed_expert_bytes / 40) &&
+              short_ram.expert_fetch_bounce_bytes == facts.routed_expert_bytes / 40,
+          "a short host pins the layers it can after the bounce; the rest stay in the file");
+    o.expert_offload = ExpertOffload::Off;
+    check(rt::dry_run_plan(facts, device, o).expert_bank_layers == 0,
+          "without offload no bank is placed on the host");
+}
+
 void test_fits_instead() {
     // Contexts each concurrency fits: 1 -> 64K, 2 -> 32K, 3 -> 32K, 4 -> 8K.
     const rt::PlanLongestContextFn longest = [](std::uint32_t c,
@@ -1838,6 +1876,7 @@ int main() {
     test_fits_instead();
     test_dry_run_forced_host_table();
     test_dry_run_host_ram_short();
+    test_dry_run_expert_file_layers();
     test_proposal_bytes_only_when_drafting();
     test_proposal_bytes_per_quant();
     test_default_proposal_possible();
