@@ -23,6 +23,9 @@ struct LoadOptions {
     // before the load), expert_cpu as EngineOptions::expert_cpu.
     bool experts_mapped            = false;
     std::uint32_t expert_cache_mib = 0;
+    // Of the routed layers, the last this many (the MTP block's last) stay in the artifact's file
+    // (artifact::Residency::Remote; the plan's DryRunPlan::expert_file_layers, #1574).
+    std::uint32_t expert_file_layers = 0;
     bool expert_cpu                = false;
 
     bool operator==(const LoadOptions&) const = default;
@@ -72,6 +75,7 @@ struct LoadOptions {
             .host_table_cache_percent = options.host_table_cache_percent,
             .experts_mapped           = options.expert_offload != ExpertOffload::Off,
             .expert_cache_mib         = options.expert_cache_mib,
+            .expert_file_layers       = options.expert_file_layers,
             .expert_cpu               = options.expert_cpu};
 }
 

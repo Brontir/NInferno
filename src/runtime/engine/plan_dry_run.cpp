@@ -6,6 +6,7 @@
 #include "runtime/engine/kv_capacity.h"
 
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -972,6 +973,51 @@ DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFact
     return out;
 }
 
+// Under expert offload, the routed layers' banks the host can pin (#1574): in layer order while
+// the pin limit, less the pinned host table and a bounce of the largest layer's bank, holds them;
+// the rest stay in the artifact's file. Without the layers' facts, Qwen4-35B-A3B's geometry (41
+// layers of the routed bytes).
+void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
+                        std::optional<std::uint64_t> limit) {
+    const std::uint64_t routed = model.routed_expert_bytes + model.mtp_routed_expert_bytes;
+    if (routed == 0) { return; }
+    // In layer order: the loader pins a numeric prefix (codex on #1586: kinds expanded put a
+    // mixed-format model's small layers first and underestimated the prefix it pins).
+    std::vector<std::uint64_t> layers = model.routed_layer_bytes;
+    for (const auto& group :
+         layers.empty() ? model.expert_layers : std::vector<PlanExpertLayers>{}) {
+        for (std::uint32_t i = 0; i < group.layers; ++i) {
+            layers.push_back(group.bytes / group.layers);
+        }
+    }
+    if (layers.empty()) { layers.assign(41, routed / 41); }
+    // The MTP block's routed experts where the layers' facts leave them out: the binding counts
+    // it as the last routed layer (models::LoadOptions::expert_file_layers).
+    const std::uint64_t listed = std::accumulate(layers.begin(), layers.end(), std::uint64_t{0});
+    if (listed < routed) { layers.push_back(routed - listed); }
+    const std::uint64_t largest = *std::max_element(layers.begin(), layers.end());
+    out.expert_bank_layers      = static_cast<std::uint32_t>(layers.size());
+    if (!limit) {
+        for (const auto bytes : layers) { out.expert_pinned_bytes += bytes; }
+        return;
+    }
+    const std::uint64_t table = out.host_table_placement == "host" ? out.host_table_bytes : 0;
+    const std::uint64_t all   = std::accumulate(layers.begin(), layers.end(), std::uint64_t{0});
+    if (table + all <= *limit) {
+        out.expert_pinned_bytes = all;
+        return;
+    }
+    out.expert_fetch_bounce_bytes = largest;
+    const std::uint64_t budget =
+        *limit > table + largest ? *limit - table - largest : std::uint64_t{0};
+    std::uint32_t pinned = 0;
+    for (const auto bytes : layers) {
+        if (out.expert_pinned_bytes + bytes > budget) { break; }
+        out.expert_pinned_bytes += bytes;
+        ++pinned;
+    }
+    out.expert_file_layers = out.expert_bank_layers - pinned;
+}
 
 } // namespace
 
@@ -982,6 +1028,7 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
     const bool offload        = options.expert_offload != ExpertOffload::Off;
     DryRunPlan out            = dry_run_plan_tables(model, device, std::move(options));
     out.expert_cache_mib      = offload ? std::optional<std::uint32_t>(cache >> 20) : std::nullopt;
+    if (offload) { place_expert_banks(out, model_in, device.host_pin_limit); }
     return out;
 }
 } // namespace ninferno::runtime

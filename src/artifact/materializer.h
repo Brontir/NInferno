@@ -7,6 +7,7 @@
 #include "core/weight_view.h"
 #include "ninferno/types.h"
 
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -40,6 +41,8 @@ struct MaterializationPlan {
     std::vector<HostPlacement> host_objects;
     // Objects read into pinned host memory the device addresses in place (Residency::Mapped).
     std::vector<ObjectHandle> mapped_objects;
+    // Objects left in the file at reserved addresses (Residency::Remote).
+    std::vector<ObjectHandle> remote_objects;
     // Bindings of components the model bound nothing of (Binder::finish).
     std::vector<std::string> unbound_bindings;
 };
@@ -73,6 +76,28 @@ public:
     [[nodiscard]] std::span<const std::byte> host_bytes(ObjectHandle handle) const;
     [[nodiscard]] bool has_device(ObjectHandle handle) const noexcept;
 
+    // Residency::Remote objects (#1574) lie at their artifact offsets past one reserved address
+    // range: `address` (a view's pointer into one) maps back to its artifact offset; nullopt for
+    // any other address. The artifact's bytes at an offset are read through remote_pieces: where
+    // each Remote object's bytes lie in the artifact's files (a container may split an object
+    // across continuation parts, artifact-container.md §2.2).
+    struct RemotePiece {
+        std::uint64_t offset      = 0; // artifact offset of the piece's first byte
+        std::uint64_t bytes       = 0;
+        std::uint32_t file        = 0; // index into remote_files()
+        std::uint64_t file_offset = 0;
+    };
+
+    [[nodiscard]] std::optional<std::uint64_t> remote_place(const void* address) const;
+
+    [[nodiscard]] const std::vector<RemotePiece>& remote_pieces() const noexcept {
+        return remote_pieces_;
+    }
+
+    [[nodiscard]] const std::vector<std::filesystem::path>& remote_files() const noexcept {
+        return remote_files_;
+    }
+
     [[nodiscard]] const MaterializationStats& stats() const noexcept { return stats_; }
 
 private:
@@ -86,7 +111,20 @@ private:
         std::optional<PinnedHostBuffer> mapped;
     };
 
+    // The reserved, inaccessible address range Remote objects lie in, at their artifact offsets.
+    struct RemoteRange {
+        std::byte* base                            = nullptr;
+        std::uint64_t bytes                        = 0;
+        RemoteRange()                              = default;
+        RemoteRange(const RemoteRange&)            = delete;
+        RemoteRange& operator=(const RemoteRange&) = delete;
+        ~RemoteRange();
+    };
+
     std::unique_ptr<DeviceArena> arena_;
+    std::unique_ptr<RemoteRange> remote_range_;
+    std::vector<RemotePiece> remote_pieces_; // by artifact offset
+    std::vector<std::filesystem::path> remote_files_;
     std::vector<ObjectStorage> objects_;
     MaterializationStats stats_;
 };

@@ -15,8 +15,11 @@ namespace ninferno::artifact {
 // host memory the device reads in place (zero copy over the bus) - for a table of which a step
 // gathers a few rows only, so its bytes need not occupy device memory. Values: owning host values.
 // File: bound but never materialized; its rows are read from the artifact's file on demand
-// (artifact/table_rows.h, table_rows_layout).
-enum class Residency { Device, Host, Mapped, Values, File };
+// (artifact/table_rows.h, table_rows_layout). Remote: bound at a reserved address nothing may
+// read (MaterializedArtifact::remote_place maps it back to its place in the file): its bytes stay
+// in the file and the expert offload fetches what a call needs (#1574, models/common/
+// expert_fetch.h); a view of it has every geometry a mapped one has.
+enum class Residency { Device, Host, Mapped, Values, File, Remote };
 
 // What finish() does with artifact bindings no parameter() call asked for. A binding's component
 // is its name up to the first '/' ("text/layers/0/..." -> "text"). A component the model bound
@@ -63,6 +66,7 @@ public:
 
     void require_device(ObjectHandle object, std::uint64_t alignment = 256);
     void require_mapped(ObjectHandle object);
+    void require_remote(ObjectHandle object);
     [[nodiscard]] std::span<const std::byte> host_object(ObjectHandle object);
     [[nodiscard]] ObjectHandle resource(std::string_view component, std::string_view role);
     [[nodiscard]] HostValues values(const Binding& binding, std::optional<QType> format = {});
@@ -73,6 +77,7 @@ private:
         bool device             = false;
         bool host               = false;
         bool mapped             = false;
+        bool remote             = false;
         std::uint64_t alignment = 256;
         std::vector<std::byte> host_data;
     };

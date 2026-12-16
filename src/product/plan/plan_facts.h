@@ -156,6 +156,9 @@ struct PlanSourceFacts {
 // options.artifact_path on options.device at its free memory now, with options.host_table as
 // placed. Throws std::runtime_error where Auto cannot be sized (no artifact, no card facts).
 [[nodiscard]] std::uint32_t plan_expert_cache(const EngineOptions& options);
+// Under expert offload, the routed layers the host cannot pin (DryRunPlan::expert_file_layers,
+// #1574): 0 without offload, without the artifact's facts or where every bank pins.
+[[nodiscard]] std::uint32_t plan_expert_file_layers(const EngineOptions& options);
 // The same from an artifact's directory as read (no file, no prompt tail calls: those are the
 // frontend's, plan_facts_of_artifact asks them); `where` names it in an error. Throws
 // std::runtime_error when it has no text component.

@@ -249,6 +249,13 @@ int options_reach_their_section() {
          [](EngineOptions& o) { o.maintainer.moe_path = ninferno::MoePath::Generic; }},
         {"maintainer.route_policy",
          [](EngineOptions& o) { o.maintainer.route_policy = ninferno::RoutePolicy::Legacy; }},
+        {"maintainer.expert_file_layers",
+         [](EngineOptions& o) { o.maintainer.expert_file_layers = 20; }},
+        {"expert_file_layers",
+         [](EngineOptions& o) {
+             o.expert_offload     = ninferno::ExpertOffload::Fixed;
+             o.expert_file_layers = 20;
+         }},
     };
     int failures = each_field_reaches("options", EngineOptions{}, collect, edits);
     // The artifact, its prefill signature and a separate drafter enter by source identity.

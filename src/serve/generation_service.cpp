@@ -583,6 +583,13 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             options.expert_offload   = ninferno::ExpertOffload::Fixed;
             std::fprintf(stderr, "expert cache | auto: %u MiB\n", options.expert_cache_mib);
         }
+        options.expert_file_layers = product::plan_expert_file_layers(options);
+        if (options.expert_file_layers != 0) {
+            std::fprintf(stderr,
+                         "expert cache | %u routed layers' banks stay in the file (the host "
+                         "cannot pin them)\n",
+                         options.expert_file_layers);
+        }
     };
     // How a build may stop at its plan (EngineOptions::plan_gate, #1480). --spec auto weighs a
     // drafter's pool against plain decode's and the MTP head's (the pool rule below,

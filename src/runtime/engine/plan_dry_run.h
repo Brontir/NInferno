@@ -403,6 +403,10 @@ struct PlanModelFacts {
     bool expert_prefill_assumed = false;
     // The trunk's routed layers by kind (empty: not read; the MTP layers' apart).
     std::vector<PlanExpertLayers> expert_layers;
+    // The trunk's routed layers' bytes in layer order (the binding pins a numeric prefix and
+    // leaves the rest in the file, #1574; expert_layers coalesces kinds out of order). Empty:
+    // not read, the kinds expanded stand in.
+    std::vector<std::uint64_t> routed_layer_bytes;
     // Where a whole GGUF's tensor data starts (its tensor table ends just before), 0: not a GGUF.
     std::uint64_t gguf_data_offset = 0;
     // A drafter's full-attention KV per token (DFlash's own layers), 0 when none or unknown: the
@@ -713,6 +717,14 @@ struct DryRunPlan {
     // Under expert offload (EngineOptions::expert_offload not Off): the Device cache of routed
     // experts the plan holds, MiB (ExpertOffload::Auto: sized here; the load builds this size).
     std::optional<std::uint32_t> expert_cache_mib;
+    // Under expert offload, where the host can pin less than every routed expert (#1574): the
+    // layers whose banks stay in the artifact's file (their misses read from it a call at a time
+    // through a pinned bounce, expert_fetch_bounce_bytes), the rest pinned and mapped as before.
+    // 0: every layer pinned (or the limit unread).
+    std::uint32_t expert_file_layers        = 0;
+    std::uint32_t expert_bank_layers        = 0; // the routed layers counted (MTP's included)
+    std::uint64_t expert_pinned_bytes       = 0; // the pinned layers' banks
+    std::uint64_t expert_fetch_bounce_bytes = 0;
     // Where the rung bytes come from: "family_planner" (the family planner's byte functions; the
     // workspace estimated) or "approximate" (plan_rung_estimate), and why.
     std::string estimate_basis = "approximate";

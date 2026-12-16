@@ -281,6 +281,9 @@ int gguf_qwen35() {
                      [](const rt::PlanExpertLayers& l) { return l.gate_up_format.empty(); });
     failures += check(layers.size() == 2 && read != layers.end() && unread != layers.end(),
                       "routed layers: two kinds");
+    failures += check(pr::plan_facts_of_gguf(kinds, 999999).model.routed_layer_bytes ==
+                          std::vector<std::uint64_t>{320, 320, 320},
+                      "routed layers' bytes in layer order, the MTP layer's apart (#1574)");
     if (read != layers.end() && unread != layers.end()) {
         failures += check(read->gate_up_format == "ggml_q4_k" && read->down_format == "ggml_q6_k" &&
                               !read->gate_up_layout.empty() && !read->down_layout.empty() &&
@@ -393,6 +396,9 @@ int gguf_qwen35() {
                   "gguf F16 banks: one bf16 kind at BF16 inputs, the scale apart");
         failures += check(f.model.expert_prefill == rt::ExpertPrefill::Unknown,
                           "gguf F16 banks: the prefill route as before");
+        // Codex on #1586: a floating-point bank's bytes are its layer's too (the pinned prefix).
+        failures += check(f.model.routed_layer_bytes == std::vector<std::uint64_t>{300},
+                          "gguf F16 banks: the layer's routed bytes count them");
         // F32 banks as the published recipes keep them: bf16 (FP32 has no weight codec).
         GgufFile f32 = file;
         for (const char* name : {"blk.0.ffn_gate_exps.weight", "blk.0.ffn_up_exps.weight"}) {

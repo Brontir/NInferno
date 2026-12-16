@@ -22,6 +22,7 @@
 #include "ninferno/ops/route_table.h"
 #include "ninferno/ops/weight_input.h"
 #include "ops/common/native_nvfp4.h"
+#include "ops/host_moe/expert_fetch.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/quantized_weight.h"
 #include "support/temp_dir.h"
@@ -30,6 +31,8 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <thread>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -2264,11 +2267,138 @@ int check_relocation(const Case& base, std::uint32_t seed,
         l.weights.device_cache = nullptr;
         l.weights.stage_stats  = nullptr;
     }
+    // A file-resident layer (#1574): no bank in memory, the tables point at nothing it does not
+    // hold; every miss goes through the fetch mailbox, answered here by a host thread copying the
+    // expert's planes from a host copy into the bounce slot of its copy index (the readers'
+    // protocol without the file). A cache of 12 slots; every call twice.
+    {
+        const int slots = 12;
+        std::array<std::size_t, 6> slot_at{};
+        (void)ops::moe_expert_slot_bytes(l.weights.gate_up, l.weights.down, c.experts, &slot_at);
+        std::array<std::size_t, 6> plane_bytes{};
+        std::array<std::vector<std::uint8_t>, 6> host_plane;
+        {
+            int b = 0;
+            for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+                const auto plane = ops::moe_expert_plane_bytes(*bank, c.experts);
+                for (int q = 0; q < 3; ++q) {
+                    const std::size_t bytes = plane[static_cast<std::size_t>(q)];
+                    plane_bytes[static_cast<std::size_t>(3 * b + q)] = bytes;
+                    auto& h = host_plane[static_cast<std::size_t>(3 * b + q)];
+                    h.resize(bytes * experts);
+                    for (std::size_t e = 0; bytes != 0 && e < experts; ++e) {
+                        check(cudaMemcpy(h.data() + e * bytes,
+                                         table[static_cast<std::size_t>(b)]
+                                              [static_cast<std::size_t>(q) * experts + e],
+                                         bytes, cudaMemcpyDefault),
+                              "host plane");
+                    }
+                }
+                ++b;
+            }
+        }
+        DeviceBuffer arena(static_cast<std::size_t>(slots) * slot_bytes);
+        DeviceBuffer all_staging(experts * slot_bytes);
+        std::vector<int> init_slot(experts, -1), init_expert(slots, -1);
+        DeviceBuffer slot_of(experts * sizeof(int)), expert_of(slots * sizeof(int)),
+            ref(static_cast<std::size_t>(slots)), hand(sizeof(int)),
+            fetch_state(2 * sizeof(unsigned));
+        slot_of.copy_from_host(init_slot.data(), slot_of.bytes);
+        expert_of.copy_from_host(init_expert.data(), expert_of.bytes);
+        check(cudaMemset(ref.p, 0, ref.bytes), "ref");
+        check(cudaMemset(hand.p, 0, hand.bytes), "hand");
+        check(cudaMemset(fetch_state.p, 0, fetch_state.bytes), "fetch state");
+        ops::MoeDeviceCache dc;
+        dc.slot_of    = static_cast<int*>(slot_of.p);
+        dc.expert_of  = static_cast<int*>(expert_of.p);
+        dc.ref        = static_cast<unsigned char*>(ref.p);
+        dc.hand       = static_cast<int*>(hand.p);
+        dc.slots      = slots;
+        dc.slot_base  = static_cast<std::uint8_t*>(arena.p);
+        dc.slot_bytes = slot_bytes;
+        for (std::size_t q = 0; q < 6; ++q) dc.plane[q] = plane_bytes[q]; // banks: none
+        DeviceBuffer empty_tables(6 * experts * sizeof(void*));
+        check(cudaMemset(empty_tables.p, 0, empty_tables.bytes), "empty tables");
+        void* box_host = nullptr;
+        check(cudaHostAlloc(&box_host, sizeof(ops::host_moe::FetchBox), cudaHostAllocMapped),
+              "fetch box");
+        std::memset(box_host, 0, sizeof(ops::host_moe::FetchBox));
+        void* box_dev = nullptr;
+        check(cudaHostGetDevicePointer(&box_dev, box_host, 0), "mapped box");
+        void* bounce_host = nullptr;
+        check(cudaHostAlloc(&bounce_host, experts * slot_bytes, cudaHostAllocMapped), "bounce");
+        void* bounce_dev = nullptr;
+        check(cudaHostGetDevicePointer(&bounce_dev, bounce_host, 0), "mapped bounce");
+        auto* box = static_cast<ops::host_moe::FetchBox*>(box_host);
+        std::atomic<bool> stop{false};
+        std::atomic<int> fetched{0};
+        std::thread reader([&] {
+            std::uint32_t last = 0;
+            while (!stop.load()) {
+                const std::uint32_t seq = box->seq;
+                if (seq == last) {
+                    std::this_thread::yield();
+                    continue;
+                }
+                std::atomic_thread_fence(std::memory_order_acquire);
+                last = seq;
+                for (int i = 0; i < box->count; ++i) {
+                    const auto e = static_cast<std::size_t>(box->expert[i]);
+                    auto* slot   = static_cast<std::uint8_t*>(bounce_host) +
+                                 static_cast<std::size_t>(i) * slot_bytes;
+                    for (std::size_t q = 0; q < 6; ++q) {
+                        if (plane_bytes[q] == 0) continue;
+                        std::memcpy(slot + slot_at[q], host_plane[q].data() + e * plane_bytes[q],
+                                    plane_bytes[q]);
+                    }
+                    fetched.fetch_add(1);
+                }
+                std::atomic_thread_fence(std::memory_order_release);
+                box->done = seq;
+            }
+        });
+        l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(empty_tables.p);
+        l.weights.down_experts =
+            static_cast<const std::uint8_t* const*>(empty_tables.p) + 3 * experts;
+        l.weights.held_begin    = static_cast<const std::uint8_t*>(arena.p);
+        l.weights.held_end      = static_cast<const std::uint8_t*>(arena.p) + arena.bytes;
+        l.weights.staging       = static_cast<std::uint8_t*>(all_staging.p);
+        l.weights.staging_bytes = all_staging.bytes;
+        l.weights.device_cache  = &dc;
+        l.weights.fetch_box     = box_dev;
+        l.weights.fetch_bounce  = static_cast<const std::uint8_t*>(bounce_dev);
+        l.weights.fetch_state   = static_cast<unsigned*>(fetch_state.p);
+        for (int pass = 0; pass < 2; ++pass) {
+            for (std::size_t i = 0; i < calls.size(); ++i) {
+                const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+                const auto p  = plan_of(calls[i]);
+                const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+                if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
+                    std::cerr << c.label << " file-resident pass " << pass << " T=" << calls[i].t
+                              << (calls[i].w4a8 ? " W4A8" : "")
+                              << ": bytes differ from the banks'\n";
+                    ++failures;
+                }
+            }
+        }
+        stop.store(true);
+        reader.join();
+        if (fetched.load() == 0) {
+            std::cerr << c.label << " file-resident: nothing was fetched\n";
+            ++failures;
+        }
+        l.weights.device_cache = nullptr;
+        l.weights.fetch_box    = nullptr;
+        l.weights.fetch_bounce = nullptr;
+        l.weights.fetch_state  = nullptr;
+        cudaFreeHost(bounce_host);
+        cudaFreeHost(box_host);
+    }
     for (void* h : pinned) cudaFreeHost(h);
     if (failures == 0) {
         std::cout << c.label
-                  << ": relocated, staged and clock-cached experts (device and mapped host) equal "
-                     "the banks at "
+                  << ": relocated, staged, clock-cached and file-fetched experts (device and "
+                     "mapped host) equal the banks at "
                   << calls.size() << " calls\n";
     }
     return failures;

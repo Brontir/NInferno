@@ -26,7 +26,8 @@ bool ends(const std::string& name, std::string_view suffix) { return name.ends_w
 // The parameters of a Qwen4 artifact (docs/maintainer/qwen4-model.md, "Parameters"): each name
 // bind_qwen4_weights asks for, bound with the shape and the inputs convert/qwen4.cpp gives it.
 Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTablePlacement table,
-                        bool experts_mapped, std::string_view draft) {
+                        bool experts_mapped, std::string_view draft,
+                        std::uint32_t expert_file_layers) {
     if (!config.qwen4 || !config.attention || !config.gdn) {
         throw std::invalid_argument("bind_qwen4: not a Qwen4 text config");
     }
@@ -158,8 +159,18 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
                 // Expert offload (EngineOptions::expert_offload): every routed expert in pinned
                 // host memory mapped into the Device; the expert cache
                 // (models/common/expert_cache.h) holds the hot ones in Device memory.
-                const auto residency =
-                    experts_mapped ? artifact::Residency::Mapped : artifact::Residency::Device;
+                // The last expert_file_layers routed layers (the MTP block's last) stay in the
+                // file (#1574): the host could not pin them.
+                const std::uint32_t routed = config.num_hidden_layers + (mtp ? 1U : 0U);
+                const std::uint32_t first_file =
+                    expert_file_layers < routed ? routed - expert_file_layers : 0U;
+                const std::uint32_t index = name.starts_with("mtp/")
+                                                ? config.num_hidden_layers
+                                                : static_cast<std::uint32_t>(std::stoul(
+                                                      name.substr(sizeof("text/layers/") - 1)));
+                const auto residency      = !experts_mapped       ? artifact::Residency::Device
+                                            : index >= first_file ? artifact::Residency::Remote
+                                                                  : artifact::Residency::Mapped;
                 if (ends(leaf, "/gate") || ends(leaf, "/up")) {
                     return b.parameter(name, {ir, h}, {fin}, std::nullopt, residency);
                 }

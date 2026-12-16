@@ -7,6 +7,7 @@
 // expert stages read those. The bytes are the same, so is the result.
 #include "core/device.h"
 #include "core/pdl.cuh"
+#include "ops/host_moe/expert_fetch.h"
 #include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_internal.h"
 
@@ -36,7 +37,7 @@ static_assert(sizeof(StagePlan) <= kStagePlanBytes);
 
 __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
     return a.cache.slots > 0
-               ? (a.cache.plane[q] != 0
+               ? (a.cache.plane[q] != 0 && a.cache.bank[q] != nullptr
                       ? a.cache.bank[q] + static_cast<std::size_t>(e) * a.cache.plane[q]
                       : nullptr)
                : a.tables[q / 3][(q % 3) * a.experts + e];
@@ -131,7 +132,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             }
             order[at] = j;
         }
-        const int bus = a.mailbox == nullptr || missed < a.cpu_min_misses
+        const int bus = a.mailbox == nullptr || a.fetch != nullptr || missed < a.cpu_min_misses
                             ? missed
                             : (missed * a.pcie_share256) / 256;
         int cpu = 0, cpu_rows = 0;
@@ -168,6 +169,11 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             }
             if (victim < 0) {
                 if (staged >= a.staging_slots) {
+                    if (a.fetch != nullptr) {
+                        printf("moe: a file-resident call misses more experts than %d slots\n",
+                               a.staging_slots);
+                        __trap();
+                    }
                     s_miss[j] = -3;
                     continue;
                 }
@@ -222,6 +228,12 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         const int e    = s_expert[i];
         const int bank = q / 3, plane = q % 3;
         const std::uint8_t* src = bank_plane(a, q, e);
+        if (a.fetch != nullptr && s_miss[i] >= 0) {
+            src = a.chunks[q] > 0 ? a.fetch_bounce +
+                                        static_cast<std::size_t>(s_miss[i]) * a.slot_bytes + a.at[q]
+                                  : nullptr;
+            if (q == 0) static_cast<host_moe::FetchBox*>(a.fetch)->expert[s_miss[i]] = e;
+        }
         const std::uint8_t* dst = a.tables[bank][plane * a.experts + e];
         if (s_miss[i] >= 0) {
             dst                     = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
@@ -233,6 +245,26 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             dst = src != nullptr ? a.zero : nullptr;
         }
         a.out[bank][plane * a.experts + e] = dst;
+    }
+    // A file-resident layer's fetches, then the sequence word (0: nothing to fetch).
+    if (a.fetch != nullptr) {
+        __syncthreads();
+        if (tid == 0) {
+            auto* box   = static_cast<host_moe::FetchBox*>(a.fetch);
+            const int m = plan->count;
+            if (m > 0) {
+                box->layer = a.layer;
+                box->count = m;
+                __threadfence_system();
+                const unsigned seq = a.fetch_state[0] + 1;
+                a.fetch_state[0]   = seq;
+                a.fetch_state[1]   = seq;
+                box->seq           = seq;
+                __threadfence_system();
+            } else {
+                a.fetch_state[1] = 0;
+            }
+        }
     }
     // The CPU's entries and activations, then the sequence word.
     if (a.mailbox != nullptr) {
@@ -313,7 +345,28 @@ __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs 
 __global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) {
     pdl::trigger_dependents();
     pdl::wait_for_dependencies(); // the plan
-    const auto* plan         = static_cast<const StagePlan*>(a.plan);
+    const auto* plan = static_cast<const StagePlan*>(a.plan);
+    // A file-resident layer: its bounce slots are filled once the readers answer this call
+    // (fetch_state[1]; 0: nothing fetched). Every CTA waits; ~10 s without an answer traps.
+    if (a.fetch != nullptr) {
+        const unsigned seq = a.fetch_state[1];
+        if (seq != 0) {
+            if (threadIdx.x == 0) {
+                const auto* box    = static_cast<const host_moe::FetchBox*>(a.fetch);
+                const long long t0 = clock64();
+                unsigned spins     = 0;
+                while (box->done != seq) {
+                    __nanosleep(200);
+                    if ((++spins & 0xFFFFU) == 0 && clock64() - t0 > 20'000'000'000LL) {
+                        printf("moe: the expert readers did not answer call %u\n", seq);
+                        __trap();
+                    }
+                }
+                __threadfence_system();
+            }
+            __syncthreads();
+        }
+    }
     const std::int64_t per   = a.chunks_per_expert;
     const std::int64_t total = per * plan->count;
     for (std::int64_t c = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -384,6 +437,9 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
 void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t stream) {
     if (args.plan == nullptr || slot_of == nullptr || args.staging == nullptr)
         throw std::invalid_argument("moe: prestaging needs its bank, plan and slot map");
+    if (args.fetch != nullptr)
+        throw std::invalid_argument(
+            "moe: a file-resident layer is fetched by its call, not prestaged");
     prestage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args, slot_of);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);

@@ -466,6 +466,10 @@ struct MaintainerOptions {
     // --artifact-io auto|direct|buffered: how the weights are read at load (O_DIRECT or the page
     // cache). An I/O mode, not a decision: the bytes read are the same.
     ArtifactIo artifact_io = ArtifactIo::Auto;
+    // --expert-file-layers N: under expert offload, the last N routed layers stay in the
+    // artifact's file whatever the host could pin (a test pin of the file path against the
+    // pinned one on a host with RAM for both, #1574). Unset: the plan's count.
+    std::optional<std::uint32_t> expert_file_layers;
 
     bool operator==(const MaintainerOptions&) const = default;
 };
@@ -573,6 +577,10 @@ struct EngineOptions {
     std::uint32_t host_table_cache_percent = 3;
     ExpertOffload expert_offload           = ExpertOffload::Off; // --expert-offload
     std::uint32_t expert_cache_mib         = 0; // ExpertOffload::Fixed: the Device cache, MiB
+    // Of the routed layers, the last this many stay in the artifact's file, their misses read from
+    // it a call at a time (the host cannot pin them; the plan's DryRunPlan::expert_file_layers,
+    // product::plan_expert_file_layers; #1574). 0: every layer pinned.
+    std::uint32_t expert_file_layers = 0;
     // --expert-cpu on: under expert offload, the CPU computes a share of a call's missed experts
     // (ggml dots on quantized activations). Its arithmetic differs from the GPU's in the last bits
     // and the misses follow the cache's history, so outputs are not reproducible run to run.

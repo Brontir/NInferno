@@ -60,6 +60,11 @@ public:
         return backing_.stats();
     }
 
+    // The artifact's materialized objects (a Residency::Remote object's place in the file).
+    [[nodiscard]] const artifact::MaterializedArtifact& backing() const noexcept {
+        return backing_;
+    }
+
 private:
     friend std::unique_ptr<Model> materialize_model(LoadPlan&&, DeviceContext&,
                                                     const StartupObserver*);

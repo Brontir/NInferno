@@ -90,6 +90,9 @@ bool parse_engine_flag(std::string_view arg, Value&& value, DecodePacingOptions&
         maintainer.moe_path = parse_moe_path(value());
     } else if (arg == "--route-policy") {
         maintainer.route_policy = parse_route_policy(value());
+    } else if (arg == "--expert-file-layers") {
+        maintainer.expert_file_layers =
+            static_cast<std::uint32_t>(std::stoul(std::string(value())));
     } else {
         return false;
     }
@@ -105,7 +108,8 @@ inline constexpr const char* kEngineFlagsUsage =
     "       [--debug-poison 0|1|nan|BYTE] [--debug-poison-skip kv,ingress,state,weights]\n"
     "       [--artifact-io auto|direct|buffered]\n"
     "       [--prefill-route auto|a16|w4a8|i8|mmq|w4a4] [--decode-route auto|a16|r8|vec|mmq]\n"
-    "       [--moe-path auto|fused|generic] [--route-policy evidence|legacy]\n";
+    "       [--moe-path auto|fused|generic] [--route-policy evidence|legacy]\n"
+    "       [--expert-file-layers N]\n";
 
 // Without the decode pacing and the decode route pin, and with the tuners, for a program that
 // only scores (ninferno-perplexity, a tuner host).

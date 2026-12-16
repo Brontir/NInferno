@@ -1737,3 +1737,40 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** One bank, on under `--expert-offload` (no option). Open: the second bank where the
   cache has room for it (a fixed cache, or one already holding every expert), and layer-major
   prefill (one staging a layer a prompt).
+
+### AH. MoE expert offload: file-resident layers' misses fetched by host readers (#1574, PR #1586): built before its entry
+- **Regime.** Generic MoE under `--expert-offload` where the host cannot pin every routed layer's
+  banks (RAM below the routed bytes plus the rest of the start's pinned memory): the last routed
+  layers' banks stay in the artifact (`Residency::Remote`). Every card; Qwen4 only. Not in the gap
+  map: the offload is not in its exam.
+- **Law.** Such a layer's call cannot read a miss in place (no host copy of the bank). Its misses
+  cost a host round trip, `wake + misses x bytes / page-cache read rate + done`, then the usual copy
+  at the link rate from a mapped bounce. A call with no miss costs nothing more. Measured on an
+  RTX 3060 with 20 of 41 layers in the file (Qwen4 UD-Q4_K_M, 5 GiB cache): 1738 us per fetched call
+  at 10.4 experts per call (prefill-heavy), about 12 GB/s of page-cache reads with 4 readers.
+- **Variant.** `stage_plan_kernel` writes the call's missed experts (by copy index) and the layer
+  into a mapped mailbox (`host_moe::FetchBox`), then the sequence word. The readers
+  (`models::ExpertFetch`: a spinning leader, 4 workers) `pread` each miss's planes into the bounce
+  slot of its copy index and write the done word. `stage_copy_kernel` waits on it (traps after
+  about 10 s) and copies from the bounce as from a mapped bank. No in-place read, no prestaging, no
+  CPU experts for such a layer.
+- **Prediction (written in `NIGHTLY_prediction.md` before the A/B, not frozen in an entry).**
+  Bytes equal to the pinned path. C1 -10..-25 % at 20 file-resident layers, -20..-45 % at 41.
+- **Acceptance.** Exact: the served texts' md5 equal at 0, 20 and 41 file-resident layers
+  (`--expert-file-layers`); `ninferno_moe_test` (a file-resident layer answered by a host thread,
+  two passes bytewise) and `ninferno_expert_fetch_test` (two layers of different slots, a read
+  across a continuation part).
+- **Measured** (tok/s at C1 / C4, md5 equal in every row):
+
+  | card, model, cache | pinned | 20 layers in the file | 41 layers |
+  |---|---:|---:|---:|
+  | RTX 5090, Qwen4 UD-Q4_K_M, 8 GiB | 193.5 / 165.8 | 105.3 / 87.8 | 80.2 / 63.8 |
+  | RTX 5070 Ti, Qwen4 UD-Q4_K_M, 6 GiB | 121.9 / 112.1 | 70.8 / 62.5 | 53.9 / 44.9 |
+  | RTX 3060, Qwen4 UD-Q4_K_M, 5 GiB | 70.6 / 74.5 | 47.3 / 45.2 | |
+
+  The speed missed its prediction low (-33..-46 % at 20 layers against -10..-25 %): the round
+  trip, not the read, sets a decode call's cost. The real case starts where it used to refuse:
+  RTX 2080 Ti with 30 GB of RAM, Qwen4 UD-IQ3_XXS, `auto`: 17 of 41 layers in the file, 30.2 / 24.8
+  tok/s.
+- **Decision.** Kept: it lets a model start that did not. Open: the readers' wake latency and
+  prefetch of the next layer's likely misses, and the copy engine for the bounce (#1585).

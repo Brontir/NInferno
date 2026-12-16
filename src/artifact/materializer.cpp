@@ -10,12 +10,22 @@
 
 #include "ninferno/types.h"
 
+#ifdef _WIN32
+#    ifndef NOMINMAX
+#        define NOMINMAX
+#    endif
+#    include <windows.h>
+#else
+#    include <sys/mman.h>
+#endif
+
 #include <cuda_runtime.h>
 
 #include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <vector>
 #include <string>
@@ -190,6 +200,48 @@ bool MaterializedArtifact::has_device(ObjectHandle handle) const noexcept {
     return handle.index < objects_.size() && objects_[handle.index].device.has_value();
 }
 
+namespace {
+
+// An address range nothing can read (no access, no backing): a Remote object's pointers lie in it.
+void* reserve_address_range(std::uint64_t bytes) {
+#ifdef _WIN32
+    void* p = VirtualAlloc(nullptr, static_cast<SIZE_T>(bytes), MEM_RESERVE, PAGE_NOACCESS);
+    if (p == nullptr) { throw ArtifactError("cannot reserve an address range for remote weights"); }
+    return p;
+#else
+    void* p = mmap(nullptr, static_cast<std::size_t>(bytes), PROT_NONE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) {
+        throw ArtifactError("cannot reserve an address range for remote weights");
+    }
+    return p;
+#endif
+}
+
+void release_address_range(void* base, std::uint64_t bytes) noexcept {
+#ifdef _WIN32
+    (void)bytes;
+    (void)VirtualFree(base, 0, MEM_RELEASE);
+#else
+    (void)munmap(base, static_cast<std::size_t>(bytes));
+#endif
+}
+
+} // namespace
+
+MaterializedArtifact::RemoteRange::~RemoteRange() {
+    if (base != nullptr) { release_address_range(base, bytes); }
+}
+
+std::optional<std::uint64_t> MaterializedArtifact::remote_place(const void* address) const {
+    const auto* p = static_cast<const std::byte*>(address);
+    if (!remote_range_ || p < remote_range_->base ||
+        p >= remote_range_->base + remote_range_->bytes) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint64_t>(p - remote_range_->base);
+}
+
 MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& plan,
                                  DeviceContext& device, const StartupObserver* startup_observer) {
     if (plan.source != &reader || plan.object_count != reader.directory().objects.size()) {
@@ -295,6 +347,44 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
             WeightParent{geometry, static_cast<const std::byte*>(device_pointer), divisor};
     }
     out.stats_.mapped_object_count = plan.mapped_objects.size();
+    // Remote objects (#1574): one reserved address range up to the last one's end, an object's
+    // parent at its artifact offset past the range's base, and where its bytes lie in the files
+    // (any continuation parts). Nothing is read or pinned.
+    if (!plan.remote_objects.empty()) {
+        std::uint64_t end = 0;
+        for (const auto handle : plan.remote_objects) {
+            reader.validate_object(handle);
+            const auto& geometry   = reader.geometry(handle);
+            const auto& descriptor = reader.directory().tensor(handle);
+            for (const auto& segment : reader.segments(descriptor.offset, geometry.bytes)) {
+                const auto path = reader.file_path(segment.file_index);
+                auto file = std::find(out.remote_files_.begin(), out.remote_files_.end(), path);
+                if (file == out.remote_files_.end()) {
+                    out.remote_files_.push_back(path);
+                    file = std::prev(out.remote_files_.end());
+                }
+                out.remote_pieces_.push_back(
+                    {descriptor.offset + segment.destination_offset, segment.bytes,
+                     static_cast<std::uint32_t>(file - out.remote_files_.begin()),
+                     segment.file_offset});
+            }
+            end = std::max(end, descriptor.offset + geometry.bytes);
+        }
+        std::sort(out.remote_pieces_.begin(), out.remote_pieces_.end(),
+                  [](const auto& a, const auto& b) { return a.offset < b.offset; });
+        out.remote_range_        = std::make_unique<MaterializedArtifact::RemoteRange>();
+        out.remote_range_->bytes = end;
+        out.remote_range_->base  = static_cast<std::byte*>(reserve_address_range(end));
+        for (const auto handle : plan.remote_objects) {
+            auto& storage = out.objects_.at(handle.index);
+            if (storage.device) { throw ArtifactError("duplicate remote placement"); }
+            const auto& geometry   = reader.geometry(handle);
+            const auto& descriptor = reader.directory().tensor(handle);
+            const auto divisor     = read_divisor(reader, handle, geometry, {}, out.stats_);
+            storage.device =
+                WeightParent{geometry, out.remote_range_->base + descriptor.offset, divisor};
+        }
+    }
     std::vector<CopyRange> ranges;
     for (const auto& placement : plan.device_objects) {
         const auto& geometry = reader.geometry(placement.object);
