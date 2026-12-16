@@ -14,8 +14,8 @@ double offload_call_spread(const PassFacts& pass, double rows, std::int32_t stre
     if (pass.experts <= 0 || pass.experts_used <= 0) { return 0; }
     const double u = double(pass.experts_used) / double(pass.experts);
     // Routing is skewed: draws land on a pool smaller than the experts (v > u).
-    const double v = std::min(0.99, 0.932 * std::pow(u, 0.376));
-    const double n = double(std::max(1, streams)) * (1 + 0.504 * std::max(0.0, rows - 1));
+    const double v = std::min(0.99, 0.691 * std::pow(u, 0.559));
+    const double n = double(std::max(1, streams)) * (1 + 0.665 * std::max(0.0, rows - 1));
     return (1 - std::pow(1 - v, n)) / v;
 }
 
@@ -23,10 +23,10 @@ double offload_miss_share(double cache_fraction, double routed, std::int32_t str
                           double rows) noexcept {
     const double c = std::clamp(cache_fraction, 0.0, 1.0);
     if (c >= 1) { return 0; }
-    return std::min(1.0, 0.402 * std::pow(1 - c, 2.896) *
-                             std::pow(std::max(1e-6, 32 * routed), 0.371) *
-                             std::pow(double(std::max(1, streams)), 0.466) *
-                             std::pow(std::max(1.0, rows), 0.431));
+    return std::min(1.0, 0.394 * std::pow(1 - c, 2.905) *
+                             std::pow(std::max(1e-6, 32 * routed), 0.325) *
+                             std::pow(double(std::max(1, streams)), 0.343) *
+                             std::pow(std::max(1.0, rows), 0.240));
 }
 
 namespace {

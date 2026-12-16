@@ -21,21 +21,22 @@ struct OffloadPrice {
 
 // The miss law (#1570): one decode call of `streams` requests of `rows` rows each misses
 // expert_bytes * u * offload_call_spread * offload_miss_share bytes, u = experts_used / experts.
-// Both parts were fitted together to the misses a call copies (the decode counters, #1584, CLOCK
-// admission; 16.12): Qwen4-35B-A3B (8 of 256) UD-Q4_K_M and UD-IQ3_XXS on RTX 5090, 4090, 5070
-// Ti, 4070 Ti SUPER, 3090 and 3060, Gemma 4 26B-A4B (8 of 128) on RTX 5090 and 2080 Ti; c 0.21 to
-// 0.60, plain, d1 and d3 at C = 1 to 8: 90 cells, rms 8.5 %, worst 21 %. (The earlier law fitted
-// the share to the measured spread and priced it at its own formula's: its misses were off by 41 %
-// rms, 131 % at worst, and a d3 verify's 1.3-1.8x too many; Quadro GV100's cells, whose d3 calls
-// read fewer experts than its d1, are left out.)
+// Both parts were fitted to the misses a call copies as a server sees them (the decode counters
+// after each stream count of one server taking C = 1, 2, 4, 8 in turn, #1584, CLOCK admission;
+// 16.12): Qwen4-35B-A3B (8 of 256) UD-Q4_K_M and UD-IQ3_XXS on RTX 5090, 4090, 5070 Ti, 4070 Ti
+// SUPER and 3060, Gemma 4 26B-A4B (8 of 128) on RTX 5090 and 5070 Ti; c 0.21 to 0.45, depths 0-3:
+// 92 cells, the spread (distinct experts a call) rms 4.2 %, the share rms 6.9 %, the misses rms
+// 8.5 %, worst 19 %. (The previous fit, to a fresh server per stream count, put a deep verify's
+// misses over a plain call's 15-30 % low as a server sees them: law12's spread was off by 35 % rms
+// there. Quadro GV100 at 8 GiB, whose cache holds nearly every expert, is left out.)
 //
-// The distinct routed experts a call reads, over experts_used: g(C (1 + 0.504 (rows - 1))),
-// g(n) = (1 - (1 - v)^n) / v at v = min(0.99, 0.932 u^0.376): skewed routing draws from fewer
+// The distinct routed experts a call reads, over experts_used: g(C (1 + 0.665 (rows - 1))),
+// g(n) = (1 - (1 - v)^n) / v at v = min(0.99, 0.691 u^0.559): skewed routing draws from fewer
 // experts than there are (a request's rows and the requests share the popular ones).
 [[nodiscard]] double offload_call_spread(const PassFacts& pass, double rows,
                                          std::int32_t streams) noexcept;
 // The share of those the cache misses at a cache holding `cache_fraction` of the experts, a token
-// routing to `routed` of them: 0.402 (1 - c)^2.896 (32 routed)^0.371 C^0.466 rows^0.431, at most 1.
+// routing to `routed` of them: 0.394 (1 - c)^2.905 (32 routed)^0.325 C^0.343 rows^0.240, at most 1.
 [[nodiscard]] double offload_miss_share(double cache_fraction, double routed = 1.0 / 32,
                                         std::int32_t streams = 1, double rows = 1) noexcept;
 // The seconds a round of `config` over `streams` requests spends on this card's PCIe link copying
