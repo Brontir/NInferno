@@ -1620,6 +1620,21 @@ void test_dry_run_expert_file_layers() {
               short_ram.expert_pinned_bytes == 19 * (facts.routed_expert_bytes / 40) &&
               short_ram.expert_fetch_bounce_bytes == facts.routed_expert_bytes / 40,
           "a short host pins the layers it can after the bounce; the rest stay in the file");
+    // Layer order, not kinds (codex on #1586): banks of 1, 10, 1, 1, 10, 1 GiB under a 22 GiB
+    // limit and a 10 GiB bounce pin the prefix 1 + 10 + 1 the loader pins; kinds expanded small
+    // first would have counted four layers of 4 GiB.
+    {
+        auto mixed               = facts;
+        mixed.routed_layer_bytes = {1, 10, 1, 1, 10, 1};
+        for (auto& b : mixed.routed_layer_bytes) { b = static_cast<std::uint64_t>(b * kGiB); }
+        mixed.routed_expert_bytes = static_cast<std::uint64_t>(24.0 * kGiB);
+        auto d                    = device;
+        d.host_pin_limit          = static_cast<std::uint64_t>(22.0 * kGiB);
+        const auto plan           = rt::dry_run_plan(mixed, d, o);
+        check(plan.expert_bank_layers == 6 && plan.expert_file_layers == 3 &&
+                  plan.expert_pinned_bytes == static_cast<std::uint64_t>(12.0 * kGiB),
+              "the pinned prefix in layer order");
+    }
     o.expert_offload = ExpertOffload::Off;
     check(rt::dry_run_plan(facts, device, o).expert_bank_layers == 0,
           "without offload no bank is placed on the host");

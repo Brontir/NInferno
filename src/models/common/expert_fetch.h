@@ -16,15 +16,25 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <span>
 #include <vector>
 
 namespace ninferno::models {
 
+// Where a stretch of the artifact lies in its files (artifact::MaterializedArtifact::
+// remote_pieces): artifact offset, bytes, file index, offset in that file.
+struct FetchPiece {
+    std::uint64_t offset      = 0;
+    std::uint64_t bytes       = 0;
+    std::uint32_t file        = 0;
+    std::uint64_t file_offset = 0;
+};
+
 // One layer as the readers see it: where each of its six planes (gate/up code, high, scale; down
-// code, high, scale) holds expert 0's bytes in the file, one expert's bytes of each, and where
-// each lies in a slot, and the slot's bytes: the copy kernel reads bounce slot i at i times the
-// call's own slot bytes (ops::moe_expert_slot_bytes), not the largest layer's. A pinned layer's
-// entry is all zero (never fetched).
+// code, high, scale) holds expert 0's bytes in the artifact (an artifact offset, FetchPiece), one
+// expert's bytes of each, and where each lies in a slot, and the slot's bytes: the copy kernel
+// reads bounce slot i at i times the call's own slot bytes (ops::moe_expert_slot_bytes), not the
+// largest layer's. A pinned layer's entry is all zero (never fetched).
 struct FetchLayer {
     std::uint64_t offset[6]    = {};
     std::size_t plane_bytes[6] = {};
@@ -41,10 +51,11 @@ struct FetchLayer {
 
 class ExpertFetch {
 public:
-    // `layers` by the plan's layer id; `slots` bounce slots of `slot_bytes` (at least every layer's
-    // slot); `threads` readers.
-    ExpertFetch(std::filesystem::path file, std::vector<FetchLayer> layers, int slots,
-                std::size_t slot_bytes, int threads);
+    // `files` and `pieces` (sorted by offset): where the artifact's remote bytes lie. `layers` by
+    // the plan's layer id; `slots` bounce slots of `slot_bytes` (at least every layer's slot);
+    // `threads` readers.
+    ExpertFetch(std::vector<std::filesystem::path> files, std::vector<FetchPiece> pieces,
+                std::vector<FetchLayer> layers, int slots, std::size_t slot_bytes, int threads);
     ~ExpertFetch();
     ExpertFetch(const ExpertFetch&)            = delete;
     ExpertFetch& operator=(const ExpertFetch&) = delete;
@@ -79,8 +90,11 @@ private:
     void lead();
     void work(int id);
     void read_one(int index);
+    // The artifact's bytes at `offset` into `destination`, across pieces (continuation parts).
+    void read_at(std::uint64_t offset, std::span<std::byte> destination);
 
     std::vector<FetchLayer> layers_;
+    std::vector<FetchPiece> pieces_;
     int slots_                    = 0;
     std::size_t slot_bytes_       = 0;
     int threads_                  = 1;

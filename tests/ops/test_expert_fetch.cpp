@@ -3,7 +3,8 @@
 // from the right place in the file. Two layers of different slot sizes: the copy kernel strides
 // the bounce by the call's slot (ops::moe_expert_slot_bytes), so a reader striding by the largest
 // layer's put a smaller layer's experts where the kernel did not read them (Qwen4 UD-Q4_K_M, its
-// banks in mixed formats: every file-resident start computed NaN).
+// banks in mixed formats: every file-resident start computed NaN). Reads cross continuation parts
+// (codex on #1586: an artifact may split an object between its files).
 #include "models/common/expert_fetch.h"
 #include "ops/host_moe/expert_fetch.h"
 
@@ -65,7 +66,13 @@ int main() {
         at += 512;
     }
     layers[2].slot = at + 512;
-    models::ExpertFetch fetch(path, layers, 8, layers[2].slot, 2);
+    // The artifact as two continuation parts split inside one read (layer 2, expert 1, plane 0):
+    // pieces map artifact offsets to (file, offset). Both "files" are the test file; part 2's
+    // offsets are past the split.
+    constexpr std::uint64_t kSplit = 1000300; // inside expert 1's plane 0 of layer 2
+    const std::vector<models::FetchPiece> pieces{{0, kSplit, 0, 0},
+                                                 {kSplit, kFile - kSplit, 1, kSplit}};
+    models::ExpertFetch fetch({path, path}, pieces, layers, 8, layers[2].slot, 2);
     auto* box       = fetch.box();
     auto check_call = [&](int layer, std::vector<int> experts) {
         box->layer = layer;

@@ -981,8 +981,11 @@ void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
                         std::optional<std::uint64_t> limit) {
     const std::uint64_t routed = model.routed_expert_bytes + model.mtp_routed_expert_bytes;
     if (routed == 0) { return; }
-    std::vector<std::uint64_t> layers;
-    for (const auto& group : model.expert_layers) {
+    // In layer order: the loader pins a numeric prefix (codex on #1586: kinds expanded put a
+    // mixed-format model's small layers first and underestimated the prefix it pins).
+    std::vector<std::uint64_t> layers = model.routed_layer_bytes;
+    for (const auto& group :
+         layers.empty() ? model.expert_layers : std::vector<PlanExpertLayers>{}) {
         for (std::uint32_t i = 0; i < group.layers; ++i) {
             layers.push_back(group.bytes / group.layers);
         }

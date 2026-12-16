@@ -403,6 +403,10 @@ struct PlanModelFacts {
     bool expert_prefill_assumed = false;
     // The trunk's routed layers by kind (empty: not read; the MTP layers' apart).
     std::vector<PlanExpertLayers> expert_layers;
+    // The trunk's routed layers' bytes in layer order (the binding pins a numeric prefix and
+    // leaves the rest in the file, #1574; expert_layers coalesces kinds out of order). Empty:
+    // not read, the kinds expanded stand in.
+    std::vector<std::uint64_t> routed_layer_bytes;
     // Where a whole GGUF's tensor data starts (its tensor table ends just before), 0: not a GGUF.
     std::uint64_t gguf_data_offset = 0;
     // A drafter's full-attention KV per token (DFlash's own layers), 0 when none or unknown: the

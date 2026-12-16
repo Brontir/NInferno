@@ -1046,6 +1046,23 @@ private:
         return l.kept_a8;
     }
     std::map<std::string, Layer> layers_;
+
+public:
+    // Each layer's routed bytes in layer order: by the first number in its key (a GGUF's block,
+    // an artifact's layer path), keys without one last.
+    [[nodiscard]] std::vector<std::uint64_t> ordered_bytes() const {
+        std::vector<std::pair<std::pair<std::uint64_t, std::string>, std::uint64_t>> keyed;
+        for (const auto& [key, layer] : layers_) {
+            const auto digit = key.find_first_of("0123456789");
+            std::uint64_t n  = std::numeric_limits<std::uint64_t>::max();
+            if (digit != std::string::npos) { n = std::stoull(key.substr(digit)); }
+            keyed.push_back({{n, key}, layer.bytes});
+        }
+        std::sort(keyed.begin(), keyed.end());
+        std::vector<std::uint64_t> out;
+        for (const auto& k : keyed) { out.push_back(k.second); }
+        return out;
+    }
 };
 
 // ---- config.json and the artifact's text config.
@@ -1653,7 +1670,10 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
         (!whole && (out.model.expert_prefill != runtime::ExpertPrefill::Unknown ||
                     out.model.expert_prefill_int8 != runtime::ExpertPrefill::Unknown));
     // A split part's table lists its own layers only.
-    if (whole) { out.model.expert_layers = expert_routes.layers(g.ffn_matrices != 2); }
+    if (whole) {
+        out.model.expert_layers      = expert_routes.layers(g.ffn_matrices != 2);
+        out.model.routed_layer_bytes = expert_routes.ordered_bytes();
+    }
     out.model.mtp_routed_expert_bytes = whole ? mtp_routed : 0;
     out.model.gguf_data_offset = head.data_offset;
     // A split part's table lists its own tensors only: the elements of the whole are not known.
@@ -2139,6 +2159,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     out.model.expert_prefill      = expert_routes.route();
     out.model.expert_prefill_int8 = expert_routes.route(true);
     out.model.expert_layers       = expert_routes.layers(artifact_geometry.ffn_matrices != 2);
+    out.model.routed_layer_bytes      = expert_routes.ordered_bytes();
     out.shape.input_table_bytes = input_table_bytes;
     out.model.weight_elements   = elements;
     // The source quantization the converter recorded (a GGUF file name's label), where the

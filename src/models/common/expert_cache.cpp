@@ -33,7 +33,6 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked,
                          const artifact::MaterializedArtifact* backing) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
-    std::filesystem::path remote_file;
     for (auto* w : layers) {
         const bool remote = backing != nullptr && backing->remote_place(w->gate_up.qdata) &&
                             backing->remote_place(w->down.qdata);
@@ -58,12 +57,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             l.at[q]   = at;
             if (remote && l.plane[q] != 0) {
                 const auto place = backing->remote_place(bases[q]);
-                if (!place || (!remote_file.empty() && place->path != remote_file)) {
-                    throw std::invalid_argument("expert cache: a file-resident bank outside "
-                                                "the artifact's one file of them");
+                if (!place) {
+                    throw std::invalid_argument("expert cache: a file-resident bank's plane "
+                                                "outside the artifact's remote range");
                 }
-                remote_file            = place->path;
-                l.fetch.offset[q]      = place->offset;
+                l.fetch.offset[q]      = *place;
                 l.fetch.plane_bytes[q] = l.plane[q];
                 l.fetch.at[q]          = at;
             }
@@ -210,8 +208,13 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     if (any_file) {
         std::vector<FetchLayer> fetch_layers;
         for (const auto& l : layers_) { fetch_layers.push_back(l.remote ? l.fetch : FetchLayer{}); }
-        fetch_       = std::make_unique<ExpertFetch>(remote_file, std::move(fetch_layers),
-                                                     static_cast<int>(staged), largest, 4);
+        std::vector<FetchPiece> pieces;
+        for (const auto& p : backing->remote_pieces()) {
+            pieces.push_back({p.offset, p.bytes, p.file, p.file_offset});
+        }
+        fetch_       = std::make_unique<ExpertFetch>(backing->remote_files(), std::move(pieces),
+                                                     std::move(fetch_layers), static_cast<int>(staged),
+                                                     largest, 4);
         fetch_state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(fetch_state_.p, 0, fetch_state_.bytes));
     }

@@ -233,15 +233,13 @@ MaterializedArtifact::RemoteRange::~RemoteRange() {
     if (base != nullptr) { release_address_range(base, bytes); }
 }
 
-std::optional<MaterializedArtifact::FilePlace>
-MaterializedArtifact::remote_place(const void* address) const {
+std::optional<std::uint64_t> MaterializedArtifact::remote_place(const void* address) const {
     const auto* p = static_cast<const std::byte*>(address);
-    for (const auto& r : remote_ranges_) {
-        if (p >= r->base && p < r->base + r->bytes) {
-            return FilePlace{r->path, static_cast<std::uint64_t>(p - r->base)};
-        }
+    if (!remote_range_ || p < remote_range_->base ||
+        p >= remote_range_->base + remote_range_->bytes) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    return static_cast<std::uint64_t>(p - remote_range_->base);
 }
 
 MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& plan,
@@ -349,31 +347,43 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
             WeightParent{geometry, static_cast<const std::byte*>(device_pointer), divisor};
     }
     out.stats_.mapped_object_count = plan.mapped_objects.size();
-    // Remote objects (#1574): a reserved address range the size of each file that holds one, an
-    // object's parent at its file offset past the range's base. Nothing is read or pinned.
-    for (const auto handle : plan.remote_objects) {
-        reader.validate_object(handle);
-        auto& storage = out.objects_.at(handle.index);
-        if (storage.device) { throw ArtifactError("duplicate remote placement"); }
-        const auto& geometry   = reader.geometry(handle);
-        const auto& descriptor = reader.directory().tensor(handle);
-        const auto segments    = reader.segments(descriptor.offset, geometry.bytes);
-        if (segments.size() != 1) {
-            throw ArtifactError(descriptor.id + ": a remote object must lie in one file");
+    // Remote objects (#1574): one reserved address range up to the last one's end, an object's
+    // parent at its artifact offset past the range's base, and where its bytes lie in the files
+    // (any continuation parts). Nothing is read or pinned.
+    if (!plan.remote_objects.empty()) {
+        std::uint64_t end = 0;
+        for (const auto handle : plan.remote_objects) {
+            reader.validate_object(handle);
+            const auto& geometry   = reader.geometry(handle);
+            const auto& descriptor = reader.directory().tensor(handle);
+            for (const auto& segment : reader.segments(descriptor.offset, geometry.bytes)) {
+                const auto path = reader.file_path(segment.file_index);
+                auto file = std::find(out.remote_files_.begin(), out.remote_files_.end(), path);
+                if (file == out.remote_files_.end()) {
+                    out.remote_files_.push_back(path);
+                    file = std::prev(out.remote_files_.end());
+                }
+                out.remote_pieces_.push_back(
+                    {descriptor.offset + segment.destination_offset, segment.bytes,
+                     static_cast<std::uint32_t>(file - out.remote_files_.begin()),
+                     segment.file_offset});
+            }
+            end = std::max(end, descriptor.offset + geometry.bytes);
         }
-        const auto path = reader.file_path(segments[0].file_index);
-        auto range      = std::find_if(out.remote_ranges_.begin(), out.remote_ranges_.end(),
-                                       [&](const auto& r) { return r->path == path; });
-        if (range == out.remote_ranges_.end()) {
-            auto r   = std::make_unique<MaterializedArtifact::RemoteRange>();
-            r->path  = path;
-            r->bytes = std::filesystem::file_size(path);
-            r->base  = static_cast<std::byte*>(reserve_address_range(r->bytes));
-            out.remote_ranges_.push_back(std::move(r));
-            range = std::prev(out.remote_ranges_.end());
+        std::sort(out.remote_pieces_.begin(), out.remote_pieces_.end(),
+                  [](const auto& a, const auto& b) { return a.offset < b.offset; });
+        out.remote_range_        = std::make_unique<MaterializedArtifact::RemoteRange>();
+        out.remote_range_->bytes = end;
+        out.remote_range_->base  = static_cast<std::byte*>(reserve_address_range(end));
+        for (const auto handle : plan.remote_objects) {
+            auto& storage = out.objects_.at(handle.index);
+            if (storage.device) { throw ArtifactError("duplicate remote placement"); }
+            const auto& geometry   = reader.geometry(handle);
+            const auto& descriptor = reader.directory().tensor(handle);
+            const auto divisor     = read_divisor(reader, handle, geometry, {}, out.stats_);
+            storage.device =
+                WeightParent{geometry, out.remote_range_->base + descriptor.offset, divisor};
         }
-        const auto divisor = read_divisor(reader, handle, geometry, {}, out.stats_);
-        storage.device = WeightParent{geometry, (*range)->base + segments[0].file_offset, divisor};
     }
     std::vector<CopyRange> ranges;
     for (const auto& placement : plan.device_objects) {

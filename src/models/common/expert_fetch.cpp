@@ -17,15 +17,25 @@
 namespace ninferno::models {
 
 struct ExpertFetch::File {
-    explicit File(std::filesystem::path path) : file(std::move(path)) {}
+    explicit File(const std::vector<std::filesystem::path>& paths) {
+        files.reserve(paths.size());
+        for (const auto& p : paths) { files.emplace_back(p); }
+    }
 
-    artifact::InputFile file;
+    std::vector<artifact::InputFile> files;
 };
 
-ExpertFetch::ExpertFetch(std::filesystem::path file, std::vector<FetchLayer> layers, int slots,
-                         std::size_t slot_bytes, int threads)
-    : layers_(std::move(layers)), slots_(slots), slot_bytes_(slot_bytes),
-      threads_(std::max(1, threads)), file_(std::make_unique<File>(std::move(file))) {
+ExpertFetch::ExpertFetch(std::vector<std::filesystem::path> files, std::vector<FetchPiece> pieces,
+                         std::vector<FetchLayer> layers, int slots, std::size_t slot_bytes,
+                         int threads)
+    : layers_(std::move(layers)), pieces_(std::move(pieces)), slots_(slots),
+      slot_bytes_(slot_bytes), threads_(std::max(1, threads)),
+      file_(std::make_unique<File>(files)) {
+    for (const auto& p : pieces_) {
+        if (p.file >= file_->files.size()) {
+            throw std::invalid_argument("expert fetch: a piece names no file");
+        }
+    }
     if (slots_ <= 0 || slots_ > ops::host_moe::kMaxFetches || slot_bytes_ == 0) {
         throw std::invalid_argument("expert fetch: " + std::to_string(slots_) +
                                     " bounce slots of " + std::to_string(slot_bytes_) + " bytes");
@@ -89,12 +99,35 @@ void ExpertFetch::read_one(int index) {
     for (int q = 0; q < 6; ++q) {
         if (l.plane_bytes[q] == 0) { continue; }
         auto* dst = reinterpret_cast<std::byte*>(slot + l.at[q]);
-        file_->file.read_exact(l.offset[q] + static_cast<std::uint64_t>(e) * l.plane_bytes[q],
-                               std::span<std::byte>(dst, l.plane_bytes[q]));
+        read_at(l.offset[q] + static_cast<std::uint64_t>(e) * l.plane_bytes[q],
+                std::span<std::byte>(dst, l.plane_bytes[q]));
         bytes += l.plane_bytes[q];
     }
     experts_.fetch_add(1);
     bytes_.fetch_add(bytes);
+}
+
+void ExpertFetch::read_at(std::uint64_t offset, std::span<std::byte> destination) {
+    while (!destination.empty()) {
+        // The last piece starting at or before `offset`.
+        auto it =
+            std::upper_bound(pieces_.begin(), pieces_.end(), offset,
+                             [](std::uint64_t o, const FetchPiece& p) { return o < p.offset; });
+        if (it == pieces_.begin()) {
+            throw std::runtime_error("expert fetch: offset before the pieces");
+        }
+        --it;
+        if (offset >= it->offset + it->bytes) {
+            throw std::runtime_error("expert fetch: offset " + std::to_string(offset) +
+                                     " in no piece");
+        }
+        const std::uint64_t in   = offset - it->offset;
+        const std::uint64_t take = std::min<std::uint64_t>(it->bytes - in, destination.size());
+        file_->files[it->file].read_exact(it->file_offset + in,
+                                          destination.first(static_cast<std::size_t>(take)));
+        destination = destination.subspan(static_cast<std::size_t>(take));
+        offset += take;
+    }
 }
 
 void ExpertFetch::work(int) {
