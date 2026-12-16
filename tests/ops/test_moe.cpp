@@ -2084,7 +2084,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
         std::vector<int> init_slot(experts, -1), init_expert(slots, -1);
         DeviceBuffer slot_of(experts * sizeof(int)), expert_of(slots * sizeof(int)),
             ref(static_cast<std::size_t>(slots)), hand(sizeof(int)),
-            stats(4 * sizeof(unsigned long long));
+            stats(8 * sizeof(unsigned long long)); // admitting calls, then wider ones
         slot_of.copy_from_host(init_slot.data(), slot_of.bytes);
         expert_of.copy_from_host(init_expert.data(), expert_of.bytes);
         check(cudaMemset(ref.p, 0, ref.bytes), "ref");
@@ -2201,7 +2201,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
             (void)cudaStreamDestroy(pre.stream);
         }
         // The narrowest call twice more: the second copies nothing (its experts were admitted).
-        std::vector<unsigned long long> before(4), after(4);
+        std::vector<unsigned long long> before(8), after(8);
         {
             const ops::ScopedPrefillRoutes profile(false);
             const Call one{widths.front(), false};
@@ -2216,8 +2216,15 @@ int check_relocation(const Case& base, std::uint32_t seed,
                       << " experts (want 0 of " << after[1] - before[1] << ")\n";
             ++failures;
         }
+        // An admitting call counts in words 0-3, never in a wider call's 4-7.
+        if (after[0] != before[0] + 1 || after[4] != before[4] || after[5] != before[5]) {
+            std::cerr << c.label << " clock cache: a narrow call counted as "
+                      << after[0] - before[0] << " admitting and " << after[4] - before[4]
+                      << " wider calls (want 1, 0)\n";
+            ++failures;
+        }
         std::vector<int> got_slot(experts), got_expert(slots);
-        std::vector<unsigned long long> got_stats(4);
+        std::vector<unsigned long long> got_stats(8);
         check(cudaMemcpy(got_slot.data(), slot_of.p, slot_of.bytes, cudaMemcpyDeviceToHost),
               "slot_of");
         check(cudaMemcpy(got_expert.data(), expert_of.p, expert_of.bytes, cudaMemcpyDeviceToHost),
