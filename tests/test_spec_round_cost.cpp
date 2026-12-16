@@ -2197,17 +2197,19 @@ int main() {
         const auto profile_of = [] {
             Profile p;
             const auto add = [&](const std::string& label, double e, double r) {
-                Measurement m;
-                if (!label.empty()) { m.config = SpecConfig::parse(label); }
-                m.family        = "chat";
-                m.tokens        = 10000;
-                m.rounds        = label.empty() ? 0 : std::int64_t(10000 / e);
-                m.accepted      = label.empty() ? 0 : m.tokens - m.rounds;
-                m.drafted       = label.empty() ? 0 : m.rounds * m.config.k;
-                m.seconds       = (label.empty() ? 10000 : double(m.rounds) * r) * 3.7e-3;
-                m.graph_kernels = label.empty() ? 900 * 10000 : 0;
-                m.graph_rounds  = label.empty() ? 10000 : 0;
-                p.measurements.push_back(m);
+                for (const char* family : {"math", "code", "prose", "thinking"}) {
+                    Measurement m;
+                    if (!label.empty()) { m.config = SpecConfig::parse(label); }
+                    m.family        = family;
+                    m.tokens        = 10000;
+                    m.rounds        = label.empty() ? 0 : std::int64_t(10000 / e);
+                    m.accepted      = label.empty() ? 0 : m.tokens - m.rounds;
+                    m.drafted       = label.empty() ? 0 : m.rounds * m.config.k;
+                    m.seconds       = (label.empty() ? 10000 : double(m.rounds) * r) * 3.7e-3;
+                    m.graph_kernels = label.empty() ? 900 * 10000 : 0;
+                    m.graph_rounds  = label.empty() ? 10000 : 0;
+                    p.measurements.push_back(m);
+                }
             };
             add("", 1, 1);
             add("mtp:1", 1.75, 1.15);
@@ -2235,11 +2237,19 @@ int main() {
             joint.plain_step_scale = {{2, 1.2}, {4, 1.5}};
             const auto before      = joint.joint_scale;
             (void)price_expert_offload(joint, facts, card, price);
-            const auto drop = [&](const char* label) {
-                return joint.joint_scale.at(label).at(4) / before.at(label).at(4);
+            // A depth's gain at C streams: its one-request gain (tokens a round over R_1) times
+            // R_1 / R_C, as load_over weighs it.
+            const auto gain4 = [&](const char* label) {
+                const auto m =
+                    std::find_if(joint.measurements.begin(), joint.measurements.end(),
+                                 [&](const Measurement& x) { return x.config.label() == label; });
+                return m->tokens_per_round() / joint.round_price_one.at(label) *
+                       joint.joint_scale.at(label).at(4);
             };
-            expect(joint.joint_scale != before && drop("mtp:3") < drop("mtp:1"),
-                   "the misses of C requests price the joint scale, the deeper round's lower");
+            expect(joint.joint_scale != before && gain4("mtp:3") < gain4("mtp:1") &&
+                       gain4("mtp:1") < 1.0,
+                   "the misses of four requests price the joint verify: d1 over d3, under plain "
+                   "decode at this cache");
         }
         Profile big = profile_of();
         (void)price_expert_offload(big, facts, card, OffloadPrice{0.9, 25e9});
