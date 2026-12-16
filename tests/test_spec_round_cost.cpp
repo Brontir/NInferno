@@ -2165,14 +2165,16 @@ int main() {
     // step of 900 kernels. Depths 1-3 measured as a near-full cache runs them (d3 best).
     {
         using namespace ninferno::spec;
-        expect(std::abs(offload_miss_share(0.416) - 0.36 * std::pow(0.584, 2.89)) < 1e-12 &&
+        expect(std::abs(offload_miss_share(0.416) - 0.317 * std::pow(0.584, 2.53)) < 1e-12 &&
                    offload_miss_share(1.0) == 0 &&
-                   std::abs(offload_miss_share(-1) - 0.36) < 1e-12 &&
+                   std::abs(offload_miss_share(-1) - 0.317) < 1e-12 &&
                    offload_miss_share(0.0, 1e6) == 1.0,
-               "offload miss share: 0.36 (1 - c)^2.89 over a clamped fraction, at most 1");
+               "offload miss share: 0.317 (1 - c)^2.53 over a clamped fraction, at most 1");
         expect(std::abs(offload_miss_share(0.416, 4) / offload_miss_share(0.416) -
-                        std::pow(4.0, 0.52)) < 1e-12,
-               "a call reading more experts misses a larger share of them (spread^0.52)");
+                        std::pow(4.0, 0.515)) < 1e-12 &&
+                   std::abs(offload_miss_share(0.416, 1, 1.0 / 16) / offload_miss_share(0.416) -
+                            std::pow(2.0, 0.449)) < 1e-12,
+               "a call reading more experts, or a model routing to more of them, misses more");
         const PassFacts routed{0, 0, 1e9, 1e9, 256, 8, {}};
         expect(std::abs(offload_call_spread(routed, 1, 1) - 1) < 1e-12 &&
                    std::abs(offload_call_spread(routed, 2, 1) -

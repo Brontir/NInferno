@@ -18,10 +18,11 @@ double offload_call_spread(const PassFacts& pass, double rows, std::int32_t stre
     return (1 - std::pow(1 - u, n)) / u;
 }
 
-double offload_miss_share(double cache_fraction, double spread) noexcept {
+double offload_miss_share(double cache_fraction, double spread, double routed) noexcept {
     const double c = std::clamp(cache_fraction, 0.0, 1.0);
     if (c >= 1) { return 0; }
-    return std::min(1.0, 0.36 * std::pow(1 - c, 2.89) * std::pow(std::max(1.0, spread), 0.52));
+    return std::min(1.0, 0.317 * std::pow(1 - c, 2.53) * std::pow(std::max(1.0, spread), 0.515) *
+                             std::pow(std::max(1e-6, 32 * routed), 0.449));
 }
 
 namespace {
@@ -32,7 +33,8 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
                           double cache_fraction) {
     const double spread = offload_call_spread(pass, rows, streams);
     return pass.expert_bytes / double(pass.experts) * double(pass.experts_used) * spread *
-           offload_miss_share(cache_fraction, spread);
+           offload_miss_share(cache_fraction, spread,
+                              double(pass.experts_used) / double(pass.experts));
 }
 
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
