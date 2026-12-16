@@ -265,6 +265,13 @@ struct SelectOptions {
     // The draft head rows the target's artifact reads by mode (spec/proposal_rows.h), round cost's
     // on the card it runs on (round_cost_estimate); absent: the lab artifact's (the pair's own).
     std::optional<ProposalRows> proposal_rows;
+    // By configuration label: its gain's mean scale over the served stream counts (1 to 8: R_1 /
+    // R_C priced with the expert offload's misses, 1 at one request), which a candidate's speed
+    // is weighed at (price_expert_offload, #1570). Under offload a depth's gain can rise with the
+    // requests (the misses of C requests overlap): judged at one request alone, a profile turned
+    // plain whose depth wins at every C past 1, and plain at one request kept every C plain.
+    // A choice's speed stays its one-request one. Empty: one request.
+    std::map<std::string, double> load_mean;
 };
 
 // Fills overall, non_thinking and thinking, and every drafter's status (drafters are

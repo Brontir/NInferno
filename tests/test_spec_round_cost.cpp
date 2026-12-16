@@ -26,6 +26,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace sp = ninferno::spec;
@@ -2275,6 +2276,36 @@ int main() {
                        std::abs(g2 - 1.010) < 0.01 && std::abs(g3 - 0.965) < 0.01,
                    "the misses of four requests price the joint verify as the mirror does: got " +
                        std::to_string(g1) + " " + std::to_string(g2) + " " + std::to_string(g3));
+        }
+        // A depth weighed over the served requests (SelectOptions::load_mean, #1570): mtp:2 gains
+        // 1.016 at one request, under the 3 % plain decode needs, and 1.2x that on average over
+        // one to eight requests: chosen, at its one-request speed.
+        {
+            Profile q;
+            for (const auto& [label, e, r] :
+                 {std::tuple<const char*, double, double>{"", 1, 1}, {"mtp:2", 1.30, 1.28}}) {
+                for (const char* family : {"math", "code", "prose", "thinking"}) {
+                    Measurement m;
+                    if (*label != 0) { m.config = SpecConfig::parse(label); }
+                    m.family   = family;
+                    m.tokens   = 10000;
+                    m.rounds   = *label == 0 ? 0 : std::int64_t(10000 / e);
+                    m.accepted = *label == 0 ? 0 : m.tokens - m.rounds;
+                    m.drafted  = *label == 0 ? 0 : m.rounds * m.config.k;
+                    m.seconds  = (*label == 0 ? 10000 : double(m.rounds) * r) * 3.7e-3;
+                    q.measurements.push_back(m);
+                }
+            }
+            select(q);
+            const bool plain_alone = !q.overall.config.enabled();
+            SelectOptions o;
+            o.load_mean["mtp:2"] = 1.2;
+            select(q, o);
+            expect(plain_alone && q.overall.config.label() == "mtp:2" &&
+                       std::abs(q.overall.speedup() - 1.30 / 1.28) < 0.01,
+                   "a depth that wins over the served requests is chosen at its one-request "
+                   "speed; got " +
+                       q.overall.config.label() + " " + std::to_string(q.overall.speedup()));
         }
         // A lab pair's seconds are its lab board's: a miss on a slower card counts as the lab's
         // plain pass over this card's (RTX 5090's pair served on an RTX 3090).

@@ -159,9 +159,24 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         }
         one->second = r1;
     }
+    // Each depth weighed at its gain's mean over one to eight requests (SelectOptions::load_mean):
+    // under offload a deeper verify's misses grow slower with the requests than a plain step's
+    // (they overlap), so a depth that loses at one request can win from two on.
+    SelectOptions served = options;
+    for (const auto& [label, by_streams] : p.joint_scale) {
+        double sum = 1;
+        int n      = 1;
+        for (const auto& [streams, scale] : by_streams) {
+            if (streams >= 2 && streams <= 8 && scale > 0) {
+                sum += scale;
+                ++n;
+            }
+        }
+        served.load_mean[label] = sum / n;
+    }
     p.served.reset();
     p.portable.reset();
-    select(p, options);
+    select(p, served);
     return true;
 }
 
