@@ -1737,3 +1737,28 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** One bank, on under `--expert-offload` (no option). Open: the second bank where the
   cache has room for it (a fixed cache, or one already holding every expert), and layer-major
   prefill (one staging a layer a prompt).
+
+### AH. The stage plans' block scan by warp shuffles (#1572, PR #1582)
+- **Regime.** `stage_plan_kernel` (every MoE call under `--expert-offload`) and `prestage_plan_kernel`
+  (prefill-width calls, AG): one CTA of 256 threads, which counts each thread's distinct experts and
+  lays them out by a block-wide inclusive scan. Not in the gap map (the offload is not in its exam).
+- **Law.** The plan is latency-bound: a few global reads and, between its phases, block barriers.
+  nsys, RTX 5090, Qwen4-35B-A3B UD-Q4_K_M, `--expert-offload auto` (99.3 % held), C4: 6.0 us a
+  call, 2.6 % of kernel time. The scan was a shared-memory doubling scan (8 steps, two barriers
+  each: 16 of the plan's ~22). A barrier of a 256-thread CTA with its shared-memory step costs
+  ~80-100 ns on these cards, so the scan is ~1.3-1.6 us of the 6.0.
+- **Variant.** One `block_inclusive_scan`: an inclusive `__shfl_up_sync` scan within each warp, the
+  eight warps' totals scanned by the first warp, two barriers. The same sums, so the same plans.
+- **Prediction (frozen here, before the measurement).** The plan kernel 6.0 -> 4.6-5.0 us a call
+  (-1.0 to -1.4 us); the round: -0.4..-0.6 % of kernel time at C4 near full, inside tok/s noise.
+- **Acceptance.** Exact: `ninferno_moe_test` (relocation, staged, CLOCK and prestage cases, bytes
+  equal to the banks') on sm_70/75/86/89/120a. The plan kernel's mean time a call (nsys, the same
+  arm, base and branch built from the same base commit) at least 0.8 us lower; tok/s not below the
+  base past its spread.
+- **Measured** (nsys ABAB, RTX 5090, the arm above, 20 short chats, ~61500 plan calls each):
+  base 6.50 / 6.51 us a call, shuffle scan 6.41 / 6.41 us: -0.10 us (-1.4 %). The prediction is
+  refuted: the doubling scan's barriers were not ~1.3 us of the plan, so its time lies in its
+  global reads (the routing, the tables, the ref bits) and the launch, not its block syncs.
+  `ninferno_moe_test` passed on sm_70/75/86/89/120a.
+- **Decision.** Kept as a refactor only, no speed claim: one scan for both plans (22 lines fewer),
+  the plans unchanged, not slower. #1572's plan cost is to be found by profiling its reads.

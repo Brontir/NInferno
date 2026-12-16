@@ -42,6 +42,32 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
                : a.tables[q / 3][(q % 3) * a.experts + e];
 }
 
+// The inclusive sum of `x` over a kStageThreads block: within each warp by shuffles, then the
+// warps' totals by the first warp; two barriers (a shared-memory doubling scan took sixteen, on
+// every MoE call of an offloaded model: #1572). Every thread of the block calls it.
+__device__ int block_inclusive_scan(int x, int* s_warp) {
+    constexpr unsigned kAll = 0xFFFFFFFFU;
+    constexpr int kWarps    = kStageThreads / 32;
+    const int lane          = static_cast<int>(threadIdx.x) & 31;
+    const int warp          = static_cast<int>(threadIdx.x) >> 5;
+    for (int o = 1; o < 32; o <<= 1) {
+        const int y = __shfl_up_sync(kAll, x, o);
+        if (lane >= o) x += y;
+    }
+    if (lane == 31) s_warp[warp] = x;
+    __syncthreads();
+    if (warp == 0) {
+        int w = lane < kWarps ? s_warp[lane] : 0;
+        for (int o = 1; o < kWarps; o <<= 1) {
+            const int y = __shfl_up_sync(kAll, w, o);
+            if (lane >= o) w += y;
+        }
+        if (lane < kWarps) s_warp[lane] = w;
+    }
+    __syncthreads();
+    return x + (warp > 0 ? s_warp[warp - 1] : 0);
+}
+
 // One CTA: which routed experts are held, copied (into the device cache's slot or a staging
 // slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
 // and the copy plan.
@@ -54,7 +80,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     __shared__ int order[kStageMaxExperts];   // the misses, most assignments first
     __shared__ int s_cnt[kStageMaxExperts];   // expert -> its assignments in this call
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
-    __shared__ int s_scan[kStageThreads];
+    __shared__ int s_warp[kStageThreads / 32];
     __shared__ int s_count, s_cpu_entries, s_missed, s_cpu, s_prestaged;
     // A programmatic dependent (launch_stage): the copy kernel may be scheduled now; this call's
     // routing (a.ids) is read only after the producer's grid has finished.
@@ -79,16 +105,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     const int first = tid * per, last = min(first + per, a.experts);
     int mine = 0;
     for (int e = first; e < last; ++e) mine += s_cnt[e] > 0 ? 1 : 0;
-    s_scan[tid] = mine;
-    __syncthreads();
-    for (int step = 1; step < kStageThreads; step <<= 1) {
-        const int add = tid >= step ? s_scan[tid - step] : 0;
-        __syncthreads();
-        s_scan[tid] += add;
-        __syncthreads();
-    }
+    const int scan = block_inclusive_scan(mine, s_warp);
     {
-        int j = s_scan[tid] - mine;
+        int j = scan - mine;
         for (int e = first; e < last; ++e) {
             if (s_cnt[e] == 0) continue;
             s_expert[j] = e;
@@ -97,7 +116,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             ++j;
         }
     }
-    if (tid == kStageThreads - 1) s_count = s_scan[tid];
+    if (tid == kStageThreads - 1) s_count = scan;
     __syncthreads();
     {
         const int n = s_count;
@@ -272,7 +291,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
 // slot of the bank (as many as it has) and a copy in the plan; slot_of maps each expert to its
 // slot or -1. Reads the tables only: the cache and its tables stay as they are.
 __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs a, int* slot_of) {
-    __shared__ int s_scan[kStageThreads];
+    __shared__ int s_warp[kStageThreads / 32];
     const int tid   = static_cast<int>(threadIdx.x);
     auto* plan      = static_cast<StagePlan*>(a.plan);
     const int per   = (a.experts + kStageThreads - 1) / kStageThreads;
@@ -283,15 +302,8 @@ __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs 
     };
     int mine = 0;
     for (int e = first; e < last; ++e) mine += missed(e) ? 1 : 0;
-    s_scan[tid] = mine;
-    __syncthreads();
-    for (int step = 1; step < kStageThreads; step <<= 1) {
-        const int add = tid >= step ? s_scan[tid - step] : 0;
-        __syncthreads();
-        s_scan[tid] += add;
-        __syncthreads();
-    }
-    int k = s_scan[tid] - mine;
+    const int scan = block_inclusive_scan(mine, s_warp);
+    int k          = scan - mine;
     for (int e = first; e < last; ++e) {
         if (!missed(e) || k >= a.staging_slots) {
             slot_of[e] = -1;
@@ -303,7 +315,7 @@ __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs 
         plan->dst[k] = dst;
         slot_of[e]   = k++;
     }
-    if (tid == kStageThreads - 1) plan->count = min(s_scan[tid], a.staging_slots);
+    if (tid == kStageThreads - 1) plan->count = min(scan, a.staging_slots);
 }
 
 // The plan's copies, 16 bytes a thread over the whole grid.
