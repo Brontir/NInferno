@@ -7,6 +7,7 @@
 #include "product/speculative_options.h"
 #include "core/device_class.h"
 #include "spec/gpu_identity.h"
+#include "spec/offload_price.h"
 #include "spec/pairs.h"
 #include "serve/request_validation.h"
 #include "serve/translate.h"
