@@ -125,6 +125,7 @@ namespace pr     = ninferno::product;
 namespace m      = ninferno::models;
 namespace detail = ninferno::models::qwen3_5::detail;
 using ninferno::EngineOptions;
+using ninferno::ExpertOffload;
 using ninferno::HostTablePlacement;
 using ninferno::KvCacheStorage;
 using ninferno::RecurrentStateStorage;
