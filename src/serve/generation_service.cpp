@@ -501,7 +501,11 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     price.cache_fraction     = std::min(1.0, double(std::uint64_t{mib} << 20) / routed);
     price.link_bytes_per_s   = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
     spec::Profile& profile   = subject.resolved->profile;
-    const std::string before = profile.overall.config.label();
+    const auto choices       = [&] {
+        return profile.overall.config.label() + ", thinking " + profile.thinking.config.label() +
+               ", answer " + profile.non_thinking.config.label();
+    };
+    const std::string before = choices();
     spec::SelectOptions select_options;
     select_options.portable_within = 0;
     select_options.served          = subject.support;
@@ -512,14 +516,19 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     }
     // A table derived from the facts is derived again for the new choices (as subject_of_mode).
     if (profile.load_basis == "facts") { profile.load = spec::facts_load(profile); }
-    char note[256];
+    std::string bounds;
+    for (const auto& b : profile.load) {
+        bounds +=
+            (bounds.empty() ? "" : ",") + std::to_string(b.lanes) + ":" + std::to_string(b.depth);
+    }
+    char note[512];
     std::snprintf(
         note, sizeof note,
         "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts, "
-        "%.0f %% of a call's experts missed): %s -> %s",
+        "%.0f %% of a call's experts missed): %s -> %s; load bounds %s",
         price.link_bytes_per_s / 1e9, 100 * price.cache_fraction,
-        100 * spec::offload_miss_share(price.cache_fraction), before.c_str(),
-        profile.overall.config.label().c_str());
+        100 * spec::offload_miss_share(price.cache_fraction), before.c_str(), choices().c_str(),
+        bounds.empty() ? "none" : bounds.c_str());
     subject.resolved->notes.push_back(note);
     std::fprintf(stderr, "speculation | %s\n", note);
 }
