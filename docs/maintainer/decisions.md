@@ -4434,6 +4434,7 @@ The prompt's attention is left out: it grows with the prompt, not with the chunk
 | RTX 4070 Ti SUPER, Gemma 4 IQ3_XXS, 2 GiB | 71 / 64 / 68 / 80 | - | 71 / 64 / 68 / 79 | - | -0 / +0 / -0 / -1 |
 | RTX 3090, Qwen4 Q4_K_M, 4 GiB | 86 / 80 / 72 / 73 | 89 / 94 / 91 / 82 | 88 / 80 / 75 / 76 | -1 / -15 / -18 / -8 | +2 / -0 / +4 / +3 |
 | RTX 3090, Qwen4 IQ3_XXS, 4 GiB | 139 / 137 / 136 / 131 | 146 / 153 / 161 / 155 | 139 / 138 / 135 / 130 | -5 / -10 / -16 / -16 | -0 / +1 / -1 / -0 |
+| RTX 3090, Qwen4 IQ3_XXS, 3 GiB | 115 / 110 / 104 / 102 | 122 / 125 / 124 / 117 | 116 / 108 / 107 / 102 | -5 / -13 / -14 / -13 | +0 / -1 / +3 / +0 |
 | RTX 3090, Gemma 4 Q4_K_XL, 3 GiB | 69 / 59 / 56 / 63 | 71 / 60 / 57 / 64 | 68 / 57 / 56 / 65 | -3 / -5 / -2 / +2 | -0 / -3 / +0 / +4 |
 | RTX 3060, Qwen4 Q4_K_M, 5 GiB | 71 / 68 / 72 / 72 | 75 / 77 / 84 / 85 | 72 / 71 / 74 / 70 | -3 / -8 / -12 / -18 | +2 / +4 / +2 / -4 |
 | RTX 3060, Qwen4 IQ3_XXS, 3 GiB | 82 / 81 / 87 / 89 | 83 / 89 / 97 / 97 | 81 / 82 / 87 / 92 | -2 / -8 / -11 / -6 | -1 / +1 / +0 / +3 |
@@ -4441,7 +4442,7 @@ The prompt's attention is left out: it grows with the prompt, not with the chunk
 | Quadro GV100, Qwen4 IQ3_XXS, 8 GiB | 94 / 126 / 152 / 157 | 100 / 128 / 157 / 162 | 95 / 128 / 152 / 156 | -6 / +1 / -3 / -4 | +0 / +1 / +0 / -0 |
 | Quadro GV100, Gemma 4 Q4_K_XL, 4 GiB | 53 / 42 / 39 / 52 | 53 / 48 / 42 / 49 | 53 / 42 / 39 / 52 | -0 / -12 / -5 / +7 | -0 / -1 / +1 / +0 |
 
-Law vs best: 88 cells, mean -3.0 %, worst -18 %. Law vs base: 96 cells, mean +6.2 %, worst -5 %.
+Law vs best: 92 cells, mean -3.3 %, worst -18 %. Law vs base: 100 cells, mean +5.9 %, worst -5 %.
 
 The served protocol is the same everywhere: one server per arm, C = 1, 2, 4, 8 in turn, short chats. Base is master c84f5f944 with no price. Law is this rule at 86c65a7ef, with the link's rate from its facts; an earlier run with a start-time read probe gave the same rows within 3 % except the RTX 4090's 4 GiB cell (C 2-4, its host's gap above). The branch head was checked against the measured patch on the RTX 5070 Ti and 2080 Ti. The cells with no best ran no fixed depths.
 
@@ -4453,6 +4454,8 @@ The served protocol is the same everywhere: one server per arm, C = 1, 2, 4, 8 i
 
   - a deep call's copy is not dearer per miss on Ampere as such: nsys at C 2 (plain against mtp:2, stage_copy per call over misses per call) gives 1.00 on the RTX 3060, 1.02 on the RTX 4090, 0.97 and 1.05 on the RTX 5070 Ti and 5090, but 1.20 on the RTX 3090, one card.
 
-  What is left on the RTX 3060 is unexplained; on the RTX 3090 a deep verify's misses cost about 20 % more than the price says (priced scale 0.88 at C 2, measured 0.78).
+  - the largest Ampere gaps are a section's acceptance, not the miss price. At a 3 GiB cache (RTX 3090 and 3060, UD-IQ3_XXS), the price moves the overall and answer sections to plain and keeps thinking at mtp:3, because the profile's thinking section accepts 0.76 at mtp:2 against 0.60 for answers. On the exam's chats the two accept alike (server log, token-weighted: thinking 63.8 %, answer 64.9 % at mtp:2). With `--no-thinking` the rule serves plain, equal to plain within 3 % on both cards, and the thinking requests lose 12-16 % at C 2-8, as master does (#1570, #1557).
+
+  What is left is the section acceptance of the profile's text against the served text, a profile question (#1557), and the RTX 3090's dearer deep-call misses (priced scale 0.88 at C 2, measured 0.78).
 - **Turing.** There is no round-cost row, so the offload is not priced and the load table is 2:0 (RTX 2080 Ti, Gemma 4: -14..-18 % at C 4-8, #1331), whatever this rule says. That stand's host link is degraded (2.7-3.8 GB/s), so it is left out of the fit.
 - **Quadro GV100.** It serves about four lanes at once, so its C 8 cells are C 4 plus a queue.
