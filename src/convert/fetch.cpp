@@ -1749,11 +1749,18 @@ std::string cached_commit(const fs::path& repo_dir, const std::string& repo,
 
 // The GGUF file of `files` to convert: the first part of a split model; none: `snapshot`.
 fs::path model_of(const fs::path& snapshot, const std::vector<RemoteFile>& files) {
+    // The model's own file before the files fetched with it (an MTP sidecar, #1588: "MTP/mtp-..."
+    // sorts before "Qwen3.8-..." and "UD-IQ3_XXS/..."); an auxiliary file only where it is the one
+    // asked for (a --quant naming a sidecar).
     fs::path model = snapshot;
+    bool auxiliary = true;
     for (const auto& file : files) {
-        if (ascii_lower(file.path).ends_with(".gguf")) {
-            const auto candidate = snapshot / file.path;
-            if (model == snapshot || candidate < model) { model = candidate; }
+        if (!ascii_lower(file.path).ends_with(".gguf")) { continue; }
+        const auto candidate = snapshot / file.path;
+        const bool aux       = gguf_auxiliary_file(file.path);
+        if (model == snapshot || (auxiliary && !aux) || (aux == auxiliary && candidate < model)) {
+            model     = candidate;
+            auxiliary = aux;
         }
     }
     return model;
