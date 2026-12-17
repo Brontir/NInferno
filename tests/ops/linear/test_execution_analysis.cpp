@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -105,10 +106,60 @@ void work() {
           "partial terms never become a complete result");
     check(!a::launch_roofline(d, {}).ideal_ns, "no work is not a forecast");
 }
+
+void residency() {
+    const auto d = board(0x2782); // 60 SMs, 1536 threads per SM
+    const KernelShape light{.registers = 32, .threads = 128};
+    a::LaunchWork w{.fp32_fma = 610000, .ctas = 61};
+    const auto unchecked = a::launch_roofline(d, w);
+    check(unchecked.geometry.status == a::ResourceStatus::NotRequested &&
+              unchecked.geometry.sm_rounds == 2 && !unchecked.geometry.waves,
+          "grid balance alone does not establish residency");
+    w.resources        = light;
+    const auto checked = a::launch_roofline(d, w);
+    const auto& g      = checked.geometry;
+    check(g.status == a::ResourceStatus::Fits && g.resident_ctas_per_sm == 12 && g.sm_rounds == 2 &&
+              g.last_round_ctas == 1 && g.wave_capacity == 720 && g.waves == 1 &&
+              g.last_wave_ctas == 61,
+          "one resident wave can include more than one CTA per SM");
+    check(checked.ideal_ns && checked.ideal_ns == unchecked.ideal_ns,
+          "extra resident CTAs do not multiply peak throughput");
+    w.ctas          = 720;
+    const auto full = a::launch_roofline(d, w).geometry;
+    check(full.waves == 1 && full.last_wave_ctas == 720 && full.last_round_ctas == 60,
+          "a full final wave is not empty");
+    ++w.ctas;
+    const auto tail = a::launch_roofline(d, w).geometry;
+    check(tail.waves == 2 && tail.last_wave_ctas == 1, "resident wave transition");
+    w.ctas         = std::numeric_limits<std::uint64_t>::max();
+    const auto big = a::launch_roofline(d, w).geometry;
+    check(big.waves == w.ctas / 720 + 1 && big.last_wave_ctas == w.ctas % 720,
+          "large grid does not overflow ceiling division");
+    w.ctas                            = 61;
+    w.resources->dynamic_shared_bytes = 64 * 1024;
+    const auto over                   = a::launch_roofline(d, w);
+    check(over.geometry.status == a::ResourceStatus::ExceedsLimits && over.fp32_ns &&
+              !over.ideal_ns && over.limiting_term.empty() && over.missing_rates.empty(),
+          "resource violation leaves a throughput term, no launch estimate");
+    w.resources->dynamic_shared_opt_in = true;
+    const auto opt_in                  = a::launch_roofline(d, w);
+    check(opt_in.geometry.resident_ctas_per_sm == 1 && opt_in.geometry.waves == 2 &&
+              opt_in.ideal_ns == checked.ideal_ns,
+          "opt-in changes residency without inventing a speed penalty");
+
+    const auto future  = board_class({.major = 99, .sms = 60});
+    const auto unknown = a::launch_roofline(future, w);
+    check(unknown.geometry.status == a::ResourceStatus::Unknown &&
+              unknown.geometry.reason == "unlisted_architecture" &&
+              unknown.geometry.sm_rounds == 2 && !unknown.geometry.wave_capacity &&
+              !unknown.ideal_ns && unknown.missing_rates.size() == 1,
+          "unlisted architectures have no inferred resource limits or arithmetic rates");
+}
 } // namespace
 
 int main() {
     compare();
     work();
+    residency();
     return failures == 0 ? 0 : 1;
 }

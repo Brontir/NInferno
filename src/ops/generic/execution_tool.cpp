@@ -6,6 +6,8 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <climits>
 #include <cstdint>
 #include <initializer_list>
 #include <iostream>
@@ -14,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace ninferno::tools {
 namespace {
@@ -72,20 +75,63 @@ DeviceClass device_of(const Json& row) {
 
 Json optional_number(std::optional<double> x) { return x ? Json(*x) : Json(nullptr); }
 
+std::optional<KernelShape> resources(const Json& row) {
+    if (!row.contains("resources")) return std::nullopt;
+    const auto& spec = row.at("resources");
+    fields(spec, {"threads", "registers", "static_shared_bytes", "dynamic_shared_bytes",
+                  "dynamic_shared_opt_in"});
+    KernelShape shape;
+    shape.threads               = integer(spec, "threads", std::numeric_limits<int>::max());
+    shape.registers             = integer(spec, "registers", std::numeric_limits<int>::max());
+    shape.static_shared_bytes   = number(spec, "static_shared_bytes", SIZE_MAX, 0);
+    shape.dynamic_shared_bytes  = number(spec, "dynamic_shared_bytes", SIZE_MAX, 0);
+    shape.dynamic_shared_opt_in = spec.value("dynamic_shared_opt_in", false);
+    return shape;
+}
+
+Json geometry(const ra::LaunchGeometry& g, std::uint64_t ctas) {
+    const auto count  = [](std::uint64_t n) { return n ? Json(n) : Json(nullptr); };
+    const auto status = g.status == ra::ResourceStatus::NotRequested    ? "not_requested"
+                        : g.status == ra::ResourceStatus::Fits          ? "fits"
+                        : g.status == ra::ResourceStatus::ExceedsLimits ? "exceeds_limits"
+                                                                        : "unknown";
+    Json result{{"ctas", count(ctas)},
+                {"sm_rounds", count(g.sm_rounds)},
+                {"last_round_ctas", count(g.last_round_ctas)},
+                {"resident_ctas_per_sm", count(g.resident_ctas_per_sm)},
+                {"wave_capacity", count(g.wave_capacity)},
+                {"waves", count(g.waves)},
+                {"last_wave_ctas", count(g.last_wave_ctas)},
+                {"last_wave_fill",
+                 g.waves ? Json(double(g.last_wave_ctas) / g.wave_capacity) : Json(nullptr)},
+                {"status", status}};
+    if (!g.reason.empty()) result["reason"] = g.reason;
+    return result;
+}
+
+Json missing_rates(const ra::LaunchRoofline& roof) {
+    Json result = Json::object();
+    for (const auto& [term, reason] : roof.missing_rates) result[std::string(term)] = reason;
+    return result;
+}
+
 Json analyze_work(const DeviceClass& d, const Json& stages) {
     if (!stages.is_array() || stages.empty())
         throw std::invalid_argument("expected serial launches");
     Json launches               = Json::array();
     std::optional<double> total = 0;
     for (const auto& stage : stages) {
-        fields(stage,
-               {"dram_bytes", "fp32_fma", "bf16_ops", "s8_ops", "ctas", "warp_instructions"});
+        fields(stage, {"dram_bytes", "fp32_fma", "bf16_ops", "s8_ops", "ctas", "warp_instructions",
+                       "resources"});
         const ra::LaunchWork work{number(stage, "dram_bytes", UINT64_MAX, 0),
                                   number(stage, "fp32_fma", UINT64_MAX, 0),
                                   number(stage, "bf16_ops", UINT64_MAX, 0),
                                   number(stage, "s8_ops", UINT64_MAX, 0),
                                   number(stage, "ctas", UINT64_MAX, 0),
-                                  number(stage, "warp_instructions", UINT64_MAX, 0)};
+                                  number(stage, "warp_instructions", UINT64_MAX, 0),
+                                  resources(stage)};
+        if (stage.contains("ctas") && !work.ctas)
+            throw std::invalid_argument("ctas must be positive when supplied");
         if (!(work.dram_bytes || work.fp32_fma || work.bf16_ops || work.s8_ops ||
               work.warp_instructions))
             throw std::invalid_argument("a launch must declare nonzero work");
@@ -96,6 +142,8 @@ Json analyze_work(const DeviceClass& d, const Json& stages) {
              {"bf16_ns", optional_number(roof.bf16_ns)},
              {"s8_ns", optional_number(roof.s8_ns)},
              {"issue_ns", optional_number(roof.issue_ns)},
+             {"geometry", geometry(roof.geometry, work.ctas)},
+             {"missing_rates", missing_rates(roof)},
              {"ideal_ns", optional_number(roof.ideal_ns)},
              {"limiting", roof.ideal_ns ? Json(roof.limiting_term) : Json(nullptr)}});
         if (total && roof.ideal_ns)
@@ -107,6 +155,13 @@ Json analyze_work(const DeviceClass& d, const Json& stages) {
             {"ideal_ns", optional_number(total)},
             {"ns", nullptr},
             {"source", "roofline"},
+            {"cc", d.compute_capability()},
+            {"sms", d.sms},
+            {"chip", d.chip},
+            {"chip_from_pci", d.chip_from_pci},
+            {"reference_clock_khz",
+             d.facts.reference_clock_khz > 0 ? Json(d.facts.reference_clock_khz) : Json(nullptr)},
+            {"dram_gbps", d.dram_gbps() > 0 ? Json(d.dram_gbps()) : Json(nullptr)},
             {"facts", to_string(d.facts.source)}};
 }
 
@@ -139,6 +194,7 @@ ra::ExecutionQuery projection(const Json& row) {
         throw std::invalid_argument("expected a16, a8 or a4");
     q.lanes       = integer(row, "lanes", 8, 0);
     q.prefill     = row.value("prefill", false);
+    q.compare     = row.value("compare", false);
     q.parent_rows = integer(row, "parent_rows", 2 * max_dim, 0);
     if (row.contains("workspace_bytes")) {
         if (row.at("workspace_bytes").is_null())
@@ -149,13 +205,16 @@ ra::ExecutionQuery projection(const Json& row) {
     return q;
 }
 
-Json product_terms(const DeviceClass& d, const ra::TileWork& p) {
-    const auto roof =
-        ra::launch_roofline(d, {.bf16_ops          = p.bf16_ops,
-                                .s8_ops            = p.s8_ops,
-                                .ctas              = p.ctas,
-                                .warp_instructions = p.warp_instructions.value_or(0)});
+Json product_terms(const DeviceClass& d, const ra::TileWork& p,
+                   std::optional<KernelShape> shape = std::nullopt) {
+    const auto roof = ra::launch_roofline(d, {.bf16_ops          = p.bf16_ops,
+                                              .s8_ops            = p.s8_ops,
+                                              .ctas              = p.ctas,
+                                              .warp_instructions = p.warp_instructions.value_or(0),
+                                              .resources         = shape});
     return {{"ctas", p.ctas},
+            {"geometry", geometry(roof.geometry, p.ctas)},
+            {"missing_rates", missing_rates(roof)},
             {"bf16_ops", p.bf16_ops},
             {"s8_ops", p.s8_ops},
             {"warp_instructions", p.warp_instructions ? Json(*p.warp_instructions) : Json(nullptr)},
@@ -165,7 +224,7 @@ Json product_terms(const DeviceClass& d, const ra::TileWork& p) {
 }
 
 ra::TileWork prototype(const ra::Call& call, const Json& spec) {
-    fields(spec, {"rows", "tokens", "step_k", "pipe", "warp_instructions_per_step"});
+    fields(spec, {"rows", "tokens", "step_k", "pipe", "warp_instructions_per_step", "resources"});
     const auto pipe = spec.at("pipe").get<std::string>();
     if (pipe != "s8" && pipe != "bf16") throw std::invalid_argument("expected s8 or bf16");
     ra::ProductTile tile{static_cast<unsigned>(number(spec, "rows", UINT32_MAX)),
@@ -179,21 +238,176 @@ ra::TileWork prototype(const ra::Call& call, const Json& spec) {
     return *work;
 }
 
-Json analyze(const Json& row, const ra::Settings& settings) {
+const char* source_name(ra::PriceSource source) {
+    if (source == ra::PriceSource::Analyzer) return "analyzer";
+    if (source == ra::PriceSource::Selector) return "selector";
+    return "unavailable";
+}
+
+Json wave(const ra::ResidencyWave& w) {
+    return {{"bus_ns", w.bus_ns},           {"sm_ns", w.sm_ns},
+            {"issue_ns", w.issue_ns},       {"tensor_ns", w.tensor_ns},
+            {"critical_ns", w.critical_ns}, {"ns", w.ns}};
+}
+
+Json residency(const ra::ResidencyCost& r) {
+    if (!r.ns) return {{"ns", nullptr}, {"reason", r.reason}};
+    return {{"ns", *r.ns},
+            {"ctas", r.ctas},
+            {"k_steps", r.k_steps},
+            {"resident_ctas_per_sm", r.resident_ctas},
+            {"full_waves", r.full_waves},
+            {"tail_ctas", r.tail_ctas},
+            {"full", wave(r.full)},
+            {"tail", wave(r.tail)},
+            {"quant_ns", r.quant_ns},
+            {"quant_launch_ns", r.quant_launch_ns},
+            {"launch_ns", r.launch_ns},
+            {"launch_extrapolated", r.launch_extrapolated},
+            {"output_ns", r.output_ns}};
+}
+
+Json comparison(const ra::ExecutionAnalysis& analysis) {
+    auto rows                      = Json::array();
+    const ra::Alternative* minimum = nullptr;
+    std::size_t priced             = 0;
+    for (const auto& a : analysis.alternatives) {
+        Json row{{"route", a.route},
+                 {"ns", optional_number(a.cost.ns)},
+                 {"source", source_name(a.cost.source)}};
+        if (!a.reason.empty()) row["reason"] = a.reason;
+        if (!a.executed.empty()) row["executed"] = a.executed;
+        if (a.workspace_bytes) {
+            row["workspace_required"] = *a.workspace_bytes;
+            row["same_summation"]     = a.same_summation ? Json(*a.same_summation) : Json(nullptr);
+        }
+        if (a.cost.mmq_columns) row["mmq_columns"] = a.cost.mmq_columns;
+        if (a.residency) row["residency"] = residency(*a.residency);
+        if (a.cost.ns) {
+            ++priced;
+            if (!minimum || *a.cost.ns < *minimum->cost.ns) minimum = &a;
+        }
+        rows.push_back(std::move(row));
+    }
+    return {{"candidates", std::move(rows)},
+            {"priced", priced},
+            {"minimum_route", minimum ? Json(minimum->route) : Json(nullptr)},
+            {"minimum_ns", minimum ? Json(*minimum->cost.ns) : Json(nullptr)}};
+}
+
+// A lab file can complete a missing price model. It must not supply a GPU's
+// identity, clocks or hardware limits, replace shipped costs, or change selection.
+struct LabTiming {
+    int pci_id = 0;
+    ra::Card card;
+};
+
+double positive(const Json& value) {
+    if (!value.is_number()) throw std::invalid_argument("expected a positive timing fact");
+    const double n = value.get<double>();
+    if (!std::isfinite(n) || n <= 0) throw std::invalid_argument("invalid timing fact");
+    return n;
+}
+
+LabTiming timing_of(const Json& data) {
+    fields(data, {"schema",  "pci_id",  "cc",     "chip",     "sms",
+                  "arch",    "l0",      "node",   "stream",   "mma_lat",
+                  "hmma",    "lat",     "fill",   "l1lat",    "l2lat_ns",
+                  "int_cyc", "fp_cyc",  "shfl",   "smem_lat", "l1cyc",
+                  "l2bpc",   "dramlat", "l2trip", "ceil",     "bytes_per_clock_free",
+                  "imma_n",  "imma_w",  "floor",  "latency",  "visit",
+                  "narrow"});
+    if (data.at("schema") != "ninferno-lab-timing/1")
+        throw std::invalid_argument("unsupported lab timing schema");
+    LabTiming result;
+    result.pci_id   = integer(data, "pci_id", 0xffff);
+    const auto d    = device_of({{"pci_id", data.at("pci_id")}});
+    const auto arch = g::kernel_facts::sass_arch_of(d, true);
+    if (!arch || !d.chip_from_pci || data.at("chip") != d.chip || data.at("arch") != *arch ||
+        integer(data, "cc", 999) != d.compute_capability() ||
+        integer(data, "sms", 65535) != d.sms ||
+        ra::analysis_device(d).reason != "missing_timing_facts")
+        throw std::invalid_argument(
+            "profile must match a board with a snapshot and missing timings");
+
+    auto& c = result.card;
+    ra::set_board_limits(c, d.compute_capability(), d.sms, d.facts.reference_clock_khz * 1e-3,
+                         d.dram_gbps());
+    c.arch     = *arch;
+    c.l0       = positive(data.at("l0"));
+    c.node     = positive(data.at("node"));
+    c.stream   = positive(data.at("stream"));
+    c.mma_lat  = positive(data.at("mma_lat"));
+    c.hmma     = positive(data.at("hmma"));
+    c.lat      = positive(data.at("lat"));
+    c.fill     = positive(data.at("fill"));
+    c.l1lat    = positive(data.at("l1lat"));
+    c.l2lat_ns = positive(data.at("l2lat_ns"));
+    c.int_cyc  = positive(data.at("int_cyc"));
+    c.fp_cyc   = positive(data.at("fp_cyc"));
+    c.shfl     = positive(data.at("shfl"));
+    c.smem_lat = positive(data.at("smem_lat"));
+    c.l1cyc    = positive(data.at("l1cyc"));
+    c.l2bpc    = positive(data.at("l2bpc"));
+    c.dramlat  = positive(data.at("dramlat"));
+    c.l2trip   = positive(data.at("l2trip"));
+    c.ceil     = positive(data.at("ceil"));
+    if (c.ceil > 1) throw std::invalid_argument("invalid DRAM ceiling");
+    c.p_sm = positive(data.at("bytes_per_clock_free")) * c.clk;
+    if (data.contains("imma_n")) c.imma_n = positive(data.at("imma_n"));
+    if (data.contains("imma_w")) c.imma_w = positive(data.at("imma_w"));
+    if (data.contains("narrow")) {
+        const auto& n = data.at("narrow");
+        fields(n, {"cap", "wf", "bank"});
+        c.nr_cap  = positive(n.at("cap"));
+        c.nr_wf   = positive(n.at("wf"));
+        c.nr_bank = integer(n, "bank", 8);
+        if (c.nr_bank != 4 && c.nr_bank != 8) throw std::invalid_argument("invalid bank width");
+    }
+    const auto curve = [&](const char* name, auto& dest, bool share, bool visit) {
+        const auto& rows = data.at(name);
+        if (!rows.is_array() || rows.size() < 2)
+            throw std::invalid_argument(std::string("missing curve: ") + name);
+        for (const auto& pair : rows) {
+            if (!pair.is_array() || pair.size() != 2 || !pair[0].is_number())
+                throw std::invalid_argument("expected coordinate pair");
+            const double x = pair[0].get<double>(), y = positive(pair[1]);
+            if (!std::isfinite(x) ||
+                (share ? x < 0 || x > 1 : x < 1 || x > INT_MAX || x != std::floor(x)) ||
+                (visit && y > 1) || (!dest.empty() && x <= dest.back().first))
+                throw std::invalid_argument(std::string("invalid or unordered curve: ") + name);
+            using X = typename std::decay_t<decltype(dest)>::value_type::first_type;
+            dest.emplace_back(static_cast<X>(x), y);
+        }
+    };
+    curve("floor", c.floor, false, false);
+    curve("latency", c.latency, true, false);
+    curve("visit", c.visit, false, true);
+    if (c.floor.front().first != 1 || c.latency.front().first != 0 || !std::isfinite(c.p_sm))
+        throw std::invalid_argument("incomplete lab timing profile");
+    return result;
+}
+
+Json analyze(const Json& row, const ra::Settings& settings, const std::optional<LabTiming>& lab) {
     if (row.contains("work")) {
+        if (lab) throw std::invalid_argument("lab timing applies only to projections");
         fields(row, {"pci_id", "subsystem_id", "global_bytes", "cc", "sms", "driver", "work"});
         return analyze_work(device_of(row), row.at("work"));
     }
     fields(row, {"pci_id", "subsystem_id", "global_bytes", "cc", "sms", "driver", "format",
                  "epilogue", "n", "k", "tokens", "policy", "lanes", "prefill", "parent_rows",
-                 "workspace_bytes", "prototype"});
-    const auto d      = device_of(row);
-    const auto query  = projection(row);
-    const auto a      = ra::analyze_execution(d, query, settings);
-    const auto& b     = a.device;
-    const auto source = a.cost.source == ra::PriceSource::Analyzer   ? "analyzer"
-                        : a.cost.source == ra::PriceSource::Selector ? "selector"
-                                                                     : "unavailable";
+                 "workspace_bytes", "prototype", "compare"});
+    const auto d = device_of(row);
+    auto query   = projection(row);
+    if (lab) {
+        if (d.pci_device_id != static_cast<unsigned>(lab->pci_id) || d.facts.memory_share != 1 ||
+            !d.chip_from_pci || row.contains("driver") || row.contains("global_bytes") ||
+            row.contains("subsystem_id"))
+            throw std::invalid_argument("lab timing is for the profiled stock GPU only");
+        query.lab_timing = &lab->card;
+    }
+    const auto a  = ra::analyze_execution(d, query, settings);
+    const auto& b = a.device;
     Json out{{"facts", to_string(b.source)},
              {"chip", d.chip},
              {"sms", d.sms},
@@ -206,13 +420,20 @@ Json analyze(const Json& row, const ra::Settings& settings) {
              {"rank_ns", a.rank_first ? Json(a.rank_first->ns) : Json(nullptr)},
              {"executed", nullptr},
              {"ns", optional_number(a.cost.ns)},
-             {"source", source},
+             {"source", source_name(a.cost.source)},
              {"launch", settings.launch == ra::LaunchMode::Graph ? "graph" : "stream"}};
     if (!a.reason.empty()) out["reason"] = a.reason;
+    if (lab) {
+        out["timing_source"]     = "lab";
+        out["narrow_load_facts"] = lab->card.nr_bank > 0;
+    }
+    if (query.compare) out["comparison"] = comparison(a);
     if (a.cost.mmq_columns) out["mmq_columns"] = a.cost.mmq_columns;
     if (a.product) out["product"] = product_terms(d, *a.product);
-    if (row.contains("prototype"))
-        out["prototype"] = product_terms(d, prototype(query.call, row.at("prototype")));
+    if (row.contains("prototype")) {
+        const auto& spec = row.at("prototype");
+        out["prototype"] = product_terms(d, prototype(query.call, spec), resources(spec));
+    }
     if (a.execution) {
         const auto& e             = *a.execution;
         out["asked"]              = g::route_name(e.resolved.asked);
@@ -232,13 +453,22 @@ Json analyze(const Json& row, const ra::Settings& settings) {
 }
 } // namespace
 
-int execution_queries(std::istream& input, const ra::Settings& settings) {
+int execution_queries(std::istream& input, const ra::Settings& settings, std::istream* lab_timing) {
+    std::optional<LabTiming> lab;
+    if (lab_timing) {
+        try {
+            lab = timing_of(Json::parse(*lab_timing));
+        } catch (const std::exception& e) {
+            std::cerr << "route-analyzer: invalid lab timing: " << e.what() << '\n';
+            return 2;
+        }
+    }
     bool failed = false;
     std::string line;
     while (std::getline(input, line)) {
         if (line.empty() || line[0] == '#') continue;
         try {
-            std::cout << analyze(Json::parse(line), settings).dump() << '\n';
+            std::cout << analyze(Json::parse(line), settings, lab).dump() << '\n';
         } catch (const std::exception& e) {
             failed = true;
             std::cout << Json{{"error", e.what()}}.dump(-1, ' ', false,

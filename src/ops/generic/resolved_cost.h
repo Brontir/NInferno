@@ -25,6 +25,6 @@ struct ResolvedCost {
 // describe_route). Price what would run after resolution, without another selection or a GPU query.
 [[nodiscard]] ResolvedCost resolved_cost(const Card* card, const Call& call,
                                          const detail::generic::RouteDescription& execution,
-                                         const Settings& settings = {});
+                                         const Settings& settings = {}, bool allow_selector = true);
 
 } // namespace ninferno::ops::route_analyzer

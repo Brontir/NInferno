@@ -1,6 +1,8 @@
 #pragma once
 
+#include "core/kernel_occupancy.h"
 #include "ops/generic/analysis_device.h"
+#include "ops/generic/residency_cost.h"
 #include "ops/generic/resolved_cost.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/tile_work.h"
@@ -10,6 +12,8 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace ninferno::ops::route_analyzer {
 
@@ -22,6 +26,21 @@ struct ExecutionQuery {
     bool prefill                              = false;
     int parent_rows                           = 0;
     std::optional<std::size_t> workspace_free = std::numeric_limits<std::size_t>::max();
+    bool compare                              = false;
+    // Supplied only by the offline lab importer, already matched to a complete physical board.
+    const Card* lab_timing = nullptr;
+};
+
+// Alternatives are diagnostic. Only a price for the named execution may compete.
+// In particular, never attach the fallback's time to the kernel that was demoted.
+struct Alternative {
+    std::string route;
+    std::string executed;
+    std::string_view reason;
+    std::optional<std::size_t> workspace_bytes;
+    std::optional<bool> same_summation; // cross-route equivalence is defined for prefill only
+    ResolvedCost cost;
+    std::optional<ResidencyCost> residency; // independent hypothesis, not a ranking input
 };
 
 struct ExecutionAnalysis {
@@ -32,6 +51,7 @@ struct ExecutionAnalysis {
     std::optional<double> cold_weight_ns; // one pass at nominal bandwidth, no cache
     std::optional<TileWork> product;      // grid and main-loop work of the executed route, if known
     std::string_view reason;              // why no point estimate
+    std::vector<Alternative> alternatives;
 };
 
 // Diagnostic query. Uses the caller's route policy and build, including the selector's tables.
@@ -44,22 +64,37 @@ struct ExecutionAnalysis {
 // independent of decoder, tile names and route registration. Count DRAM bytes separately
 // from logical loads, one tensor multiply-add as two operations and one FP32 FMA as one.
 struct LaunchWork {
-    std::uint64_t dram_bytes        = 0;
-    std::uint64_t fp32_fma          = 0;
-    std::uint64_t bf16_ops          = 0;
-    std::uint64_t s8_ops            = 0;
-    std::uint64_t ctas              = 0; // 0: assume ample parallelism
-    std::uint64_t warp_instructions = 0;
+    std::uint64_t dram_bytes             = 0;
+    std::uint64_t fp32_fma               = 0;
+    std::uint64_t bf16_ops               = 0;
+    std::uint64_t s8_ops                 = 0;
+    std::uint64_t ctas                   = 0; // 0: assume ample parallelism
+    std::uint64_t warp_instructions      = 0;
+    std::optional<KernelShape> resources = std::nullopt;
+};
+
+enum class ResourceStatus { NotRequested, Fits, ExceedsLimits, Unknown };
+
+// A round gives each SM one CTA. A resident wave can hold several CTAs per SM. Neither
+// describes the timing of a scheduler. Zero denotes an unknown or unspecified count.
+struct LaunchGeometry {
+    std::uint64_t sm_rounds = 0, last_round_ctas = 0;
+    int resident_ctas_per_sm    = 0;
+    std::uint64_t wave_capacity = 0, waves = 0, last_wave_ctas = 0;
+    ResourceStatus status = ResourceStatus::NotRequested;
+    std::string_view reason;
 };
 
 struct LaunchRoofline {
     std::optional<double> dram_ns, fp32_ns, bf16_ns, s8_ns, issue_ns;
-    std::optional<double> ideal_ns; // max of all requested terms, absent if any is unknown
+    std::optional<double> ideal_ns; // requires all requested rates and any declared shape to fit
     std::string_view limiting_term;
+    LaunchGeometry geometry;
+    std::vector<std::pair<std::string_view, std::string_view>> missing_rates;
 };
 
-// Nominal throughput only. This is neither a route price nor a statement about occupancy,
-// scheduling or clock boost. A missing rate leaves the independent terms visible.
+// Nominal throughput only. A missing rate or unresolved resource check leaves independent
+// terms visible. Residency does not multiply the SM's arithmetic or issue throughput.
 [[nodiscard]] LaunchRoofline launch_roofline(const DeviceClass& device, const LaunchWork& work);
 
 } // namespace ninferno::ops::route_analyzer

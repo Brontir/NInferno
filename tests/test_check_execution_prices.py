@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "bench"))
 import check_execution_prices as check
 
 HOST = None
-CASES = [("q4k", 4096, 4096, t) for t in (4, 9, 16, 24)]
+CASES = [("q4k", "store", 4096, 4096, t) for t in (4, 9, 16, 24)]
 
 
 class ExecutionPrices(unittest.TestCase):
@@ -49,7 +49,7 @@ class ExecutionPrices(unittest.TestCase):
             check.measurements(args)
 
     def test_paired_errors(self):
-        _, _, selected, measured = check.measurements(self.grid(["ran"] * 4))
+        _, _, selected, measured, _ = check.measurements(self.grid(["ran"] * 4))
         self.assertEqual(measured, dict.fromkeys(CASES, 20000))
         answers = [dict(executed="ran", source=s, ns=ns, rank_first=r, rank_ns=proxy)
                    for s, ns, r, proxy in [("analyzer", 20000, "ran", 20000),
@@ -66,6 +66,26 @@ class ExecutionPrices(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "analyzer executed"):
             check.score(selected, measured, answers)
 
+    def test_residency_preserves_denominators(self):
+        _, _, selected, measured, _ = check.measurements(self.grid(["ran"] * 4))
+        answers = []
+        for ns, trial in [(40000, 20000), (20000, None), (None, 30000), (None, None)]:
+            source = "selector" if ns else "unavailable"
+            row = dict(route="ran", executed="ran", source=source, ns=ns, residency=dict(ns=trial))
+            answers.append(dict(executed="ran", source=source, ns=ns, rank_first=None,
+                                rank_ns=None, comparison=dict(candidates=[row])))
+        result = check.score(selected, measured, answers, details=True, residency=True)
+        self.assertEqual(result["priced"], dict(count=2, median_pct=50, p95_pct=100))
+        r = result["residency"]
+        self.assertEqual(r["all_estimates"], dict(count=2, median_pct=25, p95_pct=50))
+        self.assertEqual(r["paired_execution"], dict(count=1, median_pct=100, p95_pct=100))
+        self.assertEqual(r["paired_residency"], dict(count=1, median_pct=0, p95_pct=0))
+        self.assertEqual(r["trial_on_priced"], dict(count=2, median_pct=0, p95_pct=0))
+        self.assertEqual(result["details"][2]["residency_ns"], 30000)
+        answers[0]["comparison"]["candidates"][0]["executed"] = "demoted"
+        with self.assertRaisesRegex(ValueError, "comparison differs"):
+            check.score(selected, measured, answers, residency=True)
+
     def test_host_round_trip(self):
         if not HOST:
             self.skipTest("pass the host analyzer path to test the CLI")
@@ -75,9 +95,29 @@ class ExecutionPrices(unittest.TestCase):
         args = self.grid([a["executed"] for a in answers])
         report = json.loads(subprocess.check_output([
             sys.executable, "-B", check.__file__, "--analyzer", HOST, "--shapes", args.shapes,
-            "--points", args.points, "--selected", *args.selected, "--routes", *args.routes]))
+            "--points", args.points, "--selected", *args.selected, "--routes", *args.routes, "--residency"]))
         self.assertEqual((report["passes"], report["cases"]), (3, 4))
         self.assertGreater(report["priced"]["count"], 0)
+        self.assertEqual(report["priced"]["count"], report["residency"]["trial_on_priced"]["count"])
+
+    def test_recorded_epilogues_and_protocols(self):
+        args = self.grid(["ran"] * 4)
+        args.shapes.write_text("q4k a16 add 4096 4096\nq4k a16 swiglu 4096 4096\n")
+        for path in args.selected + args.routes:
+            header, data = path.read_text().split("\n", 1)
+            second = data.replace(",store,", ",swiglu,").replace(",graph,4,", ",flushed,1,")
+            path.write_text(header + "\n" + data.replace(",store,", ",add,") + second)
+        with self.assertRaisesRegex(ValueError, "protocol"):
+            check.measurements(args)
+        args.launch = "recorded"
+        _, _, selected, _, protocols = check.measurements(args)
+        self.assertEqual(len(selected), 8)
+        self.assertEqual({(c[1], kind) for c, kind in protocols.items()},
+                         {("add", "graph"), ("swiglu", "flushed")})
+        path = args.routes[1]
+        path.write_text(path.read_text().replace(",flushed,1,", ",graph,4,"))
+        with self.assertRaisesRegex(ValueError, "protocol"):
+            check.measurements(args)
 
 
 if __name__ == "__main__":

@@ -288,20 +288,9 @@ std::optional<Card> card_from(int cc, int sms, double mhz, double bus_bytes_ns,
     if (!rate || rate->arch != arch || !isa->launch || !isa->launch->node_ns || !snapshot) {
         return std::nullopt;
     }
-    const arch_registry::ArchRow& lim = arch_registry::find(cc);
     Card c;
-    c.cc                                = cc;
+    set_board_limits(c, cc, sms, mhz, bus_bytes_ns);
     c.arch                              = arch;
-    c.sms                               = sms;
-    c.clk                               = mhz * 1e-3;
-    c.bus                               = bus_bytes_ns;
-    c.bpc                               = c.bus / (c.sms * c.clk);
-    c.regs_sm                           = lim.registers_per_sm;
-    c.thr_sm                            = lim.max_threads_per_sm;
-    c.blk_sm                            = lim.max_blocks_per_sm;
-    c.smem_sm                           = static_cast<double>(lim.smem_per_sm);
-    c.l1                                = c.smem_sm + kL1MinKib * 1024.0;
-    c.smem_res                          = lim.smem_reserved_per_block;
     const IsaLaunch& la                 = *isa->launch;
     c.l0                                = rate->dram_stream_latency_ns;
     c.node                              = *la.node_ns;
@@ -1275,6 +1264,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
                           issue, sets);
     }
     if (const auto m = parse_r8(route)) {
+        if (c.nr_bank == 0) return std::nullopt;
         const auto [Wp, R] = *m;
         if (ik % detail::generic::r8_k_values(call.qtype) != 0) return std::nullopt;
         if (T > 8) return std::nullopt;
@@ -1341,9 +1331,11 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         return price_mmq(c, s, *r, n, k, T, bits, sets, ep, j);
     }
     if (route == "ggml_vec.mma") {
+        if (c.nr_bank == 0) return std::nullopt;
         return T <= 8 ? price_vec_mma(c, s, call.qtype, ep, n, k, iT, bits, sets) : std::nullopt;
     }
     if (route == "ggml_vec" || route == "ggml_vec.ks" || route == "ggml_vec.loop") {
+        if (c.nr_bank == 0) return std::nullopt;
         const std::string_view inst = route == "ggml_vec.loop" ? "loop"
                                       : route == "ggml_vec.ks" ? "ks"
                                                                : "";
@@ -1365,6 +1357,21 @@ std::optional<QType> format_of_name(std::string_view name) {
     for (const FormatRow& f : kFormats)
         if (f.name == name) return f.q;
     return std::nullopt;
+}
+
+void set_board_limits(Card& c, int cc, int sms, double mhz, double bus_bytes_ns) {
+    const auto& lim = arch_registry::find(cc);
+    c.cc            = cc;
+    c.sms           = sms;
+    c.clk           = mhz * 1e-3;
+    c.bus           = bus_bytes_ns;
+    c.bpc           = c.bus / (c.sms * c.clk);
+    c.regs_sm       = lim.registers_per_sm;
+    c.thr_sm        = lim.max_threads_per_sm;
+    c.blk_sm        = lim.max_blocks_per_sm;
+    c.smem_sm       = static_cast<double>(lim.smem_per_sm);
+    c.l1            = c.smem_sm + kL1MinKib * 1024.0;
+    c.smem_res      = lim.smem_reserved_per_block;
 }
 
 std::optional<Card> card_of(const GpuFactsRow& row) {

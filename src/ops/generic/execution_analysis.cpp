@@ -9,10 +9,70 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 
 namespace ninferno::ops::route_analyzer {
 namespace g = detail::generic;
+
+namespace {
+// Compare the union of the two models' offers and the actual execution. A price in
+// either model is not authorization to run that schedule under this call's policy.
+std::vector<Alternative> alternatives(const DeviceClass& d, const ExecutionQuery& q,
+                                      const Card& card, const g::RouteDescription& selected,
+                                      const Settings& settings, const std::vector<Priced>& ranked) {
+    const auto& c     = q.call;
+    const auto actual = selected.resolved.executed;
+    std::map<std::string, g::Route> offers;
+    offers.emplace(g::route_name(actual), actual);
+    for (const auto& r : ranked) {
+        if (auto route = g::parse_route(r.route)) offers.emplace(r.route, *route);
+    }
+    for (const auto& r :
+         g::priced_routes_query(d, c.qtype, q.policy, c.epilogue, c.n, c.k, c.tokens))
+        offers.emplace(g::route_name(r.route), r.route);
+
+    std::vector<Alternative> result;
+    result.reserve(offers.size());
+    for (const auto& [name, route] : offers) {
+        auto& row = result.emplace_back();
+        row.route = name;
+        const auto candidate =
+            route == actual ? std::optional{selected}
+                            : g::describe_route(d, route, c.qtype, q.policy, c.epilogue, c.n, c.k,
+                                                c.tokens, q.workspace_free, q.parent_rows);
+        if (!candidate) {
+            row.reason = "not_admitted";
+            continue;
+        }
+        row.executed = g::route_name(candidate->resolved.executed);
+        if (!(candidate->resolved.executed == route)) {
+            row.reason = "demoted";
+            continue;
+        }
+        // summation_order assumes the prefill/invariant profile. Decode RMMA tiles
+        // can switch how they add a decoder's min term as token width changes.
+        if (q.prefill || route == actual) row.same_summation = g::same_summation(actual, route);
+        row.workspace_bytes = candidate->workspace_bytes;
+        if (candidate->workspace_bytes > q.workspace_free.value_or(0)) {
+            row.reason = "insufficient_workspace";
+            continue;
+        }
+        if (q.prefill && !row.same_summation.value_or(false)) {
+            row.reason = "prefill_summation";
+            continue;
+        }
+        row.cost = resolved_cost(&card, c, *candidate, settings, !q.lab_timing);
+        if (!row.cost.ns) row.reason = "unpriced_execution";
+        if (!q.lab_timing && route.family == g::Family::W4a8Mma &&
+            q.policy == LinearPolicy::AllowA8 && !q.parent_rows && !q.prefill && !q.lanes &&
+            q.workspace_free == std::numeric_limits<std::size_t>::max()) {
+            row.residency = residency_cost(d, c, route, settings);
+        }
+    }
+    return result;
+}
+} // namespace
 
 ExecutionAnalysis analyze_execution(const DeviceClass& d, const ExecutionQuery& q,
                                     const Settings& settings) {
@@ -37,6 +97,18 @@ ExecutionAnalysis analyze_execution(const DeviceClass& d, const ExecutionQuery& 
     }
     ExecutionAnalysis out;
     out.device = analysis_device(d);
+    if (q.lab_timing) {
+        const auto& timing = *q.lab_timing;
+        if (out.device.reason != "missing_timing_facts" || timing.cc != d.compute_capability() ||
+            timing.sms != d.sms || timing.bus != d.dram_gbps() ||
+            timing.clk != d.facts.reference_clock_khz * 1e-3 * 1e-3 || timing.floor.size() < 2 ||
+            timing.latency.size() < 2 || !(timing.p_sm > 0) ||
+            g::kernel_facts::sass_arch_of(d, true) != timing.arch)
+            throw std::invalid_argument(
+                "lab timing requires a matching board without timing facts");
+        out.device.card   = timing;
+        out.device.reason = {};
+    }
     out.reason = out.device.reason;
     if (d.dram_gbps() > 0) {
         const double bytes =
@@ -65,35 +137,105 @@ ExecutionAnalysis analyze_execution(const DeviceClass& d, const ExecutionQuery& 
     const ScopedPrefillRoutes prefill(q.prefill);
     Settings launch        = settings;
     launch.allow_rmma_adds = g::rmma_add_sums();
-    out.cost               = resolved_cost(&card, c, *out.execution, launch);
+    out.cost               = resolved_cost(&card, c, *out.execution, launch, !q.lab_timing);
     if (!out.cost.ns) out.reason = "unpriced_execution";
-    if (c.tokens <= kMaxTokens) {
-        const auto ranked = rank(card, c, launch);
-        if (!ranked.empty()) out.rank_first = ranked.front();
-    }
+    const auto ranked = c.tokens <= kMaxTokens ? rank(card, c, launch) : std::vector<Priced>{};
+    if (!ranked.empty()) out.rank_first = ranked.front();
+    if (q.compare) out.alternatives = alternatives(d, q, card, *out.execution, launch, ranked);
     return out;
 }
 
+namespace {
+LaunchGeometry launch_geometry(const DeviceClass& d, const LaunchWork& work, bool listed) {
+    LaunchGeometry out;
+    if (work.ctas && d.sms > 0) {
+        out.sm_rounds       = 1 + (work.ctas - 1) / d.sms;
+        out.last_round_ctas = 1 + (work.ctas - 1) % d.sms;
+    }
+    if (!work.resources) return out;
+
+    const auto& k = *work.resources;
+    if (k.threads <= 0 || k.registers <= 0)
+        throw std::invalid_argument("threads and registers must be positive");
+    out.status = ResourceStatus::Unknown;
+    if (!listed) {
+        out.reason = "unlisted_architecture";
+    } else if (d.sms <= 0) {
+        out.reason = "missing_sm_count";
+    } else if (d.max_threads_per_sm <= 0 || d.registers_per_sm <= 0 || !d.smem_per_sm ||
+               (k.dynamic_shared_opt_in && !d.smem_per_block_optin)) {
+        out.reason = "missing_resource_limits";
+    } else {
+        // Only classify hard violations here. A zero from cuda_occupancy.h can also mean
+        // this toolkit does not know the architecture or its allocation granularities.
+        const auto shared_limit =
+            k.dynamic_shared_opt_in ? d.smem_per_block_optin : kAssumedSharedPerBlock;
+        out.status = ResourceStatus::ExceedsLimits;
+        if (k.threads > std::min(kAssumedMaxThreadsPerBlock, d.max_threads_per_sm)) {
+            out.reason = "threads_per_block";
+        } else if (k.registers > 255) {
+            out.reason = "registers_per_thread";
+        } else if (((k.threads + kAssumedWarpSize - 1) / kAssumedWarpSize) * kAssumedWarpSize *
+                       k.registers >
+                   std::min(kAssumedRegsPerBlock, d.registers_per_sm)) {
+            out.reason = "registers_per_block";
+        } else if (k.static_shared_bytes > kAssumedSharedPerBlock ||
+                   k.static_shared_bytes > shared_limit ||
+                   k.dynamic_shared_bytes > shared_limit - k.static_shared_bytes) {
+            out.reason = "shared_bytes_per_block";
+        } else if (const int resident = resident_ctas_per_sm(d, k); resident > 0) {
+            out.status               = ResourceStatus::Fits;
+            out.resident_ctas_per_sm = resident;
+            out.wave_capacity        = d.wave(resident);
+            if (work.ctas) {
+                out.waves          = 1 + (work.ctas - 1) / out.wave_capacity;
+                out.last_wave_ctas = 1 + (work.ctas - 1) % out.wave_capacity;
+            }
+        } else {
+            out.status = ResourceStatus::Unknown;
+            out.reason = "residency_unavailable";
+        }
+    }
+    return out;
+}
+} // namespace
+
 LaunchRoofline launch_roofline(const DeviceClass& d, const LaunchWork& work) {
     LaunchRoofline out;
-    const auto& gen = generation_row(d.major, d.minor);
-    const bool known =
-        arch_registry::listed(d.compute_capability()) && generation_known(d.major, d.minor);
-    const bool tensor = known && d.features.mma_tensor && !d.features.mma_slow;
-    // At least one SM takes ceil(ctas / sms) equal CTAs, including an incomplete last wave.
-    double active = d.sms;
-    if (work.ctas && d.sms > 0) {
-        const auto busiest = 1 + (work.ctas - 1) / static_cast<unsigned>(d.sms);
-        active             = static_cast<double>(work.ctas) / static_cast<double>(busiest);
+    const auto& gen   = generation_row(d.major, d.minor);
+    const bool listed = d.major > 0 && d.minor >= 0 && d.minor <= 9 &&
+                        d.major <= (std::numeric_limits<int>::max() - d.minor) / 10 &&
+                        arch_registry::listed(d.compute_capability());
+    out.geometry = launch_geometry(d, work, listed);
+    std::string_view sm_reason;
+    if (!listed)
+        sm_reason = "unlisted_architecture";
+    else if (!generation_known(d.major, d.minor))
+        sm_reason = "lent_generation";
+    else if (d.sms <= 0)
+        sm_reason = "missing_sm_count";
+    else if (d.facts.reference_clock_khz <= 0)
+        sm_reason = "missing_sm_clock";
+    auto tensor_reason = sm_reason;
+    if (tensor_reason.empty()) {
+        if (d.features.mma_slow)
+            tensor_reason = "mma_slow";
+        else if (!d.features.mma_tensor)
+            tensor_reason = "missing_tensor_cores";
     }
-    const double clocks = known && d.sms > 0 ? active * d.facts.reference_clock_khz * 1e-6 : 0;
-    bool complete       = true;
+    auto bf16_reason = tensor_reason;
+    if (bf16_reason.empty() && !d.features.mma_bf16_native) bf16_reason = "missing_native_bf16";
+
+    // At least one SM takes ceil(ctas / sms) equal CTAs, independent of residency.
+    const double active =
+        out.geometry.sm_rounds ? static_cast<double>(work.ctas) / out.geometry.sm_rounds : d.sms;
+    const double clocks = active * d.facts.reference_clock_khz * 1e-6;
     double longest      = 0;
     const auto term     = [&](std::uint64_t count, double rate, std::string_view name,
-                          std::optional<double>& part) {
+                          std::optional<double>& part, std::string_view reason) {
         if (count == 0) return;
-        if (!(rate > 0) || !std::isfinite(rate)) {
-            complete = false;
+        if (!reason.empty() || !(rate > 0) || !std::isfinite(rate)) {
+            out.missing_rates.emplace_back(name, reason.empty() ? "missing_rate" : reason);
             return;
         }
         part = static_cast<double>(count) / rate;
@@ -102,13 +244,14 @@ LaunchRoofline launch_roofline(const DeviceClass& d, const LaunchWork& work) {
             out.limiting_term = name;
         }
     };
-    term(work.dram_bytes, d.dram_gbps(), "dram", out.dram_ns);
-    term(work.fp32_fma, clocks * gen.fp32_fma, "fp32", out.fp32_ns);
-    term(work.bf16_ops, tensor && d.features.mma_bf16_native ? clocks * gen.bf16 : 0, "bf16",
-         out.bf16_ns);
-    term(work.s8_ops, tensor ? clocks * gen.s8 : 0, "s8", out.s8_ns);
-    term(work.warp_instructions, clocks * g::rmma_counted::kSchedulersPerSm, "issue", out.issue_ns);
-    if (complete && longest > 0)
+    term(work.dram_bytes, d.dram_gbps(), "dram", out.dram_ns,
+         d.dram_gbps() > 0 ? "" : "missing_bandwidth");
+    term(work.fp32_fma, clocks * gen.fp32_fma, "fp32", out.fp32_ns, sm_reason);
+    term(work.bf16_ops, clocks * gen.bf16, "bf16", out.bf16_ns, bf16_reason);
+    term(work.s8_ops, clocks * gen.s8, "s8", out.s8_ns, tensor_reason);
+    term(work.warp_instructions, clocks * g::rmma_counted::kSchedulersPerSm, "issue", out.issue_ns,
+         sm_reason);
+    if (out.missing_rates.empty() && out.geometry.reason.empty() && longest > 0)
         out.ideal_ns = longest;
     else
         out.limiting_term = {};

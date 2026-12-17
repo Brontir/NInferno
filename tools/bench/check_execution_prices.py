@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 r"""Check route-analyzer --execution against a fixed route-tune grid, one board per invocation.
 
-Run route-tune with --decode-only 1 --a8-candidates 1 --graph 1 on Store shapes, with
+Run route-tune with --decode-only 1 --a8-candidates 1 --graph 1 on recorded shapes, with
 the release tables, evidence policy and no group-sums plane. Use the same build for each pass.
 Example (the optional shapes and points also detect cases absent from *both* CSVs):
 
@@ -9,7 +9,7 @@ Example (the optional shapes and points also detect cases absent from *both* CSV
         --selected s1.csv s2.csv --routes r1.csv r2.csv --shapes grid.txt --points 9,16,24,32
 
 For stream timings use --launch stream. A graph sweep can include flushed single calls when
-weights are too large for a second copy. Collect those shapes separately. This checks timing
+weights are too large for a second copy. Use --launch recorded to split by protocol. This checks timing
 predictions only. Use stock, full devices. The CSVs lack memory partitions, subsystem ids
 and build revisions, and do not certify numerical correctness.
 """
@@ -33,11 +33,11 @@ def rows(path, extra):
         for r in reader:
             if None in r or any(not (r[k] or "").strip() for k in required):
                 raise ValueError(f"{path}:{reader.line_num}: malformed or incomplete row")
-            if (r["compute"], r["epilogue"]) != ("a8", "store"):
-                raise ValueError(f"{path}:{reader.line_num}: expected AllowA8 Store")
-            case = (r["format"], int(r["n"]), int(r["k"]), int(r["T"]))
+            if r["compute"] != "a8" or r["epilogue"] not in ("store", "add", "swiglu"):
+                raise ValueError(f"{path}:{reader.line_num}: expected an AllowA8 projection")
+            case = (r["format"], r["epilogue"], int(r["n"]), int(r["k"]), int(r["T"]))
             pci = int(r["pci_device_id"], 16)
-            if min(case[1:]) <= 0 or not 0 < pci <= 0xffff:
+            if min(case[2:]) <= 0 or not 0 < pci <= 0xffff:
                 raise ValueError(f"{path}:{reader.line_num}: invalid dimensions or PCI id")
             yield (r["run"], r["device"], pci), case, r
 
@@ -55,9 +55,9 @@ def expected_cases(shapes, points):
             if not fields:
                 continue
             fmt, compute, ep, n, k = fields
-            if ep != "store" or compute != ("a8" if fmt == "fp8" else "a16"):
-                raise ValueError(f"{shapes}: expected an AllowA8 Store input: {line.strip()}")
-            expected.update((fmt, int(n), int(k), t) for t in tokens)
+            if ep not in ("store", "add", "swiglu") or compute != ("a8" if fmt == "fp8" else "a16"):
+                raise ValueError(f"{shapes}: expected an AllowA8 input: {line.strip()}")
+            expected.update((fmt, ep, int(n), int(k), t) for t in tokens)
     return expected
 
 
@@ -77,8 +77,8 @@ def measurements(args):
             raise ValueError(f"{sel}: no selections")
         if expected is None:
             # route-tune visits every point for every shape.
-            widths = {c[3] for c in picks}
-            expected = {shape + (t,) for shape in {c[:3] for c in picks} for t in widths}
+            widths = {c[-1] for c in picks}
+            expected = {shape + (t,) for shape in {c[:-1] for c in picks} for t in widths}
         if expected != picks.keys():
             raise ValueError(f"{sel}: missing {expected - picks.keys()}, extra {picks.keys() - expected}")
         for identity, case, row in rows(routes, "route median_us protocol calls samples"):
@@ -88,8 +88,9 @@ def measurements(args):
                 raise ValueError(f"{routes}: unexpected or repeated timing at {case} {route}")
             seen.add((case, route))
             kind, calls, samples = row["protocol"], int(row["calls"]), int(row["samples"])
-            allowed = ("graph",) if args.launch == "graph" else ("copies", "flushed", "warm")
-            if (kind not in allowed or calls < 1 or samples < 1
+            if (kind not in ("graph", "copies", "flushed", "warm")
+                    or (args.launch != "recorded" and (kind == "graph") != (args.launch == "graph"))
+                    or calls < 1 or samples < 1
                     or (kind in ("graph", "copies")) != (calls > 1)
                     or protocols.setdefault(case, (kind, calls, samples)) != (kind, calls, samples)):
                 raise ValueError(f"{routes}: incompatible timing protocol at {case}: {kind} {calls} {samples}")
@@ -108,14 +109,21 @@ def measurements(args):
         if run in runs or len(boards) != 1 or "-policy.legacy" in run or "-routedir." in run:
             raise ValueError(f"{routes}: repeated run, different board or non-default routing")
         runs.add(run)
-    return pci, board.split()[0], selected, {c: statistics.median(v) for c, v in times.items()}
+    return (pci, board.split()[0], selected, {c: statistics.median(v) for c, v in times.items()},
+            {case: value[0] for case, value in protocols.items()})
 
 
-def predict(binary, launch, pci, cases, device=None):
+def predict(binary, launch, pci, cases, device=None, *, lab_timing=None, residency=False):
     # route-tune installs no ScopedRoundLanes. A single sequence (lanes=1) changes verify.
-    queries = [dict(pci_id=pci, format=fmt, epilogue="store", n=n, k=k, tokens=t,
-                    lanes=0, policy="a8") for fmt, n, k, t in cases]
-    run = subprocess.run([binary, "route-analyzer", "--execution", "--launch", launch],
+    queries = [dict(pci_id=pci, format=fmt, epilogue=ep, n=n, k=k, tokens=t,
+                    lanes=0, policy="a8") for fmt, ep, n, k, t in cases]
+    cmd = [binary, "route-analyzer", "--execution", "--launch", launch]
+    if lab_timing:
+        cmd += ["--lab-timing", lab_timing]
+    if residency:
+        for query in queries:
+            query["compare"] = True
+    run = subprocess.run(cmd,
                          input="".join(json.dumps(q) + "\n" for q in queries),
                          stdout=subprocess.PIPE, text=True)
     lines = run.stdout.splitlines()
@@ -130,6 +138,8 @@ def predict(binary, launch, pci, cases, device=None):
             raise ValueError(f"{case}: analyzer used a different launch or policy")
         if device and f"{answer['chip']}:{answer['sms']}sm" != device:
             raise ValueError(f"{case}: device {device} differs from the registry board")
+        if bool(lab_timing) != (answer.get("timing_source") == "lab"):
+            raise ValueError(f"{case}: timing source mismatch")
     return answers
 
 
@@ -140,9 +150,23 @@ def errors(values):
             "p95_pct": values[math.ceil(0.95 * len(values)) - 1] if values else None}
 
 
-def score(selected, measured, answers, details=False):
+def residency_price(answer, route):
+    rows = [r for r in answer["comparison"]["candidates"] if r["route"] == route]
+    if not rows and answer["ns"] is None:
+        return None
+    if (len(rows) != 1 or rows[0].get("executed") != route or rows[0]["ns"] != answer["ns"]
+            or rows[0]["source"] != answer["source"]):
+        raise ValueError(f"comparison differs from execution of {route}")
+    ns = rows[0].get("residency", {}).get("ns")
+    if ns is not None and (type(ns) not in (int, float) or not math.isfinite(ns) or ns <= 0):
+        raise ValueError(f"invalid residency price for {route}")
+    return ns
+
+
+def score(selected, measured, answers, details=False, *, residency=False):
     groups = {"analyzer": [], "selector": []}
     paired, proxy, different, different_proxy, unavailable, rows = [], [], [], [], [], []
+    replaced, original, trial, covered = [], [], [], []
     for (case, route), answer in zip(selected.items(), answers, strict=True):
         if not isinstance(answer, dict) or "error" in answer:
             raise ValueError(f"{case}: analyzer failed: {answer}")
@@ -160,6 +184,17 @@ def score(selected, measured, answers, details=False):
         if details:
             rows.append(dict(case=case, selected=route, measured_ns=measured[case], source=source,
                              ns=ns, rank_first=rank, rank_ns=rank_ns))
+        if residency:
+            estimate = residency_price(answer, route)
+            if details:
+                rows[-1]["residency_ns"] = estimate
+            if estimate is not None:
+                covered.append(100 * abs(estimate / measured[case] - 1))
+                if ns is not None:
+                    original.append(100 * abs(ns / measured[case] - 1))
+                    replaced.append(covered[-1])
+            if ns is not None:
+                trial.append(100 * abs((estimate if estimate is not None else ns) / measured[case] - 1))
         if ns is None:
             unavailable.append(case)
             continue
@@ -178,13 +213,20 @@ def score(selected, measured, answers, details=False):
               "disagreements": {"execution": errors(different), "rank_proxy": errors(different_proxy)}}
     if details:
         result["details"] = rows
+    if residency:
+        result["residency"] = {"all_estimates": errors(covered),
+                               "paired_execution": errors(original), "paired_residency": errors(replaced),
+                               "trial_on_priced": errors(trial)}
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--analyzer", required=True, help="ninferno_route_analyzer_host or ninferno-serve")
-    parser.add_argument("--launch", choices=("graph", "stream"), default="graph")
+    parser.add_argument("--launch", choices=("graph", "stream", "recorded"), default="graph")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--lab-timing", help="use one imported --execution lab profile")
+    mode.add_argument("--residency", action="store_true", help="also check selected-route wave estimates")
     for name in ("--selected", "--routes"):
         parser.add_argument(name, required=True, action="extend", nargs="+", metavar="CSV")
     parser.add_argument("--shapes")
@@ -192,9 +234,24 @@ def main():
     parser.add_argument("--details", action="store_true", help="include per-case predictions and measurements")
     args = parser.parse_args()
     try:
-        pci, device, selected, measured = measurements(args)
-        answers = predict(args.analyzer, args.launch, pci, selected, device)
-        result = score(selected, measured, answers, args.details)
+        pci, device, selected, measured, protocols = measurements(args)
+
+        def report(cases, mode):
+            answers = predict(args.analyzer, mode, pci, cases, device,
+                              lab_timing=args.lab_timing, residency=args.residency)
+            return score(cases, measured, answers, args.details, residency=args.residency)
+
+        if args.launch == "recorded":
+            groups = {}
+            for case, route in selected.items():
+                groups.setdefault(protocols[case], {})[case] = route
+            result = {"cases": len(selected), "by_protocol": {
+                kind: report(cases, "graph" if kind == "graph" else "stream")
+                for kind, cases in groups.items()}}
+        else:
+            result = report(selected, args.launch)
+        if args.lab_timing:
+            result["timing_source"] = "lab"
         result.update(pci_id=f"0x{pci:04x}", launch=args.launch, passes=len(args.selected))
         print(json.dumps(result, indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, csv.Error) as e:

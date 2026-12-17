@@ -3,6 +3,7 @@ import json
 import math
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -50,8 +51,164 @@ def registry():
           f"{sum(a['executed'] == m['executed'] for a, m in zip(known, masked))} equal routes")
 
 
+def resource_checks(q, tile, full, future):
+    shape = dict(threads=128, registers=32)
+    stage = dict(ctas=61, fp32_fma=610000, resources=shape)
+    opt_in = dict(shape, dynamic_shared_bytes=65536, dynamic_shared_opt_in=True)
+    limits = [dict(shape, threads=1025), dict(shape, registers=256),
+              dict(threads=1024, registers=128), dict(shape, static_shared_bytes=2**64 - 1),
+              dict(shape, dynamic_shared_bytes=65536)]
+    trial, known, invalid, missing, lent, slow, masked = run([
+        dict(q, prototype=dict(tile, resources=shape)),
+        dict(pci_id=q["pci_id"], work=[stage, dict(stage, resources=opt_in),
+                                       dict(dram_bytes=504000, resources=shape)]),
+        dict(pci_id=q["pci_id"], work=[dict(stage, resources=s) for s in limits] + [stage]),
+        dict(future, work=[dict(ctas=61, dram_bytes=64, resources=shape)]),
+        dict(cc=90, sms=100, driver=dict(sm_clock_khz=1800000), work=[dict(s8_ops=128)]),
+        dict(pci_id=0x1F09, work=[dict(fp32_fma=32, s8_ops=128)]),
+        dict(cc=89, sms=60, driver=dict(sm_clock_khz=2610000),
+             work=[dict(stage, dram_bytes=1), dict(s8_ops=0, fp32_fma=1)])])
+    prototype = trial.pop("prototype")
+    assert trial == full and prototype["geometry"]["ctas"] == prototype["ctas"]
+    assert prototype["geometry"]["status"] == "fits" and not prototype["missing_rates"]
+    assert known["cc"] == 89 and known["sms"] == 60 and known["reference_clock_khz"] > 0
+    assert math.isclose(known["dram_gbps"], 504) and known["ns"] is None
+    first, second, ample = known["work"]
+    g = first["geometry"]
+    assert g["sm_rounds"] == 2 and g["last_round_ctas"] == 1
+    assert g["waves"] == 1 and g["wave_capacity"] == 720 and g["last_wave_ctas"] == 61
+    assert math.isclose(g["last_wave_fill"], 61 / 720)
+    assert second["geometry"]["waves"] == 2 and second["geometry"]["last_wave_ctas"] == 1
+    assert first["ideal_ns"] == second["ideal_ns"] > 0
+    assert ample["geometry"]["waves"] is None and ample["geometry"]["wave_capacity"] == 720
+    assert invalid["ideal_ns"] is None and invalid["work"][-1] == first
+    for rejected in invalid["work"][:-1]:
+        assert rejected["geometry"]["status"] == "exceeds_limits"
+        assert rejected["geometry"]["reason"] and rejected["fp32_ns"] > 0
+        assert rejected["ideal_ns"] is None and rejected["limiting"] is None
+    no_limits, = missing["work"]
+    assert no_limits["dram_ns"] > 0 and no_limits["ideal_ns"] is None
+    assert no_limits["geometry"]["status"] == "unknown"
+    assert no_limits["geometry"]["reason"] == "unlisted_architecture"
+    assert lent["work"][0]["missing_rates"] == {"s8": "lent_generation"}
+    assert slow["work"][0]["missing_rates"] == {"s8": "mma_slow"}
+    assert slow["work"][0]["fp32_ns"] > 0 and slow["ideal_ns"] is None
+    assert not masked["chip_from_pci"] and masked["dram_gbps"] is None
+    partial, zero = masked["work"]
+    assert partial["geometry"] == g and partial["missing_rates"] == {"dram": "missing_bandwidth"}
+    assert partial["fp32_ns"] > 0 and partial["ideal_ns"] is None
+    assert not zero["missing_rates"] and zero["ideal_ns"] > 0
+
+    bad = [None, {}, dict(threads=64), dict(shape, registers=0), dict(shape, threads=-1),
+           dict(shape, dynamic_shared_bytes=0.1), dict(shape, dynamic_shared_opt_in=1),
+           dict(shape, typo=1)]
+    rows = [dict(q, prototype=dict(tile, resources=s)) for s in bad]
+    rows += [dict(pci_id=q["pci_id"], work=[dict(stage, resources=s)]) for s in bad]
+    rows.append(dict(pci_id=q["pci_id"], work=[dict(stage, ctas=0)]))
+    answers = run(rows + [q], error=True)
+    assert all(a.get("error") for a in answers[:-1]) and answers[-1] == full
+
+
+def compare_routes(q):
+    standalone = dict(q, lanes=0)
+    original, graph, no_space, exact, prefill, parent, future = run([
+        standalone, dict(standalone, compare=True),
+        dict(standalone, compare=True, workspace_bytes=0),
+        dict(standalone, compare=True, policy="a16"),
+        dict(standalone, compare=True, prefill=True),
+        dict(standalone, compare=True, parent_rows=q["n"] * 2),
+        dict(standalone, compare=True, pci_id=0, cc=990, sms=42)])
+    stream, = run([dict(standalone, compare=True)], "stream")
+    for answer in (graph, no_space, exact, prefill, parent, stream, future):
+        report = answer["comparison"]
+        rows = report["candidates"]
+        assert len({r["route"] for r in rows}) == len(rows)
+        priced = [r for r in rows if r["ns"] is not None]
+        assert report["priced"] == len(priced)
+        if not priced:
+            assert report["minimum_ns"] is None and report["minimum_route"] is None
+            continue
+        assert all(r["ns"] > 0 and r["route"] == r["executed"] for r in priced)
+        assert all(r.get("reason") for r in rows if r["ns"] is None)
+        assert (report["minimum_ns"], report["minimum_route"]) == min(
+            (r["ns"], r["route"]) for r in priced)
+        selected, = [r for r in rows if r["route"] == answer["executed"]]
+        assert selected["ns"] == answer["ns"] and selected["source"] == answer["source"]
+        if answer is prefill:
+            assert all(r["same_summation"] for r in priced)
+        else:
+            assert selected["same_summation"] is True
+            assert all(r["same_summation"] is None for r in priced if r is not selected)
+        if answer is stream:
+            assert all(r["source"] == "analyzer" for r in priced)
+
+    def candidate(answer, name):
+        return next(r for r in answer["comparison"]["candidates"] if r["route"] == name)
+
+    tile = "w4a8.32x128"
+    assert candidate(no_space, tile)["reason"] == "demoted"
+    assert candidate(no_space, tile)["ns"] is None
+    assert candidate(exact, "ggml_mmq")["reason"] == "not_admitted"
+    assert "residency" not in candidate(parent, tile)
+    assert not future["comparison"]["candidates"] and future["reason"] == "unlisted_architecture"
+    for answer in (graph, stream):
+        row = candidate(answer, tile)
+        # A separate diagnostic can cover a stream even when the normal price is missing.
+        estimate = row["residency"]
+        assert estimate["ctas"] == 32 and estimate["tail_ctas"] == 32
+        assert math.isclose(estimate["ns"], estimate["tail"]["ns"] + estimate["quant_ns"]
+                            + estimate["launch_ns"] + estimate["output_ns"])
+    assert candidate(stream, tile)["ns"] is None
+    graph.pop("comparison")
+    assert graph == original
+    assert "error" in run([dict(q, compare="yes")], error=True)[0]
+
+
+def lab_timing():
+    q = dict(pci_id=0x20B0, format="q4k", n=4096, k=4096, tokens=24, compare=True)
+    missing, = run([q])
+    assert missing["reason"] == "missing_timing_facts"
+    bench = Path(__file__).resolve().parents[1] / "tools/bench"
+    timing = json.loads(subprocess.check_output([
+        sys.executable, "-B", bench / "execution_profile.py", "--pci-id", "0x20b0",
+        "--inputs", bench / "data/execution/ga100-20b0"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "profile.json"
+
+        def evaluate(data, rows, valid=True, flag=True):
+            path.write_text(json.dumps(data), encoding="utf-8")
+            args = [sys.argv[1], "route-analyzer", "--launch", "graph", "--lab-timing", path]
+            if flag:
+                args.append("--execution")
+            result = subprocess.run(args, text=True, capture_output=True,
+                                    input="".join(json.dumps(row) + "\n" for row in rows))
+            assert result.returncode == (0 if valid else 2), (result.stderr, result.stdout[:200])
+            return [json.loads(line) for line in result.stdout.splitlines()]
+
+        answer, narrow = evaluate(timing, [q, dict(q, tokens=4)])
+        assert answer["timing_source"] == "lab" and not answer["narrow_load_facts"]
+        assert answer["ns"] > 0 and answer["source"] == "analyzer"
+        assert answer["executed"] == missing["executed"]
+        assert not any(c["ns"] for c in narrow["comparison"]["candidates"]
+                       if c["route"].startswith(("ggml_vec", "r8.")))
+        # A lab run on one board may not fill in missing facts on another or change its selector.
+        bad, sliced, overrides, again = evaluate(timing, [
+            dict(q, pci_id=0x2782), dict(q, sms=54), dict(q, driver={}), q], valid=False)
+        assert all("error" in row for row in (bad, sliced, overrides))
+        assert again == answer
+        assert not evaluate(timing, [q], valid=False, flag=False)
+        for change in (dict(arch="89"), dict(ceil=1.1), dict(fill=0), dict(chip="ad102"),
+                       dict(floor=[[1, 700], [1, 900]]), dict(latency=[[0, 440], [1.01, 450]]),
+                       dict(visit=[[32, 0.9]]), dict(narrow=dict(bank=0, cap=2, wf=1)),
+                       dict(node=None), dict(schema="unrecognized"), dict(extra=1)):
+            assert not evaluate(dict(timing, **change), [q], valid=False)
+    assert run([q])[0] == missing
+
+
 def main():
+    lab_timing()
     q = dict(pci_id=0x2782, format="q4k", n=4096, k=4096, tokens=24, lanes=4)
+    compare_routes(q)
     full, zero, absent, other, swiglu, again = run([
         q, dict(q, workspace_bytes=0), dict(q, workspace_bytes=None),
         dict(q, format="u4_g128_zp_fp16"), dict(q, epilogue="swiglu", parent_rows=12288), q])
@@ -89,6 +246,9 @@ def main():
     assert serial_price["ideal_ns"] == first["ideal_ns"] + second["ideal_ns"]
     assert incomplete["ideal_ns"] is None and incomplete["work"][0]["dram_ns"] > 0
     assert incomplete["ns"] is None and serial_price["ns"] is None
+    assert incomplete["work"][1]["missing_rates"] == {
+        "issue": "unlisted_architecture", "s8": "unlisted_architecture"}
+    resource_checks(q, tile, full, future)
 
     invalid = ["{", [], dict(q, tokens=0), dict(q, tokens=1.5), dict(q, lanes=9),
                dict(q, n=2**24, k=2**24, tokens=8, sms=1),

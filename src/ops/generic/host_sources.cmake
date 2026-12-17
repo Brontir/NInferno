@@ -52,6 +52,7 @@ add_library(ninferno_ops_host_objects OBJECT
   "${CMAKE_CURRENT_LIST_DIR}/resolved_cost.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tile_work.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/execution_analysis.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/residency_cost.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/execution_tool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_analyzer_tool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_fp8_block.cpp"
@@ -98,6 +99,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
                       "${CMAKE_CURRENT_LIST_DIR}/route_analyzer.cpp"
                       "${CMAKE_CURRENT_LIST_DIR}/resolved_cost.cpp"
                       "${CMAKE_CURRENT_LIST_DIR}/execution_analysis.cpp"
+                      "${CMAKE_CURRENT_LIST_DIR}/residency_cost.cpp"
     TARGET_DIRECTORY ninferno_ops_host_objects
     APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
 endif()

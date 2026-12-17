@@ -17,6 +17,7 @@ struct Settings;
 namespace ninferno::tools {
 
 int route_analyzer_main(int argc, char** argv);
-int execution_queries(std::istream& input, const ops::route_analyzer::Settings& settings);
+int execution_queries(std::istream& input, const ops::route_analyzer::Settings& settings,
+                      std::istream* lab_timing);
 
 } // namespace ninferno::tools

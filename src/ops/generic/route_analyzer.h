@@ -149,6 +149,10 @@ struct Card {
 // The device's board: its machine facts' row where the PCI id is known, else the driver values on
 // the facts grid (machine_facts).
 [[nodiscard]] std::optional<Card> card_of(const DeviceClass& device);
+
+// Only the board and architecture limits. The diagnostic importer fills and validates
+// the timing fields before exposing the card to price_ns.
+void set_board_limits(Card& card, int cc, int sms, double clock_mhz, double dram_gb_s);
 // A board known by its numbers alone (compute capability, SMs, the reference clock in MHz, the
 // DRAM bus in GB/s: spec::GpuKey's), its chip by the SM count as gpu_chip names an unread id.
 [[nodiscard]] std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz,

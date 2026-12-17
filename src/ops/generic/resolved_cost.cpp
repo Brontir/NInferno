@@ -9,7 +9,7 @@ namespace ninferno::ops::route_analyzer {
 
 ResolvedCost resolved_cost(const Card* card, const Call& call,
                            const detail::generic::RouteDescription& execution,
-                           const Settings& settings) {
+                           const Settings& settings, bool allow_selector) {
     const auto positive = [](double x) { return x > 0 && std::isfinite(x); };
     if (!card || !positive(card->sms) || !positive(card->clk) || !positive(card->bus) ||
         card->floor.size() < 2 || call.n <= 0 || call.k <= 0 || call.tokens <= 0) {
@@ -51,7 +51,7 @@ ResolvedCost resolved_cost(const Card* card, const Call& call,
 
     // describe_resolved already asked price_routes for this exact family and schedule. Its
     // launch terms assume graph nodes. Never reuse the selector's cost for a stream launch.
-    if (settings.launch == LaunchMode::Graph && execution.cost_seconds) {
+    if (allow_selector && settings.launch == LaunchMode::Graph && execution.cost_seconds) {
         const double ns = *execution.cost_seconds * 1e9;
         if (positive(ns)) return {ns, PriceSource::Selector};
     }
