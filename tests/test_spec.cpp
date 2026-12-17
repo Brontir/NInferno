@@ -531,8 +531,8 @@ int test_fit_fallback() {
                           "gb203 UD-IQ4_XS: dflash2:7, falling back to mtp:3");
     }
     const auto* other = select_published(profiles, gb203, "Qwen/Qwen3.8-27B", &both);
-    failures += check(other == nullptr || other->value("gpu_class", std::string()) != "gb203",
-                      "the gb203 profile applies to the unsloth GGUF only");
+    failures +=
+        check(other != gguf, "the gb203 UD-IQ4_XS profile applies to the unsloth GGUF only");
     // Without the DFlash2 component the UD-IQ4_XS one does not apply: the class's profile measured
     // with the MTP sidecar alone (#1512) does, drafting with MTP.
     const auto* no_dflash = select_published(profiles, gb203, "unsloth/Qwen3.8-27B-GGUF", &mtp_only);

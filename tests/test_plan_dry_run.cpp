@@ -1404,8 +1404,11 @@ void test_start_attaches_only_drafters_it_runs() {
         bool attaches;
     };
 
+    // The RTX 4070 Ti SUPER's UD-IQ3_XXS profile drafts mtp:3 with DFlash2 attached; without it
+    // the class's profile measured with MTP alone (#1512) serves the same mtp:3, so the start no
+    // longer attaches the drafter.
     for (const Case& c : {Case{"RTX 5070 Ti", "UD-IQ4_XS", 14252845984ULL, true, false},
-                          Case{"RTX 4070 Ti SUPER", "UD-IQ3_XXS", 10934860704ULL, false, true}}) {
+                          Case{"RTX 4070 Ti SUPER", "UD-IQ3_XXS", 10934860704ULL, false, false}}) {
         std::string error;
         const auto device = pr::plan_device_of_board(c.board, &error);
         check(device.has_value(), std::string(c.board) + ": " + error);
@@ -1564,7 +1567,11 @@ void test_auto_quant_keeps_speculation() {
         // one stream): their speculation is unknown, not off, and the pick stays the largest
         // (#1437).
         if (subj.resolved) {
+            // A preliminary resolution (the sibling pair's, as the shipped registry gave before a
+            // class profile measured with MTP alone, #1512): its table is not repriced from the
+            // card's facts, so the placeholder bound stands.
             pr::SpeculationSubject placeholder       = subj;
+            placeholder.resolved->basis              = "preliminary";
             placeholder.resolved->profile.load       = {{.lanes = 1, .depth = 0}};
             placeholder.resolved->profile.load_basis = "none";
             const auto unknown_above =
@@ -1582,6 +1589,7 @@ void test_auto_quant_keeps_speculation() {
             }
             // The same table measured: the rows above are off at this load, and the pick moves.
             pr::SpeculationSubject off       = placeholder;
+            off.resolved->basis              = subj.resolved->basis;
             off.resolved->profile.load_basis = "measured";
             const auto off_above = [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
                 const pr::SpeculationSubject* own = below(l);
@@ -1693,7 +1701,8 @@ void test_auto_quant_unknown_and_worth() {
         pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu);
     check(subj.resolved.has_value(), "the subject resolves");
     if (!subj.resolved) { return; }
-    pr::SpeculationSubject placeholder       = subj;
+    pr::SpeculationSubject placeholder       = subj; // preliminary: see the case above
+    placeholder.resolved->basis              = "preliminary";
     placeholder.resolved->profile.load       = {{.lanes = 1, .depth = 0}};
     placeholder.resolved->profile.load_basis = "none";
     using Row = std::tuple<std::string, double, std::string>; // label, bits per weight, digest
