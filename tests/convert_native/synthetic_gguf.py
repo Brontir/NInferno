@@ -2411,7 +2411,7 @@ def frag_cases(root: Path, native: Path, repository: Path) -> list[str]:
     return errors
 
 
-def mtp_sidecar_case(work: Path, build, root: bool = False):
+def mtp_sidecar_case(work: Path, build, root: bool = False, folder: str = "MTP"):
     """unsloth's layout since 2026-12 (#1588): the model's GGUF without its MTP (NextN) block and
     MTP/mtp-<model>.gguf holding it (with copies of the embedding, output and norm, the whole
     metadata, block_count = trunk + nextn). `root`: Qwen3.8-Flash-Next's layout instead, the model
@@ -2453,7 +2453,8 @@ def mtp_sidecar_case(work: Path, build, root: bool = False):
 
     main = gdir / "main.gguf"
     write(main, lambda n: block_of(n) < trunk, trunk, 0)
-    write(gdir / ("mtp-model-Q8_0.gguf" if root else "MTP/mtp-model-Q8_0.gguf"),
+    # `folder`: the sidecars' folder as the repository names it (mtp/ is found as MTP/ is).
+    write(gdir / ("mtp-model-Q8_0.gguf" if root else f"{folder}/mtp-model-Q8_0.gguf"),
           lambda n: block_of(n) >= trunk or not n.startswith("blk."), blocks, nextn)
     del reader
     whole.unlink()
@@ -2472,7 +2473,7 @@ def mtp_sidecar_case(work: Path, build, root: bool = False):
     main.rename(whole)
     # A smaller, broken sidecar of another quantization beside it (fetched before): the Q8_0 one
     # is still the one attached (the fetch's own choice), never neither.
-    (gdir / "MTP" / "mtp-model-Q4_0.gguf").write_bytes(b"GGUF" + bytes(60))
+    (gdir / folder / "mtp-model-Q4_0.gguf").write_bytes(b"GGUF" + bytes(60))
     # Another model's Q8_0 sidecar beside it (a shared folder): it does not complete this model,
     # so the compatible one is still attached.
     other = gguf.GGUFWriter(str(gdir / "mtp-other-Q8_0.gguf"), "llama")
@@ -2502,6 +2503,10 @@ def main() -> int:
         "qwen35-mtp-sidecar-root": (lambda w: mtp_sidecar_case(w, lambda v: qwen_case(v, False, None, 1),
                                                                root=True),
                                     "qwen3_6_27b", "text,mtp", set()),
+        # The sidecars' folder in lower case (mtp/), on a case-sensitive filesystem (Codex on #1591).
+        "qwen35-mtp-sidecar-lower": (lambda w: mtp_sidecar_case(w, lambda v: qwen_case(v, False, None, 1),
+                                                                folder="mtp"),
+                                     "qwen3_6_27b", "text,mtp", set()),
         "qwen35-kquants": (lambda w: qwen_case(w, False, {"attention": Q.Q6_K, "gdn": Q.Q4_K, "mlp": Q.Q8_0,
                                                           "embedding": Q.Q6_K}, 2),
                            "qwen3_6_27b", "text,mtp", {False}),

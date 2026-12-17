@@ -181,8 +181,21 @@ std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::pat
     const auto dir = resolved.parent_path();
     std::vector<fs::path> found;
     // Beside the model, in MTP/ (Qwen3.8-27B), and for a model in a quantization's folder the
-    // repository's root (Qwen3.8-Flash-Next) and its MTP/.
-    for (const auto& where : {dir, dir / "MTP", dir.parent_path(), dir.parent_path() / "MTP"}) {
+    // repository's root (Qwen3.8-Flash-Next) and its MTP/. The folder's name in any case, as the
+    // fetch matches it (fetch.cpp mtp_sidecars lowercases the remote path): a repository's mtp/ on
+    // a case-sensitive filesystem too (Codex on #1591).
+    std::vector<fs::path> places;
+    for (const auto& root : {dir, dir.parent_path()}) {
+        places.push_back(root);
+        std::error_code ec;
+        if (!fs::is_directory(root, ec)) { continue; }
+        for (const auto& entry : fs::directory_iterator(root, ec)) {
+            if (entry.is_directory(ec) && ascii_lower(entry.path().filename().string()) == "mtp") {
+                places.push_back(entry.path());
+            }
+        }
+    }
+    for (const auto& where : places) {
         std::error_code ec;
         if (!fs::is_directory(where, ec)) { continue; }
         for (const auto& entry : fs::directory_iterator(where, ec)) {
@@ -199,16 +212,22 @@ std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::pat
         }
     }
     if (found.empty()) { return std::nullopt; }
-    // Only the sidecars that complete this model (sidecar_mismatch): another model's in a shared
-    // folder, or a file that does not read, never outranks one that fits. None fits: all of them,
-    // so that the attach names why.
+    // A file whose header does not read is no sidecar (a truncated download): left out, so it
+    // never fails the trunk's own conversion (Codex on #1591). Of the rest, only the sidecars that
+    // complete this model (sidecar_mismatch): another model's in a shared folder never outranks
+    // one that fits. None fits: all that read, so that the attach names why.
+    std::erase_if(found, [&](const fs::path& f) {
+        try {
+            (void)metadata_head(f);
+            return false;
+        } catch (const std::exception&) { return true; }
+    });
+    if (found.empty()) { return std::nullopt; }
     try {
         const auto model = metadata_head(resolved);
         std::vector<fs::path> fitting;
         for (const auto& f : found) {
-            try {
-                if (sidecar_mismatch(model, metadata_head(f)).empty()) { fitting.push_back(f); }
-            } catch (const std::exception&) {}
+            if (sidecar_mismatch(model, metadata_head(f)).empty()) { fitting.push_back(f); }
         }
         if (!fitting.empty()) { found = std::move(fitting); }
     } catch (const std::exception&) {}
@@ -434,7 +453,18 @@ void Checkpoint::attach_mtp_sidecar(const std::filesystem::path& first) {
     shards_.push_back({*sidecar});
     auto& shard = shards_.back();
     map_file(shard);
-    auto side          = parse_gguf(shard.base, shard.bytes, shard.path.string());
+    GgufFile side;
+    try {
+        side = parse_gguf(shard.base, shard.bytes, shard.path.string());
+    } catch (const std::exception& error) {
+        // An optional file that does not parse past its header leaves the trunk as it is.
+        mapping_notes_.push_back("MTP sidecar " + sidecar->filename().string() +
+                                 " does not read (" + error.what() + "): not read");
+        sys::unmap(shard.base, shard.bytes);
+        sys::close(shard.fd);
+        shards_.pop_back();
+        return;
+    }
     shard.header_bytes = side.data_offset;
     const auto nextn   = number(side, "nextn_predict_layers");
     const auto name    = sidecar->filename().string();
