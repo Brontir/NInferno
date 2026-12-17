@@ -501,12 +501,10 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     const int device = ninferno::resolve_device(options_.device);
     spec::OffloadPrice price;
     price.cache_fraction = std::min(1.0, double(std::uint64_t{mib} << 20) / routed);
-    // The measured read rate (a host's chipset, lanes and memory set it, not the link's
-    // generation: #1570); the link's nominal rate where the probe fails.
-    price.link_bytes_per_s = ninferno::measure_host_read_bytes_per_s(device);
-    if (price.link_bytes_per_s <= 0) {
-        price.link_bytes_per_s = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
-    }
+    // The link's rate from its facts (generation and width), never a timing on this machine: the
+    // staging copy reads idle Gen4 x16 hosts at 21-23 GB/s against 23.6 priced, Gen3 x16 at
+    // 12.3-13.1 against 11.8 (DECISIONS 121).
+    price.link_bytes_per_s = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
     spec::Profile& profile = subject.resolved->profile;
     const auto choices     = [&] {
         return profile.overall.config.label() + ", thinking " + profile.thinking.config.label() +

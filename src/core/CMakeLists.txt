@@ -77,7 +77,6 @@ add_library(ninferno_core STATIC
   device_traits.cpp
   device_image_probe.cu
   tune_timer.cu
-  host_link_probe.cu
   host_worker_pool.cpp
   gdn_replay_records.cpp
   cyclic_kv_cache.cpp

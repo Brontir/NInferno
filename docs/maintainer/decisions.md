@@ -4401,7 +4401,7 @@ The prompt's attention is left out: it grows with the prompt, not with the chunk
 **Measured.** The decode counters are split from prefill's (#1584) and read after each stream count of one server that takes C = 1, 2, 4, 8 in turn, as it serves; a fresh server per count put a deep verify's misses 15-30 % low. Data: 150 cells on six cards, Qwen4 and Gemma 4 26B-A4B, depths 0-3, cache fractions 0.21-0.45.
 - **The distinct routed experts a call reads.** Over experts_used this is g(C (1 + 0.649 (rows - 1))), with g(n) = (1 - (1 - v)^n) / v and v = min(0.99, 0.719 u^0.577), u = experts_used / experts. Routing is skewed: rows and requests share the popular experts. rms 4.1 %.
 - **The share of those a decode call misses.** This is 0.377 (1 - c)^2.883 (32 u)^0.477 C^0.336 rows^0.148. It is 1.177x that when the drafter reads routed experts of its own (Qwen4's MTP layer takes slots of the same cache; Gemma 4's assistant is dense). Misses rms 6.7 %; a deep call's misses over a plain call's rms 7.7 %. One residual is reproducible run to run: at C 2 that ratio sits 10-20 % above the law on Qwen4.
-- **The link rate.** A miss copies at the rate a start measures: a kernel reads 128 MiB of mapped pinned memory, best of 3. Idle hosts measured 21-23 GB/s on PCIe 4 x16 (RTX 3090, 5070 Ti, 5090), 14 on the RTX 3060's host, 12 on the GV100's and 10 on the RTX 4090's.
+- **The link rate.** A miss copies at the link's rate from its facts, 0.75 of its generation's lane rate times its width (`pcie_copy_bytes_per_s`): 23.6 GB/s on PCIe 4 x16, 11.8 on PCIe 3 x16. Nothing is timed on the user's machine. The staging copy's own shape (one CTA an SM) reads idle hosts at 21-23 GB/s on PCIe 4 x16 (RTX 3090, 3060, 5070 Ti, 5090) and 12.3-13.1 on PCIe 3 x16 (Quadro GV100, RTX 4070 Ti SUPER). One host is below its link: the RTX 4090's reads 12 GB/s on PCIe 4 x16, so its misses are priced about 2x too cheap (a known gap).
 - **The time model holds once its misses are right.** Fed the measured misses, the joint verify's price gives the measured gain: RTX 5090, d1 at C 2, 1.906 against 1.90. At C 2 a step is about 80 % copies, so an 18 % miss error is a 19 % gain error. That is why the rules below hold a margin at load.
 
 **Rule** (`spec::price_expert_offload`, spec/offload_price.h):
@@ -4449,9 +4449,8 @@ The served protocol is the same everywhere: one server per arm, C = 1, 2, 4, 8 i
 - **Ampere at C 2-8.** On the RTX 3090 and 3060 the rule keeps a depth that plain decode beats by 9-16 % (Qwen4 IQ3_XXS: 3090 -10 / -16 / -16 %, 3060 -9 / -11 / -7 % at C 2 / 4 / 8). There it equals base, never worse. What was ruled out:
   - the profile without offload is right there: no offload, the default start is at the best depth at every C (3090, Qwen4 IQ3_XXS and Gemma 4);
   - the miss counts are right: d2 over plain at C 2, 2.97 measured against 3.11 priced;
-  - the staging copy runs at the probe's rate on the RTX 3090 (21-22 GB/s, the probe 21.5).
+  - the staging copy runs at the priced rate on the RTX 3090 (21-22 GB/s against 23.6).
 
   What is left is the time of a deep verify's misses at two streams or more on GA10x: priced scale 0.88 at C 2, measured 0.78.
-- **The RTX 3060 host's link probe** reads 14 GB/s where the staging copy reaches 22, because it uses four CTAs an SM where the staging copy uses one (#1587). Fixing it alone moves nothing on that host: measured with the fix, the same rows within 1 %.
 - **Turing.** There is no round-cost row, so the offload is not priced and the load table is 2:0 (RTX 2080 Ti, Gemma 4: -14..-18 % at C 4-8, #1331), whatever this rule says. That stand's host link is degraded (2.7-3.8 GB/s), so it is left out of the fit.
 - **Quadro GV100.** It serves about four lanes at once, so its C 8 cells are C 4 plus a queue.
