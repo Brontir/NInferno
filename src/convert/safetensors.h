@@ -187,6 +187,7 @@ private:
 // ignored) in its directory or in an MTP/ directory there or one level up (unsloth's layout:
 // <repo>/MTP/mtp-<model>-<quant>.gguf beside <repo>/<model>.gguf or <repo>/<quant>/<parts>, #1588).
 // nullopt when there is none, or more than one.
-[[nodiscard]] std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::path& first);
+[[nodiscard]] std::optional<std::filesystem::path>
+gguf_mtp_sidecar(const std::filesystem::path& first);
 
 } // namespace ninferno::convert

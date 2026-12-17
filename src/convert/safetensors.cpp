@@ -125,7 +125,7 @@ std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path&
 }
 
 std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::path& first) {
-    namespace fs = std::filesystem;
+    namespace fs   = std::filesystem;
     const auto dir = first.parent_path();
     std::vector<fs::path> found;
     for (const auto& where : {dir, dir / "MTP", dir.parent_path() / "MTP"}) {
@@ -354,8 +354,8 @@ void Checkpoint::attach_mtp_sidecar(const std::filesystem::path& first) {
     shards_.push_back({*sidecar});
     auto& shard = shards_.back();
     map_file(shard);
-    auto side          = parse_gguf(shard.base, shard.bytes, shard.path.string());
-    shard.header_bytes = side.data_offset;
+    auto side             = parse_gguf(shard.base, shard.bytes, shard.path.string());
+    shard.header_bytes    = side.data_offset;
     const auto* side_arch = side.find("general.architecture");
     const auto nextn      = number(side, "nextn_predict_layers");
     const auto name       = sidecar->filename().string();
