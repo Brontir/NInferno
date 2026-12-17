@@ -173,8 +173,12 @@ bool gguf_mtp_sidecar_fits(const std::filesystem::path& first) {
 }
 
 std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::path& first) {
-    namespace fs   = std::filesystem;
-    const auto dir = first.parent_path();
+    namespace fs = std::filesystem;
+    // A relative path (`model.gguf`, `UD-Q8_0/model.gguf`) has an empty parent: resolve it first.
+    std::error_code absolute_error;
+    auto resolved = fs::absolute(first, absolute_error);
+    if (absolute_error) { resolved = first; }
+    const auto dir = resolved.parent_path();
     std::vector<fs::path> found;
     // Beside the model, in MTP/ (Qwen3.8-27B), and for a model in a quantization's folder the
     // repository's root (Qwen3.8-Flash-Next) and its MTP/.

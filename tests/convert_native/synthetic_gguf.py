@@ -2612,6 +2612,15 @@ def main() -> int:
                 if result.returncode:
                     case_errors.append(f"{name}: converting the {source} failed\n{result.stderr[-3000:]}")
                 outs[source] = out
+            if not case_errors and name == "qwen35-mtp-sidecar-root":
+                # The same model named relative to the working directory (`UD-Q8_0/model.gguf`):
+                # its root-level sidecar is still found, so the asked-for mtp component converts.
+                relative = subprocess.run([str(native), f"--model={gguf_file.relative_to(work)}",
+                                           f"--recipe={recipe}", f"--components={components}",
+                                           "--maintainer-quantize", f"--out={work / 'relative.ninferno'}"],
+                                          cwd=work, capture_output=True, text=True)
+                if relative.returncode:
+                    case_errors.append(f"{name}: converting by a relative path failed\n{relative.stderr[-3000:]}")
             if not case_errors:
                 case_errors += compare(name, outs["gguf"], outs["twin"])
                 report = json.loads(Path(str(outs["gguf"]) + ".conversion.json").read_text(encoding="utf-8"))
