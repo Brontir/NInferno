@@ -207,6 +207,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             s[2] += static_cast<unsigned long long>(missed - cpu + s_prestaged);
             s[3] += static_cast<unsigned long long>(cpu);
         }
+        if (a.histogram != nullptr && a.assignments <= c.admit_assignments) {
+            for (int j = 0; j < n; ++j) { a.histogram[s_expert[j]] += 1; }
+        }
         s_cpu_entries = 0;
         s_cpu         = cpu;
         plan->count   = m;

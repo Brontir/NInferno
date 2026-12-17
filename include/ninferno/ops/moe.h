@@ -189,6 +189,9 @@ struct MoeWeights {
     int cpu_layer                   = 0; ///< this layer's id to the host's pool and readers
     /// Staged calls' counters (device, 4 words): calls, distinct routed experts, staged, CPU.
     unsigned long long* stage_stats = nullptr;
+    // Lab (NINFERNO_LAB_EXPERT_HISTOGRAM): this layer's [experts] count of the admitting calls
+    // (decode, verify) that routed each expert; null otherwise.
+    unsigned* stage_histogram = nullptr;
     /// The device-side cache (optional, with staging): misses are admitted into it.
     const MoeDeviceCache* device_cache = nullptr;
     /// Device scratch the staging's two kernels hand the copies over in (64 KiB).

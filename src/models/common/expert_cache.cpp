@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <filesystem>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace ninferno::models {
 namespace {
@@ -135,6 +137,15 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     stats_                   = DeviceBuffer(8 * sizeof(unsigned long long));
     stage_plan_              = DeviceBuffer(65536);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
+    // Lab: the per-layer routing counts of the admitting calls (the expert popularity a cache of
+    // K slots misses the tail of, #1570), written to the file at teardown.
+    if (const char* path = std::getenv("NINFERNO_LAB_EXPERT_HISTOGRAM"); path != nullptr && *path) {
+        histogram_path_   = path;
+        std::size_t cells = 0;
+        for (const auto& l : layers_) { cells += static_cast<std::size_t>(l.experts); }
+        histogram_ = DeviceBuffer(cells * sizeof(unsigned));
+        CUDA_CHECK(cudaMemset(histogram_.p, 0, histogram_.bytes));
+    }
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
     std::memset(stats_host_, 0, stats_.bytes);
     call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
@@ -235,6 +246,14 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->staging_bytes   = staging_.bytes;
         l.weights->call_tables     = static_cast<const std::uint8_t**>(call_tables_.p);
         l.weights->stage_stats     = static_cast<unsigned long long*>(stats_.p);
+        if (histogram_.p != nullptr) {
+            std::size_t at = 0;
+            for (const auto& o : layers_) {
+                if (&o == &l) { break; }
+                at += static_cast<std::size_t>(o.experts);
+            }
+            l.weights->stage_histogram = static_cast<unsigned*>(histogram_.p) + at;
+        }
         l.weights->stage_plan      = stage_plan_.p;
         l.weights->cpu_layer       = static_cast<int>(&l - layers_.data());
         if (l.remote) {
@@ -326,6 +345,23 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
 }
 
 ExpertCache::~ExpertCache() {
+    if (histogram_.p != nullptr && !histogram_path_.empty()) {
+        std::vector<unsigned> counts(histogram_.bytes / sizeof(unsigned));
+        if (cudaDeviceSynchronize() == cudaSuccess &&
+            cudaMemcpy(counts.data(), histogram_.p, histogram_.bytes, cudaMemcpyDeviceToHost) ==
+                cudaSuccess) {
+            if (std::FILE* f = std::fopen(histogram_path_.c_str(), "w")) {
+                std::fprintf(f, "layer,expert,calls\n");
+                std::size_t at = 0;
+                for (std::size_t i = 0; i < layers_.size(); ++i) {
+                    for (int e = 0; e < layers_[i].experts; ++e) {
+                        std::fprintf(f, "%zu,%d,%u\n", i, e, counts[at++]);
+                    }
+                }
+                std::fclose(f);
+            }
+        }
+    }
     if (prestage_stream_ != nullptr) { (void)cudaStreamSynchronize(prestage_stream_); }
     for (auto e : prestage_events_) {
         if (e != nullptr) { (void)cudaEventDestroy(e); }
