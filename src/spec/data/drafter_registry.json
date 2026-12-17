@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 351,
+  "version": 353,
   "published": "2026-12-17",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -4799,6 +4799,88 @@
           "load": [],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 5070 Ti, built-in corpus, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T14:14:50Z",
           "revision": "7c2014331fbd"
+        },
+        {
+          "applies_to": [
+            "unsloth/Qwen3.8-27B-GGUF"
+          ],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5812285625194886,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.8018321581085701,
+            "plain_tok_s": 46.703103416697594,
+            "speedup": 1.760549320975513,
+            "tok_s": 82.22311700771611,
+            "tokens_per_round": 2.8743086978381096
+          },
+          "gpu": "NVIDIA GeForce RTX 2080 Ti",
+          "gpu_class": "tu102",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 2080 Ti, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6606770833333333,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.8067205102167265,
+            "plain_tok_s": 46.71507851920073,
+            "speedup": 1.7839607463131537,
+            "tok_s": 83.33786633919091,
+            "tokens_per_round": 3.2195975503062115
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5812285625194886,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.8018321581085701,
+              "plain_tok_s": 46.703103416697594,
+              "speedup": 1.760549320975513,
+              "tok_s": 82.22311700771611,
+              "tokens_per_round": 2.8743086978381096
+            },
+            "non_thinking": {
+              "acceptance": 0.6606770833333333,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.8067205102167265,
+              "plain_tok_s": 46.71507851920073,
+              "speedup": 1.7839607463131537,
+              "tok_s": 83.33786633919091,
+              "tokens_per_round": 3.2195975503062115
+            },
+            "thinking": {
+              "acceptance": 0.5749219562955254,
+              "config": "mtp:2+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.5133244625352067,
+              "plain_tok_s": 46.47673731587502,
+              "speedup": 1.4494898096221998,
+              "tok_s": 67.36755712384867,
+              "tokens_per_round": 2.1881720430107525
+            }
+          },
+          "source": "spec-tune 2026-12-17T14:11:35Z (ninferno-spec-1, 902 s)",
+          "thinking": {
+            "acceptance": 0.5749219562955254,
+            "config": "mtp:2+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.5133244625352067,
+            "plain_tok_s": 46.47673731587502,
+            "speedup": 1.4494898096221998,
+            "tok_s": 67.36755712384867,
+            "tokens_per_round": 2.1881720430107525
+          },
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 2080 Ti, built-in corpus, NVIDIA GeForce RTX 2080 Ti, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:1, 2026-12-17T14:47:45Z",
+          "revision": "4ae77029a839"
         },
         {
           "applies_to": [],
