@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 341,
-  "published": "2026-12-09",
+  "version": 345,
+  "published": "2026-12-10",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -6627,6 +6627,91 @@
           ],
           "load_measured_on": "unsloth/Qwen3.5-9B-GGUF --quant Q4_K_M, Quadro GV100, built-in corpus, context 8192, Quadro GV100, C 2,4,8, temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-05T06:18:10Z",
           "revision": "ce2d2dcc4ef8"
+        },
+        {
+          "applies_to": [
+            "unsloth/Qwen3.5-9B-MTP-GGUF"
+          ],
+          "measured_repo": "unsloth/Qwen3.5-9B-MTP-GGUF",
+          "quant": "Q4_K_M",
+          "default": {
+            "acceptance": 0.619864121643481,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.5043571380371112,
+            "plain_tok_s": 92.11402289547834,
+            "speedup": 2.01553403104581,
+            "tok_s": 185.65894788236952,
+            "tokens_per_round": 3.0052328623757196
+          },
+          "gpu": "Quadro GV100",
+          "gpu_class": "gv100",
+          "measured_on": "Quadro GV100 lab: kit spec-tune 900 of unsloth/Qwen3.5-9B-MTP-GGUF Q4_K_M on master dc86dd1f7 (proposal head), load by spec-tune --load 2,4,8",
+          "measured_at": "2026-12-10",
+          "non_thinking": {
+            "acceptance": 0.6182809016596482,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.5082437403553357,
+            "plain_tok_s": 92.15854098235505,
+            "speedup": 2.014597476196044,
+            "tok_s": 185.6623640729622,
+            "tokens_per_round": 3.062809917355372
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.619864121643481,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.5043571380371112,
+              "plain_tok_s": 92.11402289547834,
+              "speedup": 2.01553403104581,
+              "tok_s": 185.65894788236952,
+              "tokens_per_round": 3.0052328623757196
+            },
+            "non_thinking": {
+              "acceptance": 0.6182809016596482,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.5082437403553357,
+              "plain_tok_s": 92.15854098235505,
+              "speedup": 2.014597476196044,
+              "tok_s": 185.6623640729622,
+              "tokens_per_round": 3.062809917355372
+            },
+            "thinking": {
+              "acceptance": 0.6228438228438229,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.4312186408528593,
+              "plain_tok_s": 91.2762767858719,
+              "speedup": 2.0333220270824452,
+              "tok_s": 185.5940641387874,
+              "tokens_per_round": 2.905848787446505
+            }
+          },
+          "source": "spec-tune 2026-12-10T07:26:37Z (ninferno-spec-1, 412 s)",
+          "thinking": {
+            "acceptance": 0.6228438228438229,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.4312186408528593,
+            "plain_tok_s": 91.2762767858719,
+            "speedup": 2.0333220270824452,
+            "tok_s": 185.5940641387874,
+            "tokens_per_round": 2.905848787446505
+          },
+          "requires": [
+            "mtp"
+          ],
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 3
+            }
+          ],
+          "load_measured_on": "Quadro GV100 lab, Quadro GV100, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, 2026-12-10T07:46:33Z",
+          "revision": "f64623bbd4f8"
         },
         {
           "gpu_class": "*",
