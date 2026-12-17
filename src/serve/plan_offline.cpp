@@ -795,6 +795,8 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     out.json["source_facts"] = product::plan_facts_json(facts);
     out.fits = planned.plan.fits;
     if (!out.fits) { out.reason = planned.plan.reason; }
+    out.expert_offload = facts.model.routed_expert_bytes > 0 &&
+                         runtime::expert_offload_family(facts.model.model_type);
     if (served) {
         out.json["choice"] = product::choice_json(*served);
         out.text += product::choice_line(*served) + "\n";

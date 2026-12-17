@@ -293,6 +293,14 @@ inline bool hf_decoder_family(std::string_view model_type) {
            model_type == "nemotron_h";
 }
 
+// The families whose loader binds the routed experts in mapped host memory under --expert-offload
+// (Qwen 3.5/3.6/3.8 MoE and Qwen4: models/qwen3_5/load; Gemma 4: models/gemma4); Nemotron-H and
+// Inkling 2 keep them in device memory and refuse it (refuse_expert_offload, #1593).
+inline bool expert_offload_family(std::string_view model_type) {
+    return model_type == "qwen3_5_moe_text" || model_type == "qwen4_moe_text" ||
+           model_type == "gemma4_text";
+}
+
 struct PlanModelFacts {
     std::string model_type;   // the family (qwen3_5_text, gemma4_text, dense_decoder, ...); ""
     std::string architecture; // as the source names it (GGUF general.architecture, HF class)
