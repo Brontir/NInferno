@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 369,
+  "version": 373,
   "published": "2026-12-17",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -5298,6 +5298,181 @@
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar, its DFlash2 drafter attached: dflash2 measured, not chosen), NVIDIA GeForce RTX 3060, built-in corpus, NVIDIA GeForce RTX 3060, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T15:27:45Z",
           "revision": "7c6ad64150d8"
+        },
+        {
+          "applies_to": [
+            "unsloth/Qwen3.8-27B-GGUF"
+          ],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5967690845739626,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.7006176119661451,
+            "plain_tok_s": 37.51870114643819,
+            "speedup": 1.9105063136656815,
+            "tok_s": 71.679715420806,
+            "tokens_per_round": 2.931317273193234
+          },
+          "gpu": "Quadro GV100",
+          "gpu_class": "gv100",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), Quadro GV100, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6574170124481328,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.7097600310126557,
+            "plain_tok_s": 37.53240385853461,
+            "speedup": 1.9257416876895561,
+            "tok_s": 72.27771474958044,
+            "tokens_per_round": 3.2081881533101044
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5967690845739626,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.7006176119661451,
+              "plain_tok_s": 37.51870114643819,
+              "speedup": 1.9105063136656815,
+              "tok_s": 71.679715420806,
+              "tokens_per_round": 2.931317273193234
+            },
+            "non_thinking": {
+              "acceptance": 0.6574170124481328,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.7097600310126557,
+              "plain_tok_s": 37.53240385853461,
+              "speedup": 1.9257416876895561,
+              "tok_s": 72.27771474958044,
+              "tokens_per_round": 3.2081881533101044
+            },
+            "thinking": {
+              "acceptance": 0.5016273393002441,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.5281712792154203,
+              "plain_tok_s": 37.26023755625001,
+              "speedup": 1.6624270197703483,
+              "tok_s": 61.942425676571915,
+              "tokens_per_round": 2.535491905354919
+            }
+          },
+          "source": "spec-tune 2026-12-17T14:35:04Z (ninferno-spec-1, 920 s)",
+          "thinking": {
+            "acceptance": 0.5016273393002441,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.5281712792154203,
+            "plain_tok_s": 37.26023755625001,
+            "speedup": 1.6624270197703483,
+            "tok_s": 61.942425676571915,
+            "tokens_per_round": 2.535491905354919
+          },
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            },
+            {
+              "depth": 0,
+              "lanes": 3
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), Quadro GV100, built-in corpus, Quadro GV100, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, 2026-12-17T15:38:12Z",
+          "revision": "2917a29f5371"
+        },
+        {
+          "applies_to": [
+            "unsloth/Qwen3.8-27B-GGUF"
+          ],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5967690845739626,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.7006176119661451,
+            "plain_tok_s": 37.51870114643819,
+            "speedup": 1.9105063136656815,
+            "tok_s": 71.679715420806,
+            "tokens_per_round": 2.931317273193234
+          },
+          "gpu": "Quadro GV100",
+          "gpu_class": "gv100",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar, its DFlash2 drafter attached: dflash2 measured, not chosen), Quadro GV100, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6574170124481328,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.7097600310126557,
+            "plain_tok_s": 37.53240385853461,
+            "speedup": 1.9257416876895561,
+            "tok_s": 72.27771474958044,
+            "tokens_per_round": 3.2081881533101044
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5967690845739626,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.7006176119661451,
+              "plain_tok_s": 37.51870114643819,
+              "speedup": 1.9105063136656815,
+              "tok_s": 71.679715420806,
+              "tokens_per_round": 2.931317273193234
+            },
+            "non_thinking": {
+              "acceptance": 0.6574170124481328,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.7097600310126557,
+              "plain_tok_s": 37.53240385853461,
+              "speedup": 1.9257416876895561,
+              "tok_s": 72.27771474958044,
+              "tokens_per_round": 3.2081881533101044
+            },
+            "thinking": {
+              "acceptance": 0.5016273393002441,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.5281712792154203,
+              "plain_tok_s": 37.26023755625001,
+              "speedup": 1.6624270197703483,
+              "tok_s": 61.942425676571915,
+              "tokens_per_round": 2.535491905354919
+            }
+          },
+          "source": "spec-tune 2026-12-17T14:35:04Z (ninferno-spec-1, 920 s)",
+          "thinking": {
+            "acceptance": 0.5016273393002441,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.5281712792154203,
+            "plain_tok_s": 37.26023755625001,
+            "speedup": 1.6624270197703483,
+            "tok_s": 61.942425676571915,
+            "tokens_per_round": 2.535491905354919
+          },
+          "requires": [
+            "dflash2"
+          ],
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            },
+            {
+              "depth": 0,
+              "lanes": 3
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar, its DFlash2 drafter attached: dflash2 measured, not chosen), Quadro GV100, built-in corpus, Quadro GV100, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, 2026-12-17T15:38:12Z",
+          "revision": "bc04118f4521"
         },
         {
           "applies_to": [],
