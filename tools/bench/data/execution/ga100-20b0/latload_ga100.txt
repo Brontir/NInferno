@@ -1,0 +1,24 @@
+gpu NVIDIA A100-SXM4-40GB sms 108 peak_bus_gbs 1555 full_streamers 856 hops 100000
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 411.3
+streamers 0 stream_gbs 0 dram_share 0.00 chase_ns_hop 411.0
+streamers 2 stream_gbs 52 dram_share 0.03 chase_ns_hop 413.7
+streamers 2 stream_gbs 52 dram_share 0.03 chase_ns_hop 413.5
+streamers 4 stream_gbs 103 dram_share 0.07 chase_ns_hop 415.8
+streamers 4 stream_gbs 103 dram_share 0.07 chase_ns_hop 416.0
+streamers 8 stream_gbs 204 dram_share 0.13 chase_ns_hop 417.7
+streamers 8 stream_gbs 204 dram_share 0.13 chase_ns_hop 418.0
+streamers 12 stream_gbs 302 dram_share 0.19 chase_ns_hop 419.6
+streamers 12 stream_gbs 302 dram_share 0.19 chase_ns_hop 419.8
+streamers 16 stream_gbs 397 dram_share 0.26 chase_ns_hop 421.4
+streamers 16 stream_gbs 397 dram_share 0.26 chase_ns_hop 421.6
+streamers 24 stream_gbs 582 dram_share 0.37 chase_ns_hop 427.1
+streamers 24 stream_gbs 582 dram_share 0.37 chase_ns_hop 427.0
+streamers 32 stream_gbs 755 dram_share 0.49 chase_ns_hop 434.2
+streamers 32 stream_gbs 755 dram_share 0.49 chase_ns_hop 434.4
+streamers 48 stream_gbs 1041 dram_share 0.67 chase_ns_hop 456.7
+streamers 48 stream_gbs 1041 dram_share 0.67 chase_ns_hop 456.9
+streamers 64 stream_gbs 1227 dram_share 0.79 chase_ns_hop 491.4
+streamers 64 stream_gbs 1227 dram_share 0.79 chase_ns_hop 492.2
+streamers 856 stream_gbs 1500 dram_share 0.96 chase_ns_hop 7462.8
+streamers 856 stream_gbs 1500 dram_share 0.96 chase_ns_hop 7444.1
+LATDONE

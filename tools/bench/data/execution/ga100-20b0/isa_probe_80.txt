@@ -1,0 +1,164 @@
+source_sha256 132147e65607667cf893f959e2a55c706700baf5443874cbb80edbcae5bb5f04
+arch sm_80
+sass_per_mma 1
+probe isa_probe 19
+card NVIDIA A100-SXM4-40GB
+cc 80
+sms 108
+l2_bytes 41943040
+mem_clock_khz 1215000
+driver 13040
+runtime 13040
+nvcc 13.4.92
+note device 0 is the GPU at PCI 0000:01:00.0
+shape hmma_16816_f32_bf16 4096
+note mma_cycles_per_sm: 108 of 108 SMs ran 4 CTA(s) of 4 warps at once; every SM counts
+fact mma_cycles_per_sm 2.019 clk
+fact mma_cycles_per_partition 8.077 clk
+fact tensor_flops_per_sm_clock 2028.414 flop
+note mma_cycles_per_sm_w4: 108 of 108 SMs ran 1 CTA(s) of 4 warps at once, the others are left out
+fact mma_cycles_per_sm_w4 2.053 clk
+note mma_cycles_per_sm_w8: 108 of 108 SMs ran 1 CTA(s) of 8 warps at once, the others are left out
+fact mma_cycles_per_sm_w8 2.013 clk
+note mma_cycles_per_sm_w16: 108 of 108 SMs ran 1 CTA(s) of 16 warps at once, the others are left out
+fact mma_cycles_per_sm_w16 2.009 clk
+fact mma_dependent_latency 24.020 clk
+note imma_wide_cycles_per_sm: 108 of 108 SMs ran 4 CTA(s) of 4 warps at once; every SM counts
+fact imma_wide_cycles_per_partition 8.029 clk
+note imma_wide_cycles_per_partition_w4: 108 of 108 SMs ran 1 CTA(s) of 4 warps at once, the others are left out
+fact imma_wide_cycles_per_partition_w4 8.173 clk
+note imma_wide_cycles_per_partition_w8: 108 of 108 SMs ran 1 CTA(s) of 8 warps at once, the others are left out
+fact imma_wide_cycles_per_partition_w8 8.028 clk
+fact imma_wide_dependent_latency 24.020 clk
+note imma_narrow_cycles_per_sm: 108 of 108 SMs ran 4 CTA(s) of 4 warps at once; every SM counts
+fact imma_narrow_cycles_per_partition 4.051 clk
+note imma_narrow_cycles_per_partition_w4: 108 of 108 SMs ran 1 CTA(s) of 4 warps at once, the others are left out
+fact imma_narrow_cycles_per_partition_w4 4.150 clk
+note imma_narrow_cycles_per_partition_w8: 108 of 108 SMs ran 1 CTA(s) of 8 warps at once, the others are left out
+fact imma_narrow_cycles_per_partition_w8 4.051 clk
+fact imma_narrow_dependent_latency 16.016 clk
+fact sm_clock_mhz_mma 1402.823 mhz
+note the SM clock under the MMA loop: 1094 MHz at the first of 1204 launches, 1401..1426 over the last quarter
+note fp32_cycles_per_warp_instruction: 108 of 108 SMs ran 4 CTA(s) of 4 warps at once; every SM counts
+note int32_cycles_per_warp_instruction: 108 of 108 SMs ran 4 CTA(s) of 4 warps at once; every SM counts
+fact fp32_cycles_per_warp_instruction 2.023 clk
+fact int32_cycles_per_warp_instruction 2.021 clk
+note l1_ldg32_cycles_per_sm: 108 of 108 SMs ran 4 CTA(s) of 4 warps at once; every SM counts
+note l2_ldg32_cycles_per_sm: 108 of 108 SMs ran 4 CTA(s) of 4 warps at once; every SM counts
+fact l1_ldg32_cycles_per_sm 1.194 clk
+fact l2_ldg32_cycles_per_sm 6.749 clk
+fact l2_bytes_per_sm_clock 18.966 byte
+fact lat_imad 4.034 clk
+fact lat_add_chain 5.031 clk
+fact lat_lop3 4.033 clk
+fact lat_prmt 4.053 clk
+fact lat_shf 4.033 clk
+fact lat_hfma2 8.079 clk
+fact lat_ffma 4.034 clk
+fact lat_shfl 26.002 clk
+fact lat_cvt_i2f 17.002 clk
+fact lat_cvt_f2i 17.002 clk
+fact lat_cvt_f32_to_f16 17.001 clk
+fact lat_cvt_f16_to_f32 5.029 clk
+fact l1_latency_w1 33.034 clk
+fact l1_latency_w2 33.034 clk
+fact l1_latency_w4 34.031 clk
+fact l1_latency_w8 34.034 clk
+fact l2_latency_w1 270.580 clk
+fact l2_latency_ns_w1 193.000 ns
+fact l2_latency_w2 280.016 clk
+fact l2_latency_ns_w2 199.250 ns
+fact l2_latency_w4 291.184 clk
+fact l2_latency_ns_w4 207.750 ns
+fact l2_latency_w8 306.587 clk
+fact l2_latency_ns_w8 218.500 ns
+fact dram_tlbwarm_latency_w1 564.678 clk
+fact dram_tlbwarm_latency_ns_w1 404.000 ns
+fact dram_tlbwarm_latency_w2 586.115 clk
+fact dram_tlbwarm_latency_ns_w2 418.000 ns
+fact dram_tlbwarm_latency_w4 597.141 clk
+fact dram_tlbwarm_latency_ns_w4 426.000 ns
+fact dram_tlbwarm_latency_w8 619.531 clk
+fact dram_tlbwarm_latency_ns_w8 442.000 ns
+fact dram_latency_w1 575.250 clk
+fact dram_latency_ns_w1 410.000 ns
+fact dram_latency_w2 592.342 clk
+fact dram_latency_ns_w2 422.000 ns
+fact dram_latency_w4 605.301 clk
+fact dram_latency_ns_w4 432.000 ns
+fact dram_latency_w8 630.369 clk
+fact dram_latency_ns_w8 450.000 ns
+fact dram_lanes_latency_w1 915.391 clk
+fact dram_lanes_latency_ns_w1 652.000 ns
+fact dram_lanes_latency_w2 999.055 clk
+fact dram_lanes_latency_ns_w2 712.000 ns
+fact dram_lanes_latency_w4 1492.215 clk
+fact dram_lanes_latency_ns_w4 1064.000 ns
+fact dram_lanes_latency_w8 2848.449 clk
+fact dram_lanes_latency_ns_w8 2028.000 ns
+fact dram_lanes_half_latency_w1 889.590 clk
+fact dram_lanes_half_latency_ns_w1 632.000 ns
+fact dram_lanes_half_latency_w2 913.312 clk
+fact dram_lanes_half_latency_ns_w2 652.000 ns
+fact dram_lanes_half_latency_w4 1011.172 clk
+fact dram_lanes_half_latency_ns_w4 720.000 ns
+fact dram_lanes_half_latency_w8 1510.324 clk
+fact dram_lanes_half_latency_ns_w8 1076.000 ns
+fact sm_clock_mhz_chase 1403.049 mhz
+fact l1_held_latency_w1 33.034 clk
+note l1_held_latency_w2: 66 of 108 CTAs had an SM to themselves and one FFMA warp, the others are left out
+fact l1_held_latency_w2 33.035 clk
+fact l1_held_latency_w4 34.034 clk
+fact l1_held_latency_w8 34.038 clk
+fact l2_held_latency_w1 269.456 clk
+fact l2_held_latency_ns_w1 192.250 ns
+note l2_held_latency_w2: 60 of 108 CTAs had an SM to themselves and one FFMA warp, the others are left out
+fact l2_held_latency_w2 279.999 clk
+fact l2_held_latency_ns_w2 200.000 ns
+fact l2_held_latency_w4 291.445 clk
+fact l2_held_latency_ns_w4 208.250 ns
+fact l2_held_latency_w8 306.705 clk
+fact l2_held_latency_ns_w8 218.500 ns
+fact dram_tlbwarm_held_latency_w1 565.029 clk
+fact dram_tlbwarm_held_latency_ns_w1 402.000 ns
+note dram_tlbwarm_held_latency_w2: 48 of 108 CTAs had an SM to themselves and one FFMA warp, the others are left out
+fact dram_tlbwarm_held_latency_w2 586.273 clk
+fact dram_tlbwarm_held_latency_ns_w2 418.000 ns
+fact dram_tlbwarm_held_latency_w4 595.455 clk
+fact dram_tlbwarm_held_latency_ns_w4 424.000 ns
+fact dram_tlbwarm_held_latency_w8 618.666 clk
+fact dram_tlbwarm_held_latency_ns_w8 442.000 ns
+fact dram_held_latency_w1 576.168 clk
+fact dram_held_latency_ns_w1 412.000 ns
+note dram_held_latency_w2: 38 of 108 CTAs had an SM to themselves and one FFMA warp, the others are left out
+fact dram_held_latency_w2 594.631 clk
+fact dram_held_latency_ns_w2 422.000 ns
+fact dram_held_latency_w4 604.734 clk
+fact dram_held_latency_ns_w4 432.000 ns
+fact dram_held_latency_w8 629.025 clk
+fact dram_held_latency_ns_w8 448.000 ns
+fact dram_lanes_held_latency_w1 904.711 clk
+fact dram_lanes_held_latency_ns_w1 644.000 ns
+note dram_lanes_held_latency_w2: 44 of 108 CTAs had an SM to themselves and one FFMA warp, the others are left out
+fact dram_lanes_held_latency_w2 997.781 clk
+fact dram_lanes_held_latency_ns_w2 712.000 ns
+fact dram_lanes_held_latency_w4 1492.602 clk
+fact dram_lanes_held_latency_ns_w4 1064.000 ns
+fact dram_lanes_held_latency_w8 2852.418 clk
+fact dram_lanes_held_latency_ns_w8 2032.000 ns
+fact dram_lanes_half_held_latency_w1 893.004 clk
+fact dram_lanes_half_held_latency_ns_w1 636.000 ns
+fact dram_lanes_half_held_latency_w2 926.004 clk
+fact dram_lanes_half_held_latency_ns_w2 660.000 ns
+fact dram_lanes_half_held_latency_w4 1008.645 clk
+fact dram_lanes_half_held_latency_ns_w4 720.000 ns
+fact dram_lanes_half_held_latency_w8 1508.445 clk
+fact dram_lanes_half_held_latency_ns_w8 1076.000 ns
+fact sm_clock_mhz_chase_held 1402.821 mhz
+fact shared_latency 23.101 clk
+selfcheck ok
+end
+note compute processes on the probe's GPU before the run: 0
+note compute processes on the probe's GPU after the run: 0
+note compute processes on the probe's GPU during the run besides the probe (nvidia-smi every 200 ms): 0
+note nvidia-smi over the run (18 samples): memory clock 1215..1215 MHz, SM clock 210..1410 MHz, P-state P0
