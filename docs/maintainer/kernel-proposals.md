@@ -1815,7 +1815,17 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - `ninferno_qwen3_5_loading_test`: the geometry sets.
 - **Measured.** Flash-Next UD-IQ3_XXS on the RTX 5070 Ti, `--expert-offload auto`, 61 GB host
   (42 of 49 layers file-resident, 2667 of 25088 experts in a 5.2 GiB cache): the first answer
-  reads right, mtp:3 accepts 47.6 %, C1 decodes 6-8 tok/s. Qwen4-35B-A3B ABBA: below.
+  reads right, mtp:3 accepts 47.6 %, C1 decodes 6-8 tok/s.
+
+  Qwen4-35B-A3B UD-IQ3_XXS on the RTX 5090, without offload, ABBA (base c84f5f944 against
+  5a036ba12, one worktree path), tok/s at C1 / C4; md5 equal in every row:
+
+  | arm | base | head | base | head |
+  |---|---:|---:|---:|---:|
+  | default (mtp) | 547.3 / 1086.2 | 547.6 / 1098.5 | 546.3 / 1091.2 | 546.6 / 1085.3 |
+  | plain | 336.8 / 911.4 | 336.7 / 913.4 | 336.8 / 910.3 | 336.3 / 913.0 |
+
+  Inside +-1 %, as predicted.
 - **Decision.** Kept: Flash-Next starts where it was refused. Open: the dense causal kernels at
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
