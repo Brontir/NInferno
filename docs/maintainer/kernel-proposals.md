@@ -1774,3 +1774,58 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   tok/s.
 - **Decision.** Kept: it lets a model start that did not. Open: the readers' wake latency and
   prefetch of the next layer's likely misses, and the copy engine for the bounce (#1585).
+
+### AI. The Qwen4 kernels at Qwen3.8-Flash-Next's geometry (#1590, PR #1592): built before its entry
+- **Regime.** Qwen3.8-Flash-Next (`qwen4exp`) on every card. It has hidden 2560, 24 query heads
+  over 2 KV heads (group 12), HC low rank 320 with the inject rows apart (F32 [streams, hc]),
+  160-value PLE rows and 512 experts. Qwen4-35B-A3B's shapes (2048, 16/2, 256 merged, 128, 256)
+  keep their kernels. Not in the gap map: the model is new.
+- **Law.** No new law: each variant reuses its entry's kernel with the shape as a parameter.
+  - HC mix (AB): the unfused form, two linears and the norm kernel, with the inject projection
+    as one more small kernel: S x K FP32 dot products a token. They are bytes-bound, 4 x 10240 x
+    4 B = 160 KiB of weight a mix.
+  - QSA (AC): the union-sparse kernel's MMA rows are a tile's (token, head) pairs, so group 12
+    fills 16-row groups across tokens. The rows a tile reads grow 1.5x with the heads; the keys it
+    reads do not.
+  - PLE (AD): the gather walks 160-value rows in two 128-lane passes, and the post kernel runs 10
+    chunks a stream.
+- **Variant.**
+  - `inject_rows_kernel` (grid S x T). `qwen4_hc_mix` takes the unfused form for weights the
+    fused kernels refuse: rank other than 256, or a separate inject.
+  - `qsa_sparse_kernel<Group, RowGroups, WarpsD, Codec>`, with row groups 2 / 3 / 6 / 12 for 1-2
+    / 4 / 8 / 16 rows at group 12; merge and rotation take the heads at run time.
+  - Below the dense context (2051 keys), a head geometry without dense causal kernels selects
+    every block and runs the union-sparse kernel. The dense kernels' token tile, 8 tokens x 12
+    heads = 96 rows, exceeds their 64.
+  - The PLE row width is read from the table (a multiple of 32, at most 512), the hidden width
+    from the value (a multiple of 256).
+  - A file-resident layer stages one slot per expert: its misses cannot be read in place, and the
+    stage kernel trapped at 256 slots against 512 experts.
+- **Prediction (written in `NIGHTLY_prediction.md`, not frozen in an entry).** Qwen4-35B-A3B
+  served text md5-equal, speed within +-1 %: group 8 maps rows exactly as before, and D 128 / H
+  2048 run the same loops. Flash-Next has no baseline: it starts and its text reads right.
+- **Acceptance.** Exact for Qwen4-35B-A3B (md5 at C1 / C4, ABBA on the RTX 5090). The op tests
+  run at both shapes against their oracles:
+  - `ninferno_qwen4_hc_test`: rank 320 and inject apart, Auto through the public op, and fused
+    refused for these weights;
+  - `ninferno_qwen4_qsa_test`: 24 heads at BF16 / FP8 / INT8, W 1-16, prefill through the masked
+    op, and below the dense context;
+  - `ninferno_qwen4_ple_test`: H 2560 / D 160 gather in three formats, mapped, post chains,
+    chunks and rounds;
+  - `ninferno_qwen3_5_loading_test`: the geometry sets.
+- **Measured.** Flash-Next UD-IQ3_XXS on the RTX 5070 Ti, `--expert-offload auto`, 61 GB host
+  (42 of 49 layers file-resident, 2667 of 25088 experts in a 5.2 GiB cache): the first answer
+  reads right, mtp:3 accepts 47.6 %, C1 decodes 6-8 tok/s.
+
+  Qwen4-35B-A3B UD-IQ3_XXS on the RTX 5090, without offload, ABBA (base c84f5f944 against
+  5a036ba12, one worktree path), tok/s at C1 / C4; md5 equal in every row:
+
+  | arm | base | head | base | head |
+  |---|---:|---:|---:|---:|
+  | default (mtp) | 547.3 / 1086.2 | 547.6 / 1098.5 | 546.3 / 1091.2 | 546.6 / 1085.3 |
+  | plain | 336.8 / 911.4 | 336.7 / 913.4 | 336.8 / 910.3 | 336.3 / 913.0 |
+
+  Inside +-1 %, as predicted.
+- **Decision.** Kept: Flash-Next starts where it was refused. Open: the dense causal kernels at
+  group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
+  the banks.
