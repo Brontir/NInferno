@@ -247,9 +247,11 @@ gguf_quants_head_bytes(const std::string& spec, const FetchOptions& options,
 // Whether the GGUF model a fetch takes for `options.quant` carries MTP (NextN) layers, by its
 // metadata (gguf_metadata_carries_mtp of the first MiB of its file, then of 8 MiB where that ended
 // first): a repository's quantizations differ (unsloth drops them from its smallest). nullopt when
-// it cannot be read.
-[[nodiscard]] std::optional<bool> gguf_carries_mtp(const std::string& spec,
-                                                   const FetchOptions& options);
+// it cannot be read. `with_sidecar`: a file without the block that the repository's MTP sidecar
+// completes counts as carrying it (the drafter plan's question); false asks of the file alone (the
+// fetch's: whether to take the sidecar).
+[[nodiscard]] std::optional<bool>
+gguf_carries_mtp(const std::string& spec, const FetchOptions& options, bool with_sidecar = true);
 // The same for each of `quants` (FetchOptions::quant each), read together (a few at a time): a
 // repository's table plans every one.
 [[nodiscard]] std::map<std::string, std::optional<bool>>

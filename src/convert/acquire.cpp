@@ -1589,7 +1589,7 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
         // Converted before the model's MTP sidecar lay beside it (#1588): the sidecar adds the
         // mtp component, so a model whose artifact lacks it converts again.
         if (complete(out.artifact, false) && gguf && !options.components_given &&
-            options.drafters != Drafters::Off && gguf_mtp_sidecar(fetched.model)) {
+            options.drafters != Drafters::Off && gguf_mtp_sidecar_fits(fetched.model)) {
             bool has_mtp = true;
             try {
                 const artifact::Reader reader(out.artifact);

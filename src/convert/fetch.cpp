@@ -1622,15 +1622,16 @@ std::optional<int> rate_limit_reset_seconds(const std::map<std::string, std::str
     return out;
 }
 
-std::optional<bool> gguf_carries_mtp(const std::string& spec, const FetchOptions& options) {
+std::optional<bool> gguf_carries_mtp(const std::string& spec, const FetchOptions& options,
+                                     bool with_sidecar) {
     for (const std::uint64_t bytes : {1ULL << 20, 8ULL << 20}) {
         try {
             const auto head   = fetch_gguf_head(spec, options, bytes);
             const auto prefix = parse_gguf_metadata_prefix(
                 reinterpret_cast<const std::byte*>(head.bytes.data()), head.bytes.size(), head.path);
             if (const auto carries = gguf_metadata_carries_mtp(prefix)) {
-                // A file without the block that the repository's MTP/ sidecar completes (#1588).
-                return *carries || head.mtp_sidecar;
+                // A file without the block that the repository's MTP sidecar completes (#1588).
+                return *carries || (with_sidecar && head.mtp_sidecar);
             }
             if (head.bytes.size() >= head.size) { return std::nullopt; } // the whole file read
         } catch (const std::exception&) { return std::nullopt; }
@@ -2099,7 +2100,8 @@ FetchResult fetch_model(const std::string& spec, const FetchOptions& options) {
                      [&](const RemoteFile& f) { return f.path == sidecar->path; })) {
         FetchOptions quiet = options;
         quiet.log          = nullptr;
-        if (gguf_carries_mtp(repo + "@" + listing.commit, quiet) == std::optional<bool>(false)) {
+        if (gguf_carries_mtp(repo + "@" + listing.commit, quiet, false) ==
+            std::optional<bool>(false)) {
             log_line(options,
                      "  the model's file holds no MTP block: with its sidecar " + sidecar->path);
             files.push_back(*sidecar);

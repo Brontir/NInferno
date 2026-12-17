@@ -124,6 +124,54 @@ std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path&
     return split_parts(models.begin()->second, missing_ok);
 }
 
+namespace {
+
+// Why a sidecar's metadata does not complete the model's; empty when it does.
+std::string sidecar_mismatch(const nlohmann::json& model, const nlohmann::json& side) {
+    const auto text = [](const nlohmann::json& m, const std::string& key) {
+        const auto it = m.find(key);
+        return it != m.end() && it->is_string() ? it->get<std::string>() : std::string();
+    };
+    const auto arch   = text(model, "general.architecture");
+    const auto number = [&](const nlohmann::json& m, const std::string& key) -> std::int64_t {
+        const auto it = m.find(arch + "." + key);
+        return it != m.end() && it->is_number_integer() ? it->get<std::int64_t>() : -1;
+    };
+    const auto trunk = number(model, "block_count");
+    const auto nextn = number(side, "nextn_predict_layers");
+    if (arch.empty() || text(side, "general.architecture") != arch) {
+        return "another architecture";
+    }
+    if (number(model, "nextn_predict_layers") > 0) { return "the model has its own MTP block"; }
+    if (nextn <= 0) { return "no MTP block"; }
+    if (trunk <= 0 || number(side, "block_count") != trunk + nextn) {
+        return "not after the model's " + std::to_string(trunk) + " trunk blocks";
+    }
+    if (number(side, "embedding_length") != number(model, "embedding_length")) {
+        return "another width";
+    }
+    return {};
+}
+
+// The metadata of a GGUF file's first 8 MiB (the keys before its tokenizer's arrays).
+nlohmann::json metadata_head(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::vector<std::byte> head(8U << 20);
+    in.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<std::size_t>(in.gcount()));
+    return parse_gguf_metadata_prefix(head.data(), head.size(), path.string()).metadata;
+}
+
+} // namespace
+
+bool gguf_mtp_sidecar_fits(const std::filesystem::path& first) {
+    const auto sidecar = gguf_mtp_sidecar(first);
+    if (!sidecar) { return false; }
+    try {
+        return sidecar_mismatch(metadata_head(first), metadata_head(*sidecar)).empty();
+    } catch (const std::exception&) { return false; }
+}
+
 std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::path& first) {
     namespace fs   = std::filesystem;
     const auto dir = first.parent_path();
@@ -356,16 +404,13 @@ void Checkpoint::attach_mtp_sidecar(const std::filesystem::path& first) {
     shards_.push_back({*sidecar});
     auto& shard = shards_.back();
     map_file(shard);
-    auto side             = parse_gguf(shard.base, shard.bytes, shard.path.string());
-    shard.header_bytes    = side.data_offset;
-    const auto* side_arch = side.find("general.architecture");
-    const auto nextn      = number(side, "nextn_predict_layers");
-    const auto name       = sidecar->filename().string();
-    if (!side_arch || !side_arch->is_string() || side_arch->get<std::string>() != arch ||
-        nextn <= 0 || number(side, "block_count") != trunk + nextn ||
-        number(side, "embedding_length") != number(model, "embedding_length")) {
+    auto side          = parse_gguf(shard.base, shard.bytes, shard.path.string());
+    shard.header_bytes = side.data_offset;
+    const auto nextn   = number(side, "nextn_predict_layers");
+    const auto name    = sidecar->filename().string();
+    if (const auto why = sidecar_mismatch(model.metadata, side.metadata); !why.empty()) {
         mapping_notes_.push_back("MTP sidecar " + name + " is not this " + arch + " model's (" +
-                                 std::to_string(trunk) + " trunk blocks): not read");
+                                 why + "): not read");
         sys::unmap(shard.base, shard.bytes);
         sys::close(shard.fd);
         shards_.pop_back();
