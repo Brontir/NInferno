@@ -4416,34 +4416,34 @@ The prompt's attention is left out: it grows with the prompt, not with the chunk
 
 | Cell | Base | Best fixed depth | Law | Law vs best, % | Law vs base, % |
 |---|---|---|---|---|---|
-| RTX 5090, Qwen4 Q4_K_M, 8 GiB | 197 / 180 / 167 / 176 | 204 / 217 / 221 / 201 | 206 / 212 / 212 / 194 | +1 / -2 / -4 / -4 | +5 / +18 / +27 / +10 |
-| RTX 5090, Qwen4 Q4_K_M, 4 GiB | 105 / 90 / 83 / 90 | 114 / 110 / 102 / 98 | 114 / 110 / 102 / 95 | +0 / +1 / +0 / -3 | +9 / +22 / +22 / +5 |
-| RTX 5090, Qwen4 IQ3_XXS, 6 GiB | 266 / 257 / 268 / 265 | 275 / 303 / 329 / 324 | 281 / 292 / 318 / 312 | +2 / -3 / -3 / -4 | +6 / +14 / +19 / +18 |
-| RTX 5090, Gemma 4 Q4_K_XL, 3 GiB | 82 / 71 / 72 / 87 | 84 / 72 / 73 / 88 | 84 / 72 / 72 / 88 | -1 / -0 / -1 / +0 | +1 / +1 / -0 / +1 |
-| RTX 5090, Gemma 4 Q4_K_XL, 2 GiB | 61 / 55 / 58 / 74 | 62 / 56 / 58 / 72 | 62 / 55 / 58 / 73 | -2 / -0 / -1 / +1 | +0 / +0 / -0 / -1 |
-| RTX 4090, Qwen4 IQ3_XXS, 6 GiB | 179 / 159 / 158 / 157 | 189 / 209 / 218 / 198 | 193 / 204 / 212 / 188 | +2 / -2 / -3 / -5 | +8 / +28 / +34 / +20 |
-| RTX 4090, Qwen4 IQ3_XXS, 4 GiB | 117 / 92 / 88 / 91 | 128 / 134 / 122 / 104 | 128 / 134 / 122 / 104 | -0 / +0 / +0 / -0 | +9 / +44 / +40 / +14 |
-| RTX 4090, Gemma 4 Q4_K_XL, 3 GiB | 45 / 37 / 37 / 42 | 49 / 38 / 37 / 42 | 46 / 38 / 37 / 43 | -5 / -1 / -1 / +2 | +2 / +1 / -0 / +1 |
-| RTX 5070 Ti, Qwen4 Q4_K_M, 6 GiB | 126 / 115 / 114 / 115 | 132 / 134 / 135 / 131 | 133 / 129 / 131 / 126 | +1 / -4 / -3 / -4 | +6 / +12 / +16 / +10 |
-| RTX 5070 Ti, Qwen4 Q4_K_M, 4 GiB | 92 / 81 / 80 / 84 | 98 / 98 / 95 / 90 | 99 / 97 / 94 / 90 | +0 / -1 / -1 / -0 | +7 / +19 / +17 / +6 |
-| RTX 5070 Ti, Qwen4 IQ3_XXS, 4 GiB | 153 / 142 / 144 / 148 | 160 / 165 / 175 / 167 | 161 / 161 / 171 / 162 | +1 / -2 / -2 / -3 | +5 / +13 / +19 / +9 |
-| RTX 5070 Ti, Gemma 4 IQ3_XXS, 2 GiB | 112 / 101 / 108 / 122 | 112 / 103 / 108 / 122 | 112 / 102 / 107 / 123 | -0 / -1 / -1 / +0 | +0 / +1 / -1 / +0 |
-| RTX 5070 Ti, Gemma 4 IQ3_XXS, 4 GiB | 224 / 213 / 223 / 241 | 224 / 221 / 224 / 246 | 224 / 213 / 218 / 244 | -0 / -4 / -3 / -1 | +0 / +0 / -2 / +1 |
+| RTX 5090, Qwen4 Q4_K_M, 8 GiB | 197 / 180 / 167 / 176 | 204 / 217 / 221 / 201 | 206 / 212 / 210 / 198 | +1 / -3 / -5 / -2 | +5 / +17 / +26 / +12 |
+| RTX 5090, Qwen4 Q4_K_M, 4 GiB | 105 / 90 / 83 / 90 | 114 / 110 / 102 / 98 | 114 / 112 / 102 / 95 | +0 / +2 / +0 / -2 | +9 / +24 / +22 / +6 |
+| RTX 5090, Qwen4 IQ3_XXS, 6 GiB | 266 / 257 / 268 / 265 | 275 / 303 / 329 / 324 | 281 / 292 / 322 / 310 | +2 / -3 / -2 / -4 | +6 / +14 / +20 / +17 |
+| RTX 5090, Gemma 4 Q4_K_XL, 3 GiB | 82 / 71 / 72 / 87 | 84 / 72 / 73 / 88 | 84 / 72 / 72 / 86 | -1 / -0 / -1 / -1 | +1 / +1 / -0 / -1 |
+| RTX 5090, Gemma 4 Q4_K_XL, 2 GiB | 61 / 55 / 58 / 74 | 62 / 56 / 58 / 72 | 62 / 55 / 58 / 73 | -2 / -0 / -0 / +1 | +0 / +0 / -0 / -1 |
+| RTX 4090, Qwen4 IQ3_XXS, 6 GiB | 179 / 159 / 158 / 157 | 189 / 209 / 218 / 198 | 193 / 204 / 212 / 190 | +2 / -3 / -3 / -4 | +8 / +28 / +34 / +21 |
+| RTX 4090, Qwen4 IQ3_XXS, 4 GiB | 117 / 92 / 88 / 91 | 128 / 134 / 122 / 104 | 130 / 130 / 116 / 101 | +1 / -3 / -5 / -3 | +11 / +40 / +33 / +11 |
+| RTX 4090, Gemma 4 Q4_K_XL, 3 GiB | 45 / 37 / 37 / 42 | 49 / 38 / 37 / 42 | 46 / 38 / 37 / 42 | -6 / -0 / -1 / +1 | +1 / +1 / +0 / +1 |
+| RTX 5070 Ti, Qwen4 Q4_K_M, 6 GiB | 126 / 115 / 114 / 115 | 132 / 134 / 135 / 131 | 133 / 130 / 133 / 126 | +1 / -3 / -2 / -4 | +6 / +13 / +17 / +10 |
+| RTX 5070 Ti, Qwen4 Q4_K_M, 4 GiB | 92 / 81 / 80 / 84 | 98 / 98 / 95 / 90 | 99 / 95 / 93 / 90 | +1 / -3 / -2 / -1 | +7 / +17 / +16 / +6 |
+| RTX 5070 Ti, Qwen4 IQ3_XXS, 4 GiB | 153 / 142 / 144 / 148 | 160 / 165 / 175 / 167 | 161 / 161 / 170 / 161 | +1 / -2 / -3 / -3 | +5 / +13 / +18 / +9 |
+| RTX 5070 Ti, Gemma 4 IQ3_XXS, 2 GiB | 112 / 101 / 108 / 122 | 112 / 103 / 108 / 122 | 111 / 101 / 107 / 123 | -0 / -1 / -1 / +0 | -0 / +1 / -1 / +0 |
+| RTX 5070 Ti, Gemma 4 IQ3_XXS, 4 GiB | 224 / 213 / 223 / 241 | 224 / 221 / 224 / 246 | 224 / 215 / 223 / 244 | -0 / -3 / -1 / -1 | +0 / +1 / +0 / +1 |
 | RTX 4070 Ti SUPER, Qwen4 Q4_K_M, 4 GiB | 59 / 54 / 52 / 56 | 63 / 62 / 59 / 57 | 63 / 62 / 59 / 56 | +0 / +0 / +0 / -1 | +7 / +15 / +12 / +1 |
-| RTX 4070 Ti SUPER, Qwen4 Q4_K_M, 2.5 GiB | - | 49 / 46 / 43 / 44 | 49 / 46 / 43 / 41 | +0 / +0 / +0 / -6 | - |
-| RTX 4070 Ti SUPER, Gemma 4 IQ3_XXS, 2 GiB | 71 / 64 / 68 / 80 | - | 71 / 64 / 68 / 79 | - | +0 / +0 / +0 / -1 |
-| RTX 3090, Qwen4 Q4_K_M, 4 GiB | 86 / 80 / 72 / 73 | 89 / 94 / 91 / 82 | 89 / 80 / 76 / 75 | +0 / -15 / -16 / -8 | +3 / +0 / +6 / +3 |
+| RTX 4070 Ti SUPER, Qwen4 Q4_K_M, 2.5 GiB | 43 / 40 / 40 / 43 | 49 / 46 / 43 / 44 | 49 / 46 / 43 / 41 | +0 / +0 / +0 / -6 | +13 / +15 / +8 / -5 |
+| RTX 4070 Ti SUPER, Gemma 4 IQ3_XXS, 2 GiB | 71 / 64 / 68 / 80 | - | 71 / 64 / 68 / 79 | - | -0 / +0 / -0 / -1 |
+| RTX 3090, Qwen4 Q4_K_M, 4 GiB | 86 / 80 / 72 / 73 | 89 / 94 / 91 / 82 | 88 / 80 / 75 / 76 | -1 / -15 / -18 / -8 | +2 / -0 / +4 / +3 |
 | RTX 3090, Qwen4 IQ3_XXS, 4 GiB | 139 / 137 / 136 / 131 | 146 / 153 / 161 / 155 | 139 / 138 / 135 / 130 | -5 / -10 / -16 / -16 | -0 / +1 / -1 / -0 |
-| RTX 3090, Gemma 4 Q4_K_XL, 3 GiB | 69 / 59 / 56 / 63 | 71 / 60 / 57 / 64 | 69 / 59 / 56 / 65 | -2 / -1 / -2 / +2 | +1 / +1 / +1 / +4 |
-| RTX 3060, Qwen4 Q4_K_M, 5 GiB | 71 / 68 / 72 / 72 | 75 / 77 / 84 / 85 | 72 / 71 / 73 / 72 | -3 / -8 / -13 / -15 | +2 / +3 / +1 / -0 |
-| RTX 3060, Qwen4 IQ3_XXS, 3 GiB | 82 / 81 / 87 / 89 | 83 / 89 / 97 / 97 | 82 / 81 / 86 / 90 | -2 / -9 / -11 / -7 | -0 / +0 / -0 / +2 |
-| RTX 3060, Gemma 4 IQ3_XXS, 2 GiB | 75 / 72 / 77 / 88 | - | 75 / 72 / 77 / 90 | - | +0 / -0 / -1 / +2 |
-| Quadro GV100, Qwen4 IQ3_XXS, 8 GiB | 94 / 126 / 152 / 157 | 100 / 128 / 157 / 162 | 94 / 127 / 152 / 158 | -6 / -1 / -3 / -3 | -0 / +0 / -0 / +0 |
-| Quadro GV100, Gemma 4 Q4_K_XL, 4 GiB | 53 / 42 / 39 / 52 | 53 / 48 / 42 / 49 | 53 / 43 / 39 / 52 | -0 / -10 / -6 / +7 | -0 / +1 / +0 / +1 |
+| RTX 3090, Gemma 4 Q4_K_XL, 3 GiB | 69 / 59 / 56 / 63 | 71 / 60 / 57 / 64 | 68 / 57 / 56 / 65 | -3 / -5 / -2 / +2 | -0 / -3 / +0 / +4 |
+| RTX 3060, Qwen4 Q4_K_M, 5 GiB | 71 / 68 / 72 / 72 | 75 / 77 / 84 / 85 | 72 / 71 / 74 / 70 | -3 / -8 / -12 / -18 | +2 / +4 / +2 / -4 |
+| RTX 3060, Qwen4 IQ3_XXS, 3 GiB | 82 / 81 / 87 / 89 | 83 / 89 / 97 / 97 | 81 / 82 / 87 / 92 | -2 / -8 / -11 / -6 | -1 / +1 / +0 / +3 |
+| RTX 3060, Gemma 4 IQ3_XXS, 2 GiB | 75 / 72 / 77 / 88 | - | 75 / 72 / 77 / 90 | - | +0 / -0 / -1 / +3 |
+| Quadro GV100, Qwen4 IQ3_XXS, 8 GiB | 94 / 126 / 152 / 157 | 100 / 128 / 157 / 162 | 95 / 128 / 152 / 156 | -6 / +1 / -3 / -4 | +0 / +1 / +0 / -0 |
+| Quadro GV100, Gemma 4 Q4_K_XL, 4 GiB | 53 / 42 / 39 / 52 | 53 / 48 / 42 / 49 | 53 / 42 / 39 / 52 | -0 / -12 / -5 / +7 | -0 / -1 / +1 / +0 |
 
-Law vs best: 88 cells, mean -2.8 %, worst -16 %. Law vs base: 92 cells, mean +6.3 %, worst -2 %.
+Law vs best: 88 cells, mean -3.0 %, worst -18 %. Law vs base: 96 cells, mean +6.2 %, worst -5 %.
 
-The served protocol is the same everywhere: one server per arm, C = 1, 2, 4, 8 in turn, short chats. Base is master c84f5f944 with no price. Law is c84f5f944 with this rule, and the branch head gave the same rows within 3 % (RTX 5070 Ti and 2080 Ti). The cells with no best ran no fixed depths.
+The served protocol is the same everywhere: one server per arm, C = 1, 2, 4, 8 in turn, short chats. Base is master c84f5f944 with no price. Law is this rule at 86c65a7ef, with the link's rate from its facts; an earlier run with a start-time read probe gave the same rows within 3 % except the RTX 4090's 4 GiB cell (C 2-4, its host's gap above). The branch head was checked against the measured patch on the RTX 5070 Ti and 2080 Ti. The cells with no best ran no fixed depths.
 
 **Open.**
 - **Ampere at C 2-8.** On the RTX 3090 and 3060 the rule keeps a depth that plain decode beats by 9-16 % (Qwen4 IQ3_XXS: 3090 -10 / -16 / -16 %, 3060 -9 / -11 / -7 % at C 2 / 4 / 8). There it equals base, never worse. What was ruled out:
@@ -4451,6 +4451,8 @@ The served protocol is the same everywhere: one server per arm, C = 1, 2, 4, 8 i
   - the miss counts are right: d2 over plain at C 2, 2.97 measured against 3.11 priced;
   - the staging copy runs at the priced rate on the RTX 3090 (21-22 GB/s against 23.6).
 
-  What is left is the time of a deep verify's misses at two streams or more on GA10x: priced scale 0.88 at C 2, measured 0.78.
+  - a deep call's copy is not dearer per miss on Ampere as such: nsys at C 2 (plain against mtp:2, stage_copy per call over misses per call) gives 1.00 on the RTX 3060, 1.02 on the RTX 4090, 0.97 and 1.05 on the RTX 5070 Ti and 5090, but 1.20 on the RTX 3090, one card.
+
+  What is left on the RTX 3060 is unexplained; on the RTX 3090 a deep verify's misses cost about 20 % more than the price says (priced scale 0.88 at C 2, measured 0.78).
 - **Turing.** There is no round-cost row, so the offload is not priced and the load table is 2:0 (RTX 2080 Ti, Gemma 4: -14..-18 % at C 4-8, #1331), whatever this rule says. That stand's host link is degraded (2.7-3.8 GB/s), so it is left out of the fit.
 - **Quadro GV100.** It serves about four lanes at once, so its C 8 cells are C 4 plus a queue.
