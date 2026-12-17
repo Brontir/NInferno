@@ -1865,6 +1865,14 @@ int test_section_floor() {
     failures +=
         check(p.non_thinking.config.label() == "mtp:2" && p.overall.config.label() == "mtp:2",
               "within the floor the mix decides: " + p.non_thinking.config.label());
+    // measured_choice (the priced fit fallback's speed, #1570): the overall choice select made.
+    const auto fallback = measured_choice(p, SpecConfig::parse("mtp:2"));
+    failures += check(
+        fallback && std::abs(fallback->tok_s - p.overall.tok_s) < 1e-9 &&
+            std::abs(fallback->plain_tok_s - p.overall.plain_tok_s) < 1e-9 &&
+            std::abs(fallback->floor_tokens_per_round - p.overall.floor_tokens_per_round) < 1e-9,
+        "measured_choice is select's overall choice");
+    failures += check(!measured_choice(p, SpecConfig::parse("mtp:3")), "an unmeasured choice");
     p.measurements.back() = measure("mtp:2", "prose", 85, 100, 40, 200);
     select(p, {.section_floor = 0.90});
     failures += check(!p.non_thinking.config.enabled(), "below the floor still vetoes");
