@@ -1587,13 +1587,22 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
             }
         }
         // Converted before the model's MTP sidecar lay beside it (#1588): the sidecar adds the
-        // mtp component, so a model whose artifact lacks it converts again.
+        // mtp component, so a model whose artifact lacks it converts again. Only for the
+        // families whose conversion emits an mtp component (Qwen 3.5 and Qwen4; Nemotron-H
+        // drafts with a separate artifact and leaves its trunk's MTP blocks unmapped).
         if (complete(out.artifact, false) && gguf && !options.components_given &&
             options.drafters != Drafters::Off && gguf_mtp_sidecar_fits(fetched.model)) {
             bool has_mtp = true;
             try {
                 const artifact::Reader reader(out.artifact);
-                has_mtp = reader.directory().components.count("mtp") != 0;
+                const auto& components = reader.directory().components;
+                const auto text        = components.find("text");
+                const auto type        = text == components.end()
+                                             ? std::string()
+                                             : text->second.config.value("model_type", std::string());
+                const bool emits_mtp   = type == "qwen3_5_text" || type == "qwen3_5_moe_text" ||
+                                       type == "qwen4_moe_text";
+                has_mtp = !emits_mtp || components.count("mtp") != 0;
             } catch (const std::exception&) {}
             if (!has_mtp) {
                 say(options, "converting " + fetched.repo +
