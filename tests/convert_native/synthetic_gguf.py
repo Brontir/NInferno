@@ -2458,8 +2458,15 @@ def mtp_sidecar_case(work: Path, build, root: bool = False):
     del reader
     whole.unlink()
     if root:
-        (gdir / "UD-Q8_0").mkdir()
-        moved = gdir / "UD-Q8_0" / whole.name
+        # The model with its resources in the quantization's folder (this GGUF carries no
+        # tokenizer.ggml to rebuild them from), the sidecar alone at the root.
+        quant = gdir / "UD-Q8_0"
+        quant.mkdir()
+        for resource in ("tokenizer.json", "tokenizer_config.json", "generation_config.json",
+                         "chat_template.jinja", "config.json"):
+            if (gdir / resource).exists():
+                (gdir / resource).rename(quant / resource)
+        moved = quant / whole.name
         main.rename(moved)
         return moved, twin, stats
     main.rename(whole)
