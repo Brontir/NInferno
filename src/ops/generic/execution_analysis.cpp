@@ -16,6 +16,39 @@ namespace ninferno::ops::route_analyzer {
 namespace g = detail::generic;
 
 namespace {
+// Preserve the original scope of the comparison's separate residency report.
+bool report_residency(const ExecutionQuery& q) {
+    return !q.parent_rows && !q.lanes &&
+           q.workspace_free == std::numeric_limits<std::size_t>::max();
+}
+
+std::optional<ResidencyCost> residency_for(const DeviceClass& d, const ExecutionQuery& q,
+                                           const g::RouteDescription& execution,
+                                           const Settings& settings) {
+    const auto route = execution.resolved.executed;
+    if (q.lab_timing || route.family != g::Family::W4a8Mma || q.policy != LinearPolicy::AllowA8 ||
+        q.prefill || !q.workspace_free || *q.workspace_free < execution.workspace_bytes)
+        return std::nullopt;
+    // Lanes can change selection. Once resolved, the same full matrix, schedule and
+    // token width launch the same grid with any workspace large enough for its planes.
+    const auto rows = std::int64_t(q.call.n) * (q.call.epilogue == g::Epilogue::SwiGlu ? 2 : 1);
+    if (q.parent_rows && q.parent_rows != rows) return std::nullopt;
+    return residency_cost(d, q.call, route, settings, q.finite_launch);
+}
+
+// Keep the original estimate for families outside this experiment. A valid W4A8
+// residency model can also price a stream launch for which the graph-only selector
+// supplied no estimate. Neither result feeds the ranker or the comparison minimum.
+std::optional<double> finite_cost(const Card& card, const Call& call, g::Route route,
+                                  const Settings& settings, const ResolvedCost& cost,
+                                  const std::optional<ResidencyCost>& residency) {
+    if (residency && residency->finite_launch_ns) return residency->finite_launch_ns;
+    if (cost.source == PriceSource::Analyzer &&
+        (route.family == g::Family::RegisterMma || route.family == g::Family::R8Mma))
+        return price_ns(card, call, g::route_name(route), settings, true);
+    return cost.ns;
+}
+
 // Compare the union of the two models' offers and the actual execution. A price in
 // either model is not authorization to run that schedule under this call's policy.
 std::vector<Alternative> alternatives(const DeviceClass& d, const ExecutionQuery& q,
@@ -64,10 +97,11 @@ std::vector<Alternative> alternatives(const DeviceClass& d, const ExecutionQuery
         }
         row.cost = resolved_cost(&card, c, *candidate, settings, !q.lab_timing);
         if (!row.cost.ns) row.reason = "unpriced_execution";
-        if (!q.lab_timing && route.family == g::Family::W4a8Mma &&
-            q.policy == LinearPolicy::AllowA8 && !q.parent_rows && !q.prefill && !q.lanes &&
-            q.workspace_free == std::numeric_limits<std::size_t>::max()) {
-            row.residency = residency_cost(d, c, route, settings);
+        if (q.finite_launch || report_residency(q)) {
+            auto wave = residency_for(d, q, *candidate, settings);
+            if (q.finite_launch)
+                row.finite_launch_ns = finite_cost(card, c, route, settings, row.cost, wave);
+            if (report_residency(q)) row.residency = std::move(wave);
         }
     }
     return result;
@@ -139,6 +173,12 @@ ExecutionAnalysis analyze_execution(const DeviceClass& d, const ExecutionQuery& 
     launch.allow_rmma_adds = g::rmma_add_sums();
     out.cost               = resolved_cost(&card, c, *out.execution, launch, !q.lab_timing);
     if (!out.cost.ns) out.reason = "unpriced_execution";
+    if (q.finite_launch) {
+        const auto ran       = out.execution->resolved.executed;
+        const auto wave      = residency_for(d, q, *out.execution, launch);
+        out.w4a8_finite_wave = wave && wave->finite_launch_ns.has_value();
+        out.finite_launch_ns = finite_cost(card, c, ran, launch, out.cost, wave);
+    }
     const auto ranked = c.tokens <= kMaxTokens ? rank(card, c, launch) : std::vector<Priced>{};
     if (!ranked.empty()) out.rank_first = ranked.front();
     if (q.compare) out.alternatives = alternatives(d, q, card, *out.execution, launch, ranked);

@@ -219,6 +219,12 @@ add_test(NAME ninferno_check_execution_prices_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_check_execution_prices.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)
 ninferno_label_tests(ninferno_check_execution_prices_test LABELS host)
+add_test(NAME ninferno_execution_trace_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_trace.py)
+ninferno_label_tests(ninferno_execution_trace_test LABELS host)
+add_test(NAME ninferno_fit_execution_transfer_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_fit_execution_transfer.py)
+ninferno_label_tests(ninferno_fit_execution_transfer_test LABELS host)
 # The analyzer's DRAM ceilings (kDramCeiling) equal the rowprobe runs (tools/bench/rowprobe), no GPU.
 add_test(NAME ninferno_rowprobe_ceilings_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/rowprobe/ceilings.py --check)

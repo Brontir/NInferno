@@ -205,8 +205,55 @@ def lab_timing():
     assert run([q])[0] == missing
 
 
+def finite_launch():
+    rows = [dict(pci_id=0x2782, format="q4k", epilogue="store", n=4096, k=4096, tokens=24),
+            dict(pci_id=0x2782, format="q6k", n=248320, k=1024, tokens=24, policy="a16"),
+            dict(pci_id=0x2782, format="q4k", n=512, k=1024, tokens=1),
+            dict(cc=990, sms=42, format="q4k", n=4096, k=4096, tokens=4)]
+    for mode in ("graph", "stream"):
+        req = [dict(row, compare=True) for row in rows]
+        baseline = run(req, mode)
+        assert run([dict(r, finite_launch=False) for r in req], mode) == baseline
+        trial = run([dict(r, finite_launch=True) for r in req], mode)
+        alone = run([dict(r, finite_launch=True) for r in rows], mode)
+        for i, answer in enumerate(trial):
+            estimate = answer.pop("finite_launch_ns")
+            assert estimate == alone[i]["finite_launch_ns"]
+            price = answer.pop("forecast_ns")
+            method = answer.pop("forecast_method")
+            fit = answer.pop("transfer", None)
+            assert price == alone[i]["forecast_ns"] and method == alone[i]["forecast_method"]
+            assert (price is None) == (method == "unavailable")
+            assert (fit is not None) == (method == "transfer")
+            if fit is not None:
+                assert len(fit["inputs"]) == 42 and all(math.isfinite(x) for x in fit["inputs"])
+                assert 1 / 1.6 <= price / estimate <= 1.6
+            if estimate is not None:
+                assert type(estimate) is int and estimate > 0
+            for candidate in answer["comparison"]["candidates"]:
+                value = candidate.pop("finite_launch_ns")
+                if candidate.get("reason") in ("not_admitted", "demoted", "insufficient_workspace"):
+                    assert value is None
+                if candidate["route"] == answer["executed"]:
+                    assert value == estimate
+            assert answer == baseline[i]
+        assert alone[-1]["finite_launch_ns"] is None
+        assert alone[0]["finite_launch_ns"] and alone[1]["finite_launch_ns"]
+        assert alone[1]["forecast_method"] == "transfer"
+        if mode == "graph":
+            assert alone[0]["finite_launch_ns"] != round(alone[0]["ns"])
+        else:
+            assert alone[0]["ns"] is None
+    wide, sliced, prefill = run([dict(rows[0], finite_launch=True, **extra) for extra in
+                                 (dict(tokens=64), dict(parent_rows=8192), dict(prefill=True))])
+    assert all("transfer" not in row for row in (wide, sliced, prefill))
+    invalid = run([dict(rows[0], finite_launch=x) for x in (None, 1, "true")], error=True)
+    assert all("error" in row for row in invalid)
+
+
 def main():
     lab_timing()
+    finite_launch()
     q = dict(pci_id=0x2782, format="q4k", n=4096, k=4096, tokens=24, lanes=4)
     compare_routes(q)
     full, zero, absent, other, swiglu, again = run([

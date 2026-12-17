@@ -7,6 +7,7 @@
 #include "ops/generic/route_query.h"
 #include "ops/generic/tile_work.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -29,6 +30,7 @@ struct ExecutionQuery {
     bool compare                              = false;
     // Supplied only by the offline lab importer, already matched to a complete physical board.
     const Card* lab_timing = nullptr;
+    bool finite_launch     = false; // diagnostic only, never a ranking input
 };
 
 // Alternatives are diagnostic. Only a price for the named execution may compete.
@@ -41,6 +43,7 @@ struct Alternative {
     std::optional<bool> same_summation; // cross-route equivalence is defined for prefill only
     ResolvedCost cost;
     std::optional<ResidencyCost> residency; // independent hypothesis, not a ranking input
+    std::optional<double> finite_launch_ns;
 };
 
 struct ExecutionAnalysis {
@@ -52,6 +55,8 @@ struct ExecutionAnalysis {
     std::optional<TileWork> product;      // grid and main-loop work of the executed route, if known
     std::string_view reason;              // why no point estimate
     std::vector<Alternative> alternatives;
+    std::optional<double> finite_launch_ns;
+    bool w4a8_finite_wave = false; // selected W4A8 has a wave estimate, not just a selector price
 };
 
 // Diagnostic query. Uses the caller's route policy and build, including the selector's tables.
@@ -59,6 +64,19 @@ struct ExecutionAnalysis {
 [[nodiscard]] ExecutionAnalysis analyze_execution(const DeviceClass& device,
                                                   const ExecutionQuery& query,
                                                   const Settings& settings = {});
+
+// Selected-call diagnostic only. The physical estimate and the selector's
+// decision remain separately observable even when a fitted residual exists.
+struct ExecutionForecast {
+    std::optional<double> ns;
+    std::string_view method = "unavailable";
+    std::string_view family;
+    std::array<double, 42> inputs{};
+};
+
+[[nodiscard]] ExecutionForecast execution_forecast(const ExecutionQuery& query,
+                                                   const Settings& settings,
+                                                   const ExecutionAnalysis& analysis);
 
 // A data-only projection of an unimplemented launch. Explicit totals for a uniform grid,
 // independent of decoder, tile names and route registration. Count DRAM bytes separately

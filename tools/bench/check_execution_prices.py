@@ -3,6 +3,8 @@ r"""Check route-analyzer --execution against a fixed route-tune grid, one board 
 
 Run route-tune with --decode-only 1 --a8-candidates 1 --graph 1 on recorded shapes, with
 the release tables, evidence policy and no group-sums plane. Use the same build for each pass.
+A host analyzer can lack the shipped dense tuner used in production. This check compares
+the predicted schedule with the recorded route-tune selection. It cannot verify a serving launch.
 Example (the optional shapes and points also detect cases absent from *both* CSVs):
 
     python3 tools/bench/check_execution_prices.py --analyzer build/ninferno_route_analyzer_host \
@@ -22,7 +24,45 @@ import subprocess
 import sys
 
 
-def rows(path, extra):
+FORECAST_METHODS = ("unavailable", "execution", "finite_launch", "transfer")
+
+
+def forecast_fields(answer, requested):
+    """Validate the opt-in prices against execution_forecast's method and correction limit."""
+    fields = ("finite_launch_ns", "forecast_ns", "forecast_method")
+    if not requested:
+        if any(key in answer for key in fields) or "transfer" in answer:
+            raise ValueError("unexpected forecast without finite_launch")
+        return {}
+    if not all(key in answer for key in fields):
+        raise ValueError("missing finite_launch_ns, forecast_ns or forecast_method")
+    base, finite = answer["ns"], answer["finite_launch_ns"]
+    if finite is not None and (type(finite) is not int or not 0 < finite < 2**64):
+        raise ValueError("invalid finite launch estimate")
+    ns, method = answer["forecast_ns"], answer["forecast_method"]
+    if (method not in FORECAST_METHODS or (method == "unavailable") != (ns is None)
+            or (ns is not None and (type(ns) not in (int, float) or not math.isfinite(ns) or ns <= 0))):
+        raise ValueError(f"invalid forecast: {method!r} at {ns!r} ns")
+    if method == "transfer":
+        # exp(log(1.6)) and division can round on either side of the cap.
+        limit = 1.6 * (1 + 1e-12)
+        if base is None or finite is None or not 1 / limit <= ns / finite <= limit:
+            raise ValueError("transfer forecast needs both prices and a correction within 1.6x")
+    else:
+        # C++ std::round rounds positive half-integers up, unlike Python round.
+        rounded = None if base is None else int(base) + (base % 1 >= .5)
+        if finite is not None and finite != rounded:
+            expected = ("finite_launch", finite)
+        elif base is not None:
+            expected = ("execution", base)
+        else:
+            expected = ("unavailable", None)
+        if (method, ns) != expected or "transfer" in answer:
+            raise ValueError(f"inconsistent forecast: expected {expected}")
+    return dict(finite_launch_ns=finite, forecast_ns=ns, forecast_method=method)
+
+
+def rows(path, extra, policy="a8"):
     with open(path, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f, strict=True)
         fields = reader.fieldnames or []
@@ -33,8 +73,8 @@ def rows(path, extra):
         for r in reader:
             if None in r or any(not (r[k] or "").strip() for k in required):
                 raise ValueError(f"{path}:{reader.line_num}: malformed or incomplete row")
-            if r["compute"] != "a8" or r["epilogue"] not in ("store", "add", "swiglu"):
-                raise ValueError(f"{path}:{reader.line_num}: expected an AllowA8 projection")
+            if r["compute"] != policy or r["epilogue"] not in ("store", "add", "swiglu"):
+                raise ValueError(f"{path}:{reader.line_num}: expected a {policy} projection")
             case = (r["format"], r["epilogue"], int(r["n"]), int(r["k"]), int(r["T"]))
             pci = int(r["pci_device_id"], 16)
             if min(case[2:]) <= 0 or not 0 < pci <= 0xffff:
@@ -62,13 +102,14 @@ def expected_cases(shapes, points):
 
 
 def measurements(args):
+    policy = getattr(args, "policy", "a8")
     if len(args.selected) != len(args.routes):
         raise ValueError("supply one --selected CSV for each --routes CSV, in pass order")
     expected = expected_cases(args.shapes, args.points)
     runs, boards, selected, protocols, times = set(), set(), {}, {}, {}
     for sel, routes in zip(args.selected, args.routes):
         identities, picks, seen = set(), {}, set()
-        for identity, case, row in rows(sel, "selected"):
+        for identity, case, row in rows(sel, "selected", policy):
             identities.add(identity)
             if case in picks or selected.setdefault(case, row["selected"]) != row["selected"]:
                 raise ValueError(f"{sel}: repeated or changed selection at {case}")
@@ -81,7 +122,7 @@ def measurements(args):
             expected = {shape + (t,) for shape in {c[:-1] for c in picks} for t in widths}
         if expected != picks.keys():
             raise ValueError(f"{sel}: missing {expected - picks.keys()}, extra {picks.keys() - expected}")
-        for identity, case, row in rows(routes, "route median_us protocol calls samples"):
+        for identity, case, row in rows(routes, "route median_us protocol calls samples", policy):
             identities.add(identity)
             route = row["route"]
             if case not in picks or (case, route) in seen:
@@ -113,16 +154,20 @@ def measurements(args):
             {case: value[0] for case, value in protocols.items()})
 
 
-def predict(binary, launch, pci, cases, device=None, *, lab_timing=None, residency=False):
+def predict(binary, launch, pci, cases, device=None, *, lab_timing=None, residency=False,
+            policy="a8", finite_launch=False):
     # route-tune installs no ScopedRoundLanes. A single sequence (lanes=1) changes verify.
     queries = [dict(pci_id=pci, format=fmt, epilogue=ep, n=n, k=k, tokens=t,
-                    lanes=0, policy="a8") for fmt, ep, n, k, t in cases]
+                    lanes=0, policy=policy) for fmt, ep, n, k, t in cases]
     cmd = [binary, "route-analyzer", "--execution", "--launch", launch]
     if lab_timing:
         cmd += ["--lab-timing", lab_timing]
     if residency:
         for query in queries:
             query["compare"] = True
+    if finite_launch:
+        for query in queries:
+            query["finite_launch"] = True
     run = subprocess.run(cmd,
                          input="".join(json.dumps(q) + "\n" for q in queries),
                          stdout=subprocess.PIPE, text=True)
@@ -150,6 +195,15 @@ def errors(values):
             "p95_pct": values[math.ceil(0.95 * len(values)) - 1] if values else None}
 
 
+def paired_errors(pairs, column):
+    """Each pair holds measured, execution and diagnostic ns on the same case."""
+    report = errors(100 * abs(row[column] / row[0] - 1) for row in pairs)
+    total = sum(row[0] for row in pairs)
+    absolute = sum(abs(row[column] - row[0]) for row in pairs)
+    report["wape_pct"] = 100 * absolute / total if total else None
+    return report
+
+
 def residency_price(answer, route):
     rows = [r for r in answer["comparison"]["candidates"] if r["route"] == route]
     if not rows and answer["ns"] is None:
@@ -163,10 +217,12 @@ def residency_price(answer, route):
     return ns
 
 
-def score(selected, measured, answers, details=False, *, residency=False):
+def score(selected, measured, answers, details=False, *, residency=False, finite_launch=False):
     groups = {"analyzer": [], "selector": []}
     paired, proxy, different, different_proxy, unavailable, rows = [], [], [], [], [], []
     replaced, original, trial, covered = [], [], [], []
+    finite_pairs, finite_total = [], 0
+    forecast_pairs, methods = [], dict.fromkeys(FORECAST_METHODS, 0)
     for (case, route), answer in zip(selected.items(), answers, strict=True):
         if not isinstance(answer, dict) or "error" in answer:
             raise ValueError(f"{case}: analyzer failed: {answer}")
@@ -181,9 +237,19 @@ def score(selected, measured, answers, details=False, *, residency=False):
         for value in (ns, rank_ns):
             if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value <= 0):
                 raise ValueError(f"{case}: invalid price: {answer}")
+        forecast = forecast_fields(answer, finite_launch)
         if details:
             rows.append(dict(case=case, selected=route, measured_ns=measured[case], source=source,
-                             ns=ns, rank_first=rank, rank_ns=rank_ns))
+                             ns=ns, rank_first=rank, rank_ns=rank_ns, **forecast))
+        if finite_launch:
+            methods[forecast["forecast_method"]] += 1
+            if ns is not None and forecast["forecast_ns"] is not None:
+                forecast_pairs.append((measured[case], ns, forecast["forecast_ns"]))
+            estimate = forecast["finite_launch_ns"]
+            if estimate is not None:
+                finite_total += 1
+                if ns is not None:
+                    finite_pairs.append((measured[case], ns, estimate))
         if residency:
             estimate = residency_price(answer, route)
             if details:
@@ -213,6 +279,16 @@ def score(selected, measured, answers, details=False, *, residency=False):
               "disagreements": {"execution": errors(different), "rank_proxy": errors(different_proxy)}}
     if details:
         result["details"] = rows
+    if finite_launch:
+        # The two diagnostics may cover different cases. Pair each against its own baseline.
+        result["finite_launch"] = {"available": finite_total,
+                                   "paired_execution": paired_errors(finite_pairs, 1),
+                                   "paired_finite_launch": paired_errors(finite_pairs, 2)}
+        available = len(selected) - methods["unavailable"]
+        result["forecast"] = {"available": available, "by_method": methods,
+                              "coverage_pct": 100 * available / len(selected) if selected else None,
+                              "paired_execution": paired_errors(forecast_pairs, 1),
+                              "paired_forecast": paired_errors(forecast_pairs, 2)}
     if residency:
         result["residency"] = {"all_estimates": errors(covered),
                                "paired_execution": errors(original), "paired_residency": errors(replaced),
@@ -224,6 +300,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--analyzer", required=True, help="ninferno_route_analyzer_host or ninferno-serve")
     parser.add_argument("--launch", choices=("graph", "stream", "recorded"), default="graph")
+    parser.add_argument("--policy", choices=("a8", "a16"), default="a8",
+                        help="use a16 with --a8-candidates 0, e.g. for an A16-only head")
+    parser.add_argument("--finite-launch", action="store_true",
+                        help="compare finite-grid and forecast prices on paired cases")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--lab-timing", help="use one imported --execution lab profile")
     mode.add_argument("--residency", action="store_true", help="also check selected-route wave estimates")
@@ -238,8 +318,10 @@ def main():
 
         def report(cases, mode):
             answers = predict(args.analyzer, mode, pci, cases, device,
-                              lab_timing=args.lab_timing, residency=args.residency)
-            return score(cases, measured, answers, args.details, residency=args.residency)
+                              lab_timing=args.lab_timing, residency=args.residency,
+                              policy=args.policy, finite_launch=args.finite_launch)
+            return score(cases, measured, answers, args.details, residency=args.residency,
+                         finite_launch=args.finite_launch)
 
         if args.launch == "recorded":
             groups = {}
@@ -252,9 +334,9 @@ def main():
             result = report(selected, args.launch)
         if args.lab_timing:
             result["timing_source"] = "lab"
-        result.update(pci_id=f"0x{pci:04x}", launch=args.launch, passes=len(args.selected))
+        result.update(pci_id=f"0x{pci:04x}", launch=args.launch, policy=args.policy, passes=len(args.selected))
         print(json.dumps(result, indent=2, allow_nan=False))
-    except (OSError, ValueError, KeyError, csv.Error) as e:
+    except (OSError, ValueError, OverflowError, KeyError, csv.Error) as e:
         sys.exit(f"check_execution_prices: {e}")
 
 

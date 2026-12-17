@@ -79,6 +79,124 @@ bottlenecks. The two constituent maxima use bus vs. SM time and issue vs. tensor
 The model assumes cold weights, cached quantized activations and serialized waves. It can
 overstate boundary jumps. It never replaces `ns` or participates in the minimum.
 
+### Forecasting a selected projection
+
+Use `"finite_launch":true` for the experimental offline forecast. Pass the serving
+policy explicitly. The output head can use A16 while the rest of the model allows A8.
+
+```sh
+echo '{"pci_id":10114,"format":"q6k","policy":"a16","n":248320,"k":2048,"tokens":4,"finite_launch":true}' |
+  ninferno_route_analyzer_host --execution --launch graph
+```
+
+* `ns` remains the execution price. `finite_launch_ns` reports a second physical
+  estimate rounded to nanoseconds. Both are available for the selected route and,
+  with `compare`, for eligible alternatives. The minimum uses only `ns`.
+* `forecast_ns` is for the selected call only. `forecast_method` indicates
+  `transfer`, `finite_launch`, `execution` or `unavailable`. Without a supported
+  fit the estimate falls back to the physical model, or the execution price if
+  unchanged. Missing timing inputs still produce null. No forecast changes the
+  selector, a route table, speculation or the separate request estimate in `--plan`.
+* Non-clustered register MMA exposes a prologue and drain. It accounts for 32-byte
+  sectors in a row visit and tries partial overlap of the memory dependence and the
+  bus wave with one warp on K. R8 adds the exposed single-round drain. Classic W4A8
+  counts partial overlap across waves, outside-loop stalls and possible header and
+  plane-stride pressure. The sector, overlap and alias rules are hypotheses. They
+  do not measure physical cache transactions. An explicit full parent and enough
+  workspace preserve the W4A8 wave estimate after resolving the actual lanes.
+* The transfer step fits log(measured / finite) by family. Its 42 inputs include
+  relative weight time, grid and tile sizes, epilogue, format, nominal bandwidth
+  per SM clock and reference frequency. The fit has no PCI or checkpoint key.
+  The correction is capped at a factor of 1.6 in either direction. It is an
+  empirical duration, with no guaranteed floor or error bound. See `transfer.inputs`
+  and `transfer.family` when applicable. It can extrapolate on a new architecture,
+  unusual geometry or operating point. Unsupported variants, including prefill,
+  sliced parents, lab profiles, cluster schedules and widths over 32, keep the
+  underlying estimate. For an unimplemented launch use the work or prototype
+  interface below. It provides only the bounds justified by the declared work.
+
+Replay a server's last startup decisions with the recorded PCI id and intended
+round lanes. Omitting `--analyzer` emits JSONL queries. An audit checks the requested
+route at each recorded width and reports demotions or missing prices separately.
+
+```sh
+python3 tools/bench/execution_trace.py --log samples.jsonl --pci-id 0x2782 \
+  --tokens 1,4,8,16 --lanes 1 --launch graph --analyzer "$HOST89" --finite-launch
+python3 tools/bench/check_execution_prices.py --analyzer "$HOST89" --policy a16 \
+  --launch recorded --finite-launch --details --shapes heads.txt --points 1,4,8,16,24,32 \
+  --selected s1.csv s2.csv s3.csv --routes r1.csv r2.csv r3.csv
+```
+
+Use a matching release build. Host-only builds can omit dense tuning authorities.
+A warm-up inventory gives unique problems and selector answers. It does not record
+the number of times a projection ran or prove the launched schedule. A timing
+sweep can also flush a large weight and use a stream even when the server uses
+a graph. Report those cases separately. Compare the same policies, protocols
+and executed schedules. WAPE divides the sum of absolute time errors by total observed
+time on that same intersection. The checker uses nearest-rank p95.
+
+#### Reproducing the transfer fit
+
+The [training table](../../tools/bench/data/execution/transfer.csv) contains
+8,412 synthetic observations on RTX 3060, 3090, 4060 Ti, 4070 Ti, 4090, 5060 Ti and
+5080. Each row groups the token widths, matched selections and median nanoseconds
+for one problem, policy and launch. The development sweep used 285 shapes on two
+Ada boards, plus 60 body and 20 output-size probes on all seven boards. Exact
+duplicates use the development sweep. Each pass took nine samples per selection,
+with two passes on the local 4070 Ti development sweep and one elsewhere in this fit.
+No model timings or decisions on the user's GPU enter inference. The fit uses
+8,194 supported observations and skips 218 without transfer features.
+
+Use host binaries built for SM 89, 86 and 120a. Cluster schedules in particular
+require matching build support. The fitter verifies every recorded selection,
+then runs eight reweighted ridge solves with a 0.1 log-residual threshold and
+diagonal penalty 3. It reads the feature vector and physical estimate, ignoring
+the current fitted prediction. Regenerate and compare before replacing the header.
+
+```sh
+python3 tools/bench/fit_execution_transfer.py --analyzer "$HOST89" \
+  --for-cc 86="$HOST86" --for-cc 120="$HOST120A" > /tmp/execution_transfer.h
+cmp /tmp/execution_transfer.h src/ops/generic/execution_transfer.h
+```
+
+#### Checking transfer on held-out GPUs
+
+The [evaluation table](../../tools/bench/data/execution/holdout.csv) uses the same
+schema as the fit. Run the following check on the matching builds. It rejects
+overlap in PCI id or (N, K), a different executed schedule and missing prices.
+
+```sh
+python3 tools/bench/validate_execution_transfer.py --analyzer "$HOST86" \
+  --for-cc 120="$HOST120A"
+```
+
+The test used 38 projections at widths 2, 3, 6, 9, 12, 15, 20 and 28 per GPU.
+Twelve keys came from a Qwen3.5 2B server startup. The other 26 came from tensor
+headers for Qwen3.5 4B and 9B, Qwen3.8 27B and Gemma 4 12B and 31B. Gemma gates
+use the SiLU benchmark as a geometry proxy for GeGLU. The same projection sets
+were examined in development on other boards and widths. The evaluation GPUs
+were held out until the fit was frozen.
+
+A selected-only route-tune sweep used random weights, evidence policy, no round
+lanes and three separately shuffled passes of nine samples per case. The table
+stores the median of the three medians. These are isolated projection times.
+A request can repeat a projection, slice the output head or skip it entirely.
+
+| Cases | Count | Median APE, ns → forecast | WAPE, ns → forecast |
+|---|---:|---:|---:|
+| All | 912 | 11.25% → 7.25% | 64.28% → 12.44% |
+| Graph, body | 768 | 9.89% → 7.01% | 12.35% → 8.66% |
+| Flushed stream, head | 144 | 26.22% → 8.33% | 77.02% → 13.37% |
+| RTX 3070 | 304 | 11.65% → 7.87% | 71.98% → 16.10% |
+| RTX 3080 | 304 | 14.68% → 7.55% | 56.56% → 11.96% |
+| RTX 5070 Ti | 304 | 8.72% → 5.55% | 58.95% → 5.63% |
+| W4A8 subset | 18 | 7.94% → 15.38% | 10.11% → 12.00% |
+
+Nearest-rank p95 fell from 48.36% to 27.97%. Large output heads dominate WAPE.
+All 18 W4A8 cases were Qwen3.5 2B at widths 20 and 28. Eight retained the old
+price. Keep this regression visible when comparing further versions. A new
+fit informed by this table needs a fresh test on other hardware.
+
 ### Measuring a missing timing profile
 
 An identified GPU can have a matching kernel snapshot and still return `missing_timing_facts`.

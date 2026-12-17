@@ -169,9 +169,11 @@ struct Call {
 // A route as the analyzer names it: "rmma.m1.n2.w1x4", "rmma.m1.n1.w1x8.c8", "r8.w4r1",
 // "ggml_mmq", "ggml_vec" (and the lab's instances "ggml_vec.ks", "ggml_vec.loop", "ggml_vec.mma").
 // ns of one call, or nullopt: no facts for the card, the format or the route's kernel, or a
-// route the launch would not take as named.
+// route the launch would not take as named. Only the execution diagnostic requests the
+// finite-launch alternative. Rank, explain and device selection use the original law.
 [[nodiscard]] std::optional<double> price_ns(const Card& card, const Call& call,
-                                             std::string_view route, const Settings& s = {});
+                                             std::string_view route, const Settings& s = {},
+                                             bool finite_launch = false);
 
 // One named part of a price (ns, or a count where the name says so: "ctas", "rounds", "waves").
 struct Term {

@@ -1,5 +1,6 @@
 #include "ops/generic/residency_cost.h"
 
+#include "core/dram_latency_facts.h"
 #include "core/generation.h"
 #include "core/kernel_occupancy.h"
 #include "core/launch_facts.h"
@@ -21,8 +22,27 @@ namespace g  = detail::generic;
 namespace kr = g::kernel_roofline;
 namespace rc = g::route_cost;
 
+namespace {
+// Bytes between two rows in the primary code plane. Kept whole blocks do not
+// have a separate plane. Skip the stride hypothesis when the layout is unknown.
+std::uint64_t code_pitch(const Call& c) {
+    const auto plane = ggml_plane_bytes(c.qtype);
+    if (plane.values) return std::uint64_t(c.k) * plane.code / plane.values;
+    switch (c.qtype) {
+    case QType::Q4_G64_FP16:
+    case QType::Q5_G64_FP16:
+    case QType::Q6_G64_FP16:
+        return c.k / 2;
+    case QType::Q8_G32_FP16:
+        return c.k;
+    default:
+        return 0;
+    }
+}
+} // namespace
+
 ResidencyCost residency_cost(const DeviceClass& d, const Call& c, g::Route route,
-                             const Settings& settings) {
+                             const Settings& settings, bool finite_launch) {
     ResidencyCost out;
     const auto refuse = [&](std::string_view reason) {
         out.reason = reason;
@@ -155,6 +175,42 @@ ResidencyCost residency_cost(const DeviceClass& d, const Call& c, g::Route route
                          static_cast<double>(out.full_waves) * out.full.ns + out.tail.ns;
     if (!(total > 0) || !std::isfinite(total)) return refuse("invalid_estimate");
     out.ns = total;
+    if (!finite_launch || !(card.l1 >= 1)) return out;
+
+    // Test whether synchronized rows revisit the same cache offsets. The primary
+    // plane's stride is a proxy for aliasing, not a measured cache mapping.
+    const auto pitch = code_pitch(c);
+    double visit     = 1;
+    if (pitch && pitch * schedule.block_n % static_cast<std::uint64_t>(card.l1) == 0 &&
+        !card.visit.empty()) {
+        visit = card.ceil * visit_share(card.visit, static_cast<double>(pitch) / out.k_steps);
+    }
+    if (!(visit > 0)) return out;
+
+    // Whole-block decoders request some header words repeatedly. Test the pressure
+    // of those requests as the working set grows beyond the per-stage cache budget.
+    // Requested LDG bytes are not a count of physical DRAM transactions.
+    const double requested = g::codec_traits(*codec).block_bytes
+                                 ? warps * static_cast<double>(loop.ldg_bytes) *
+                                       (k / family.step_k) / card.bus *
+                                       std::min(1.0, bytes / (family.stages * card.l1))
+                                 : 0.0;
+    const auto finite_wave = [&](const ResidencyWave& w, std::uint64_t count) {
+        if (!count) return 0.0;
+        // A single wave exposes both memory and issue. A longer grid amortizes
+        // the shorter of the two over its waves. Each CTA still pays its own
+        // code outside the loop on the single-resident SM.
+        const double memory = std::max(w.bus_ns, w.sm_ns);
+        const double issue  = std::max(w.issue_ns, w.tensor_ns);
+        const double pipeline =
+            std::max(memory, issue) + std::min(memory, issue) * std::min(1.0, card.sms / ctas);
+        return std::max({std::max(w.critical_ns, pipeline) + sched.outside_stall / card.clk,
+                         requested * count, w.bus_ns / visit});
+    };
+    const double estimate = out.quant_ns + out.launch_ns + out.output_ns +
+                            static_cast<double>(out.full_waves) * finite_wave(out.full, d.sms) +
+                            finite_wave(out.tail, out.tail_ctas);
+    if (estimate > 0 && std::isfinite(estimate)) out.finite_launch_ns = estimate;
     return out;
 }
 

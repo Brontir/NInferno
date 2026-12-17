@@ -75,6 +75,11 @@ DeviceClass device_of(const Json& row) {
 
 Json optional_number(std::optional<double> x) { return x ? Json(*x) : Json(nullptr); }
 
+Json rounded_ns(std::optional<double> x) {
+    if (!x || !(*x > 0) || *x >= static_cast<double>(UINT64_MAX)) return nullptr;
+    return static_cast<std::uint64_t>(std::round(*x));
+}
+
 std::optional<KernelShape> resources(const Json& row) {
     if (!row.contains("resources")) return std::nullopt;
     const auto& spec = row.at("resources");
@@ -192,10 +197,11 @@ ra::ExecutionQuery projection(const Json& row) {
         q.policy = ops::LinearPolicy::AllowA4;
     else if (policy != "a8")
         throw std::invalid_argument("expected a16, a8 or a4");
-    q.lanes       = integer(row, "lanes", 8, 0);
-    q.prefill     = row.value("prefill", false);
-    q.compare     = row.value("compare", false);
-    q.parent_rows = integer(row, "parent_rows", 2 * max_dim, 0);
+    q.lanes         = integer(row, "lanes", 8, 0);
+    q.prefill       = row.value("prefill", false);
+    q.compare       = row.value("compare", false);
+    q.finite_launch = row.value("finite_launch", false);
+    q.parent_rows   = integer(row, "parent_rows", 2 * max_dim, 0);
     if (row.contains("workspace_bytes")) {
         if (row.at("workspace_bytes").is_null())
             q.workspace_free.reset();
@@ -267,7 +273,7 @@ Json residency(const ra::ResidencyCost& r) {
             {"output_ns", r.output_ns}};
 }
 
-Json comparison(const ra::ExecutionAnalysis& analysis) {
+Json comparison(const ra::ExecutionAnalysis& analysis, bool finite_launch) {
     auto rows                      = Json::array();
     const ra::Alternative* minimum = nullptr;
     std::size_t priced             = 0;
@@ -283,6 +289,7 @@ Json comparison(const ra::ExecutionAnalysis& analysis) {
         }
         if (a.cost.mmq_columns) row["mmq_columns"] = a.cost.mmq_columns;
         if (a.residency) row["residency"] = residency(*a.residency);
+        if (finite_launch) row["finite_launch_ns"] = rounded_ns(a.finite_launch_ns);
         if (a.cost.ns) {
             ++priced;
             if (!minimum || *a.cost.ns < *minimum->cost.ns) minimum = &a;
@@ -396,7 +403,7 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
     }
     fields(row, {"pci_id", "subsystem_id", "global_bytes", "cc", "sms", "driver", "format",
                  "epilogue", "n", "k", "tokens", "policy", "lanes", "prefill", "parent_rows",
-                 "workspace_bytes", "prototype", "compare"});
+                 "workspace_bytes", "prototype", "compare", "finite_launch"});
     const auto d = device_of(row);
     auto query   = projection(row);
     if (lab) {
@@ -427,7 +434,15 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
         out["timing_source"]     = "lab";
         out["narrow_load_facts"] = lab->card.nr_bank > 0;
     }
-    if (query.compare) out["comparison"] = comparison(a);
+    if (query.finite_launch) {
+        out["finite_launch_ns"] = rounded_ns(a.finite_launch_ns);
+        const auto estimate     = ra::execution_forecast(query, settings, a);
+        out["forecast_ns"]      = optional_number(estimate.ns);
+        out["forecast_method"]  = estimate.method;
+        if (!estimate.family.empty())
+            out["transfer"] = {{"family", estimate.family}, {"inputs", estimate.inputs}};
+    }
+    if (query.compare) out["comparison"] = comparison(a, query.finite_launch);
     if (a.cost.mmq_columns) out["mmq_columns"] = a.cost.mmq_columns;
     if (a.product) out["product"] = product_terms(d, *a.product);
     if (row.contains("prototype")) {

@@ -23,6 +23,7 @@ struct ResidencyCost {
     double launch_ns = 0, output_ns = 0;      // product launch, then output and residual traffic
     bool launch_extrapolated = false;
     ResidencyWave full, tail;
+    std::optional<double> finite_launch_ns; // opt-in alternative, including both launches
 };
 
 // Diagnostic hypothesis for one explicit, standalone, aligned AllowA8 projection with
@@ -32,6 +33,7 @@ struct ResidencyCost {
 // critical path. No spill cost, inter-wave overlap or outside-loop issue is inferred.
 [[nodiscard]] ResidencyCost residency_cost(const DeviceClass& device, const Call& call,
                                            detail::generic::Route route,
-                                           const Settings& settings = {});
+                                           const Settings& settings = {},
+                                           bool finite_launch       = false);
 
 } // namespace ninferno::ops::route_analyzer

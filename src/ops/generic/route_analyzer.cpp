@@ -418,7 +418,7 @@ bool latency_launched(const Card& c, Epilogue ep, int A, int B, int M, double n,
 
 double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
                   double T, double pitch, int M, int N, int A, int B, int C, bool issue,
-                  double sets) {
+                  double sets, bool finite_launch) {
     const double sms = c.sms, clk = c.clk, bus = c.bus;
     const double passes   = std::ceil(T / (8.0 * N));
     const double rows_cta = 16.0 * M * A, warps = A * B;
@@ -476,13 +476,17 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
     const auto pattern = [&](double cps) {
         return std::pow(std::max(1.0, cps * rows_cta * pitch / c.l1), s.g);
     };
+    const bool finite_grid = finite_launch && !cl;
     const auto trip_at = [&](double cps, double nc, double x) {
         const double b  = bcta / (trips * warps); // a warp's weight bytes a trip
         const double cm = std::max(cps, 1.0);
         // The waits' gap is their sum (wglb_gap): one wait issued long before its use can
         // cover another's latency here, a lower bound on the exposure (per-wait clamp: #1310).
-        const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap) +
-                           nc * bcta / bus / static_cast<double>(B) / trips;
+        const double dependency = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap);
+        const double wave       = nc * bcta / bus / static_cast<double>(B) / trips;
+        // With one warp on K the wave already covers the whole row. Test
+        // partial overlap with the memory dependence in that warp's chain.
+        const double tau = finite_grid && B == 1 ? std::hypot(dependency, wave) : dependency + wave;
         const double issued =
             std::max({red * cps * warps * iint / kPartitions / clk,
                       issue ? cps * warps * tot / kPartitions / clk : 0.0,
@@ -502,8 +506,14 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
                                   ? static_cast<double>(wl.bytes) / static_cast<double>(wl.loads)
                               : ldg_n > 0.0 ? loop_z(r, &LoopCounts::ldg_bytes) / ldg_n / 32.0
                                             : 0.0;
-    const double cap =
-        c.ceil * (lane_bytes > 0.0 ? visit_share(c.visit, B * 4.0 * lane_bytes) : 1.0);
+    double visited          = B * 4.0 * lane_bytes;
+    if (finite_grid) {
+        // Average bytes per instruction can undercount the distinct 32-byte
+        // sectors served together. Try half a K iteration, up to one cache line.
+        const double row_step = (pitch / sets / k) * (kiter / 2) * B;
+        visited = std::max(visited, std::min(128.0, 32.0 * std::ceil(row_step / 32.0)));
+    }
+    const double cap    = c.ceil * (lane_bytes > 0.0 ? visit_share(c.visit, visited) : 1.0);
     const auto share_of = [&](double cps, double nc) {
         const double b   = bcta / (trips * warps);
         const auto gives = [&](double x) {
@@ -553,6 +563,15 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
             noted("round (full)", nfull, occ, slots);
             if (tail > 0) noted("round (tail)", 1, part(tail), tail);
         }
+    }
+    if (finite_grid) {
+        // A short grid must expose one prologue and drain. Over a long grid, allow
+        // the resident CTAs to hide each other's outside-loop work, including a thin
+        // final round. Cluster barriers and rank reads keep their original price.
+        const double rounds  = nfull + (tail > 0 ? 1 : 0);
+        const double full_ns = nfull > 0 ? nfull * rnd(occ, slots, 0) : 0;
+        const double last_ns = tail > 0 ? rnd(part(tail), tail, 0) : 0;
+        return ln + full_ns + last_ns + out * std::max(1.0, rounds / occ);
     }
     if (nfull < 1) return ln + rnd(part(ctas), tail, out);
     return ln + rnd(occ, slots, out) + (nfull - 1.0) * rnd(occ, slots, out) +
@@ -631,7 +650,8 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
 }
 
 double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
-                double T, double bits, double sets, int Wp, int R, double act, double smem) {
+                double T, double bits, double sets, int Wp, int R, double act, double smem,
+                bool finite_launch) {
     const double sms = c.sms, clk = c.clk, bus = c.bus, pitch = sets * k * bits / 8.0;
     const auto quant = [&](double ctas, double out_per_value) {
         return launch_ns(c, s, ctas) + c.l0 + second_kernel(c) +
@@ -684,7 +704,14 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
         note("load path: activation L1", (rounds - 1) * l1(slots) + l1(last));
         note("load-path bound (hypot)", mem);
     }
-    return launch_ns(c, s, ctas) + (T <= 1 ? 0.0 : pre) + std::max(lat, mem);
+    const double ns = launch_ns(c, s, ctas) + (T <= 1 ? 0.0 : pre) + std::max(lat, mem);
+    if (finite_launch && rounds == 1) {
+        // A single residency round has no following round to cover the drain.
+        // The chain above already accounts for one resident CTA's share.
+        const double here = std::max(1.0, std::min(std::ceil(ctas / sms), slots / sms));
+        return ns + out * (1.0 - 1.0 / here);
+    }
+    return ns;
 }
 
 // ---- ggml_vec ----
@@ -1233,7 +1260,7 @@ std::optional<std::pair<int, int>> parse_r8(std::string_view r) {
 }
 
 std::optional<double> price(const Card& c, const Call& call, std::string_view route,
-                            const Settings& s, bool issue = false) {
+                            const Settings& s, bool issue = false, bool finite_launch = false) {
     const FormatRow* fr = format_row(call.qtype);
     if (fr == nullptr) return std::nullopt;
     const double n = call.n, k = call.k, T = std::max<double>(call.tokens, 1.0);
@@ -1261,7 +1288,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
             if (latency_launched(c, ep, m->A, m->B, m->M, n, *r, lr, m->C)) r = lr;
         }
         return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
-                          issue, sets);
+                          issue, sets, finite_launch);
     }
     if (const auto m = parse_r8(route)) {
         if (c.nr_bank == 0) return std::nullopt;
@@ -1319,7 +1346,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         }
         if (T <= 1 && smem > kR8StaticSmem) return std::nullopt;
         if (!r) return std::nullopt;
-        return price_r8(c, s, *r, n, k, T, bits, sets, Wp, R, act, smem);
+        return price_r8(c, s, *r, n, k, T, bits, sets, Wp, R, act, smem, finite_launch);
     }
     if (route == "ggml_mmq") {
         const FormatFacts& ff = format_facts(call.qtype);
@@ -1400,7 +1427,7 @@ std::optional<Card> card_of(const DeviceClass& device) {
 }
 
 std::optional<double> price_ns(const Card& card, const Call& call, std::string_view route,
-                               const Settings& s) {
+                               const Settings& s, bool finite_launch) {
     // The pair (round 11): q8 n4.w1x8 = the price of n2.w1x4 x the ratio of the two with the
     // issue bound.
     if (route == "rmma.m1.n4.w1x8" && call.qtype == QType::Q8_G32_FP16) {
@@ -1418,7 +1445,8 @@ std::optional<double> price_ns(const Card& card, const Call& call, std::string_v
             return std::isfinite(t) && t > 0 ? std::optional<double>(t) : std::nullopt;
         }
     }
-    const auto t = price(card, call, route, s);
+    // The pair above is a ratio of three prices, with no single drain to replace.
+    const auto t = price(card, call, route, s, false, finite_launch);
     // A price the facts cannot give (a zero count in a row) is no price, never inf or NaN.
     return t && std::isfinite(*t) && *t > 0 ? t : std::nullopt;
 }

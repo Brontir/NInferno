@@ -88,6 +88,71 @@ void compare() {
           "exercise both rank and workspace divergences");
 }
 
+void finite_w4a8() {
+    const auto d = board(0x2782);
+    for (auto mode : {a::LaunchMode::Graph, a::LaunchMode::Stream}) {
+        const a::Settings settings{.launch = mode};
+        a::ExecutionQuery q{{QType::GGML_Q4_K, g::Epilogue::Store, 4096, 4096, 24}};
+        q.finite_launch = true;
+        const auto base = a::analyze_execution(d, q, settings);
+        check(base.execution && base.w4a8_finite_wave && base.finite_launch_ns &&
+                  base.execution->workspace_bytes > 0 && base.finite_launch_ns != base.cost.ns,
+              "standalone W4A8 has an independent wave estimate");
+        if (!base.execution || !base.execution->workspace_bytes) continue;
+        const auto ran      = base.execution->resolved.executed;
+        const auto required = base.execution->workspace_bytes;
+        check(ran.family == g::Family::W4a8Mma, "test covers the W4A8 launch");
+        q.compare   = true;
+        auto active = q, whole = q, exact = q, trace = q;
+        active.lanes         = 4;
+        whole.parent_rows    = q.call.n;
+        exact.workspace_free = required;
+        trace.parent_rows    = q.call.n;
+        trace.workspace_free = required;
+        trace.lanes          = 1;
+        for (auto query : {q, active, whole, exact, trace}) {
+            const auto trial = a::analyze_execution(d, query, settings);
+            check(trial.execution && trial.execution->resolved.executed == ran &&
+                      trial.w4a8_finite_wave && trial.finite_launch_ns == base.finite_launch_ns,
+                  "equivalent full-matrix launches have the same W4A8 price");
+            query.finite_launch = false;
+            const auto control  = a::analyze_execution(d, query, settings);
+            check(!control.w4a8_finite_wave && !control.finite_launch_ns &&
+                      control.alternatives.size() == trial.alternatives.size(),
+                  "finite estimate is opt-in and preserves the candidate set");
+            bool found = false;
+            for (std::size_t i = 0;
+                 i < trial.alternatives.size() && i < control.alternatives.size(); ++i) {
+                const auto& row    = trial.alternatives[i];
+                const auto& before = control.alternatives[i];
+                check(row.route == before.route &&
+                          row.residency.has_value() == before.residency.has_value(),
+                      "finite launch preserves the comparison residency scope");
+                if (row.route != g::route_name(ran)) continue;
+                found = true;
+                check(row.finite_launch_ns == base.finite_launch_ns,
+                      "comparison and selected W4A8 wave estimates agree");
+            }
+            check(found, "comparison contains the selected W4A8 route");
+        }
+
+        auto sliced = q, prefill = q, short_workspace = q;
+        sliced.parent_rows             = 2 * q.call.n;
+        prefill.prefill                = true;
+        short_workspace.workspace_free = required - 1;
+        for (const auto& excluded : {sliced, prefill, short_workspace}) {
+            const auto result = a::analyze_execution(d, excluded, settings);
+            check(!result.w4a8_finite_wave,
+                  "no wave estimate for slices, prefill or short workspace");
+            for (const auto& row : result.alternatives) {
+                if (row.route == g::route_name(ran))
+                    check(row.finite_launch_ns == row.cost.ns && !row.residency,
+                          "excluded W4A8 candidate retains only its original price");
+            }
+        }
+    }
+}
+
 void work() {
     const auto d   = board(0x2782); // 60 SMs
     const auto bus = a::launch_roofline(d, {.dram_bytes = 1008000});
@@ -159,6 +224,7 @@ void residency() {
 
 int main() {
     compare();
+    finite_w4a8();
     work();
     residency();
     return failures == 0 ? 0 : 1;
