@@ -2411,6 +2411,54 @@ def frag_cases(root: Path, native: Path, repository: Path) -> list[str]:
     return errors
 
 
+def mtp_sidecar_case(work: Path, build):
+    """unsloth's layout since 2026-12 (#1588): the model's GGUF without its MTP (NextN) block and
+    MTP/mtp-<model>.gguf holding it (with copies of the embedding, output and norm, the whole
+    metadata, block_count = trunk + nextn). Converted, G and its sidecar must give the twin's
+    artifact, MTP included."""
+    gdir, twin, stats = build(work)
+    whole = gdir / "model.gguf"
+    reader = gguf.GGUFReader(whole)
+    arch = reader.fields["general.architecture"].contents()
+    blocks = int(reader.fields[f"{arch}.block_count"].contents())
+    nextn = int(reader.fields[f"{arch}.nextn_predict_layers"].contents())
+    trunk = blocks - nextn
+
+    def block_of(name: str) -> int:
+        return int(name.split(".")[1]) if name.startswith("blk.") else -1
+
+    def write(path: Path, keep, block_count: int, nextn_count: int):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        w = gguf.GGUFWriter(path, arch)
+        for key, field in reader.fields.items():
+            if key.startswith("GGUF.") or key == "general.architecture":
+                continue
+            if key == f"{arch}.block_count":
+                w.add_uint32(key, block_count)
+            elif key == f"{arch}.nextn_predict_layers":
+                w.add_uint32(key, nextn_count)
+            else:
+                vtype = field.types[0]
+                sub = field.types[-1] if vtype == gguf.GGUFValueType.ARRAY else None
+                w.add_key_value(key, field.contents(), vtype, sub_type=sub)
+        for tensor in reader.tensors:
+            if keep(tensor.name):
+                w.add_tensor(tensor.name, np.ascontiguousarray(tensor.data), raw_dtype=tensor.tensor_type)
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+
+    main = gdir / "main.gguf"
+    write(main, lambda n: block_of(n) < trunk, trunk, 0)
+    write(gdir / "MTP" / "mtp-model-Q8_0.gguf",
+          lambda n: block_of(n) >= trunk or not n.startswith("blk."), blocks, nextn)
+    del reader
+    whole.unlink()
+    main.rename(whole)
+    return gdir, twin, stats
+
+
 def blocks_type(fmt: str):
     return GGML_PLANES[fmt][0] if fmt in GGML_PLANES else (Q.Q4_K if fmt == "ggml_q4_k" else Q.Q5_K)
 
@@ -2422,6 +2470,9 @@ def main() -> int:
     cases = {
         # name: (builder, recipe, components, expected note lossless flags)
         "qwen35-bf16": (lambda w: qwen_case(w, False, None, 1), "qwen3_6_27b", "text,mtp", set()),
+        # unsloth's MTP/mtp-*.gguf sidecar beside a model GGUF without the block (#1588).
+        "qwen35-mtp-sidecar": (lambda w: mtp_sidecar_case(w, lambda v: qwen_case(v, False, None, 1)),
+                               "qwen3_6_27b", "text,mtp", set()),
         "qwen35-kquants": (lambda w: qwen_case(w, False, {"attention": Q.Q6_K, "gdn": Q.Q4_K, "mlp": Q.Q8_0,
                                                           "embedding": Q.Q6_K}, 2),
                            "qwen3_6_27b", "text,mtp", {False}),

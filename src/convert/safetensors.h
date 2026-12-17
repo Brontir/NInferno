@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -155,6 +156,7 @@ private:
     void load_shard(int index);
     void open_gguf(const std::vector<std::filesystem::path>& files, GgufRequest request,
                    const std::filesystem::path& ple_table);
+    void attach_mtp_sidecar(const std::filesystem::path& first);
     void map_file(Shard& shard);
     const TensorInfo* find(std::string_view name) const;
 
@@ -181,5 +183,10 @@ private:
 // table part of a quant whose per-layer token table comes from --ple).
 [[nodiscard]] std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path& path,
                                                                   bool missing_ok);
+// The MTP sidecar beside the GGUF model whose first file is `first`: the one mtp-*.gguf (case
+// ignored) in its directory or in an MTP/ directory there or one level up (unsloth's layout:
+// <repo>/MTP/mtp-<model>-<quant>.gguf beside <repo>/<model>.gguf or <repo>/<quant>/<parts>, #1588).
+// nullopt when there is none, or more than one.
+[[nodiscard]] std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::path& first);
 
 } // namespace ninferno::convert
