@@ -618,8 +618,9 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
     load_resources(model, base.root(), model.config()["vocab_size"].get<std::uint64_t>(), resources,
                    nullptr, resource_fallbacks(base));
     const auto& c = model.config();
-    if (!mtp && c.contains("compress_ratios")) {
-        // The MTP block's ratio goes with the block.
+    if (!mtp && c.value("mtp_num_hidden_layers", 0) > 0 && c.contains("compress_ratios")) {
+        // The MTP block's ratio goes with the block (a checkpoint without one, such as
+        // Qwen3.8-Flash-Next's main GGUF alone, names its trunk's only).
         auto& ratios = model.components["text"]["config"]["compress_ratios"];
         ratios.erase(ratios.size() - 1);
     }
