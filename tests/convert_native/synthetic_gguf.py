@@ -2411,11 +2411,12 @@ def frag_cases(root: Path, native: Path, repository: Path) -> list[str]:
     return errors
 
 
-def mtp_sidecar_case(work: Path, build):
+def mtp_sidecar_case(work: Path, build, root: bool = False):
     """unsloth's layout since 2026-12 (#1588): the model's GGUF without its MTP (NextN) block and
     MTP/mtp-<model>.gguf holding it (with copies of the embedding, output and norm, the whole
-    metadata, block_count = trunk + nextn). Converted, G and its sidecar must give the twin's
-    artifact, MTP included."""
+    metadata, block_count = trunk + nextn). `root`: Qwen3.8-Flash-Next's layout instead, the model
+    in a quantization's folder and mtp-<model>.gguf at the repository's root. Converted, G and its
+    sidecar must give the twin's artifact, MTP included."""
     model, twin, stats = build(work)
     whole = model if model.is_file() else model / "model.gguf"
     gdir = whole.parent
@@ -2452,10 +2453,15 @@ def mtp_sidecar_case(work: Path, build):
 
     main = gdir / "main.gguf"
     write(main, lambda n: block_of(n) < trunk, trunk, 0)
-    write(gdir / "MTP" / "mtp-model-Q8_0.gguf",
+    write(gdir / ("mtp-model-Q8_0.gguf" if root else "MTP/mtp-model-Q8_0.gguf"),
           lambda n: block_of(n) >= trunk or not n.startswith("blk."), blocks, nextn)
     del reader
     whole.unlink()
+    if root:
+        (gdir / "UD-Q8_0").mkdir()
+        moved = gdir / "UD-Q8_0" / whole.name
+        main.rename(moved)
+        return moved, twin, stats
     main.rename(whole)
     return model, twin, stats
 
@@ -2474,6 +2480,10 @@ def main() -> int:
         # unsloth's MTP/mtp-*.gguf sidecar beside a model GGUF without the block (#1588).
         "qwen35-mtp-sidecar": (lambda w: mtp_sidecar_case(w, lambda v: qwen_case(v, False, None, 1)),
                                "qwen3_6_27b", "text,mtp", set()),
+        # The sidecar at the repository's root, the model in a quantization's folder (Flash-Next).
+        "qwen35-mtp-sidecar-root": (lambda w: mtp_sidecar_case(w, lambda v: qwen_case(v, False, None, 1),
+                                                               root=True),
+                                    "qwen3_6_27b", "text,mtp", set()),
         "qwen35-kquants": (lambda w: qwen_case(w, False, {"attention": Q.Q6_K, "gdn": Q.Q4_K, "mlp": Q.Q8_0,
                                                           "embedding": Q.Q6_K}, 2),
                            "qwen3_6_27b", "text,mtp", {False}),

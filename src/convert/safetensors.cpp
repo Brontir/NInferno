@@ -128,7 +128,9 @@ std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::pat
     namespace fs   = std::filesystem;
     const auto dir = first.parent_path();
     std::vector<fs::path> found;
-    for (const auto& where : {dir, dir / "MTP", dir.parent_path() / "MTP"}) {
+    // Beside the model, in MTP/ (Qwen3.8-27B), and for a model in a quantization's folder the
+    // repository's root (Qwen3.8-Flash-Next) and its MTP/.
+    for (const auto& where : {dir, dir / "MTP", dir.parent_path(), dir.parent_path() / "MTP"}) {
         std::error_code ec;
         if (!fs::is_directory(where, ec)) { continue; }
         for (const auto& entry : fs::directory_iterator(where, ec)) {

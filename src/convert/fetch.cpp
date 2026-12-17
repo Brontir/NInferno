@@ -2007,13 +2007,15 @@ std::optional<std::string> current_commit(const std::string& spec, const FetchOp
 
 namespace {
 
-// The MTP sidecars a repository publishes in MTP/ (unsloth's mtp-<model>-<quant>.gguf, #1588).
+// The MTP sidecars a repository publishes in MTP/ or at its root (unsloth's
+// mtp-<model>-<quant>.gguf: Qwen3.8-27B's MTP/, Qwen3.8-Flash-Next's root; #1588).
 std::vector<const RemoteFile*> mtp_sidecars(const Listing& listing) {
     std::vector<const RemoteFile*> out;
     for (const auto& file : listing.files) {
-        const auto path = ascii_lower(file.path);
-        if (path.starts_with("mtp/mtp-") && path.ends_with(".gguf") &&
-            path.find('/', 4) == std::string::npos) {
+        auto path = ascii_lower(file.path);
+        if (path.starts_with("mtp/")) { path = path.substr(4); }
+        if (path.starts_with("mtp-") && path.ends_with(".gguf") &&
+            path.find('/') == std::string::npos) {
             out.push_back(&file);
         }
     }
