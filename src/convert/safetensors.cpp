@@ -445,13 +445,20 @@ void Checkpoint::attach_mtp_sidecar(const std::filesystem::path& first) {
         weight_map_[tensor.name] = index;
         ++taken;
     }
-    // A per-block array the model's file gives for its trunk takes the sidecar's, which names the
-    // MTP block too (Qwen3.8-Flash-Next's attention.compress_ratios: 48 there, 49 here).
+    // A per-block array the model's file gives for its trunk gains the sidecar's entries for the
+    // MTP block (Qwen3.8-Flash-Next's attention.compress_ratios: 48 there, 49 here). The trunk's
+    // own entries stay: a sidecar may hold placeholders for the blocks it does not carry
+    // (Nemotron-H's zero head_count_kv / feed_forward_length, which would make every trunk layer
+    // a Mamba layer).
     for (const auto& [key, value] : side.metadata.items()) {
         const auto* own = model.find(key);
         if (value.is_array() && value.size() == static_cast<std::size_t>(trunk + nextn) && own &&
             own->is_array() && own->size() == static_cast<std::size_t>(trunk)) {
-            model.metadata[key] = value;
+            auto joined = *own;
+            for (std::size_t i = static_cast<std::size_t>(trunk); i < value.size(); ++i) {
+                joined.push_back(value[i]);
+            }
+            model.metadata[key] = std::move(joined);
         }
     }
     model.metadata[arch + ".block_count"]          = trunk + nextn;
