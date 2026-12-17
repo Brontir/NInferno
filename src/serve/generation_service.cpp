@@ -492,8 +492,19 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     if (options_.expert_offload == ninferno::ExpertOffload::Auto) {
         try {
             ninferno::EngineOptions sized = engine_options_of(options_);
-            sized.host_table              = product::plan_host_table(sized);
-            mib                           = product::plan_expert_cache(sized);
+            // Sized as the start sizes it: with the speculation the profile serves (its drafter's
+            // weights and its verify widths' workspace take device memory from the cache). The
+            // price may move the depth within that drafter, which moves the workspace only.
+            if (options_.speculation_from_profile) {
+                if (const auto served = product::served_speculation(
+                        subject, options_.enable_thinking.value_or(true),
+                        options_.per_request_speculation)) {
+                    sized.speculative =
+                        product::with_given_settings(served->engine, options_.speculative);
+                }
+            }
+            sized.host_table = product::plan_host_table(sized);
+            mib              = product::plan_expert_cache(sized);
         } catch (const std::exception&) {
             return; // the start sizes it and says why; the profile stays unpriced
         }
