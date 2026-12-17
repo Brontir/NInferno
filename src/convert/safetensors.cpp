@@ -440,6 +440,15 @@ void Checkpoint::attach_mtp_sidecar(const std::filesystem::path& first) {
         weight_map_[tensor.name] = index;
         ++taken;
     }
+    // A per-block array the model's file gives for its trunk takes the sidecar's, which names the
+    // MTP block too (Qwen3.8-Flash-Next's attention.compress_ratios: 48 there, 49 here).
+    for (const auto& [key, value] : side.metadata.items()) {
+        const auto* own = model.find(key);
+        if (value.is_array() && value.size() == static_cast<std::size_t>(trunk + nextn) && own &&
+            own->is_array() && own->size() == static_cast<std::size_t>(trunk)) {
+            model.metadata[key] = value;
+        }
+    }
     model.metadata[arch + ".block_count"]          = trunk + nextn;
     model.metadata[arch + ".nextn_predict_layers"] = nextn;
     model.types[arch + ".nextn_predict_layers"]    = side.types.at(arch + ".nextn_predict_layers");
