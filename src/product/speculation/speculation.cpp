@@ -1001,7 +1001,17 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
     if (with_drafter == 0 || with_drafter >= concurrency) { return out; }
     const PoolSize plain = plain_pool();
     out.plain            = plain.contexts;
-    if (out.plain <= with_drafter) { return out; }
+    // Where the drafter's pool is known, the two are compared by the requests their KV tokens hold
+    // (pool_slots), as the price below weighs them: whole contexts alone call every pool of a card
+    // near its line one context, whatever its tokens (#1597: RTX 5070 Ti, gemma-4-26B UD-IQ4_NL at
+    // --max-concurrency 8: mtp:5 left 1,024 tokens, plain decode 32,768, both "1 context", and the
+    // drafter stayed on its survival rung; RTX 4070 SUPER, Muse-Glimmer-30B: 91 tok/s at C1, C4
+    // and C8 alike).
+    const std::uint32_t drafter_held =
+        drafted_pool ? std::min(concurrency, pool_slots(*drafted_pool)) : with_drafter;
+    const std::uint32_t plain_held =
+        drafted_pool ? std::min(concurrency, pool_slots(plain)) : out.plain;
+    if (drafter_held >= concurrency || plain_held <= drafter_held) { return out; }
     out.keep = PoolKeep::Plain;
     // The head is the model's MTP standing in for a separate drafter (served_head_fallback): its
     // pool priced against plain decode's over the mix (pool_head_price).

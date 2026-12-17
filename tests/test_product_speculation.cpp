@@ -752,6 +752,37 @@ int main() {
                                           by_mtp.head_price == by_head.head_price,
                                       "a running MTP's pool is not priced as the head's");
                 }
+                // A card near its line: both pools are one context, the drafter's of 1,024 tokens
+                // (a survival rung) and plain decode's of 32,768 (#1597, RTX 5070 Ti gemma-4-26B
+                // at 8 streams). Compared by the chats their tokens hold, plain decode's 8 against
+                // the drafter's 1, the drafter is priced and gives way; the same two pools of
+                // whole contexts' tokens alike keep it.
+                {
+                    const auto weigh = [&](std::uint64_t drafter_tokens) {
+                        return pr::pool_rule(
+                            subject_of(p), false, 1, 8,
+                            [&] {
+                                return pr::PoolSize{
+                                    .contexts = 1, .tokens = 32768, .context = 32768};
+                            },
+                            [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                                return std::nullopt;
+                            },
+                            sp::Mode::Mtp, &*as_head,
+                            pr::PoolSize{.contexts = 1,
+                                         .tokens   = drafter_tokens,
+                                         .context  = static_cast<std::uint32_t>(drafter_tokens)});
+                    };
+                    const auto starved = weigh(1024);
+                    const auto even    = weigh(32768);
+                    failures += check(starved.keep == pr::PoolKeep::Plain &&
+                                          starved.weighed.find("1 contexts") != std::string::npos,
+                                      "a one-context drafter pool of 1,024 tokens kept beside "
+                                      "plain decode's 32,768");
+                    failures += check(even.keep == pr::PoolKeep::Drafter,
+                                      "a drafter pool holding as many chats as plain decode's "
+                                      "gave way");
+                }
             } else {
                 failures += check(false, "no head to price the running MTP's pool as");
             }
