@@ -6,9 +6,9 @@
 // verbatim (the hash) and evaluates the rest in FP64 from the represented inputs.
 //
 // One PLE layer of a step is, in order:
-//   qwen4_ple_embed     token n-grams -> 16 table rows -> emb [2048, N]          (one launch)
-//   linear              key = ple_key emb [8192, N], value = ple_value emb [2048, N] (BF16
-//                       weights through ops::linear; one [10240, 2048] call when the two weights
+//   qwen4_ple_embed     token n-grams -> 16 table rows -> emb [H, N]          (one launch)
+//   linear              key = ple_key emb [4H, N], value = ple_value emb [H, N] (BF16
+//                       weights through ops::linear; one [5H, H] call when the two weights
 //                       are stored as one parent, key rows first)
 //   qwen4_ple_post      gate, norms, dilated causal conv, SiLU, residual add      (one launch)
 //   qwen4_ple_commit    speculative rounds only: the accepted branch into the conv state
@@ -30,12 +30,12 @@ namespace ninferno::ops {
 inline constexpr std::int32_t kQwen4PleMaxNgram = 3;
 /// The most table rows a column gathers: (ngram - 1) * heads_per_ngram (Qwen4: 2 * 8).
 inline constexpr std::int32_t kQwen4PleMaxHeads = 16;
-/// Values per table row (embedding_length_per_layer_input).
-inline constexpr std::int32_t kQwen4PleHeadDim = 128;
-/// Hidden width and hyper-connection streams of the residual the layer adds into.
-inline constexpr std::int32_t kQwen4PleHidden   = 2048;
-inline constexpr std::int32_t kQwen4PleStreams  = 4;
-inline constexpr std::int32_t kQwen4PleChannels = kQwen4PleHidden * kQwen4PleStreams; // 8192
+/// The most values a table row holds (embedding_length_per_layer_input: Qwen4-35B-A3B 128,
+/// Qwen3.8-Flash-Next 160; a multiple of 32).
+inline constexpr std::int32_t kQwen4PleMaxDim = 512;
+/// The hyper-connection streams of the residual the layer adds into (its hidden width H: 2048 in
+/// Qwen4-35B-A3B, 2560 in Qwen3.8-Flash-Next, a multiple of 256, read from the value's rows).
+inline constexpr std::int32_t kQwen4PleStreams = 4;
 /// The conv: kernel 4, dilation = ngram = 3, so each sequence keeps the last 9 conv inputs.
 inline constexpr std::int32_t kQwen4PleConvKernel   = 4;
 inline constexpr std::int32_t kQwen4PleConvDilation = 3;
@@ -110,14 +110,14 @@ void qwen4_ple_rows(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std:
 /**
  * Op: gather and dequantize (llama.cpp build_inp_ple):
  *
- *   out[h * 128 + d, j] = scale * dequant(table)[rows[h + heads * j], d]
+ *   out[h * D + d, j] = scale * dequant(table)[rows[h + heads * j], d]
  *
- * rows: device I32 [heads, N] with every row in [0, table.n). table: logical [n, 128] in
+ * rows: device I32 [heads, N] with every row in [0, table.n). table: logical [n, D] in
  * GGML_IQ4_NL or GGML_Q5_1 (GgmlPlanes), Q8_G32_FP16 (RowSplit, ggml Q8_0's values) or BF16
  * (Contiguous); its planes may be device memory or mapped pinned host memory
  * (cudaHostGetDevicePointer), which the kernel reads directly. dequant is ggml's (IQ4_NL
  * d * kvalues_iq4nl[q]; Q5_1 q * d + m; Q8 q * d), in FP32, times `scale` (the table's
- * per_layer_token_embd.scale, 1 where absent). out: contiguous BF16 or FP32 [heads * 128, N], one
+ * per_layer_token_embd.scale, 1 where absent). out: contiguous BF16 or FP32 [heads * D, N], one
  * rounding of the FP32 product. Graph-capturable; no workspace, no state.
  */
 void qwen4_ple_gather(const Tensor& rows, const Weight& table, float scale, Tensor& out,
@@ -128,8 +128,8 @@ void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std
                      const Weight& table, float scale, Tensor& out, cudaStream_t stream);
 
 /**
- * The PLE layer's own weights: norm_key, norm_query, norm_conv contiguous FP32 [2048, 4] (the
- * GGUF's [8192] vectors), conv contiguous FP32 [4, 8192] (ple_conv1d; conv[k + 4 c]; the GGUF's F16
+ * The PLE layer's own weights: norm_key, norm_query, norm_conv contiguous FP32 [H, 4] (the
+ * GGUF's [4H] vectors), conv contiguous FP32 [4, 4H] (ple_conv1d; conv[k + 4 c]; the GGUF's F16
  * values widened exactly). eps: attention.layer_norm_rms_epsilon.
  */
 struct Qwen4PleWeights {
@@ -141,7 +141,7 @@ struct Qwen4PleWeights {
 };
 
 /**
- * Each sequence's conv history: the FP32 [8192, 9] plane (channel fastest; column i holds the conv
+ * Each sequence's conv history: the FP32 [4H, 9] plane (channel fastest; column i holds the conv
  * input 9 - i rows before the next row, i = 8 the latest) at data + slot * slot_stride, slot =
  * slots[b] (device I32 [B]; null: b). Planes of distinct sequences are disjoint. Zero at a
  * sequence start (llama.cpp clears a recurrent row).
@@ -155,7 +155,7 @@ struct Qwen4PleConvState {
 /**
  * A speculative round's rows (null pointers: a plain call). parents: device I32 [T, B], row t's
  * parent within its sequence (-1: the root, whose predecessor is the committed state; a parent
- * index is < its row), T <= kQwen4PleMaxRoundRows. normalized: device FP32 [8192, N], receives
+ * index is < its row), T <= kQwen4PleMaxRoundRows. normalized: device FP32 [4H, N], receives
  * every row's conv input u (below) for qwen4_ple_commit. A call with a round reads the conv state
  * and leaves it unchanged.
  */
@@ -164,30 +164,30 @@ struct Qwen4PleRound {
     float* normalized           = nullptr;
 };
 
-/// FP32 scratch of qwen4_ple_post at N columns (512 N bytes).
-[[nodiscard]] std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns);
+/// FP32 scratch of qwen4_ple_post at N columns of hidden width H (H / 4 N bytes: 512 N at H 2048).
+[[nodiscard]] std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns, std::int32_t hidden);
 
 /**
  * Op: the PLE layer after its two projections (llama.cpp build_ple), per column j and stream s:
  *
- *   n(x)      = x / sqrt(mean_c x[c]^2 + eps) over the stream's 2048 values
- *   key_s     = n(key[s*2048 .. +2048, j]) * norm_key[:, s]
+ *   n(x)      = x / sqrt(mean_c x[c]^2 + eps) over the stream's H values
+ *   key_s     = n(key[s*H .. +H, j]) * norm_key[:, s]
  *   query_s   = n(residual_in[:, s, j]) * norm_query[:, s]
- *   a_s       = (key_s . query_s) / sqrt(2048)
+ *   a_s       = (key_s . query_s) / sqrt(H)
  *   gate_s    = sigmoid(sign(a_s) * sqrt(max(|a_s|, 1e-6)))           (sign(0) = 0)
  *   gated_s   = value[:, j] * gate_s
- *   u[c, j]   = n(gated_s)[c'] * norm_conv[c', s]                      (c = s * 2048 + c')
+ *   u[c, j]   = n(gated_s)[c'] * norm_conv[c', s]                      (c = s * H + c')
  *   y[c, j]   = SiLU(sum_{k<4} conv[k, c] * u[c, anc(j, 3 * (3 - k))])
- *   residual_out[:, s, j] = residual_in[:, s, j] + gated_s + y[s*2048 .., j]
+ *   residual_out[:, s, j] = residual_in[:, s, j] + gated_s + y[s*H .., j]
  *
  * anc(j, 0) = j; anc(j, d) is the row d steps back along the sequence (t - d), or with a round
  * along its parents; a walk that leaves the call's rows after i steps reads the conv state's
  * column 9 - (d - i). Without a round the call then replaces each state with the last nine u of
  * (state ++ its T rows), so prefill in chunks equals prefill in one call.
  *
- * key: BF16 [8192, N], value BF16 [2048, N], each element-contiguous along dimension 0 with any
+ * key: BF16 [4H, N], value BF16 [H, N], each element-contiguous along dimension 0 with any
  * 16-byte-aligned column stride (row views of one [10240, N] projection output). residual_in,
- * residual_out: contiguous FP32 [2048, 4, N], the same storage or disjoint. workspace: FP32
+ * residual_out: contiguous FP32 [H, 4, N], the same storage or disjoint. workspace: FP32
  * qwen4_ple_post_workspace_bytes(N). T >= 1, B >= 1. FP32 arithmetic; residual_out is FP32.
  * One cooperative launch (CUDA-graph capturable), no host synchronization.
  */
@@ -202,7 +202,7 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
  * each sequence (-1: none accepted; that sequence's state stays). For tip >= 0 the state becomes
  * the nine u along the branch ending at the tip: column 8 - d = normalized[:, anc(tip, d)], or the
  * old column 9 - (d - i) where the walk leaves the round after i steps (parents as in the round).
- * normalized: FP32 [8192, T, B] from qwen4_ple_post's round. With `history` non-null (the chain
+ * normalized: FP32 [4H, T, B] from qwen4_ple_post's round. With `history` non-null (the chain
  * form's token history, I32 [ngram - 1, Slots], the same slots) and `tokens` (I32 [T, B]) the
  * token history moves along the same branch: entry e - 1 = tokens[anc(tip, e - 1)], or the old
  * entry where the walk leaves the round.

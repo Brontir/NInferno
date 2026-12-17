@@ -130,6 +130,7 @@ struct TableView {
     const std::uint8_t* scales = nullptr;
     std::int64_t q8_row_bytes  = 0; // Q8 RowSplit: padded K bytes a row
     std::int64_t rows          = 0;
+    int dim                    = 0; // values a row (a multiple of 32)
 };
 
 // kvalues_iq4nl[q] by byte selection from four packed words (no table in memory).
@@ -148,29 +149,28 @@ __device__ __forceinline__ float half_at(const std::uint8_t* p, std::int64_t ind
     return __half2float(__ushort_as_half(reinterpret_cast<const unsigned short*>(p)[index]));
 }
 
-// The four values 4 lane .. 4 lane + 3 of table row `row`, times scale.
+// The four values pos .. pos + 3 of table row `row` (pos % 4 == 0), times scale.
 template <TableFormat F>
-__device__ __forceinline__ float4 decode4(const TableView& t, std::int64_t row, int lane,
+__device__ __forceinline__ float4 decode4(const TableView& t, std::int64_t row, int pos,
                                           float scale) {
     float v[4];
     if constexpr (F == TableFormat::Bf16) {
-        const uint2 w = *reinterpret_cast<const uint2*>(t.codes + (row * 128 + 4 * lane) * 2);
+        const uint2 w = *reinterpret_cast<const uint2*>(t.codes + (row * t.dim + pos) * 2);
         v[0]          = __uint_as_float(w.x << 16);
         v[1]          = __uint_as_float(w.x & 0xffff0000u);
         v[2]          = __uint_as_float(w.y << 16);
         v[3]          = __uint_as_float(w.y & 0xffff0000u);
     } else if constexpr (F == TableFormat::Q8) {
-        const std::int64_t blk = row * (t.q8_row_bytes / 32) + (lane >> 3);
-        const unsigned w =
-            *reinterpret_cast<const unsigned*>(t.codes + row * t.q8_row_bytes + 4 * lane);
+        const std::int64_t blk = row * (t.q8_row_bytes / 32) + (pos >> 5);
+        const unsigned w = *reinterpret_cast<const unsigned*>(t.codes + row * t.q8_row_bytes + pos);
         const float d = half_at(t.scales, blk);
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             v[i] = __fmul_rn(float(static_cast<signed char>((w >> (8 * i)) & 0xffu)), d);
         }
     } else {
-        const std::int64_t blk = row * 4 + (lane >> 3);
-        const int p            = (4 * lane) & 31; // first value within the 32-value block
+        const std::int64_t blk = row * (t.dim / 32) + (pos >> 5);
+        const int p            = pos & 31; // first value within the 32-value block
         const unsigned w       = *reinterpret_cast<const unsigned*>(t.codes + blk * 16 + (p & 15));
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
@@ -214,24 +214,30 @@ __global__ void __launch_bounds__(256)
         cut_window(src.hash, in, ctx);
         row = head_row(src.hash, ctx, head);
     }
-    const float4 v        = decode4<F>(table, row, lane, scale);
-    const std::int64_t at = std::int64_t(item) * 128 + 4 * lane;
-    if constexpr (Bf16Out) {
-        const __nv_bfloat162 a = __floats2bfloat162_rn(v.x, v.y);
-        const __nv_bfloat162 b = __floats2bfloat162_rn(v.z, v.w);
-        uint2 w;
-        w.x = *reinterpret_cast<const unsigned*>(&a);
-        w.y = *reinterpret_cast<const unsigned*>(&b);
-        *reinterpret_cast<uint2*>(static_cast<__nv_bfloat16*>(out) + at) = w;
-    } else {
-        *reinterpret_cast<float4*>(static_cast<float*>(out) + at) = v;
+    // Four values a lane a pass of 128 (Qwen4's 128-value rows: one pass; Flash-Next's 160: a
+    // second pass of 8 lanes).
+    for (int pos = 4 * lane; pos < table.dim; pos += 128) {
+        const float4 v        = decode4<F>(table, row, pos, scale);
+        const std::int64_t at = std::int64_t(item) * table.dim + pos;
+        if constexpr (Bf16Out) {
+            const __nv_bfloat162 a = __floats2bfloat162_rn(v.x, v.y);
+            const __nv_bfloat162 b = __floats2bfloat162_rn(v.z, v.w);
+            uint2 w;
+            w.x = *reinterpret_cast<const unsigned*>(&a);
+            w.y = *reinterpret_cast<const unsigned*>(&b);
+            *reinterpret_cast<uint2*>(static_cast<__nv_bfloat16*>(out) + at) = w;
+        } else {
+            *reinterpret_cast<float4*>(static_cast<float*>(out) + at) = v;
+        }
     }
 }
 
 TableView table_view(const Weight& w, TableFormat& format, const char* op) {
-    need(w.k == kQwen4PleHeadDim && w.n > 0 && w.qdata != nullptr, op,
-         "table must be a non-empty [rows, 128] weight");
+    need(w.k >= 32 && w.k % 32 == 0 && w.k <= kQwen4PleMaxDim && w.n > 0 && w.qdata != nullptr, op,
+         "table must be a non-empty [rows, D] weight, D a multiple of 32 up to " +
+             std::to_string(kQwen4PleMaxDim));
     TableView t;
+    t.dim    = w.k;
     t.codes  = static_cast<const std::uint8_t*>(w.qdata);
     t.high   = static_cast<const std::uint8_t*>(w.qhigh);
     t.scales = static_cast<const std::uint8_t*>(w.scales);
@@ -248,7 +254,7 @@ TableView table_view(const Weight& w, TableFormat& format, const char* op) {
         format = TableFormat::Q5_1;
         break;
     case QType::Q8_G32_FP16:
-        need(w.layout == QuantLayout::RowSplit && t.scales != nullptr && w.padded_shape[1] >= 128 &&
+        need(w.layout == QuantLayout::RowSplit && t.scales != nullptr && w.padded_shape[1] >= w.k &&
                  w.padded_shape[1] % 32 == 0,
              op, "Q8 table must be RowSplit");
         t.q8_row_bytes = w.padded_shape[1];
@@ -271,9 +277,8 @@ void launch_gather(const RowSource& src, const Weight& table, float scale, Tenso
     const TableView view = table_view(table, format, op);
     need(out.data != nullptr && out.is_contiguous() &&
              (out.dtype == DType::BF16 || out.dtype == DType::FP32) &&
-             out.ne[0] == src.heads * kQwen4PleHeadDim && out.ne[1] == columns &&
-             aligned_to(out.data, 16),
-         op, "out must be contiguous 16-byte-aligned BF16 or FP32 [heads * 128, N]");
+             out.ne[0] == src.heads * view.dim && out.ne[1] == columns && aligned_to(out.data, 16),
+         op, "out must be contiguous 16-byte-aligned BF16 or FP32 [heads * D, N]");
     const std::int64_t threads = std::int64_t(columns) * src.heads * 32;
     const unsigned blocks      = unsigned((threads + 255) / 256);
     const bool bf16            = out.dtype == DType::BF16;
@@ -316,9 +321,11 @@ void check_tokens(const Qwen4PleHash& h, const Qwen4PleTokens& tk, int columns, 
 // ---------------------------------------------------------------------------------------------
 // post
 
-constexpr int kPostThreads   = 256;
-constexpr int kStreamChunks  = kQwen4PleHidden / kPostThreads;   // 8 chunks of 256 a stream
-constexpr int kChannelBlocks = kQwen4PleStreams * kStreamChunks; // 32
+constexpr int kPostThreads = 256;
+// A stream's hidden values in chunks of 256 (Qwen4's 2048: 8, Flash-Next's 2560: 10), the four
+// streams' chunks the channel blocks (32, 40); each block also takes 64 of the value's sum of
+// squares (hidden / blocks = 64 at every hidden).
+constexpr int kValueShare = kPostThreads / kQwen4PleStreams;
 
 struct PostArgs {
     const __nv_bfloat16* key;
@@ -337,8 +344,12 @@ struct PostArgs {
     const std::int32_t* slots;
     const std::int32_t* parents;
     float* normalized;
-    float4* part; // [N][4 streams][8 chunks]: sum k^2, sum r^2, sum k wk r wq, share of sum v^2
+    float4* part; // [N][4 streams][chunks]: sum k^2, sum r^2, sum k wk r wq, share of sum v^2
     int T, B, N;
+    int hidden;   // a stream's values
+    int chunks;   // hidden / 256
+    int blocks;   // 4 chunks
+    int channels; // 4 hidden
 };
 
 __device__ __forceinline__ float warp_sum(float v) {
@@ -352,19 +363,19 @@ __device__ __forceinline__ float sigmoid(float x) { return 1.0f / (1.0f + expf(-
 // The gate and the norm factor of u (g / sqrt(g^2 mean(v^2) + eps)) of column j, stream s, from
 // phase 1's partial sums (fixed order: the result is the same in every block and call).
 __device__ __forceinline__ void row_gate(const PostArgs& a, int j, int s, float& gate, float& nsc) {
-    const float inv_h = 1.0f / float(kQwen4PleHidden);
-    const float4* p   = a.part + std::int64_t(j) * kChannelBlocks;
+    const float inv_h = 1.0f / float(a.hidden);
+    const float4* p   = a.part + std::int64_t(j) * a.blocks;
     float sk = 0, sr = 0, sd = 0, sv = 0;
-    for (int i = 0; i < kStreamChunks; ++i) {
-        const float4 v = p[s * kStreamChunks + i];
+    for (int i = 0; i < a.chunks; ++i) {
+        const float4 v = p[s * a.chunks + i];
         sk += v.x;
         sr += v.y;
         sd += v.z;
     }
-    for (int i = 0; i < kChannelBlocks; ++i) { sv += p[i].w; }
+    for (int i = 0; i < a.blocks; ++i) { sv += p[i].w; }
     const float rk = 1.0f / sqrtf(sk * inv_h + a.eps);
     const float rq = 1.0f / sqrtf(sr * inv_h + a.eps);
-    const float sc = sd * rk * rq / sqrtf(float(kQwen4PleHidden));
+    const float sc = sd * rk * rq / sqrtf(float(a.hidden));
     const float sg = sc > 0.0f ? 1.0f : (sc < 0.0f ? -1.0f : 0.0f);
     gate           = sigmoid(sg * sqrtf(fmaxf(fabsf(sc), 1e-6f)));
     nsc            = gate / sqrtf(gate * gate * (sv * inv_h) + a.eps);
@@ -377,16 +388,17 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
 
     // Phase 1: the partial sums of every (column, stream, chunk).
-    const int items1 = a.N * kChannelBlocks;
+    const int items1 = a.N * a.blocks;
     for (int item = blockIdx.x; item < items1; item += gridDim.x) {
-        const int j = item / kChannelBlocks, sq = item - j * kChannelBlocks;
-        const int s = sq / kStreamChunks, q = sq - s * kStreamChunks;
-        const int c   = s * kQwen4PleHidden + q * kPostThreads + tid;
+        const int j = item / a.blocks, sq = item - j * a.blocks;
+        const int s = sq / a.chunks, q = sq - s * a.chunks;
+        const int c   = s * a.hidden + q * kPostThreads + tid;
         const float k = __bfloat162float(a.key[std::int64_t(j) * a.key_ld + c]);
-        const float r = a.r_in[std::int64_t(j) * kQwen4PleChannels + c];
+        const float r = a.r_in[std::int64_t(j) * a.channels + c];
         float4 acc    = make_float4(k * k, r * r, (k * a.norm_key[c]) * (r * a.norm_query[c]), 0);
-        if (tid < 64) {
-            const float v = __bfloat162float(a.value[std::int64_t(j) * a.value_ld + sq * 64 + tid]);
+        if (tid < kValueShare) {
+            const float v =
+                __bfloat162float(a.value[std::int64_t(j) * a.value_ld + sq * kValueShare + tid]);
             acc.w         = v * v;
         }
         acc.x = warp_sum(acc.x);
@@ -414,10 +426,10 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     // gate and norm factor from the partial sums (threads 0..3), then every thread loads its
     // channel of the four u (or the state's columns) at once: no load waits on a store.
     const bool tree  = a.parents != nullptr;
-    const int items2 = kChannelBlocks * a.N;
+    const int items2 = a.blocks * a.N;
     for (int item = blockIdx.x; item < items2; item += gridDim.x) {
-        const int cb = item % kChannelBlocks, j = item / kChannelBlocks;
-        const int b = j / a.T, t = j - b * a.T, s = cb / kStreamChunks;
+        const int cb = item % a.blocks, j = item / a.blocks;
+        const int b = j / a.T, t = j - b * a.T, s = cb / a.chunks;
         const std::int32_t* par = tree ? a.parents + std::int64_t(b) * a.T : nullptr;
         // rows[0] = t, rows[i] = the ancestor at 3 i (or -e: e positions before the call)
         int rows[4];
@@ -431,18 +443,18 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
             nsc_cache[tid]  = n;
         }
         __syncthreads();
-        const int cin         = (cb - s * kStreamChunks) * kPostThreads + tid; // within the stream
-        const int c           = s * kQwen4PleHidden + cin;
+        const int cin         = (cb - s * a.chunks) * kPostThreads + tid; // within the stream
+        const int c           = s * a.hidden + cin;
         const int slot        = a.slots != nullptr ? a.slots[b] : b;
         const float* st       = a.state + std::int64_t(slot) * a.slot_stride + c;
-        const std::int64_t at = std::int64_t(j) * kQwen4PleChannels + c;
+        const std::int64_t at = std::int64_t(j) * a.channels + c;
         float x[4];
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             x[i] =
                 rows[i] >= 0
                     ? __bfloat162float(a.value[std::int64_t(b * a.T + rows[i]) * a.value_ld + cin])
-                    : st[std::int64_t(kQwen4PleConvHistory + rows[i]) * kQwen4PleChannels];
+                    : st[std::int64_t(kQwen4PleConvHistory + rows[i]) * a.channels];
         }
         const float r_in = a.r_in[at];
         const float wn   = a.norm_conv[c];
@@ -465,9 +477,9 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     // Phase 3 (plain calls): each state becomes the last nine u of (state ++ rows), after every
     // read of it above.
     cg::this_grid().sync();
-    const int items3 = kChannelBlocks * a.B;
+    const int items3 = a.blocks * a.B;
     for (int item = blockIdx.x; item < items3; item += gridDim.x) {
-        const int cb = item % kChannelBlocks, b = item / kChannelBlocks, s = cb / kStreamChunks;
+        const int cb = item % a.blocks, b = item / a.blocks, s = cb / a.chunks;
         const int first = a.T - kQwen4PleConvHistory; // the row state column 0 takes (if >= 0)
         if (tid < kQwen4PleConvHistory && first + tid >= 0) {
             float g, n;
@@ -475,8 +487,8 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
             nsc_cache[tid] = n;
         }
         __syncthreads();
-        const int cin  = (cb - s * kStreamChunks) * kPostThreads + tid;
-        const int c    = s * kQwen4PleHidden + cin;
+        const int cin  = (cb - s * a.chunks) * kPostThreads + tid;
+        const int c    = s * a.hidden + cin;
         const int slot = a.slots != nullptr ? a.slots[b] : b;
         float* st      = a.state + std::int64_t(slot) * a.slot_stride + c;
         const float wn = a.norm_conv[c];
@@ -486,14 +498,12 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
         for (int m = 0; m < kQwen4PleConvHistory; ++m) {
             const int row = first + m;
             u[m]          = row < 0
-                                ? st[std::int64_t(a.T + m) * kQwen4PleChannels]
+                                ? st[std::int64_t(a.T + m) * a.channels]
                                 : __bfloat162float(a.value[std::int64_t(b * a.T + row) * a.value_ld + cin]) *
                              nsc_cache[m] * wn;
         }
 #pragma unroll
-        for (int m = 0; m < kQwen4PleConvHistory; ++m) {
-            st[std::int64_t(m) * kQwen4PleChannels] = u[m];
-        }
+        for (int m = 0; m < kQwen4PleConvHistory; ++m) { st[std::int64_t(m) * a.channels] = u[m]; }
         __syncthreads();
     }
 }
@@ -502,27 +512,25 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
 // commit
 
 __global__ void ple_commit_kernel(float* state, std::int64_t slot_stride, const std::int32_t* slots,
-                                  const float* normalized, const std::int32_t* parents,
-                                  const std::int32_t* tips, int T, const std::int32_t* tokens,
-                                  std::int32_t* history, int entries) {
+                                  const float* normalized, int channels,
+                                  const std::int32_t* parents, const std::int32_t* tips, int T,
+                                  const std::int32_t* tokens, std::int32_t* history, int entries) {
     const int b = blockIdx.y, c = blockIdx.x * blockDim.x + threadIdx.x;
     const int tip = tips[b];
     if (tip < 0) { return; }
     const int slot          = slots != nullptr ? slots[b] : b;
     const std::int32_t* par = parents != nullptr ? parents + std::int64_t(b) * T : nullptr;
-    if (c < kQwen4PleChannels) {
+    if (c < channels) {
         float* st = state + std::int64_t(slot) * slot_stride + c;
         float old[kQwen4PleConvHistory], next[kQwen4PleConvHistory];
 #pragma unroll
-        for (int i = 0; i < kQwen4PleConvHistory; ++i) {
-            old[i] = st[std::int64_t(i) * kQwen4PleChannels];
-        }
+        for (int i = 0; i < kQwen4PleConvHistory; ++i) { old[i] = st[std::int64_t(i) * channels]; }
 #pragma unroll
         for (int m = 0; m < kQwen4PleConvHistory; ++m) {
             const int an = ancestor(par, tip, kQwen4PleConvHistory - 1 - m);
             float u      = 0;
             if (an >= 0) {
-                u = normalized[(std::int64_t(b) * T + an) * kQwen4PleChannels + c];
+                u = normalized[(std::int64_t(b) * T + an) * channels + c];
             } else {
 #pragma unroll
                 for (int i = 0; i < kQwen4PleConvHistory; ++i) {
@@ -532,9 +540,7 @@ __global__ void ple_commit_kernel(float* state, std::int64_t slot_stride, const 
             next[m] = u;
         }
 #pragma unroll
-        for (int m = 0; m < kQwen4PleConvHistory; ++m) {
-            st[std::int64_t(m) * kQwen4PleChannels] = next[m];
-        }
+        for (int m = 0; m < kQwen4PleConvHistory; ++m) { st[std::int64_t(m) * channels] = next[m]; }
     }
     if (history != nullptr && blockIdx.x == 0 && threadIdx.x == 0) {
         std::int32_t* h = history + std::int64_t(slot) * entries;
@@ -609,8 +615,8 @@ void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std
     launch_gather(src, table, scale, out, columns, stream, op);
 }
 
-std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns) {
-    return std::size_t(columns) * kChannelBlocks * sizeof(float4);
+std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns, std::int32_t hidden) {
+    return std::size_t(columns) * (kQwen4PleStreams * hidden / kPostThreads) * sizeof(float4);
 }
 
 void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residual_in,
@@ -621,36 +627,39 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     constexpr const char* op = "qwen4_ple_post";
     const int T = rows_per_sequence, B = sequences;
     need(T >= 1 && B >= 1, op, "T and B must be positive");
-    const int N = T * B;
-    need_columns_bf16(key, kQwen4PleChannels, N, op, "key");
-    need_columns_bf16(value, kQwen4PleHidden, N, op, "value");
-    need_f32(residual_in, std::int64_t(kQwen4PleChannels) * N, op, "residual_in");
-    need_f32(residual_out, std::int64_t(kQwen4PleChannels) * N, op, "residual_out");
+    const int N      = T * B;
+    const int hidden = value.ne[0], channels = kQwen4PleStreams * hidden;
+    need(hidden > 0 && hidden % kPostThreads == 0, op, "value's rows must be a multiple of 256");
+    need_columns_bf16(key, channels, N, op, "key");
+    need_columns_bf16(value, hidden, N, op, "value");
+    need_f32(residual_in, std::int64_t(channels) * N, op, "residual_in");
+    need_f32(residual_out, std::int64_t(channels) * N, op, "residual_out");
     need(residual_in.data == residual_out.data ||
              !overlaps(residual_in.data, residual_in.bytes(), residual_out.data,
                        residual_out.bytes()),
          op, "residual_in and residual_out must be the same storage or disjoint");
-    need_f32(weights.norm_key, kQwen4PleChannels, op, "norm_key");
-    need_f32(weights.norm_query, kQwen4PleChannels, op, "norm_query");
-    need_f32(weights.norm_conv, kQwen4PleChannels, op, "norm_conv");
-    need_f32(weights.conv, std::int64_t(kQwen4PleConvKernel) * kQwen4PleChannels, op, "conv");
-    // The shape pins the layout the artifact stores: a taps-major [8192, 4] is refused, not
+    need_f32(weights.norm_key, channels, op, "norm_key");
+    need_f32(weights.norm_query, channels, op, "norm_query");
+    need_f32(weights.norm_conv, channels, op, "norm_conv");
+    need_f32(weights.conv, std::int64_t(kQwen4PleConvKernel) * channels, op, "conv");
+    // The shape pins the layout the artifact stores: a taps-major [4H, 4] is refused, not
     // misread.
-    need(weights.conv.ne[0] == kQwen4PleConvKernel && weights.conv.ne[1] == kQwen4PleChannels, op,
-         "conv must be [4, 8192] (conv[k + 4 c], channel-major)");
+    need(weights.conv.ne[0] == kQwen4PleConvKernel && weights.conv.ne[1] == channels, op,
+         "conv must be [4, 4H] (conv[k + 4 c], channel-major)");
     need(aligned_to(weights.conv.data, 16), op, "conv must be 16-byte aligned");
     need(state.data != nullptr &&
              ((B == 1 && state.slots == nullptr) ||
-              state.slot_stride >= std::int64_t(kQwen4PleChannels) * kQwen4PleConvHistory),
-         op, "the conv state needs a plane of 8192 x 9 floats a slot");
+              state.slot_stride >= std::int64_t(channels) * kQwen4PleConvHistory),
+         op, "the conv state needs a plane of 4H x 9 floats a slot");
     need((round.parents == nullptr) == (round.normalized == nullptr), op,
          "a round sets both parents and normalized");
     const bool tree = round.parents != nullptr;
     need(!tree || T <= kQwen4PleMaxRoundRows, op,
          "a round takes at most " + std::to_string(kQwen4PleMaxRoundRows) + " rows a sequence");
-    need(workspace.data != nullptr && workspace.bytes() >= qwen4_ple_post_workspace_bytes(N) &&
+    need(workspace.data != nullptr &&
+             workspace.bytes() >= qwen4_ple_post_workspace_bytes(N, hidden) &&
              aligned_to(workspace.data, 16),
-         op, "workspace must hold qwen4_ple_post_workspace_bytes(N)");
+         op, "workspace must hold qwen4_ple_post_workspace_bytes(N, hidden)");
 
     PostArgs a{};
     a.key         = static_cast<const __nv_bfloat16*>(key.data);
@@ -673,8 +682,12 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     a.T           = T;
     a.B           = B;
     a.N           = N;
+    a.hidden      = hidden;
+    a.chunks      = hidden / kPostThreads;
+    a.blocks      = kQwen4PleStreams * a.chunks;
+    a.channels    = channels;
 
-    const int items1 = N * kChannelBlocks, items2 = items1;
+    const int items1 = N * a.blocks, items2 = items1;
     // every block of a cooperative grid resides at once: size it from the compiled kernel
     const int resident = kernel_resident_ctas_per_sm(reinterpret_cast<const void*>(ple_post_kernel),
                                                      kPostThreads, 0);
@@ -703,15 +716,18 @@ void qwen4_ple_commit(const Qwen4PleConvState& state, const Tensor& normalized,
     constexpr const char* op = "qwen4_ple_commit";
     const int T = rows_per_sequence, B = sequences;
     need(T >= 1 && B >= 1 && tips != nullptr, op, "T, B and tips are required");
-    need_f32(normalized, std::int64_t(kQwen4PleChannels) * T * B, op, "normalized");
+    const std::int64_t channels = normalized.numel() / (std::int64_t(T) * B);
+    need(channels > 0 && channels % 256 == 0 && channels * T * B == normalized.numel(), op,
+         "normalized must be FP32 [4H, T, B], 4H a multiple of 256");
+    need_f32(normalized, channels * T * B, op, "normalized");
     need(state.data != nullptr, op, "the conv state is required");
     need(history == nullptr ||
              (tokens != nullptr && history_entries >= 1 && history_entries < kQwen4PleMaxNgram),
          op, "a token history needs tokens and 1..ngram-1 entries");
-    const dim3 grid(unsigned(kQwen4PleChannels / 256), unsigned(B));
-    ple_commit_kernel<<<grid, 256, 0, stream>>>(state.data, state.slot_stride, state.slots,
-                                                static_cast<const float*>(normalized.data), parents,
-                                                tips, T, tokens, history, history_entries);
+    const dim3 grid(unsigned(channels / 256), unsigned(B));
+    ple_commit_kernel<<<grid, 256, 0, stream>>>(
+        state.data, state.slot_stride, state.slots, static_cast<const float*>(normalized.data),
+        int(channels), parents, tips, T, tokens, history, history_entries);
     CUDA_CHECK(cudaGetLastError());
 }
 

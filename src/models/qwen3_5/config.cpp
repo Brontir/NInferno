@@ -2,6 +2,7 @@
 
 #include "core/yarn.h"
 #include "models/common/config_json.h"
+#include "ninferno/ops/qwen4_ple.h"
 
 #include "artifact/schema.h"
 
@@ -580,13 +581,28 @@ void require_qwen4_kernel_geometry(const TextConfig& text) {
                                         std::to_string(supported) + " only");
         }
     };
-    need("hidden_size", text.hidden_size, 2048);
+    const auto need_in = [](std::string_view field, std::uint64_t value, bool ok,
+                            std::string_view supported) {
+        if (!ok) {
+            throw std::invalid_argument("Qwen4: " + std::string(field) + " is " +
+                                        std::to_string(value) + "; the kernels support " +
+                                        std::string(supported));
+        }
+    };
+    // Qwen4-35B-A3B's geometry and Qwen3.8-Flash-Next's (hidden 2560, 24 query heads, low rank
+    // 320, 160-value PLE rows): the hyper-connection mixers take a multiple of 512 (the fused
+    // decode kernels rank 256 alone), the PLE layer a multiple of 256 and rows of a multiple of
+    // 32, the QSA attention 16 or 24 query heads over 2 KV heads.
+    need_in("hidden_size", text.hidden_size, text.hidden_size % 512 == 0, "a multiple of 512 only");
     if (!text.attention) { throw std::invalid_argument("Qwen4: no full-attention geometry"); }
     need("head_dim", text.attention->head_dim, 256);
-    need("num_attention_heads", text.attention->num_attention_heads, 16);
+    need_in("num_attention_heads", text.attention->num_attention_heads,
+            text.attention->num_attention_heads == 16 || text.attention->num_attention_heads == 24,
+            "16 or 24 only");
     need("num_key_value_heads", text.attention->num_key_value_heads, 2);
     need("hc_count", q.hc.count, 4);
-    need("hc_low_rank", q.hc.low_rank, 256);
+    need_in("hc_low_rank", q.hc.low_rank, q.hc.low_rank > 0 && q.hc.low_rank % 32 == 0,
+            "a positive multiple of 32 only");
     need("index_n_heads", q.indexer.heads, 4);
     need("index_head_dim", q.indexer.head_dim, 128);
     need("index_topk", q.indexer.top_k, 2048);
@@ -597,7 +613,9 @@ void require_qwen4_kernel_geometry(const TextConfig& text) {
     if (q.ple) {
         need("ple_ngram_size", q.ple->ngram_size, 3);
         need("ple_heads_per_ngram", q.ple->heads_per_ngram, 8);
-        need("ple_dim", q.ple->dim, 128);
+        need_in("ple_dim", q.ple->dim,
+                q.ple->dim % 32 == 0 && q.ple->dim <= std::uint64_t(ops::kQwen4PleMaxDim),
+                "a multiple of 32 up to " + std::to_string(ops::kQwen4PleMaxDim) + " only");
         need("ple_conv_kernel", q.ple->conv_kernel, 4);
     }
 }

@@ -13,14 +13,12 @@
 namespace ninferno::models::qwen3_5::execution {
 namespace {
 
-constexpr std::uint64_t kTableColumns = ops::kQwen4PleHeadDim; // 128 values a row
-
 std::uint64_t aligned(std::uint64_t value, std::uint64_t to) { return (value + to - 1) / to * to; }
 
 WeightGeometry staging_geometry(const WeightGeometry& table, std::int32_t heads,
                                 std::uint32_t max_columns) {
     const std::uint64_t rows = std::uint64_t(heads) * max_columns;
-    const std::vector<std::uint64_t> shape{rows, kTableColumns};
+    const std::vector<std::uint64_t> shape{rows, table.shape.at(1)};
     return weight_geometry(table.format, table.layout, shape, table.divisor_count);
 }
 
@@ -37,9 +35,11 @@ Qwen4EngramStage::Qwen4EngramStage(artifact::TableRowsLayout layout, const Weigh
                                    std::uint64_t cache_rows, std::uint32_t io_threads)
     : reader_(std::move(layout), cache_rows, io_threads), hash_(hash), heads_(hash.heads()),
       max_columns_(max_columns) {
-    if (table.shape.size() != 2 || table.shape[1] != kTableColumns || heads_ <= 0 ||
-        max_columns_ == 0) {
-        throw std::invalid_argument("Qwen4 engram stage: the table must be [rows, 128]");
+    if (table.shape.size() != 2 || table.shape[1] % 32 != 0 ||
+        table.shape[1] > std::uint64_t(ops::kQwen4PleMaxDim) || heads_ <= 0 || max_columns_ == 0) {
+        throw std::invalid_argument("Qwen4 engram stage: the table must be [rows, D], D a "
+                                    "multiple of 32 up to " +
+                                    std::to_string(ops::kQwen4PleMaxDim));
     }
     geometry_ = staging_geometry(table, heads_, max_columns_);
     // The file's planes in order (codes, high bits, scales) are the staging geometry's.
