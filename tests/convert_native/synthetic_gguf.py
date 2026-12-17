@@ -2416,8 +2416,9 @@ def mtp_sidecar_case(work: Path, build):
     MTP/mtp-<model>.gguf holding it (with copies of the embedding, output and norm, the whole
     metadata, block_count = trunk + nextn). Converted, G and its sidecar must give the twin's
     artifact, MTP included."""
-    gdir, twin, stats = build(work)
-    whole = gdir / "model.gguf"
+    model, twin, stats = build(work)
+    whole = model if model.is_file() else model / "model.gguf"
+    gdir = whole.parent
     reader = gguf.GGUFReader(whole)
     arch = reader.fields["general.architecture"].contents()
     blocks = int(reader.fields[f"{arch}.block_count"].contents())
@@ -2456,7 +2457,7 @@ def mtp_sidecar_case(work: Path, build):
     del reader
     whole.unlink()
     main.rename(whole)
-    return gdir, twin, stats
+    return model, twin, stats
 
 
 def blocks_type(fmt: str):
