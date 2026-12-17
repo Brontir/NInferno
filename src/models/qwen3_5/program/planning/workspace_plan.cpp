@@ -109,11 +109,11 @@ void qwen4_qsa_call(WorkspaceLayoutBuilder& layout, std::int32_t tokens, std::in
                     ops::CausalAttentionExecutionEnvelope envelope,
                     DeviceExecutionView device_execution) {
     auto qsa         = layout.scope();
-    const auto dim   = ops::kQwen4QsaIndexDim;
-    const auto heads = ops::kQwen4QsaIndexHeads;
-    alloc_matrix(layout, DType::BF16, dim * heads, tokens);
+    const auto dim         = ops::kQwen4QsaIndexDim;
+    const auto index_heads = ops::kQwen4QsaIndexHeads;
+    alloc_matrix(layout, DType::BF16, dim * index_heads, tokens);
     alloc_matrix(layout, DType::BF16, dim, tokens);
-    alloc_matrix(layout, DType::FP32, dim * heads, tokens);
+    alloc_matrix(layout, DType::FP32, dim * index_heads, tokens);
     const auto keys = static_cast<std::int32_t>(envelope.max_visible_keys);
     (void)layout.alloc_bytes(ops::qwen4_qsa_selection_bytes(keys, width, rows) + 4096);
     if (width <= ops::kQwen4QsaMaxSparseRows) {
