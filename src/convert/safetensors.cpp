@@ -183,8 +183,13 @@ std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::pat
         if (!fs::is_directory(where, ec)) { continue; }
         for (const auto& entry : fs::directory_iterator(where, ec)) {
             const auto name = ascii_lower(entry.path().filename().string());
+            // One file by its name: the same sidecar in two of these places is one (a copy at the
+            // root beside the hub's MTP/ one).
+            const bool seen = std::any_of(found.begin(), found.end(), [&](const fs::path& f) {
+                return ascii_lower(f.filename().string()) == name;
+            });
             if (entry.is_regular_file(ec) && name.starts_with("mtp-") && name.ends_with(".gguf") &&
-                std::find(found.begin(), found.end(), entry.path()) == found.end()) {
+                !seen) {
                 found.push_back(entry.path());
             }
         }
