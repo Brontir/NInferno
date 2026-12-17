@@ -80,6 +80,9 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
             if (ends(name, "/down")) {
                 return b.parameter(name, {lr, hc}, {mixer("down") + "input"});
             }
+            // Inject rows stored apart from down (FP32, Qwen3.8-Flash-Next): read by the mix's
+            // own kernel.
+            if (ends(name, "/inject")) { return b.direct(name, {q.hc.count, hc}, QType::FP32); }
             if (ends(name, "/up")) {
                 return b.parameter(name, {hc, lr}, {mixer("up") + "low_rank"});
             }
@@ -183,7 +186,8 @@ Qwen4Weights bind_qwen4(Bindings& b, const TextConfig& config, bool mtp, HostTab
         (void)fp32;
         throw std::invalid_argument("bind_qwen4: no binding rule for " + name);
     };
-    return bind_qwen4_weights(config, mtp, find);
+    const auto has = [&](const std::string& name) { return b.binder.contains(name); };
+    return bind_qwen4_weights(config, mtp, find, has);
 }
 
 } // namespace ninferno::models::qwen3_5::loading

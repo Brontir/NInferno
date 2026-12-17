@@ -129,13 +129,15 @@ struct Expected {
     std::vector<double> residual, mixed, inject;
 };
 
+// `apart`: inject rows stored apart from down (FP32 [S, K]), or empty. The rank is up's columns.
 Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, const TestWeight& up,
-                int tokens) {
+                const std::vector<float>& apart, int tokens) {
+    const int rank = up.k;
     Expected e;
     e.residual.resize(std::size_t(K) * tokens);
     e.mixed.resize(std::size_t(H) * tokens);
     e.inject.resize(std::size_t(S) * tokens);
-    std::vector<double> xn(K), lo(Lr), gate(K);
+    std::vector<double> xn(K), lo(rank), gate(K);
     for (int t = 0; t < tokens; ++t) {
         double* r = e.residual.data() + std::size_t(t) * K;
         for (int s = 0; s < S; ++s) {
@@ -170,16 +172,21 @@ Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, con
             double y        = 0;
             for (int k = 0; k < K; ++k) { y += w[k] * xn[k]; }
             y /= S;
-            if (n < Lr) {
+            if (n < rank) {
                 lo[n] = y * sigmoid(y);
             } else {
-                e.inject[t * S + (n - Lr)] = y;
+                e.inject[t * S + (n - rank)] = y;
             }
         }
+        for (int r = 0; r < S && !apart.empty(); ++r) {
+            double y = 0;
+            for (int k = 0; k < K; ++k) { y += double(apart[std::size_t(r) * K + k]) * xn[k]; }
+            e.inject[t * S + r] = y / S;
+        }
         for (int k = 0; k < K; ++k) {
-            const double* w = up.dense.data() + std::size_t(k) * Lr;
+            const double* w = up.dense.data() + std::size_t(k) * rank;
             double g        = 0;
-            for (int n = 0; n < Lr; ++n) { g += w[n] * lo[n]; }
+            for (int n = 0; n < rank; ++n) { g += w[n] * lo[n]; }
             gate[k] = g;
         }
         for (int c = 0; c < H; ++c) {
@@ -213,6 +220,7 @@ const char* entry_name(Qwen4HcEntry k) {
 
 struct Pair {
     TestWeight down, up;
+    std::vector<float> apart; // inject rows stored apart from down (FP32 [S, K]), or none
 };
 
 // One mix call against the oracle. `ticket_page`: a workspace arena with its own ticket page (the
@@ -225,13 +233,14 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
     const std::string label =
         std::string("qwen4_hc_mix ") + entry_name(kind) + " down=" + qname(w.down.weight.qtype) +
         " up=" + qname(w.up.weight.qtype) + " rows=" + std::to_string(w.down.n) +
+        (w.apart.empty() ? "" : " +4 apart") + " rank=" + std::to_string(w.up.k) +
         " T=" + std::to_string(tokens) + (ticket_page ? "" : " no-page") +
         (form == Form::Fused     ? " fused"
          : form == Form::Unfused ? " unfused"
                                  : "");
     const Inputs in    = make_inputs(kind, tokens, rms(w.down.dense), seed);
-    const Expected ref = oracle(kind, in, w.down, w.up, tokens);
-    const bool inject  = w.down.n > Lr;
+    const Expected ref = oracle(kind, in, w.down, w.up, w.apart, tokens);
+    const bool inject  = w.down.n > w.up.k || !w.apart.empty();
 
     DeviceBuffer d_res = to_device_f32(in.residual), d_inj = to_device_f32(in.inject);
     DeviceBuffer d_gamma = to_device_f32(in.gamma), d_block = to_device_bf16(in.block);
@@ -243,6 +252,8 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
     entry.block_out = Tensor(d_block.p, DType::BF16, {kind == Qwen4HcEntry::Widen ? K : H, tokens});
     entry.inject    = Tensor(d_inj.p, DType::FP32, {S, tokens});
     ops::Qwen4HcMixWeights weights{Tensor(d_gamma.p, DType::FP32, {K}), w.down.weight, w.up.weight};
+    DeviceBuffer d_apart = w.apart.empty() ? DeviceBuffer(256) : to_device_f32(w.apart);
+    if (!w.apart.empty()) { weights.inject = Tensor(d_apart.p, DType::FP32, {K, S}); }
     ops::Qwen4HcMixOutputs out;
     out.residual = kind == Qwen4HcEntry::Plain ? entry.residual
                                                : Tensor(d_out_res.p, DType::FP32, {K, tokens});
@@ -254,19 +265,24 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
     DeviceBuffer plain(ticket_page ? 256 : ws);
     DeviceArena view(DeviceSpan{plain.p, plain.bytes, nullptr});
     DeviceArena& arena = ticket_page ? owning : view;
+    // The Op's own choice: by width for the fused kernels' weights, else unfused.
+    const auto own   = ops::detail::qwen4_hc_fusable(weights) ? ops::detail::qwen4_hc_form(tokens)
+                                                              : ops::detail::Qwen4HcForm::Unfused;
+    const auto taken = form == Form::Fused     ? ops::detail::Qwen4HcForm::Fused
+                       : form == Form::Unfused ? ops::detail::Qwen4HcForm::Unfused
+                                               : own;
     // Twice: the second call proves the tickets were left at zero.
     for (int rep = 0; rep < 2; ++rep) {
-        const auto f = form == Form::Fused     ? ops::detail::Qwen4HcForm::Fused
-                       : form == Form::Unfused ? ops::detail::Qwen4HcForm::Unfused
-                                               : ops::detail::qwen4_hc_form(tokens);
-        ops::detail::qwen4_hc_mix_form(f, entry, weights, kEps, ops::LinearPolicy::A16Only, out,
-                                       arena, nullptr);
+        if (form == Form::Auto) {
+            ops::qwen4_hc_mix(entry, weights, kEps, ops::LinearPolicy::A16Only, out, arena,
+                              nullptr);
+        } else {
+            ops::detail::qwen4_hc_mix_form(taken, entry, weights, kEps, ops::LinearPolicy::A16Only,
+                                           out, arena, nullptr);
+        }
     }
     cuda_synchronize();
 
-    const auto taken = form == Form::Fused     ? ops::detail::Qwen4HcForm::Fused
-                       : form == Form::Unfused ? ops::detail::Qwen4HcForm::Unfused
-                                               : ops::detail::qwen4_hc_form(tokens);
     const bool fused = taken == ops::detail::Qwen4HcForm::Fused;
     int failures     = 0;
     const auto got_res =
@@ -290,7 +306,7 @@ int graph_chain_case(const Pair& a, const Pair& b, int tokens, std::uint32_t see
     const std::string label = "qwen4_hc_mix graph chain T=" + std::to_string(tokens);
     Inputs in               = make_inputs(Qwen4HcEntry::Combine, tokens, rms(a.down.dense), seed);
     const Inputs in2     = make_inputs(Qwen4HcEntry::Combine, tokens, rms(b.down.dense), seed + 9);
-    const Expected first = oracle(Qwen4HcEntry::Combine, in, a.down, a.up, tokens);
+    const Expected first    = oracle(Qwen4HcEntry::Combine, in, a.down, a.up, a.apart, tokens);
     // The second mix sees the first's outputs as the device holds them.
     DeviceBuffer d_res = to_device_f32(in.residual), d_inj = to_device_f32(in.inject);
     DeviceBuffer d_block = to_device_bf16(in.block);
@@ -341,7 +357,7 @@ int graph_chain_case(const Pair& a, const Pair& b, int tokens, std::uint32_t see
         mid.inject.assign(j.begin(), j.end());
         mid.gamma = in2.gamma;
     }
-    const Expected second = oracle(Qwen4HcEntry::Combine, mid, b.down, b.up, tokens);
+    const Expected second = oracle(Qwen4HcEntry::Combine, mid, b.down, b.up, b.apart, tokens);
     failures += verify_pointwise(label + " second residual",
                                  from_device_f32(d_res3, second.residual.size()), second.residual,
                                  fp32_out(max_abs(second.residual)));
@@ -441,6 +457,18 @@ int refusal_cases(const Pair& w) {
         std::cerr << "qwen4_hc_mix: an IQ3_XXS down weight was accepted\n";
         ++failures;
     } catch (const std::invalid_argument&) {}
+    // Inject rows apart, or another rank: the fused kernels refuse them.
+    if (!w.apart.empty()) {
+        DeviceBuffer d_apart         = to_device_f32(w.apart);
+        ops::Qwen4HcMixWeights apart = weights;
+        apart.inject                 = Tensor(d_apart.p, DType::FP32, {K, S});
+        try {
+            ops::detail::qwen4_hc_mix_form(ops::detail::Qwen4HcForm::Fused, entry, apart, kEps,
+                                           ops::LinearPolicy::A16Only, out, arena, nullptr);
+            std::cerr << "qwen4_hc_mix: the fused form took inject rows apart\n";
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    }
     return failures;
 }
 
@@ -477,6 +505,30 @@ int main() {
         for (int t : {3, 17}) { failures += mix_case(q8, Qwen4HcEntry::Plain, t, 4000 + t); }
         const Pair q8b = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr + S);
         failures += graph_chain_case(q8, q8b, 4, 5000);
+        failures += refusal_cases(q8);
+    }
+
+    // Qwen3.8-Flash-Next's mixers: rank 320, a Q8_0 down of the low-rank rows alone and the inject
+    // rows FP32 apart (unsloth's hc_*_inject), the unfused form at every width; its head (rank
+    // 320, no inject rows).
+    {
+        constexpr int R = 320;
+        Pair flash{make_weight(QType::Q8_G32_FP16, R, K, seed),
+                   make_weight(QType::Q8_G32_FP16, K, R, seed + 1),
+                   std::vector<float>(std::size_t(S) * K)};
+        seed += 17;
+        const double down_rms = rms(flash.down.dense);
+        fill_uniform(flash.apart, seed, float(-2.0 * down_rms), float(2.0 * down_rms));
+        for (int t : {1, 4, 17}) {
+            failures += mix_case(flash, Qwen4HcEntry::Combine, t, 9000 + t);
+        }
+        failures += mix_case(flash, Qwen4HcEntry::Plain, 3, 9100);
+        failures += mix_case(flash, Qwen4HcEntry::Init, 2, 9200);
+        const Pair head{make_weight(QType::Q8_G32_FP16, R, K, seed + 2),
+                        make_weight(QType::Q8_G32_FP16, K, R, seed + 3)};
+        for (int t : {1, 17}) { failures += mix_case(head, Qwen4HcEntry::Combine, t, 9300 + t); }
+        Pair q8{make_weight(QType::Q8_G32_FP16, Lr, K, seed + 4),
+                make_weight(QType::Q8_G32_FP16, K, Lr, seed + 5), flash.apart};
         failures += refusal_cases(q8);
     }
 

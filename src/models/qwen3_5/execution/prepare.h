@@ -246,9 +246,11 @@ public:
     // mixers, indexer and PLE. The FP32 norm and convolution vectors stay as stored here;
     // Parameters (a start) converts the ones the Qwen 3.5 Ops read in BF16.
     Qwen4HcMixParameters hc_mix(const HcMixerWeights& w) const {
-        const auto down = linear(w.down_inject);
+        const auto down = linear(w.down);
         const auto up   = linear(w.up);
-        return {ops::Qwen4HcMixWeights{tensor(w.norm), down.weight, up.weight}, down.policy};
+        return {ops::Qwen4HcMixWeights{tensor(w.norm), down.weight, up.weight,
+                                       w.inject ? tensor(*w.inject) : Tensor{}},
+                down.policy};
     }
 
     BlockParameters qwen4_base(const Qwen4BlockWeights& w) const {

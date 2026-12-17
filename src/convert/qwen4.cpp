@@ -241,6 +241,8 @@ public:
 
     [[nodiscard]] const Names& names() const noexcept { return names_; }
 
+    [[nodiscard]] bool has(const std::string& tensor) const { return base_.has(tensor); }
+
     // `name` read from the model's tensor `source` (a stored tensor, a row selection of one, or
     // two stacked by rows or by columns); a projection read whole or by rows is probed there for
     // the encoding the checkpoint stores.
@@ -342,7 +344,8 @@ private:
 
 // A hyper-connection mixer (`p`: hc_attention, hc_ffn, or a head's hc_head; `s` the model's
 // prefix of it): its grouped RMSNorm gammas, the down projection with one inject row a stream
-// below it (none for a head), the up projection.
+// below it (none for a head; FP32 beside it when the GGUF stores the halves in two encodings,
+// gguf_model.cpp map_qwen4exp), the up projection.
 void mixer(Builder& b, const std::string& p, const std::string& s, const OJson& c) {
     const auto streams = count(c, "hc_count");
     const auto hc      = streams * count(c, "hidden_size");
@@ -358,6 +361,9 @@ void mixer(Builder& b, const std::string& p, const std::string& s, const OJson& 
               {.inputs     = {p + "input"},
                .below      = s + "block_inject_weight.weight",
                .below_rows = streams});
+    } else if (b.has(s + "inject.weight")) {
+        b.add(p + "down", s + "down.weight", {rank, hc}, {.inputs = {p + "input"}});
+        b.vector(p + "inject", s + "inject.weight", {streams, hc});
     } else {
         b.add(p + "down_inject", s + "down_inject.weight", {rank + streams, hc},
               {.inputs = {p + "input"}});

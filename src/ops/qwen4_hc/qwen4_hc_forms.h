@@ -15,6 +15,10 @@ enum class Qwen4HcForm : std::uint8_t { Fused, Unfused };
 
 [[nodiscard]] Qwen4HcForm qwen4_hc_form(std::int32_t tokens);
 
+// The fused kernels' weights: rank 256 (kQwen4HcRank) with the inject rows (if any) merged into
+// down. Others take the unfused form.
+[[nodiscard]] bool qwen4_hc_fusable(const Qwen4HcMixWeights& weights) noexcept;
+
 void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
                        const Qwen4HcMixWeights& weights, float eps, LinearPolicy policy,
                        Qwen4HcMixOutputs& out, WorkspaceArena& workspace, cudaStream_t stream);

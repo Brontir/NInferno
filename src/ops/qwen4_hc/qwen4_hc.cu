@@ -1119,17 +1119,38 @@ __global__ void __launch_bounds__(kNormThreads) entry_norm_kernel(EntryNormParam
     }
 }
 
-// lo = silu(y / 4) (BF16), inject = y / 4 (FP32) from the down projection's BF16 [N, T].
-__global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int tokens, __nv_bfloat16* lo,
-                                 float* inject) {
+// lo = silu(y / 4) (BF16), inject = y / 4 (FP32) from the down projection's BF16 [N, T]: its
+// first `rank` rows are the low rank, the rest (if any) the inject rows.
+__global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int rank, int tokens,
+                                 __nv_bfloat16* lo, float* inject) {
     const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (idx >= static_cast<long long>(n) * tokens) { return; }
     const int t = static_cast<int>(idx / n), r = static_cast<int>(idx % n);
     const float v = __bfloat162float(y[idx]) * (1.0F / S);
-    if (r < L) {
-        lo[static_cast<long long>(t) * L + r] = __float2bfloat16(v * sigmoidf_(v));
+    if (r < rank) {
+        lo[static_cast<long long>(t) * rank + r] = __float2bfloat16(v * sigmoidf_(v));
     } else {
-        inject[t * S + (r - L)] = v;
+        inject[t * S + (r - rank)] = v;
+    }
+}
+
+// inject[t, r] = 1/4 <w[r], xn[:, t]> for inject rows stored apart from down (FP32 [S, K]): a CTA
+// a (row, column). The same dot the merged rows take through linear(down), in FP32.
+__global__ void __launch_bounds__(kNormThreads)
+    inject_rows_kernel(const float* w, const __nv_bfloat16* xn, int K, float* inject) {
+    __shared__ float part[kNormThreads / 32];
+    const int r = blockIdx.x, t = blockIdx.y, tid = threadIdx.x;
+    const float* row       = w + static_cast<long long>(r) * K;
+    const __nv_bfloat16* x = xn + static_cast<long long>(t) * K;
+    float acc              = 0.0F;
+    for (int k = tid; k < K; k += kNormThreads) { acc = fmaf(row[k], __bfloat162float(x[k]), acc); }
+    acc = warp_sum(acc);
+    if ((tid & 31) == 0) { part[tid >> 5] = acc; }
+    __syncthreads();
+    if (tid == 0) {
+        float sum = 0.0F;
+        for (int i = 0; i < kNormThreads / 32; ++i) { sum += part[i]; }
+        inject[t * S + r] = sum * (1.0F / S);
     }
 }
 
@@ -1449,17 +1470,18 @@ struct PrefillSizes {
     std::size_t xn, y, lo, gate, rstd;
 };
 
-PrefillSizes prefill_sizes(int hidden, int n, int tokens) {
+PrefillSizes prefill_sizes(int hidden, int n, int rank, int tokens) {
     const std::size_t K = static_cast<std::size_t>(S) * hidden;
     return {round256(2 * K * tokens), round256(2 * static_cast<std::size_t>(n) * tokens),
-            round256(2 * static_cast<std::size_t>(L) * tokens), round256(2 * K * tokens),
+            round256(2 * static_cast<std::size_t>(rank) * tokens), round256(2 * K * tokens),
             round256(sizeof(float) * S * tokens)};
 }
 
 constexpr std::size_t kSlack = 4096; // the arena's alignment of each carve
 
 void check_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& w,
-               const Qwen4HcMixOutputs& out, int& hidden, int& tokens, int& inject_rows) {
+               const Qwen4HcMixOutputs& out, int& hidden, int& tokens, int& rank,
+               int& inject_rows) {
     const char* op = "qwen4_hc_mix";
     need(is_bf16(out.mixed) && out.mixed.ne[2] == 1 && out.mixed.ne[3] == 1, op,
          "mixed must be a contiguous BF16 [H, T] tensor");
@@ -1469,11 +1491,19 @@ void check_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& w,
     need(tokens > 0, op, "T must be positive");
     const int K = S * hidden;
     need(is_f32(w.gamma) && w.gamma.numel() == K, op, "gamma must be contiguous FP32 [4H]");
-    need(w.down.k == K && (w.down.n == L || w.down.n == L + S), op,
-         "down must be [256 or 260, 4H]");
-    need(w.up.n == K && w.up.k == L, op, "up must be [4H, 256]");
+    rank = w.up.k;
+    need(w.up.n == K && rank > 0, op, "up must be [4H, R]");
     need(w.down.qdata != nullptr && w.up.qdata != nullptr, op, "weights must be bound");
-    inject_rows    = w.down.n - L;
+    if (w.inject.data != nullptr) {
+        need(is_f32(w.inject) && w.inject.numel() == static_cast<long long>(S) * K, op,
+             "inject must be FP32 [4, 4H]");
+        need(w.down.k == K && w.down.n == rank, op, "down must be [R, 4H] beside its inject rows");
+        inject_rows = S;
+    } else {
+        need(w.down.k == K && (w.down.n == rank || w.down.n == rank + S), op,
+             "down must be [R or R + 4, 4H]");
+        inject_rows = w.down.n - rank;
+    }
     const auto col = [&](const Tensor& t, DType dt, int rows) {
         return t.data != nullptr && t.dtype == dt && t.is_contiguous() && t.ne[0] == rows &&
                t.ne[1] == tokens && t.ne[2] == 1 && t.ne[3] == 1;
@@ -1522,7 +1552,7 @@ std::size_t qwen4_hc_mix_workspace_bytes(std::int32_t hidden, const Weight& down
     std::size_t bytes = d.part + d.ss + d.lo + d.rstd + d.tickets + kSlack;
     {
         // the unfused form at any width (detail::qwen4_hc_form decides it per width)
-        const PrefillSizes p  = prefill_sizes(hidden, n, max_tokens);
+        const PrefillSizes p  = prefill_sizes(hidden, n, up.k, max_tokens);
         const std::size_t lin = std::max(
             linear_workspace_capacity_bytes(down.qtype, down.n, down.k, policy, 1, max_tokens),
             linear_workspace_capacity_bytes(up.qtype, up.n, up.k, policy, 1, max_tokens));
@@ -1536,8 +1566,8 @@ namespace detail {
 void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
                        const Qwen4HcMixWeights& weights, float eps, LinearPolicy policy,
                        Qwen4HcMixOutputs& out, WorkspaceArena& workspace, cudaStream_t stream) {
-    int hidden = 0, tokens = 0, inject_rows = 0;
-    check_mix(entry, weights, out, hidden, tokens, inject_rows);
+    int hidden = 0, tokens = 0, rank = 0, inject_rows = 0;
+    check_mix(entry, weights, out, hidden, tokens, rank, inject_rows);
     const Fmt fd       = weight_fmt(weights.down, "qwen4_hc_mix", "down");
     const Fmt fu       = weight_fmt(weights.up, "qwen4_hc_mix", "up");
     const int K        = S * hidden;
@@ -1551,6 +1581,8 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 
     need(form == Qwen4HcForm::Unfused || tokens <= kQwen4HcFusedMaxTokens, "qwen4_hc_mix",
          "the fused form takes at most 16 columns");
+    need(form == Qwen4HcForm::Unfused || qwen4_hc_fusable(weights), "qwen4_hc_mix",
+         "the fused form takes rank 256 with the inject rows merged into down");
     if (form == Qwen4HcForm::Fused) {
         const DecodeSizes z = decode_sizes(hidden, weights.down.n, tokens);
         const int tb        = token_bucket(tokens);
@@ -1609,10 +1641,10 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         return;
     }
 
-    const PrefillSizes z = prefill_sizes(hidden, weights.down.n, tokens);
+    const PrefillSizes z = prefill_sizes(hidden, weights.down.n, rank, tokens);
     Tensor xn            = workspace.alloc(DType::BF16, {K, tokens});
     Tensor y             = workspace.alloc(DType::BF16, {weights.down.n, tokens});
-    Tensor lo            = workspace.alloc(DType::BF16, {L, tokens});
+    Tensor lo            = workspace.alloc(DType::BF16, {rank, tokens});
     Tensor gate          = workspace.alloc(DType::BF16, {K, tokens});
     auto* rstd           = static_cast<float*>(workspace.alloc_bytes(z.rstd).data);
     EntryNormParams e;
@@ -1631,10 +1663,16 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     linear(xn, weights.down, y, policy, workspace, stream);
     const long long ny = static_cast<long long>(weights.down.n) * tokens;
     lo_inject_kernel<<<static_cast<unsigned>((ny + 255) / 256), 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(y.data), weights.down.n, tokens,
+        static_cast<const __nv_bfloat16*>(y.data), weights.down.n, rank, tokens,
         static_cast<__nv_bfloat16*>(lo.data),
         inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr);
     CUDA_CHECK(cudaGetLastError());
+    if (weights.inject.data != nullptr) {
+        inject_rows_kernel<<<dim3(S, tokens), kNormThreads, 0, stream>>>(
+            static_cast<const float*>(weights.inject.data),
+            static_cast<const __nv_bfloat16*>(xn.data), K, static_cast<float*>(out.inject.data));
+        CUDA_CHECK(cudaGetLastError());
+    }
     linear(lo, weights.up, gate, policy, workspace, stream);
     gate_mix_kernel<<<dim3((hidden + 255) / 256, tokens), 128, 0, stream>>>(
         static_cast<const float*>(out.residual.data), rstd, gamma,
@@ -1667,11 +1705,17 @@ detail::Qwen4HcForm detail::qwen4_hc_form(std::int32_t tokens) {
     return tokens <= fused_max ? Qwen4HcForm::Fused : Qwen4HcForm::Unfused;
 }
 
+bool detail::qwen4_hc_fusable(const Qwen4HcMixWeights& weights) noexcept {
+    return weights.up.k == kQwen4HcRank && weights.inject.data == nullptr;
+}
+
 void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,
                   LinearPolicy policy, Qwen4HcMixOutputs& out, WorkspaceArena& workspace,
                   cudaStream_t stream) {
-    detail::qwen4_hc_mix_form(detail::qwen4_hc_form(out.mixed.ne[1]), entry, weights, eps, policy,
-                              out, workspace, stream);
+    // Another rank (Qwen3.8-Flash-Next's 320) or inject rows apart: the unfused form at any width.
+    const auto form = detail::qwen4_hc_fusable(weights) ? detail::qwen4_hc_form(out.mixed.ne[1])
+                                                        : detail::Qwen4HcForm::Unfused;
+    detail::qwen4_hc_mix_form(form, entry, weights, eps, policy, out, workspace, stream);
 }
 
 void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
