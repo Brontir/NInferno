@@ -206,6 +206,9 @@ struct GgufHead {
     // The model's parts (a split GGUF's -0000N-of-0000M files, in their order): this is `part`
     // of them. Offline, the cached first part only (1).
     std::size_t parts = 1;
+    // The repository publishes an MTP sidecar (MTP/mtp-*.gguf, #1588): a file without the MTP
+    // block takes it from there.
+    bool mtp_sidecar = false;
 };
 
 // `begin`: the bytes from there instead of the file's first (a window of its header).
