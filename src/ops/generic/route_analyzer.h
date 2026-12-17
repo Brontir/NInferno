@@ -76,6 +76,12 @@ enum class LaunchMode : std::uint8_t { Graph, Stream };
 struct Settings {
     double g = 0.1240; // FITTED (round 9): rmma's DRAM slowdown exponent, rows open on an SM
     LaunchMode launch = LaunchMode::Stream;
+    // The min-term decoder's summation variant. Decode permits adds, prefill and invariant
+    // calls do not (rmma_add_sums). The selector's existing decode profile stays the default.
+    bool allow_rmma_adds = true;
+    // Resolved calls use the column width of the actual MMQ launch. Zero keeps the ranker's
+    // original width model.
+    int mmq_columns = 0;
 };
 
 // The board numbers and architecture facts a price reads. Built by card_of; nullopt where the

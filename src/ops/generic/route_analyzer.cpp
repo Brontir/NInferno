@@ -588,7 +588,7 @@ double mmq_fixup_ns(const Card& c, const Settings& s, const mmq_columns::ColumnL
 }
 
 double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
-                 double T, double bits, double sets, Epilogue ep) {
+                 double T, double bits, double sets, Epilogue ep, int j) {
     const double sms = c.sms, clk = c.clk, bus = c.bus;
     const auto quant = [&](double ctas, double out_per_value) {
         return launch_ns(c, s, ctas) + c.l0 + second_kernel(c) +
@@ -597,7 +597,6 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
     const double out   = c.lat * sched(r, &StaticSchedule::outside_stall) / clk;
     const double pre   = quant(T * std::ceil(k / 512.0), 288.0 / 256.0);
     const double nt    = std::ceil(n / 128.0);
-    const int j        = mmq_j(T);
     const auto launch  = mmq_columns::launch_of(static_cast<int>(n), static_cast<int>(k),
                                                 static_cast<int>(T), j, static_cast<int>(sms));
     const double ctas  = launch.blocks;
@@ -1266,7 +1265,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         const std::string dec = rmma_decoder(call.qtype, ik);
         if (dec.empty()) return std::nullopt;
         auto r = rmma_row(c, dec, m->A, m->B, m->M, m->N, m->C, ep, false,
-                          rmma_adds_launched(c, call.qtype, ik, m->N));
+                          s.allow_rmma_adds && rmma_adds_launched(c, call.qtype, ik, m->N));
         if (!r) return std::nullopt;
         if (m->N == 1) {
             const auto lr = rmma_row(c, dec, m->A, m->B, m->M, m->N, m->C, ep, true);
@@ -1335,10 +1334,11 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
     if (route == "ggml_mmq") {
         const FormatFacts& ff = format_facts(call.qtype);
         if (!c.imma_n || !c.imma_w || !mmq_takes(call) || ff.ggml_type < 0) return std::nullopt;
-        auto r = kf::mmq_facts(c.arch, kf::MmqKernelKey{ff.ggml_type, mmq_j(T), false, 30});
+        const int j = s.mmq_columns > 0 ? s.mmq_columns : mmq_j(T);
+        auto r      = kf::mmq_facts(c.arch, kf::MmqKernelKey{ff.ggml_type, j, false, 30});
         if (r && !has_loop(*r)) r.reset();
         if (!r) return std::nullopt;
-        return price_mmq(c, s, *r, n, k, T, bits, sets, ep);
+        return price_mmq(c, s, *r, n, k, T, bits, sets, ep, j);
     }
     if (route == "ggml_vec.mma") {
         return T <= 8 ? price_vec_mma(c, s, call.qtype, ep, n, k, iT, bits, sets) : std::nullopt;

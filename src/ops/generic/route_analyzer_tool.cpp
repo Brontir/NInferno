@@ -26,10 +26,13 @@ std::uint32_t pci_of(const std::string& text) {
 int route_analyzer_main(int argc, char** argv) {
     std::string cells;
     ra::Settings s;
-    bool explain = false;
+    bool explain   = false;
+    bool execution = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--explain") {
+        if (a == "--execution") {
+            execution = true;
+        } else if (a == "--explain") {
             explain = true;
         } else if (a == "--cells" && i + 1 < argc) {
             cells = argv[++i];
@@ -43,7 +46,7 @@ int route_analyzer_main(int argc, char** argv) {
         } else {
             std::cerr
                 << "usage: ninferno-serve route-analyzer [--cells FILE] [--launch graph|stream] "
-                   "[--explain]\n";
+                   "[--explain|--execution]\n";
             return 2;
         }
     }
@@ -56,6 +59,11 @@ int route_analyzer_main(int argc, char** argv) {
         }
     }
     std::istream& in = cells.empty() ? std::cin : file;
+    if (execution && explain) {
+        std::cerr << "route-analyzer: choose --execution or --explain\n";
+        return 2;
+    }
+    if (execution) return execution_queries(in, s);
     std::string line;
     char buf[64];
     while (std::getline(in, line)) {

@@ -198,6 +198,23 @@ add_test(NAME ninferno_route_analyzer_host_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_analyzer.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)
 ninferno_label_tests(ninferno_route_analyzer_host_test LABELS host)
+foreach(test IN ITEMS analysis_device resolved_cost execution_analysis tile_work)
+  ninferno_add_test(ninferno_${test}_test LABELS host
+    SOURCES "${PROJECT_SOURCE_DIR}/tests/ops/linear/test_${test}.cpp"
+    LIBRARIES ninferno_decisions)
+endforeach()
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_analysis_device_test)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_resolved_cost_test)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_execution_analysis_test)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_tile_work_test)
+add_test(NAME ninferno_execution_tool_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_tool.py
+          $<TARGET_FILE:ninferno_route_analyzer_host>)
+ninferno_label_tests(ninferno_execution_tool_test LABELS host)
+add_test(NAME ninferno_check_execution_prices_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_check_execution_prices.py
+          $<TARGET_FILE:ninferno_route_analyzer_host>)
+ninferno_label_tests(ninferno_check_execution_prices_test LABELS host)
 # The analyzer's DRAM ceilings (kDramCeiling) equal the rowprobe runs (tools/bench/rowprobe), no GPU.
 add_test(NAME ninferno_rowprobe_ceilings_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/rowprobe/ceilings.py --check)

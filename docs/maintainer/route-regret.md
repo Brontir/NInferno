@@ -6,6 +6,95 @@ the band tables of `tools/bench/regret_bands.py` for the production pick and for
 own pick, and the `selection_regret.py` report by board x regime x authority, with the per-case
 rows left out.
 
+## Checking the time of the route that runs
+
+The ranking and the execution answer different questions. A policy can exclude the cheapest
+candidate. A table can win the selection, and a workspace limit can change the launch again.
+Use `ninferno_route_analyzer_host --execution --launch graph` (or
+`ninferno-serve route-analyzer --execution --launch graph`) for one JSON object per line.
+The host binary needs no CUDA device. The default launch mode is `stream`. Use the same build,
+route tables and launch protocol as the run being checked.
+
+```jsonl
+{"pci_id":10114,"format":"q4k","n":4096,"k":4096,"tokens":24,"lanes":4}
+{"pci_id":10114,"format":"q4k","n":4096,"k":4096,"tokens":24,"lanes":4,"workspace_bytes":0}
+{"cc":89,"sms":60,"driver":{"sm_clock_khz":2610000,"memory_clock_khz":10501000,"memory_bus_bits":192,"l2_bytes":50331648},"format":"q4k","n":4096,"k":4096,"tokens":24}
+```
+
+* `pci_id` is a JSON integer (10114 is 0x2782). Optional `subsystem_id` and `global_bytes`
+  describe board variants and memory slices. An unknown or absent id requires `cc` and `sms`.
+  Supply nominal driver attributes as in the third line. The core class builder resolves registry
+  facts and quantizes unknown clocks on the normal facts grid. The memory clock is half the pin
+  data rate. No live clocks or user timings enter the calculation.
+* `format` accepts a route-table spelling or a canonical format name. Defaults are
+  `epilogue="store"` (also `add`, `swiglu`), `policy="a8"` (also `a16`, `a4`),
+  `lanes=0` (unscoped, like route-tune), `prefill=false`, `parent_rows=0` (no parent) and
+  ample workspace. Explicit `null` means no workspace object, zero means an exhausted workspace.
+  SwiGLU takes the output row count. The stored weight has twice as many rows. The model assumes
+  aligned contiguous activations and the converter's default weight layout.
+* `asked` and its evidence come from the selector after the no-workspace rule. `executed` is
+  what the launch resolver returns, including any `demotion`. For an analyzer-priced MMQ call,
+  `mmq_columns` is the width picked by the launch table, which can differ from T.
+  This is a prediction of the path,
+  before a possible device launch failure. `rank_first` and `rank_ns` are the unconstrained
+  ranking under the same launch mode. They never fill a missing execution price.
+* `ns` is a single projection estimate. `source=analyzer` uses the resolved route's model at
+  T <= 32. `selector` is a separate graph-only planning estimate for that schedule. It can
+  include fitted terms and omit launches. `unavailable` gives a null price and a reason.
+  A malformed row gives an error object, the batch continues and the process returns 2.
+* `facts` describes the board inputs only. `latency_transferred` indicates an inferred chip or
+  borrowed DRAM curve. `sm_rate_transfer_refuted` flags a failed warp-inflight ring check on
+  another board of this architecture. False includes untested architectures.
+  `cold_weight_ns` assumes one read of the stored payload at nominal bandwidth. Cache reuse,
+  rereads and preparation can change this. Unknown architectures retain that reference when
+  the bus is known, without a route or a point prediction.
+
+### A kernel before it exists
+
+Add a `prototype` to a projection to compare a proposed tile with the resolved `product`.
+Or supply a list of serialized launches as `work` to study a different computation.
+
+```jsonl
+{"pci_id":10114,"format":"q4k","n":4096,"k":4096,"tokens":24,"prototype":{"rows":96,"tokens":20,"step_k":192,"pipe":"s8","warp_instructions_per_step":400}}
+{"pci_id":10114,"work":[{"dram_bytes":504000},{"ctas":61,"bf16_ops":6100000,"warp_instructions":122000}]}
+```
+
+The first example is hypothetical. The tile specifies output rows, token columns, K per step
+and native `bf16` or `s8` arithmetic. Edge tiles issue in full. An optional warp instruction
+count covers all warps of one CTA per K step. The same geometry calculation reads declared
+tiles from supported schedules. For W4A8 and I8, unambiguous snapshots supply loop counts,
+including producer warps and additional integer MMAs. Unsupported variants omit the product
+or individual counts. These terms cover only the main product. The top-level price always
+refers to the selected execution, independent of the prototype.
+
+For `work`, give **totals per launch**. Count a tensor multiply-add as two operations and
+an `fp32_fma` as one. `dram_bytes` must describe DRAM traffic. A logical load can hit in cache.
+The nominal rate uses the busiest SM's share of a uniform grid, including its last partial wave.
+Omit `ctas` for ample parallelism. `ideal_ns` is the maximum of the supplied terms in a launch,
+summed across launches. A missing rate leaves the total null and preserves independent terms.
+This calculation omits launch cost, stalls, spills and scheduling losses. It cannot certify
+kernel legality, numerical accuracy or a speedup. It never changes production selection.
+
+### Comparing with a real run
+
+Collect three passes on the same board with `--decode-only 1 --a8-candidates 1 --graph 1
+--route-policy evidence --points 9,16,24,32 --samples 9` and a Store-only shapes file.
+Use `--routes-out r1.csv --selected-out s1.csv` and distinct paths on subsequent passes.
+Time single-copy weights separately with `--graph 0` and score them with `--launch stream`.
+
+```sh
+python3 tools/bench/check_execution_prices.py --analyzer build/tests/ninferno_route_analyzer_host \
+  --selected s1.csv s2.csv s3.csv --routes r1.csv r2.csv r3.csv \
+  --shapes grid.txt --points 9,16,24,32 --launch graph --details
+```
+
+Use full, stock boards. The checker verifies the chip and SM count, but the CSV lacks memory
+partitions and subsystem ids. It joins each selection to its measured route, takes the median across passes and
+reports coverage and absolute relative error by source. Paired errors use the intersection
+of priced cells. `disagreements` isolates cells where the first ranked route differs from the
+one measured. Missing cells, mixed protocols and execution mismatches fail the comparison.
+These are timing errors. Selection regret still requires the qualified alternatives below.
+
 ## How it was measured
 
 - `ninferno-serve route-tune` (the `ninferno_route_tune` tool) `--shapes tools/bench/data/route_regret/shapes.txt --samples 7
