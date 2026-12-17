@@ -285,6 +285,13 @@ struct SelectOptions {
     // plain whose depth wins at every C past 1, and plain at one request kept every C plain.
     // A choice's speed stays its one-request one. Empty: one request.
     std::map<std::string, double> load_mean;
+    // A default runs every section it covers, and one that loses to plain decode on any of them
+    // is no candidate: here, a section may run at this fraction of plain decode's speed. 1 from
+    // measurements; under the expert offload's price (an estimate of every round's misses) 0.90,
+    // the price's own margin (Profile::load_min_gain 1.10): on the RTX 3090 at a 6 GiB cache the
+    // priced prose section (gain 1.21 measured without misses) vetoed mtp:2 for every answer,
+    // which runs one request 22 % slower than master's mtp:2 (#1570).
+    double section_floor = 1.0;
 };
 
 // Fills overall, non_thinking and thinking, and every drafter's status (drafters are

@@ -169,6 +169,7 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     // two on is the load bounds' to drop there (2:0), not a reason to run one request plain
     // (RTX 4090 and 5070 Ti, Qwen4: weighed at the mean, C1 ran plain, -11 and -12 %).
     SelectOptions served = options;
+    served.section_floor = 0.90;
     for (const auto& [label, by_streams] : p.joint_scale) {
         double sum = 1;
         int n      = 1;

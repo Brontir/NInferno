@@ -283,7 +283,8 @@ void select(Profile& profile, const SelectOptions& options) {
                     const auto* m = get(label, f);
                     // A default runs every section it covers: one that loses to plain decode on
                     // any of them is not a candidate, however much it wins on the others.
-                    if (m == nullptr || m->tok_s() * served < get("plain", f)->tok_s()) {
+                    if (m == nullptr ||
+                        m->tok_s() * served < get("plain", f)->tok_s() * options.section_floor) {
                         complete = false;
                         break;
                     }
