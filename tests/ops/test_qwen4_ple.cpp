@@ -28,7 +28,9 @@ using namespace ninferno::test::quantized_weight;
 
 namespace {
 
-constexpr int kHidden = ops::kQwen4PleHidden, kChannels = ops::kQwen4PleChannels;
+// The shape under test: Qwen4-35B-A3B's (H 2048, 128-value table rows), then Qwen3.8-Flash-Next's
+// (H 2560, 160) for the gather and post cases (main).
+int kHidden = 2048, kChannels = 4 * 2048, kDim = 128;
 constexpr int kHistory       = ops::kQwen4PleConvHistory;
 constexpr std::int32_t kNull = -1; // LLAMA_TOKEN_NULL
 
@@ -228,7 +230,7 @@ struct Table {
     std::int32_t rows = 0;
 
     double value(std::int32_t row, int d) const {
-        if (qtype == QType::BF16) { return bf16_to_f32(bf16[std::size_t(row) * 128 + d]); }
+        if (qtype == QType::BF16) { return bf16_to_f32(bf16[std::size_t(row) * kDim + d]); }
         return logical_weight_fp64(packed, row, d);
     }
 
@@ -245,7 +247,7 @@ struct Table {
         if (qtype == QType::BF16) {
             direct_bf16_weight::HostWeight w;
             w.n = rows;
-            w.k = 128;
+            w.k = kDim;
             return w.device_weight(p);
         }
         return packed.device_weight(p);
@@ -257,12 +259,12 @@ Table make_table(QType qtype, std::int32_t rows, std::uint32_t seed) {
     t.qtype = qtype;
     t.rows  = rows;
     if (qtype == QType::BF16) {
-        std::vector<float> v(std::size_t(rows) * 128);
+        std::vector<float> v(std::size_t(rows) * kDim);
         fill_uniform(v, seed, -1.5f, 1.5f);
         t.bf16.resize(v.size());
         for (std::size_t i = 0; i < v.size(); ++i) { t.bf16[i] = f32_to_bf16(v[i]); }
     } else {
-        t.packed = make_patterned_weight(qtype, rows, 128, seed);
+        t.packed = make_patterned_weight(qtype, rows, kDim, seed);
     }
     return t;
 }
@@ -308,11 +310,11 @@ int gather_case(QType qtype, int columns, bool host_mapped, std::uint32_t seed) 
         const auto r = reference_rows(hp, context[std::size_t(j) * 3], prev);
         std::copy(r.begin(), r.end(), rows.begin() + std::ptrdiff_t(j) * 16);
     }
-    std::vector<double> expected(std::size_t(columns) * 2048);
+    std::vector<double> expected(std::size_t(columns) * 16 * kDim);
     for (int j = 0; j < columns; ++j) {
         for (int h = 0; h < 16; ++h) {
-            for (int d = 0; d < 128; ++d) {
-                expected[(std::size_t(j) * 16 + h) * 128 + d] =
+            for (int d = 0; d < kDim; ++d) {
+                expected[(std::size_t(j) * 16 + h) * kDim + d] =
                     double(scale) * table.value(rows[std::size_t(j) * 16 + h], d);
             }
         }
@@ -332,11 +334,12 @@ int gather_case(QType qtype, int columns, bool host_mapped, std::uint32_t seed) 
     }
     const Weight w = table.device(table_ptr);
     auto drows = to_device_i32(rows), dctx = to_device_i32(context);
-    DeviceBuffer bf(std::size_t(columns) * 2048 * 2), f32(std::size_t(columns) * 2048 * 4),
-        fused(std::size_t(columns) * 2048 * 2);
+    DeviceBuffer bf(std::size_t(columns) * 16 * kDim * 2),
+        f32(std::size_t(columns) * 16 * kDim * 4), fused(std::size_t(columns) * 16 * kDim * 2);
     Tensor trows(drows.p, DType::I32, {16, columns});
-    Tensor tbf(bf.p, DType::BF16, {2048, columns}), tf32(f32.p, DType::FP32, {2048, columns}),
-        tfused(fused.p, DType::BF16, {2048, columns});
+    Tensor tbf(bf.p, DType::BF16, {16 * kDim, columns}),
+        tf32(f32.p, DType::FP32, {16 * kDim, columns}),
+        tfused(fused.p, DType::BF16, {16 * kDim, columns});
     ops::qwen4_ple_gather(trows, w, scale, tbf, nullptr);
     ops::qwen4_ple_gather(trows, w, scale, tf32, nullptr);
     ops::Qwen4PleTokens tk;
@@ -549,20 +552,20 @@ void run_post(const PostWeights& w, PostDevice& d, const CallInputs& in, int T, 
               const std::vector<std::int32_t>* parents, bool fused, bool in_place,
               std::vector<double>& out, std::vector<double>* normalized) {
     const int N = T * B;
-    std::vector<float> kv(std::size_t(10240) * N);
+    std::vector<float> kv(std::size_t(5 * kHidden) * N);
     for (int j = 0; j < N; ++j) {
         std::copy_n(in.key.begin() + std::ptrdiff_t(j) * kChannels, kChannels,
-                    kv.begin() + std::ptrdiff_t(j) * 10240);
+                    kv.begin() + std::ptrdiff_t(j) * 5 * kHidden);
         std::copy_n(in.value.begin() + std::ptrdiff_t(j) * kHidden, kHidden,
-                    kv.begin() + std::ptrdiff_t(j) * 10240 + kChannels);
+                    kv.begin() + std::ptrdiff_t(j) * 5 * kHidden + kChannels);
     }
     auto dkv = to_device_bf16(kv), dk = to_device_bf16(in.key), dv = to_device_bf16(in.value);
     auto dres = to_device_f32(in.res);
     DeviceBuffer dout(std::size_t(kChannels) * N * 4), dnorm(std::size_t(kChannels) * N * 4),
-        work(ops::qwen4_ple_post_workspace_bytes(N));
+        work(ops::qwen4_ple_post_workspace_bytes(N, kHidden));
     Tensor tk, tv;
     if (fused) {
-        const Tensor all(dkv.p, DType::BF16, {10240, N});
+        const Tensor all(dkv.p, DType::BF16, {5 * kHidden, N});
         tk = all.slice(0, 0, kChannels);
         tv = all.slice(0, kChannels, kHidden);
     } else {
@@ -883,7 +886,8 @@ void time_kernels() {
         auto dctx = to_device_i32(ctx);
         DeviceBuffer emb(std::size_t(T) * 2048 * 2), kv(std::size_t(T) * 10240 * 2),
             res(std::size_t(T) * kChannels * 4), state(std::size_t(kHistory) * kChannels * 4),
-            work(ops::qwen4_ple_post_workspace_bytes(T)), norm(std::size_t(T) * kChannels * 4);
+            work(ops::qwen4_ple_post_workspace_bytes(T, kHidden)),
+            norm(std::size_t(T) * kChannels * 4);
         kv.fill(0);
         res.fill(0);
         state.fill(0);
@@ -960,6 +964,19 @@ int main(int argc, char** argv) {
     failures += post_round_case(3, 3, true, 101u);
     failures += linear_case(1, 103u);
     failures += linear_case(8, 107u);
+    // Qwen3.8-Flash-Next: H 2560 (10 chunks a stream), 160-value table rows (a second pass of 8
+    // lanes).
+    kHidden   = 2560;
+    kChannels = 4 * kHidden;
+    kDim      = 160;
+    for (QType q : {QType::GGML_IQ4_NL, QType::Q8_G32_FP16, QType::BF16}) {
+        failures += gather_case(q, 5, false, 151u);
+    }
+    failures += gather_case(QType::GGML_IQ4_NL, 8, true, 157u);
+    failures += post_chain_case({1, 1, 3, 8}, 1, false, false, 161u);
+    failures += post_chain_case({3, 1, 8}, 3, true, true, 167u);
+    failures += post_chunked_case({5, 16, 1, 42}, 179u);
+    failures += post_round_case(8, 3, true, 197u);
     std::cout << (failures ? "FAIL" : "OK") << " qwen4_ple\n";
     return failures ? 1 : 0;
 }

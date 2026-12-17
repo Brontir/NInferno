@@ -154,8 +154,9 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
 /**
  * Op: union-sparse attention for decode and verify rounds (W <= 16).
  *
- * q/out are contiguous BF16 [256, 16, W, B], k/v contiguous BF16 [256, 2, W, B], the cache is the
- * 16/2 D256 layer view in BFloat16, Fp8E4M3Row256 or Int8Group64 storage. The live rows' k/v are
+ * q/out are contiguous BF16 [256, H, W, B] with H = 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
+ * query heads, k/v contiguous BF16 [256, 2, W, B], the cache is the 2-KV-head D256 layer view in
+ * BFloat16, Fp8E4M3Row256 or Int8Group64 storage. The live rows' k/v are
  * appended at their ranks first (kv_cache_append semantics). Then every live row attends, with the
  * oracle of softmax_attention.h, the key set
  *
@@ -171,9 +172,11 @@ void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& 
                                 PagedKVBatchLayerView cache, WorkspaceArena& workspace, Tensor& out,
                                 DeviceExecutionView execution, const Tensor* gate = nullptr);
 
+/// `heads`: the query heads (16 or 24).
 [[nodiscard]] std::size_t qwen4_qsa_sparse_attention_workspace_bytes(std::int32_t max_keys,
                                                                      std::int32_t width,
                                                                      std::int32_t batch,
+                                                                     std::int32_t heads,
                                                                      DeviceExecutionView execution);
 
 /**
@@ -182,7 +185,9 @@ void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& 
  * causal kernels with selection.row_blocks as a key mask (not under the invariant route profile);
  * Fp8E4M3Row256 and Int8Group64 (sm_80+, W >= 64) run the dense prompt kernels with the same key
  * mask, or the union-sparse kernel over groups of 8 rows; the choice is a fixed rule of W and the
- * envelope (docs/maintainer/qwen4-qsa.md section 7), never of the data.
+ * envelope (docs/maintainer/qwen4-qsa.md section 7), never of the data. With 24 query heads
+ * (Qwen3.8-Flash-Next) every storage runs the union-sparse kernel (the dense kernels' instances
+ * are 16-head ones).
  */
 void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                                 const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,
@@ -191,10 +196,11 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
                                 WorkspaceArena& workspace, Tensor& out,
                                 DeviceExecutionView execution, const Tensor* gate = nullptr);
 
-/// The workspace qwen4_qsa_masked_attention takes for this storage, envelope, W and B.
+/// The workspace qwen4_qsa_masked_attention takes for this storage, envelope, W, B and query
+/// heads (16 or 24).
 [[nodiscard]] std::size_t qwen4_qsa_masked_attention_workspace_bytes(
     KvCacheStorage storage, CausalAttentionExecutionEnvelope envelope, std::int32_t width,
-    std::int32_t batch, DeviceExecutionView execution);
+    std::int32_t batch, std::int32_t heads, DeviceExecutionView execution);
 
 /**
  * Op: commit after acceptance, every QSA layer in one launch. committed is device I32 [B], the

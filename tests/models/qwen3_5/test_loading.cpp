@@ -618,11 +618,24 @@ void qwen4_kernel_geometry() {
     bad.qwen4->hc.count = 2;
     refused(bad, "hc_count");
     bad             = text;
-    bad.hidden_size = 4096;
+    bad.hidden_size = 2304; // not a multiple of 512
     refused(bad, "hidden_size");
     bad                                = text;
     bad.attention->num_key_value_heads = 4;
     refused(bad, "num_key_value_heads");
+    bad                                = text;
+    bad.attention->num_attention_heads = 32;
+    refused(bad, "num_attention_heads");
+    bad                 = text;
+    bad.qwen4->ple->dim = 100;
+    refused(bad, "ple_dim");
+    // Qwen3.8-Flash-Next: hidden 2560, 24 query heads, low rank 320, 160-value PLE rows.
+    auto flash                           = text;
+    flash.hidden_size                    = 2560;
+    flash.attention->num_attention_heads = 24;
+    flash.qwen4->hc.low_rank             = 320;
+    flash.qwen4->ple->dim                = 160;
+    q35::require_qwen4_kernel_geometry(flash);
 }
 
 int main() {

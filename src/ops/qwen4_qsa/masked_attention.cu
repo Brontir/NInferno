@@ -140,28 +140,31 @@ void quantized_dense_masked(const Tensor& q, const Qwen4QsaRows& rows, const Sel
 }
 #endif
 
-// FP8 / INT8 KV: the rows' K/V appended once, then the dense prompt kernels with the key mask or
-// the union-sparse attention over groups of rows (one launch), from the same selection.
-void quantized_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
-                                const Qwen4QsaRows& rows, const Qwen4QsaSelection& selection,
-                                const PagedKVBatchLayerView& cache, WorkspaceArena& workspace,
-                                CausalAttentionExecutionEnvelope envelope, Tensor& out,
-                                DeviceExecutionView execution, const Tensor* gate) {
+// FP8 / INT8 KV (and any storage at 24 query heads): the rows' K/V appended once, then the dense
+// prompt kernels with the key mask (16 heads) or the union-sparse attention over groups of rows
+// (one launch), from the same selection.
+void sparse_or_quantized_masked_attention(const Tensor& q, const Tensor& k, const Tensor& v,
+                                          const Qwen4QsaRows& rows,
+                                          const Qwen4QsaSelection& selection,
+                                          const PagedKVBatchLayerView& cache,
+                                          WorkspaceArena& workspace,
+                                          CausalAttentionExecutionEnvelope envelope, Tensor& out,
+                                          DeviceExecutionView execution, const Tensor* gate) {
     constexpr const char* op = "qwen4_qsa_masked_attention";
-    const int width = q.ne[2], batch = q.ne[3];
+    const int width = q.ne[2], batch = q.ne[3], heads = q.ne[1];
     if (q.dtype != DType::BF16 || k.dtype != DType::BF16 || v.dtype != DType::BF16 ||
         out.dtype != DType::BF16 || cache.head_dim != 256 || cache.num_kv_heads != 2 ||
-        (gate && gate->dtype != DType::BF16) ||
+        (heads != 16 && heads != 24) || (gate && gate->dtype != DType::BF16) ||
         static_cast<std::int64_t>(envelope.max_visible_keys) > selection.max_keys)
         throw std::invalid_argument(std::string(op) + ": invalid operands");
-    require_shape(q, 256, 16, width, batch, op, "q");
-    require_shape(out, 256, 16, width, batch, op, "out");
+    require_shape(q, 256, heads, width, batch, op, "q");
+    require_shape(out, 256, heads, width, batch, op, "out");
     require_shape(k, 256, 2, width, batch, op, "k");
     require_shape(v, 256, 2, width, batch, op, "v");
     require_contiguous_nonnull(q, op, "q");
     require_contiguous_nonnull(out, op, "out");
     if (gate) {
-        require_shape(*gate, 256, 16, width, batch, op, "gate");
+        require_shape(*gate, 256, heads, width, batch, op, "gate");
         require_contiguous_nonnull(*gate, op, "gate");
     }
     const auto r = rows_view(rows, width, batch, op);
@@ -169,7 +172,7 @@ void quantized_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     kv_cache_append_batch_launch(k, v, rows.positions, rows.valid_columns, rows.table_rows, cache,
                                  execution.stream);
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-    if (dense_masked_takes(cache.storage, width, envelope.max_visible_keys)) {
+    if (heads == 16 && dense_masked_takes(cache.storage, width, envelope.max_visible_keys)) {
         quantized_dense_masked(q, rows, s, cache, envelope.max_visible_keys, workspace, out,
                                execution);
         if (gate) sigmoid_mul(*gate, out, execution.stream);
@@ -178,8 +181,8 @@ void quantized_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
 #endif
     auto scope  = workspace.scope();
     auto* count = static_cast<std::int32_t*>(workspace.alloc(DType::I32, {batch * width}).data);
-    sparse_attention_cached(static_cast<const __nv_bfloat16*>(q.data), r, s.row_blocks, s.words,
-                            count, selection.max_keys, cache, workspace,
+    sparse_attention_cached(static_cast<const __nv_bfloat16*>(q.data), heads, r, s.row_blocks,
+                            s.words, count, selection.max_keys, cache, workspace,
                             gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr,
                             static_cast<__nv_bfloat16*>(out.data), execution);
 }
@@ -190,16 +193,19 @@ void quantized_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
 std::size_t qwen4_qsa_masked_attention_workspace_bytes(KvCacheStorage storage,
                                                        CausalAttentionExecutionEnvelope envelope,
                                                        std::int32_t width, std::int32_t batch,
+                                                       std::int32_t heads,
                                                        DeviceExecutionView execution) {
+    const std::size_t sparse =
+        (std::size_t(batch) * width * 4 + 255) / 256 * 256 +
+        detail::qsa::sparse_attention_cached_bytes(
+            static_cast<std::int32_t>(envelope.max_visible_keys), width, batch, heads, execution);
+    if (heads != 16) return sparse; // the union-sparse kernel at every storage and width
     if (storage != KvCacheStorage::BFloat16)
-        return std::max(
-            (std::size_t(batch) * width * 4 + 255) / 256 * 256 +
-                detail::qsa::sparse_attention_cached_bytes(
-                    static_cast<std::int32_t>(envelope.max_visible_keys), width, batch, execution),
-            // the FP8 dense path's split partials (one sequence a launch)
-            detail::mxfp8_tiled_workspace_bytes(16, width, width,
-                                                static_cast<int>(envelope.max_visible_keys),
-                                                execution.multiprocessor_count));
+        return std::max(sparse,
+                        // the FP8 dense path's split partials (one sequence a launch)
+                        detail::mxfp8_tiled_workspace_bytes(
+                            16, width, width, static_cast<int>(envelope.max_visible_keys),
+                            execution.multiprocessor_count));
     if (width > 256) return 0; // the tiled kernels take no workspace
     return causal_softmax_attention_workspace_capacity_bytes({256, 16, 2}, storage, envelope, batch,
                                                              width, width, execution);
@@ -215,9 +221,9 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     using namespace detail::qsa;
     constexpr const char* op = "qwen4_qsa_masked_attention";
     const int width = q.ne[2], batch = q.ne[3];
-    if (cache.storage != KvCacheStorage::BFloat16) {
-        quantized_masked_attention(q, k, v, rows, selection, cache, workspace, envelope, out,
-                                   execution, gate);
+    if (cache.storage != KvCacheStorage::BFloat16 || q.ne[1] != 16) {
+        sparse_or_quantized_masked_attention(q, k, v, rows, selection, cache, workspace, envelope,
+                                             out, execution, gate);
         return;
     }
     if (invariant_routes_active())
