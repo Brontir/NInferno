@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 341,
-  "published": "2026-12-09",
+  "version": 374,
+  "published": "2026-12-17",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -3776,90 +3776,6 @@
         },
         {
           "applies_to": [],
-          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
-          "quant": "UD-IQ2_XXS",
-          "default": {
-            "acceptance": 0.0,
-            "config": "plain",
-            "drafter": "",
-            "floor_tokens_per_round": 0.0,
-            "plain_tok_s": 46.196857293112274,
-            "speedup": 1.0,
-            "tok_s": 46.196857293112274,
-            "tokens_per_round": 1.0
-          },
-          "gpu": "NVIDIA GeForce RTX 2080 Ti",
-          "gpu_class": "tu102",
-          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact, NVIDIA GeForce RTX 2080 Ti, built-in corpus",
-          "measured_at": "2026-12-03",
-          "non_thinking": {
-            "acceptance": 0.0,
-            "config": "plain",
-            "drafter": "",
-            "floor_tokens_per_round": 0.0,
-            "plain_tok_s": 46.19553390258384,
-            "speedup": 1.0,
-            "tok_s": 46.19553390258384,
-            "tokens_per_round": 1.0
-          },
-          "portable": {
-            "default": {
-              "acceptance": 0.0,
-              "config": "plain",
-              "drafter": "",
-              "floor_tokens_per_round": 0.0,
-              "plain_tok_s": 46.196857293112274,
-              "speedup": 1.0,
-              "tok_s": 46.196857293112274,
-              "tokens_per_round": 1.0
-            },
-            "non_thinking": {
-              "acceptance": 0.0,
-              "config": "plain",
-              "drafter": "",
-              "floor_tokens_per_round": 0.0,
-              "plain_tok_s": 46.19553390258384,
-              "speedup": 1.0,
-              "tok_s": 46.19553390258384,
-              "tokens_per_round": 1.0
-            },
-            "thinking": {
-              "acceptance": 0.5383327753598929,
-              "config": "dflash2:7",
-              "drafter": "dflash2",
-              "floor_tokens_per_round": 2.9248911776882793,
-              "plain_tok_s": 46.222016127537,
-              "speedup": 1.6182409418846357,
-              "tok_s": 74.7983589140323,
-              "tokens_per_round": 4.730858468677495
-            }
-          },
-          "source": "spec-tune 2026-12-03T13:35:17Z (ninferno-spec-1, 584 s)",
-          "thinking": {
-            "acceptance": 0.5383327753598929,
-            "config": "dflash2:7",
-            "drafter": "dflash2",
-            "floor_tokens_per_round": 2.9248911776882793,
-            "plain_tok_s": 46.222016127537,
-            "speedup": 1.6182409418846357,
-            "tok_s": 74.7983589140323,
-            "tokens_per_round": 4.730858468677495
-          },
-          "requires": [
-            "dflash2"
-          ],
-          "load": [
-            {
-              "depth": 3,
-              "lanes": 2
-            }
-          ],
-          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS --with-drafters artifact, NVIDIA GeForce RTX 2080 Ti, built-in corpus, context 8192, NVIDIA GeForce RTX 2080 Ti, C 2,4 (partial: C 8 not measured), temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T14:02:48Z",
-          "load_partial": true,
-          "revision": "6f9eaef27a75"
-        },
-        {
-          "applies_to": [],
           "quant": "UD-Q4_K_XL",
           "default": {
             "acceptance": 0.6147458840372226,
@@ -4409,6 +4325,630 @@
             "dflash2"
           ],
           "revision": "3aa5f2d9872a"
+        },
+        {
+          "applies_to": [],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5896470588235294,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3044159422192363,
+            "plain_tok_s": 101.33172661878584,
+            "speedup": 2.4074240716631974,
+            "tok_s": 243.94843788525938,
+            "tokens_per_round": 2.9198161389172625
+          },
+          "gpu": "NVIDIA GeForce RTX 4090",
+          "gpu_class": "ad102",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 4090, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6498455200823893,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3071774808963086,
+            "plain_tok_s": 101.33803048497678,
+            "speedup": 2.430929246526872,
+            "tok_s": 246.34558209136182,
+            "tokens_per_round": 3.1815038893690577
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5896470588235294,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3044159422192363,
+              "plain_tok_s": 101.33172661878584,
+              "speedup": 2.4074240716631974,
+              "tok_s": 243.94843788525938,
+              "tokens_per_round": 2.9198161389172625
+            },
+            "non_thinking": {
+              "acceptance": 0.6498455200823893,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3071774808963086,
+              "plain_tok_s": 101.33803048497678,
+              "speedup": 2.430929246526872,
+              "tok_s": 246.34558209136182,
+              "tokens_per_round": 3.1815038893690577
+            },
+            "thinking": {
+              "acceptance": 0.49578482537133683,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.2520119086548844,
+              "plain_tok_s": 101.21210199857022,
+              "speedup": 2.0341791174629917,
+              "tok_s": 205.8835443200259,
+              "tokens_per_round": 2.5418227215980025
+            }
+          },
+          "source": "spec-tune 2026-12-17T13:13:46Z (ninferno-spec-1, 353 s)",
+          "thinking": {
+            "acceptance": 0.49578482537133683,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.2520119086548844,
+            "plain_tok_s": 101.21210199857022,
+            "speedup": 2.0341791174629917,
+            "tok_s": 205.8835443200259,
+            "tokens_per_round": 2.5418227215980025
+          },
+          "load": [],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 4090, built-in corpus, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T13:28:22Z",
+          "revision": "dc5120085de2"
+        },
+        {
+          "applies_to": [],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5718031775412618,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.397633707086827,
+            "plain_tok_s": 67.69593447475121,
+            "speedup": 2.22504253802626,
+            "tok_s": 150.62633385775985,
+            "tokens_per_round": 2.8433615116857287
+          },
+          "gpu": "NVIDIA GeForce RTX 3090",
+          "gpu_class": "ga102",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 3090, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6416347381864623,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.4017450150146333,
+            "plain_tok_s": 67.71211852653417,
+            "speedup": 2.2504628103054904,
+            "tok_s": 152.38360455096256,
+            "tokens_per_round": 3.1506849315068495
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5718031775412618,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.397633707086827,
+              "plain_tok_s": 67.69593447475121,
+              "speedup": 2.22504253802626,
+              "tok_s": 150.62633385775985,
+              "tokens_per_round": 2.8433615116857287
+            },
+            "non_thinking": {
+              "acceptance": 0.6416347381864623,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.4017450150146333,
+              "plain_tok_s": 67.71211852653417,
+              "speedup": 2.2504628103054904,
+              "tok_s": 152.38360455096256,
+              "tokens_per_round": 3.1506849315068495
+            },
+            "thinking": {
+              "acceptance": 0.5813221406086044,
+              "config": "mtp:2+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.1916300720245232,
+              "plain_tok_s": 67.38990075910236,
+              "speedup": 1.846753703900862,
+              "tok_s": 124.45254883238378,
+              "tokens_per_round": 2.1952535059331177
+            }
+          },
+          "source": "spec-tune 2026-12-17T13:46:42Z (ninferno-spec-1, 550 s)",
+          "thinking": {
+            "acceptance": 0.5813221406086044,
+            "config": "mtp:2+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.1916300720245232,
+            "plain_tok_s": 67.38990075910236,
+            "speedup": 1.846753703900862,
+            "tok_s": 124.45254883238378,
+            "tokens_per_round": 2.1952535059331177
+          },
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 3090, built-in corpus, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T14:06:54Z",
+          "revision": "4ac9a0f21a9a"
+        },
+        {
+          "applies_to": [],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5885956644674835,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.315987706920111,
+            "plain_tok_s": 69.52454607461434,
+            "speedup": 2.4123412056366953,
+            "tok_s": 167.71692729897913,
+            "tokens_per_round": 2.9010654490106544
+          },
+          "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+          "gpu_class": "ad103",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 4070 Ti SUPER, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6599063962558502,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3191452667700634,
+            "plain_tok_s": 69.53582893962353,
+            "speedup": 2.441606198911449,
+            "tok_s": 169.77911098543092,
+            "tokens_per_round": 3.2165938864628822
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5885956644674835,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.315987706920111,
+              "plain_tok_s": 69.52454607461434,
+              "speedup": 2.4123412056366953,
+              "tok_s": 167.71692729897913,
+              "tokens_per_round": 2.9010654490106544
+            },
+            "non_thinking": {
+              "acceptance": 0.6599063962558502,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3191452667700634,
+              "plain_tok_s": 69.53582893962353,
+              "speedup": 2.441606198911449,
+              "tok_s": 169.77911098543092,
+              "tokens_per_round": 3.2165938864628822
+            },
+            "thinking": {
+              "acceptance": 0.4797619047619048,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.256188162426407,
+              "plain_tok_s": 69.31086518804497,
+              "speedup": 1.9660539161616417,
+              "tok_s": 136.26889793550743,
+              "tokens_per_round": 2.463680387409201
+            }
+          },
+          "source": "spec-tune 2026-12-17T13:28:22Z (ninferno-spec-1, 553 s)",
+          "thinking": {
+            "acceptance": 0.4797619047619048,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.256188162426407,
+            "plain_tok_s": 69.31086518804497,
+            "speedup": 1.9660539161616417,
+            "tok_s": 136.26889793550743,
+            "tokens_per_round": 2.463680387409201
+          },
+          "load": [],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 4070 Ti SUPER, built-in corpus, NVIDIA GeForce RTX 4070 Ti SUPER, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T13:51:06Z",
+          "revision": "e7dc325c1af9"
+        },
+        {
+          "applies_to": [],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5829561417199938,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3874470775380308,
+            "plain_tok_s": 144.19342792941757,
+            "speedup": 2.260388385398654,
+            "tok_s": 325.9331497424734,
+            "tokens_per_round": 2.884460141271443
+          },
+          "gpu": "NVIDIA GeForce RTX 5090",
+          "gpu_class": "gb202",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 5090, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6427109974424552,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3924594195120132,
+            "plain_tok_s": 144.23201911571707,
+            "speedup": 2.2807619531410177,
+            "tok_s": 328.95890162383546,
+            "tokens_per_round": 3.1552315608919383
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5829561417199938,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3874470775380308,
+              "plain_tok_s": 144.19342792941757,
+              "speedup": 2.260388385398654,
+              "tok_s": 325.9331497424734,
+              "tokens_per_round": 2.884460141271443
+            },
+            "non_thinking": {
+              "acceptance": 0.6427109974424552,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3924594195120132,
+              "plain_tok_s": 144.23201911571707,
+              "speedup": 2.2807619531410177,
+              "tok_s": 328.95890162383546,
+              "tokens_per_round": 3.1552315608919383
+            },
+            "thinking": {
+              "acceptance": 0.4893872647176612,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.2927196273686605,
+              "plain_tok_s": 143.46409926506462,
+              "speedup": 1.9339073586194144,
+              "tok_s": 277.4462772664146,
+              "tokens_per_round": 2.497549019607843
+            }
+          },
+          "source": "spec-tune 2026-12-17T13:52:33Z (ninferno-spec-1, 262 s)",
+          "thinking": {
+            "acceptance": 0.4893872647176612,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.2927196273686605,
+            "plain_tok_s": 143.46409926506462,
+            "speedup": 1.9339073586194144,
+            "tok_s": 277.4462772664146,
+            "tokens_per_round": 2.497549019607843
+          },
+          "load": [],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 5090, built-in corpus, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T14:03:15Z",
+          "revision": "c14d322f1534"
+        },
+        {
+          "applies_to": [],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5723552123552124,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3310337400245027,
+            "plain_tok_s": 80.32819711111839,
+            "speedup": 2.333292683362982,
+            "tok_s": 187.42919458711197,
+            "tokens_per_round": 2.843781094527363
+          },
+          "gpu": "NVIDIA GeForce RTX 5070 Ti",
+          "gpu_class": "gb203",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 5070 Ti, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6427293636595962,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3342545683337008,
+            "plain_tok_s": 80.34350938487152,
+            "speedup": 2.36167921939377,
+            "tok_s": 189.74559652741942,
+            "tokens_per_round": 3.1587982832618025
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5723552123552124,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3310337400245027,
+              "plain_tok_s": 80.32819711111839,
+              "speedup": 2.333292683362982,
+              "tok_s": 187.42919458711197,
+              "tokens_per_round": 2.843781094527363
+            },
+            "non_thinking": {
+              "acceptance": 0.6427293636595962,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3342545683337008,
+              "plain_tok_s": 80.34350938487152,
+              "speedup": 2.36167921939377,
+              "tok_s": 189.74559652741942,
+              "tokens_per_round": 3.1587982832618025
+            },
+            "thinking": {
+              "acceptance": 0.5750782064650678,
+              "config": "mtp:2+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.163110530659444,
+              "plain_tok_s": 80.03836885917764,
+              "speedup": 1.87584767251756,
+              "tok_s": 150.13978793659032,
+              "tokens_per_round": 2.1796791443850267
+            }
+          },
+          "source": "spec-tune 2026-12-17T13:55:12Z (ninferno-spec-1, 459 s)",
+          "thinking": {
+            "acceptance": 0.4648711943793911,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.2700704204218332,
+            "plain_tok_s": 80.03836885917764,
+            "speedup": 1.9008404137387243,
+            "tok_s": 152.14016617725184,
+            "tokens_per_round": 2.409467455621302
+          },
+          "load": [],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 5070 Ti, built-in corpus, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T14:14:50Z",
+          "revision": "43ff00755b9a"
+        },
+        {
+          "applies_to": [],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5812285625194886,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.8018321581085701,
+            "plain_tok_s": 46.703103416697594,
+            "speedup": 1.760549320975513,
+            "tok_s": 82.22311700771611,
+            "tokens_per_round": 2.8743086978381096
+          },
+          "gpu": "NVIDIA GeForce RTX 2080 Ti",
+          "gpu_class": "tu102",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 2080 Ti, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6606770833333333,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.8067205102167265,
+            "plain_tok_s": 46.71507851920073,
+            "speedup": 1.7839607463131537,
+            "tok_s": 83.33786633919091,
+            "tokens_per_round": 3.2195975503062115
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5812285625194886,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.8018321581085701,
+              "plain_tok_s": 46.703103416697594,
+              "speedup": 1.760549320975513,
+              "tok_s": 82.22311700771611,
+              "tokens_per_round": 2.8743086978381096
+            },
+            "non_thinking": {
+              "acceptance": 0.6606770833333333,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.8067205102167265,
+              "plain_tok_s": 46.71507851920073,
+              "speedup": 1.7839607463131537,
+              "tok_s": 83.33786633919091,
+              "tokens_per_round": 3.2195975503062115
+            },
+            "thinking": {
+              "acceptance": 0.5749219562955254,
+              "config": "mtp:2+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.5133244625352067,
+              "plain_tok_s": 46.47673731587502,
+              "speedup": 1.4494898096221998,
+              "tok_s": 67.36755712384867,
+              "tokens_per_round": 2.1881720430107525
+            }
+          },
+          "source": "spec-tune 2026-12-17T14:11:35Z (ninferno-spec-1, 902 s)",
+          "thinking": {
+            "acceptance": 0.5749219562955254,
+            "config": "mtp:2+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.5133244625352067,
+            "plain_tok_s": 46.47673731587502,
+            "speedup": 1.4494898096221998,
+            "tok_s": 67.36755712384867,
+            "tokens_per_round": 2.1881720430107525
+          },
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 2080 Ti, built-in corpus, NVIDIA GeForce RTX 2080 Ti, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:1, 2026-12-17T14:47:45Z",
+          "revision": "b283b6e6d794"
+        },
+        {
+          "applies_to": [],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5759640700015487,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.372449857373098,
+            "plain_tok_s": 28.489573765463756,
+            "speedup": 2.3119825007143135,
+            "tok_s": 65.8673959985618,
+            "tokens_per_round": 2.8576423576423577
+          },
+          "gpu": "NVIDIA GeForce RTX 3060",
+          "gpu_class": "ga106",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 3060, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6539157405014215,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3771877628631488,
+            "plain_tok_s": 28.492179090703022,
+            "speedup": 2.3410593228009633,
+            "tok_s": 66.70188148720499,
+            "tokens_per_round": 3.1961805555555554
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5759640700015487,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.372449857373098,
+              "plain_tok_s": 28.489573765463756,
+              "speedup": 2.3119825007143135,
+              "tok_s": 65.8673959985618,
+              "tokens_per_round": 2.8576423576423577
+            },
+            "non_thinking": {
+              "acceptance": 0.6539157405014215,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3771877628631488,
+              "plain_tok_s": 28.492179090703022,
+              "speedup": 2.3410593228009633,
+              "tok_s": 66.70188148720499,
+              "tokens_per_round": 3.1961805555555554
+            },
+            "thinking": {
+              "acceptance": 0.5557819663779928,
+              "config": "mtp:2+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.1505788842562432,
+              "plain_tok_s": 28.440162956681597,
+              "speedup": 1.8801914577165566,
+              "tok_s": 53.472951447219586,
+              "tokens_per_round": 2.1569459172852596
+            }
+          },
+          "source": "spec-tune 2026-12-17T14:44:44Z (ninferno-spec-1, 1000 s)",
+          "thinking": {
+            "acceptance": 0.5557819663779928,
+            "config": "mtp:2+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.1505788842562432,
+            "plain_tok_s": 28.440162956681597,
+            "speedup": 1.8801914577165566,
+            "tok_s": 53.472951447219586,
+            "tokens_per_round": 2.1569459172852596
+          },
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 3060, built-in corpus, NVIDIA GeForce RTX 3060, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T15:27:45Z",
+          "revision": "fabeddc3e5e6"
+        },
+        {
+          "applies_to": [],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5967690845739626,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.7006176119661451,
+            "plain_tok_s": 37.51870114643819,
+            "speedup": 1.9105063136656815,
+            "tok_s": 71.679715420806,
+            "tokens_per_round": 2.931317273193234
+          },
+          "gpu": "Quadro GV100",
+          "gpu_class": "gv100",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), Quadro GV100, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6574170124481328,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.7097600310126557,
+            "plain_tok_s": 37.53240385853461,
+            "speedup": 1.9257416876895561,
+            "tok_s": 72.27771474958044,
+            "tokens_per_round": 3.2081881533101044
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5967690845739626,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.7006176119661451,
+              "plain_tok_s": 37.51870114643819,
+              "speedup": 1.9105063136656815,
+              "tok_s": 71.679715420806,
+              "tokens_per_round": 2.931317273193234
+            },
+            "non_thinking": {
+              "acceptance": 0.6574170124481328,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.7097600310126557,
+              "plain_tok_s": 37.53240385853461,
+              "speedup": 1.9257416876895561,
+              "tok_s": 72.27771474958044,
+              "tokens_per_round": 3.2081881533101044
+            },
+            "thinking": {
+              "acceptance": 0.5016273393002441,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.5281712792154203,
+              "plain_tok_s": 37.26023755625001,
+              "speedup": 1.6624270197703483,
+              "tok_s": 61.942425676571915,
+              "tokens_per_round": 2.535491905354919
+            }
+          },
+          "source": "spec-tune 2026-12-17T14:35:04Z (ninferno-spec-1, 920 s)",
+          "thinking": {
+            "acceptance": 0.5016273393002441,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.5281712792154203,
+            "plain_tok_s": 37.26023755625001,
+            "speedup": 1.6624270197703483,
+            "tok_s": 61.942425676571915,
+            "tokens_per_round": 2.535491905354919
+          },
+          "load": [
+            {
+              "depth": 1,
+              "lanes": 2
+            },
+            {
+              "depth": 0,
+              "lanes": 3
+            }
+          ],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), Quadro GV100, built-in corpus, Quadro GV100, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, 2026-12-17T15:38:12Z",
+          "revision": "abf7f3e1946b"
         },
         {
           "applies_to": [],

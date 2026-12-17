@@ -1404,8 +1404,11 @@ void test_start_attaches_only_drafters_it_runs() {
         bool attaches;
     };
 
+    // The RTX 4070 Ti SUPER's UD-IQ3_XXS profile drafts mtp:3 with DFlash2 attached; without it
+    // the class's profile measured with MTP alone (#1512) serves the same mtp:3, so the start no
+    // longer attaches the drafter.
     for (const Case& c : {Case{"RTX 5070 Ti", "UD-IQ4_XS", 14252845984ULL, true, false},
-                          Case{"RTX 4070 Ti SUPER", "UD-IQ3_XXS", 10934860704ULL, false, true}}) {
+                          Case{"RTX 4070 Ti SUPER", "UD-IQ3_XXS", 10934860704ULL, false, false}}) {
         std::string error;
         const auto device = pr::plan_device_of_board(c.board, &error);
         check(device.has_value(), std::string(c.board) + ": " + error);
@@ -1442,8 +1445,13 @@ void test_start_attaches_only_drafters_it_runs() {
             // Here the bounds agree too (the fit fallback's own, the profile's table cleared on
             // both), so several streams (#1462's comparison alone) leave it out as well; where
             // they differ, test_plan_drafter_kinds checks the one-stream rule.
-            check(!pr::start_attaches_drafters(with, served, &fresh, 8),
-                  what + ": the same configuration and bounds: not attached at any streams");
+            // The RTX 4070 Ti SUPER's two profiles bound load differently (UD-IQ3_XXS with
+            // DFlash2, the MTP-alone one measured on UD-IQ2_XXS): from two streams the start may
+            // attach, which test_plan_drafter_kinds checks.
+            if (std::string_view(c.board) == "RTX 5070 Ti") {
+                check(!pr::start_attaches_drafters(with, served, &fresh, 8),
+                      what + ": the same configuration and bounds: not attached at any streams");
+            }
         }
     }
 }
@@ -1461,8 +1469,15 @@ void test_auto_quant_keeps_speculation() {
     facts.shape.active_params         = 27e9;
     const rt::PlanDeviceFacts device  = card(24, 89);
     const ninferno::spec::GpuKey gpu  = pr::gpu_key_of(device);
+    // The subject from the "*" profile alone (a GPU nobody measured): its speculation unmeasured,
+    // so a placeholder bound leaves it unknown. The card's own chain now reaches a class profile
+    // measured with MTP alone standing in (#1512), which the configuration choice weighs.
+    ninferno::spec::GpuKey unmeasured = gpu;
+    unmeasured.chain                  = {"*"};
+    unmeasured.own_keys               = 0;
     const pr::SpeculationSubject subj = pr::planned_subject(
-        pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu);
+        pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true},
+        unmeasured);
     std::vector<pr::QuantListing> listing;
     for (const auto& [label, gib, bits] :
          std::vector<std::tuple<std::string, double, int>>{{"IQ3_XXS", 10.5, 3},
@@ -1688,7 +1703,10 @@ void test_auto_quant_unknown_and_worth() {
     facts.shape.builtin_mtp           = true;
     facts.shape.active_params         = 27e9;
     const rt::PlanDeviceFacts device  = card(24, 89);
-    const ninferno::spec::GpuKey gpu  = pr::gpu_key_of(device);
+    ninferno::spec::GpuKey gpu        = pr::gpu_key_of(device);
+    // The "*" profile alone: an unmeasured subject (see test_auto_quant_keeps_speculation).
+    gpu.chain                         = {"*"};
+    gpu.own_keys                      = 0;
     const pr::SpeculationSubject subj = pr::planned_subject(
         pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu);
     check(subj.resolved.has_value(), "the subject resolves");
