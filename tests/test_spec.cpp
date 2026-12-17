@@ -533,9 +533,13 @@ int test_fit_fallback() {
     const auto* other = select_published(profiles, gb203, "Qwen/Qwen3.8-27B", &both);
     failures += check(other == nullptr || other->value("gpu_class", std::string()) != "gb203",
                       "the gb203 profile applies to the unsloth GGUF only");
+    // Without the DFlash2 component the UD-IQ4_XS one does not apply: the class's profile measured
+    // with the MTP sidecar alone (#1512) does, drafting with MTP.
     const auto* no_dflash = select_published(profiles, gb203, "unsloth/Qwen3.8-27B-GGUF", &mtp_only);
-    failures += check(no_dflash == nullptr || no_dflash->value("gpu_class", std::string()) != "gb203",
-                      "without the DFlash2 component the gb203 profile does not apply");
+    failures += check(no_dflash != nullptr && no_dflash != gguf &&
+                          no_dflash->value("requires", Json::array()).empty() &&
+                          profile_from_published(*no_dflash).overall.config.mode == Mode::Mtp,
+                      "without the DFlash2 component the gb203 MTP-only profile applies");
     // A "*" profile published from a Blackwell tune can choose an NVFP4 drafter variant; a GPU
     // without NVFP4 (Ada, Ampere) takes the profile of the published drafter even when the variant
     // is attached, not a drafter its kernels cannot run.
