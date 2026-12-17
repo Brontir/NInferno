@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 341,
-  "published": "2026-12-09",
+  "version": 343,
+  "published": "2026-12-17",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -4409,6 +4409,83 @@
             "dflash2"
           ],
           "revision": "3aa5f2d9872a"
+        },
+        {
+          "applies_to": [
+            "unsloth/Qwen3.8-27B-GGUF"
+          ],
+          "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
+          "quant": "UD-IQ2_XXS",
+          "default": {
+            "acceptance": 0.5896470588235294,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3044159422192363,
+            "plain_tok_s": 101.33172661878584,
+            "speedup": 2.4074240716631974,
+            "tok_s": 243.94843788525938,
+            "tokens_per_round": 2.9198161389172625
+          },
+          "gpu": "NVIDIA GeForce RTX 4090",
+          "gpu_class": "ad102",
+          "measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 4090, built-in corpus",
+          "measured_at": "2026-12-17",
+          "non_thinking": {
+            "acceptance": 0.6498455200823893,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3071774808963086,
+            "plain_tok_s": 101.33803048497678,
+            "speedup": 2.430929246526872,
+            "tok_s": 246.34558209136182,
+            "tokens_per_round": 3.1815038893690577
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5896470588235294,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3044159422192363,
+              "plain_tok_s": 101.33172661878584,
+              "speedup": 2.4074240716631974,
+              "tok_s": 243.94843788525938,
+              "tokens_per_round": 2.9198161389172625
+            },
+            "non_thinking": {
+              "acceptance": 0.6498455200823893,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.3071774808963086,
+              "plain_tok_s": 101.33803048497678,
+              "speedup": 2.430929246526872,
+              "tok_s": 246.34558209136182,
+              "tokens_per_round": 3.1815038893690577
+            },
+            "thinking": {
+              "acceptance": 0.49578482537133683,
+              "config": "mtp:3+head",
+              "drafter": "mtp",
+              "floor_tokens_per_round": 1.2520119086548844,
+              "plain_tok_s": 101.21210199857022,
+              "speedup": 2.0341791174629917,
+              "tok_s": 205.8835443200259,
+              "tokens_per_round": 2.5418227215980025
+            }
+          },
+          "source": "spec-tune 2026-12-17T13:13:46Z (ninferno-spec-1, 353 s)",
+          "thinking": {
+            "acceptance": 0.49578482537133683,
+            "config": "mtp:3+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.2520119086548844,
+            "plain_tok_s": 101.21210199857022,
+            "speedup": 2.0341791174629917,
+            "tok_s": 205.8835443200259,
+            "tokens_per_round": 2.5418227215980025
+          },
+          "load": [],
+          "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 4090, built-in corpus, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T13:28:22Z",
+          "revision": "67392dccc11a"
         },
         {
           "applies_to": [],
