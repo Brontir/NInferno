@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 373,
+  "version": 374,
   "published": "2026-12-17",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -4399,7 +4399,7 @@
           },
           "load": [],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 4090, built-in corpus, NVIDIA GeForce RTX 4090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T13:28:22Z",
-          "revision": "67392dccc11a"
+          "revision": "dc5120085de2"
         },
         {
           "applies_to": [],
@@ -4479,7 +4479,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 3090, built-in corpus, NVIDIA GeForce RTX 3090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T14:06:54Z",
-          "revision": "e7844261db44"
+          "revision": "4ac9a0f21a9a"
         },
         {
           "applies_to": [],
@@ -4554,7 +4554,7 @@
           },
           "load": [],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 4070 Ti SUPER, built-in corpus, NVIDIA GeForce RTX 4070 Ti SUPER, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T13:51:06Z",
-          "revision": "4b906bb78458"
+          "revision": "e7dc325c1af9"
         },
         {
           "applies_to": [],
@@ -4629,7 +4629,7 @@
           },
           "load": [],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 5090, built-in corpus, NVIDIA GeForce RTX 5090, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T14:03:15Z",
-          "revision": "15f97614e07b"
+          "revision": "c14d322f1534"
         },
         {
           "applies_to": [],
@@ -4704,7 +4704,7 @@
           },
           "load": [],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 5070 Ti, built-in corpus, NVIDIA GeForce RTX 5070 Ti, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T14:14:50Z",
-          "revision": "7c2014331fbd"
+          "revision": "43ff00755b9a"
         },
         {
           "applies_to": [],
@@ -4784,7 +4784,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 2080 Ti, built-in corpus, NVIDIA GeForce RTX 2080 Ti, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:1, 2026-12-17T14:47:45Z",
-          "revision": "4ae77029a839"
+          "revision": "b283b6e6d794"
         },
         {
           "applies_to": [],
@@ -4864,7 +4864,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), NVIDIA GeForce RTX 3060, built-in corpus, NVIDIA GeForce RTX 3060, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, made monotone from C2:1 C4:none C8:none, 2026-12-17T15:27:45Z",
-          "revision": "bc7d0f7e4500"
+          "revision": "fabeddc3e5e6"
         },
         {
           "applies_to": [],
@@ -4948,7 +4948,7 @@
             }
           ],
           "load_measured_on": "unsloth/Qwen3.8-27B-GGUF --quant UD-IQ2_XXS artifact (its MTP from the repository's MTP/ sidecar), Quadro GV100, built-in corpus, Quadro GV100, C 2,4,8, temperature 0, thinking off, built-in corpus x1, 2 passes, wait spin, 2026-12-17T15:38:12Z",
-          "revision": "2917a29f5371"
+          "revision": "abf7f3e1946b"
         },
         {
           "applies_to": [],
