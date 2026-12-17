@@ -591,11 +591,12 @@ void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
 // It also replaced only a pair that never measured the profile's drafter, and the estimate lost
 // to the measurement where both drafted with MTP (#1512: Qwen3.8-27B UD-Q4_K_S on an RTX 3090,
 // a sibling's mtp:5 at -7 % against the class's mtp:3 at one request; gemma-4-31B UD-IQ3_XXS on
-// an RTX 5070 Ti, a sibling's mtp:5 at -16 / -36 / -48 % at C 1 / 2 / 4). Under load
-// (GpuKey::streams > 1) a profile whose load table was measured (load_measured_on) speaks for it;
-// one without one leaves the pair's priced bounds standing. `repo` and `quant`: the hub repository
-// and quantization served (a profile of other weights never replaces a pair). The target's own
-// pair (PairStep::Own, these very weights) always keeps its place.
+// an RTX 5070 Ti, a sibling's mtp:5 at -16 % at one request). At one stream only
+// (GpuKey::streams, the default --max-concurrency 1): under load the pair's load-bounded drafter
+// stands, which the measurement keeps (Qwen3.8-27B UD-Q4_K_XL on an RTX 5090: the class's
+// dflash2:7 +7 % at C1, -8 / -14 % at C4 / C8 against the pair's mtp:3). `repo` and `quant`: the
+// hub repository and quantization served (a profile of other weights never replaces a pair). The
+// target's own pair (PairStep::Own, these very weights) always keeps its place.
 // Returns that profile (an element of `profiles`), the one then served: selecting again over the
 // whole chain could take another (a level-1 profile of an earlier key before this one), nullptr
 // when the pair keeps its place.
@@ -603,12 +604,8 @@ void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
 const Json* gives_way(const PairChoice& choice, const Json& profiles, const GpuKey& gpu,
                       std::string_view repo, const std::vector<std::string>& available,
                       std::string_view quant, bool fit_fallback = false) {
-    if (choice.step == PairStep::Own) { return nullptr; }
-    const auto* published =
-        own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
-    if (published == nullptr) { return nullptr; }
-    if (gpu.streams > 1 && !published->contains("load_measured_on")) { return nullptr; }
-    return published;
+    if (choice.step == PairStep::Own || gpu.streams > 1) { return nullptr; }
+    return own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
 }
 
 // The kinds `manifest` carries that `out.profile` does not draft with, each resolved alone into
