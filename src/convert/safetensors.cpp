@@ -194,8 +194,16 @@ std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::pat
             }
         }
     }
-    if (found.size() != 1) { return std::nullopt; }
-    return found.front();
+    if (found.empty()) { return std::nullopt; }
+    // Several quantizations of the sidecar (one fetched before, another now): the one the fetch
+    // takes (fetch.cpp mtp_sidecar_to_fetch), the Q8_0 one where there is one, else the smallest.
+    for (const auto& f : found) {
+        if (ascii_lower(f.filename().string()).ends_with("-q8_0.gguf")) { return f; }
+    }
+    std::error_code ec;
+    return *std::min_element(found.begin(), found.end(), [&](const fs::path& a, const fs::path& b) {
+        return fs::file_size(a, ec) < fs::file_size(b, ec);
+    });
 }
 
 std::size_t dtype_bytes(SourceDType dtype) noexcept {

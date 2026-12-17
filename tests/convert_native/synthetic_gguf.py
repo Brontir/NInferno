@@ -2470,6 +2470,9 @@ def mtp_sidecar_case(work: Path, build, root: bool = False):
         main.rename(moved)
         return moved, twin, stats
     main.rename(whole)
+    # A smaller, broken sidecar of another quantization beside it (fetched before): the Q8_0 one
+    # is still the one attached (the fetch's own choice), never neither.
+    (gdir / "MTP" / "mtp-model-Q4_0.gguf").write_bytes(b"GGUF" + bytes(60))
     return model, twin, stats
 
 

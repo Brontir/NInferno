@@ -186,7 +186,8 @@ private:
 // The MTP sidecar beside the GGUF model whose first file is `first`: the one mtp-*.gguf (case
 // ignored) in its directory, one level up, or in an MTP/ directory of either (unsloth's layouts:
 // <repo>/MTP/mtp-<model>-<quant>.gguf beside <repo>/<model>.gguf, <repo>/mtp-<model>-<quant>.gguf
-// beside <repo>/<quant>/<parts>; #1588). nullopt when there is none, or more than one.
+// beside <repo>/<quant>/<parts>; #1588). Of several (quantizations fetched at different times) the
+// one a fetch takes: the Q8_0 one, else the smallest. nullopt when there is none.
 [[nodiscard]] std::optional<std::filesystem::path>
 gguf_mtp_sidecar(const std::filesystem::path& first);
 
