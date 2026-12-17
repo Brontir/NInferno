@@ -170,6 +170,37 @@ double section_weight(std::string_view family) {
     return 0.0;
 }
 
+std::optional<Choice> measured_choice(const Profile& profile, const SpecConfig& config) {
+    if (!config.enabled()) { return std::nullopt; }
+    const auto table        = aggregate(profile.measurements);
+    const std::string label = config.label();
+    double plain_cost = 0, cost = 0, weight = 0, round_cost = 0, rounds = 0, drafted = 0,
+           accepted = 0;
+    for (const auto& [key, plain] : table) {
+        if (key.first != "plain" || plain.tokens == 0) { continue; }
+        const auto it = table.find({label, key.second});
+        if (it == table.end() || it->second.tokens == 0) { return std::nullopt; }
+        const Measurement& m = it->second;
+        plain_cost += weighted_cost(plain);
+        cost += weighted_cost(m);
+        weight += section_weight(key.second);
+        if (m.rounds > 0) {
+            round_cost += section_weight(key.second) * m.seconds / double(m.rounds);
+        }
+        rounds += double(m.rounds);
+        drafted += double(m.drafted);
+        accepted += double(m.accepted);
+    }
+    if (plain_cost <= 0 || cost <= 0) { return std::nullopt; }
+    Choice out                 = plain_choice(weight / plain_cost);
+    out.config                 = config;
+    out.tok_s                  = weight / cost;
+    out.tokens_per_round       = rounds > 0 ? (accepted + rounds) / rounds : 1.0;
+    out.acceptance             = drafted > 0 ? accepted / drafted : 0.0;
+    out.floor_tokens_per_round = rounds > 0 ? round_cost / plain_cost : 0.0;
+    return out;
+}
+
 void select(Profile& profile, const SelectOptions& options) {
     const auto table = aggregate(profile.measurements);
     const auto get   = [&](const std::string& label, const std::string& family) -> const Measurement* {

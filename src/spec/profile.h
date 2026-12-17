@@ -336,6 +336,12 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 [[nodiscard]] std::optional<double> measured_gain(const Profile& profile, const SpecConfig& config,
                                                   std::optional<bool> thinking);
 
+// `config` as the overall default over every section it was measured on, as select fills a choice
+// (speed, plain speed, tokens a round, acceptance, watchdog floor) at one request; nullopt when a
+// section plain decode measured lacks it. The drafter is left empty.
+[[nodiscard]] std::optional<Choice> measured_choice(const Profile& profile,
+                                                    const SpecConfig& config);
+
 // measured_gain where the profile measured `config`, else, for a depth it did not measure (the
 // tune skips depth 1 on most pairs: 3 of 61 MTP pairs measured mtp:1, #1486), the gain derived
 // from the shallowest deeper depth k of the same configuration it measured on those sections:

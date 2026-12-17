@@ -185,6 +185,18 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     p.served.reset();
     p.portable.reset();
     select(p, served);
+    // The fit fallback's cached speed and floor (gain_of prefers them to the measurements) from
+    // the priced measurements too; one the profile did not measure keeps no cached speed, so its
+    // gain is the priced measurements' (measured_gain).
+    if (p.fit_fallback && p.fit_fallback->config.enabled()) {
+        const std::string drafter = p.fit_fallback->drafter;
+        if (auto priced = measured_choice(p, p.fit_fallback->config)) {
+            *p.fit_fallback         = *priced;
+            p.fit_fallback->drafter = drafter;
+        } else {
+            p.fit_fallback->tok_s = p.fit_fallback->plain_tok_s = 0;
+        }
+    }
     return true;
 }
 
