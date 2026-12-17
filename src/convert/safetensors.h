@@ -184,10 +184,16 @@ private:
 [[nodiscard]] std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path& path,
                                                                   bool missing_ok);
 // The MTP sidecar beside the GGUF model whose first file is `first`: the one mtp-*.gguf (case
-// ignored) in its directory or in an MTP/ directory there or one level up (unsloth's layout:
-// <repo>/MTP/mtp-<model>-<quant>.gguf beside <repo>/<model>.gguf or <repo>/<quant>/<parts>, #1588).
-// nullopt when there is none, or more than one.
+// ignored) in its directory, one level up, or in an MTP/ directory of either (unsloth's layouts:
+// <repo>/MTP/mtp-<model>-<quant>.gguf beside <repo>/<model>.gguf, <repo>/mtp-<model>-<quant>.gguf
+// beside <repo>/<quant>/<parts>; #1588). nullopt when there is none, or more than one.
 [[nodiscard]] std::optional<std::filesystem::path>
 gguf_mtp_sidecar(const std::filesystem::path& first);
+
+// Whether that sidecar completes this model by the two files' metadata: the same architecture,
+// an MTP block after the model's trunk (its block count the trunk's plus its nextn layers), the
+// same width; the model without a block of its own. The check the conversion makes before reading
+// it (Checkpoint), from the metadata alone.
+[[nodiscard]] bool gguf_mtp_sidecar_fits(const std::filesystem::path& first);
 
 } // namespace ninferno::convert
