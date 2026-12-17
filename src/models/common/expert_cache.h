@@ -109,6 +109,8 @@ private:
     DeviceBuffer stats_;                       // ops::MoeWeights::stage_stats
     DeviceBuffer histogram_;                   // lab: ops::MoeWeights::stage_histogram
     std::string histogram_path_;               // NINFERNO_LAB_EXPERT_HISTOGRAM
+    DeviceBuffer trace_;                       // lab: ops::MoeWeights::stage_trace after its cursor
+    std::string trace_path_;                   // NINFERNO_LAB_EXPERT_TRACE
     unsigned long long* stats_host_ = nullptr; // its pinned copy, sent with each snapshot
     DeviceBuffer staging_, call_tables_;       // the misses' staging (ops::MoeWeights::staging)
     // Prestaging (ops::MoePrestage, #1578): the slot map and plan, the copy stream and its events.

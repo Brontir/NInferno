@@ -146,6 +146,13 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         histogram_ = DeviceBuffer(cells * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(histogram_.p, 0, histogram_.bytes));
     }
+    // Lab: the admitting calls' expert sets in order (a reuse-distance law of the misses, #1570):
+    // 32 Mi entries after a 4-byte cursor, written to the file at teardown.
+    if (const char* path = std::getenv("NINFERNO_LAB_EXPERT_TRACE"); path != nullptr && *path) {
+        trace_path_ = path;
+        trace_ = DeviceBuffer(sizeof(unsigned) + (std::size_t{32} << 20) * sizeof(unsigned short));
+        CUDA_CHECK(cudaMemset(trace_.p, 0, trace_.bytes));
+    }
     CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&stats_host_), stats_.bytes));
     std::memset(stats_host_, 0, stats_.bytes);
     call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
@@ -254,6 +261,13 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             }
             l.weights->stage_histogram = static_cast<unsigned*>(histogram_.p) + at;
         }
+        if (trace_.p != nullptr) {
+            l.weights->stage_trace_cursor = static_cast<unsigned*>(trace_.p);
+            l.weights->stage_trace =
+                reinterpret_cast<unsigned short*>(static_cast<unsigned*>(trace_.p) + 1);
+            l.weights->stage_trace_capacity = 32U << 20;
+            l.weights->stage_trace_layer    = static_cast<int>(&l - layers_.data());
+        }
         l.weights->stage_plan      = stage_plan_.p;
         l.weights->cpu_layer       = static_cast<int>(&l - layers_.data());
         if (l.remote) {
@@ -358,6 +372,20 @@ ExpertCache::~ExpertCache() {
                         std::fprintf(f, "%zu,%d,%u\n", i, e, counts[at++]);
                     }
                 }
+                std::fclose(f);
+            }
+        }
+    }
+    if (trace_.p != nullptr && !trace_path_.empty()) {
+        std::vector<unsigned char> bytes(trace_.bytes);
+        if (cudaDeviceSynchronize() == cudaSuccess &&
+            cudaMemcpy(bytes.data(), trace_.p, trace_.bytes, cudaMemcpyDeviceToHost) ==
+                cudaSuccess) {
+            if (std::FILE* f = std::fopen(trace_path_.c_str(), "wb")) {
+                unsigned used = 0;
+                std::memcpy(&used, bytes.data(), sizeof(used));
+                used = std::min(used, 32U << 20);
+                std::fwrite(bytes.data() + sizeof(unsigned), sizeof(unsigned short), used, f);
                 std::fclose(f);
             }
         }

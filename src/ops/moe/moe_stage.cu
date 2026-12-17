@@ -210,6 +210,17 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         if (a.histogram != nullptr && a.assignments <= c.admit_assignments) {
             for (int j = 0; j < n; ++j) { a.histogram[s_expert[j]] += 1; }
         }
+        if (a.trace != nullptr && a.assignments <= c.admit_assignments) {
+            const unsigned need = static_cast<unsigned>(n) + 2;
+            const unsigned at   = atomicAdd(a.trace_cursor, need);
+            if (at + need <= a.trace_capacity) {
+                a.trace[at]     = static_cast<unsigned short>(a.trace_layer);
+                a.trace[at + 1] = static_cast<unsigned short>(n);
+                for (int j = 0; j < n; ++j) {
+                    a.trace[at + 2 + j] = static_cast<unsigned short>(s_expert[j]);
+                }
+            }
+        }
         s_cpu_entries = 0;
         s_cpu         = cpu;
         plan->count   = m;

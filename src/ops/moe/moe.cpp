@@ -1789,7 +1789,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.arena_end     = w.held_end;
             s.staging       = w.staging;
             s.stats         = w.stage_stats;
-            s.histogram     = w.stage_histogram;
+            s.histogram      = w.stage_histogram;
+            s.trace          = w.stage_trace;
+            s.trace_cursor   = w.stage_trace_cursor;
+            s.trace_capacity = w.stage_trace_capacity;
+            s.trace_layer    = w.stage_trace_layer;
             s.plan          = w.stage_plan;
             // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
             // filling for the next layer).
