@@ -192,6 +192,12 @@ struct MoeWeights {
     // Lab (NINFERNO_LAB_EXPERT_HISTOGRAM): this layer's [experts] count of the admitting calls
     // (decode, verify) that routed each expert; null otherwise.
     unsigned* stage_histogram = nullptr;
+    // Lab (NINFERNO_LAB_EXPERT_TRACE): the admitting calls' expert sets, in order: [layer, n,
+    // experts...] appended at *trace_cursor while they fit trace_capacity; null otherwise.
+    unsigned short* stage_trace   = nullptr;
+    unsigned* stage_trace_cursor  = nullptr;
+    unsigned stage_trace_capacity = 0;
+    int stage_trace_layer         = 0;
     /// The device-side cache (optional, with staging): misses are admitted into it.
     const MoeDeviceCache* device_cache = nullptr;
     /// Device scratch the staging's two kernels hand the copies over in (64 KiB).
