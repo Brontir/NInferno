@@ -2473,6 +2473,14 @@ def mtp_sidecar_case(work: Path, build, root: bool = False):
     # A smaller, broken sidecar of another quantization beside it (fetched before): the Q8_0 one
     # is still the one attached (the fetch's own choice), never neither.
     (gdir / "MTP" / "mtp-model-Q4_0.gguf").write_bytes(b"GGUF" + bytes(60))
+    # Another model's Q8_0 sidecar beside it (a shared folder): it does not complete this model,
+    # so the compatible one is still attached.
+    other = gguf.GGUFWriter(str(gdir / "mtp-other-Q8_0.gguf"), "llama")
+    other.add_block_count(1)
+    other.write_header_to_file()
+    other.write_kv_data_to_file()
+    other.write_tensors_to_file()
+    other.close()
     return model, twin, stats
 
 

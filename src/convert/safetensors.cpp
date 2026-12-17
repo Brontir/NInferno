@@ -199,6 +199,19 @@ std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::pat
         }
     }
     if (found.empty()) { return std::nullopt; }
+    // Only the sidecars that complete this model (sidecar_mismatch): another model's in a shared
+    // folder, or a file that does not read, never outranks one that fits. None fits: all of them,
+    // so that the attach names why.
+    try {
+        const auto model = metadata_head(resolved);
+        std::vector<fs::path> fitting;
+        for (const auto& f : found) {
+            try {
+                if (sidecar_mismatch(model, metadata_head(f)).empty()) { fitting.push_back(f); }
+            } catch (const std::exception&) {}
+        }
+        if (!fitting.empty()) { found = std::move(fitting); }
+    } catch (const std::exception&) {}
     // Several quantizations of the sidecar (one fetched before, another now): the one the fetch
     // takes (fetch.cpp mtp_sidecar_to_fetch), the Q8_0 one where there is one, else the smallest.
     for (const auto& f : found) {
