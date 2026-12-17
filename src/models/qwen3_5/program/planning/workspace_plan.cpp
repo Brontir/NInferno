@@ -99,6 +99,20 @@ void qwen4_ple_stage(WorkspaceLayoutBuilder& layout, const TextConfig& config, s
     (void)layout.alloc_bytes(std::size_t(1) << 20);
 }
 
+// The dense causal attention's scratch (causal_softmax_attention), none for a head geometry it has
+// no kernels for: Qwen3.8-Flash-Next's 24/2 runs every context through QSA's union-sparse kernel.
+std::size_t dense_causal_bytes(const TextConfig& config, KvCacheStorage storage,
+                               ops::CausalAttentionExecutionEnvelope envelope, std::int32_t batch,
+                               std::int32_t min_width, std::int32_t max_width,
+                               DeviceExecutionView device_execution) {
+    const ops::AttentionHeadGeometry geometry{dimension(config.attention->head_dim),
+                                              dimension(config.attention->num_attention_heads),
+                                              dimension(config.attention->num_key_value_heads)};
+    if (config.qwen4 && !ops::causal_softmax_attention_supports(geometry)) { return 0; }
+    return ops::causal_softmax_attention_workspace_capacity_bytes(
+        geometry, storage, envelope, batch, min_width, max_width, device_execution);
+}
+
 // One QSA attention call (TextContext::qwen4_qsa_attention): the indexer's queries and their FP32
 // prepared form for `tokens` columns, the selection of `width` rows of `rows` sequences over the
 // envelope's visible keys (pools = keys / 4 scores a row: it grows with the context), the sparse
@@ -158,11 +172,8 @@ void qwen4_mtp_call(WorkspaceLayoutBuilder& layout, const TextConfig& config, st
     auto stage = layout.scope();
     (void)workspace::text_attention_projection(layout, config, tokens);
     (void)workspace::text_attention_results(layout, config, tokens);
-    alloc_scratch(layout, ops::causal_softmax_attention_workspace_capacity_bytes(
-                              {dimension(config.attention->head_dim),
-                               dimension(config.attention->num_attention_heads),
-                               dimension(config.attention->num_key_value_heads)},
-                              storage, envelope, batch, width, width, device_execution));
+    alloc_scratch(layout, dense_causal_bytes(config, storage, envelope, batch, width, width,
+                                             device_execution));
     // QSA (TextContext::qwen4_qsa_attention with mtp): as the trunk's attention.
     qwen4_qsa_call(layout, tokens, width, batch, dimension(config.attention->num_attention_heads),
                    storage, envelope, device_execution);
@@ -461,12 +472,9 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                             }));
                     at("attention.core");
                     (void)workspace::text_attention_results(layout, config, last);
-                    scratch(layout, ops::causal_softmax_attention_workspace_capacity_bytes(
-                                        {dimension(config.attention->head_dim),
-                                         dimension(config.attention->num_attention_heads),
-                                         dimension(config.attention->num_key_value_heads)},
-                                        plan.kv_storage, envelope, batch_size, min_width, max_width,
-                                        device_execution));
+                    scratch(layout,
+                            dense_causal_bytes(config, plan.kv_storage, envelope, batch_size,
+                                               min_width, max_width, device_execution));
                     if (inputs.qwen4 != nullptr && config.qwen4) {
                         // QSA (TextContext::qwen4_qsa_attention): the indexer's queries and
                         // their FP32 prepared form, then the selection and the sparse attention.
@@ -566,11 +574,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         scratch(layout, execution::mtp_projection_workspace_bytes(
                             inputs.mtp->projection, *config.attention, tokens, tokens));
         (void)workspace::mtp_attention_results(layout, config, tokens);
-        scratch(layout, ops::causal_softmax_attention_workspace_capacity_bytes(
-                            {dimension(config.attention->head_dim),
-                             dimension(config.attention->num_attention_heads),
-                             dimension(config.attention->num_key_value_heads)},
-                            plan.kv_storage, envelope, 1, tokens, tokens, device_execution));
+        scratch(layout, dense_causal_bytes(config, plan.kv_storage, envelope, 1, tokens, tokens,
+                                           device_execution));
         (void)workspace::mtp_post_attention(layout, config, tokens);
         mtp_post_mixer(layout, tokens, tokens);
     };
@@ -606,11 +611,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         matrix(layout, DType::BF16, dimension(config.attention->query_width()), 1);
         matrix(layout, DType::I32, 3, 1);
         matrix(layout, DType::BF16, dimension(config.attention->query_width()), 1);
-        scratch(layout, ops::causal_softmax_attention_workspace_capacity_bytes(
-                            {dimension(config.attention->head_dim),
-                             dimension(config.attention->num_attention_heads),
-                             dimension(config.attention->num_key_value_heads)},
-                            plan.kv_storage, text_envelope, 1, 1, 1, device_execution));
+        scratch(layout, dense_causal_bytes(config, plan.kv_storage, text_envelope, 1, 1, 1,
+                                           device_execution));
         matrix(layout, DType::BF16, dimension(config.hidden_size), 1);
         matrix(layout, DType::BF16, dimension(config.hidden_size), 1);
         mtp_post_mixer(layout, 1, 1);
@@ -789,12 +791,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                 scratch(layout, execution::mtp_projection_workspace_bytes(
                                     inputs.mtp->projection, *config.attention, tokens, tokens));
                 (void)workspace::mtp_attention_results(layout, config, tokens);
-                scratch(layout,
-                        ops::causal_softmax_attention_workspace_capacity_bytes(
-                            {dimension(config.attention->head_dim),
-                             dimension(config.attention->num_attention_heads),
-                             dimension(config.attention->num_key_value_heads)},
-                            plan.kv_storage, text_envelope, batch, width, width, device_execution));
+                scratch(layout, dense_causal_bytes(config, plan.kv_storage, text_envelope, batch,
+                                                   width, width, device_execution));
                 (void)workspace::mtp_post_attention(layout, config, tokens);
                 mtp_post_mixer(layout, tokens, tokens);
             };
