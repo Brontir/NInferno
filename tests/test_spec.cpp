@@ -1843,12 +1843,41 @@ int test_variants() {
 
 } // namespace
 
+// SelectOptions::section_floor (#1570): under the expert offload's price a section may run a
+// little below plain decode (prose priced at 0.95 of plain), the mix winning; from measurements
+// alone (1.0) such a choice is no candidate.
+int test_section_floor() {
+    int failures = 0;
+    Profile p;
+    p.drafters.push_back({"mtp", "mtp", "mtp", "", "", "", "", "", 0, 0});
+    for (const char* f : {"math", "code", "prose", "thinking"}) {
+        p.measurements.push_back(measure("plain", f, 100));
+    }
+    for (const char* f : {"math", "code", "thinking"}) {
+        p.measurements.push_back(measure("mtp:2", f, 150, 100, 150, 200));
+    }
+    p.measurements.push_back(measure("mtp:2", "prose", 95, 100, 60, 200));
+    select(p);
+    failures += check(!p.non_thinking.config.enabled() && !p.overall.config.enabled(),
+                      "a section below plain vetoes the default: " + p.non_thinking.config.label());
+    failures += check(p.thinking.config.label() == "mtp:2", "thinking keeps its depth");
+    select(p, {.section_floor = 0.90});
+    failures +=
+        check(p.non_thinking.config.label() == "mtp:2" && p.overall.config.label() == "mtp:2",
+              "within the floor the mix decides: " + p.non_thinking.config.label());
+    p.measurements.back() = measure("mtp:2", "prose", 85, 100, 40, 200);
+    select(p, {.section_floor = 0.90});
+    failures += check(!p.non_thinking.config.enabled(), "below the floor still vetoes");
+    return failures;
+}
+
 int main() {
     int failures = 0;
     failures += test_config();
     failures += test_fingerprint();
     failures += test_watchdog();
     failures += test_select();
+    failures += test_section_floor();
     failures += test_served();
     failures += test_fit_fallback();
     failures += test_load();

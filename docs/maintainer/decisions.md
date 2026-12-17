@@ -4454,6 +4454,16 @@ The served protocol is the same everywhere: one server per arm, C = 1, 2, 4, 8 i
 
   - a deep call's copy is not dearer per miss on Ampere as such: nsys at C 2 (plain against mtp:2, stage_copy per call over misses per call) gives 1.00 on the RTX 3060, 1.02 on the RTX 4090, 0.97 and 1.05 on the RTX 5070 Ti and 5090, but 1.20 on the RTX 3090, one card.
 
+  - a section may run at 0.90 of plain decode under the price (`SelectOptions::section_floor`, the price's own margin), because the every-section veto cost one request 22 %. Measured with misses, the prose section's mtp:2 gain is 1.21-1.30; priced, it falls below plain, and the veto then drops mtp for the answers and the overall default. On real chats the mix still wins 1.27x at C 1. Tok/s at C 1/2/4/8, before and after the floor:
+
+    | Card, cache, requests | law before | law with the floor | master | plain |
+    |---|---|---|---|---|
+    | RTX 3090, 6 GiB, `--no-thinking` | 141.0 / 183.2 / 206.5 / 204.6 | 183.7 / 195.7 / 204.2 / 201.5 | 180.6 / 189.1 / 194.1 / 187.8 | 142.2 / 186.7 / 210.1 / 208.1 |
+    | RTX 3090, 6 GiB, thinking | 184.4 / 198.9 / 217.4 / 215.9 | 184.3 / 205.5 / 224.6 / 234.4 | 184.1 / 198.1 / 211.8 / 212.2 | 149.6 / 205.0 / 240.0 / 246.5 |
+    | RTX 3060, 3 GiB, `--no-thinking` | 66.1 / 81.8 / 90.9 / 89.1 | 82.1 / 86.1 / 90.1 / 88.4 | | 66.6 / 83.5 / 91.8 / 90.5 |
+    | RTX 3090, 3 GiB, `--no-thinking` | 104.5 / 114.4 / 113.5 / 103.9 | 104.5 / 115.6 / 114.5 / 104.8 | | 105.8 / 117.4 / 116.6 / 104.2 |
+
+    No cell loses more than 2 % to the law before the floor; with the floor the law is at or above master in every measured cell.
   - the largest Ampere gaps are a section's acceptance, not the miss price. At a 3 GiB cache (RTX 3090 and 3060, UD-IQ3_XXS), the price moves the overall and answer sections to plain and keeps thinking at mtp:3, because the profile's thinking section accepts 0.76 at mtp:2 against 0.60 for answers. On the exam's chats the two accept alike (server log, token-weighted: thinking 63.8 %, answer 64.9 % at mtp:2). With `--no-thinking` the rule serves plain, equal to plain within 3 % on both cards, and the thinking requests lose 12-16 % at C 2-8, as master does (#1570, #1557).
 
   What is left is the section acceptance of the profile's text against the served text, a profile question (#1557), and the RTX 3090's dearer deep-call misses (priced scale 0.88 at C 2, measured 0.78).
