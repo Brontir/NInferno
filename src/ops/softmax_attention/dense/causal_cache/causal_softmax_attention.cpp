@@ -262,6 +262,11 @@ void validate_batched_attention_tensors(const Tensor& q, const Tensor& positions
 
 } // namespace
 
+bool causal_softmax_attention_supports(AttentionHeadGeometry geometry) noexcept {
+    return valid_attention_head_geometry(geometry) && geometry.head_dim == kHeadDim &&
+           detail::causal_geometry_supported(geometry.query_heads, geometry.kv_heads);
+}
+
 std::size_t causal_softmax_attention_workspace_capacity_bytes(
     AttentionHeadGeometry geometry, KvCacheStorage cache_storage,
     CausalAttentionExecutionEnvelope envelope, std::int32_t batch_size, std::int32_t min_width,

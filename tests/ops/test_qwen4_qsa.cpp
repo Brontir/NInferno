@@ -970,6 +970,17 @@ int main(int argc, char** argv) {
                 h.seed    = seed++;
                 cases.push_back(h);
             }
+        // Below the dense context (2051 keys) every block is selected: Flash-Next runs these
+        // through the union-sparse kernel too (the dense causal kernels have no 24/2 instance).
+        for (const int width : {1, 8, 45}) {
+            Case h;
+            h.name     = "h24_bf16_short_ctx1500_T" + std::to_string(width) + "_B2";
+            h.width    = width;
+            h.contexts = {1500, 90};
+            h.heads    = 24;
+            h.seed     = seed++;
+            cases.push_back(h);
+        }
         for (const auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64}) {
             Case h;
             h.name = std::string("h24_") + (storage == KvCacheStorage::BFloat16 ? "bf16" : "int8") +

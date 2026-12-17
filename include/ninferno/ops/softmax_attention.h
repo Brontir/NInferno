@@ -165,6 +165,10 @@ void causal_softmax_attention_cached(const Tensor& q, const Tensor& positions,
                                      WorkspaceArena& workspace, Tensor& out,
                                      DeviceExecutionView execution);
 
+/// Whether this head geometry has causal_softmax_attention kernels (D 256 and one of the compiled
+/// query/KV head pairs); the op and its workspace query refuse any other.
+[[nodiscard]] bool causal_softmax_attention_supports(AttentionHeadGeometry geometry) noexcept;
+
 /**
  * Return transient capacity for every W in the inclusive interval at one exact batch size. The
  * head geometry, cache dtype, execution envelope and device SM count are fixed
