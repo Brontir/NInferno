@@ -535,6 +535,9 @@ source_files(const std::filesystem::path& path,
     if (file) {
         files = gguf_model_files(path);
         if (projector) { files.push_back(*projector); }
+        // The MTP sidecar a conversion reads beside a model that dropped its block (#1588):
+        // fetched after the model was converted, it converts again.
+        if (const auto sidecar = gguf_mtp_sidecar(path)) { files.push_back(*sidecar); }
     } else {
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(path, ec)) {

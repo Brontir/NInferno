@@ -2411,6 +2411,80 @@ def frag_cases(root: Path, native: Path, repository: Path) -> list[str]:
     return errors
 
 
+def mtp_sidecar_case(work: Path, build, root: bool = False, folder: str = "MTP"):
+    """unsloth's layout since 2026-12 (#1588): the model's GGUF without its MTP (NextN) block and
+    MTP/mtp-<model>.gguf holding it (with copies of the embedding, output and norm, the whole
+    metadata, block_count = trunk + nextn). `root`: Qwen3.8-Flash-Next's layout instead, the model
+    in a quantization's folder and mtp-<model>.gguf at the repository's root. Converted, G and its
+    sidecar must give the twin's artifact, MTP included."""
+    model, twin, stats = build(work)
+    whole = model if model.is_file() else model / "model.gguf"
+    gdir = whole.parent
+    reader = gguf.GGUFReader(whole)
+    arch = reader.fields["general.architecture"].contents()
+    blocks = int(reader.fields[f"{arch}.block_count"].contents())
+    nextn = int(reader.fields[f"{arch}.nextn_predict_layers"].contents())
+    trunk = blocks - nextn
+
+    def block_of(name: str) -> int:
+        return int(name.split(".")[1]) if name.startswith("blk.") else -1
+
+    def write(path: Path, keep, block_count: int, nextn_count: int):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        w = gguf.GGUFWriter(path, arch)
+        for key, field in reader.fields.items():
+            if key.startswith("GGUF.") or key == "general.architecture":
+                continue
+            if key == f"{arch}.block_count":
+                w.add_uint32(key, block_count)
+            elif key == f"{arch}.nextn_predict_layers":
+                w.add_uint32(key, nextn_count)
+            else:
+                vtype = field.types[0]
+                sub = field.types[-1] if vtype == gguf.GGUFValueType.ARRAY else None
+                w.add_key_value(key, field.contents(), vtype, sub_type=sub)
+        for tensor in reader.tensors:
+            if keep(tensor.name):
+                w.add_tensor(tensor.name, np.ascontiguousarray(tensor.data), raw_dtype=tensor.tensor_type)
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+
+    main = gdir / "main.gguf"
+    write(main, lambda n: block_of(n) < trunk, trunk, 0)
+    # `folder`: the sidecars' folder as the repository names it (mtp/ is found as MTP/ is).
+    write(gdir / ("mtp-model-Q8_0.gguf" if root else f"{folder}/mtp-model-Q8_0.gguf"),
+          lambda n: block_of(n) >= trunk or not n.startswith("blk."), blocks, nextn)
+    del reader
+    whole.unlink()
+    if root:
+        # The model with its resources in the quantization's folder (this GGUF carries no
+        # tokenizer.ggml to rebuild them from), the sidecar alone at the root.
+        quant = gdir / "UD-Q8_0"
+        quant.mkdir()
+        for resource in ("tokenizer.json", "tokenizer_config.json", "generation_config.json",
+                         "chat_template.jinja", "config.json"):
+            if (gdir / resource).exists():
+                (gdir / resource).rename(quant / resource)
+        moved = quant / whole.name
+        main.rename(moved)
+        return moved, twin, stats
+    main.rename(whole)
+    # A smaller, broken sidecar of another quantization beside it (fetched before): the Q8_0 one
+    # is still the one attached (the fetch's own choice), never neither.
+    (gdir / folder / "mtp-model-Q4_0.gguf").write_bytes(b"GGUF" + bytes(60))
+    # Another model's Q8_0 sidecar beside it (a shared folder): it does not complete this model,
+    # so the compatible one is still attached.
+    other = gguf.GGUFWriter(str(gdir / "mtp-other-Q8_0.gguf"), "llama")
+    other.add_block_count(1)
+    other.write_header_to_file()
+    other.write_kv_data_to_file()
+    other.write_tensors_to_file()
+    other.close()
+    return model, twin, stats
+
+
 def blocks_type(fmt: str):
     return GGML_PLANES[fmt][0] if fmt in GGML_PLANES else (Q.Q4_K if fmt == "ggml_q4_k" else Q.Q5_K)
 
@@ -2422,6 +2496,17 @@ def main() -> int:
     cases = {
         # name: (builder, recipe, components, expected note lossless flags)
         "qwen35-bf16": (lambda w: qwen_case(w, False, None, 1), "qwen3_6_27b", "text,mtp", set()),
+        # unsloth's MTP/mtp-*.gguf sidecar beside a model GGUF without the block (#1588).
+        "qwen35-mtp-sidecar": (lambda w: mtp_sidecar_case(w, lambda v: qwen_case(v, False, None, 1)),
+                               "qwen3_6_27b", "text,mtp", set()),
+        # The sidecar at the repository's root, the model in a quantization's folder (Flash-Next).
+        "qwen35-mtp-sidecar-root": (lambda w: mtp_sidecar_case(w, lambda v: qwen_case(v, False, None, 1),
+                                                               root=True),
+                                    "qwen3_6_27b", "text,mtp", set()),
+        # The sidecars' folder in lower case (mtp/), on a case-sensitive filesystem (Codex on #1591).
+        "qwen35-mtp-sidecar-lower": (lambda w: mtp_sidecar_case(w, lambda v: qwen_case(v, False, None, 1),
+                                                                folder="mtp"),
+                                     "qwen3_6_27b", "text,mtp", set()),
         "qwen35-kquants": (lambda w: qwen_case(w, False, {"attention": Q.Q6_K, "gdn": Q.Q4_K, "mlp": Q.Q8_0,
                                                           "embedding": Q.Q6_K}, 2),
                            "qwen3_6_27b", "text,mtp", {False}),
@@ -2540,6 +2625,15 @@ def main() -> int:
                 if result.returncode:
                     case_errors.append(f"{name}: converting the {source} failed\n{result.stderr[-3000:]}")
                 outs[source] = out
+            if not case_errors and name == "qwen35-mtp-sidecar-root":
+                # The same model named relative to the working directory (`UD-Q8_0/model.gguf`):
+                # its root-level sidecar is still found, so the asked-for mtp component converts.
+                relative = subprocess.run([str(native), f"--model={gguf_file.relative_to(work)}",
+                                           f"--recipe={recipe}", f"--components={components}",
+                                           "--maintainer-quantize", f"--out={work / 'relative.ninferno'}"],
+                                          cwd=work, capture_output=True, text=True)
+                if relative.returncode:
+                    case_errors.append(f"{name}: converting by a relative path failed\n{relative.stderr[-3000:]}")
             if not case_errors:
                 case_errors += compare(name, outs["gguf"], outs["twin"])
                 report = json.loads(Path(str(outs["gguf"]) + ".conversion.json").read_text(encoding="utf-8"))

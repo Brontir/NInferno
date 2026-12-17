@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -155,6 +156,7 @@ private:
     void load_shard(int index);
     void open_gguf(const std::vector<std::filesystem::path>& files, GgufRequest request,
                    const std::filesystem::path& ple_table);
+    void attach_mtp_sidecar(const std::filesystem::path& first);
     void map_file(Shard& shard);
     const TensorInfo* find(std::string_view name) const;
 
@@ -181,5 +183,18 @@ private:
 // table part of a quant whose per-layer token table comes from --ple).
 [[nodiscard]] std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path& path,
                                                                   bool missing_ok);
+// The MTP sidecar beside the GGUF model whose first file is `first`: the one mtp-*.gguf (case
+// ignored) in its directory, one level up, or in an MTP/ directory of either (unsloth's layouts:
+// <repo>/MTP/mtp-<model>-<quant>.gguf beside <repo>/<model>.gguf, <repo>/mtp-<model>-<quant>.gguf
+// beside <repo>/<quant>/<parts>; #1588). Of several (quantizations fetched at different times) the
+// one a fetch takes: the Q8_0 one, else the smallest. nullopt when there is none.
+[[nodiscard]] std::optional<std::filesystem::path>
+gguf_mtp_sidecar(const std::filesystem::path& first);
+
+// Whether that sidecar completes this model by the two files' metadata: the same architecture,
+// an MTP block after the model's trunk (its block count the trunk's plus its nextn layers), the
+// same width; the model without a block of its own. The check the conversion makes before reading
+// it (Checkpoint), from the metadata alone.
+[[nodiscard]] bool gguf_mtp_sidecar_fits(const std::filesystem::path& first);
 
 } // namespace ninferno::convert

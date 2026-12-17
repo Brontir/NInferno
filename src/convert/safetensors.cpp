@@ -124,6 +124,124 @@ std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path&
     return split_parts(models.begin()->second, missing_ok);
 }
 
+namespace {
+
+// Why a sidecar's metadata does not complete the model's; empty when it does.
+std::string sidecar_mismatch(const nlohmann::json& model, const nlohmann::json& side) {
+    const auto text = [](const nlohmann::json& m, const std::string& key) {
+        const auto it = m.find(key);
+        return it != m.end() && it->is_string() ? it->get<std::string>() : std::string();
+    };
+    const auto arch   = text(model, "general.architecture");
+    const auto number = [&](const nlohmann::json& m, const std::string& key) -> std::int64_t {
+        const auto it = m.find(arch + "." + key);
+        return it != m.end() && it->is_number_integer() ? it->get<std::int64_t>() : -1;
+    };
+    const auto trunk = number(model, "block_count");
+    const auto nextn = number(side, "nextn_predict_layers");
+    if (arch.empty() || text(side, "general.architecture") != arch) {
+        return "another architecture";
+    }
+    if (number(model, "nextn_predict_layers") > 0) { return "the model has its own MTP block"; }
+    if (nextn <= 0) { return "no MTP block"; }
+    if (trunk <= 0 || number(side, "block_count") != trunk + nextn) {
+        return "not after the model's " + std::to_string(trunk) + " trunk blocks";
+    }
+    if (number(side, "embedding_length") != number(model, "embedding_length")) {
+        return "another width";
+    }
+    return {};
+}
+
+// The metadata of a GGUF file's first 8 MiB (the keys before its tokenizer's arrays).
+nlohmann::json metadata_head(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::vector<std::byte> head(8U << 20);
+    in.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<std::size_t>(in.gcount()));
+    return parse_gguf_metadata_prefix(head.data(), head.size(), path.string()).metadata;
+}
+
+} // namespace
+
+bool gguf_mtp_sidecar_fits(const std::filesystem::path& first) {
+    const auto sidecar = gguf_mtp_sidecar(first);
+    if (!sidecar) { return false; }
+    try {
+        return sidecar_mismatch(metadata_head(first), metadata_head(*sidecar)).empty();
+    } catch (const std::exception&) { return false; }
+}
+
+std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::path& first) {
+    namespace fs = std::filesystem;
+    // A relative path (`model.gguf`, `UD-Q8_0/model.gguf`) has an empty parent: resolve it first.
+    std::error_code absolute_error;
+    auto resolved = fs::absolute(first, absolute_error);
+    if (absolute_error) { resolved = first; }
+    const auto dir = resolved.parent_path();
+    std::vector<fs::path> found;
+    // Beside the model, in MTP/ (Qwen3.8-27B), and for a model in a quantization's folder the
+    // repository's root (Qwen3.8-Flash-Next) and its MTP/. The folder's name in any case, as the
+    // fetch matches it (fetch.cpp mtp_sidecars lowercases the remote path): a repository's mtp/ on
+    // a case-sensitive filesystem too (Codex on #1591).
+    std::vector<fs::path> places;
+    for (const auto& root : {dir, dir.parent_path()}) {
+        places.push_back(root);
+        std::error_code ec;
+        if (!fs::is_directory(root, ec)) { continue; }
+        for (const auto& entry : fs::directory_iterator(root, ec)) {
+            if (entry.is_directory(ec) && ascii_lower(entry.path().filename().string()) == "mtp") {
+                places.push_back(entry.path());
+            }
+        }
+    }
+    for (const auto& where : places) {
+        std::error_code ec;
+        if (!fs::is_directory(where, ec)) { continue; }
+        for (const auto& entry : fs::directory_iterator(where, ec)) {
+            const auto name = ascii_lower(entry.path().filename().string());
+            // One file by its name: the same sidecar in two of these places is one (a copy at the
+            // root beside the hub's MTP/ one).
+            const bool seen = std::any_of(found.begin(), found.end(), [&](const fs::path& f) {
+                return ascii_lower(f.filename().string()) == name;
+            });
+            if (entry.is_regular_file(ec) && name.starts_with("mtp-") && name.ends_with(".gguf") &&
+                !seen) {
+                found.push_back(entry.path());
+            }
+        }
+    }
+    if (found.empty()) { return std::nullopt; }
+    // A file whose header does not read is no sidecar (a truncated download): left out, so it
+    // never fails the trunk's own conversion (Codex on #1591). Of the rest, only the sidecars that
+    // complete this model (sidecar_mismatch): another model's in a shared folder never outranks
+    // one that fits. None fits: all that read, so that the attach names why.
+    std::erase_if(found, [&](const fs::path& f) {
+        try {
+            (void)metadata_head(f);
+            return false;
+        } catch (const std::exception&) { return true; }
+    });
+    if (found.empty()) { return std::nullopt; }
+    try {
+        const auto model = metadata_head(resolved);
+        std::vector<fs::path> fitting;
+        for (const auto& f : found) {
+            if (sidecar_mismatch(model, metadata_head(f)).empty()) { fitting.push_back(f); }
+        }
+        if (!fitting.empty()) { found = std::move(fitting); }
+    } catch (const std::exception&) {}
+    // Several quantizations of the sidecar (one fetched before, another now): the one the fetch
+    // takes (fetch.cpp mtp_sidecar_to_fetch), the Q8_0 one where there is one, else the smallest.
+    for (const auto& f : found) {
+        if (ascii_lower(f.filename().string()).ends_with("-q8_0.gguf")) { return f; }
+    }
+    std::error_code ec;
+    return *std::min_element(found.begin(), found.end(), [&](const fs::path& a, const fs::path& b) {
+        return fs::file_size(a, ec) < fs::file_size(b, ec);
+    });
+}
+
 std::size_t dtype_bytes(SourceDType dtype) noexcept {
     switch (dtype) {
     case SourceDType::F64:
@@ -288,6 +406,7 @@ void Checkpoint::open_gguf(const std::vector<std::filesystem::path>& files, Gguf
             weight_map_[tensor.name] = static_cast<int>(i);
         }
     }
+    attach_mtp_sidecar(files.front());
     const StoredLookup lookup = [this](const std::string& name) -> const TensorInfo* {
         const auto it = tensors_.find(name);
         return it == tensors_.end() ? nullptr : &it->second;
@@ -304,11 +423,105 @@ void Checkpoint::open_gguf(const std::vector<std::filesystem::path>& files, Gguf
             throw std::logic_error("GGUF mapping produced a name twice");
         }
     }
-    mapping_notes_ = std::move(mapping.notes);
+    mapping_notes_.insert(mapping_notes_.end(), mapping.notes.begin(), mapping.notes.end());
     mapper_        = std::move(mapping.mapper);
     auto rebuilt       = gguf_frontend_resources(gguf_.front());
     rebuilt_resources_ = std::move(rebuilt.files);
     rebuilt_notes_     = std::move(rebuilt.notes);
+}
+
+// A GGUF model whose file dropped its MTP (NextN) block, with that block in a sidecar beside it
+// (unsloth's MTP/mtp-*.gguf, #1588): the sidecar's blocks past the trunk join the model's
+// tensors, and the model's block count and nextn_predict_layers become the sidecar's, as if one
+// file held both. The sidecar's own embedding, output and norm (copies of the model's) are left
+// out. A sidecar of another architecture or trunk is not this model's: ignored, with a note.
+void Checkpoint::attach_mtp_sidecar(const std::filesystem::path& first) {
+    auto& model     = gguf_.front();
+    const auto* arc = model.find("general.architecture");
+    if (!arc || !arc->is_string()) { return; }
+    const auto arch   = arc->get<std::string>();
+    const auto number = [&](const GgufFile& f, const std::string& key) -> std::int64_t {
+        const auto* v = f.find(arch + "." + key);
+        return v && v->is_number_integer() ? v->get<std::int64_t>() : -1;
+    };
+    if (number(model, "nextn_predict_layers") > 0) { return; }
+    const auto trunk = number(model, "block_count");
+    if (trunk <= 0) { return; }
+    const auto sidecar = gguf_mtp_sidecar(first);
+    if (!sidecar) { return; }
+    const int index = static_cast<int>(shards_.size());
+    shards_.push_back({*sidecar});
+    auto& shard = shards_.back();
+    map_file(shard);
+    GgufFile side;
+    try {
+        side = parse_gguf(shard.base, shard.bytes, shard.path.string());
+    } catch (const std::exception& error) {
+        // An optional file that does not parse past its header leaves the trunk as it is.
+        mapping_notes_.push_back("MTP sidecar " + sidecar->filename().string() +
+                                 " does not read (" + error.what() + "): not read");
+        sys::unmap(shard.base, shard.bytes);
+        sys::close(shard.fd);
+        shards_.pop_back();
+        return;
+    }
+    shard.header_bytes = side.data_offset;
+    const auto nextn   = number(side, "nextn_predict_layers");
+    const auto name    = sidecar->filename().string();
+    if (const auto why = sidecar_mismatch(model.metadata, side.metadata); !why.empty()) {
+        mapping_notes_.push_back("MTP sidecar " + name + " is not this " + arch + " model's (" +
+                                 why + "): not read");
+        sys::unmap(shard.base, shard.bytes);
+        sys::close(shard.fd);
+        shards_.pop_back();
+        return;
+    }
+    const auto& stored = shard;
+    std::size_t taken  = 0;
+    for (const auto& tensor : side.tensors) {
+        if (!tensor.name.starts_with("blk.")) { continue; }
+        const auto block = std::strtoll(tensor.name.c_str() + 4, nullptr, 10);
+        if (block < trunk) { continue; }
+        TensorInfo info;
+        info.name       = tensor.name;
+        info.shape      = tensor.shape();
+        info.bytes      = tensor.bytes;
+        info.data       = stored.base + side.data_offset + tensor.offset;
+        info.file       = index;
+        info.ggml_type  = tensor.type;
+        info.dtype_name = ascii_upper(ggml::type_name(tensor.type));
+        if (tensor.type == ggml::F32 || tensor.type == ggml::F16 || tensor.type == ggml::BF16) {
+            info.known_dtype = parse_dtype(info.dtype_name, info.dtype);
+        }
+        if (!tensors_.emplace(tensor.name, std::move(info)).second) {
+            throw std::runtime_error(stored.path.string() + ": tensor " + tensor.name +
+                                     " is in the model too");
+        }
+        weight_map_[tensor.name] = index;
+        ++taken;
+    }
+    // A per-block array the model's file gives for its trunk gains the sidecar's entries for the
+    // MTP block (Qwen3.8-Flash-Next's attention.compress_ratios: 48 there, 49 here). The trunk's
+    // own entries stay: a sidecar may hold placeholders for the blocks it does not carry
+    // (Nemotron-H's zero head_count_kv / feed_forward_length, which would make every trunk layer
+    // a Mamba layer).
+    for (const auto& [key, value] : side.metadata.items()) {
+        const auto* own = model.find(key);
+        if (value.is_array() && value.size() == static_cast<std::size_t>(trunk + nextn) && own &&
+            own->is_array() && own->size() == static_cast<std::size_t>(trunk)) {
+            auto joined = *own;
+            for (std::size_t i = static_cast<std::size_t>(trunk); i < value.size(); ++i) {
+                joined.push_back(value[i]);
+            }
+            model.metadata[key] = std::move(joined);
+        }
+    }
+    model.metadata[arch + ".block_count"]          = trunk + nextn;
+    model.metadata[arch + ".nextn_predict_layers"] = nextn;
+    model.types[arch + ".nextn_predict_layers"]    = side.types.at(arch + ".nextn_predict_layers");
+    gguf_.push_back(std::move(side));
+    mapping_notes_.push_back("MTP block (" + std::to_string(nextn) + " layer, " +
+                             std::to_string(taken) + " tensors) read from the sidecar " + name);
 }
 
 void Checkpoint::load_shard(int index) {

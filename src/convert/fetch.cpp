@@ -1622,13 +1622,17 @@ std::optional<int> rate_limit_reset_seconds(const std::map<std::string, std::str
     return out;
 }
 
-std::optional<bool> gguf_carries_mtp(const std::string& spec, const FetchOptions& options) {
+std::optional<bool> gguf_carries_mtp(const std::string& spec, const FetchOptions& options,
+                                     bool with_sidecar) {
     for (const std::uint64_t bytes : {1ULL << 20, 8ULL << 20}) {
         try {
             const auto head   = fetch_gguf_head(spec, options, bytes);
             const auto prefix = parse_gguf_metadata_prefix(
                 reinterpret_cast<const std::byte*>(head.bytes.data()), head.bytes.size(), head.path);
-            if (const auto carries = gguf_metadata_carries_mtp(prefix)) { return carries; }
+            if (const auto carries = gguf_metadata_carries_mtp(prefix)) {
+                // A file without the block that the repository's MTP sidecar completes (#1588).
+                return *carries || (with_sidecar && head.mtp_sidecar);
+            }
             if (head.bytes.size() >= head.size) { return std::nullopt; } // the whole file read
         } catch (const std::exception&) { return std::nullopt; }
     }
@@ -1745,11 +1749,18 @@ std::string cached_commit(const fs::path& repo_dir, const std::string& repo,
 
 // The GGUF file of `files` to convert: the first part of a split model; none: `snapshot`.
 fs::path model_of(const fs::path& snapshot, const std::vector<RemoteFile>& files) {
+    // The model's own file before the files fetched with it (an MTP sidecar, #1588: "MTP/mtp-..."
+    // sorts before "Qwen3.8-..." and "UD-IQ3_XXS/..."); an auxiliary file only where it is the one
+    // asked for (a --quant naming a sidecar).
     fs::path model = snapshot;
+    bool auxiliary = true;
     for (const auto& file : files) {
-        if (ascii_lower(file.path).ends_with(".gguf")) {
-            const auto candidate = snapshot / file.path;
-            if (model == snapshot || candidate < model) { model = candidate; }
+        if (!ascii_lower(file.path).ends_with(".gguf")) { continue; }
+        const auto candidate = snapshot / file.path;
+        const bool aux       = gguf_auxiliary_file(file.path);
+        if (model == snapshot || (auxiliary && !aux) || (aux == auxiliary && candidate < model)) {
+            model     = candidate;
+            auxiliary = aux;
         }
     }
     return model;
@@ -2002,6 +2013,37 @@ std::optional<std::string> current_commit(const std::string& spec, const FetchOp
     return hub->list(repo, revision, fresh).commit;
 }
 
+namespace {
+
+// The MTP sidecars a repository publishes in MTP/ or at its root (unsloth's
+// mtp-<model>-<quant>.gguf: Qwen3.8-27B's MTP/, Qwen3.8-Flash-Next's root; #1588).
+std::vector<const RemoteFile*> mtp_sidecars(const Listing& listing) {
+    std::vector<const RemoteFile*> out;
+    for (const auto& file : listing.files) {
+        auto path = ascii_lower(file.path);
+        if (path.starts_with("mtp/")) { path = path.substr(4); }
+        if (path.starts_with("mtp-") && path.ends_with(".gguf") &&
+            path.find('/') == std::string::npos) {
+            out.push_back(&file);
+        }
+    }
+    return out;
+}
+
+// The one a model without its MTP block fetches: the Q8_0 one where there is one (llama.cpp's
+// own MTP export), else the smallest.
+const RemoteFile* mtp_sidecar_to_fetch(const Listing& listing) {
+    const auto all = mtp_sidecars(listing);
+    if (all.empty()) { return nullptr; }
+    for (const auto* file : all) {
+        if (ascii_lower(file->path).ends_with("-q8_0.gguf")) { return file; }
+    }
+    return *std::min_element(all.begin(), all.end(),
+                             [](const auto* a, const auto* b) { return a->size < b->size; });
+}
+
+} // namespace
+
 FetchResult fetch_model(const std::string& spec, const FetchOptions& options) {
     const auto root = options.cache.empty() ? default_hub_cache() : options.cache;
     FetchResult out;
@@ -2052,7 +2094,26 @@ FetchResult fetch_model(const std::string& spec, const FetchOptions& options) {
         return out;
     }
     check_pinned(options, repo, revision, listing);
-    const auto files = choose_files(listing, options, repo);
+    auto files = choose_files(listing, options, repo);
+    // A GGUF model whose file dropped its MTP block takes the repository's sidecar beside it
+    // (#1588): read from the model's header before the download.
+    const bool gguf_model = std::any_of(files.begin(), files.end(), [](const RemoteFile& f) {
+        const auto name = fs::path(f.path).filename().string();
+        return ascii_lower(name).ends_with(".gguf") && !gguf_auxiliary_file(name);
+    });
+    if (const auto* sidecar = mtp_sidecar_to_fetch(listing);
+        sidecar != nullptr && gguf_model &&
+        std::none_of(files.begin(), files.end(),
+                     [&](const RemoteFile& f) { return f.path == sidecar->path; })) {
+        FetchOptions quiet = options;
+        quiet.log          = nullptr;
+        if (gguf_carries_mtp(repo + "@" + listing.commit, quiet, false) ==
+            std::optional<bool>(false)) {
+            log_line(options,
+                     "  the model's file holds no MTP block: with its sidecar " + sidecar->path);
+            files.push_back(*sidecar);
+        }
+    }
     out.repo         = repo;
     out.commit       = listing.commit;
     out.snapshot     = repo_dir / "snapshots" / listing.commit;
@@ -2185,6 +2246,7 @@ GgufHead fetch_gguf_head(const std::string& spec, const FetchOptions& options,
                                 std::to_string(files.size()));
     }
     const auto first = files.begin() + static_cast<std::ptrdiff_t>(part);
+    out.mtp_sidecar  = !mtp_sidecars(listing).empty();
     out.commit      = listing.commit;
     out.path        = first->path;
     const auto link = repo_dir / "snapshots" / listing.commit / first->path;
