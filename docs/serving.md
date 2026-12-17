@@ -190,7 +190,7 @@ remove a repository that way): the converted model is inside it.
 | `--spec mtp\|dflash\|dflash2\|auto\|none` | `auto` | speculative decoding backend; keep `auto` unless you measured better ([below](#speculative-decoding)) |
 | `--with-drafters` | off: a GGUF hub model's separate drafter is fetched when the speculation on this GPU rests on it (the automatic choice drafts with it, or the setting measured for this card was tuned with it attached) | always fetch and convert a GGUF model's separate drafters (DFlash, DFlash2, the Gemma 4 assistant, Nemotron's MTP file), and fail the start if one cannot be attached; MTP layers inside the model (Qwen3.5 to Qwen4) need no flag ([separate drafters](#separate-drafters)) |
 | `--drafter-download auto\|off` | `auto` | `off` never downloads a separate drafter, a checkpoint's included; the model's own MTP layers still draft, and the start serves what runs without it. The plan (`--plan`, the quantization a start picks, the fit check before a download) counts no such drafter either, only one already in a conversion here or given with `--drafter`. Not with `--with-drafters`, nor with `--spec dflash`/`dflash2` without `--drafter` |
-| `--host-table auto\|device\|host\|disk` | `auto` | where a model's host table lives (today Qwen4's 11.5 GB engram table): `auto` keeps it in pinned system RAM the GPU reads over PCIe (a lookup of 16 rows a token: the GPU memory goes to the KV instead); when the RAM this machine can pin now is short of the table, `auto` reads it from the model's file on the disk a call at a time, through a RAM cache of its most used rows (`--host-table-cache`, 3 % of them by default), a few percent slower; `device` forces GPU memory |
+| `--host-table auto\|device\|host\|disk` | `auto` | where Qwen4 stores its engram table: `auto` keeps it in pinned system RAM the GPU reads over PCIe (a lookup of 16 rows a token: the GPU memory goes to the KV instead); when the RAM this machine can pin now is short of the table, `auto` reads it from the model's file on the disk a call at a time, through a RAM cache of its most used rows (`--host-table-cache`, 3 % of them by default), a few percent slower; `device` forces GPU memory |
 | `--host-table-cache PERCENT` | `3` | the share of the engram table's rows kept in RAM when it is read from the disk |
 | `--expert-offload off\|auto\|MIB` | `off` | runs a MoE model whose experts do not fit the GPU: the experts stay in system RAM and the most used ones are cached on the GPU (`auto`: as much as fits beside the KV; or a size in MiB); with too little RAM for all of them, the rest are read from the model file as calls need them (slower, but the model runs); Qwen4 and Gemma 4 MoE models |
 | `--expert-cpu on\|off` | `off` | with `--expert-offload`, lets the CPU compute part of the experts the GPU cache misses (K-quant models such as Q4_K_M: 9-17 % faster on 12-24 GB cards); the answers then change slightly (KLD about 0.01 against the GPU) and depend on what earlier requests left in the cache |
@@ -612,12 +612,15 @@ though `auto` still prices its unmeasured weights at the fine-tune's acceptance.
   default) takes at most half of what the host can still pin: the available memory minus
   max(4 GiB, an eighth of the RAM), at most three fifths of the RAM, divided among the host's GPUs.
   It shrinks by itself on a smaller machine; `--host-kv-mib` and `--host-state-slots` set it
-  (an explicit size the host cannot pin refuses the start). A host table comes first: Qwen4's
+  (an explicit size the host cannot pin refuses the start). Gemma 4 models with per-layer token
+  embeddings always pin that lookup table in system RAM. A complete GGUF header lets the plan
+  count its bytes separately from GPU memory and the weights streamed on every token. The
+  `--host-table` placement switch applies to Qwen4. Its
   engram table, 11.5 GB in the GGUF (21.8 GB in NInferno's own FP8 conversions), is pinned whole
   when it lives in RAM (`--host-table`), at load, after the download and conversion. The plan
-  checks it against the RAM this machine can pin now: short, `auto` keeps the table on the GPU at
-  whatever context fits there, and a start that can only place it in RAM is refused before the
-  download with the numbers (`--plan`: `host_ram_short`); the start checks again before it pins
+  checks it against the RAM this machine can pin now. When RAM is short, Qwen4's `auto` can
+  read rows from disk. A table requiring pinned RAM can cause a `host_ram_short` refusal.
+  The start checks again before it pins
   ([#1373](https://github.com/Brontir/NInferno/issues/1373)). For Qwen4
   from the GGUF, 32 GB of RAM is the recommended minimum
   ([Qwen4](../README.md#qwen4-35b-a3b)).

@@ -1665,7 +1665,8 @@ std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts) {
                           .own_drafter_bytes       = facts.model.own_drafter_bytes,
                           .routed_expert_bytes     = facts.model.routed_expert_bytes,
                           .mtp_routed_expert_bytes = facts.model.mtp_routed_expert_bytes,
-                          .token_table_bytes       = facts.model.token_table_bytes};
+                          .token_table_bytes       = facts.model.token_table_bytes,
+                          .host_table_bytes        = facts.model.host_table_bytes};
     const bool named = std::any_of(facts.model.linears.begin(), facts.model.linears.end(),
                                    [](const runtime::PlanLinear& l) { return !l.format.empty(); });
     if (named) { table.linears = facts.model.linears; }
@@ -1747,6 +1748,7 @@ PlanSourceFacts row_facts(const PlanSourceFacts& shape, const QuantRow& row) {
     out.model.head_format         = own.head_format;
     // Its stored routed banks and token table where its table counted them (a GGUF's).
     if (const auto& table = row.listing.table) {
+        if (table->host_table_bytes) { out.model.host_table_bytes = *table->host_table_bytes; }
         if (table->routed_expert_bytes) {
             out.model.routed_expert_bytes = *table->routed_expert_bytes;
         }

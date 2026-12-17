@@ -939,7 +939,10 @@ DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFact
     // read a call at a time through a RAM row cache (Disk; the Device holds only the staged rows
     // of the widest call, kDiskTableStagingBytes). The Device holds it only when asked
     // (--host-table device; the engine loads it so).
-    const HostTablePlacement forced          = options.host_table;
+    // Gemma's text/ple_table is always mapped by load_target, including when
+    // RAM is short. Only a loader with disk staging can promise a disk fallback.
+    const bool mapped               = model.model_type == "gemma4_text";
+    const HostTablePlacement forced = mapped ? HostTablePlacement::Host : options.host_table;
     const std::optional<std::uint64_t> limit = device.host_pin_limit;
     const bool ram_short                     = limit.has_value() && model.host_table_bytes > *limit;
     if (forced == HostTablePlacement::Device) {
@@ -967,8 +970,9 @@ DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFact
         out.reason = "the model's host table (" + gib_text(model.host_table_bytes) +
                      ") is read from pinned system RAM, and this machine can pin " +
                      gib_text(*limit) +
-                     " now: close programs to free RAM, or pass --host-table disk (its rows read "
-                     "from the disk a call at a time)";
+                     (mapped ? " now: close programs to free RAM"
+                             : " now: close programs to free RAM, or pass --host-table disk (its "
+                               "rows read from the disk a call at a time)");
     }
     return out;
 }

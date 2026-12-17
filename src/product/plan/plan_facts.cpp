@@ -1549,7 +1549,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     };
     double elements = 0;
     std::uint64_t input_table_bytes = 0;
-    std::uint64_t host_table_bytes  = 0; // Qwen4's per-layer token table (the engram)
+    std::uint64_t host_table_bytes  = 0; // per-layer token lookup tables
     std::uint64_t output_bytes = 0, embedding_bytes = 0, routed = 0, mtp_routed = 0;
     ExpertRoutes expert_routes;
     // The trunk's linears' formats by role, weighted by their elements (split_linears_by_format).
@@ -1564,7 +1564,12 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     std::uint64_t head_rows = 0;
     for (const auto& t : head.tensors) {
         tensor_bytes += t.bytes;
-        if (starts_with(t.name, "per_layer_token_embd.") && g.model_type == "qwen4_moe_text") {
+        // Gemma's loader maps text/ple_table and gathers one row per token. Its
+        // per_layer_model_proj remains a device linear. Qwen4 also maps the scale.
+        const bool gemma_table = g.model_type == "gemma4_text" && g.ple_width > 0 &&
+                                 t.name == "per_layer_token_embd.weight";
+        if (gemma_table ||
+            (g.model_type == "qwen4_moe_text" && starts_with(t.name, "per_layer_token_embd."))) {
             host_table_bytes += t.bytes;
             elements += static_cast<double>(t.elements());
             continue; // a table, not a layer's weights
@@ -2057,7 +2062,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     // step gathers one row of it).
     std::vector<std::uint8_t> table(dir.objects.size(), 0); // bit 0: input table, bit 1: head
     for (const auto& [name, binding] : dir.bindings) {
-        // bit 2: Qwen4's engram table (PlanModelFacts::host_table_bytes).
+        // bit 2: the per-layer token table (PlanModelFacts::host_table_bytes).
         const std::uint8_t bit = name == "text/token_embedding" ? 1
                                  : name == "text/output_head"   ? 2
                                  : name == "text/ple_table"     ? 4

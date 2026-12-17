@@ -1535,6 +1535,21 @@ void test_dry_run_forced_host_table() {
     o.host_table = HostTablePlacement::Auto;
     check(rt::dry_run_plan(facts, device, o).host_table_placement == "host",
           "auto places the table on the host when the Device is short");
+    // Gemma's loader always maps the per-layer token table. It has no disk staging path.
+    facts.model_type = "gemma4_text";
+    for (const auto mode : {HostTablePlacement::Auto, HostTablePlacement::Disk,
+                            HostTablePlacement::Device, HostTablePlacement::Host}) {
+        o.host_table = mode;
+        check(rt::dry_run_plan(facts, device, o).host_table_placement == "host",
+              "Gemma uses a mapped table in every placement mode");
+    }
+    o.host_table          = HostTablePlacement::Auto;
+    device.host_pin_limit = facts.host_table_bytes - 1;
+    const auto short_ram  = rt::dry_run_plan(facts, device, o);
+    check(short_ram.host_ram_short && !short_ram.fits &&
+              short_ram.refused_code == "host_ram_short" &&
+              short_ram.reason.find("--host-table disk") == std::string::npos,
+          "Gemma cannot fall back to disk when pinned RAM is short");
 }
 
 // A host that cannot pin the table now (#1373): Auto reads it from the disk (a few MiB of staged

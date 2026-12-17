@@ -44,6 +44,8 @@ struct GgufTensorTable {
     std::optional<std::uint64_t> routed_expert_bytes;
     std::optional<std::uint64_t> mtp_routed_expert_bytes;
     std::optional<std::uint64_t> token_table_bytes;
+    // Per-layer lookup bytes from this whole file, including an explicit zero.
+    std::optional<std::uint64_t> host_table_bytes;
     // Its linears by their tensors' formats (plan_facts split_linears_by_format); empty: none named.
     // Another row's are not this one's: a row without its own keeps the label's.
     std::vector<runtime::PlanLinear> linears;

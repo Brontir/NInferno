@@ -595,6 +595,36 @@ int gemma4() {
                      {"gemma4.attention.sliding_window", 1024},
                      {"gemma4.attention.sliding_window_pattern", pattern}};
     failures += gemma4_facts(pr::plan_facts_of_gguf_metadata(md, 1), "gemma4 gguf");
+    // The per-layer lookup is mapped by load_target. Its projection stays on the device.
+    {
+        GgufFile ple;
+        ple.metadata = md;
+        ple.tensors.push_back(tensor("per_layer_token_embd.weight", {15360, 262144},
+                                     ninferno::convert::ggml::Q5_K, 800));
+        ple.tensors.push_back(tensor("per_layer_model_proj.weight", {5376, 15360},
+                                     ninferno::convert::ggml::BF16, 200));
+        failures += same(pr::plan_facts_of_gguf(ple, 9999).model.host_table_bytes, 0,
+                         "Gemma without per-layer inputs");
+        ple.metadata["gemma4.embedding_length_per_layer_input"] = 256;
+        const auto facts                                        = pr::plan_facts_of_gguf(ple, 9999);
+        failures += same(facts.model.weight_bytes, 1000, "Gemma table remains in stored bytes");
+        failures += same(facts.model.host_table_bytes, 800, "Gemma mapped lookup bytes");
+        failures += check(pr::quant_option_of(facts, "Q4_K_M").weight_bytes == 200,
+                          "Gemma decode reads the per-layer projection");
+        failures += check(facts.shape.layer_formats == std::vector<std::string>{"bf16"},
+                          "Gemma lookup format is separate from the linears");
+        ple.tensors[0].bytes = 600;
+        pr::QuantRow row;
+        row.listing.format = "gguf";
+        row.listing.table  = pr::gguf_tensor_table(pr::plan_facts_of_gguf(ple, 9999));
+        row.weight_bytes   = 800;
+        row.basis          = rt::WeightBasis::GgufTensors;
+        failures += same(pr::row_facts(facts, row).model.host_table_bytes, 600,
+                         "Gemma quantization uses its own table");
+        ple.metadata["split.count"] = 2;
+        failures += same(pr::plan_facts_of_gguf(ple, 9999).model.host_table_bytes, 0,
+                         "Gemma split part cannot establish the complete table");
+    }
     // Gemma 4's MXFP4 experts (#616 step 7): the GGUF decoder maps them onto NVFP4 only where
     // their block exponents fit E4M3 (the weights' bytes), the recipe re-quantizes them otherwise:
     // the policy the plan cannot read off the header is unknown, not MXFP4's AllowA8.
