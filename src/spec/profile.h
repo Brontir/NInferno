@@ -212,6 +212,14 @@ struct Profile {
     // every other source) or "none" (set_unpriced_load: nothing to price it from); "" where unsaid.
     // Not written to a profile file.
     std::string load_basis;
+    // The PCI product id of the board the measurements' seconds were taken on (a registry pair's
+    // lab_board; 0: this card's own tune, or unknown). Not written to a profile file.
+    std::uint32_t lab_board = 0;
+    // The bytes and parameters one plain token of the measured weights reads (their round facts'
+    // dense part and a token's routed experts; 0: unknown, as the served weights'). A registry
+    // sibling's profile was measured on other weights than those served. Not written.
+    double lab_pass_bytes  = 0;
+    double lab_pass_params = 0;
     // What the requests decoded together do to a round's price (#303), by configuration label and
     // number of streams: R_1(k) / R_C(k), the one-stream round's price over the joint verify's
     // (spec::load_gain at a gain of 1), for the depths 1..k of each choice, served, portable and
@@ -227,6 +235,19 @@ struct Profile {
     // depths is read: a depth the profile did not measure is priced from a deeper one it did
     // (priced_gain, #1486). Not written to a profile file; empty where nobody priced it.
     std::map<std::string, double> round_price_one;
+    // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
+    // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
+    // #1570): its misses there were priced 8-35 % over what the cards measured (a deep verify's
+    // share of the misses at two requests, the step's growth at eight), every error towards the
+    // deeper verify. Not written to a profile file.
+    double load_min_gain = 1.0;
+    // The deepest a load bound may run at each count (empty: any): where the expert offload priced
+    // the profile, the bounds it had without the offload (price_expert_offload). The misses add to
+    // a deeper verify's round more than to a shallower one's, so no count drafts deeper with them;
+    // without the cap a section's choice alone (the others turned plain) picked its own depth
+    // (RTX 3090, Qwen4 Q4_K_M 4 GiB: 2:3 against 2:2 without offload, 5-7 % under it at C2-C8).
+    // Not written to a profile file.
+    std::vector<LoadBound> load_cap;
     // What the requests decoded together do to a plain decode step's price (#777), by number of
     // streams: the step of C streams over one stream's (spec::plain_step_cost, with the launches
     // of a plain step where joint_scale counts them), at C = 2..kPricedStreams, priced with
@@ -257,6 +278,20 @@ struct SelectOptions {
     // The draft head rows the target's artifact reads by mode (spec/proposal_rows.h), round cost's
     // on the card it runs on (round_cost_estimate); absent: the lab artifact's (the pair's own).
     std::optional<ProposalRows> proposal_rows;
+    // By configuration label: its gain's mean scale over the served stream counts (1 to 8: R_1 /
+    // R_C priced with the expert offload's misses, 1 at one request), which a candidate's speed
+    // is weighed at (price_expert_offload, #1570). Under offload a depth's gain can rise with the
+    // requests (the misses of C requests overlap): judged at one request alone, a profile turned
+    // plain whose depth wins at every C past 1, and plain at one request kept every C plain.
+    // A choice's speed stays its one-request one. Empty: one request.
+    std::map<std::string, double> load_mean;
+    // A default runs every section it covers, and one that loses to plain decode on any of them
+    // is no candidate: here, a section may run at this fraction of plain decode's speed. 1 from
+    // measurements; under the expert offload's price (an estimate of every round's misses) 0.90,
+    // the price's own margin (Profile::load_min_gain 1.10): on the RTX 3090 at a 6 GiB cache the
+    // priced prose section (gain 1.21 measured without misses) vetoed mtp:2 for every answer,
+    // which runs one request 22 % slower than master's mtp:2 (#1570).
+    double section_floor = 1.0;
 };
 
 // Fills overall, non_thinking and thinking, and every drafter's status (drafters are
@@ -300,6 +335,12 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // nullopt when the configuration is not measured on one of them, or none is.
 [[nodiscard]] std::optional<double> measured_gain(const Profile& profile, const SpecConfig& config,
                                                   std::optional<bool> thinking);
+
+// `config` as the overall default over every section it was measured on, as select fills a choice
+// (speed, plain speed, tokens a round, acceptance, watchdog floor) at one request; nullopt when a
+// section plain decode measured lacks it. The drafter is left empty.
+[[nodiscard]] std::optional<Choice> measured_choice(const Profile& profile,
+                                                    const SpecConfig& config);
 
 // measured_gain where the profile measured `config`, else, for a depth it did not measure (the
 // tune skips depth 1 on most pairs: 3 of 61 MTP pairs measured mtp:1, #1486), the gain derived

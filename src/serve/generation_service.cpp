@@ -5,7 +5,10 @@
 #include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
+#include "core/device_class.h"
 #include "spec/gpu_identity.h"
+#include "spec/offload_price.h"
+#include "spec/pairs.h"
 #include "serve/request_validation.h"
 #include "serve/translate.h"
 
@@ -17,6 +20,7 @@
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -473,6 +477,114 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     return engine_options;
 }
 
+void GenerationService::price_offload(product::SpeculationSubject& subject) {
+    if (options_.expert_offload == ninferno::ExpertOffload::Off || !subject.resolved ||
+        !subject.resolved->found() || !subject.resolved->facts) {
+        return;
+    }
+    const spec::RoundFacts& facts = *subject.resolved->facts;
+    // The routed experts the cache splits its slots over: the target's and its drafters' (Qwen4's
+    // MTP layer is offloaded with the trunk's).
+    double routed = facts.target.expert_bytes;
+    for (const auto& [mode, drafter] : facts.drafters) { routed += drafter.pass.expert_bytes; }
+    if (routed <= 0) { return; }
+    std::uint32_t mib = options_.expert_cache_mib;
+    if (options_.expert_offload == ninferno::ExpertOffload::Auto) {
+        try {
+            ninferno::EngineOptions sized = engine_options_of(options_);
+            // Sized as the start sizes it: with the speculation the profile serves (its drafter's
+            // weights and its verify widths' workspace take device memory from the cache). The
+            // price may move the depth within that drafter, which moves the workspace only.
+            if (options_.speculation_from_profile) {
+                if (const auto served = product::served_speculation(
+                        subject, options_.enable_thinking.value_or(true),
+                        options_.per_request_speculation)) {
+                    sized.speculative =
+                        product::with_given_settings(served->engine, options_.speculative);
+                }
+            }
+            sized.host_table = product::plan_host_table(sized);
+            mib              = product::plan_expert_cache(sized);
+        } catch (const std::exception&) {
+            return; // the start sizes it and says why; the profile stays unpriced
+        }
+    }
+    const int device = ninferno::resolve_device(options_.device);
+    spec::OffloadPrice price;
+    price.cache_fraction = std::min(1.0, double(std::uint64_t{mib} << 20) / routed);
+    // The link's rate from its facts (generation and width), never a timing on this machine: the
+    // staging copy reads idle Gen4 x16 hosts at 21-23 GB/s against 23.6 priced, Gen3 x16 at
+    // 12.3-13.1 against 11.8 (DECISIONS 121).
+    price.link_bytes_per_s = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
+    spec::Profile& profile = subject.resolved->profile;
+    const auto choices     = [&] {
+        return profile.overall.config.label() + ", thinking " + profile.thinking.config.label() +
+               ", answer " + profile.non_thinking.config.label();
+    };
+    // The overall gain of every measured depth, before and after the price: what the line shows.
+    const auto gains = [&] {
+        std::set<std::string> labels;
+        for (const auto& m : profile.measurements) {
+            if (m.config.enabled()) { labels.insert(m.config.label()); }
+        }
+        std::string out;
+        for (const auto& label : labels) {
+            const auto g =
+                spec::measured_gain(profile, spec::SpecConfig::parse(label), std::nullopt);
+            if (!g) { continue; }
+            char one[96];
+            std::snprintf(one, sizeof one, "%s%s %.2f", out.empty() ? "" : ", ", label.c_str(), *g);
+            out += one;
+        }
+        return out;
+    };
+    const std::string before       = choices();
+    const std::string gains_before = gains();
+    spec::SelectOptions select_options;
+    select_options.portable_within = 0;
+    select_options.served          = subject.support;
+    if (!spec::price_expert_offload(profile, facts,
+                                    spec::card_rates(spec::gpu_identity(device).key), price,
+                                    select_options)) {
+        return;
+    }
+    // A table derived from the facts is derived again for the new choices (as subject_of_mode).
+    if (profile.load_basis == "facts") { profile.load = spec::facts_load(profile); }
+    std::string bounds;
+    for (const auto& b : profile.load) {
+        bounds +=
+            (bounds.empty() ? "" : ",") + std::to_string(b.lanes) + ":" + std::to_string(b.depth);
+    }
+    char note[2048];
+    std::snprintf(
+        note, sizeof note,
+        "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts, "
+        "%.0f %% of a plain call's experts missed): %s -> %s; load bounds %s; gains %s -> %s",
+        price.link_bytes_per_s / 1e9, 100 * price.cache_fraction,
+        100 * spec::offload_miss_share(price.cache_fraction,
+                                       double(facts.target.experts_used) /
+                                           std::max(1.0, double(facts.target.experts))),
+        before.c_str(), choices().c_str(), bounds.empty() ? "none" : bounds.c_str(),
+        gains_before.c_str(), gains().c_str());
+    subject.resolved->notes.push_back(note);
+    std::fprintf(stderr, "speculation | %s\n", note);
+    // The joint verify's priced gains a step (one-request gain times R_1 / R_C) at each stream
+    // count: what the load bounds were chosen from, beside the measured C-stream rates.
+    std::string joint;
+    for (const auto& [label, by_streams] : profile.joint_scale) {
+        const auto one = profile.round_price_one.find(label);
+        const auto g   = spec::measured_gain(profile, spec::SpecConfig::parse(label), std::nullopt);
+        if (one == profile.round_price_one.end() || !g) { continue; }
+        joint += (joint.empty() ? "" : "; ") + label + " 1:" + std::to_string(*g).substr(0, 4);
+        for (const auto& [streams, scale] : by_streams) {
+            joint += " " + std::to_string(streams) + ":" + std::to_string(*g * scale).substr(0, 4);
+        }
+    }
+    if (!joint.empty()) {
+        std::fprintf(stderr, "speculation | expert offload: joint gains %s\n", joint.c_str());
+    }
+}
+
 const product::SpeculationSubject& GenerationService::speculation_subject() {
     if (!speculation_subject_) {
         // The start's streams decide where a class's measured profile replaces a preliminary
@@ -484,6 +596,7 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         if (options_.speculation_mode) {
             subject = product::subject_of_mode(std::move(subject), *options_.speculation_mode);
         }
+        price_offload(subject);
         speculation_subject_ = std::move(subject);
     }
     return *speculation_subject_;

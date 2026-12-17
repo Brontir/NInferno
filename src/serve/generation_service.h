@@ -365,6 +365,9 @@ private:
     // ServeOptions::speculation_mode), resolved once: every served function reads it.
     std::optional<product::SpeculationSubject> speculation_subject_;
     const product::SpeculationSubject& speculation_subject();
+    // --expert-offload (#1570): the subject's profile priced with each round's missed experts
+    // copied over this board's PCIe link (spec::price_expert_offload), and selected again.
+    void price_offload(product::SpeculationSubject& subject);
     std::string speculation_plain_reason_;
     std::vector<std::string> speculation_absent_notes_;
     StartupSpeculation startup_speculation_;

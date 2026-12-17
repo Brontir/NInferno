@@ -314,6 +314,44 @@ bool substituted_foreign_class() noexcept {
     }
 }
 
+PcieLink query_pcie_link(int device) {
+    PcieLink out;
+    using Init     = int (*)();
+    using ByBusId  = int (*)(const char*, void**);
+    using GetUint  = int (*)(void*, unsigned*);
+    using Shutdown = int (*)();
+    void* nvml     = sys::load_library("libnvidia-ml.so.1", "nvml.dll");
+    if (nvml == nullptr) { return out; }
+    const auto init = reinterpret_cast<Init>(sys::symbol(nvml, "nvmlInit_v2"));
+    const auto by_bus =
+        reinterpret_cast<ByBusId>(sys::symbol(nvml, "nvmlDeviceGetHandleByPciBusId_v2"));
+    const auto gen =
+        reinterpret_cast<GetUint>(sys::symbol(nvml, "nvmlDeviceGetMaxPcieLinkGeneration"));
+    const auto width =
+        reinterpret_cast<GetUint>(sys::symbol(nvml, "nvmlDeviceGetMaxPcieLinkWidth"));
+    const auto shutdown = reinterpret_cast<Shutdown>(sys::symbol(nvml, "nvmlShutdown"));
+    char bus_id[32]     = {};
+    if (init && by_bus && gen && width && shutdown && init() == 0) {
+        void* handle = nullptr;
+        unsigned g = 0, w = 0;
+        if (cudaDeviceGetPCIBusId(bus_id, sizeof(bus_id), device) == cudaSuccess &&
+            by_bus(bus_id, &handle) == 0 && gen(handle, &g) == 0 && width(handle, &w) == 0) {
+            out.generation = g;
+            out.width      = w;
+        }
+        shutdown();
+    }
+    sys::free_library(nvml);
+    return out;
+}
+
+double pcie_copy_bytes_per_s(PcieLink link) noexcept {
+    // GB/s a lane after encoding: Gen1-2 8b/10b, Gen3 on 128b/130b, Gen6 counted as Gen5 x2.
+    constexpr double kLane[] = {0, 0.25e9, 0.5e9, 0.985e9, 1.969e9, 3.938e9, 7.877e9};
+    if (link.generation == 0 || link.width == 0) { return 0; }
+    const unsigned g = link.generation < 7 ? link.generation : 6;
+    return 0.75 * kLane[g] * link.width;
+}
 
 DeviceIdentity query_device_identity(int device) {
     char bus_id[32] = {};
