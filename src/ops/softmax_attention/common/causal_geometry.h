@@ -17,10 +17,11 @@ struct CausalGeometry : AttentionHeadMapping<QueryHeads, KVHeads> {
 // supported predicate, the dispatch and the pairs' table below all expand from it, so they cannot
 // disagree (the list stays defined for them: public on purpose). The kernels read everything from
 // G; a new pair is one line here (and its oracle, workspace and launch tests).
-#define NINFERNO_CAUSAL_GEOMETRIES(X) \
-    X(24, 4)                          \
-    X(16, 2)                          \
-    X(8, 2)                           \
+#define NINFERNO_CAUSAL_GEOMETRIES(X)                                                              \
+    X(24, 4)                                                                                       \
+    X(24, 2)                                                                                       \
+    X(16, 2)                                                                                       \
+    X(8, 2)                                                                                        \
     X(16, 4)
 
 struct CausalHeadPair {

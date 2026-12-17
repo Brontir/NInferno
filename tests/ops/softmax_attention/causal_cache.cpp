@@ -174,10 +174,8 @@ struct Geometry {
 // Every geometry the op admits (require_causal_geometry): Qwen3.5/3.6 27B, 35B-A3B, and the
 // small Qwen3.5 0.8B/2B (8/2) and 4B/9B (16/4). The indexed cases below pin the first two.
 constexpr Geometry kGeometries[] = {
-    {"d256-h24-kv4", 24, 4},
-    {"d256-h16-kv2", 16, 2},
-    {"d256-h8-kv2", 8, 2},
-    {"d256-h16-kv4", 16, 4},
+    {"d256-h24-kv4", 24, 4}, {"d256-h24-kv2", 24, 2}, // Qwen3.8-Flash-Next (QSA's dense context)
+    {"d256-h16-kv2", 16, 2}, {"d256-h8-kv2", 8, 2},   {"d256-h16-kv4", 16, 4},
 };
 
 ops::AttentionHeadGeometry op_geometry(const Geometry& geometry) {
