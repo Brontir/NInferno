@@ -4171,9 +4171,7 @@
           "revision": "e7c80408f651"
         },
         {
-          "applies_to": [
-            "unsloth/Qwen3.8-27B-GGUF"
-          ],
+          "applies_to": [],
           "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
           "quant": "UD-IQ2_XXS",
           "default": {
@@ -4248,9 +4246,7 @@
           "revision": "67392dccc11a"
         },
         {
-          "applies_to": [
-            "unsloth/Qwen3.8-27B-GGUF"
-          ],
+          "applies_to": [],
           "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
           "quant": "UD-IQ2_XXS",
           "default": {
@@ -4330,9 +4326,7 @@
           "revision": "e7844261db44"
         },
         {
-          "applies_to": [
-            "unsloth/Qwen3.8-27B-GGUF"
-          ],
+          "applies_to": [],
           "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
           "quant": "UD-IQ2_XXS",
           "default": {
@@ -4407,9 +4401,7 @@
           "revision": "4b906bb78458"
         },
         {
-          "applies_to": [
-            "unsloth/Qwen3.8-27B-GGUF"
-          ],
+          "applies_to": [],
           "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
           "quant": "UD-IQ2_XXS",
           "default": {
@@ -4484,9 +4476,7 @@
           "revision": "15f97614e07b"
         },
         {
-          "applies_to": [
-            "unsloth/Qwen3.8-27B-GGUF"
-          ],
+          "applies_to": [],
           "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
           "quant": "UD-IQ2_XXS",
           "default": {
@@ -4561,9 +4551,7 @@
           "revision": "7c2014331fbd"
         },
         {
-          "applies_to": [
-            "unsloth/Qwen3.8-27B-GGUF"
-          ],
+          "applies_to": [],
           "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
           "quant": "UD-IQ2_XXS",
           "default": {
@@ -4643,9 +4631,7 @@
           "revision": "4ae77029a839"
         },
         {
-          "applies_to": [
-            "unsloth/Qwen3.8-27B-GGUF"
-          ],
+          "applies_to": [],
           "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
           "quant": "UD-IQ2_XXS",
           "default": {
@@ -4725,9 +4711,7 @@
           "revision": "bc7d0f7e4500"
         },
         {
-          "applies_to": [
-            "unsloth/Qwen3.8-27B-GGUF"
-          ],
+          "applies_to": [],
           "measured_repo": "unsloth/Qwen3.8-27B-GGUF",
           "quant": "UD-IQ2_XXS",
           "default": {
