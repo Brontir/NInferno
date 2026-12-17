@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -91,6 +92,15 @@ void DecodeGraphDefinition::capture(cudaStream_t stream, const std::function<voi
     nvtx::ScopedRange capture_range(nvtx::Name::CudaGraphCapture, nvtx::Category::Graph);
     reset();
 
+    static const bool lab_memory = [] {
+        const char* v = std::getenv("NINFERNO_LAB_GRAPH_MEMORY");
+        return v != nullptr && *v != '\0' && *v != '0';
+    }();
+    std::size_t lab_free_before = 0, lab_total = 0;
+    if (lab_memory) {
+        (void)cudaStreamSynchronize(stream);
+        (void)cudaMemGetInfo(&lab_free_before, &lab_total);
+    }
     CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
 
     try {
@@ -110,6 +120,14 @@ void DecodeGraphDefinition::capture(cudaStream_t stream, const std::function<voi
 
     graph_        = graph;
     kernel_nodes_ = count_kernel_nodes(graph_);
+    if (lab_memory) {
+        std::size_t free_after = 0;
+        (void)cudaMemGetInfo(&free_after, &lab_total);
+        std::fprintf(stderr, "lab graph-memory | capture | kernel nodes %u | %.2f MiB\n",
+                     static_cast<unsigned>(kernel_nodes_),
+                     (static_cast<double>(lab_free_before) - static_cast<double>(free_after)) /
+                         (1024.0 * 1024.0));
+    }
 }
 
 bool DecodeGraphDefinition::ready() const noexcept { return graph_ != nullptr; }
@@ -146,9 +164,31 @@ void DecodeGraphExecutable::instantiate(const DecodeGraphDefinition& definition)
     reset();
 
     cudaGraphExec_t exec  = nullptr;
+    // Lab (NINFERNO_LAB_GRAPH_MEMORY): the Device memory an instantiation takes, per graph (#1597).
+    static const bool lab_memory = [] {
+        const char* v = std::getenv("NINFERNO_LAB_GRAPH_MEMORY");
+        return v != nullptr && *v != '\0' && *v != '0';
+    }();
+    std::size_t lab_free_before = 0, lab_total = 0;
+    if (lab_memory) {
+        (void)cudaDeviceSynchronize();
+        (void)cudaMemGetInfo(&lab_free_before, &lab_total);
+    }
     // The nodes' own priorities (an urgent launch's, pdl::launch), not the launch stream's.
     const cudaError_t err = cudaGraphInstantiateWithFlags(&exec, definition.graph_,
                                                           cudaGraphInstantiateFlagUseNodePriority);
+    if (lab_memory && err == cudaSuccess) {
+        std::size_t free_after = 0;
+        (void)cudaDeviceSynchronize();
+        (void)cudaMemGetInfo(&free_after, &lab_total);
+        std::size_t nodes = 0;
+        (void)cudaGraphGetNodes(definition.graph_, nullptr, &nodes);
+        std::fprintf(stderr,
+                     "lab graph-memory | instantiate | kernel nodes %u, nodes %zu | %.2f MiB\n",
+                     static_cast<unsigned>(definition.kernel_nodes_), nodes,
+                     (static_cast<double>(lab_free_before) - static_cast<double>(free_after)) /
+                         (1024.0 * 1024.0));
+    }
     if (err != cudaSuccess) {
         destroy_graph_exec(exec);
         // Instantiation failures are not sticky: clear the error so the context stays usable and
