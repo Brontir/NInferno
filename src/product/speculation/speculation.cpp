@@ -351,8 +351,12 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
     const spec::CardRates card = spec::card_rates(gpu);
     // The artifact's own head rows, an empty set where it has none (the full head).
     price_one(resolved, facts, why, card, &rows, "the artifact's round facts");
+    resolved.facts = facts;
     for (auto& other : resolved.other_kinds) {
         price_one(other, facts, why, card, &rows, "the artifact's round facts");
+        // A mode's own resolution replaces the primary one (subject_of_mode): it carries the
+        // facts the offload's price reads too.
+        other.facts = facts;
     }
 }
 

@@ -20,6 +20,7 @@ add_library(ninferno_spec STATIC
   load_tune.cpp
   manifest.cpp
   menu.cpp
+  offload_price.cpp
   pairs.cpp
   profile.cpp
   round_cost.cpp

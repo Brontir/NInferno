@@ -170,6 +170,37 @@ double section_weight(std::string_view family) {
     return 0.0;
 }
 
+std::optional<Choice> measured_choice(const Profile& profile, const SpecConfig& config) {
+    if (!config.enabled()) { return std::nullopt; }
+    const auto table        = aggregate(profile.measurements);
+    const std::string label = config.label();
+    double plain_cost = 0, cost = 0, weight = 0, round_cost = 0, rounds = 0, drafted = 0,
+           accepted = 0;
+    for (const auto& [key, plain] : table) {
+        if (key.first != "plain" || plain.tokens == 0) { continue; }
+        const auto it = table.find({label, key.second});
+        if (it == table.end() || it->second.tokens == 0) { return std::nullopt; }
+        const Measurement& m = it->second;
+        plain_cost += weighted_cost(plain);
+        cost += weighted_cost(m);
+        weight += section_weight(key.second);
+        if (m.rounds > 0) {
+            round_cost += section_weight(key.second) * m.seconds / double(m.rounds);
+        }
+        rounds += double(m.rounds);
+        drafted += double(m.drafted);
+        accepted += double(m.accepted);
+    }
+    if (plain_cost <= 0 || cost <= 0) { return std::nullopt; }
+    Choice out                 = plain_choice(weight / plain_cost);
+    out.config                 = config;
+    out.tok_s                  = weight / cost;
+    out.tokens_per_round       = rounds > 0 ? (accepted + rounds) / rounds : 1.0;
+    out.acceptance             = drafted > 0 ? accepted / drafted : 0.0;
+    out.floor_tokens_per_round = rounds > 0 ? round_cost / plain_cost : 0.0;
+    return out;
+}
+
 void select(Profile& profile, const SelectOptions& options) {
     const auto table = aggregate(profile.measurements);
     const auto get   = [&](const std::string& label, const std::string& family) -> const Measurement* {
@@ -182,6 +213,10 @@ void select(Profile& profile, const SelectOptions& options) {
         if (key.first == "plain") { families.insert(key.second); }
     }
     const double gain = 1.0 + options.min_gain;
+    const auto load_factor = [&](const std::string& label) {
+        const auto it = options.load_mean.find(label);
+        return it == options.load_mean.end() || it->second <= 0 ? 1.0 : it->second;
+    };
 
     // Drafters first: a mode whose drafter was rejected offers no configuration. A drafter is
     // judged on every section at once, each weighing the same (a wrong drafter loses on all of
@@ -196,6 +231,7 @@ void select(Profile& profile, const SelectOptions& options) {
             }
             double cost = 0, plain_cost = 0;
             bool complete = !families.empty();
+            const double served = load_factor(label);
             for (const auto& f : families) {
                 const auto* m = get(label, f);
                 if (m == nullptr) {
@@ -205,7 +241,7 @@ void select(Profile& profile, const SelectOptions& options) {
                 measured = true;
                 drafted += double(m->drafted);
                 accepted += double(m->accepted);
-                cost += seconds_per_token(*m);
+                cost += seconds_per_token(*m) / served;
                 plain_cost += seconds_per_token(*get("plain", f));
             }
             if (complete && cost > 0) { best = std::max(best, plain_cost / cost); }
@@ -266,21 +302,25 @@ void select(Profile& profile, const SelectOptions& options) {
             struct Candidate {
                 SpecConfig config;
                 double cost = 0, round_cost = 0, rounds = 0, drafted = 0, accepted = 0;
+                double one_cost = 0; // at one request (cost: at the served load's mean)
             };
             std::vector<Candidate> candidates;
             for (const auto& label : labels) {
                 if (label == "plain" || !usable(label) || !allowed(label)) { continue; }
                 Candidate c{.config = SpecConfig::parse(label)};
+                const double served = load_factor(label);
                 bool complete = true;
                 for (const auto& f : members) {
                     const auto* m = get(label, f);
                     // A default runs every section it covers: one that loses to plain decode on
                     // any of them is not a candidate, however much it wins on the others.
-                    if (m == nullptr || m->tok_s() < get("plain", f)->tok_s()) {
+                    if (m == nullptr ||
+                        m->tok_s() * served < get("plain", f)->tok_s() * options.section_floor) {
                         complete = false;
                         break;
                     }
-                    c.cost += weighted_cost(*m);
+                    c.cost += weighted_cost(*m) / served;
+                    c.one_cost += weighted_cost(*m);
                     if (m->rounds > 0) {
                         c.round_cost += section_weight(f) * m->seconds / double(m->rounds);
                     }
@@ -312,7 +352,7 @@ void select(Profile& profile, const SelectOptions& options) {
                 }
             }
             best.config           = chosen->config;
-            best.tok_s            = weight / chosen->cost;
+            best.tok_s            = weight / chosen->one_cost;
             best.tokens_per_round = chosen->rounds > 0
                                         ? (chosen->accepted + chosen->rounds) / chosen->rounds
                                         : 1.0;

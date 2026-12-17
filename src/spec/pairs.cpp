@@ -376,7 +376,11 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
                 }
                 if (priced) {
                     by_streams[streams] = one / joint;
-                    one_price           = one;
+                    // The sections' rounds averaged, as the scale above: one round in plain
+                    // steps. (Summed, it was the sections' count of rounds: 4.7 plain steps for
+                    // a 4090 depth-1 round priced over four sections, which the expert offload's
+                    // joint price read as one round, #1570.)
+                    one_price = one / double(sections.size());
                 }
             }
             if (by_streams.empty()) {
@@ -408,7 +412,14 @@ void price_joint(Profile& p, const MeasuredPair& pair, const CardRates& lab,
 Profile selected(const MeasuredPair& pair, bool home, const SelectOptions& options,
                  const RoundCostRatios& round_costs = {},
                  const RoundCostEstimate* facts     = nullptr) {
-    Profile p = pair.tune;
+    Profile p   = pair.tune;
+    p.lab_board = pair.lab_board;
+    if (pair.round_facts && pair.round_facts->target.experts > 0) {
+        const PassFacts& t  = pair.round_facts->target;
+        const double active = double(t.experts_used) / double(t.experts);
+        p.lab_pass_bytes    = t.bytes + t.expert_bytes * active;
+        p.lab_pass_params   = t.params + t.expert_params * active;
+    }
     if (facts != nullptr && facts->known) {
         price_by_facts(p, *facts);
     } else if (round_costs.known) {
@@ -1095,11 +1106,15 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
          streams <= kPricedStreams + 1 && (depths.empty() || depths.back() > 0); ++streams) {
         std::int32_t depth = 0;
         std::vector<double> served; // the entries' gains at `depth`, ascending (empty: plain)
-        for (std::int32_t d = 1; d <= deepest; ++d) {
+        std::int32_t cap = deepest; // Profile::load_cap's bound at this count
+        for (const LoadBound& b : p.load_cap) {
+            if (b.lanes <= streams) { cap = std::min(deepest, b.depth); }
+        }
+        for (std::int32_t d = 1; d <= cap; ++d) {
             std::vector<double> gains;
             for (const LoadEntry& e : entries) {
                 const auto gain = gain_under(e, d, streams);
-                if (!gain || *gain <= 1.0) {
+                if (!gain || *gain <= std::max(1.0, p.load_min_gain)) {
                     gains.clear();
                     break;
                 }

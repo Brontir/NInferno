@@ -4392,3 +4392,80 @@ law past 8 rows passes; its open cells are the list a law must shrink.
 The choice's estimate of a narrow chunk is itself high (4675 against about 2500 tok/s measured at chunk 128); that is the prefill law's to close (#1531).
 
 The prompt's attention is left out: it grows with the prompt, not with the chunk, and costs both pools alike. No constant is added: the chunks are the ladders', the prompts and answers DECISIONS 73's, the rates the choice's.
+
+
+## 121. Under the expert offload a start prices the cache's misses into the depth and the load table (#1570, #1584, epic E1, 16-17.12, stand exam on six cards)
+
+**Question.** Under `--expert-offload`, a round first copies over PCIe the routed experts that the Device cache does not hold. The profile's depths were priced as if every expert were on the Device, so a small cache kept drafting 3 deep where shallower or plain decode pays. On an RTX 5090, Qwen4-35B-A3B UD-Q4_K_M with an 8 GiB cache served 197 / 183 / 169 / 174 tok/s at C 1 / 2 / 4 / 8; plain decode runs 187 / 217 / 221 / 201 there.
+
+**Measured.** The decode counters are split from prefill's (#1584) and read after each stream count of one server that takes C = 1, 2, 4, 8 in turn, as it serves; a fresh server per count put a deep verify's misses 15-30 % low. Data: 150 cells on six cards, Qwen4 and Gemma 4 26B-A4B, depths 0-3, cache fractions 0.21-0.45.
+- **The distinct routed experts a call reads.** Over experts_used this is g(C (1 + 0.649 (rows - 1))), with g(n) = (1 - (1 - v)^n) / v and v = min(0.99, 0.719 u^0.577), u = experts_used / experts. Routing is skewed: rows and requests share the popular experts. rms 4.1 %.
+- **The share of those a decode call misses.** This is 0.377 (1 - c)^2.883 (32 u)^0.477 C^0.336 rows^0.148. It is 1.177x that when the drafter reads routed experts of its own (Qwen4's MTP layer takes slots of the same cache; Gemma 4's assistant is dense). Misses rms 6.7 %; a deep call's misses over a plain call's rms 7.7 %. One residual is reproducible run to run: at C 2 that ratio sits 10-20 % above the law on Qwen4.
+- **The link rate.** A miss copies at the link's rate from its facts, 0.75 of its generation's lane rate times its width (`pcie_copy_bytes_per_s`): 23.6 GB/s on PCIe 4 x16, 11.8 on PCIe 3 x16. Nothing is timed on the user's machine. The staging copy's own shape (one CTA an SM) reads idle hosts at 21-23 GB/s on PCIe 4 x16 (RTX 3090, 3060, 5070 Ti, 5090) and 12.3-13.1 on PCIe 3 x16 (Quadro GV100, RTX 4070 Ti SUPER). One host is below its link: the RTX 4090's reads 12 GB/s on PCIe 4 x16, so its misses are priced about 2x too cheap (a known gap).
+- **The time model holds once its misses are right.** Fed the measured misses, the joint verify's price gives the measured gain: RTX 5090, d1 at C 2, 1.906 against 1.90. At C 2 a step is about 80 % copies, so an 18 % miss error is a 19 % gain error. That is why the rules below hold a margin at load.
+
+**Rule** (`spec::price_expert_offload`, spec/offload_price.h):
+- **Measurements.** Every measurement gains its rounds' misses in the profile's seconds: its verify's 1 + drafted rows and each drafter pass.
+- **Joint verify.** Its scale at C = 2-8 gains the misses of C requests. It uses R_1 as one round in plain steps; `price_joint` now averages R_1 over the sections it is priced on. Summed, a depth-1 round cost 4.7 plain steps on the RTX 4090, and the joint gain then grew with the requests.
+- **Depth selection.** Each depth is weighed at the mean of its gain over 1-8 requests (`SelectOptions::load_mean`), never below its one-request gain. Gemma 4 on RTX 5090 and 4090 gains 1.09-1.11 at one request and 1.3-1.4 at eight. Judged at one request, its answer sections turned plain, and since load bounds only cap, every C ran plain (-6..-30 %).
+- **Load bounds.** They keep a depth at two streams or more only at a 10 % gain (`Profile::load_min_gain`). The price errs towards the deeper verify there on every card (8-35 %).
+- **Cap.** Load bounds are never deeper than the profile's own table without the offload (`Profile::load_cap`). Uncapped, the thinking section's choice alone picked its depth once the others turned plain: RTX 3090, 2:3 against 2:2.
+- **Logging.** The server's start applies all of this with the cache it sizes and the measured link. It logs every choice moved, the load bounds and each depth's gain at one request and at every stream count.
+
+**Exam** (default start, tok/s at C 1 / 2 / 4 / 8; base = master without the price; best = the fastest fixed depth 0-3, same protocol):
+
+| Cell | Base | Best fixed depth | Law | Law vs best, % | Law vs base, % |
+|---|---|---|---|---|---|
+| RTX 5090, Qwen4 Q4_K_M, 8 GiB | 197 / 180 / 167 / 176 | 204 / 217 / 221 / 201 | 206 / 212 / 210 / 198 | +1 / -3 / -5 / -2 | +5 / +17 / +26 / +12 |
+| RTX 5090, Qwen4 Q4_K_M, 4 GiB | 105 / 90 / 83 / 90 | 114 / 110 / 102 / 98 | 114 / 112 / 102 / 95 | +0 / +2 / +0 / -2 | +9 / +24 / +22 / +6 |
+| RTX 5090, Qwen4 IQ3_XXS, 6 GiB | 266 / 257 / 268 / 265 | 275 / 303 / 329 / 324 | 281 / 292 / 322 / 310 | +2 / -3 / -2 / -4 | +6 / +14 / +20 / +17 |
+| RTX 5090, Gemma 4 Q4_K_XL, 3 GiB | 82 / 71 / 72 / 87 | 84 / 72 / 73 / 88 | 84 / 72 / 72 / 86 | -1 / -0 / -1 / -1 | +1 / +1 / -0 / -1 |
+| RTX 5090, Gemma 4 Q4_K_XL, 2 GiB | 61 / 55 / 58 / 74 | 62 / 56 / 58 / 72 | 62 / 55 / 58 / 73 | -2 / -0 / -0 / +1 | +0 / +0 / -0 / -1 |
+| RTX 4090, Qwen4 IQ3_XXS, 6 GiB | 179 / 159 / 158 / 157 | 189 / 209 / 218 / 198 | 193 / 204 / 212 / 190 | +2 / -3 / -3 / -4 | +8 / +28 / +34 / +21 |
+| RTX 4090, Qwen4 IQ3_XXS, 4 GiB | 117 / 92 / 88 / 91 | 128 / 134 / 122 / 104 | 130 / 130 / 116 / 101 | +1 / -3 / -5 / -3 | +11 / +40 / +33 / +11 |
+| RTX 4090, Gemma 4 Q4_K_XL, 3 GiB | 45 / 37 / 37 / 42 | 49 / 38 / 37 / 42 | 46 / 38 / 37 / 42 | -6 / -0 / -1 / +1 | +1 / +1 / +0 / +1 |
+| RTX 5070 Ti, Qwen4 Q4_K_M, 6 GiB | 126 / 115 / 114 / 115 | 132 / 134 / 135 / 131 | 133 / 130 / 133 / 126 | +1 / -3 / -2 / -4 | +6 / +13 / +17 / +10 |
+| RTX 5070 Ti, Qwen4 Q4_K_M, 4 GiB | 92 / 81 / 80 / 84 | 98 / 98 / 95 / 90 | 99 / 95 / 93 / 90 | +1 / -3 / -2 / -1 | +7 / +17 / +16 / +6 |
+| RTX 5070 Ti, Qwen4 IQ3_XXS, 4 GiB | 153 / 142 / 144 / 148 | 160 / 165 / 175 / 167 | 161 / 161 / 170 / 161 | +1 / -2 / -3 / -3 | +5 / +13 / +18 / +9 |
+| RTX 5070 Ti, Gemma 4 IQ3_XXS, 2 GiB | 112 / 101 / 108 / 122 | 112 / 103 / 108 / 122 | 111 / 101 / 107 / 123 | -0 / -1 / -1 / +0 | -0 / +1 / -1 / +0 |
+| RTX 5070 Ti, Gemma 4 IQ3_XXS, 4 GiB | 224 / 213 / 223 / 241 | 224 / 221 / 224 / 246 | 224 / 215 / 223 / 244 | -0 / -3 / -1 / -1 | +0 / +1 / +0 / +1 |
+| RTX 4070 Ti SUPER, Qwen4 Q4_K_M, 4 GiB | 59 / 54 / 52 / 56 | 63 / 62 / 59 / 57 | 63 / 62 / 59 / 56 | +0 / +0 / +0 / -1 | +7 / +15 / +12 / +1 |
+| RTX 4070 Ti SUPER, Qwen4 Q4_K_M, 2.5 GiB | 43 / 40 / 40 / 43 | 49 / 46 / 43 / 44 | 49 / 46 / 43 / 41 | +0 / +0 / +0 / -6 | +13 / +15 / +8 / -5 |
+| RTX 4070 Ti SUPER, Gemma 4 IQ3_XXS, 2 GiB | 71 / 64 / 68 / 80 | - | 71 / 64 / 68 / 79 | - | -0 / +0 / -0 / -1 |
+| RTX 3090, Qwen4 Q4_K_M, 4 GiB | 86 / 80 / 72 / 73 | 89 / 94 / 91 / 82 | 88 / 80 / 75 / 76 | -1 / -15 / -18 / -8 | +2 / -0 / +4 / +3 |
+| RTX 3090, Qwen4 IQ3_XXS, 4 GiB | 139 / 137 / 136 / 131 | 146 / 153 / 161 / 155 | 139 / 138 / 135 / 130 | -5 / -10 / -16 / -16 | -0 / +1 / -1 / -0 |
+| RTX 3090, Qwen4 IQ3_XXS, 3 GiB | 115 / 110 / 104 / 102 | 122 / 125 / 124 / 117 | 116 / 108 / 107 / 102 | -5 / -13 / -14 / -13 | +0 / -1 / +3 / +0 |
+| RTX 3090, Gemma 4 Q4_K_XL, 3 GiB | 69 / 59 / 56 / 63 | 71 / 60 / 57 / 64 | 68 / 57 / 56 / 65 | -3 / -5 / -2 / +2 | -0 / -3 / +0 / +4 |
+| RTX 3060, Qwen4 Q4_K_M, 5 GiB | 71 / 68 / 72 / 72 | 75 / 77 / 84 / 85 | 72 / 71 / 74 / 70 | -3 / -8 / -12 / -18 | +2 / +4 / +2 / -4 |
+| RTX 3060, Qwen4 IQ3_XXS, 3 GiB | 82 / 81 / 87 / 89 | 83 / 89 / 97 / 97 | 81 / 82 / 87 / 92 | -2 / -8 / -11 / -6 | -1 / +1 / +0 / +3 |
+| RTX 3060, Gemma 4 IQ3_XXS, 2 GiB | 75 / 72 / 77 / 88 | - | 75 / 72 / 77 / 90 | - | +0 / -0 / -1 / +3 |
+| Quadro GV100, Qwen4 IQ3_XXS, 8 GiB | 94 / 126 / 152 / 157 | 100 / 128 / 157 / 162 | 95 / 128 / 152 / 156 | -6 / +1 / -3 / -4 | +0 / +1 / +0 / -0 |
+| Quadro GV100, Gemma 4 Q4_K_XL, 4 GiB | 53 / 42 / 39 / 52 | 53 / 48 / 42 / 49 | 53 / 42 / 39 / 52 | -0 / -12 / -5 / +7 | -0 / -1 / +1 / +0 |
+
+Law vs best: 92 cells, mean -3.3 %, worst -18 %. Law vs base: 100 cells, mean +5.9 %, worst -5 %.
+
+The served protocol is the same everywhere: one server per arm, C = 1, 2, 4, 8 in turn, short chats. Base is master c84f5f944 with no price. Law is this rule at 86c65a7ef, with the link's rate from its facts; an earlier run with a start-time read probe gave the same rows within 3 % except the RTX 4090's 4 GiB cell (C 2-4, its host's gap above). The branch head was checked against the measured patch on the RTX 5070 Ti and 2080 Ti. The cells with no best ran no fixed depths.
+
+**Open.**
+- **Ampere at C 2-8.** On the RTX 3090 and 3060 the rule keeps a depth that plain decode beats by 9-16 % (Qwen4 IQ3_XXS: 3090 -10 / -16 / -16 %, 3060 -9 / -11 / -7 % at C 2 / 4 / 8). There it equals base, never worse. What was ruled out:
+  - the profile without offload is right there: no offload, the default start is at the best depth at every C (3090, Qwen4 IQ3_XXS and Gemma 4);
+  - the miss counts are right: d2 over plain at C 2, 2.97 measured against 3.11 priced;
+  - the staging copy runs at the priced rate on the RTX 3090 (21-22 GB/s against 23.6).
+
+  - a deep call's copy is not dearer per miss on Ampere as such: nsys at C 2 (plain against mtp:2, stage_copy per call over misses per call) gives 1.00 on the RTX 3060, 1.02 on the RTX 4090, 0.97 and 1.05 on the RTX 5070 Ti and 5090, but 1.20 on the RTX 3090, one card.
+
+  - a section may run at 0.90 of plain decode under the price (`SelectOptions::section_floor`, the price's own margin), because the every-section veto cost one request 22 %. Measured with misses, the prose section's mtp:2 gain is 1.21-1.30; priced, it falls below plain, and the veto then drops mtp for the answers and the overall default. On real chats the mix still wins 1.27x at C 1. Tok/s at C 1/2/4/8, before and after the floor:
+
+    | Card, cache, requests | law before | law with the floor | master | plain |
+    |---|---|---|---|---|
+    | RTX 3090, 6 GiB, `--no-thinking` | 141.0 / 183.2 / 206.5 / 204.6 | 183.7 / 195.7 / 204.2 / 201.5 | 180.6 / 189.1 / 194.1 / 187.8 | 142.2 / 186.7 / 210.1 / 208.1 |
+    | RTX 3090, 6 GiB, thinking | 184.4 / 198.9 / 217.4 / 215.9 | 184.3 / 205.5 / 224.6 / 234.4 | 184.1 / 198.1 / 211.8 / 212.2 | 149.6 / 205.0 / 240.0 / 246.5 |
+    | RTX 3060, 3 GiB, `--no-thinking` | 66.1 / 81.8 / 90.9 / 89.1 | 82.1 / 86.1 / 90.1 / 88.4 | | 66.6 / 83.5 / 91.8 / 90.5 |
+    | RTX 3090, 3 GiB, `--no-thinking` | 104.5 / 114.4 / 113.5 / 103.9 | 104.5 / 115.6 / 114.5 / 104.8 | | 105.8 / 117.4 / 116.6 / 104.2 |
+
+    No cell loses more than 2 % to the law before the floor; with the floor the law is at or above master in every measured cell.
+  - the largest Ampere gaps are a section's acceptance, not the miss price. At a 3 GiB cache (RTX 3090 and 3060, UD-IQ3_XXS), the price moves the overall and answer sections to plain and keeps thinking at mtp:3, because the profile's thinking section accepts 0.76 at mtp:2 against 0.60 for answers. On the exam's chats the two accept alike (server log, token-weighted: thinking 63.8 %, answer 64.9 % at mtp:2). With `--no-thinking` the rule serves plain, equal to plain within 3 % on both cards, and the thinking requests lose 12-16 % at C 2-8, as master does (#1570, #1557).
+
+  What is left is the section acceptance of the profile's text against the served text, a profile question (#1557), and the RTX 3090's dearer deep-call misses (priced scale 0.88 at C 2, measured 0.78).
+- **Turing.** There is no round-cost row, so the offload is not priced and the load table is 2:0 (RTX 2080 Ti, Gemma 4: -14..-18 % at C 4-8, #1331), whatever this rule says. That stand's host link is degraded (2.7-3.8 GB/s), so it is left out of the fit.
+- **Quadro GV100.** It serves about four lanes at once, so its C 8 cells are C 4 plus a queue.
