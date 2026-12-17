@@ -584,16 +584,19 @@ void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
 }
 
 // Whether a pair choice gives way to the published profile (#1508). A preliminary choice (a
-// sibling quantization's tune, mostly on another card, or the group's prior) speaks only for the
-// drafters it measured: where the profile published for this GPU's own class (measured with this
-// model on this card's class) drafts with a drafter the pair measured nothing of (the RTX 5070 Ti
-// sibling of the Qwen3.8-27B GGUF tuned MTP alone, its DFlash2 untested), that profile is
-// served, and the pair's own kinds stay weighed beside it (resolve_other_kinds). `repo` and
-// `quant`: the hub repository and quantization served (a profile of other weights never
-// replaces a pair, own_class_published). At one stream
-// only (GpuKey::streams): under load the pair's load-bounded drafter stands. A pair that measured
-// the same drafter keeps its place; the target's own pair (PairStep::Own, these very weights)
-// always does.
+// sibling quantization's tune, mostly on another card, or the group's prior) is an estimate for
+// these weights on this card: the profile published for this GPU's own class on these very weights
+// (own_class_published: this repository's quantization, measured on a card of this class) is the
+// measurement, and is served; the pair's own kinds stay weighed beside it (resolve_other_kinds).
+// It also replaced only a pair that never measured the profile's drafter, and the estimate lost
+// to the measurement where both drafted with MTP (#1512: Qwen3.8-27B UD-Q4_K_S on an RTX 3090,
+// a sibling's mtp:5 at -7 % against the class's mtp:3 at one request; gemma-4-31B UD-IQ3_XXS on
+// an RTX 5070 Ti, a sibling's mtp:5 at -16 % at one request). At one stream only
+// (GpuKey::streams, the default --max-concurrency 1): under load the pair's load-bounded drafter
+// stands, which the measurement keeps (Qwen3.8-27B UD-Q4_K_XL on an RTX 5090: the class's
+// dflash2:7 +7 % at C1, -8 / -14 % at C4 / C8 against the pair's mtp:3). `repo` and `quant`: the
+// hub repository and quantization served (a profile of other weights never replaces a pair). The
+// target's own pair (PairStep::Own, these very weights) always keeps its place.
 // Returns that profile (an element of `profiles`), the one then served: selecting again over the
 // whole chain could take another (a level-1 profile of an earlier key before this one), nullptr
 // when the pair keeps its place.
@@ -602,19 +605,7 @@ const Json* gives_way(const PairChoice& choice, const Json& profiles, const GpuK
                       std::string_view repo, const std::vector<std::string>& available,
                       std::string_view quant, bool fit_fallback = false) {
     if (choice.step == PairStep::Own || gpu.streams > 1) { return nullptr; }
-    const auto* published =
-        own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
-    if (published == nullptr) { return nullptr; }
-    std::set<Mode> measured = drafting_modes(choice.profile);
-    for (const auto& m : choice.profile.measurements) {
-        if (m.config.enabled()) { measured.insert(m.config.mode); }
-    }
-    try {
-        for (const Mode mode : drafting_modes(profile_from_published(*published))) {
-            if (!measured.contains(mode)) { return published; }
-        }
-    } catch (const std::exception&) {}
-    return nullptr;
+    return own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
 }
 
 // The kinds `manifest` carries that `out.profile` does not draft with, each resolved alone into
