@@ -206,8 +206,10 @@ def tiled(values, dim, head_dim):
     return np.ascontiguousarray(np.swapaxes(out, dim, dim + 1)).reshape(shape)
 
 
-def build_gguf(c: Checkpoint, root: Path) -> Path:
-    """The checkpoint as llama.cpp's qwen4exp converter writes it."""
+def build_gguf(c: Checkpoint, root: Path, apart: bool = False) -> Path:
+    """The checkpoint as llama.cpp's qwen4exp converter writes it. `apart`: every mixer's down and
+    inject halves in two encodings (BF16 / F32), as unsloth ships Qwen3.8-Flash-Next's (Q8_0 /
+    F32)."""
     root.mkdir(parents=True)
     path = root / "qwen4.gguf"
     g = G(path, "qwen4exp", np.random.default_rng(3))
@@ -248,7 +250,10 @@ def build_gguf(c: Checkpoint, root: Path) -> Path:
             x = p + hf
             norm(s + site + "_norm.weight", x + "hc_norm.weight")
             down, inject = v[x + "input_mix_weight_down.weight"], v[x + "block_inject_weight.weight"]
-            if merged:
+            if apart:
+                g.bf16(s + site + "_down.weight", down)
+                g.f32(s + site + "_inject.weight", inject.astype(np.float32))
+            elif merged:
                 g.bf16(s + site + "_down_inject.weight", np.concatenate([down, inject]))
             else:
                 g.bf16(s + site + "_down.weight", down)
@@ -372,6 +377,18 @@ def main() -> int:
                           ("linear_output_gate", "sigmoid")):
             if config.get(key) != want:
                 errors.append(f"config {key}: {config.get(key)} != {want}")
+        # --components=text drops the MTP block and its compress ratio with it (#1590, review).
+        trunk_out = Path(tmp) / "qwen4-text.ninferno"
+        run = subprocess.run([str(native), f"--model={root}", f"--out={trunk_out}", "--components=text",
+                              "--recipe=qwen4_published"],
+                             cwd=repository, capture_output=True, text=True)
+        if run.returncode:
+            errors.append("text-only conversion failed\n" + run.stderr[-3000:])
+        else:
+            tconfig = directory(trunk_out)[0]["components"]["text"]["config"]
+            if tconfig.get("compress_ratios") != [0, 0, 0, RATIO] or "mtp_num_hidden_layers" in tconfig:
+                errors.append(f"text-only: compress_ratios {tconfig.get('compress_ratios')}, "
+                              f"mtp_num_hidden_layers {tconfig.get('mtp_num_hidden_layers')}")
         names = set(value["bindings"])
         for name in ("text/token_embedding", "text/output_head", "text/hc_head/down", "text/ple_table",
                      "text/layers/1/ple/convolution", "text/layers/3/indexer/query",
@@ -476,6 +493,32 @@ def main() -> int:
                 if gap > limit:
                     errors.append(f"GGUF twin {name}: off by {gap} ({oformats} vs {tformats})")
             print(f"GGUF twin: {compared} of {len(gnames)} parameters compared by value")
+
+        # The halves in two encodings (#1590): each kept as stored, down the low-rank rows alone and
+        # the inject rows FP32 beside it.
+        apart_file = build_gguf(c, Path(tmp) / "gguf-apart", apart=True)
+        apart = Path(tmp) / "qwen4-apart.ninferno"
+        run = subprocess.run([str(native), f"--model={apart_file}", f"--out={apart}", "--components=text,mtp"],
+                             cwd=repository, capture_output=True, text=True)
+        if run.returncode:
+            errors.append("apart GGUF conversion failed\n" + run.stderr[-3000:])
+        else:
+            av, aobjects, adata, aoffset = directory(apart)
+            anames = set(av["bindings"])
+            merged_left = sorted(n for n in anames if n.endswith("/down_inject"))
+            if merged_left:
+                errors.append(f"apart GGUF: merged projections left {merged_left[:4]}")
+            a = t + "layers.3.attn_hyper_connection."
+            for name, want, fmt in (("text/layers/3/hc_attention/down", v[a + "input_mix_weight_down.weight"], "bf16"),
+                                    ("text/layers/3/hc_attention/inject", v[a + "block_inject_weight.weight"], "fp32")):
+                got, formats = values_of(av, aobjects, adata, aoffset, name)
+                want = np.asarray(want, np.float32).reshape(-1)
+                if formats != [fmt]:
+                    errors.append(f"apart GGUF {name}: stored as {formats}, not {fmt}")
+                if got.shape != want.shape or float(np.abs(got - want).max()) > 0.0:
+                    errors.append(f"apart GGUF {name}: values differ from the checkpoint's")
+            if "mtp/layers/0/hc_ffn/inject" not in anames:
+                errors.append("apart GGUF: the MTP block's inject rows not kept apart")
 
         # The consumer recipes: the default for the checkpoint (qwen4_q4: the rest Q6), qwen4_q4_q8
         # and qwen4_nvfp4 (the rest Q8).

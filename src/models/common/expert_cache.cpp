@@ -117,14 +117,20 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // after another on the stream.
     std::size_t largest = 0;
     int widest          = 0;
+    bool any_remote     = false;
     for (const auto& l : layers_) {
-        largest = std::max(largest, l.slot);
-        widest  = std::max(widest, l.experts);
+        largest    = std::max(largest, l.slot);
+        widest     = std::max(widest, l.experts);
+        any_remote = any_remote || l.remote;
     }
     // Staging slots (kExpertStagingSlots, at most a layer's experts: a call misses no more): a
     // decode call's misses go to cache slots, so these serve prefill, whose misses beyond them
-    // are read in place (256 against 64: prefill +2..+31 %).
-    const std::size_t staged = std::min(kExpertStagingSlots, static_cast<std::size_t>(widest));
+    // are read in place (256 against 64: prefill +2..+31 %). A file-resident layer's misses
+    // cannot be read in place: a slot for each of its experts (Qwen3.8-Flash-Next's 512; the
+    // plan, place_expert_offload, prices one whole layer's bank).
+    const std::size_t staged =
+        any_remote ? static_cast<std::size_t>(widest)
+                   : std::min(kExpertStagingSlots, static_cast<std::size_t>(widest));
     staging_                 = DeviceBuffer(staged * largest);
     stats_                   = DeviceBuffer(8 * sizeof(unsigned long long));
     stage_plan_              = DeviceBuffer(65536);

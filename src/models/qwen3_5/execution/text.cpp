@@ -1473,7 +1473,15 @@ bool TextContext::qwen4_qsa_attention(std::int32_t fidx, bool mtp, const Tensor&
                                  keys.view({dim, view.width, view.batch}), norms, view.rows, cache,
                                  query, s);
     const auto envelope = *active_causal_attention_envelope_;
-    if (envelope.max_visible_keys <= config_.qwen4->indexer.dense_context()) { return false; }
+    // Short contexts select every key: the dense causal kernels where they have this geometry (16
+    // heads); Qwen3.8-Flash-Next's 24 heads select them all and take the union-sparse kernel.
+    if (envelope.max_visible_keys <= config_.qwen4->indexer.dense_context() &&
+        ops::causal_softmax_attention_supports(
+            {dimension(config_.attention->head_dim),
+             dimension(config_.attention->num_attention_heads),
+             dimension(config_.attention->num_key_value_heads)})) {
+        return false;
+    }
     const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
     const ops::Qwen4QsaSelection selection =
         ops::qwen4_qsa_allocate_selection(work_, max_keys, view.width, view.batch);
@@ -1696,7 +1704,7 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
         ops::linear(emb, pp.key.weight, key, pp.key.policy, work_, s);
         ops::linear(emb, pp.value.weight, value, pp.value.policy, work_, s);
     }
-    const auto ws_bytes = ops::qwen4_ple_post_workspace_bytes(T);
+    const auto ws_bytes = ops::qwen4_ple_post_workspace_bytes(T, h);
     Tensor ws           = work_.alloc(DType::FP32, {static_cast<std::int32_t>((ws_bytes + 3) / 4)});
     Tensor res          = residual.view({h, dimension(config_.qwen4->hc.count), T});
     dump(residual, T, "ple_in", s);

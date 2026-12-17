@@ -18,11 +18,13 @@
 namespace ninferno::models::qwen3_5 {
 
 // One hyper-connection mixer: grouped RMSNorm gammas [streams x hidden] (FP32, the multipliers
-// as stored: 1 + w folded), the merged down/inject projection [low_rank + streams, streams x
-// hidden] (the head's: down [low_rank, streams x hidden], no inject rows), up [streams x hidden,
-// low_rank].
+// as stored: 1 + w folded), down: the merged down/inject projection [low_rank + streams, streams x
+// hidden], or the low-rank rows alone [low_rank, streams x hidden] (a head's, with no inject rows,
+// or a sublayer's whose inject rows are `inject`, FP32 [streams, streams x hidden], as
+// Qwen3.8-Flash-Next ships them beside a Q8_0 down), up [streams x hidden, low_rank].
 struct HcMixerWeights {
-    WeightId norm, down_inject, up;
+    WeightId norm, down, up;
+    std::optional<WeightId> inject;
 };
 
 struct IndexerWeights {
@@ -54,7 +56,7 @@ enum class TablePlacement : std::uint8_t { Device, MappedHost };
 struct Qwen4TextWeights {
     WeightId token_embedding, output_head;
     WeightUseId output_head_use;
-    HcMixerWeights hc_head; // its down_inject is the head's down
+    HcMixerWeights hc_head; // no inject rows
     std::optional<WeightId> ple_table, ple_table_scale;
     TablePlacement ple_table_placement = TablePlacement::Device;
     std::vector<Qwen4BlockWeights> layers;
@@ -74,10 +76,12 @@ struct Qwen4Weights {
 };
 
 // The handles of a Qwen4 artifact's parameters: `find` maps an artifact name
-// ("text/layers/3/indexer/query") to its handle and throws for a missing one. `mtp`: bind the MTP
-// component (the config's mtp_layers must be 1).
+// ("text/layers/3/indexer/query") to its handle and throws for a missing one; `has` says whether
+// the artifact holds a name (the parameters one artifact has and another not). `mtp`: bind the
+// MTP component (the config's mtp_layers must be 1).
 [[nodiscard]] Qwen4Weights
 bind_qwen4_weights(const TextConfig& config, bool mtp,
-                   const std::function<WeightId(const std::string&)>& find);
+                   const std::function<WeightId(const std::string&)>& find,
+                   const std::function<bool(const std::string&)>& has);
 
 } // namespace ninferno::models::qwen3_5

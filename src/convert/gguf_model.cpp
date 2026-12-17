@@ -1318,9 +1318,19 @@ void map_qwen4exp(Mapper& m) {
         for (const char* site : {"attn", "ffn"}) {
             const std::string h = std::string("hc_") + site;
             kept(s + h + "_norm.weight", p + h + ".norm.weight", {hc});
-            m.add(p + h + ".down_inject.weight", {low_rank + streams, hc},
-                  merged_or_pair(m, s, h + "_down_inject.weight", h + "_down.weight",
-                                 h + "_inject.weight"));
+            const auto* down   = m.find(s + h + "_down.weight");
+            const auto* inject = m.find(s + h + "_inject.weight");
+            if (m.find(s + h + "_down_inject.weight") == nullptr && down != nullptr &&
+                inject != nullptr && down->ggml_type != inject->ggml_type) {
+                // Halves of two encodings (Qwen3.8-Flash-Next: a Q8_0 down, F32 inject rows):
+                // kept apart, each as stored; the mix reads the inject rows on their own.
+                kept(s + h + "_down.weight", p + h + ".down.weight", {low_rank, hc});
+                kept(s + h + "_inject.weight", p + h + ".inject.weight", {streams, hc});
+            } else {
+                m.add(p + h + ".down_inject.weight", {low_rank + streams, hc},
+                      merged_or_pair(m, s, h + "_down_inject.weight", h + "_down.weight",
+                                     h + "_inject.weight"));
+            }
             kept(s + h + "_up.weight", p + h + ".up.weight", {hc, low_rank});
         }
         if (!linear) {

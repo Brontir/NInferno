@@ -34,10 +34,13 @@ namespace ninferno::ops {
 namespace detail::qsa {
 namespace {
 
-constexpr int kHeadDim      = 256;
-constexpr int kQueryHeads   = 16;
-constexpr int kKvHeads      = 2;
-constexpr int kGroup        = kQueryHeads / kKvHeads; // 8 query heads a KV head
+constexpr int kHeadDim = 256;
+constexpr int kKvHeads = 2;
+
+// The query heads a KV head serves: 8 (Qwen4-35B-A3B's 16 heads) or 12 (Qwen3.8-Flash-Next's 24).
+// The kernel's MMA rows are a tile's (token, head) pairs in order, row = token * Group + head, 16
+// a row group: at Group 8 a row group is two tokens' heads, at 12 the tokens straddle row groups.
+constexpr bool supported_group(int group) { return group == 8 || group == 12; }
 constexpr int kTileBlocks   = 8;
 constexpr int kTileKeys     = kTileBlocks * kPool; // 32
 constexpr int kPrefillGroup = 8;                   // rows a group when W > 16
@@ -153,11 +156,12 @@ __host__ __device__ constexpr int sparse_shared_bytes() {
            tile_stages<Codec>() * static_cast<int>(sizeof(typename Codec::Shared));
 }
 
-template <int RowGroups, int WarpsD, class Codec>
+template <int Group, int RowGroups, int WarpsD, class Codec>
 __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     qsa_sparse_kernel(const __nv_bfloat16* __restrict__ q, Codec codec, RowsView rows,
                       UnionView uni, int split_cap, Partials partials, float scale_log2,
                       const __nv_bfloat16* __restrict__ gate, __nv_bfloat16* __restrict__ direct) {
+    constexpr int kGroup = Group, kQueryHeads = Group * kKvHeads;
     constexpr int Warps = RowGroups * WarpsD, Threads = Warps * 32;
     constexpr int DCols = kHeadDim / WarpsD, PVNt = DCols / 8;
     constexpr int QKNt = kTileKeys / 8, QKKs = kHeadDim / 16, PVKs = kTileKeys / 16;
@@ -293,13 +297,15 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
     issue(range.begin);
 
     // Q while the first tile is in flight.
+    // A lane's two MMA rows (gid and gid + 8 of its row group): their token and head.
     const int rg = warp / WarpsD, wd = warp % WarpsD, d0 = wd * DCols;
-    const int tok[2]       = {2 * rg, 2 * rg + 1};
+    const int tok[2]       = {(16 * rg + gid) / kGroup, (16 * rg + gid + 8) / kGroup};
+    const int head[2]      = {(16 * rg + gid) % kGroup, (16 * rg + gid + 8) % kGroup};
     const bool tok_live[2] = {tok[0] < live, tok[1] < live};
     const __nv_bfloat16* qrow[2];
 #pragma unroll
     for (int j = 0; j < 2; ++j)
-        qrow[j] = q + ((col0 + tok[j]) * kQueryHeads + kvh * kGroup + gid) * kHeadDim;
+        qrow[j] = q + ((col0 + tok[j]) * kQueryHeads + kvh * kGroup + head[j]) * kHeadDim;
     const auto load_qa = [&](int k, unsigned (&a)[4]) {
         const int d = k * 16 + 2 * lid;
         a[0]        = tok_live[0] ? __ldg(reinterpret_cast<const unsigned*>(qrow[0] + d)) : 0U;
@@ -449,7 +455,7 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
             if (tok[h] >= group.rows) continue;
             const float inv = tok[h] < live && row_sum[h] > 0.0F ? 1.0F / row_sum[h] : 0.0F;
             const std::int64_t o =
-                ((col0 + tok[h]) * kQueryHeads + kvh * kGroup + gid) * kHeadDim + d0 + 2 * lid;
+                ((col0 + tok[h]) * kQueryHeads + kvh * kGroup + head[h]) * kHeadDim + d0 + 2 * lid;
 #pragma unroll
             for (int n = 0; n < PVNt; ++n) {
                 float y0 = acc[n][2 * h] * inv, y1 = acc[n][2 * h + 1] * inv;
@@ -465,7 +471,7 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
         if (tok[h] >= stride) continue;
         const std::int64_t pr =
             ((static_cast<std::int64_t>(z) * split_cap + split) * stride + tok[h]) * kQueryHeads +
-            kvh * kGroup + gid;
+            kvh * kGroup + head[h];
         float* out = partials.acc + pr * kHeadDim + d0 + 2 * lid;
 #pragma unroll
         for (int n = 0; n < PVNt; ++n)
@@ -483,6 +489,7 @@ __global__ void __launch_bounds__(kHeadDim)
                             const __nv_bfloat16* __restrict__ gate,
                             __nv_bfloat16* __restrict__ out) {
     const int h = blockIdx.x, i = blockIdx.y, b = blockIdx.z, d = threadIdx.x;
+    const int kQueryHeads = gridDim.x;
     const int width = rows.width, live_all = live_rows(rows, b);
     const int stride = row_tile_stride(width, rows.group), t = i / stride, li = i % stride;
     const int z = b * row_tiles(width, rows.group) + t, live = min(stride, live_all - t * stride);
@@ -546,7 +553,7 @@ int split_capacity(int max_keys, int batch, DeviceExecutionView execution) {
     return std::clamp(target, 1, std::min(kHeadDim, std::max(1, max_tiles))); // merge: <= 256
 }
 
-template <class Codec>
+template <int Group, class Codec>
 void launch_sparse(const __nv_bfloat16* qp, Codec codec, RowsView rows, UnionView uni,
                    int split_cap, Partials partials, float scale_log2, const __nv_bfloat16* gate,
                    __nv_bfloat16* direct, cudaStream_t stream) {
@@ -555,7 +562,7 @@ void launch_sparse(const __nv_bfloat16* qp, Codec codec, RowsView rows, UnionVie
     const auto launch = [&]<int RowGroups, int WarpsD>() {
         constexpr int bytes = sparse_shared_bytes<Codec>();
         static_assert(bytes <= 99 * 1024);
-        static constexpr auto kernel = qsa_sparse_kernel<RowGroups, WarpsD, Codec>;
+        static constexpr auto kernel = qsa_sparse_kernel<Group, RowGroups, WarpsD, Codec>;
         if constexpr (bytes > 48 * 1024) {
             static ::ninferno::PerDevice<bool> status;
             ::ninferno::allow_dynamic_smem(status, kernel, bytes);
@@ -563,14 +570,29 @@ void launch_sparse(const __nv_bfloat16* qp, Codec codec, RowsView rows, UnionVie
         kernel<<<grid, RowGroups * WarpsD * 32, bytes, stream>>>(
             qp, codec, rows, uni, split_cap, partials, scale_log2, gate, direct);
     };
-    if (stride <= 2)
-        launch.template operator()<1, 4>();
-    else if (stride <= 4)
-        launch.template operator()<2, 2>();
-    else if (stride <= 8)
-        launch.template operator()<4, 2>();
-    else
-        launch.template operator()<8, 1>();
+    // Row groups: the tile's stride x Group MMA rows in 16s (Group 8: 1 / 2 / 4 / 8; 12: 2 / 3 /
+    // 6 / 12, which leaves a part of the last row group empty).
+    if constexpr (Group == 8) {
+        if (stride <= 2)
+            launch.template operator()<1, 4>();
+        else if (stride <= 4)
+            launch.template operator()<2, 2>();
+        else if (stride <= 8)
+            launch.template operator()<4, 2>();
+        else
+            launch.template operator()<8, 1>();
+    } else {
+        if (stride <= 1)
+            launch.template operator()<1, 4>();
+        else if (stride <= 2)
+            launch.template operator()<2, 2>();
+        else if (stride <= 4)
+            launch.template operator()<3, 2>();
+        else if (stride <= 8)
+            launch.template operator()<6, 1>();
+        else
+            launch.template operator()<12, 1>();
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -579,12 +601,14 @@ void launch_sparse(const __nv_bfloat16* qp, Codec codec, RowsView rows, UnionVie
 
 namespace detail::qsa {
 
-void sparse_attention_cached(const __nv_bfloat16* q, RowsView r, const std::uint32_t* row_blocks,
-                             int words, std::int32_t* union_count, std::int32_t max_keys,
-                             const PagedKVBatchLayerView& cache, WorkspaceArena& workspace,
-                             const __nv_bfloat16* gate, __nv_bfloat16* out,
-                             DeviceExecutionView execution) {
-    const int width = r.width, batch = r.batch;
+void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
+                             const std::uint32_t* row_blocks, int words, std::int32_t* union_count,
+                             std::int32_t max_keys, const PagedKVBatchLayerView& cache,
+                             WorkspaceArena& workspace, const __nv_bfloat16* gate,
+                             __nv_bfloat16* out, DeviceExecutionView execution) {
+    const int width = r.width, batch = r.batch, kQueryHeads = heads;
+    if (heads % kKvHeads != 0 || !supported_group(heads / kKvHeads))
+        throw std::invalid_argument("qwen4 QSA attention: 16 or 24 query heads");
     // Prefill (W > 16) in groups of 8 rows. Measured on the RTX 4070 Ti, INT8 KV, a 2048-row chunk
     // at 24K keys, rows' indexer queries a shared base plus noise of spread 1.0 / 0.3 / 0.1 (union
     // of 16 rows ~ independent .. correlated): groups of 16 rows 12.2 / 6.2 / 3.7 ms, 8 rows 10.8
@@ -606,6 +630,14 @@ void sparse_attention_cached(const __nv_bfloat16* q, RowsView r, const std::uint
     const float scale_log2    = 0.0625F * kLog2E;
     const int stride          = cache.block_tables.ne[0];
     const auto* tables        = static_cast<const std::int32_t*>(cache.block_tables.data);
+    const auto launch         = [&](const __nv_bfloat16* qp, auto codec) {
+        if (heads / kKvHeads == 8)
+            launch_sparse<8>(qp, codec, r, uni, split_cap, partials, scale_log2, gate, direct_out,
+                                     execution.stream);
+        else
+            launch_sparse<12>(qp, codec, r, uni, split_cap, partials, scale_log2, gate, direct_out,
+                                      execution.stream);
+    };
     // Quantized K rows hold R k: their scores take R q.
     const auto rotated_query = [&]() {
         Tensor rq = workspace.alloc(DType::BF16, {kHeadDim, kQueryHeads, width * batch});
@@ -616,27 +648,22 @@ void sparse_attention_cached(const __nv_bfloat16* q, RowsView r, const std::uint
     };
     switch (cache.storage) {
     case KvCacheStorage::BFloat16:
-        launch_sparse(q,
-                      Bf16Codec{tables, stride,
-                                static_cast<const __nv_bfloat16*>(cache.k_pages.data),
-                                static_cast<const __half*>(cache.v_pages.data)},
-                      r, uni, split_cap, partials, scale_log2, gate, direct_out, execution.stream);
+        launch(q, Bf16Codec{tables, stride, static_cast<const __nv_bfloat16*>(cache.k_pages.data),
+                            static_cast<const __half*>(cache.v_pages.data)});
         break;
     case KvCacheStorage::Fp8E4M3Row256:
-        launch_sparse(rotated_query(),
-                      Fp8Codec{tables, stride, static_cast<const std::uint8_t*>(cache.k_pages.data),
-                               static_cast<const std::uint8_t*>(cache.v_pages.data),
-                               static_cast<const __half*>(cache.k_scale_pages.data),
-                               static_cast<const __half*>(cache.v_scale_pages.data)},
-                      r, uni, split_cap, partials, scale_log2, gate, direct_out, execution.stream);
+        launch(rotated_query(),
+               Fp8Codec{tables, stride, static_cast<const std::uint8_t*>(cache.k_pages.data),
+                        static_cast<const std::uint8_t*>(cache.v_pages.data),
+                        static_cast<const __half*>(cache.k_scale_pages.data),
+                        static_cast<const __half*>(cache.v_scale_pages.data)});
         break;
     case KvCacheStorage::Int8Group64:
-        launch_sparse(rotated_query(),
-                      Int8Codec{tables, stride, static_cast<const std::int8_t*>(cache.k_pages.data),
-                                static_cast<const std::int8_t*>(cache.v_pages.data),
-                                static_cast<const __half*>(cache.k_scale_pages.data),
-                                static_cast<const __half*>(cache.v_scale_pages.data)},
-                      r, uni, split_cap, partials, scale_log2, gate, direct_out, execution.stream);
+        launch(rotated_query(),
+               Int8Codec{tables, stride, static_cast<const std::int8_t*>(cache.k_pages.data),
+                         static_cast<const std::int8_t*>(cache.v_pages.data),
+                         static_cast<const __half*>(cache.k_scale_pages.data),
+                         static_cast<const __half*>(cache.v_scale_pages.data)});
         break;
     default:
         throw std::invalid_argument(
@@ -649,7 +676,9 @@ void sparse_attention_cached(const __nv_bfloat16* q, RowsView r, const std::uint
 }
 
 std::size_t sparse_attention_cached_bytes(std::int32_t max_keys, std::int32_t width,
-                                          std::int32_t batch, DeviceExecutionView execution) {
+                                          std::int32_t batch, std::int32_t heads,
+                                          DeviceExecutionView execution) {
+    const int kQueryHeads    = heads;
     const int group          = width > kQwen4QsaMaxSparseRows ? kPrefillGroup : 0;
     const int groups         = batch * row_tiles(width, group);
     const std::size_t splits = split_capacity(max_keys, groups, execution);
@@ -665,9 +694,9 @@ std::size_t sparse_attention_cached_bytes(std::int32_t max_keys, std::int32_t wi
 using namespace detail::qsa;
 
 std::size_t qwen4_qsa_sparse_attention_workspace_bytes(std::int32_t max_keys, std::int32_t width,
-                                                       std::int32_t batch,
+                                                       std::int32_t batch, std::int32_t heads,
                                                        DeviceExecutionView execution) {
-    return sparse_attention_cached_bytes(max_keys, width, batch, execution);
+    return sparse_attention_cached_bytes(max_keys, width, batch, heads, execution);
 }
 
 void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& v,
@@ -675,7 +704,9 @@ void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& 
                                 PagedKVBatchLayerView cache, WorkspaceArena& workspace, Tensor& out,
                                 DeviceExecutionView execution, const Tensor* gate) {
     constexpr const char* op = "qwen4_qsa_sparse_attention";
-    const int width = q.ne[2], batch = q.ne[3];
+    const int width = q.ne[2], batch = q.ne[3], kQueryHeads = q.ne[1];
+    if (kQueryHeads % kKvHeads != 0 || !supported_group(kQueryHeads / kKvHeads))
+        throw std::invalid_argument(std::string(op) + ": 16 or 24 query heads");
     if (q.dtype != DType::BF16 || k.dtype != DType::BF16 || v.dtype != DType::BF16 ||
         out.dtype != DType::BF16 || width <= 0 || width > kQwen4QsaMaxSparseRows || batch <= 0 ||
         cache.head_dim != kHeadDim || cache.num_kv_heads != kKvHeads)
@@ -701,8 +732,8 @@ void qwen4_qsa_sparse_attention(const Tensor& q, const Tensor& k, const Tensor& 
 
     auto scope = workspace.scope();
     detail::qsa::sparse_attention_cached(
-        static_cast<const __nv_bfloat16*>(q.data), r, s.row_blocks, s.words, s.union_count,
-        selection.max_keys, cache, workspace,
+        static_cast<const __nv_bfloat16*>(q.data), kQueryHeads, r, s.row_blocks, s.words,
+        s.union_count, selection.max_keys, cache, workspace,
         gate ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr,
         static_cast<__nv_bfloat16*>(out.data), execution);
 }

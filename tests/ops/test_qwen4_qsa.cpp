@@ -92,6 +92,7 @@ struct Case {
     bool ties              = false;
     bool gate              = false;
     std::uint32_t seed     = 1;
+    int heads              = kHq; // query heads: 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
 };
 
 // Host copy of one sequence's inputs, by rank.
@@ -348,7 +349,7 @@ struct Fixture {
         // Round inputs.
         std::vector<float> index_q(std::size_t(batch) * width * 512),
             index_k(std::size_t(batch) * width * 128);
-        std::vector<float> q(std::size_t(batch) * width * kHq * kD),
+        std::vector<float> q(std::size_t(batch) * width * c.heads * kD),
             k(std::size_t(batch) * width * kHkv * kD), v(k.size()), gate(q.size());
         std::vector<int> pos(std::size_t(batch) * width), rope(std::size_t(batch) * width * axes);
         auto iq = bf16_random(index_q.size(), rng, -1.0F, 1.0F);
@@ -390,21 +391,22 @@ struct Fixture {
                                      rows, cache, query, stream);
         DeviceArena arena(
             ops::qwen4_qsa_selection_bytes(max_keys, width, batch) +
-            ops::qwen4_qsa_sparse_attention_workspace_bytes(max_keys, width, batch, execution) +
+            ops::qwen4_qsa_sparse_attention_workspace_bytes(max_keys, width, batch, c.heads,
+                                                            execution) +
             ops::qwen4_qsa_masked_attention_workspace_bytes(c.storage, {1, std::uint32_t(max_keys)},
-                                                            width, batch, execution) +
+                                                            width, batch, c.heads, execution) +
             (1 << 20));
         const auto selection = ops::qwen4_qsa_allocate_selection(arena, max_keys, width, batch);
         ops::qwen4_qsa_index_select(query, rows, cache, selection, stream);
         DeviceBuffer d_out_sparse(q.size() * 2), d_out_masked(q.size() * 2);
         d_out_sparse.fill(0x55);
         d_out_masked.fill(0x55);
-        const Tensor qt(d_q.p, DType::BF16, {kD, kHq, width, batch});
+        const Tensor qt(d_q.p, DType::BF16, {kD, c.heads, width, batch});
         const Tensor kt(d_k.p, DType::BF16, {kD, kHkv, width, batch});
         const Tensor vt(d_v.p, DType::BF16, {kD, kHkv, width, batch});
-        const Tensor gt(d_g.p, DType::BF16, {kD, kHq, width, batch});
-        Tensor out_sparse(d_out_sparse.p, DType::BF16, {kD, kHq, width, batch});
-        Tensor out_masked(d_out_masked.p, DType::BF16, {kD, kHq, width, batch});
+        const Tensor gt(d_g.p, DType::BF16, {kD, c.heads, width, batch});
+        Tensor out_sparse(d_out_sparse.p, DType::BF16, {kD, c.heads, width, batch});
+        Tensor out_masked(d_out_masked.p, DType::BF16, {kD, c.heads, width, batch});
         const bool run_sparse = width <= ops::kQwen4QsaMaxSparseRows;
         const bool run_masked = true;
         if (run_sparse)
@@ -540,10 +542,10 @@ struct Fixture {
                             kdec[at]             = cache_value(h_k, h_ks, b, int(keys[x]), kvh, d);
                             vdec[at]             = value_value(h_v, h_vs, b, int(keys[x]), kvh, d);
                         }
-                for (int h = 0; h < kHq; ++h) {
-                    const int kvh = h / 8;
+                for (int h = 0; h < c.heads; ++h) {
+                    const int kvh = h / (c.heads / kHkv);
                     std::array<double, kD> qr{};
-                    for (int d = 0; d < kD; ++d) qr[d] = q[(col * kHq + h) * kD + d];
+                    for (int d = 0; d < kD; ++d) qr[d] = q[(col * c.heads + h) * kD + d];
                     if (rotate) hadamard(qr);
                     std::vector<double> sc(keys.size());
                     double mx = -INFINITY;
@@ -562,7 +564,8 @@ struct Fixture {
                             o[d] += sc[x] / den * vdec[(kvh * keys.size() + x) * kD + d];
                     for (int d = 0; d < kD; ++d) {
                         double y = o[d];
-                        if (c.gate) y /= 1.0 + std::exp(-double(gate[(col * kHq + h) * kD + d]));
+                        if (c.gate)
+                            y /= 1.0 + std::exp(-double(gate[(col * c.heads + h) * kD + d]));
                         att_ref.push_back(y);
                     }
                 }
@@ -584,8 +587,8 @@ struct Fixture {
         auto h_masked = from_device<std::uint16_t>(d_out_masked.p, q.size());
         for (int b = 0; b < batch; ++b)
             for (int i = 0; i < width; ++i) {
-                const std::size_t base = (std::size_t(b) * width + i) * kHq * kD;
-                for (int e2 = 0; e2 < kHq * kD; ++e2) {
+                const std::size_t base = (std::size_t(b) * width + i) * c.heads * kD;
+                for (int e2 = 0; e2 < c.heads * kD; ++e2) {
                     if (i < valid[b]) {
                         sparse_got.push_back(bf16_to_f32(h_sparse[base + e2]));
                         masked_got.push_back(bf16_to_f32(h_masked[base + e2]));
@@ -706,7 +709,7 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
     const ops::CausalAttentionExecutionEnvelope env{1, std::uint32_t(context)};
     DeviceArena arena(
         ops::qwen4_qsa_selection_bytes(context, width, 1) +
-        ops::qwen4_qsa_sparse_attention_workspace_bytes(context, width, 1, execution) +
+        ops::qwen4_qsa_sparse_attention_workspace_bytes(context, width, 1, kHq, execution) +
         ops::causal_softmax_attention_workspace_capacity_bytes({256, 16, 2}, storage, env, 1, width,
                                                                width, execution) +
         (1 << 20));
@@ -946,6 +949,51 @@ int main(int argc, char** argv) {
         c.contexts = {32000};
         c.seed     = seed++;
         cases.push_back(c);
+        // 24 query heads (Qwen3.8-Flash-Next, 12 a KV head: MMA rows straddle tokens): decode
+        // and verify widths at each storage, and prefill through the masked op (union-sparse at
+        // every storage).
+        for (const auto storage :
+             {KvCacheStorage::BFloat16, KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64})
+            for (const int width : {1, 3, 8, 16}) {
+                Case h;
+                h.name = std::string("h24_") +
+                         (storage == KvCacheStorage::BFloat16        ? "bf16"
+                          : storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8"
+                                                                     : "int8") +
+                         "_ctx5000_T" + std::to_string(width) + "_B2";
+                h.width    = width;
+                h.contexts = {5000, 3001};
+                if (width > 1) h.valid = {width, width - 1};
+                h.storage = storage;
+                h.gate    = width == 8;
+                h.heads   = 24;
+                h.seed    = seed++;
+                cases.push_back(h);
+            }
+        // Below the dense context (2051 keys) every block is selected: Flash-Next runs these
+        // through the union-sparse kernel too (the dense causal kernels have no 24/2 instance).
+        for (const int width : {1, 8, 45}) {
+            Case h;
+            h.name     = "h24_bf16_short_ctx1500_T" + std::to_string(width) + "_B2";
+            h.width    = width;
+            h.contexts = {1500, 90};
+            h.heads    = 24;
+            h.seed     = seed++;
+            cases.push_back(h);
+        }
+        for (const auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64}) {
+            Case h;
+            h.name = std::string("h24_") + (storage == KvCacheStorage::BFloat16 ? "bf16" : "int8") +
+                     "_prefill_ctx3000_T45_B2";
+            h.width    = 45;
+            h.contexts = {3000, 2100};
+            h.valid    = {45, 21};
+            h.storage  = storage;
+            h.gate     = true;
+            h.heads    = 24;
+            h.seed     = seed++;
+            cases.push_back(h);
+        }
         for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
             c.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "int8") +
                      "_prefill_dense_ctx3000_T200_B2";

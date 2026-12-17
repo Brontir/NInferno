@@ -7,16 +7,22 @@ namespace ninferno::models::qwen3_5 {
 namespace {
 
 using Find = std::function<WeightId(const std::string&)>;
+using Has  = std::function<bool(const std::string&)>;
 
-HcMixerWeights mixer(const Find& find, const std::string& p, bool head) {
-    return {find(p + "norm"), find(p + (head ? "down" : "down_inject")), find(p + "up")};
+// A sublayer's down holds its inject rows, or they are stored apart (Qwen3.8-Flash-Next).
+HcMixerWeights mixer(const Find& find, const Has& has, const std::string& p, bool head) {
+    if (head) { return {find(p + "norm"), find(p + "down"), find(p + "up"), std::nullopt}; }
+    if (!has(p + "inject")) {
+        return {find(p + "norm"), find(p + "down_inject"), find(p + "up"), std::nullopt};
+    }
+    return {find(p + "norm"), find(p + "down"), find(p + "up"), find(p + "inject")};
 }
 
-Qwen4BlockWeights block(const Find& find, const std::string& p, bool attends, bool ple,
-                        std::uint32_t experts) {
+Qwen4BlockWeights block(const Find& find, const Has& has, const std::string& p, bool attends,
+                        bool ple, std::uint32_t experts) {
     Qwen4BlockWeights out;
-    out.hc_attention = mixer(find, p + "hc_attention/", false);
-    out.hc_ffn       = mixer(find, p + "hc_ffn/", false);
+    out.hc_attention = mixer(find, has, p + "hc_attention/", false);
+    out.hc_ffn       = mixer(find, has, p + "hc_ffn/", false);
     if (attends) {
         const auto a = p + "attention/";
         out.mixer    = AttentionWeights{
@@ -52,7 +58,8 @@ Qwen4BlockWeights block(const Find& find, const std::string& p, bool attends, bo
 
 } // namespace
 
-Qwen4Weights bind_qwen4_weights(const TextConfig& config, bool mtp, const Find& find) {
+Qwen4Weights bind_qwen4_weights(const TextConfig& config, bool mtp, const Find& find,
+                                const Has& has) {
     if (!config.qwen4) { throw std::invalid_argument("bind_qwen4_weights: not a Qwen4 config"); }
     const auto* moe = std::get_if<MoeConfig>(&config.ffn);
     if (moe == nullptr) { throw std::invalid_argument("bind_qwen4_weights: Qwen4 is an MoE"); }
@@ -60,15 +67,16 @@ Qwen4Weights bind_qwen4_weights(const TextConfig& config, bool mtp, const Find& 
     Qwen4Weights out;
     out.text.token_embedding = find("text/token_embedding");
     out.text.output_head     = find("text/output_head");
-    out.text.hc_head         = mixer(find, "text/hc_head/", true);
+    out.text.hc_head         = mixer(find, has, "text/hc_head/", true);
     if (q.ple) {
         out.text.ple_table = find("text/ple_table");
-        try {
+        // an FP8 table's scale only
+        if (has("text/ple_table_scale")) {
             out.text.ple_table_scale = find("text/ple_table_scale");
-        } catch (const std::exception&) {} // an FP8 table's scale only
+        }
     }
     for (std::uint32_t i = 0; i < config.num_hidden_layers; ++i) {
-        out.text.layers.push_back(block(find, "text/layers/" + std::to_string(i) + "/",
+        out.text.layers.push_back(block(find, has, "text/layers/" + std::to_string(i) + "/",
                                         config.layer_types[i] == MixerKind::FullAttention,
                                         q.ple && q.ple->layer == i, moe->num_experts));
     }
@@ -77,8 +85,8 @@ Qwen4Weights bind_qwen4_weights(const TextConfig& config, bool mtp, const Find& 
             throw std::invalid_argument("bind_qwen4_weights: the MTP component needs one block");
         }
         out.mtp = Qwen4MtpWeights{find("mtp/input_projection"), find("mtp/embedding_norm"),
-                                  find("mtp/hidden_norm"), mixer(find, "mtp/hc_head/", true),
-                                  block(find, "mtp/layers/0/", true, false, moe->num_experts)};
+                                  find("mtp/hidden_norm"), mixer(find, has, "mtp/hc_head/", true),
+                                  block(find, has, "mtp/layers/0/", true, false, moe->num_experts)};
     }
     return out;
 }

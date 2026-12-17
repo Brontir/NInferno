@@ -52,15 +52,20 @@ struct Qwen4HcEntryInputs {
 
 /**
  * One mix's parameters. gamma: FP32 [S*H], already 1 + w (the converter folds it; hc_*_norm).
- * down: [256 + J, S*H] with J = 4 inject rows (a sublayer's hc_*_down_inject: the 256 low-rank
- * rows, then the 4 inject rows) or J = 0 (a head's hc_head_down). up: [S*H, 256] (hc_*_up). The
- * formats: GGUF Q8_0 (q8_g32_fp16 RowSplit), Q4_K and Q5_K (GgmlBlocks), Q6_K (GgmlPlanes) and
- * BF16 (Contiguous), as unsloth's quantizations of Qwen4-35B-A3B ship them; down and up may differ.
+ * up: [S*H, R] (hc_*_up), R the low rank (256 in Qwen4-35B-A3B, 320 in Qwen3.8-Flash-Next).
+ * down: [R + J, S*H] with J = 4 inject rows (a sublayer's hc_*_down_inject: the R low-rank rows,
+ * then the 4 inject rows) or J = 0 (a head's hc_head_down, or a sublayer whose inject rows are
+ * `inject`). inject: empty, or FP32 [S, S*H], the inject rows stored apart from down
+ * (Qwen3.8-Flash-Next's F32 hc_*_inject beside a Q8_0 hc_*_down). The formats of down and up:
+ * GGUF Q8_0 (q8_g32_fp16 RowSplit), Q4_K and Q5_K (GgmlBlocks), Q6_K (GgmlPlanes) and BF16
+ * (Contiguous), as unsloth's quantizations ship them; down and up may differ. The two fused decode
+ * kernels take R = 256 with merged inject rows; other weights take the unfused form at any width.
  */
 struct Qwen4HcMixWeights {
     Tensor gamma;
     Weight down;
     Weight up;
+    Tensor inject;
 };
 
 /// residual: FP32 [S*H, T]; mixed: BF16 [H, T]; inject: FP32 [S, T] when down has inject rows,
