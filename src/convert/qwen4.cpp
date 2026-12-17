@@ -594,6 +594,10 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
     if (mtp && model.components["text"]["config"].value("mtp_num_hidden_layers", 0) != 1) {
         throw std::runtime_error("qwen4: --components mtp needs the checkpoint's one MTP block");
     }
+    // The source's MTP blocks, before a text-only conversion drops the field: the compress ratios
+    // below lose the MTP block's entry with it.
+    const auto source_mtp =
+        model.components["text"]["config"].value("mtp_num_hidden_layers", std::int64_t{0});
     if (!mtp) { model.components["text"]["config"].erase("mtp_num_hidden_layers"); }
     if (mtp) {
         model.components["mtp"] =
@@ -618,9 +622,10 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
     load_resources(model, base.root(), model.config()["vocab_size"].get<std::uint64_t>(), resources,
                    nullptr, resource_fallbacks(base));
     const auto& c = model.config();
-    if (!mtp && c.value("mtp_num_hidden_layers", 0) > 0 && c.contains("compress_ratios")) {
-        // The MTP block's ratio goes with the block (a checkpoint without one, such as
-        // Qwen3.8-Flash-Next's main GGUF alone, names its trunk's only).
+    if (!mtp && source_mtp > 0 && c.contains("compress_ratios")) {
+        // The MTP block's ratio goes with the block, here dropped by --components=text (a
+        // checkpoint without one, such as Qwen3.8-Flash-Next's main GGUF alone, names its trunk's
+        // only).
         auto& ratios = model.components["text"]["config"]["compress_ratios"];
         ratios.erase(ratios.size() - 1);
     }

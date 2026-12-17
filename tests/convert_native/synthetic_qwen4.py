@@ -377,6 +377,18 @@ def main() -> int:
                           ("linear_output_gate", "sigmoid")):
             if config.get(key) != want:
                 errors.append(f"config {key}: {config.get(key)} != {want}")
+        # --components=text drops the MTP block and its compress ratio with it (#1590, review).
+        trunk_out = Path(tmp) / "qwen4-text.ninferno"
+        run = subprocess.run([str(native), f"--model={root}", f"--out={trunk_out}", "--components=text",
+                              "--recipe=qwen4_published"],
+                             cwd=repository, capture_output=True, text=True)
+        if run.returncode:
+            errors.append("text-only conversion failed\n" + run.stderr[-3000:])
+        else:
+            tconfig = directory(trunk_out)[0]["components"]["text"]["config"]
+            if tconfig.get("compress_ratios") != [0, 0, 0, RATIO] or "mtp_num_hidden_layers" in tconfig:
+                errors.append(f"text-only: compress_ratios {tconfig.get('compress_ratios')}, "
+                              f"mtp_num_hidden_layers {tconfig.get('mtp_num_hidden_layers')}")
         names = set(value["bindings"])
         for name in ("text/token_embedding", "text/output_head", "text/hc_head/down", "text/ple_table",
                      "text/layers/1/ple/convolution", "text/layers/3/indexer/query",
