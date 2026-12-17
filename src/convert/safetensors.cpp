@@ -124,6 +124,27 @@ std::vector<std::filesystem::path> gguf_model_files(const std::filesystem::path&
     return split_parts(models.begin()->second, missing_ok);
 }
 
+std::optional<std::filesystem::path> gguf_mtp_sidecar(const std::filesystem::path& first) {
+    namespace fs   = std::filesystem;
+    const auto dir = first.parent_path();
+    std::vector<fs::path> found;
+    // Beside the model, in MTP/ (Qwen3.8-27B), and for a model in a quantization's folder the
+    // repository's root (Qwen3.8-Flash-Next) and its MTP/.
+    for (const auto& where : {dir, dir / "MTP", dir.parent_path(), dir.parent_path() / "MTP"}) {
+        std::error_code ec;
+        if (!fs::is_directory(where, ec)) { continue; }
+        for (const auto& entry : fs::directory_iterator(where, ec)) {
+            const auto name = ascii_lower(entry.path().filename().string());
+            if (entry.is_regular_file(ec) && name.starts_with("mtp-") && name.ends_with(".gguf") &&
+                std::find(found.begin(), found.end(), entry.path()) == found.end()) {
+                found.push_back(entry.path());
+            }
+        }
+    }
+    if (found.size() != 1) { return std::nullopt; }
+    return found.front();
+}
+
 std::size_t dtype_bytes(SourceDType dtype) noexcept {
     switch (dtype) {
     case SourceDType::F64:
@@ -288,6 +309,7 @@ void Checkpoint::open_gguf(const std::vector<std::filesystem::path>& files, Gguf
             weight_map_[tensor.name] = static_cast<int>(i);
         }
     }
+    attach_mtp_sidecar(files.front());
     const StoredLookup lookup = [this](const std::string& name) -> const TensorInfo* {
         const auto it = tensors_.find(name);
         return it == tensors_.end() ? nullptr : &it->second;
@@ -304,11 +326,81 @@ void Checkpoint::open_gguf(const std::vector<std::filesystem::path>& files, Gguf
             throw std::logic_error("GGUF mapping produced a name twice");
         }
     }
-    mapping_notes_ = std::move(mapping.notes);
+    mapping_notes_.insert(mapping_notes_.end(), mapping.notes.begin(), mapping.notes.end());
     mapper_        = std::move(mapping.mapper);
     auto rebuilt       = gguf_frontend_resources(gguf_.front());
     rebuilt_resources_ = std::move(rebuilt.files);
     rebuilt_notes_     = std::move(rebuilt.notes);
+}
+
+// A GGUF model whose file dropped its MTP (NextN) block, with that block in a sidecar beside it
+// (unsloth's MTP/mtp-*.gguf, #1588): the sidecar's blocks past the trunk join the model's
+// tensors, and the model's block count and nextn_predict_layers become the sidecar's, as if one
+// file held both. The sidecar's own embedding, output and norm (copies of the model's) are left
+// out. A sidecar of another architecture or trunk is not this model's: ignored, with a note.
+void Checkpoint::attach_mtp_sidecar(const std::filesystem::path& first) {
+    auto& model     = gguf_.front();
+    const auto* arc = model.find("general.architecture");
+    if (!arc || !arc->is_string()) { return; }
+    const auto arch   = arc->get<std::string>();
+    const auto number = [&](const GgufFile& f, const std::string& key) -> std::int64_t {
+        const auto* v = f.find(arch + "." + key);
+        return v && v->is_number_integer() ? v->get<std::int64_t>() : -1;
+    };
+    if (number(model, "nextn_predict_layers") > 0) { return; }
+    const auto trunk = number(model, "block_count");
+    if (trunk <= 0) { return; }
+    const auto sidecar = gguf_mtp_sidecar(first);
+    if (!sidecar) { return; }
+    const int index = static_cast<int>(shards_.size());
+    shards_.push_back({*sidecar});
+    auto& shard = shards_.back();
+    map_file(shard);
+    auto side             = parse_gguf(shard.base, shard.bytes, shard.path.string());
+    shard.header_bytes    = side.data_offset;
+    const auto* side_arch = side.find("general.architecture");
+    const auto nextn      = number(side, "nextn_predict_layers");
+    const auto name       = sidecar->filename().string();
+    if (!side_arch || !side_arch->is_string() || side_arch->get<std::string>() != arch ||
+        nextn <= 0 || number(side, "block_count") != trunk + nextn ||
+        number(side, "embedding_length") != number(model, "embedding_length")) {
+        mapping_notes_.push_back("MTP sidecar " + name + " is not this " + arch + " model's (" +
+                                 std::to_string(trunk) + " trunk blocks): not read");
+        sys::unmap(shard.base, shard.bytes);
+        sys::close(shard.fd);
+        shards_.pop_back();
+        return;
+    }
+    const auto& stored = shard;
+    std::size_t taken  = 0;
+    for (const auto& tensor : side.tensors) {
+        if (!tensor.name.starts_with("blk.")) { continue; }
+        const auto block = std::strtoll(tensor.name.c_str() + 4, nullptr, 10);
+        if (block < trunk) { continue; }
+        TensorInfo info;
+        info.name       = tensor.name;
+        info.shape      = tensor.shape();
+        info.bytes      = tensor.bytes;
+        info.data       = stored.base + side.data_offset + tensor.offset;
+        info.file       = index;
+        info.ggml_type  = tensor.type;
+        info.dtype_name = ascii_upper(ggml::type_name(tensor.type));
+        if (tensor.type == ggml::F32 || tensor.type == ggml::F16 || tensor.type == ggml::BF16) {
+            info.known_dtype = parse_dtype(info.dtype_name, info.dtype);
+        }
+        if (!tensors_.emplace(tensor.name, std::move(info)).second) {
+            throw std::runtime_error(stored.path.string() + ": tensor " + tensor.name +
+                                     " is in the model too");
+        }
+        weight_map_[tensor.name] = index;
+        ++taken;
+    }
+    model.metadata[arch + ".block_count"]          = trunk + nextn;
+    model.metadata[arch + ".nextn_predict_layers"] = nextn;
+    model.types[arch + ".nextn_predict_layers"]    = side.types.at(arch + ".nextn_predict_layers");
+    gguf_.push_back(std::move(side));
+    mapping_notes_.push_back("MTP block (" + std::to_string(nextn) + " layer, " +
+                             std::to_string(taken) + " tensors) read from the sidecar " + name);
 }
 
 void Checkpoint::load_shard(int index) {

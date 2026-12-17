@@ -1586,6 +1586,21 @@ AcquiredModel acquire_model(const std::string& spec, AcquireOptions options) {
                 remove_artifact(out.artifact);
             }
         }
+        // Converted before the model's MTP sidecar lay beside it (#1588): the sidecar adds the
+        // mtp component, so a model whose artifact lacks it converts again.
+        if (complete(out.artifact, false) && gguf && !options.components_given &&
+            options.drafters != Drafters::Off && gguf_mtp_sidecar(fetched.model)) {
+            bool has_mtp = true;
+            try {
+                const artifact::Reader reader(out.artifact);
+                has_mtp = reader.directory().components.count("mtp") != 0;
+            } catch (const std::exception&) {}
+            if (!has_mtp) {
+                say(options, "converting " + fetched.repo +
+                                 " again: its MTP sidecar was not beside it when it was converted");
+                remove_artifact(out.artifact);
+            }
+        }
         if (complete(out.artifact, false) && !cache_current(out.artifact)) {
             say(options, "converting " + fetched.repo + " again: its cached artifact is conversion " +
                              "revision " + std::to_string(cached_revision(out.artifact)) +
