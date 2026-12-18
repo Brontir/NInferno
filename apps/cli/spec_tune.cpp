@@ -571,32 +571,9 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
         const auto left = spec::measure_load_cells(
             asked_for, [&](std::uint32_t widest, const std::vector<std::uint32_t>& asked) {
                 std::optional<Engine> engine;
-                // An engine that does not fit at the asked context is planned again on the
-                // automatic ladder under it, survival rungs included, as ninferno-serve plans an
-                // automatic context (#1604: gemma-4-31B Q4_K_M on an RTX 4090 at C=8 fit no rung of
-                // the 52-rung ladder at 8192 tokens, while the server serves C=8 on a survival rung
-                // of 8,192 tokens shared by its lanes; the joint verify's price filled the step and
-                // cost 5.6 % against the depth measured at C=2 and C=4).
-                bool automatic        = false;
-                const auto build_cell = [&] {
-                    EngineOptions options         = cell_options(widest, bound);
-                    options.max_context_automatic = automatic;
-                    return options;
-                };
                 try {
-                    EngineOptions options;
-                    try {
-                        options = build_cell();
-                        engine.emplace(options);
-                    } catch (const CapacityError& refused) {
-                        std::fprintf(stderr,
-                                     "spec-tune --load bound %s at C=%u does not fit at %u tokens "
-                                     "(%s): planned again on the automatic ladder under it\n",
-                                     name(bound).c_str(), widest, max_context, refused.what());
-                        automatic = true;
-                        options   = build_cell();
-                        engine.emplace(options);
-                    }
+                    EngineOptions options = cell_options(widest, bound);
+                    engine.emplace(options);
                     // An automatic chunk of an MoE at one row starts wider (#1483): the cells run
                     // the tune's chunk, never a wider one, so that engine is built again with it
                     // pinned (it fits: the wider one did).
