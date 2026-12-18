@@ -17,6 +17,7 @@ namespace ninferno::convert {
 [[nodiscard]] Model build_nemochonk_model(const Checkpoint& base,
                                           const ResourceOverrides& overrides);
 [[nodiscard]] bool is_nemochonk_recipe(std::string_view name) noexcept;
+// nemochonk_q8: nemochonk_published with the layers' BF16 projections (not the routers) in Q8.
 // nemochonk_published: the MXFP4 experts as published (codes and E8M0 exponents), every other
 // tensor in BF16 (the checkpoint's own values; its FP8 qscale_weight grids are not applied).
 void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,

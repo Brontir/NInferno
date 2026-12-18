@@ -364,13 +364,31 @@ Model build_nemochonk_model(const Checkpoint& base, const ResourceOverrides& ove
     return model;
 }
 
-bool is_nemochonk_recipe(std::string_view name) noexcept { return name == "nemochonk_published"; }
+bool is_nemochonk_recipe(std::string_view name) noexcept {
+    return name == "nemochonk_published" || name == "nemochonk_q8";
+}
 
 void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
                             const Checkpoint& base) {
-    if (name != "nemochonk_published" ||
+    if (!is_nemochonk_recipe(name) ||
         model.config().value("model_type", std::string()) != "nemochonk") {
-        throw std::runtime_error("nemochonk_published requires a NemoChonk text model");
+        throw std::runtime_error(std::string(name) + " requires a NemoChonk text model");
+    }
+    // nemochonk_q8: every BF16 projection of the layers but the routers in grouped Q8 (half the
+    // trunk's bytes a token); the head, embedding and vectors stay as published.
+    if (name == "nemochonk_q8") {
+        std::vector<bool> expert(model.parameters.size(), false);
+        for (const auto bank : model.expert_banks) {
+            for (const auto index : model.packing_groups[bank]) { expert[index] = true; }
+        }
+        for (std::size_t i = 0; i < model.parameters.size(); ++i) {
+            const auto& p = model.parameters[i];
+            if (expert[i] || !p.projection() || !p.name.starts_with("text/layers/") ||
+                p.name.ends_with("/moe/router")) {
+                continue;
+            }
+            recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
+        }
     }
     for (const auto bank : model.expert_banks) {
         const auto& members = model.packing_groups[bank];
