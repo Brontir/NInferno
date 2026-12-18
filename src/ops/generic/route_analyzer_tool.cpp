@@ -24,15 +24,20 @@ std::uint32_t pci_of(const std::string& text) {
 } // namespace
 
 int route_analyzer_main(int argc, char** argv) {
-    std::string cells;
+    std::string cells, timing;
     ra::Settings s;
-    bool explain = false;
+    bool explain   = false;
+    bool execution = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--explain") {
+        if (a == "--execution") {
+            execution = true;
+        } else if (a == "--explain") {
             explain = true;
         } else if (a == "--cells" && i + 1 < argc) {
             cells = argv[++i];
+        } else if (a == "--lab-timing" && i + 1 < argc && timing.empty() && *argv[i + 1]) {
+            timing = argv[++i];
         } else if (a == "--launch" && i + 1 < argc) {
             const std::string m = argv[++i];
             if (m != "graph" && m != "stream") {
@@ -43,7 +48,7 @@ int route_analyzer_main(int argc, char** argv) {
         } else {
             std::cerr
                 << "usage: ninferno-serve route-analyzer [--cells FILE] [--launch graph|stream] "
-                   "[--explain]\n";
+                   "[--explain|--execution [--lab-timing FILE]]\n";
             return 2;
         }
     }
@@ -56,6 +61,23 @@ int route_analyzer_main(int argc, char** argv) {
         }
     }
     std::istream& in = cells.empty() ? std::cin : file;
+    if (execution && explain) {
+        std::cerr << "route-analyzer: choose --execution or --explain\n";
+        return 2;
+    }
+    std::ifstream profile;
+    if (!timing.empty()) {
+        if (!execution) {
+            std::cerr << "route-analyzer: --lab-timing requires --execution\n";
+            return 2;
+        }
+        profile.open(timing);
+        if (!profile) {
+            std::cerr << "route-analyzer: cannot read lab timing file\n";
+            return 2;
+        }
+    }
+    if (execution) return execution_queries(in, s, timing.empty() ? nullptr : &profile);
     std::string line;
     char buf[64];
     while (std::getline(in, line)) {

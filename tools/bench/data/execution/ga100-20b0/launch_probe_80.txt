@@ -1,0 +1,47 @@
+source_sha256 4937fa78ad50bf81b962401203509ea7d5a83ec4f87813be2845728f3c907428
+arch sm_80
+probe launch_probe 3
+card NVIDIA A100-SXM4-40GB
+cc 80
+sms 108
+driver 13040
+runtime 13040
+nvcc 13.4.92
+note device 0 is the GPU at PCI 0000:01:00.0
+note timer: CUDA events (a 1.024 us tick on the consumer boards and the GV100); a fact is the median over 15 repeats of the slope between series of 1 and 1024 graph nodes, or 1 and 256 stream launches, each series queued behind a 20 ms hold of FFMAs on every SM, a 200 ms hold before the first kind
+note node_ns: cudaGraphLaunch of the 1024-node graph kept the host 8.7 us on an idle stream, 3.8 us behind a 20 ms hold
+note node_ns: medians over 15 timings 4.096 us (N = 1; 3.072000..5.120000), 204.800 us (N = 256), 807.936 us (N = 1024; 807.936013..808.960021); median slope 787.1 ns over N = 256, 785.8 over 1024 (784.766386..786.768349); the host queued the series in at most 2.6, 3.1, 5.4 us
+fact node_ns 785.767 ns
+note node_pdl_ns: the 1024-node graph has 1023 edges, 1023 programmatic
+note node_pdl_ns: cudaGraphLaunch of the 1024-node graph kept the host 858.5 us on an idle stream, 20010.7 us behind a 20 ms hold
+note node_pdl_ns: medians over 15 timings 4.096 us (N = 1; 4.096000..4.096000), 415.744 us (N = 256), 1580.032 us (N = 1024; 1574.911952..1586.176038); median slope 1614.3 ns over N = 256, 1540.5 over 1024 (1535.499464..1546.510301); the host queued the series in at most 2.7, 236.1, 20013.1 us
+note node_pdl_ns not measured: the host had not queued a series when its hold ended (at most 20013.109000 us for the longest, the hold 20000 us)
+note stream_ns: medians over 15 timings 4.096 us (N = 1; 4.096000..4.096000), 104.448 us (N = 64), 407.552 us (N = 256; 407.552004..409.599990); median slope 1592.9 ns over N = 64, 1582.2 over 256 (1582.180407..1590.211724); the host queued the series in at most 1.9, 105.6, 440.4 us
+fact stream_ns 1582.180 ns
+note stream_ns: the host queued 256 launches in 408.6 us (the machine's CPU, not a fact of the card)
+note floor_ns_1: cudaGraphLaunch of the 1024-node graph kept the host 6.9 us on an idle stream, 3.9 us behind a 20 ms hold
+note floor_ns_1: medians over 15 timings 4.096 us (N = 1; 4.096000..4.096000), 200.704 us (N = 256), 791.552 us (N = 1024; 790.527999..791.552007); median slope 771.0 ns over N = 256, 769.8 over 1024 (768.750733..769.751718); the host queued the series in at most 2.1, 2.5, 3.2 us
+fact floor_ns_1 769.752 ns
+note floor_ns_1: 1 CTAs of 128 threads
+note floor_ns_sms: cudaGraphLaunch of the 1024-node graph kept the host 6.4 us on an idle stream, 3.6 us behind a 20 ms hold
+note floor_ns_sms: medians over 15 timings 4.096 us (N = 1; 4.096000..5.120000), 242.688 us (N = 256), 962.560 us (N = 1024; 962.559998..962.559998); median slope 935.7 ns over N = 256, 936.9 over 1024 (935.913977..936.914954); the host queued the series in at most 2.1, 2.6, 3.5 us
+fact floor_ns_sms 936.915 ns
+note floor_ns_sms: 108 CTAs of 128 threads
+note floor_ns_4sms: cudaGraphLaunch of the 1024-node graph kept the host 6.5 us on an idle stream, 3.7 us behind a 20 ms hold
+note floor_ns_4sms: medians over 15 timings 5.120 us (N = 1; 4.096000..5.120000), 314.368 us (N = 256), 1245.184 us (N = 1024; 1245.183945..1246.207952); median slope 1212.7 ns over N = 256, 1212.2 over 1024 (1212.183719..1213.184704); the host queued the series in at most 2.1, 2.5, 3.2 us
+fact floor_ns_4sms 1212.184 ns
+note floor_ns_4sms: 432 CTAs of 128 threads
+note floor_ns_1024: cudaGraphLaunch of the 1024-node graph kept the host 6.2 us on an idle stream, 3.8 us behind a 20 ms hold
+note floor_ns_1024: medians over 15 timings 5.120 us (N = 1; 4.096000..5.120000), 423.936 us (N = 256), 1686.528 us (N = 1024; 1685.503960..1687.551975); median slope 1642.4 ns over N = 256, 1643.6 over 1024 (1642.604066..1644.606037); the host queued the series in at most 2.1, 2.5, 3.8 us
+fact floor_ns_1024 1643.605 ns
+note floor_ns_1024: 1024 CTAs of 128 threads
+note floor_ns_4096: cudaGraphLaunch of the 1024-node graph kept the host 6.3 us on an idle stream, 3.8 us behind a 20 ms hold
+note floor_ns_4096: medians over 15 timings 7.168 us (N = 1; 7.168000..8.192000), 999.424 us (N = 256), 3987.456 us (N = 1024; 3985.408068..3989.504099); median slope 3891.2 ns over N = 256, 3890.8 over 1024 (3888.797720..3892.801661); the host queued the series in at most 2.0, 2.4, 3.3 us
+fact floor_ns_4096 3890.800 ns
+note floor_ns_4096: 4096 CTAs of 128 threads
+selfcheck ok
+end
+note compute processes on the probe's GPU before the run: 0
+note compute processes on the probe's GPU after the run: 0
+note compute processes on the probe's GPU during the run besides the probe (nvidia-smi every 200 ms): 0
+note nvidia-smi over the run (41 samples): memory clock 1215..1215 MHz, SM clock 1410..1410 MHz, P-state P0

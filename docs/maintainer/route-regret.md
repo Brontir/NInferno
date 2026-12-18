@@ -6,6 +6,298 @@ the band tables of `tools/bench/regret_bands.py` for the production pick and for
 own pick, and the `selection_regret.py` report by board x regime x authority, with the per-case
 rows left out.
 
+## Checking the time of the route that runs
+
+The ranking and the execution answer different questions. A policy can exclude the cheapest
+candidate. A table can win the selection, and a workspace limit can change the launch again.
+Use `ninferno_route_analyzer_host --execution --launch graph` (or
+`ninferno-serve route-analyzer --execution --launch graph`) for one JSON object per line.
+The host binary needs no CUDA device. The default launch mode is `stream`. Use the same build,
+route tables and launch protocol as the run being checked.
+
+```jsonl
+{"pci_id":10114,"format":"q4k","n":4096,"k":4096,"tokens":24,"lanes":4}
+{"pci_id":10114,"format":"q4k","n":4096,"k":4096,"tokens":24,"lanes":4,"workspace_bytes":0}
+{"cc":89,"sms":60,"driver":{"sm_clock_khz":2610000,"memory_clock_khz":10501000,"memory_bus_bits":192,"l2_bytes":50331648},"format":"q4k","n":4096,"k":4096,"tokens":24}
+```
+
+* `pci_id` is a JSON integer (10114 is 0x2782). Optional `subsystem_id` and `global_bytes`
+  describe board variants and memory slices. An unknown or absent id requires `cc` and `sms`.
+  Supply nominal driver attributes as in the third line. The core class builder resolves registry
+  facts and quantizes unknown clocks on the normal facts grid. The memory clock is half the pin
+  data rate. No live clocks or user timings enter the calculation.
+* `format` accepts a route-table spelling or a canonical format name. Defaults are
+  `epilogue="store"` (also `add`, `swiglu`), `policy="a8"` (also `a16`, `a4`),
+  `lanes=0` (unscoped, like route-tune), `prefill=false`, `parent_rows=0` (no parent) and
+  ample workspace. Explicit `null` means no workspace object, zero means an exhausted workspace.
+  SwiGLU takes the output row count. The stored weight has twice as many rows. The model assumes
+  aligned contiguous activations and the converter's default weight layout.
+* `asked` and its evidence come from the selector after the no-workspace rule. `executed` is
+  what the launch resolver returns, including any `demotion`. For an analyzer-priced MMQ call,
+  `mmq_columns` is the width picked by the launch table, which can differ from T.
+  This is a prediction of the path,
+  before a possible device launch failure. `rank_first` and `rank_ns` are the unconstrained
+  ranking under the same launch mode. They never fill a missing execution price.
+* `ns` is a single projection estimate. `source=analyzer` uses the resolved route's model at
+  T <= 32. `selector` is a separate graph-only planning estimate for that schedule. It can
+  include fitted terms and omit launches. `unavailable` gives a null price and a reason.
+  A malformed row gives an error object, the batch continues and the process returns 2.
+* `facts` describes the board inputs only. `latency_transferred` indicates an inferred chip or
+  borrowed DRAM curve. `sm_rate_transfer_refuted` flags a failed warp-inflight ring check on
+  another board of this architecture. False includes untested architectures.
+  `cold_weight_ns` assumes one read of the stored payload at nominal bandwidth. Cache reuse,
+  rereads and preparation can change this. Unknown architectures retain that reference when
+  the bus is known, without a route or a point prediction.
+
+### Comparing admitted alternatives
+
+Set `"compare":true` on a projection. For example, try both of these with `--launch graph`.
+
+```jsonl
+{"pci_id":10114,"format":"q4k","n":4096,"k":4096,"tokens":24,"compare":true}
+{"pci_id":10114,"format":"q4k","n":4096,"k":4096,"tokens":24,"compare":true,"workspace_bytes":0}
+```
+
+`comparison.candidates` joins offers from the unconstrained ranker, the selector's cost model
+and the resolved execution. It does not enumerate every compiled kernel. Each offer goes
+through admission and launch resolution with the query's policy, layout and workspace. A
+demoted offer names its actual launch and has no price. Prefill also requires the same
+summation order. For decode, `same_summation` is null across routes. Register MMA can change
+the way it adds min terms with tile width. The prefill equivalence test would be unsafe there.
+
+`minimum_route` and `minimum_ns` compare only the `priced` offers. A graph comparison may mix
+the two price sources. The minimum need not preserve arithmetic, be numerically qualified or
+have a measured time. Check those separately. An empty comparison with a top-level reason
+means the execution itself lacked a prerequisite. Nothing in this report changes dispatch.
+
+The optional `residency` on a classic W4A8 candidate is an independent timing hypothesis.
+It requires the standalone A8 case, whole row tiles, one token tile, one resident block per
+SM, matching loop counts, no spills and an SM rate whose transfer has not been refuted.
+It counts activation quantization and both launches once. For each full wave and the tail,
+it takes the larger of the estimated critical path and the sum of the memory and compute
+bottlenecks. The two constituent maxima use bus vs. SM time and issue vs. tensor time.
+The model assumes cold weights, cached quantized activations and serialized waves. It can
+overstate boundary jumps. It never replaces `ns` or participates in the minimum.
+
+### Forecasting a selected projection
+
+Use `"finite_launch":true` for the experimental offline forecast. Pass the serving
+policy explicitly. The output head can use A16 while the rest of the model allows A8.
+
+```sh
+echo '{"pci_id":10114,"format":"q6k","policy":"a16","n":248320,"k":2048,"tokens":4,"finite_launch":true}' |
+  ninferno_route_analyzer_host --execution --launch graph
+```
+
+* `ns` remains the execution price. `finite_launch_ns` reports a second physical
+  estimate rounded to nanoseconds. Both are available for the selected route and,
+  with `compare`, for eligible alternatives. The minimum uses only `ns`.
+* `forecast_ns` is for the selected call only. `forecast_method` indicates
+  `transfer`, `finite_launch`, `execution` or `unavailable`. Without a supported
+  fit the estimate falls back to the physical model, or the execution price if
+  unchanged. Missing timing inputs still produce null. No forecast changes the
+  selector, a route table, speculation or the separate request estimate in `--plan`.
+* Non-clustered register MMA exposes a prologue and drain. It accounts for 32-byte
+  sectors in a row visit and tries partial overlap of the memory dependence and the
+  bus wave with one warp on K. R8 adds the exposed single-round drain. Classic W4A8
+  counts partial overlap across waves, outside-loop stalls and possible header and
+  plane-stride pressure. The sector, overlap and alias rules are hypotheses. They
+  do not measure physical cache transactions. An explicit full parent and enough
+  workspace preserve the W4A8 wave estimate after resolving the actual lanes.
+* The transfer step fits log(measured / finite) by family. Its 42 inputs include
+  relative weight time, grid and tile sizes, epilogue, format, nominal bandwidth
+  per SM clock and reference frequency. The fit has no PCI or checkpoint key.
+  The correction is capped at a factor of 1.6 in either direction. It is an
+  empirical duration, with no guaranteed floor or error bound. See `transfer.inputs`
+  and `transfer.family` when applicable. It can extrapolate on a new architecture,
+  unusual geometry or operating point. Unsupported variants, including prefill,
+  sliced parents, lab profiles, cluster schedules and widths over 32, keep the
+  underlying estimate. For an unimplemented launch use the work or prototype
+  interface below. It provides only the bounds justified by the declared work.
+
+Replay a server's last startup decisions with the recorded PCI id and intended
+round lanes. Omitting `--analyzer` emits JSONL queries. An audit checks the requested
+route at each recorded width and reports demotions or missing prices separately.
+
+```sh
+python3 tools/bench/execution_trace.py --log samples.jsonl --pci-id 0x2782 \
+  --tokens 1,4,8,16 --lanes 1 --launch graph --analyzer "$HOST89" --finite-launch
+python3 tools/bench/check_execution_prices.py --analyzer "$HOST89" --policy a16 \
+  --launch recorded --finite-launch --details --shapes heads.txt --points 1,4,8,16,24,32 \
+  --selected s1.csv s2.csv s3.csv --routes r1.csv r2.csv r3.csv
+```
+
+Use a matching release build. Host-only builds can omit dense tuning authorities.
+A warm-up inventory gives unique problems and selector answers. It does not record
+the number of times a projection ran or prove the launched schedule. A timing
+sweep can also flush a large weight and use a stream even when the server uses
+a graph. Report those cases separately. Compare the same policies, protocols
+and executed schedules. WAPE divides the sum of absolute time errors by total observed
+time on that same intersection. The checker uses nearest-rank p95.
+
+#### Reproducing the transfer fit
+
+The [training table](../../tools/bench/data/execution/transfer.csv) contains
+8,412 synthetic observations on RTX 3060, 3090, 4060 Ti, 4070 Ti, 4090, 5060 Ti and
+5080. Each row groups the token widths, matched selections and median nanoseconds
+for one problem, policy and launch. The development sweep used 285 shapes on two
+Ada boards, plus 60 body and 20 output-size probes on all seven boards. Exact
+duplicates use the development sweep. Each pass took nine samples per selection,
+with two passes on the local 4070 Ti development sweep and one elsewhere in this fit.
+No model timings or decisions on the user's GPU enter inference. The fit uses
+8,194 supported observations and skips 218 without transfer features.
+
+Use host binaries built for SM 89, 86 and 120a. Cluster schedules in particular
+require matching build support. The fitter verifies every recorded selection,
+then runs eight reweighted ridge solves with a 0.1 log-residual threshold and
+diagonal penalty 3. It reads the feature vector and physical estimate, ignoring
+the current fitted prediction. Regenerate and compare before replacing the header.
+
+```sh
+python3 tools/bench/fit_execution_transfer.py --analyzer "$HOST89" \
+  --for-cc 86="$HOST86" --for-cc 120="$HOST120A" > /tmp/execution_transfer.h
+cmp /tmp/execution_transfer.h src/ops/generic/execution_transfer.h
+```
+
+#### Checking transfer on held-out GPUs
+
+The [evaluation table](../../tools/bench/data/execution/holdout.csv) uses the same
+schema as the fit. Run the following check on the matching builds. It rejects
+overlap in PCI id or (N, K), a different executed schedule and missing prices.
+
+```sh
+python3 tools/bench/validate_execution_transfer.py --analyzer "$HOST86" \
+  --for-cc 120="$HOST120A"
+```
+
+The test used 38 projections at widths 2, 3, 6, 9, 12, 15, 20 and 28 per GPU.
+Twelve keys came from a Qwen3.5 2B server startup. The other 26 came from tensor
+headers for Qwen3.5 4B and 9B, Qwen3.8 27B and Gemma 4 12B and 31B. Gemma gates
+use the SiLU benchmark as a geometry proxy for GeGLU. The same projection sets
+were examined in development on other boards and widths. The evaluation GPUs
+were held out until the fit was frozen.
+
+A selected-only route-tune sweep used random weights, evidence policy, no round
+lanes and three separately shuffled passes of nine samples per case. The table
+stores the median of the three medians. These are isolated projection times.
+A request can repeat a projection, slice the output head or skip it entirely.
+
+| Cases | Count | Median APE, ns → forecast | WAPE, ns → forecast |
+|---|---:|---:|---:|
+| All | 912 | 11.25% → 7.25% | 64.28% → 12.44% |
+| Graph, body | 768 | 9.89% → 7.01% | 12.35% → 8.66% |
+| Flushed stream, head | 144 | 26.22% → 8.33% | 77.02% → 13.37% |
+| RTX 3070 | 304 | 11.65% → 7.87% | 71.98% → 16.10% |
+| RTX 3080 | 304 | 14.68% → 7.55% | 56.56% → 11.96% |
+| RTX 5070 Ti | 304 | 8.72% → 5.55% | 58.95% → 5.63% |
+| W4A8 subset | 18 | 7.94% → 15.38% | 10.11% → 12.00% |
+
+Nearest-rank p95 fell from 48.36% to 27.97%. Large output heads dominate WAPE.
+All 18 W4A8 cases were Qwen3.5 2B at widths 20 and 28. Eight retained the old
+price. Keep this regression visible when comparing further versions. A new
+fit informed by this table needs a fresh test on other hardware.
+
+### Measuring a missing timing profile
+
+An identified GPU can have a matching kernel snapshot and still return `missing_timing_facts`.
+To investigate it offline, collect the existing ISA, launch, warp-inflight, row, loaded-latency
+and line probes on **one whole board**. Keep the six original text files together. For example,
+the A100 SXM4 40 GB (PCI 0x20b0) uses `isa_probe_80.txt`, `launch_probe_80.txt`,
+`warp_inflight_80.txt`, `rowprobe_80.txt`, `latload_ga100.txt` and `lineprobe_ga100.txt`.
+
+The example inputs are from one 300 W, non-MIG board, CUDA 13.4.92, driver 615.71.09.
+The PCI bus address was normalized consistently across the three probe headers. The
+optional PDL node timer did not establish a queued series. The example uses ordinary
+launches. The files are offline test inputs outside the production facts tables.
+
+```sh
+python3 tools/bench/execution_profile.py --pci-id 0x20b0 \
+  --inputs tools/bench/data/execution/ga100-20b0 --output profile.json
+echo '{"pci_id":8368,"format":"q4k","n":4096,"k":4096,"tokens":24,"compare":true}' |
+  ninferno_route_analyzer_host --execution --launch graph --lab-timing profile.json
+```
+
+The importer checks board identity, probe grids and units before deriving the curves.
+Preserve any reported probe waivers with the results. The header alone cannot authenticate
+a run or establish the PCI product id. Use only a profile generated from trusted lab data.
+The reader checks the registry, architecture, SM count and snapshot, rejects board overrides
+and partial devices, and refuses to replace existing timings. Only projections on that
+stock SKU can use the profile. The output says `timing_source=lab`. Selector fallback is
+disabled. Without independently established narrow-load facts, R8 and GGML vector prices
+remain absent. No profile is installed, discovered automatically or consulted by the engine.
+
+### A kernel before it exists
+
+Add a `prototype` to a projection to compare a proposed tile with the resolved `product`.
+Or supply a list of serialized launches as `work` to study a different computation.
+
+```jsonl
+{"pci_id":10114,"format":"q4k","n":4096,"k":4096,"tokens":24,"prototype":{"rows":96,"tokens":20,"step_k":192,"pipe":"s8","warp_instructions_per_step":400}}
+{"pci_id":10114,"work":[{"dram_bytes":504000},{"ctas":61,"bf16_ops":6100000,"warp_instructions":122000}]}
+```
+
+The first example is hypothetical. The tile specifies output rows, token columns, K per step
+and native `bf16` or `s8` arithmetic. Edge tiles issue in full. An optional warp instruction
+count covers all warps of one CTA per K step. The same geometry calculation reads declared
+tiles from supported schedules. For W4A8 and I8, unambiguous snapshots supply loop counts,
+including producer warps and additional integer MMAs. Unsupported variants omit the product
+or individual counts. These terms cover only the main product. The top-level price always
+refers to the selected execution, independent of the prototype.
+
+For `work`, give **totals per launch**. Count a tensor multiply-add as two operations and
+an `fp32_fma` as one. `dram_bytes` must describe DRAM traffic. A logical load can hit in cache.
+The nominal rate uses the busiest SM's share of a uniform grid, including its last partial wave.
+Omit `ctas` for ample parallelism. `ideal_ns` is the maximum of the supplied terms in a launch,
+summed across launches. A missing rate leaves the total null and preserves independent terms.
+This calculation omits launch cost, stalls, spills and scheduling losses. It cannot certify
+kernel legality, numerical accuracy or a speedup. It never changes production selection.
+
+Supply `resources` on a prototype or a work item to check a proposed launch before coding it.
+`threads` counts threads per block and `registers` is the compiler's register count per thread.
+Static and dynamic shared memory are bytes per block and default to zero. Set
+`dynamic_shared_opt_in` only for a kernel that opts in to the larger limit.
+
+```jsonl
+{"pci_id":10114,"work":[{"ctas":61,"s8_ops":2000000,"resources":{"threads":256,"registers":112,"dynamic_shared_bytes":65536,"dynamic_shared_opt_in":true}}]}
+```
+
+`geometry.sm_rounds` gives one block per SM per round. `waves` uses the full resident capacity,
+and `last_wave_fill` is the occupied fraction of the final wave, including 1 for a full wave.
+Residency never multiplies an SM's throughput. Hard resource violations and unknown limits
+both suppress the aggregate work estimate. Inspect `geometry.status`, its `reason` and
+`missing_rates` for the individual constraints. Independent arithmetic and traffic terms
+remain available even when the kernel could not launch as specified.
+
+### Comparing with a real run
+
+Collect three passes on the same board with `--decode-only 1 --a8-candidates 1 --graph 1
+--route-policy evidence --points 9,16,24,32 --samples 9` and an AllowA8 shapes file.
+The checker keeps Store, residual addition and SwiGLU separate even at identical sizes.
+Use `--routes-out r1.csv --selected-out s1.csv` and distinct paths on subsequent passes.
+Time single-copy weights separately with `--graph 0` and score them with `--launch stream`.
+
+```sh
+python3 tools/bench/check_execution_prices.py --analyzer build/tests/ninferno_route_analyzer_host \
+  --selected s1.csv s2.csv s3.csv --routes r1.csv r2.csv r3.csv \
+  --shapes grid.txt --points 9,16,24,32 --launch recorded --residency --details
+```
+
+Use full, stock boards. The checker verifies the chip and SM count, but the CSV lacks memory
+partitions and subsystem ids. It joins each selection to its measured route, takes the median across passes and
+reports coverage and absolute relative error by source. Paired errors use the intersection
+of priced cells. `disagreements` isolates cells where the first ranked route differs from the
+one measured. Missing cells, protocol changes within a cell and execution mismatches fail
+the comparison. `--launch recorded` groups cells by the actual timer. It uses graph prices
+for graph replays and stream prices for copies, flushed and warm timings. Even a graph sweep
+can flush a large weight when the timer cannot rotate a second copy.
+
+`--residency` compares alternative estimates only for the selected route. `paired_execution`
+and `paired_residency` use the intersection. `trial_on_priced` retains every originally
+priced case, substituting the wave estimate where available. `all_estimates` also counts
+estimates outside the intersection. To check a missing board profile instead, replace
+`--residency` with `--lab-timing profile.json`. This disables selector-price fallback.
+These are timing errors. Selection regret still requires the qualified alternatives below.
+
 ## How it was measured
 
 - `ninferno-serve route-tune` (the `ninferno_route_tune` tool) `--shapes tools/bench/data/route_regret/shapes.txt --samples 7
