@@ -386,8 +386,13 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
                 kept = encoded->encoded_format();
             } catch (const std::exception& error) { why = std::string(": ") + error.what(); }
             if (kept != QType::MXFP4) {
+                const auto& leaf = parameter.probe_leaf;
+                const auto seen  = [&](const std::string& t) {
+                    return base.has(t) ? t + " " + base.describe(t).dtype_name : t + " absent";
+                };
                 throw std::runtime_error(parameter.name + ": the expert is not MXFP4 as published" +
-                                         why);
+                                         why + " (" + seen(leaf + ".weight") + ", " +
+                                         seen(leaf + ".weight_scale") + ")");
             }
             recipe.assign(index, QType::MXFP4, Method::ImportEncoded, std::move(encoded));
             recipe.set_policy(index, kept_block_policy(QType::MXFP4));
