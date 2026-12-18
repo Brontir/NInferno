@@ -743,7 +743,16 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         }
         const PlannedSpeculation planned = plan_model(facts, pinned);
         const std::uint32_t tokens       = own_context_of(facts, pinned, planned);
-        return tokens != 0 ? choice::OwnContext(tokens) : pool_kept(c);
+        if (tokens != 0) { return choice::OwnContext(tokens); }
+        choice::OwnContext kept = pool_kept(c);
+        // Nothing of its own, no pool the rule keeps: the survival rung its plan serves, which the
+        // choice reads only where no candidate holds the asked context (#1599).
+        if (kept.pool_contexts == 0 && kept.tokens == 0 && planned.plan.fits) {
+            if (const runtime::DryRunRung* rung = planned.plan.chosen()) {
+                kept.survival = rung->rung.max_context;
+            }
+        }
+        return kept;
     };
     cached_own = [&](const choice::Candidate& c) -> choice::OwnContext {
         for (const auto& [k, v] : seen) {

@@ -1055,6 +1055,24 @@ void chooses(const json& fixture) {
                   chosen(below).own_context == most &&
                   below.why.find("the one holding the most") != std::string::npos,
               "nothing holds the asked context: the candidate holding the most, " + below.why);
+        // None holds a context of its own, each plan serves a survival rung: the one serving the
+        // most, never a hold of the asked context.
+        const ch::OwnContextFn survival = [&](const ch::Candidate& c) {
+            ch::OwnContext held;
+            held.survival = static_cast<std::uint32_t>(0.75 * asked * lightest /
+                                                       b.model.kv_bytes_per_token(c.kv));
+            return held;
+        };
+        const ch::Choice rung = ch::choose(b.model, b.card, b.quants[0], axes, {}, task, survival);
+        std::uint32_t served  = 0;
+        for (const ch::Scored& s : rung.scored) {
+            if (!s.variant) { served = std::max(served, s.survival_context); }
+        }
+        check(rung.chosen && served > 0 && rung.context == served &&
+                  chosen(rung).survival_context == served && chosen(rung).fits &&
+                  chosen(rung).own_context == 0 &&
+                  rung.why.find("the one holding the most") != std::string::npos,
+              "only survival rungs: the one serving the most, " + rung.why);
     }
 }
 
