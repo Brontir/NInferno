@@ -327,9 +327,9 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
     const auto max_context     = parse_u32(text("max-context", "4096").c_str(), "max-context");
     const std::string kv_dtype = text("kv-dtype", "bf16");
     // The sliding-window rings, as ninferno-serve's --sliding-kv-dtype: the server takes FP8 rings
-    // under FP8 KV for Gemma 4 (choice::coupled_storages), which a tune at BF16 rings does not fit
-    // where the server does (#1604: gemma-4-31B at C=8 on an RTX 3090 needed 7.43 GiB of 5.65 on
-    // its last automatic rung with BF16 rings beside FP8 KV).
+    // under FP8 KV for Gemma 4 (choice::coupled_storages), and a tune at BF16 rings does not fit
+    // where the server does (#1604: gemma-4-31B at C=8 on an RTX 3090 and an RTX 4090 fit no rung at
+    // 8192 tokens with BF16 rings, and fit at FP8 KV and FP8 rings).
     const std::string sliding_dtype = text("sliding-kv-dtype", "bf16");
     if (sliding_dtype != "bf16" && sliding_dtype != "fp8") {
         throw std::invalid_argument("spec-tune: --sliding-kv-dtype bf16|fp8");
