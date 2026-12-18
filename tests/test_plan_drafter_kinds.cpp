@@ -496,12 +496,20 @@ void test_measured_class_profile_over_sibling() {
             check(pr::start_attaches_drafters(with, fallback, &other, 1),
                   what + ": another configuration without it: attached (#1462)");
         }
-        // A start of several streams keeps the pair (spec::GpuKey::streams): a load table bounds
-        // one drafter's depth, and under load the pair's MTP measured faster on the RTX 3090.
+        // A start of several streams keeps the pair (spec::GpuKey::streams) unless the profile's
+        // load table is measured whole and it drafts as the pair does (#1604): a load table
+        // bounds one drafter's depth, and under load the pair's MTP measured faster on the RTX
+        // 3090 than the class's DFlash2.
         spec::GpuKey loaded               = gpu;
         loaded.streams                    = 8;
         const pr::SpeculationSubject busy = planned(loaded, kRepo, c.quant, kQwen27bCommit, true);
-        check(pair_stands(busy), what + ": at 8 streams the pair stays (" + source_of(busy) + ")");
+        const bool under_load =
+            profile->contains("load") && !profile->value("load_partial", false) &&
+            spec::drafting_modes(expected) == spec::drafting_modes(pair->profile);
+        check(pair_stands(busy) != under_load,
+              what + ": at 8 streams " +
+                  (under_load ? "the profile measured under load" : "the pair") + " serves (" +
+                  source_of(busy) + ")");
         // The served profile's own choice per request where it keeps no measurements and its two
         // flags draft with one drafter at different depths (the 4090's thinking 11, 7 without).
         pr::SpeculationAsk ask;

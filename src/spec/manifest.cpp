@@ -583,6 +583,21 @@ void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
     p.fit_fallback.reset();
 }
 
+// Whether a published profile `own` answers for a start of several streams in place of a pair's
+// `estimate` (gives_way): its load table measured at every load spec-tune was asked (present, not
+// "load_partial"), drafting with the drafters the estimate does. Where it drafts otherwise its one-
+// request choice may lose under load (Qwen3.8-27B UD-Q4_K_XL on an RTX 5090: the class's dflash2:7
+// -8 / -14 % at C4 / C8 against the pair's mtp:3); where its table is partial the joint verify's
+// price fills the loads it left, as for the pair. #1604: gemma-4-31B Q4_K_M on an RTX 4090, its
+// class's mtp:5 measured without a bound at C 2/4/8, where the sibling pair's priced 6:4,7:3 cost
+// 5.6 % at C8.
+bool measured_under_load(const Json& own, const Profile& estimate) {
+    if (!own.contains("load") || own.value("load_partial", false)) { return false; }
+    try {
+        return drafting_modes(profile_from_published(own)) == drafting_modes(estimate);
+    } catch (const std::exception&) { return false; }
+}
+
 // Whether a pair choice gives way to the published profile (#1508). A preliminary choice (a
 // sibling quantization's tune, mostly on another card, or the group's prior) is an estimate for
 // these weights on this card: the profile published for this GPU's own class on these very weights
@@ -591,21 +606,23 @@ void serve_fit_fallback(Profile& p, std::vector<std::string>& notes) {
 // It also replaced only a pair that never measured the profile's drafter, and the estimate lost
 // to the measurement where both drafted with MTP (#1512: Qwen3.8-27B UD-Q4_K_S on an RTX 3090,
 // a sibling's mtp:5 at -7 % against the class's mtp:3 at one request; gemma-4-31B UD-IQ3_XXS on
-// an RTX 5070 Ti, a sibling's mtp:5 at -16 % at one request). At one stream only
-// (GpuKey::streams, the default --max-concurrency 1): under load the pair's load-bounded drafter
-// stands, which the measurement keeps (Qwen3.8-27B UD-Q4_K_XL on an RTX 5090: the class's
-// dflash2:7 +7 % at C1, -8 / -14 % at C4 / C8 against the pair's mtp:3). `repo` and `quant`: the
-// hub repository and quantization served (a profile of other weights never replaces a pair). The
-// target's own pair (PairStep::Own, these very weights) always keeps its place.
-// Returns that profile (an element of `profiles`), the one then served: selecting again over the
-// whole chain could take another (a level-1 profile of an earlier key before this one), nullptr
+// an RTX 5070 Ti, a sibling's mtp:5 at -16 % at one request). At one stream (GpuKey::streams,
+// the default --max-concurrency 1); under load only where measured_under_load holds, else the
+// pair's load-bounded drafter stands, which the measurement keeps (Qwen3.8-27B UD-Q4_K_XL on an
+// RTX 5090: the class's dflash2:7 +7 % at C1, -8 / -14 % at C4 / C8 against the pair's mtp:3).
+// `repo` and `quant`: the hub repository and quantization served (a profile of other weights never
+// replaces a pair). The target's own pair (PairStep::Own, these very weights) always keeps its
+// place. Returns that profile (an element of `profiles`), the one then served: selecting again over
+// the whole chain could take another (a level-1 profile of an earlier key before this one), nullptr
 // when the pair keeps its place.
 // `fit_fallback` as for own_class_published (the root's resolution; never a kind resolved alone).
 const Json* gives_way(const PairChoice& choice, const Json& profiles, const GpuKey& gpu,
                       std::string_view repo, const std::vector<std::string>& available,
                       std::string_view quant, bool fit_fallback = false) {
-    if (choice.step == PairStep::Own || gpu.streams > 1) { return nullptr; }
-    return own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
+    if (choice.step == PairStep::Own) { return nullptr; }
+    const Json* own = own_class_published(profiles, gpu, repo, available, quant, fit_fallback);
+    if (own == nullptr || gpu.streams <= 1) { return own; }
+    return measured_under_load(*own, choice.profile) ? own : nullptr;
 }
 
 // The kinds `manifest` carries that `out.profile` does not draft with, each resolved alone into
