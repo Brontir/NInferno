@@ -145,8 +145,9 @@ bool available() noexcept {
 bool supported(const Layer& l) noexcept {
     for (const Bank* b : {&l.gate_up, &l.down}) {
         if (!is_ggml_block(b->format)) return false;
-        if (b->layout != QuantLayout::GgmlPlanes && b->layout != QuantLayout::GgmlBlocks &&
-            b->layout != QuantLayout::GgmlFrag) {
+        const bool mxfp4 = b->format == QType::MXFP4 && b->layout == QuantLayout::BlockScaleK32E8M0;
+        if (!mxfp4 && b->layout != QuantLayout::GgmlPlanes &&
+            b->layout != QuantLayout::GgmlBlocks && b->layout != QuantLayout::GgmlFrag) {
             return false;
         }
         const auto* t = traits_of(b->format);
@@ -155,8 +156,8 @@ bool supported(const Layer& l) noexcept {
         if (a == nullptr || a->from_float == nullptr) return false;
         if (b->k % ggml_blck_size(t->vec_dot_type) != 0) return false;
     }
-    return l.gate_up.k == l.hidden && l.down.k == l.inter && l.gate_up.rows == 2 * l.inter &&
-           l.down.rows == l.hidden;
+    return l.gate_up.k == l.hidden && l.down.k == l.inter &&
+           l.gate_up.rows == (l.relu2 ? 1 : 2) * l.inter && l.down.rows == l.hidden;
 }
 
 struct Pool::Call {
