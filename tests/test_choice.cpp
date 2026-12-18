@@ -1049,7 +1049,9 @@ void chooses(const json& fixture) {
             ch::choose(b.model, b.card, b.quants[0], axes, {}, task, oracle(b, budget));
         std::uint32_t most = 0;
         for (const ch::Scored& s : below.scored) {
-            if (!s.variant) { most = std::max(most, s.own_context); }
+            if (!s.variant && (b.model.drafters.empty() || s.candidate.drafter != 0)) {
+                most = std::max(most, s.own_context);
+            }
         }
         check(below.chosen && most > 0 && most < asked && below.context == most &&
                   chosen(below).own_context == most &&
@@ -1066,7 +1068,9 @@ void chooses(const json& fixture) {
         const ch::Choice rung = ch::choose(b.model, b.card, b.quants[0], axes, {}, task, survival);
         std::uint32_t served  = 0;
         for (const ch::Scored& s : rung.scored) {
-            if (!s.variant) { served = std::max(served, s.survival_context); }
+            if (!s.variant && (b.model.drafters.empty() || s.candidate.drafter != 0)) {
+                served = std::max(served, s.survival_context);
+            }
         }
         check(rung.chosen && served > 0 && rung.context == served &&
                   chosen(rung).survival_context == served && chosen(rung).fits &&
