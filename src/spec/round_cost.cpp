@@ -8,6 +8,7 @@
 #include "spec/profile.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <cmath>
@@ -364,7 +365,13 @@ double verify_dense_cost(const PassFacts& p, std::int32_t rows, double kappa,
     const double anchor = verify.seconds[kPricedVerifyRows - 1];
     const double slope =
         verify.dram_bytes_per_s * (anchor - verify.seconds[0]) / double(kPricedVerifyRows - 1);
-    const double outside = std::max(0.0, row - slope);
+    // LAB (#1604): NINFERNO_LAB_REST_SCALE scales the per-row work outside the linears past
+    // kPricedVerifyRows (1 when unset).
+    static const double rest_scale = [] {
+        const char* v = std::getenv("NINFERNO_LAB_REST_SCALE");
+        return v != nullptr ? std::atof(v) : 1.0;
+    }();
+    const double outside = std::max(0.0, row - slope) * rest_scale;
     return row * double(kPricedVerifyRows) +
            verify.dram_bytes_per_s * std::max(0.0, verify.seconds[rows - 1] - anchor) +
            outside * double(rows - kPricedVerifyRows);
