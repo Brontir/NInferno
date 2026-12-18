@@ -2183,6 +2183,12 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
     if (bank.qtype == QType::BF16 && bank.qhigh == nullptr && bank.scales == nullptr) {
         return {rows * k * 2, 0, 0};
     }
+    // MXFP4 (core/weight.h): codes [N, K/2] in one plane, the E8M0 exponents [N, K/32] in the
+    // scale plane; an expert is its rows of each.
+    if (bank.qtype == QType::MXFP4 && bank.scales != nullptr && bank.qhigh == nullptr) {
+        if (k % 32 != 0) { throw std::invalid_argument("moe_expert_plane_bytes: MXFP4 K % 32"); }
+        return {rows * (k / 2), 0, rows * (k / 32)};
+    }
     if (is_ggml_block(bank.qtype)) {
         const auto blocks = k / ggml_block_values(bank.qtype);
         if (bank.layout == QuantLayout::GgmlBlocks ||
