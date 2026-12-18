@@ -1012,13 +1012,18 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         std::min(concurrency, pool_slots(plain)) > std::min(concurrency, pool_slots(*drafted_pool));
     if (out.plain <= with_drafter && !plain_serves_more) { return out; }
     out.keep = PoolKeep::Plain;
-    // A drafter that cut an automatic context below the plan's floor where plain decode holds it
-    // refuses the prompts plain decode serves: plain decode, whatever the speed (#1597: RTX 2080
-    // SUPER, gemma-4-12b Q4_K_M at --max-concurrency 8, mtp:5 on 1,024 tokens priced to pay over
-    // plain decode's 11,072 at the mix, measured 145 tok/s at C8 against plain decode's 300).
-    if (drafted_pool && drafted_pool->below_floor && !plain.below_floor && plain.tokens != 0) {
+    // A drafter that cut an automatic context below the plan's floor to one request at a time,
+    // where plain decode holds the floor and more of the streams, serializes the server: plain
+    // decode, whatever the price (#1597: RTX 2080 SUPER, gemma-4-12b Q4_K_M at --max-concurrency
+    // 8, mtp:5 on 1,024 tokens priced to pay over plain decode's 11,072 at the mix, measured 145
+    // tok/s at C1, C4 and C8 against plain decode's 300 at C8). A drafter pool holding several
+    // requests is priced as any other (RTX 5070 Ti, Qwen3.8-27B UD-IQ4_XS: mtp:5 on 5,760 tokens
+    // ran 113 / 322 / 463 tok/s at C1 / C4 / C8, plain decode on 60,096 tokens 57 / 199 / 279).
+    if (drafted_pool && drafted_pool->below_floor && pool_slots(*drafted_pool) <= 1 &&
+        !plain.below_floor && std::min(concurrency, pool_slots(plain)) > 1) {
         out.weighed = "the drafter's " + std::to_string(drafted_pool->context) +
-                      " tokens a request, below the plan's context floor, plain decode's " +
+                      " tokens, one request at a time below the plan's context floor, plain "
+                      "decode's " +
                       std::to_string(plain.context);
         return out;
     }
