@@ -104,11 +104,30 @@ def main():
     os.makedirs(out, exist_ok=True)
     params = json.load(open(os.path.join(src, "params.json")))
     tekken = json.load(open(os.path.join(src, "tekken.json")))
-    for f in os.listdir(src):
-        if f.startswith("consolidated") or f == "params.json":
-            dst = os.path.join(out, f)
-            if not os.path.lexists(dst):
-                os.symlink(os.path.realpath(os.path.join(src, f)), dst)
+    # The shards under Transformers' names (ninferno-convert reads model.safetensors or
+    # model-NNNNN-of-NNNNN.safetensors and their index; a consolidated-* file reads as a second copy
+    # in another layout), the index rewritten to them.
+    rename = {}
+    for f in sorted(os.listdir(src)):
+        if f.startswith("consolidated") and f.endswith(".safetensors"):
+            rename[f] = "model" + f[len("consolidated"):]
+            if f == "consolidated.safetensors":
+                rename[f] = "model.safetensors"
+    for f, g in rename.items():
+        dst = os.path.join(out, g)
+        if not os.path.lexists(dst):
+            os.symlink(os.path.realpath(os.path.join(src, f)), dst)
+    for f in os.listdir(out):
+        if f.startswith("consolidated") and os.path.islink(os.path.join(out, f)):
+            os.remove(os.path.join(out, f))
+    index = os.path.join(src, "consolidated.safetensors.index.json")
+    if os.path.exists(index):
+        data = json.load(open(index))
+        data["weight_map"] = {k: rename.get(v, v) for k, v in data["weight_map"].items()}
+        with open(os.path.join(out, "model.safetensors.index.json"), "w", newline="") as fh:
+            json.dump(data, fh)
+    if not os.path.lexists(os.path.join(out, "params.json")):
+        os.symlink(os.path.realpath(os.path.join(src, "params.json")), os.path.join(out, "params.json"))
     arch = "NemoChonkForCausalLM" if "gdp" in params else "MistralNativeForCausalLM"
     config = {
         "architectures": [arch],
