@@ -45,9 +45,7 @@ bool proposal_head_serves(const std::filesystem::path& artifact, std::string_vie
         const auto text = dir.components.find("text");
         return text != dir.components.end() && text->second.proposal.has_value() &&
                dir.uses.contains({"proposal/head", std::string(component) + "/final_hidden"});
-    } catch (const std::exception&) {
-        return false;
-    }
+    } catch (const std::exception&) { return false; }
 }
 
 std::set<std::string> proposal_head_drafters(const artifact::Directory& dir) {
@@ -70,9 +68,7 @@ std::set<std::string> proposal_head_drafters(const std::filesystem::path& artifa
     try {
         const artifact::Reader reader(artifact);
         return proposal_head_drafters(reader.directory());
-    } catch (const std::exception&) {
-        return {};
-    }
+    } catch (const std::exception&) { return {}; }
 }
 
 bool has_proposal_head(const std::filesystem::path& artifact) {
@@ -90,7 +86,7 @@ std::map<std::string, std::string> decision_sources_of(const spec::ResolvedSpecu
     const bool local = resolved.source.starts_with("local tune ");
     out["speculation.profile"] =
         resolved.sha256.empty()
-            ? std::string(local               ? "local tune unreadable"
+            ? std::string(local              ? "local tune unreadable"
                           : resolved.found() ? "built-in default"
                                              : "none")
             : std::string(local ? "local tune" : "published") + " sha256:" + resolved.sha256;
@@ -147,10 +143,10 @@ std::filesystem::path separate_drafter(const spec::Choice& choice,
 // A model whose drafter is built in but which has no profile for this GPU (none tuned here, none
 // published along its similarity chain, no manifest at all): its drafter's default rather than
 // plain decode, with the watchdog floors raised to the registry's (raise_foreign_floors, as for a
-// profile measured on another GPU) so a configuration that does not pay here stops. MTP 3 (with the proposal head when
-// the artifact has one), else DFlash2 or DFlash 7. (RTX 5090: Qwen3.8 27B IQ3_S converted
-// from the HF GGUF with MTP and DFlash2 decoded 93 tok/s plain under --spec auto, 192 with MTP 3
-// and its head.) Nothing when the artifact carries no drafter.
+// profile measured on another GPU) so a configuration that does not pay here stops. MTP 3 (with the
+// proposal head when the artifact has one), else DFlash2 or DFlash 7. (RTX 5090: Qwen3.8 27B IQ3_S
+// converted from the HF GGUF with MTP and DFlash2 decoded 93 tok/s plain under --spec auto, 192
+// with MTP 3 and its head.) Nothing when the artifact carries no drafter.
 void default_for_builtin_drafter(const std::set<std::string>& components,
                                  const std::set<std::string>& head_drafters,
                                  spec::ResolvedSpeculation& resolved) {
@@ -234,7 +230,13 @@ std::string analyzer_note(const spec::PassFacts& target, const spec::CardRates& 
     const auto curve = spec::verify_linears(target, card);
     if (!curve) { return ""; }
     std::string out = "; past 8 verify rows the analyzer's linears (ms";
-    for (const int t : {1, 8, 9, 16, 17, 32}) {
+    // LAB: NINFERNO_LAB_PRICE_DUMP prints the curve past 32 rows too.
+    const bool lab = std::getenv("NINFERNO_LAB_PRICE_DUMP") != nullptr;
+    const std::vector<int> points =
+        lab ? std::vector<int>{1, 8, 9, 16, 17, 24, 25, 32, 33, 40, 41, 48, 49, 56, 64}
+            : std::vector<int>{1, 8, 9, 16, 17, 32};
+    for (const int t : points) {
+        if (t > int(curve->seconds.size())) { break; }
         char buf[32];
         std::snprintf(buf, sizeof buf, " %d:%.2f", t, curve->seconds[t - 1] * 1e3);
         out += buf;
@@ -301,6 +303,19 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
             std::snprintf(buf, sizeof buf, "%s%d:%.2f", scales.empty() ? "" : " ", streams, scale);
             scales += buf;
         }
+    }
+    if (std::getenv("NINFERNO_LAB_PRICE_DUMP") != nullptr) {
+        // LAB: every depth's priced R1/RC at every stream count, and its one-request gain.
+        std::string all = "lab price";
+        for (const auto& [label, by] : resolved.profile.joint_scale) {
+            all += " | " + label;
+            for (const auto& [streams, scale] : by) {
+                char buf[32];
+                std::snprintf(buf, sizeof buf, " %d:%.3f", streams, scale);
+                all += buf;
+            }
+        }
+        resolved.notes.push_back(all);
     }
     char gain[32];
     std::snprintf(gain, sizeof gain, "%.2f", def.speedup());
@@ -376,8 +391,8 @@ std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& ar
     auto resolved = spec::resolve_speculation(artifact, id, gpu, local_profile);
     spec::require_named_tune(resolved);
     if (!resolved.found()) {
-        default_for_builtin_drafter(artifact_components(artifact),
-                                    proposal_head_drafters(artifact), resolved);
+        default_for_builtin_drafter(artifact_components(artifact), proposal_head_drafters(artifact),
+                                    resolved);
         // The built-in drafter's default serves: the missing manifest changes nothing to say.
         if (resolved.found() && !resolved.missing_manifest.empty()) {
             std::erase(resolved.notes, resolved.missing_manifest);
@@ -427,9 +442,7 @@ spec::EngineSupport engine_support(const std::filesystem::path& artifact) {
         const auto text        = components.find("text");
         if (text == components.end() || !text->second.config.is_object()) { return {}; }
         return spec::engine_support(text->second.config.value("model_type", std::string()));
-    } catch (const std::exception&) {
-        return {};
-    }
+    } catch (const std::exception&) { return {}; }
 }
 
 SpeculativeOptions with_given_settings(SpeculativeOptions picked, const SpeculativeOptions& given) {
@@ -447,11 +460,13 @@ std::optional<std::uint32_t> profile_depth(const SpeculationSubject& subject,
                                            SpeculativeBackend backend, bool thinking,
                                            std::string* source) {
     const auto& resolved = subject.resolved;
-    if (!resolved || !resolved->found() || backend == SpeculativeBackend::None) { return std::nullopt; }
+    if (!resolved || !resolved->found() || backend == SpeculativeBackend::None) {
+        return std::nullopt;
+    }
     const spec::Profile profile = engine_choices(resolved->profile, nullptr);
     const spec::Choice& choice  = spec::pick(profile, thinking);
-    if (!choice.config.enabled() || choice.config.k <= 0 || backend_of(choice.config.mode) != backend ||
-        !subject.support.runs(choice.config)) {
+    if (!choice.config.enabled() || choice.config.k <= 0 ||
+        backend_of(choice.config.mode) != backend || !subject.support.runs(choice.config)) {
         return std::nullopt;
     }
     if (source) { *source = resolved->source + ": " + choice.config.label(); }
@@ -492,12 +507,13 @@ ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& pr
         return drafter_present(choice, resolved) && can.runs(choice.config);
     });
     if (out.menu.mode == spec::Mode::None) { return out; }
-    const bool head = subject.proposal_drafters.contains(std::string(spec::mode_name(out.menu.mode)));
-    out.engine.backend      = backend_of(out.menu.mode);
+    const bool head =
+        subject.proposal_drafters.contains(std::string(spec::mode_name(out.menu.mode)));
+    out.engine.backend = backend_of(out.menu.mode);
     if (primary.config.mode == out.menu.mode) {
         out.engine.drafter = separate_drafter(primary, resolved);
     }
-    out.engine.draft_tokens = static_cast<std::uint32_t>(out.menu.primary.config.k);
+    out.engine.draft_tokens  = static_cast<std::uint32_t>(out.menu.primary.config.k);
     out.engine.proposal_head = model_draft_head(
         subject.artifact, out.engine.backend, out.engine.drafter,
         out.menu.proposal_head && head ? ProposalHead::Optimized : ProposalHead::Full);
@@ -540,7 +556,7 @@ ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& pr
                             "; each choice at its own depth: " + spec::load_label(profile.load));
     }
     out.load_basis              = profile.load_basis;
-    out.engine.context_limit = profile.context_limit;
+    out.engine.context_limit    = profile.context_limit;
     out.engine.decision_sources = decision_sources_of(resolved);
     for (std::string& note : fit_draft_widths(out.engine, can)) {
         out.notes.push_back(std::move(note));
@@ -648,11 +664,11 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
                                        const spec::GpuKey& gpu,
                                        const std::filesystem::path& local_profile) {
     SpeculationSubject out;
-    out.artifact      = artifact;
-    out.resolved      = resolve(artifact, gpu, local_profile);
-    out.components    = artifact_components(artifact);
+    out.artifact          = artifact;
+    out.resolved          = resolve(artifact, gpu, local_profile);
+    out.components        = artifact_components(artifact);
     out.proposal_drafters = proposal_head_drafters(artifact);
-    out.support       = engine_support(artifact);
+    out.support           = engine_support(artifact);
     return out;
 }
 
@@ -696,7 +712,7 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
             subject.resolved = std::move(chosen);
         }
     }
-    spec::Profile& p = subject.resolved->profile;
+    spec::Profile& p       = subject.resolved->profile;
     const spec::Mode tuned = p.overall.config.mode;
     if (p.measurements.empty()) {
         // A published profile drafting with `mode` by default: a choice of another drafter beside
@@ -827,12 +843,11 @@ std::optional<ServedSpeculation> served_shallower(const SpeculationSubject& subj
     const auto profile = shallower_profile(resolved->profile, config, floor);
     if (!profile) { return std::nullopt; }
     ServedSpeculation out;
-    out.source =
-        resolved->source + " (" + profile->overall.config.label() + ", shallower to fit)";
-    out.basis = resolved->basis;
-    out.notes = resolved->notes;
-    out       = served_of(*profile, profile->overall, *resolved, subject, per_request, std::nullopt,
-                          std::move(out));
+    out.source = resolved->source + " (" + profile->overall.config.label() + ", shallower to fit)";
+    out.basis  = resolved->basis;
+    out.notes  = resolved->notes;
+    out = served_of(*profile, profile->overall, *resolved, subject, per_request, std::nullopt,
+                    std::move(out));
     if (out.menu.mode == spec::Mode::None) { return std::nullopt; }
     return out;
 }
@@ -923,7 +938,9 @@ ServedLoad served_load(const spec::Profile& profile, const spec::SpecConfig& pri
     return out;
 }
 
-spec::Profile served_choices(const spec::Profile& profile) { return engine_choices(profile, nullptr); }
+spec::Profile served_choices(const spec::Profile& profile) {
+    return engine_choices(profile, nullptr);
+}
 
 bool per_request_pays(const SpeculationSubject& subject, bool thinking) {
     const auto& resolved = subject.resolved;
@@ -1321,10 +1338,10 @@ std::optional<ServedSpeculation> served_fit_fallback(const SpeculationSubject& s
     const auto& resolved = subject.resolved;
     if (!resolved || !resolved->found() || !resolved->profile.fit_fallback) { return std::nullopt; }
     ServedSpeculation out;
-    out.source = resolved->source + " (fit fallback " +
-                 resolved->profile.fit_fallback->config.label() + ")";
+    out.source =
+        resolved->source + " (fit fallback " + resolved->profile.fit_fallback->config.label() + ")";
     out.basis                   = resolved->basis;
-    out.notes  = resolved->notes;
+    out.notes                   = resolved->notes;
     const spec::Profile profile = fallback_profile(resolved->profile);
     out = served_of(profile, profile.overall, *resolved, subject, per_request, std::nullopt,
                     std::move(out));
@@ -1402,8 +1419,8 @@ std::optional<ServedSpeculation> served_head_fallback(const SpeculationSubject& 
     ServedSpeculation out;
     out.source = resolved->source + " (fit fallback: the built-in " +
                  head.profile.overall.config.label() + ")";
-    out.basis  = "builtin";
-    out.notes  = resolved->notes;
+    out.basis = "builtin";
+    out.notes = resolved->notes;
     out = served_of(head.profile, head.profile.overall, head, subject, per_request, std::nullopt,
                     std::move(out));
     if (out.menu.mode == spec::Mode::None) { return std::nullopt; }
@@ -1426,7 +1443,8 @@ std::filesystem::path model_drafter(const std::filesystem::path& artifact,
 ProposalHead model_draft_head(bool head_serves_backend, SpeculativeBackend backend,
                               ProposalHead given) noexcept {
     if (given == ProposalHead::Optimized) { return given; }
-    const bool restricted = backend == SpeculativeBackend::DFlash || backend == SpeculativeBackend::Mtp;
+    const bool restricted =
+        backend == SpeculativeBackend::DFlash || backend == SpeculativeBackend::Mtp;
     return restricted && head_serves_backend ? ProposalHead::Optimized : ProposalHead::Full;
 }
 
@@ -1448,8 +1466,9 @@ RequestSpeculation request_speculation(const spec::SpeculationMenu& menu,
     RequestSpeculation out{.draft_tokens     = static_cast<std::uint32_t>(choice.config.k),
                            .acceptance_floor = watchdog_floor(choice.floor)};
     for (const auto& step : menu.step_down(choice)) {
-        out.step_down.push_back(SpeculationStep{.draft_tokens = static_cast<std::uint32_t>(step.depth),
-                                                .acceptance_floor = watchdog_floor(step.floor)});
+        out.step_down.push_back(
+            SpeculationStep{.draft_tokens     = static_cast<std::uint32_t>(step.depth),
+                            .acceptance_floor = watchdog_floor(step.floor)});
     }
     return out;
 }
@@ -1461,7 +1480,8 @@ RequestSpeculation request_speculation_at(const spec::SpeculationMenu& menu, std
     const int k = static_cast<int>(depth);
     std::vector<std::pair<int, double>> floors;
     double at_depth = 0.0;
-    for (const spec::MenuChoice* c : {&menu.primary, &menu.thinking, &menu.non_thinking, &menu.overall}) {
+    for (const spec::MenuChoice* c :
+         {&menu.primary, &menu.thinking, &menu.non_thinking, &menu.overall}) {
         if (!c->config.enabled() || c->config.mode != menu.mode) { continue; }
         floors.emplace_back(c->config.k, c->floor);
         if (c->config.k == k) { at_depth = std::max(at_depth, c->floor); }
@@ -1476,8 +1496,9 @@ RequestSpeculation request_speculation_at(const spec::SpeculationMenu& menu, std
     probe.config.mode = menu.mode;
     probe.config.k    = k;
     for (const auto& step : menu.step_down(probe)) {
-        out.step_down.push_back(SpeculationStep{.draft_tokens = static_cast<std::uint32_t>(step.depth),
-                                                .acceptance_floor = watchdog_floor(step.floor)});
+        out.step_down.push_back(
+            SpeculationStep{.draft_tokens     = static_cast<std::uint32_t>(step.depth),
+                            .acceptance_floor = watchdog_floor(step.floor)});
     }
     return out;
 }
@@ -1523,7 +1544,7 @@ bool snap_load_to_captured(SpeculativeOptions& options, std::uint32_t max_concur
             std::binary_search(captured.begin(), captured.end(), bound.draft_tokens)) {
             continue;
         }
-        const auto above = std::upper_bound(captured.begin(), captured.end(), bound.draft_tokens);
+        const auto above   = std::upper_bound(captured.begin(), captured.end(), bound.draft_tokens);
         bound.draft_tokens = above == captured.begin() ? captured.front() : *std::prev(above);
         moved              = true;
     }
@@ -1555,9 +1576,9 @@ std::vector<std::string> fit_draft_widths(SpeculativeOptions& options,
         return width == DFlashDraftWidth::Default ||
                (dflash && (width == DFlashDraftWidth::Drafts || support.dflash_block_width));
     };
-    const std::string why =
-        dflash ? "this model's DFlash rounds draft only the anchor and the drafts"
-               : "the served speculation is not DFlash";
+    const std::string why = dflash
+                                ? "this model's DFlash rounds draft only the anchor and the drafts"
+                                : "the served speculation is not DFlash";
     if (!runs(options.draft_width)) {
         const bool block = options.draft_width == DFlashDraftWidth::Block;
         notes.push_back(std::string("draft width ") + (block ? "block" : "drafts") +
