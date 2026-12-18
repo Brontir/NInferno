@@ -707,15 +707,41 @@ RouteAnswer ranker_answer(const Ask& ask, const Problem& problem, const Weight& 
     return heuristic_answer(asked, problem, weight);
 }
 
-RouteAnswer select_answer(const Problem& problem, const Weight& weight, std::int32_t tokens,
-                          bool prefill) {
-    const Ask ask = resolve_ask(tokens, prefill);
+static RouteAnswer select_for_ask(const Ask& ask, const Problem& problem, const Weight& weight) {
     for (const NamedAuthority& a : kSelectAuthorities) {
         if (auto answer = a.answer(ask, problem, weight)) {
             return under_policy(std::move(*answer), ask, nullptr);
         }
     }
     return auto_answer(ask, problem, weight);
+}
+
+RouteAnswer select_answer(const Problem& problem, const Weight& weight, std::int32_t tokens,
+                          bool prefill) {
+    return select_for_ask(resolve_ask(tokens, prefill), problem, weight);
+}
+
+RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, std::int32_t tokens,
+                                 bool prefill, std::optional<std::size_t> workspace_free) {
+    auto ask     = resolve_ask(tokens, prefill);
+    auto answer  = select_for_ask(ask, problem, weight);
+    const auto r = answer.route;
+    if (r.family != Family::R8Mma || tokens < 2 ||
+        (answer.evidence.source != "shortlist" && answer.evidence.source != "relative"))
+        return answer;
+
+    // An R8 schedule name can denote either in-CTA quantization or a separate preparation.
+    // These authorities priced exactly one of them. A different arena invalidates that
+    // price only if it changes the launch. The Evidence walk may still choose either form.
+    const auto capacity = workspace_capacity_bytes(problem, &weight, tokens, tokens);
+    if (r8_prequantized_takes(r, problem.qtype, problem.k, tokens, workspace_free) !=
+        r8_prequantized_takes(r, problem.qtype, problem.k, tokens, capacity)) {
+        const auto policy      = ask.policy;
+        ask.policy             = RoutePolicy::Evidence;
+        answer                 = select_for_ask(ask, problem, weight);
+        answer.evidence.policy = policy;
+    }
+    return answer;
 }
 
 Route select_route(const Problem& problem, const Weight& weight, std::int32_t tokens,

@@ -150,12 +150,17 @@ def batch(pool, endpoint, items, fixed):
     ready = threading.Barrier(len(items))
 
     def submit(item):
-        body = dict(model=model_id, messages=[dict(role='user', content=item['prompt'])],
+        body = dict(messages=[dict(role='user', content=item['prompt'])],
                     temperature=0, seed=391, chat_template_kwargs=dict(enable_thinking=False),
                     max_tokens=fixed or item['max_tokens'])
         if fixed:
             body['ignore_eos'] = True
-        payload = prepare.encode(body)
+        payload = prepare.encode(dict(body, model=model_id))
+        task = hashlib.sha256(item['prompt'].encode()).hexdigest()
+        workload = dict(prompt_sha256=task, request_sha256=qualify.sha256_json(body),
+                        max_tokens=body['max_tokens'])
+        if not fixed:
+            workload['accepted_sha256'] = qualify.sha256_json(sorted(set(item['accepted'])))
         ready.wait(timeout=20)
         start = time.monotonic()
         response = request(port, payload, *credentials)
@@ -174,9 +179,12 @@ def batch(pool, endpoint, items, fixed):
         require(not fixed or tokens == fixed, 'short fixed-budget response')
         answer = (choice['message'].get('content') or '').strip()
         ok = choice['finish_reason'] == 'stop' and answer in item['accepted']
+        workload['prompt_tokens'] = prompt_tokens
+        if fixed:
+            workload['completion_tokens'] = tokens
         return dict(start=start, stop=stop, tokens=tokens, prompt_tokens=prompt_tokens, ok=ok,
-                    task=hashlib.sha256(item['prompt'].encode()).hexdigest(),
-                    answer=hashlib.sha256(answer.encode()).hexdigest())
+                     task=task, answer=hashlib.sha256(answer.encode()).hexdigest(),
+                     workload=workload)
 
     results = list(pool.map(submit, items))
     return max(r['stop'] for r in results) - min(r['start'] for r in results), results
@@ -240,7 +248,14 @@ def routes_seen(lines, cal, inventory=None):
 def start_record(folder):
     with (folder/'requests.jsonl').open() as stream:
         event, = (e for e in map(json.loads, stream) if e['event'] == 'server_start')
-    return manifest.compact(event), event['environment']['gpu_uuid']
+    inventory = manifest.compact(event)
+    observed = event['decision'].get('observed')
+    require(isinstance(observed, str), 'missing observed native artifact identity')
+    artifact_id = manifest._lines(observed).get('observed.artifact_id', '')
+    require(re.fullmatch(r'[0-9a-f]{32}', artifact_id) is not None,
+            'invalid observed native artifact identity')
+    inventory['artifact_id'] = artifact_id
+    return inventory, event['environment']['gpu_uuid']
 
 
 def verify_request_usage(folder, rows):
@@ -265,6 +280,7 @@ def arm(args, name, policy, items, cal, stock, identity):
     answers = {}
     actual = {}
     windows = []
+    workload = dict(timed=[], qa=[])
     with server(args, folder, policy) as endpoint, ThreadPoolExecutor(width) as pool:
         _, warm = batch(pool, endpoint, batches[0], 24)
         requests = list(warm)
@@ -272,12 +288,14 @@ def arm(args, name, policy, items, cal, stock, identity):
             elapsed, results = batch(pool, endpoint, group, 80)
             requests.extend(results)
             windows.append((min(r['start'] for r in results), max(r['stop'] for r in results)))
+            workload['timed'].extend(r['workload'] for r in results)
             seconds += elapsed
             tokens += sum(r['tokens'] for r in results)
         for group in batches:
             _, results = batch(pool, endpoint, group, None)
             requests.extend(results)
             for row in results:
+                workload['qa'].append(row['workload'])
                 answers[row['task']] = row['ok']
                 actual[row['task']] = row['answer']
     if isinstance(endpoint, Endpoint):
@@ -286,6 +304,7 @@ def arm(args, name, policy, items, cal, stock, identity):
     require(inv['board'] == stock['board'] and inv['inputs_sha256'] == stock['inputs_sha256']
             and device == identity['device'] and inv['policy'] == policy,
             'device, decision inputs or policy changed')
+    require(inv['artifact_id'] == stock['artifact_id'], 'loaded native artifact changed')
     if policy == 'shortlist':
         prepare.verify_loaded(inv, cal)
     else:
@@ -299,7 +318,8 @@ def arm(args, name, policy, items, cal, stock, identity):
                 require(observed[key] == row['winner'], 'resolved route mismatch')
     (folder/'answers.json').write_bytes(prepare.encode(actual))
     return dict(policy=policy, identity=identity, tokens=tokens, seconds=seconds, answers=answers,
-                routes=observed, table_sha256=cal['sha256'] if policy == 'shortlist' else None)
+                 routes=observed, workload=workload,
+                 table_sha256=cal['sha256'] if policy == 'shortlist' else None)
 
 
 def measure(args, workload):

@@ -83,7 +83,8 @@ class MeasurementIdentity(unittest.TestCase):
             args = SimpleNamespace(out=Path(temp), width=1)
             endpoint = measure.Endpoint(1234, 'model', 'key')
             events = []
-            stock = dict(board={}, inputs_sha256='inputs', routes={}, policy='evidence')
+            stock = dict(board={}, inputs_sha256='inputs', routes={}, policy='evidence',
+                         artifact_id='a' * 32)
             identity = dict(device='device')
             cal = dict(widths=[1], rows=[])
             items = [dict(prompt='question', accepted=['yes'], max_tokens=8)]
@@ -139,7 +140,8 @@ class MeasurementIdentity(unittest.TestCase):
 
             with (patch.object(measure.socket, 'socket', return_value=sock),
                   patch.object(measure.subprocess, 'Popen', return_value=process) as spawn,
-                  patch.object(measure.os, 'killpg'),
+                  patch.object(measure.os, 'killpg', create=True),
+                  patch.object(measure.signal, 'SIGKILL', 9, create=True),
                   patch.object(measure.time, 'sleep'),
                   patch.object(measure, 'request', side_effect=response) as http,
                   measure.server(args, root/'arm', 'evidence') as endpoint,

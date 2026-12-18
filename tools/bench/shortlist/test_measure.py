@@ -21,6 +21,7 @@ import qualify
 STOCK = 'rmma.m1.n1.w1x4'
 PICK = 'rmma.m1.n1.w1x8'
 DEVICE = 'GPU-12345678-9abc-4def-8123-456789abcdef'
+ARTIFACT = 'a' * 32
 BOARD = dict(cc=89, sms=60, pci_id=10114, chip='ad104')
 KEY = ['q4k', 'a8', 'store', 2048, 4096, 4]
 PROBLEM = 'q4k allowa8 store 2048x4096 of 2048 ggml_blocks_v1 speed'
@@ -46,6 +47,16 @@ def workload():
     for phase in qualify.ORDERS:
         result[phase] = [item(f'{phase} prompt {index}') for index in range(4)]
     return result
+
+
+def request_record(task, fixed):
+    row = dict(prompt_sha256=digest(task['prompt'].encode()), request_sha256=digest(b'request'),
+               prompt_tokens=21, max_tokens=fixed or task['max_tokens'])
+    if fixed:
+        row['completion_tokens'] = fixed
+    else:
+        row['accepted_sha256'] = qualify.sha256_json(task['accepted'])
+    return row
 
 
 def launch(route, *, phase='decode', lanes=4, tokens=4, rows=2048):
@@ -77,12 +88,23 @@ class InputTests(unittest.TestCase):
                              digest(prepare.encode([digest(b'first'), digest(b'second')])))
             with self.assertRaisesRegex(ValueError, 'first GGUF shard'):
                 measure.weights(second)
-            second.unlink()
-            second.symlink_to(model)
-            with self.assertRaisesRegex(ValueError, 'missing or linked'):
-                measure.weights(first)
             with self.assertRaisesRegex(ValueError, 'local GGUF'):
                 measure.weights(root/'absent.gguf')
+
+    def test_linked_shard_is_rejected(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            first = root/'sample-00001-of-00002.gguf'
+            second = root/'sample-00002-of-00002.gguf'
+            first.write_bytes(b'first')
+            try:
+                second.symlink_to(first)
+            except OSError as exc:
+                if getattr(exc, 'winerror', None) == 1314:
+                    self.skipTest('Windows account lacks symlink privileges')
+                raise
+            with self.assertRaisesRegex(ValueError, 'missing or linked'):
+                measure.weights(first)
 
     def test_complete_and_disjoint_tasks(self):
         data = workload()
@@ -145,9 +167,12 @@ class RequestTests(unittest.TestCase):
             return completion(tokens=80, finish='length')
 
         items = [item(str(i)) for i in range(4)]
-        with patch.object(measure, 'request', side_effect=request), ThreadPoolExecutor(4) as pool:
+        # The barrier places all four starts before any stop, even on a coarse clock.
+        with (patch.object(measure, 'request', side_effect=request),
+              patch.object(measure, 'time', monotonic=Mock(side_effect=[3.0]*4 + [5.0]*4)),
+              ThreadPoolExecutor(4) as pool):
             elapsed, results = measure.batch(pool, (1234, 'lab-model'), items, 80)
-        self.assertGreater(elapsed, 0)
+        self.assertEqual(elapsed, 2.0)
         self.assertEqual([r['task'] for r in results], [digest(i['prompt'].encode()) for i in items])
         self.assertEqual([r['tokens'] for r in results], [80]*4)
         for i in items:
@@ -155,6 +180,11 @@ class RequestTests(unittest.TestCase):
                 model='lab-model', messages=[dict(role='user', content=i['prompt'])],
                 temperature=0, seed=391, chat_template_kwargs=dict(enable_thinking=False),
                 max_tokens=80, ignore_eos=True))
+        for result, i in zip(results, items, strict=True):
+            payload = dict(sent[i['prompt']])
+            del payload['model']
+            self.assertEqual(result['workload']['request_sha256'], digest(prepare.encode(payload)))
+            self.assertEqual(result['workload']['completion_tokens'], 80)
 
     def test_natural_answers_require_exact_text_and_stop(self):
         responses = [completion(), completion(answer='Yes'), completion(finish='length'),
@@ -169,6 +199,8 @@ class RequestTests(unittest.TestCase):
                 self.assertIs(result['ok'], expected)
                 answer = (response['choices'][0]['message']['content'] or '').strip()
                 self.assertEqual(result['answer'], digest(answer.encode()))
+                self.assertEqual(result['workload']['accepted_sha256'], digest(prepare.encode(['yes'])))
+                self.assertNotIn('completion_tokens', result['workload'])
 
     def test_unexpected_request_execution_fails(self):
         cases = [dict(cache_n=1), dict(speculation=dict(config='mtp')), dict(predicted_n=2)]
@@ -215,19 +247,26 @@ class TraceTests(unittest.TestCase):
                     (folder/'replays.txt').write_text(invalid)
                     measure.replayed_lines(folder, [(1., 2.)])
 
-    def test_start_record_requires_one_start_and_uses_logged_gpu_uuid(self):
+    def test_start_record_requires_one_start_and_reads_native_artifact_and_gpu(self):
         with TemporaryDirectory() as temp:
             folder = Path(temp)
             log = folder/'requests.jsonl'
-            start = dict(event='server_start', environment=dict(gpu_uuid=DEVICE))
+            observed = f'observed.artifact_id\t{ARTIFACT}\n'
+            start = dict(event='server_start', environment=dict(gpu_uuid=DEVICE),
+                         decision=dict(observed=observed))
             request = dict(event='request')
             log.write_bytes(prepare.encode(request)+prepare.encode(start)+prepare.encode(request))
             with patch.object(measure.manifest, 'compact', return_value={'status': 'ok'}) as compact:
-                self.assertEqual(measure.start_record(folder), ({'status': 'ok'}, DEVICE))
+                self.assertEqual(measure.start_record(folder),
+                                 ({'status': 'ok', 'artifact_id': ARTIFACT}, DEVICE))
                 compact.assert_called_once_with(start)
                 for events in [[], [start, start]]:
                     log.write_bytes(b''.join(map(prepare.encode, events)))
                     with self.assertRaises(ValueError):
+                        measure.start_record(folder)
+                for bad in (None, '', 'observed.artifact_id\tunreadable\n', observed * 2):
+                    with self.subTest(observed=bad), self.assertRaises(ValueError):
+                        log.write_bytes(prepare.encode(dict(start, decision=dict(observed=bad))))
                         measure.start_record(folder)
 
 
@@ -245,7 +284,7 @@ class CollectionTests(unittest.TestCase):
         self.args.server.write_bytes(b'server')
         self.cal = calibration()
         self.stock = dict(board=BOARD, inputs_sha256=digest(b'inputs'), routes={PROBLEM: STOCK},
-                          policy='evidence')
+                          policy='evidence', artifact_id=ARTIFACT)
         self.identity = dict(model_sha256=digest(b'model'), server_sha256=digest(b'server'),
                              device=DEVICE, width=4)
 
@@ -267,7 +306,8 @@ class CollectionTests(unittest.TestCase):
             elapsed = {24: 100, 80: 2, None: 15}[fixed]
             start = {24: 0.5, 80: 1.0 if group == items[:4] else 3.0, None: 5.0}[fixed]
             rows = [dict(start=start, stop=start+1.0, tokens=fixed or 3,
-                         task=digest(i['prompt'].encode()), ok=True, answer=digest(b'yes')) for i in group]
+                         task=digest(i['prompt'].encode()), ok=True, answer=digest(b'yes'),
+                         workload=request_record(i, fixed)) for i in group]
             return elapsed, rows
 
         with (patch.object(measure, 'server', self.server),
@@ -283,6 +323,8 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(result['tokens'], 640)
         self.assertEqual(result['routes'], {digest(prepare.encode(KEY)): PICK})
         self.assertEqual(result['answers'], {digest(i['prompt'].encode()): True for i in items})
+        self.assertEqual(result['workload'], dict(timed=[request_record(i, 80) for i in items],
+                                                  qa=[request_record(i, None) for i in items]))
         self.assertEqual(result['table_sha256'], self.cal['sha256'])
         folder = self.args.out/'confirm-0-shortlist'
         self.assertEqual(json.loads((folder/'windows.json').read_bytes()), [[1., 2.], [3., 4.]])
@@ -297,13 +339,15 @@ class CollectionTests(unittest.TestCase):
         cases = [('device', inv, 'other-device', self.cal, 'device, decision inputs or policy'),
                  ('inputs', dict(inv, inputs_sha256=digest(b'other')), DEVICE, self.cal,
                   'device, decision inputs or policy'),
+                 ('artifact', dict(inv, artifact_id='b' * 32), DEVICE, self.cal,
+                  'loaded native artifact changed'),
                  ('override', inv, DEVICE, dict(self.cal, rows=[dict(key=KEY, winner=STOCK)]),
                   'resolved route mismatch')]
         for name, inventory, device, table, error in cases:
             with (self.subTest(name=name), patch.object(measure, 'server', self.server),
                   patch.object(measure, 'batch', return_value=(1, [dict(
                       start=1.0, stop=2.0, tokens=80, task=digest(b'task'), ok=True,
-                      answer=digest(b'yes'))])),
+                      answer=digest(b'yes'), workload=request_record(items[0], 80))])),
                   patch.object(measure, 'start_record', return_value=(inventory, device)),
                   patch.object(measure.prepare, 'verify_loaded')):
                 with self.assertRaisesRegex(ValueError, error):
@@ -320,6 +364,8 @@ class CollectionTests(unittest.TestCase):
             return dict(policy=policy, identity=identity, tokens=80*len(items),
                         seconds=10 if policy == 'evidence' else 9.9,
                         answers={digest(i['prompt'].encode()): True for i in items},
+                        workload=dict(timed=[request_record(i, 80) for i in items],
+                                      qa=[request_record(i, None) for i in items]),
                         routes={key: STOCK if policy == 'evidence' else PICK},
                         table_sha256=cal['sha256'] if policy == 'shortlist' else None)
 
@@ -343,6 +389,8 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(measure.file_hash(table), self.cal['sha256'])
         observations = json.loads((self.args.out/'observations.json').read_bytes())
         self.assertEqual(qualify.qualify(observations, minimum_correct=2), result)
+        self.assertEqual(result['phases']['screen']['workload_sha256'],
+                         qualify.sha256_json(observations['screen'][0][0]['workload']))
 
         no_match = deepcopy(observations)
         no_match['confirm'][0][0]['routes'].clear()

@@ -19,10 +19,14 @@ IDENTITY = dict(model_sha256='3' * 64, server_sha256='4' * 64, width=4,
 def observations():
     def arm(policy, task_keys):
         baseline = policy == 'evidence'
+        requests = [dict(prompt_sha256=key, request_sha256='5' * 64, prompt_tokens=42,
+                         max_tokens=256) for key in task_keys]
         return dict(policy=policy, identity=IDENTITY.copy(), table_sha256=None if baseline else TABLE,
                     tokens=768, seconds=101.0 if baseline else 100.0,
                     answers=dict(zip(task_keys, (True, True, False), strict=True)),
-                    routes={PROJECTION: 'r8.w4r1' if baseline else 'ggml_vec'})
+                    routes={PROJECTION: 'r8.w4r1' if baseline else 'ggml_vec'},
+                    workload=dict(timed=[dict(request, completion_tokens=256) for request in requests],
+                                  qa=[dict(request, accepted_sha256='6' * 64) for request in requests]))
 
     def pair(order, task_keys):
         return [arm(policy, task_keys) for policy in order]
@@ -31,7 +35,7 @@ def observations():
     shortlist_first = evidence_first[::-1]
     screen_tasks = [ch * 64 for ch in 'abc']
     confirm_tasks = [ch * 64 for ch in 'def']
-    return dict(schema='ninferno-shortlist-qualification/1', table_sha256=TABLE,
+    return dict(schema=qualify.SCHEMA, table_sha256=TABLE,
                 screen=[pair(evidence_first, screen_tasks), pair(shortlist_first, screen_tasks)],
                 confirm=[pair(shortlist_first, confirm_tasks), pair(evidence_first, confirm_tasks)])
 
@@ -49,6 +53,10 @@ class Qualification(unittest.TestCase):
         self.assertEqual(result['table_sha256'], TABLE)
         self.assertEqual(result['reasons'], [])
         self.assertAlmostEqual(result['phases']['confirm']['geometric_mean'], 1.005)
+        self.assertEqual(result['phases']['screen']['workload_sha256'],
+                         qualify.sha256_json(data['screen'][0][0]['workload']))
+        self.assertNotEqual(result['phases']['screen']['workload_sha256'],
+                            result['phases']['confirm']['workload_sha256'])
 
     def test_a_qa_gain_cannot_replace_a_lost_task(self):
         data = observations()
@@ -116,6 +124,45 @@ class Qualification(unittest.TestCase):
         data = observations()
         data['confirm'][0].reverse()
         with self.assertRaisesRegex(ValueError, 'order'):
+            qualify.qualify(data, minimum_correct=2)
+
+    def test_requires_matching_workloads_across_both_pairs(self):
+        edits = (
+            lambda w: w['timed'].reverse(),
+            lambda w: w['qa'].reverse(),
+            lambda w: w['timed'][0].update(prompt_sha256='7' * 64),
+            lambda w: w['timed'][0].update(request_sha256='7' * 64),
+            lambda w: w['timed'][0].update(prompt_tokens=21),
+            lambda w: w['qa'][0].update(request_sha256='7' * 64),
+            lambda w: w['qa'][0].update(max_tokens=111),
+            lambda w: w['qa'][0].update(accepted_sha256='7' * 64),
+        )
+        for edit in edits:
+            data = observations()
+            # Keep each pair internally matched and change only the second pair.
+            for arm in data['screen'][1]:
+                edit(arm['workload'])
+            with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, 'workload changed'):
+                qualify.qualify(data, minimum_correct=2)
+
+    def test_requires_workload_and_checks_reported_token_and_task_counts(self):
+        data = observations()
+        data['schema'] = 'ninferno-shortlist-qualification/1'
+        with self.assertRaisesRegex(ValueError, 'schema'):
+            qualify.qualify(data, minimum_correct=2)
+        for field in ('tokens', 'completion_tokens', 'max_tokens'):
+            data = observations()
+            arm = data['screen'][0][0]
+            if field == 'tokens':
+                arm[field] += 1
+            else:
+                arm['workload']['timed'][0][field] -= 1
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'fixed token budgets'):
+                qualify.qualify(data, minimum_correct=2)
+        data = observations()
+        requests = data['screen'][0][0]['workload']['qa']
+        requests[1] = requests[0].copy()
+        with self.assertRaisesRegex(ValueError, 'graded tasks differ'):
             qualify.qualify(data, minimum_correct=2)
 
     def test_cli_writes_decision_only_for_valid_input(self):

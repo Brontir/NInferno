@@ -162,9 +162,9 @@ resolved_route_query(const DeviceClass& device, QType qtype, LinearPolicy policy
     if (!supports(described.weight)) return std::nullopt;
     const Problem problem{qtype, policy, n, k, epilogue};
     // As run() hands it on: a call without workspace takes A16 where its family needs some.
-    const Route asked = workspace_free_route(select_route(problem, described.weight, tokens, prefill),
-                                             problem, described.weight, tokens, prefill,
-                                             workspace_free.has_value());
+    const Route asked = workspace_free_route(
+        select_launch_answer(problem, described.weight, tokens, prefill, workspace_free).route,
+        problem, described.weight, tokens, prefill, workspace_free.has_value());
     return resolve_route(
         asked, described.weight,
         engine_call(n, k, tokens, epilogue, workspace_free, x_aligned16, ldx, segments));
@@ -324,9 +324,9 @@ std::optional<RouteDescription> describe_call(const DeviceClass& device, QType q
     describe_weight(described, qtype, epilogue, n, k, parent_rows);
     if (!supports(described.weight)) return std::nullopt;
     const Problem problem{qtype, policy, n, k, epilogue};
-    const RouteAnswer answer =
-        workspace_free_answer(select_answer(problem, described.weight, tokens, prefill), problem,
-                              described.weight, tokens, prefill, workspace_free.has_value());
+    const RouteAnswer answer = workspace_free_answer(
+        select_launch_answer(problem, described.weight, tokens, prefill, workspace_free), problem,
+        described.weight, tokens, prefill, workspace_free.has_value());
     const Route asked            = answer.route;
     const ResolvedRoute resolved = resolve_route(
         asked, described.weight, engine_call(n, k, tokens, epilogue, workspace_free, true, 0, 1));

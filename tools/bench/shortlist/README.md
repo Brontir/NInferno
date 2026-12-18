@@ -70,7 +70,8 @@ then grades natural answers separately. A length cutoff never passes. Batch time
 wall interval from the first request start to the last response, including prefill and
 transport. The collector reconciles the server's completed request counts and token usage
 with the client. It hashes the executable and all source parts before and after the run
-and checks startup fingerprints between arms. Keep converted artifacts and sidecars fixed.
+and checks startup fingerprints and the loaded native artifact ID between arms.
+Keep converted artifacts and sidecars fixed.
 A source digest alone cannot authenticate a pre-existing conversion cache.
 
 The `audit.json` file describes the calibrated table in `selected/`. Timing windows include
@@ -88,17 +89,17 @@ the observations, clocks and grades come from a trusted lab.
 
 ## Qualify with service observations
 
-Measure Evidence (E) and the prepared shortlist (A) in two phases. Use the same
-fixed-budget performance requests for both arms of each pair. Use a fixed set
-of separately graded application tasks within each phase, and reserve fresh
-tasks for confirmation. Run the pairs in order EA, AE for screening and AE,
-EA for confirmation. Record the two arms of each pair in execution order.
+Measure Evidence (E) and the prepared shortlist (A) in two phases. Within each
+phase, repeat the same ordered fixed-budget performance requests and separately
+graded application tasks in all four arms. Reserve fresh QA tasks for confirmation.
+Run the pairs in order EA, AE for screening and AE, EA for confirmation. Record
+the two arms of each pair in execution order.
 
 ```sh
 python3 -B tools/bench/shortlist/qualify.py observations.json --minimum-correct 4
 ```
 
-The JSON has four fields. Set `schema` to `ninferno-shortlist-qualification/1`,
+The JSON has four fields. Set `schema` to `ninferno-shortlist-qualification/2`,
 set `table_sha256` to the prepared table's SHA-256, and set each of `screen`
 and `confirm` to an array of two pairs. Each pair is an array of two arm
 objects. An example shortlist arm with placeholder SHA-256 values follows.
@@ -110,11 +111,31 @@ objects. An example shortlist arm with placeholder SHA-256 values follows.
     "model_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
     "server_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
     "device": "GPU-00000000-0000-0000-0000-000000000001",
-    "width": 4
+    "width": 1
   },
   "table_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
-  "tokens": 768,
+  "tokens": 80,
   "seconds": 2.8,
+  "workload": {
+    "timed": [
+      {
+        "prompt_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "request_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+        "prompt_tokens": 44,
+        "max_tokens": 80,
+        "completion_tokens": 80
+      }
+    ],
+    "qa": [
+      {
+        "prompt_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "request_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+        "prompt_tokens": 43,
+        "max_tokens": 16,
+        "accepted_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  },
   "answers": {
     "4444444444444444444444444444444444444444444444444444444444444444": true
   },
@@ -126,17 +147,30 @@ objects. An example shortlist arm with placeholder SHA-256 values follows.
 
 For Evidence, set `policy` to `evidence` and `table_sha256` to `null`.
 Use the same model digest, server binary digest, GPU UUID and width in every arm.
-Record the same total timed tokens for both arms of a pair and use the same
-elapsed-time boundary. In `answers`, use the SHA-256 of each fixed task request
-and its independently graded pass flag. In `routes`, use SHA-256 keys for the
-same canonical projection identifiers in both arms. Record only unambiguous
-actual decode routes at the measured token width and lane count.
+List timed and QA requests in submission order, including within a concurrent
+batch. Use SHA-256 of the UTF-8 prompt as `prompt_sha256` and as the key in
+`answers`, which holds the independently graded pass flag. Use the same
+elapsed-time boundary, and record actual prompt token counts in both lists.
+Timed completion counts must equal the corresponding request budgets and add up
+to the arm's `tokens`. QA completion lengths may vary.
+
+Compute `request_sha256` over the canonical JSON request body, keeping prompt
+and generation parameters and omitting the per-process model alias. The built-in
+collector computes `accepted_sha256` over the sorted unique list of accepted
+answers. Canonical JSON uses Python
+`json.dumps(value, separators=(',', ':'), sort_keys=True, allow_nan=False)`
+with a trailing newline and UTF-8 encoding. Use the same grading rules and
+serving settings in every arm. In `routes`, use SHA-256 keys for the same
+canonical projection identifiers in both arms. Record only unambiguous actual
+decode routes at the measured token width and lane count.
 
 The command prints a JSON decision. It selects shortlist only if every pair
 has enough correct Evidence answers, preserves each of those answers, shows a
 route change on a shared projection and improves throughput. Each phase must
-show at least a 0.5% geometric mean throughput gain. Invalid records exit with
-status 2. The command reads the operator's observations and leaves route
+show at least a 0.5% geometric mean throughput gain. The decision includes
+`workload_sha256` for each phase, computed over its canonical workload object.
+Invalid records, including v1 observations, exit with status 2. The command
+reads the operator's observations and leaves route
 installation to the operator. The threshold is an operating rule for these
 paired observations. Keep the underlying request logs, grading and dispatch
 traces, and repeat the check when the deployment or workload changes.

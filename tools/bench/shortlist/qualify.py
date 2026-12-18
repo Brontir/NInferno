@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Decide whether a measured shortlist qualifies for use over Evidence."""
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -9,7 +10,7 @@ from statistics import geometric_mean
 import sys
 
 
-SCHEMA = 'ninferno-shortlist-qualification/1'
+SCHEMA = 'ninferno-shortlist-qualification/2'
 ORDERS = {
     'screen': (('evidence', 'shortlist'), ('shortlist', 'evidence')),
     'confirm': (('shortlist', 'evidence'), ('evidence', 'shortlist')),
@@ -32,9 +33,38 @@ def digest(value):
     return isinstance(value, str) and SHA256.fullmatch(value) is not None
 
 
+def sha256_json(value):
+    encoded = json.dumps(value, separators=(',', ':'), sort_keys=True, allow_nan=False)
+    return hashlib.sha256((encoded + '\n').encode()).hexdigest()
+
+
+def validate_workload(workload, answers, tokens):
+    fields(workload, {'timed', 'qa'}, 'workload')
+    common = {'prompt_sha256', 'request_sha256', 'prompt_tokens', 'max_tokens'}
+    for kind, details in (('timed', 'completion_tokens'), ('qa', 'accepted_sha256')):
+        records = workload[kind]
+        require(isinstance(records, list) and records, f'empty {kind} workload')
+        for record in records:
+            fields(record, common | {details}, f'{kind} request')
+            require(digest(record['prompt_sha256']) and digest(record['request_sha256']),
+                    f'invalid {kind} request identity')
+            require(all(type(record[key]) is int and record[key] > 0
+                        for key in ('prompt_tokens', 'max_tokens')), f'invalid {kind} token count')
+    timed = workload['timed']
+    require(all(type(item['completion_tokens']) is int
+                and item['completion_tokens'] == item['max_tokens'] for item in timed)
+            and sum(item['completion_tokens'] for item in timed) == tokens,
+            'timed workload did not use the fixed token budgets')
+    qa = workload['qa']
+    require(all(digest(item['accepted_sha256']) for item in qa)
+            and len(qa) == len(answers)
+            and {item['prompt_sha256'] for item in qa} == answers.keys(),
+            'QA workload and graded tasks differ')
+
+
 def validate_arm(arm, policy, table):
-    fields(arm, {'policy', 'identity', 'table_sha256', 'tokens', 'seconds', 'answers', 'routes'},
-           'arm')
+    fields(arm, {'policy', 'identity', 'table_sha256', 'tokens', 'seconds', 'answers', 'routes',
+                 'workload'}, 'arm')
     require(arm['policy'] == policy, 'wrong policy order')
     require(arm['table_sha256'] == (table if policy == 'shortlist' else None),
             'wrong table digest for the policy')
@@ -59,6 +89,7 @@ def validate_arm(arm, policy, table):
             and all(digest(key) and isinstance(route, str) and ROUTE.fullmatch(route)
                     and route != 'none' for key, route in routes.items()),
             'invalid observed decode routes')
+    validate_workload(arm['workload'], answers, arm['tokens'])
 
 
 def compare(stock, selected):
@@ -86,7 +117,7 @@ def qualify(observations, *, minimum_correct):
     phases = {}
     reasons = []
     for phase, orders in ORDERS.items():
-        tasks = None
+        workload = None
         pairs = observations[phase]
         require(isinstance(pairs, list) and len(pairs) == 2, f'{phase} requires two pairs')
         results = []
@@ -98,9 +129,9 @@ def qualify(observations, *, minimum_correct):
                 if identity is None:
                     identity = arm['identity']
                 require(arm['identity'] == identity, 'model, server, GPU or width changed')
-                if tasks is None:
-                    tasks = set(arm['answers'])
-                require(arm['answers'].keys() == tasks, f'{phase} task set changed')
+                if workload is None:
+                    workload = arm['workload']
+                require(arm['workload'] == workload, f'{phase} timed or QA workload changed')
                 arms[policy] = arm
             result = compare(arms['evidence'], arms['shortlist'])
             results.append(result)
@@ -113,12 +144,14 @@ def qualify(observations, *, minimum_correct):
                 reasons.append(f'{label} had no matched decode route change')
             if result['ratio'] <= 1:
                 reasons.append(f'{label} did not improve throughput')
+        tasks = {item['prompt_sha256'] for item in workload['qa']}
         require(phase_tasks.isdisjoint(tasks), 'tasks reused across phases')
         phase_tasks.update(tasks)
         mean = geometric_mean(result['ratio'] for result in results)
         if mean < 1.005:
             reasons.append(f'{phase} geometric mean throughput ratio below 1.005')
-        phases[phase] = dict(pairs=results, geometric_mean=mean)
+        phases[phase] = dict(pairs=results, geometric_mean=mean,
+                             workload_sha256=sha256_json(workload))
     return dict(policy='evidence' if reasons else 'shortlist', identity=identity, table_sha256=table,
                 minimum_correct=minimum_correct, phases=phases, reasons=reasons)
 

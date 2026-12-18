@@ -221,6 +221,10 @@ add_test(NAME ninferno_relative_selector_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_relative_selector.py
           $<TARGET_FILE:ninferno_route_analyzer_host> ${NINFERNO_BUILD_ARCH})
 ninferno_label_tests(ninferno_relative_selector_test LABELS host)
+add_test(NAME ninferno_relative_fit_digest_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_relative_fit_digest.py
+    --cmake ${CMAKE_COMMAND})
+ninferno_label_tests(ninferno_relative_fit_digest_test LABELS host)
 add_test(NAME ninferno_shortlist_prepare_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_prepare.py
           --host $<TARGET_FILE:ninferno_route_analyzer_host> --arch ${NINFERNO_BUILD_ARCH})

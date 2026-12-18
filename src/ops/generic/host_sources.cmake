@@ -79,24 +79,9 @@ ninferno_internal_includes(ninferno_ops_host_objects)
 target_include_directories(ninferno_ops_host_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ninferno_ops_host_objects PRIVATE NINFERNO_HOST_ONLY)
 target_link_libraries(ninferno_ops_host_objects PRIVATE ninferno_core_host ninferno::json)
-# Invalidate the optional relative fit if its kernel sources or resource snapshots
-# change. Normalize CRLF so a Windows checkout of the same tree has the same identity.
-file(GLOB_RECURSE relative_inputs CONFIGURE_DEPENDS
-  RELATIVE "${CMAKE_CURRENT_LIST_DIR}"
-  "${CMAKE_CURRENT_LIST_DIR}/*.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/*.cuh"
-  "${CMAKE_CURRENT_LIST_DIR}/data/kernel_facts/*.txt")
-list(SORT relative_inputs)
-set(relative_manifest "")
-foreach(relative_input IN LISTS relative_inputs)
-  set(relative_path "${CMAKE_CURRENT_LIST_DIR}/${relative_input}")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${relative_path}")
-  file(READ "${relative_path}" relative_source)
-  string(REPLACE "\r\n" "\n" relative_source "${relative_source}")
-  string(SHA256 relative_digest "${relative_source}")
-  string(APPEND relative_manifest "${relative_digest}  ${relative_input}\n")
-endforeach()
-string(SHA256 relative_digest "${relative_manifest}")
+# Invalidate the optional relative fit if its training inputs change.
+include("${CMAKE_CURRENT_LIST_DIR}/relative_fit_digest.cmake")
+ninferno_relative_fit_digest("${PROJECT_SOURCE_DIR}" relative_digest CONFIGURE_DEPENDS)
 set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp" APPEND PROPERTY
   COMPILE_DEFINITIONS "NINFERNO_RELATIVE_KERNEL_SHA256=\"${relative_digest}\"")
 

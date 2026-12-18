@@ -15,6 +15,7 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_detail.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
 
@@ -1204,8 +1205,10 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     record_problem(problem, *call.weight);
     tune_dense(problem, call, stream);
     const Route route = workspace_free_route(
-        select_route(problem, *call.weight, call.x->ne[1], prefill_routes_active()), problem,
-        *call.weight, call.x->ne[1], prefill_routes_active(), workspace != nullptr);
+        select_launch_answer(problem, *call.weight, call.x->ne[1], prefill_routes_active(),
+                             workspace_free(workspace))
+            .route,
+        problem, *call.weight, call.x->ne[1], prefill_routes_active(), workspace != nullptr);
     // Inspect the final route after workspace, layout and alignment demotions. CUDA graph
     // capture records a distinct call once. Replays do not pass through the host selector.
     Route executed = route;

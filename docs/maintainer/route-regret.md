@@ -35,8 +35,11 @@ Memory planning never uses this estimate. For diagnostic queries the order is al
 available through width 32 and on extrapolated boards. Outside the serving scope the
 reported execution follows evidence even if the diagnostic list has entries.
 
-The fit records a SHA-256 manifest of the generic CUDA sources, CUDA headers and
-kernel-fact snapshots. CMake recomputes it on changes. A mismatch suppresses all
+The trainer and CMake use [the same input list](../../src/ops/generic/relative_fit_inputs.txt)
+for the fit's SHA-256. It covers the generic CUDA sources, schedule headers, kernel
+facts, and shared code and data used to enumerate routes and compute features.
+The digest uses repository-relative paths and normalizes CRLF to LF. CMake
+recomputes it on input changes. A mismatch suppresses all
 relative scores. The host can still export raw features and enumerate physically
 admitted candidates for lab measurements. Refit only against fresh matching races.
 

@@ -14,6 +14,7 @@ import subprocess
 
 import lightgbm as lgb
 import numpy as np
+from relative_fit_digest import kernel_digest
 
 
 def relevance(times):
@@ -88,21 +89,6 @@ def train(x, y, groups):
 def as_float(value):
     v = format(float(np.float32(value)), ".9g")
     return v + ("f" if "." in v or "e" in v else ".0f")
-
-
-def kernel_digest():
-    root = Path(__file__).resolve().parents[2] / "src/ops/generic"
-    files = sorted(path for path in root.rglob("*")
-                   if path.suffix in (".cu", ".cuh") or
-                   (path.suffix == ".txt" and (root / "data/kernel_facts") in path.parents))
-    if not files:
-        raise ValueError("no kernel sources")
-    manifest = hashlib.sha256()
-    for path in files:
-        content = path.read_bytes().replace(b"\r\n", b"\n")
-        digest = hashlib.sha256(content).hexdigest()
-        manifest.update(f"{digest}  {path.relative_to(root).as_posix()}\n".encode())
-    return manifest.hexdigest()
 
 
 def export(model, digest):

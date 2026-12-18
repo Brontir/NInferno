@@ -203,7 +203,25 @@ void lab_menu(const Table& table, const DeviceClass& d) {
     };
     check(has(menu, "ggml_vec") && has(menu, "rmma.m1.n1.w1x4") && has(menu, "r8.w4r1"),
           "lab menu lost ordinary routes or the prequantized R8 path");
+    table.load(document(d, R"(["q4k","a8","store",2048,4096,4,"r8.w4r1"])"));
+    const auto describe = [&](RoutePolicy policy, std::optional<std::size_t> free) {
+        const ops::ScopedRoutePolicy scoped(policy);
+        const ops::ScopedRoundLanes round(4);
+        const auto call = g::describe_call(d, p.qtype, p.policy, p.epilogue, p.n, p.k, 4, free);
+        check(call && call->evidence, "expected a resolved R8 fixture");
+        return *call;
+    };
+    const auto full = describe(Shortlist, enough);
+    check(full.evidence->source == "shortlist" && full.resolved.r8_prequantized,
+          "ample arena did not use measured R8 variant");
     for (auto free : {std::optional<std::size_t>{0}, std::optional<std::size_t>{}}) {
+        const auto base   = describe(Evidence, free);
+        const auto actual = describe(Shortlist, free);
+        check(actual.evidence->policy == Shortlist && actual.evidence->source != "shortlist" &&
+                  actual.evidence->source == base.evidence->source &&
+                  actual.resolved.executed == base.resolved.executed &&
+                  actual.resolved.r8_prequantized == base.resolved.r8_prequantized,
+              "short arena let a measured R8 name stand for a different launch");
         const auto small = g::shortlist_candidates_query(d, p, 4, free, 4, false, 0);
         check(!has(small, "ggml_vec") && !has(small, "r8.w4r1") && has(small, "rmma.m1.n1.w1x4"),
               "short arena must not offer a different R8 variant with the same name");
