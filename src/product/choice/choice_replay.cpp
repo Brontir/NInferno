@@ -573,9 +573,11 @@ ChoiceRecord record_choice(const ModelFacts& model, const CardFacts& card, const
     const OwnContextFn recording = [&](const Candidate& c) {
         const OwnContext held = own_context ? own_context(c) : OwnContext{};
         own[candidate_key(c)] = held.tokens;
-        if (held.pool_contexts > 0 || held.chunk > 0) {
+        if (held.pool_contexts > 0 || held.chunk > 0 || held.survival > 0) {
             json kept = {{"contexts", held.pool_contexts}, {"context", held.pool_context}};
             if (held.chunk > 0) { kept["chunk"] = held.chunk; } // the admitting plan's (#1389)
+            // The survival rung's context the fallback reads (#1599).
+            if (held.survival > 0) { kept["survival"] = held.survival; }
             pool[candidate_key(c)] = std::move(kept);
         }
         return held;
@@ -638,6 +640,10 @@ Choice replay_choice(const json& inputs) {
             kept.pool_context  = unsigned_of<std::uint32_t>(v.at("context"));
             // The admitting plan's chunk (#1389); a record before it has none.
             if (v.contains("chunk")) { kept.chunk = unsigned_of<std::uint32_t>(v.at("chunk")); }
+            // A survival rung's context (#1599); a record before it has none.
+            if (v.contains("survival")) {
+                kept.survival = unsigned_of<std::uint32_t>(v.at("survival"));
+            }
             (*pool)[k] = kept;
         }
         const OwnContextFn own_context = [own, pool](const Candidate& c) -> OwnContext {
@@ -651,6 +657,7 @@ Choice replay_choice(const json& inputs) {
                 held.pool_contexts = kept->second.pool_contexts;
                 held.pool_context  = kept->second.pool_context;
                 held.chunk         = kept->second.chunk;
+                held.survival      = kept->second.survival;
             }
             return held;
         };
