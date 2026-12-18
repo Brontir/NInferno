@@ -16,6 +16,7 @@ void wide_write(Tensor& streams, const WidePort& port, float max_forget, const T
                 cudaStream_t stream);
 void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t stream);
 void relu2_inplace(Tensor& x, float clamp, cudaStream_t stream);
+void add_inplace(Tensor& x, const Tensor& y, cudaStream_t stream);
 void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Tensor& input,
                const Bindings& state, Tensor& u, DeviceContext& device);
 void shortcut_moe(DeviceArena& work, const Config& c, const ShortcutMoe& m, const Tensor& routed_in,

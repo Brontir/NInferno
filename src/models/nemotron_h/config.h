@@ -107,6 +107,7 @@ struct Config {
     WideResidualSpec wide;
     std::vector<bool> shortcut_moe;
     std::int32_t indexer_heads = 0, indexer_dim = 0, indexer_top_k = 0;
+    std::int32_t mtp_depth = 0; // NemoChonk: the embedded MTP head's depth (0: none)
 
     [[nodiscard]] std::uint32_t count(Block kind) const noexcept;
 };

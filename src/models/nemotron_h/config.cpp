@@ -110,6 +110,7 @@ Config parse_nemochonk(const artifact::Json& c) {
     out.mamba.geometry.state    = 128;
     out.mamba.geometry.groups   = rest / 256;
     out.mamba.conv_bias         = false;
+    out.mtp_depth               = c.value("mtp_depth", 0);
     const auto& ix              = object(c, "indexer");
     out.indexer_heads           = json_dimension_i32(ix, "heads");
     out.indexer_dim             = json_dimension_i32(ix, "head_dim");

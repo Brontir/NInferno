@@ -121,6 +121,12 @@ struct MtpWeights {
     Tensor final_norm;           // BF16 [H]: LayerNorm weight, no bias
     float rms_norm_eps   = 0;    // the drafter's: enorm, hnorm, attn_norm, post_attention_norm
     float layer_norm_eps = 0;    // the drafter's layer_norm_epsilon: final_norm (as llama.cpp)
+    // NemoChonk's embedded head (pass_nemochonk.cu mtp_forward_nemochonk): the shortcut MoE
+    // (routed from shortcut_norm(x) before the attention, shared from ffn_norm after it) in place
+    // of `moe`, and final_norm an RMSNorm applied in forward (the hidden the chain carries).
+    std::optional<ShortcutMoe> shortcut;
+    Tensor ffn_norm;
+    std::optional<IndexerWeights> indexer;
 };
 
 struct Weights {
@@ -174,6 +180,11 @@ private:
 public:
     [[nodiscard]] ExpertCache* expert_cache() const noexcept { return expert_cache_.get(); }
 
+    // NemoChonk: the MTP head bound from this artifact (null: none).
+    [[nodiscard]] const MtpWeights* embedded_mtp() const noexcept {
+        return embedded_mtp_ ? &*embedded_mtp_ : nullptr;
+    }
+
     [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
 
 private:
@@ -182,6 +193,7 @@ private:
     Weights weights_;
     DeviceBuffer identity_router_; // NemoChonk: [I | 0] BF16 [E, latent] (ShortcutMoe)
     std::unique_ptr<ExpertCache> expert_cache_;
+    std::optional<MtpWeights> embedded_mtp_;
     ExpertOffloadLoad offload_;
 };
 

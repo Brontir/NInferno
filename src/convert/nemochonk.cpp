@@ -190,14 +190,19 @@ void attention(Builder& b, const OJson& c, const std::string& p, const std::stri
     b.vector(p + "indexer/query_input_norm_bias", y + "q_input_norm.bias", {h});
 }
 
-void moe(Builder& b, Model& model, const OJson& c, const std::string& p, const std::string& s) {
+// A shortcut MoE: `ports` (the trunk's) reads the routed input from the streams; the MTP head's
+// block runs outside them and has no read logits.
+void moe(Builder& b, Model& model, const OJson& c, const std::string& p, const std::string& s,
+         bool ports = true) {
     const auto h   = c["hidden_size"].get<std::uint64_t>();
     const auto& m  = c["moe"];
     const auto e   = m["num_experts"].get<std::uint64_t>();
     const auto f   = m["moe_intermediate_size"].get<std::uint64_t>();
     const auto lat = m["latent_size"].get<std::uint64_t>();
     const auto fs  = m["shared_intermediate_size"].get<std::uint64_t>();
-    b.vector(p + "shortcut_read", s + ".shortcut_moe_reader.read_logit", {3}, QType::FP32);
+    if (ports) {
+        b.vector(p + "shortcut_read", s + ".shortcut_moe_reader.read_logit", {3}, QType::FP32);
+    }
     b.vector(p + "shortcut_norm", s + ".shortcut_moe_pre_norm.weight", {h});
     b.matrix(p + "moe/router", s + ".gate.weight", {e, h}, {p + "routed_input"}, s + ".gate");
     b.vector(p + "moe/selection_bias", s + ".router_biases", {e}, QType::FP32);
@@ -296,11 +301,16 @@ OJson nemochonk_text_config(const OJson& source) {
                                      {"scoring", "sigmoid"},
                                      {"renormalize", true},
                                      {"activation", "relu2"}};
-    const auto& dsa          = r.at("dsa");
-    c["indexer"]             = OJson{{"heads", positive(dsa, "n_heads")},
-                                     {"head_dim", positive(dsa, "head_dim")},
-                                     {"top_k", positive(dsa, "topk")},
-                                     {"norm_eps", real(dsa, "norm_eps")}};
+    if (const auto mtp = r.find("mtp"); mtp != r.end() && mtp->is_object() &&
+                                        mtp->value("n_layers", 0) == 1 &&
+                                        mtp->value("shortcut_moe", false)) {
+        c["mtp_depth"] = mtp->value("depth", 1);
+    }
+    const auto& dsa = r.at("dsa");
+    c["indexer"]    = OJson{{"heads", positive(dsa, "n_heads")},
+                            {"head_dim", positive(dsa, "head_dim")},
+                            {"top_k", positive(dsa, "topk")},
+                            {"norm_eps", real(dsa, "norm_eps")}};
     // The GDP layers' state images in the Mamba2 shape the plan reads (models/nemotron_h
     // parse_nemochonk): heads x 128 x 128 and a convolution of q, k and v.
     {
@@ -361,6 +371,20 @@ Model build_nemochonk_model(const Checkpoint& base, const ResourceOverrides& ove
             moe(b, model, c, p, s);
         }
     }
+    // The MTP head (mtp.py NemotronShortcutMTPLayer): [mtp_norm_e(e); mtp_norm_h(h)] through
+    // mtp_linear, one shortcut MoE attention block outside the streams, mtp_norm.
+    if (c.contains("mtp_depth") && base.has("mtp_layers.0.attention.wq.weight")) {
+        const std::string p = "text/mtp/";
+        const std::string s = "mtp_layers.0";
+        b.vector(p + "embedding_norm", "mtp_norm_e.weight", {h});
+        b.vector(p + "hidden_norm", "mtp_norm_h.weight", {h});
+        b.matrix(p + "eh_proj", "mtp_linear.weight", {h, 2 * h}, {p + "fused"}, "mtp_linear");
+        b.vector(p + "final_norm", "mtp_norm.weight", {h});
+        b.vector(p + "mixer_norm", s + ".attention_norm.weight", {h});
+        attention(b, c, p, s);
+        b.vector(p + "ffn_norm", s + ".ffn_norm.weight", {h});
+        moe(b, model, c, p, s, false);
+    }
     return model;
 }
 
@@ -383,7 +407,8 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
         }
         for (std::size_t i = 0; i < model.parameters.size(); ++i) {
             const auto& p = model.parameters[i];
-            if (expert[i] || !p.projection() || !p.name.starts_with("text/layers/") ||
+            if (expert[i] || !p.projection() ||
+                !(p.name.starts_with("text/layers/") || p.name.starts_with("text/mtp/")) ||
                 p.name.ends_with("/moe/router")) {
                 continue;
             }

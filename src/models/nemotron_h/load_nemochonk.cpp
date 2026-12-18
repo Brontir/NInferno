@@ -80,6 +80,44 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
     const Id head       = demands.matrix("text/output_head", {v, h}, "text/final_hidden");
     const Id final_norm = demands.direct("text/final_norm", {h}, QType::BF16);
     const Id readout    = demands.direct("text/readout", {ns}, QType::FP32);
+    // The attention (and its indexer) and the shortcut MoE: the trunk's and the MTP head's.
+    const auto demand_attention = [&](ChonkIds& l, const std::string& p) {
+        const std::string in = p + "mixer_input";
+        l.query              = demands.matrix(p + "attention/query", {qr, h}, in);
+        l.key                = demands.matrix(p + "attention/key", {kvr, h}, in);
+        l.value              = demands.matrix(p + "attention/value", {kvr, h}, in);
+        l.output      = demands.matrix(p + "attention/output", {h, qr}, p + "attention/context");
+        const auto ih = static_cast<std::uint64_t>(c.indexer_heads);
+        const auto id = static_cast<std::uint64_t>(c.indexer_dim);
+        l.ix_query    = demands.matrix(p + "indexer/query", {ih * id, h}, in);
+        l.ix_key      = demands.matrix(p + "indexer/key", {id, h}, in);
+        l.ix_weights  = demands.matrix(p + "indexer/weights", {ih, h}, in);
+        l.ix_key_norm = demands.direct(p + "indexer/key_norm", {id}, QType::BF16);
+        l.ix_key_norm_bias = demands.direct(p + "indexer/key_norm_bias", {id}, QType::BF16);
+        l.ix_q_norm        = demands.direct(p + "indexer/query_input_norm", {h}, QType::BF16);
+        l.ix_q_norm_bias   = demands.direct(p + "indexer/query_input_norm_bias", {h}, QType::BF16);
+    };
+    const auto demand_shortcut = [&](ChonkIds& l, const std::string& p, bool ports) {
+        if (ports) {
+            l.ffn     = port(demands, p + "ffn_port", ns);
+            l.sc_read = demands.direct(p + "shortcut_read", {ns}, QType::FP32);
+        }
+        l.ffn_norm       = demands.direct(p + "ffn_norm", {h}, QType::BF16);
+        l.sc_norm        = demands.direct(p + "shortcut_norm", {h}, QType::BF16);
+        l.gate           = demands.matrix(p + "moe/router", {e, h}, p + "routed_input");
+        l.selection_bias = demands.direct(p + "moe/selection_bias", {e}, QType::FP32);
+        l.latent_down    = demands.matrix(p + "moe/latent_down", {lat, h}, p + "routed_input");
+        l.latent_norm    = demands.direct(p + "moe/latent_norm", {lat}, QType::BF16);
+        l.latent_up      = demands.matrix(p + "moe/latent_up", {h, lat}, p + "moe/latent_output");
+        for (std::uint64_t x = 0; x < e; ++x) {
+            const std::string ep = p + "moe/experts/" + std::to_string(x) + "/";
+            l.up.push_back(demands.matrix(ep + "up", {f, lat}, p + "moe/latent", experts_at));
+            l.down.push_back(
+                demands.matrix(ep + "down", {lat, f}, p + "moe/expert_product", experts_at));
+        }
+        l.shared_up   = demands.matrix(p + "moe/shared_up", {fs, h}, p + "ffn_input");
+        l.shared_down = demands.matrix(p + "moe/shared_down", {h, fs}, p + "moe/shared_product");
+    };
     std::vector<ChonkIds> ids(c.layers);
     for (std::int32_t i = 0; i < c.layers; ++i) {
         const Block kind = c.blocks[i];
@@ -112,41 +150,23 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
             l.gdp_out = demands.matrix(p + "gdp/output", {h, std::uint64_t(g.gate_rows())},
                                        p + "gdp/gated");
         } else {
-            l.query  = demands.matrix(p + "attention/query", {qr, h}, in);
-            l.key    = demands.matrix(p + "attention/key", {kvr, h}, in);
-            l.value  = demands.matrix(p + "attention/value", {kvr, h}, in);
-            l.output = demands.matrix(p + "attention/output", {h, qr}, p + "attention/context");
-            const auto ih      = static_cast<std::uint64_t>(c.indexer_heads);
-            const auto id      = static_cast<std::uint64_t>(c.indexer_dim);
-            l.ix_query         = demands.matrix(p + "indexer/query", {ih * id, h}, in);
-            l.ix_key           = demands.matrix(p + "indexer/key", {id, h}, in);
-            l.ix_weights       = demands.matrix(p + "indexer/weights", {ih, h}, in);
-            l.ix_key_norm      = demands.direct(p + "indexer/key_norm", {id}, QType::BF16);
-            l.ix_key_norm_bias = demands.direct(p + "indexer/key_norm_bias", {id}, QType::BF16);
-            l.ix_q_norm        = demands.direct(p + "indexer/query_input_norm", {h}, QType::BF16);
-            l.ix_q_norm_bias =
-                demands.direct(p + "indexer/query_input_norm_bias", {h}, QType::BF16);
+            demand_attention(l, p);
         }
-        if (c.shortcut_moe[i]) {
-            l.ffn            = port(demands, p + "ffn_port", ns);
-            l.ffn_norm       = demands.direct(p + "ffn_norm", {h}, QType::BF16);
-            l.sc_read        = demands.direct(p + "shortcut_read", {ns}, QType::FP32);
-            l.sc_norm        = demands.direct(p + "shortcut_norm", {h}, QType::BF16);
-            l.gate           = demands.matrix(p + "moe/router", {e, h}, p + "routed_input");
-            l.selection_bias = demands.direct(p + "moe/selection_bias", {e}, QType::FP32);
-            l.latent_down    = demands.matrix(p + "moe/latent_down", {lat, h}, p + "routed_input");
-            l.latent_norm    = demands.direct(p + "moe/latent_norm", {lat}, QType::BF16);
-            l.latent_up = demands.matrix(p + "moe/latent_up", {h, lat}, p + "moe/latent_output");
-            for (std::uint64_t x = 0; x < e; ++x) {
-                const std::string ep = p + "moe/experts/" + std::to_string(x) + "/";
-                l.up.push_back(demands.matrix(ep + "up", {f, lat}, p + "moe/latent", experts_at));
-                l.down.push_back(
-                    demands.matrix(ep + "down", {lat, f}, p + "moe/expert_product", experts_at));
-            }
-            l.shared_up = demands.matrix(p + "moe/shared_up", {fs, h}, p + "ffn_input");
-            l.shared_down =
-                demands.matrix(p + "moe/shared_down", {h, fs}, p + "moe/shared_product");
-        }
+        if (c.shortcut_moe[i]) { demand_shortcut(l, p, true); }
+    }
+    // The embedded MTP head (converter: text/mtp/), when the artifact has it.
+    const bool has_mtp = c.mtp_depth > 0 && demands.has("text/mtp/eh_proj");
+    ChonkIds mtp_ids;
+    Id mtp_enorm = 0, mtp_hnorm = 0, mtp_eh = 0, mtp_final = 0;
+    if (has_mtp) {
+        const std::string p = "text/mtp/";
+        mtp_enorm           = demands.direct(p + "embedding_norm", {h}, QType::BF16);
+        mtp_hnorm           = demands.direct(p + "hidden_norm", {h}, QType::BF16);
+        mtp_eh              = demands.matrix(p + "eh_proj", {h, 2 * h}, p + "fused");
+        mtp_final           = demands.direct(p + "final_norm", {h}, QType::BF16);
+        mtp_ids.mixer_norm  = demands.direct(p + "mixer_norm", {h}, QType::BF16);
+        demand_attention(mtp_ids, p);
+        demand_shortcut(mtp_ids, p, false);
     }
     // The conv taps of q, k and v as one [4, C] tensor: the convolution runs over the packed
     // projection's first C rows (q; k; v).
@@ -169,6 +189,57 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         for (std::uint64_t r = 0; r < e; ++r) { host[r * lat + r] = 0x3F80; } // BF16 1.0
         model.identity_router_.copy_from_host(host.data(), host.size() * 2);
     }
+    const auto bind_attention = [&](const ChonkIds& l) {
+        AttentionWeights a;
+        const std::array qkv{l.query, l.key, l.value};
+        a.qkv = prepare.packed(qkv);
+        if (!a.qkv) {
+            a.query = prepare.projection(l.query);
+            a.key   = prepare.projection(l.key);
+            a.value = prepare.projection(l.value);
+        }
+        a.output = prepare.projection(l.output);
+        return a;
+    };
+    const auto bind_indexer = [&](const ChonkIds& l) {
+        return IndexerWeights{prepare.projection(l.ix_query),     prepare.projection(l.ix_key),
+                              prepare.projection(l.ix_weights),   prepare.tensor(l.ix_key_norm),
+                              prepare.tensor(l.ix_key_norm_bias), prepare.tensor(l.ix_q_norm),
+                              prepare.tensor(l.ix_q_norm_bias)};
+    };
+    const auto bind_shortcut = [&](const ChonkIds& l, bool ports) {
+        ShortcutMoe s;
+        if (ports) { s.read = prepare.tensor(l.sc_read); }
+        s.norm          = prepare.tensor(l.sc_norm);
+        s.gate          = prepare.projection(l.gate);
+        s.latent_down   = prepare.projection(l.latent_down);
+        s.latent_norm   = prepare.tensor(l.latent_norm);
+        s.latent_up     = prepare.projection(l.latent_up);
+        s.shared_up     = prepare.projection(l.shared_up);
+        s.shared_down   = prepare.projection(l.shared_down);
+        const auto up   = prepare.packed(l.up);
+        const auto down = prepare.packed(l.down);
+        if (!up || !down) { throw std::runtime_error("an expert bank is not one complete parent"); }
+        s.moe.gate_up        = up->weight;
+        s.moe.down           = down->weight;
+        s.moe.expert_policy  = loading::expert_policy(*up, *down);
+        s.moe.selection_bias = prepare.tensor(l.selection_bias);
+        // The router: the gate's BF16 form over the identity's bytes and the latent's width.
+        Weight router        = s.gate.weight;
+        router.qtype         = QType::BF16;
+        router.qdata         = model.identity_router_.p;
+        router.payload       = model.identity_router_.p;
+        router.payload_bytes = e * lat * 2;
+        router.priced_bytes  = 0;
+        router.n             = static_cast<std::int32_t>(e);
+        router.k             = static_cast<std::int32_t>(lat);
+        router.shape[0] = router.padded_shape[0] = static_cast<std::int32_t>(lat);
+        router.shape[1] = router.padded_shape[1] = static_cast<std::int32_t>(e);
+        router.scales                            = nullptr;
+        router.layout                            = QuantLayout::RowSplit;
+        s.moe.router                             = router;
+        return s;
+    };
     std::vector<ops::MoeWeights*> offloaded;
     std::uint32_t gdp_index = 0, attention_index = 0;
     for (std::int32_t i = 0; i < c.layers; ++i) {
@@ -204,59 +275,14 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
                 m.out_proj    = prepare.projection(l.gdp_out);
                 layer.gdp     = std::move(m);
             } else {
-                layer.index = attention_index++;
-                AttentionWeights a;
-                const std::array qkv{l.query, l.key, l.value};
-                a.qkv = prepare.packed(qkv);
-                if (!a.qkv) {
-                    a.query = prepare.projection(l.query);
-                    a.key   = prepare.projection(l.key);
-                    a.value = prepare.projection(l.value);
-                }
-                a.output        = prepare.projection(l.output);
-                layer.attention = std::move(a);
-                layer.indexer   = IndexerWeights{
-                    prepare.projection(l.ix_query),     prepare.projection(l.ix_key),
-                    prepare.projection(l.ix_weights),   prepare.tensor(l.ix_key_norm),
-                    prepare.tensor(l.ix_key_norm_bias), prepare.tensor(l.ix_q_norm),
-                    prepare.tensor(l.ix_q_norm_bias)};
+                layer.index     = attention_index++;
+                layer.attention = bind_attention(l);
+                layer.indexer   = bind_indexer(l);
             }
             if (c.shortcut_moe[i]) {
                 layer.ffn_port = bind(prepare, l.ffn);
                 layer.ffn_norm = prepare.tensor(l.ffn_norm);
-                ShortcutMoe s;
-                s.read          = prepare.tensor(l.sc_read);
-                s.norm          = prepare.tensor(l.sc_norm);
-                s.gate          = prepare.projection(l.gate);
-                s.latent_down   = prepare.projection(l.latent_down);
-                s.latent_norm   = prepare.tensor(l.latent_norm);
-                s.latent_up     = prepare.projection(l.latent_up);
-                s.shared_up     = prepare.projection(l.shared_up);
-                s.shared_down   = prepare.projection(l.shared_down);
-                const auto up   = prepare.packed(l.up);
-                const auto down = prepare.packed(l.down);
-                if (!up || !down) {
-                    throw std::runtime_error("an expert bank is not one complete parent");
-                }
-                s.moe.gate_up        = up->weight;
-                s.moe.down           = down->weight;
-                s.moe.expert_policy  = loading::expert_policy(*up, *down);
-                s.moe.selection_bias = prepare.tensor(l.selection_bias);
-                // The router: the gate's BF16 form over the identity's bytes and the latent's
-                // width.
-                Weight router        = s.gate.weight;
-                router.qtype         = QType::BF16;
-                router.qdata         = model.identity_router_.p;
-                router.payload       = model.identity_router_.p;
-                router.payload_bytes = e * lat * 2;
-                router.priced_bytes  = 0;
-                router.n             = static_cast<std::int32_t>(e);
-                router.k             = static_cast<std::int32_t>(lat);
-                router.shape[0] = router.padded_shape[0] = static_cast<std::int32_t>(lat);
-                router.shape[1] = router.padded_shape[1] = static_cast<std::int32_t>(e);
-                router.scales                            = nullptr;
-                s.moe.router                             = router;
-                layer.shortcut                           = std::move(s);
+                layer.shortcut = bind_shortcut(l, true);
             }
         } catch (const std::exception& error) {
             throw std::runtime_error("text/layers/" + std::to_string(i) + ": " + error.what());
@@ -264,6 +290,22 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
     }
     for (auto& layer : w.layers) {
         if (layer.shortcut) { offloaded.push_back(&layer.shortcut->moe); }
+    }
+    if (has_mtp) {
+        MtpWeights m;
+        m.enorm             = prepare.tensor(mtp_enorm);
+        m.hnorm             = prepare.tensor(mtp_hnorm);
+        m.eh_proj           = prepare.projection(mtp_eh);
+        m.final_norm        = prepare.tensor(mtp_final);
+        m.attn_norm         = prepare.tensor(mtp_ids.mixer_norm);
+        m.attention         = bind_attention(mtp_ids);
+        m.indexer           = bind_indexer(mtp_ids);
+        m.ffn_norm          = prepare.tensor(mtp_ids.ffn_norm);
+        m.shortcut          = bind_shortcut(mtp_ids, false);
+        m.rms_norm_eps      = c.rms_norm_eps;
+        m.layer_norm_eps    = c.rms_norm_eps;
+        model.embedded_mtp_ = std::move(m);
+        offloaded.push_back(&model.embedded_mtp_->shortcut->moe);
     }
     model.offload_ = offload;
     if (offload.mapped && device != nullptr) {

@@ -57,7 +57,8 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     if (model_type == "qwen4_moe_text") {
         return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true, .proposal_head = true};
     }
-    if (model_type == "nemotron_h") { return {.mtp_depth = 7}; }
+    // Mistral 5 (nemochonk) runs in the Nemotron-H Program with its MTP head in the artifact.
+    if (model_type == "nemotron_h" || model_type == "nemochonk") { return {.mtp_depth = 7}; }
     // A dense or MoE decoder (gpt-oss) runs a DFlash drafter paired at load: at most a block's
     // drafts (the drafter's own block may be narrower, gpt-oss's holds 8; the Engine refuses a
     // deeper window). Both run DenseExecution's round, block width included.
@@ -86,7 +87,7 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     if (model_type == "qwen3_5_text" || model_type == "qwen3_5_moe_text") { return "qwen3_5"; }
     if (model_type == "qwen4_moe_text") { return "qwen4"; }
     if (model_type == "gemma4_text") { return "gemma4"; }
-    if (model_type == "nemotron_h") { return "nemotron_h"; }
+    if (model_type == "nemotron_h" || model_type == "nemochonk") { return "nemotron_h"; }
     if (model_type == "dense_decoder" || model_type == "moe_decoder") { return "dense"; }
     return {};
 }
@@ -95,7 +96,7 @@ static_assert(
     [] {
         for (const std::string_view type :
              {"qwen3_5_text", "qwen3_5_moe_text", "qwen4_moe_text", "gemma4_text", "nemotron_h",
-              "dense_decoder", "moe_decoder"}) {
+              "nemochonk", "dense_decoder", "moe_decoder"}) {
             const EngineSupport own    = engine_support(type);
             const EngineSupport family = engine_family_support(engine_family_of(type));
             if (own.mtp_depth != family.mtp_depth || own.dflash_depth != family.dflash_depth ||

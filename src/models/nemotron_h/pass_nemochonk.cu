@@ -103,6 +103,15 @@ __global__ void wide_init_kernel(const __nv_bfloat16* __restrict__ e, int h, int
     }
 }
 
+// x += y (BF16, FP32 sum).
+__global__ void add_kernel(__nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ y,
+                           std::size_t n) {
+    for (std::size_t i = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x; i < n;
+         i += std::size_t(gridDim.x) * blockDim.x) {
+        x[i] = __float2bfloat16(__bfloat162float(x[i]) + __bfloat162float(y[i]));
+    }
+}
+
 // relu(c tanh(u / c))^2 in place (c 0: plain relu^2).
 __global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float clamp) {
     for (std::size_t i = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x; i < n;
@@ -244,6 +253,11 @@ void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
     const int t = static_cast<int>(embedded.ne[1]);
     wide_init_kernel<<<grid_for(std::size_t(h) * t), kThreads, 0, s>>>(
         cbf(embedded), h, static_cast<int>(streams.ne[1]), t, static_cast<float*>(streams.data));
+}
+
+void add_inplace(Tensor& x, const Tensor& y, cudaStream_t s) {
+    const std::size_t n = static_cast<std::size_t>(x.numel());
+    add_kernel<<<grid_for(n), kThreads, 0, s>>>(bf(x), cbf(y), n);
 }
 
 void relu2_inplace(Tensor& x, float clamp, cudaStream_t s) {
