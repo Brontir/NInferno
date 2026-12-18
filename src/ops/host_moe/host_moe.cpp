@@ -316,7 +316,7 @@ void Pool::run_call(int id, int n) {
     };
     // C. Gate/up rows, all CPU experts' rows split over the threads.
     {
-        const std::int64_t rows = 2LL * F, total = rows * c.experts;
+        const std::int64_t rows = L.relu2 ? F : 2LL * F, total = rows * c.experts;
         const std::int64_t lo = total * id / n, hi = total * (id + 1) / n;
         for (std::int64_t u = lo; u < hi; ++u) {
             const int i   = static_cast<int>(u / rows);
@@ -329,12 +329,20 @@ void Pool::run_call(int id, int n) {
         }
     }
     c.barrier(n);
-    // D. SwiGLU and the down activation, per pair.
+    // D. SwiGLU (or relu^2) and the down activation, per pair.
     {
         std::vector<float> a(static_cast<std::size_t>(F));
         for (int p = id; p < c.pairs; p += n) {
             const float* g = &c.h[static_cast<std::size_t>(p) * 2 * F];
-            for (int j = 0; j < F; ++j) a[j] = g[j] / (1.0F + std::exp(-g[j])) * g[F + j];
+            if (L.relu2) {
+                const float cl = L.relu2_clamp;
+                for (int j = 0; j < F; ++j) {
+                    const float u = std::max(cl > 0.0F ? cl * std::tanh(g[j] / cl) : g[j], 0.0F);
+                    a[j]          = u * u;
+                }
+            } else {
+                for (int j = 0; j < F; ++j) a[j] = g[j] / (1.0F + std::exp(-g[j])) * g[F + j];
+            }
             ad->from_float(a.data(), c.qa.data() + p * qa_row, F);
         }
     }

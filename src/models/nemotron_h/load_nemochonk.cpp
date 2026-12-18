@@ -8,6 +8,7 @@
 #include "artifact/reader.h"
 #include "core/weight_view.h"
 
+#include <array>
 #include <cstdio>
 #include <optional>
 #include <stdexcept>
@@ -250,7 +251,8 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
     model.offload_ = offload;
     if (offload.mapped && device != nullptr) {
         model.expert_cache_ = std::make_unique<ExpertCache>(
-            std::move(offloaded), std::size_t{offload.cache_mib} << 20, false);
+            std::move(offloaded), std::size_t{offload.cache_mib} << 20, offload.cpu,
+            &model.backing_->materialized, true, c.moe.op.relu2_clamp);
         std::fprintf(stderr, "expert cache | %s\n", model.expert_cache_->describe().c_str());
     }
 }

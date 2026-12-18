@@ -121,7 +121,7 @@ __global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float
 __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::int64_t conv_ld,
                                   const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld,
                                   int beta_row, int decay_row, int heads, int nh, int dv,
-                                  int tokens, const float* __restrict__ a_log,
+                                  int tokens, bool step_major, const float* __restrict__ a_log,
                                   const float* __restrict__ dt_bias, __nv_bfloat16* __restrict__ qe,
                                   __nv_bfloat16* __restrict__ ke, __nv_bfloat16* __restrict__ ve,
                                   float* __restrict__ ge, float* __restrict__ be) {
@@ -131,7 +131,8 @@ __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::i
     const int q_rows       = heads * 128;
     const int k_rows       = heads * nh * 128;
     for (int j = 0; j < nh; ++j) {
-        const std::int64_t col = static_cast<std::int64_t>(t) * nh + j;
+        const std::int64_t col = step_major ? static_cast<std::int64_t>(j) * tokens + t
+                                            : static_cast<std::int64_t>(t) * nh + j;
         for (int d = threadIdx.x; d < 128; d += blockDim.x) {
             const std::int64_t o = (col * heads + hh) * 128 + d;
             qe[o]                = j == nh - 1 ? c[hh * 128 + d] : __float2bfloat16(0.0F);
@@ -154,10 +155,11 @@ __global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::i
 
 // The last step's output of each token, its first dv rows: out_e [128, H, T*nh] -> y [dv*H, T].
 __global__ void gdp_gather_kernel(const __nv_bfloat16* __restrict__ oe, int heads, int nh, int dv,
-                                  int tokens, __nv_bfloat16* __restrict__ y) {
+                                  int tokens, bool step_major, __nv_bfloat16* __restrict__ y) {
     const int t            = blockIdx.x / heads;
     const int hh           = blockIdx.x % heads;
-    const std::int64_t col = static_cast<std::int64_t>(t) * nh + nh - 1;
+    const std::int64_t col = step_major ? static_cast<std::int64_t>(nh - 1) * tokens + t
+                                        : static_cast<std::int64_t>(t) * nh + nh - 1;
     for (int d = threadIdx.x; d < dv; d += blockDim.x) {
         y[static_cast<std::int64_t>(t) * heads * dv + hh * dv + d] =
             oe[(col * heads + hh) * 128 + d];
@@ -289,27 +291,43 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     const Tensor no_bias;
     ops::mamba2_conv(xqkv, m.conv_weight, no_bias, conv_states, state.slots, state.batch, conv_out,
                      s);
-    const std::int32_t steps = t * nh;
-    Tensor qe                = work.alloc(DType::BF16, {128, H, steps});
-    Tensor ke                = work.alloc(DType::BF16, {128, H, steps});
-    Tensor ve                = work.alloc(DType::BF16, {128, H, steps});
-    Tensor oe                = work.alloc(DType::BF16, {128, H, steps});
-    Tensor ge                = work.alloc(DType::FP32, {H, steps});
-    Tensor be                = work.alloc(DType::FP32, {H, steps});
+    const std::int32_t steps      = t * nh;
+    Tensor qe                     = work.alloc(DType::BF16, {128, H, steps});
+    Tensor ke                     = work.alloc(DType::BF16, {128, H, steps});
+    Tensor ve                     = work.alloc(DType::BF16, {128, H, steps});
+    Tensor oe                     = work.alloc(DType::BF16, {128, H, steps});
+    Tensor ge                     = work.alloc(DType::FP32, {H, steps});
+    Tensor be                     = work.alloc(DType::FP32, {H, steps});
+    const std::int32_t rows       = state.batch;
+    const std::int32_t row_tokens = t / rows;
+    // Decode (a token a row, at most 8 rows): step j of every row is one contiguous [128, H, 1, B]
+    // plane the batch Op updates in place in the slots; otherwise each row's steps in order.
+    const bool step_major = row_tokens == 1 && rows <= 8;
     gdp_expand_kernel<<<t * H, 128, 0, s>>>(
         cbf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh, g.value_dim, t,
-        cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
-        static_cast<float*>(be.data));
+        step_major, cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve),
+        static_cast<float*>(ge.data), static_cast<float*>(be.data));
     const float scale              = 1.0F / std::sqrt(128.0F);
     Tensor recurrent               = pool.recurrent;
     const std::int64_t slot_floats = 128LL * 128 * H;
-    const std::int32_t rows        = state.batch;
-    const std::int32_t row_tokens  = t / rows;
     const DeviceExecutionView exec = device.execution_view();
+    for (std::int32_t j = 0; step_major && j < nh; ++j) {
+        const auto plane = [&](const Tensor& e) {
+            return e.slice(2, j * rows, rows).view({128, H, 1, rows});
+        };
+        const auto scalars = [&](const Tensor& e) {
+            return e.slice(1, j * rows, rows).view({H, 1, rows});
+        };
+        const Tensor q = plane(qe), k = plane(ke), v = plane(ve), gg = scalars(ge),
+                     bb = scalars(be);
+        Tensor o        = plane(oe);
+        ops::gated_delta_net_batch_update(q, k, v, gg, bb, scale, true, recurrent, state.slots,
+                                          state.slots, o, s);
+    }
     // Each row's state: copied from its slot (the slot index lives on the device), its
     // row_tokens * nh GDN steps run in place on the copy, written back to the slot.
     const std::int32_t n = row_tokens * nh;
-    for (std::int32_t r = 0; r < rows; ++r) {
+    for (std::int32_t r = 0; !step_major && r < rows; ++r) {
         auto rs    = work.scope();
         Tensor tmp = work.alloc(DType::FP32, {128, 128, H});
         state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
@@ -327,7 +345,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
             static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), false);
     }
     Tensor y = work.alloc(DType::BF16, {g.gate_rows(), t});
-    gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, bf(y));
+    gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, step_major, bf(y));
     const Tensor z = proj.slice(0, C + g.beta_rows() + H, g.gate_rows());
     Tensor gated   = work.alloc(DType::BF16, {g.gate_rows(), t});
     ops::mamba2_gated_norm(y, z, m.output_norm, g.value_dim, c.rms_norm_eps, gated, s);

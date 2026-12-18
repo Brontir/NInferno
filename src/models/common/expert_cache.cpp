@@ -31,7 +31,8 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 } // namespace
 
 ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked,
-                         const artifact::MaterializedArtifact* backing) {
+                         const artifact::MaterializedArtifact* backing, bool relu2,
+                         float relu2_clamp) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
     for (auto* w : layers) {
         const bool remote = backing != nullptr && backing->remote_place(w->gate_up.qdata) &&
@@ -200,7 +201,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             v.gate_up = bank(l.weights->gate_up, 0);
             v.down    = bank(l.weights->down, 3);
             v.hidden  = l.weights->down.n / l.experts;
-            v.inter   = l.weights->gate_up.n / l.experts / 2;
+            v.inter       = l.weights->gate_up.n / l.experts / (relu2 ? 1 : 2);
+            v.relu2       = relu2;
+            v.relu2_clamp = relu2_clamp;
             views.push_back(v);
         }
         pool_ = std::make_unique<ops::host_moe::Pool>(std::move(views), 0);

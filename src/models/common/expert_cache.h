@@ -52,8 +52,11 @@ public:
     // Throws when a bank cannot relocate (ops::moe_expert_plane_bytes).
     // `backing`: the artifact a layer's banks were bound from; a layer whose banks it left in the
     // file (artifact::Residency::Remote, #1574) has its misses read from there (ExpertFetch).
+    // `relu2` / `relu2_clamp`: the experts' activation for the CPU pool (ops::host_moe::Layer);
+    // the default is SwiGLU.
     ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu = false,
-                const artifact::MaterializedArtifact* backing = nullptr);
+                const artifact::MaterializedArtifact* backing = nullptr, bool relu2 = false,
+                float relu2_clamp = 0.0F);
     ~ExpertCache();
     ExpertCache(const ExpertCache&)            = delete;
     ExpertCache& operator=(const ExpertCache&) = delete;
