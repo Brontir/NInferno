@@ -2807,6 +2807,43 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         widened = step;
         settle();
     }
+    // No candidate holds the asked context at the asked streams (#1599: RTX 3090, gemma-4-31B
+    // UD-Q4_K_XL at --max-concurrency 8: the family's bf16 window rings leave no rung, FP8 rings
+    // 15,680 tokens for the 8 lanes): the start is not left on the family's defaults, which hold
+    // nothing; the choice takes the candidate holding the most context per stream, the better
+    // worth among equals: of the eligible ones first, then of any storages beside a drafter the
+    // choice may take, then of any. The plan's survival rung warns of the context below its floor.
+    bool below_floor = false;
+    if (!chosen) {
+        const auto most = [&](const auto& admitted) -> std::optional<std::size_t> {
+            std::optional<std::size_t> best;
+            for (std::size_t i = 0; i < out.scored.size(); ++i) {
+                const Scored& s         = out.scored[i];
+                const std::uint32_t own = held_of(s).tokens;
+                if (own == 0 || !admitted(s)) { continue; }
+                const std::uint32_t best_own = best ? held_of(out.scored[*best]).tokens : 0;
+                if (!best || own > best_own ||
+                    (own == best_own && better(s, i, out.scored[*best], *best))) {
+                    best = i;
+                }
+            }
+            return best;
+        };
+        const auto drafter_taken = [&](const Scored& s) {
+            return s.candidate.drafter == default_drafter ||
+                   (out.drafter_by_worth && weighable(s.candidate.drafter));
+        };
+        chosen = most(eligible);
+        if (!chosen) { chosen = most(drafter_taken); }
+        if (!chosen) {
+            chosen = most([](const Scored&) { return true; });
+        }
+        if (chosen) {
+            below_floor = true;
+            anchor      = *chosen;
+            settled     = held_of(out.scored[*chosen]).tokens;
+        }
+    }
     const Resolution& band =
         resolution_for(bands, chosen ? out.scored[anchor].decision_basis : SpeedBasis::Own);
     out.resolution         = band.rms;
@@ -2889,7 +2926,11 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         (out.chunk_by_speed ? "; chunk " + std::to_string(c.candidate.chunk) +
                                   ": the fastest prefill on the reference card"
                             : "") +
-        (model.drafters.empty() ? std::string() : "; speculation " + c.drafter);
+        (model.drafters.empty() ? std::string() : "; speculation " + c.drafter) +
+        (below_floor ? "; no candidate holds " + std::to_string(task.contexts.back()) +
+                           " tokens for each of " + std::to_string(task.concurrency) +
+                           " streams: the one holding the most"
+                     : std::string());
     // The coupled storages' other values beside the chosen (to explain them; never chosen).
     std::vector<Candidate> variants;
     if (model.recurrent && !pins.state) {

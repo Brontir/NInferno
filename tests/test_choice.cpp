@@ -1034,6 +1034,27 @@ void chooses(const json& fixture) {
         const ch::Choice none = ch::choose(b.model, b.card, b.quants[0], ch::allowed_axes(b.model, KvCacheStorage::Int8Group64),
                                            {}, task, oracle(b, 1e9));
         check(!none.chosen && none.why.find("no candidate holds") != std::string::npos, "nothing fits: no choice");
+        // Each holds some context, none the asked one (#1599): the one holding the most, not the
+        // family's defaults that hold less.
+        const std::uint32_t asked = task.contexts.back();
+        const auto axes           = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+        double lightest           = 0; // the fewest KV bytes a token of any candidate
+        for (const ch::Scored& s :
+             ch::choose(b.model, b.card, b.quants[0], axes, {}, task, oracle(b, 1e12)).scored) {
+            const double bytes = b.model.kv_bytes_per_token(s.candidate.kv);
+            if (lightest == 0 || bytes < lightest) { lightest = bytes; }
+        }
+        const double budget = b.quants[0].weight_bytes + 0.75 * asked * lightest;
+        const ch::Choice below =
+            ch::choose(b.model, b.card, b.quants[0], axes, {}, task, oracle(b, budget));
+        std::uint32_t most = 0;
+        for (const ch::Scored& s : below.scored) {
+            if (!s.variant) { most = std::max(most, s.own_context); }
+        }
+        check(below.chosen && most > 0 && most < asked && below.context == most &&
+                  chosen(below).own_context == most &&
+                  below.why.find("the one holding the most") != std::string::npos,
+              "nothing holds the asked context: the candidate holding the most, " + below.why);
     }
 }
 
