@@ -65,6 +65,13 @@ struct GdpWeights {
     Projection out_proj;
 };
 
+// The DSA indexer of an attention layer (long contexts past its top-k; dense attention is exact
+// within it): bound now, run once a context passes the top-k.
+struct IndexerWeights {
+    Projection query, key, weights;
+    Tensor key_norm, key_norm_bias, query_input_norm, query_input_norm_bias;
+};
+
 struct MlpWeights {
     Projection up, down; // relu^2 between, soft-capped (MoeSpec::op.relu2_clamp)
 };
@@ -95,6 +102,7 @@ struct Layer {
     WidePort mixer_port, ffn_port;
     Tensor ffn_norm;
     std::optional<GdpWeights> gdp;
+    std::optional<IndexerWeights> indexer;
     std::optional<MlpWeights> mlp;
     std::optional<ShortcutMoe> shortcut;
 };

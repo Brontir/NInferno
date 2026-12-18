@@ -32,8 +32,10 @@ struct ChonkIds {
     // GDP
     Id gdp_q = 0, gdp_k = 0, gdp_v = 0, gdp_beta = 0, gdp_decay = 0, gdp_gate = 0;
     Id conv = 0, a_log = 0, dt_bias = 0, out_norm = 0, gdp_out = 0;
-    // Attention
+    // Attention, and its DSA indexer
     Id query = 0, key = 0, value = 0, output = 0;
+    Id ix_query = 0, ix_key = 0, ix_weights = 0, ix_key_norm = 0, ix_key_norm_bias = 0,
+       ix_q_norm = 0, ix_q_norm_bias = 0;
     // Dense FFN
     Id mlp_up = 0, mlp_down = 0;
     // Shortcut MoE
@@ -114,6 +116,15 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
             l.key    = demands.matrix(p + "attention/key", {kvr, h}, in);
             l.value  = demands.matrix(p + "attention/value", {kvr, h}, in);
             l.output = demands.matrix(p + "attention/output", {h, qr}, p + "attention/context");
+            const auto ih = static_cast<std::uint64_t>(c.indexer_heads);
+            const auto id = static_cast<std::uint64_t>(c.indexer_dim);
+            l.ix_query   = demands.matrix(p + "indexer/query", {ih * id, h}, in);
+            l.ix_key     = demands.matrix(p + "indexer/key", {id, h}, in);
+            l.ix_weights = demands.matrix(p + "indexer/weights", {ih, h}, in);
+            l.ix_key_norm      = demands.direct(p + "indexer/key_norm", {id}, QType::BF16);
+            l.ix_key_norm_bias = demands.direct(p + "indexer/key_norm_bias", {id}, QType::BF16);
+            l.ix_q_norm        = demands.direct(p + "indexer/query_input_norm", {h}, QType::BF16);
+            l.ix_q_norm_bias = demands.direct(p + "indexer/query_input_norm_bias", {h}, QType::BF16);
         }
         if (c.shortcut_moe[i]) {
             l.ffn            = port(demands, p + "ffn_port", ns);
@@ -203,6 +214,13 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
                 }
                 a.output        = prepare.projection(l.output);
                 layer.attention = std::move(a);
+                layer.indexer   = IndexerWeights{prepare.projection(l.ix_query),
+                                                 prepare.projection(l.ix_key),
+                                                 prepare.projection(l.ix_weights),
+                                                 prepare.tensor(l.ix_key_norm),
+                                                 prepare.tensor(l.ix_key_norm_bias),
+                                                 prepare.tensor(l.ix_q_norm),
+                                                 prepare.tensor(l.ix_q_norm_bias)};
             }
             if (c.shortcut_moe[i]) {
                 layer.ffn_port = bind(prepare, l.ffn);

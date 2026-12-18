@@ -106,6 +106,7 @@ struct Config {
     std::int32_t mlp_inter = 0;
     WideResidualSpec wide;
     std::vector<bool> shortcut_moe;
+    std::int32_t indexer_heads = 0, indexer_dim = 0, indexer_top_k = 0;
 
     [[nodiscard]] std::uint32_t count(Block kind) const noexcept;
 };
