@@ -376,13 +376,18 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
         const auto& members = model.packing_groups[bank];
         for (const auto index : members) {
             const auto& parameter = model.parameters[index];
-            const auto kept =
-                kept_encoding(base, parameter.probe_leaf, parameter.shape[0], parameter.shape[1]);
-            if (!kept || kept->format != QType::MXFP4) {
+            // MXFP4 is a ggml block format, which kept_encoding leaves to the decoder
+            // (kept_where_decoded); the encoded source says what it keeps (as dense.cpp's
+            // moe_recipe reads gpt-oss).
+            auto encoded = parameter.encoded_source(base, MatrixFormat::Mxfp4);
+            std::optional<QType> kept;
+            try {
+                kept = encoded->encoded_format();
+            } catch (const std::exception&) {}
+            if (kept != QType::MXFP4) {
                 throw std::runtime_error(parameter.name + ": the expert is not MXFP4 as published");
             }
-            recipe.assign(index, QType::MXFP4, Method::ImportEncoded,
-                          parameter.encoded_source(base, MatrixFormat::Mxfp4));
+            recipe.assign(index, QType::MXFP4, Method::ImportEncoded, std::move(encoded));
             recipe.set_policy(index, kept_block_policy(QType::MXFP4));
         }
         recipe.explicit_groups.push_back(members);
