@@ -35,6 +35,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -1654,6 +1655,16 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                                    free_now, taken, margins, chosen);
             if (!kept) { refuse(measured); }
             chosen = *kept;
+            // Lab only (#1605): each warm-up pass's plan and what it reserved.
+            if (std::getenv("NINFERNO_LAB_GATE_PLAN") != nullptr) {
+                std::fprintf(stderr,
+                             "lab warm-up pass %u | rung %zu ctx %u | free %.1f MiB taken %.1f "
+                             "(returned %.1f shortfall %.1f allowance %.1f) MiB\n",
+                             pass, chosen.rung + 1U, served.rungs.at(chosen.rung).max_context,
+                             free_now / 1048576.0, taken / 1048576.0,
+                             returned_graph_bytes / 1048576.0, graph_shortfall_bytes / 1048576.0,
+                             warm_up.allowance_reserve_bytes / 1048576.0);
+            }
             // A move to the last rung on its held bytes holds the graphs from here on.
             graph_memory_held = plan_graphs_held(chosen, probed != 0);
             apply_rung(chosen.rung);
@@ -1672,7 +1683,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             std::unique_ptr<models::qwen3_5::Program> program;
             try {
                 program = probe_program(resolved.max_context);
-            } catch (const CapacityError&) {
+            } catch (const CapacityError& lab_refused) {
+                if (std::getenv("NINFERNO_LAB_GATE_PLAN") != nullptr) {
+                    std::fprintf(stderr, "lab warm-up probe refused | %s\n", lab_refused.what());
+                }
                 // Only a ladder with a lower rung can make room; the last rung refuses as before.
                 if (chosen.rung + 1U >= served.rungs.size()) { throw; }
                 device.synchronize();
