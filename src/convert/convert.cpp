@@ -17,6 +17,7 @@
 #include "convert/formats.h"
 #include "convert/gemma4.h"
 #include "convert/inkling2.h"
+#include "convert/nemochonk.h"
 #include "convert/qwen4.h"
 #include "convert/ggml_quants.h"
 #include "convert/qwen3_5.h"
@@ -1667,6 +1668,12 @@ ConvertResult convert(const ConvertOptions& requested) {
         bf16_recipe = model.config().contains("num_experts") ? "" : "qwen3_5_bf16";
     } else if (is_qwen4_architecture(declared_architecture(base.config()))) {
         model = build_qwen4_model(base, components, companions, options.resources);
+    } else if (is_nemochonk_architecture(declared_architecture(base.config()))) {
+        if (components != std::vector<std::string>{"text"}) {
+            throw std::runtime_error("--components " + options.components +
+                                     ": a Mistral 5 model converts its text component only");
+        }
+        model = build_nemochonk_model(base, options.resources);
     } else if (is_inkling2_architecture(declared_architecture(base.config()))) {
         if (components != std::vector<std::string>{"text"}) {
             throw std::runtime_error("--components " + options.components +
@@ -1734,6 +1741,8 @@ ConvertResult convert(const ConvertOptions& requested) {
             apply_qwen3_5_recipe(options.recipe, model, recipe, sources);
         } else if (is_inkling2_recipe(options.recipe)) {
             apply_inkling2_recipe(options.recipe, model, recipe, sources.get("base"));
+        } else if (is_nemochonk_recipe(options.recipe)) {
+            apply_nemochonk_recipe(options.recipe, model, recipe, sources.get("base"));
         } else if (is_qwen4_recipe(options.recipe)) {
             apply_qwen4_recipe(options.recipe, model, recipe, sources.get("base"));
         } else if (is_dense_recipe(options.recipe)) {
@@ -2530,6 +2539,10 @@ RecipeChoice choose_recipe(const std::filesystem::path& checkpoint, GgufRequest 
     }
     if (is_inkling2_architecture(architecture)) {
         out.recipe = default_inkling2_recipe(config);
+        return out;
+    }
+    if (is_nemochonk_architecture(architecture)) {
+        out.recipe = default_nemochonk_recipe(config);
         return out;
     }
     if (is_qwen4_architecture(architecture)) {

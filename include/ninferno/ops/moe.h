@@ -239,6 +239,9 @@ struct MoeConfig {
     MoeActivation activation     = MoeActivation::SwiGlu;
     float alpha                    = 1.702F; ///< ClampedSwiGlu; Situ: the gate's soft cap
     float limit                    = 7.0F;   ///< ClampedSwiGlu; Situ: the up's soft cap
+    /// Relu2: when positive, the up sum is soft-capped first, relu(c tanh(u / c))^2 (Mistral 5's
+    /// clamped squared ReLU, c = 16); 0 keeps plain relu(u)^2.
+    float relu2_clamp              = 0.0F;
     MoeGateUpLayout gate_up_layout = MoeGateUpLayout::Concatenated;
     /// Programmatic dependent launches through the decode chain where the device and the layer
     /// take them; false keeps a pass's chain on plain launches (a drafter's: Nemotron 3.5 MTP).

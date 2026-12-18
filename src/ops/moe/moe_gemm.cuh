@@ -58,6 +58,9 @@ static __device__ __noinline__ float moe_situ(float g, float u, float alpha, flo
     return alpha * tanhf(g / alpha) * (1.0F / (1.0F + expf(-g))) * (limit * tanhf(u / limit));
 }
 
+// Mistral 5's soft cap c tanh(u / c) before relu^2, out of line as moe_situ (#1226).
+static __device__ __noinline__ float moe_soft_cap(float u, float c) { return c * tanhf(u / c); }
+
 __device__ __forceinline__ float moe_activation(const GemmArgs& a, float g, float u) {
     switch (a.activation) {
     case 1: { // GeGluTanh
@@ -69,8 +72,8 @@ __device__ __forceinline__ float moe_activation(const GemmArgs& a, float g, floa
         const float uc = fminf(fmaxf(u, -a.limit), a.limit);
         return (uc + 1.0F) * gc * moe_sigmoid(a.alpha * gc);
     }
-    case 3: { // Relu2 (non-gated, Stage::Up: g is the up sum too)
-        const float r = fmaxf(u, 0.0F);
+    case 3: { // Relu2 (non-gated, Stage::Up: g is the up sum too), soft-capped where asked
+        const float r = fmaxf(a.relu2_clamp > 0.0F ? moe_soft_cap(u, a.relu2_clamp) : u, 0.0F);
         return r * r;
     }
     case 4: // Situ (Inkling 2)

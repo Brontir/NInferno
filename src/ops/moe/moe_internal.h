@@ -164,6 +164,7 @@ struct GemmArgs {
     int activation   = 0; // MoeActivation
     float alpha      = 1.0F;
     float limit      = 0.0F;
+    float relu2_clamp = 0.0F;    // Relu2's soft cap (MoeConfig::relu2_clamp)
     float* out_f32   = nullptr; // Router: [T, E]
     void* out_bf16   = nullptr; // GateUp / Down: [slot, ldo]
     int ldo          = 0;

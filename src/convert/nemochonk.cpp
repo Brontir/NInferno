@@ -1,0 +1,368 @@
+#include "convert/nemochonk.h"
+
+#include "convert/checks.h"
+#include "convert/formats.h"
+#include "convert/sources.h"
+
+#include <cmath>
+#include <functional>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace ninferno::convert {
+namespace {
+
+[[noreturn]] void refuse(const std::string& what) {
+    throw std::runtime_error("nemochonk: " + what);
+}
+
+std::uint64_t positive(const OJson& node, const char* key) {
+    if (!node.contains(key) || !node[key].is_number_unsigned() ||
+        node[key].get<std::uint64_t>() == 0) {
+        refuse(std::string(key) + " must be a positive integer");
+    }
+    return node[key].get<std::uint64_t>();
+}
+
+double real(const OJson& node, const char* key) {
+    if (!node.contains(key) || !node[key].is_number()) {
+        refuse(std::string(key) + " must be a number");
+    }
+    return node[key].get<double>();
+}
+
+// The sublayer kinds by consolidated index, from hybrid_layer_pattern: M a GDP mixer, * an
+// attention, - a dense relu2 MLP, E a MoE that follows its mixer in one shortcut block (stored
+// at the mixer's index; its own index holds nothing).
+OJson layer_kinds(const std::string& pattern) {
+    OJson kinds = OJson::array();
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        const char c        = pattern[i];
+        const bool shortcut = i + 1 < pattern.size() && pattern[i + 1] == 'E';
+        switch (c) {
+        case 'M':
+            kinds.push_back(shortcut ? "gdp_moe" : "gdp");
+            break;
+        case '*':
+            kinds.push_back(shortcut ? "attention_moe" : "attention");
+            break;
+        case '-':
+            kinds.push_back("mlp");
+            break;
+        case 'E':
+            if (i == 0 || (pattern[i - 1] != 'M' && pattern[i - 1] != '*')) {
+                refuse("a MoE sublayer must follow a mixer (shortcut block)");
+            }
+            kinds.push_back("none");
+            break;
+        default:
+            refuse(std::string("hybrid_layer_pattern letter ") + c + " is not implemented");
+        }
+    }
+    return kinds;
+}
+
+class Builder {
+public:
+    Builder(Model& model, const Checkpoint& base) : model_(model), base_(base) {}
+
+    void matrix(const std::string& name, const std::string& tensor, Shape shape,
+                std::vector<std::string> inputs, std::string probe_leaf = {}) {
+        auto factory = [tensor, shape](const Checkpoint& base, MatrixFormat format) -> SourcePtr {
+            return matrix_source(base, tensor, shape, format);
+        };
+        add(name, shape, factory(base_, MatrixFormat::Auto), factory, std::move(inputs),
+            QType::BF16, std::move(probe_leaf));
+    }
+
+    void vector(const std::string& name, const std::string& tensor, Shape shape,
+                QType direct = QType::BF16) {
+        auto factory = [name](const Checkpoint&, MatrixFormat) -> SourcePtr {
+            throw std::runtime_error(name + ": no encoded form");
+        };
+        add(name, shape, tensor_source(base_, tensor, shape), factory, {}, direct, {});
+    }
+
+    std::size_t group(const std::vector<std::string>& names) {
+        return model_.add_packing_group(names);
+    }
+
+private:
+    void add(const std::string& name, Shape shape, SourcePtr source,
+             std::function<SourcePtr(const Checkpoint&, MatrixFormat)> factory,
+             std::vector<std::string> inputs, QType direct, std::string probe_leaf) {
+        Parameter parameter;
+        parameter.name           = name;
+        parameter.shape          = std::move(shape);
+        parameter.source         = std::move(source);
+        parameter.encoded_source = std::move(factory);
+        parameter.inputs         = std::move(inputs);
+        parameter.direct         = direct;
+        parameter.residency      = name.substr(0, name.find('/'));
+        parameter.probe_leaf     = std::move(probe_leaf);
+        model_.add(std::move(parameter));
+    }
+
+    Model& model_;
+    const Checkpoint& base_;
+};
+
+// A wide-residual port: read (sigmoid weights of the streams), write and retention logits.
+void port(Builder& b, const std::string& p, const std::string& s, bool retention) {
+    b.vector(p + "/read", s + ".reader.read_logit", {3}, QType::FP32);
+    b.vector(p + "/write", s + ".writer.write_logit", {3}, QType::FP32);
+    if (retention) {
+        b.vector(p + "/retention", s + ".writer.discount.retention_logit", {3}, QType::FP32);
+    }
+}
+
+void gdp(Builder& b, const OJson& c, const std::string& p, const std::string& s) {
+    const auto h  = c["hidden_size"].get<std::uint64_t>();
+    const auto& g = c["gdp"];
+    const auto hd = g["heads"].get<std::uint64_t>();
+    const auto dk = g["key_head_dim"].get<std::uint64_t>();
+    const auto dv = g["value_head_dim"].get<std::uint64_t>();
+    const auto nh = g["householder"].get<std::uint64_t>();
+    const auto in = p + "mixer_input";
+    const auto x  = s + ".attention.";
+    b.matrix(p + "gdp/query", x + "wq.weight", {hd * dk, h}, {in}, s + ".attention.wq");
+    b.matrix(p + "gdp/key", x + "wk.weight", {nh * hd * dk, h}, {in}, s + ".attention.wk");
+    b.matrix(p + "gdp/value", x + "wv.weight", {nh * hd * dv, h}, {in}, s + ".attention.wv");
+    b.matrix(p + "gdp/beta", x + "w_beta.weight", {nh * hd, h}, {in}, s + ".attention.w_beta");
+    b.matrix(p + "gdp/decay", x + "w_decay.weight", {hd, h}, {in}, s + ".attention.w_decay");
+    b.matrix(p + "gdp/gate", x + "wo_gate.weight", {hd * dv, h}, {in}, s + ".attention.wo_gate");
+    b.group({p + "gdp/query", p + "gdp/key", p + "gdp/value", p + "gdp/beta", p + "gdp/decay",
+             p + "gdp/gate"});
+    b.vector(p + "gdp/query_conv", x + "q_conv1d.weight", {hd * dk, 4}, QType::FP32);
+    b.vector(p + "gdp/key_conv", x + "k_conv1d.weight", {nh * hd * dk, 4}, QType::FP32);
+    b.vector(p + "gdp/value_conv", x + "v_conv1d.weight", {nh * hd * dv, 4}, QType::FP32);
+    b.vector(p + "gdp/a_log", x + "decay.A_log", {hd}, QType::FP32);
+    b.vector(p + "gdp/dt_bias", x + "decay.dt_bias", {hd}, QType::FP32);
+    b.vector(p + "gdp/output_norm", x + "o_norm.weight", {hd * dv});
+    b.matrix(p + "gdp/output", x + "wo.weight", {h, hd * dv}, {p + "gdp/gated"},
+             s + ".attention.wo");
+}
+
+void attention(Builder& b, const OJson& c, const std::string& p, const std::string& s) {
+    const auto h  = c["hidden_size"].get<std::uint64_t>();
+    const auto d  = c["head_dim"].get<std::uint64_t>();
+    const auto q  = c["num_attention_heads"].get<std::uint64_t>() * d;
+    const auto kv = c["num_key_value_heads"].get<std::uint64_t>() * d;
+    const auto in = p + "mixer_input";
+    const auto x  = s + ".attention.";
+    b.matrix(p + "attention/query", x + "wq.weight", {q, h}, {in}, s + ".attention.wq");
+    b.matrix(p + "attention/key", x + "wk.weight", {kv, h}, {in}, s + ".attention.wk");
+    b.matrix(p + "attention/value", x + "wv.weight", {kv, h}, {in}, s + ".attention.wv");
+    b.group({p + "attention/query", p + "attention/key", p + "attention/value"});
+    b.matrix(p + "attention/output", x + "wo.weight", {h, q}, {p + "attention/context"},
+             s + ".attention.wo");
+    // The DSA indexer (long contexts); the engine attends densely within its top-k.
+    const auto& ix = c["indexer"];
+    const auto ih  = ix["heads"].get<std::uint64_t>();
+    const auto id  = ix["head_dim"].get<std::uint64_t>();
+    const auto y   = x + "indexer.";
+    b.matrix(p + "indexer/query", y + "wq_b.weight", {ih * id, h}, {in},
+             s + ".attention.indexer.wq_b");
+    b.matrix(p + "indexer/key", y + "wk.weight", {id, h}, {in}, s + ".attention.indexer.wk");
+    b.matrix(p + "indexer/weights", y + "weights_proj.weight", {ih, h}, {in},
+             s + ".attention.indexer.weights_proj");
+    b.vector(p + "indexer/key_norm", y + "k_norm.weight", {id});
+    b.vector(p + "indexer/key_norm_bias", y + "k_norm.bias", {id});
+    b.vector(p + "indexer/query_input_norm", y + "q_input_norm.weight", {h});
+    b.vector(p + "indexer/query_input_norm_bias", y + "q_input_norm.bias", {h});
+}
+
+void moe(Builder& b, Model& model, const OJson& c, const std::string& p, const std::string& s) {
+    const auto h   = c["hidden_size"].get<std::uint64_t>();
+    const auto& m  = c["moe"];
+    const auto e   = m["num_experts"].get<std::uint64_t>();
+    const auto f   = m["moe_intermediate_size"].get<std::uint64_t>();
+    const auto lat = m["latent_size"].get<std::uint64_t>();
+    const auto fs  = m["shared_intermediate_size"].get<std::uint64_t>();
+    b.vector(p + "shortcut_read", s + ".shortcut_moe_reader.read_logit", {3}, QType::FP32);
+    b.vector(p + "shortcut_norm", s + ".shortcut_moe_pre_norm.weight", {h});
+    b.matrix(p + "moe/router", s + ".gate.weight", {e, h}, {p + "routed_input"}, s + ".gate");
+    b.vector(p + "moe/selection_bias", s + ".router_biases", {e}, QType::FP32);
+    b.matrix(p + "moe/latent_down", s + ".routed_expert_down_proj.weight", {lat, h},
+             {p + "routed_input"}, s + ".routed_expert_down_proj");
+    b.vector(p + "moe/latent_norm", s + ".routed_expert_norm.weight", {lat});
+    b.matrix(p + "moe/latent_up", s + ".routed_expert_up_proj.weight", {h, lat},
+             {p + "moe/latent_output"}, s + ".routed_expert_up_proj");
+    std::vector<std::string> ups, downs;
+    for (std::uint64_t x = 0; x < e; ++x) {
+        const auto ep = p + "moe/experts/" + std::to_string(x) + "/";
+        const auto es = s + ".experts." + std::to_string(x);
+        b.matrix(ep + "up", es + ".w1.weight", {f, lat}, {p + "moe/latent"}, es + ".w1");
+        b.matrix(ep + "down", es + ".w2.weight", {lat, f}, {p + "moe/expert_product"}, es + ".w2");
+        ups.push_back(ep + "up");
+        downs.push_back(ep + "down");
+    }
+    model.expert_banks.push_back(b.group(ups));
+    model.expert_banks.push_back(b.group(downs));
+    b.matrix(p + "moe/shared_up", s + ".shared_experts.w1.weight", {fs, h}, {p + "ffn_input"},
+             s + ".shared_experts.w1");
+    b.matrix(p + "moe/shared_down", s + ".shared_experts.w2.weight", {h, fs},
+             {p + "moe/shared_product"}, s + ".shared_experts.w2");
+}
+
+} // namespace
+
+bool is_nemochonk_architecture(std::string_view architecture) noexcept {
+    return architecture == "NemoChonkForCausalLM";
+}
+
+OJson nemochonk_text_config(const OJson& source) {
+    if (!source.contains("mistral_params") || !source["mistral_params"].is_object()) {
+        refuse("config.json has no mistral_params (tools/convert/mistral_native.py writes it)");
+    }
+    const OJson& r = source["mistral_params"];
+    for (const char* absent : {"q_lora_rank", "kv_lora_rank", "yarn", "kv_sharing",
+                               "llama_4_scaling", "softmax_tanh_gating"}) {
+        if (r.contains(absent) && !r[absent].is_null()) {
+            refuse(std::string(absent) + " is not implemented");
+        }
+    }
+    if (r.value("ffn_type", std::string()) != "squared_relu") {
+        refuse("ffn_type must be squared_relu");
+    }
+    if (r.value("nope", std::string()) != "nope") { refuse("only NoPE attention is implemented"); }
+    const auto& g  = r.at("gdp");
+    const auto& m  = r.at("moe");
+    const auto& wr = r.at("residual").at("wide_residual");
+    if (g.value("output_gate", std::string()) != "mamba2" ||
+        g.at("decay").value("activation", std::string()) != "softplus" ||
+        positive(g, "conv_kernel_size") != 4 ||
+        positive(g, "n_qk_heads") != positive(g, "n_v_heads")) {
+        refuse("GDP: only the mamba2 output gate, softplus decay, conv 4 and qk heads == v heads");
+    }
+    if (m.value("renorm_strategy", std::string()) != "NORMALIZED_SIGMOID" ||
+        m.value("router_bias_space", std::string()) != "score" ||
+        positive(m, "num_expert_groups") != 1 || positive(m, "num_shared_experts") != 1 ||
+        !m.value("expert_latent_rms_norm", false) || !m.value("shortcut_moe_pos1", false)) {
+        refuse("MoE: only the normalized sigmoid router with a score bias, one group, one shared "
+               "expert, the RMSNorm latent and the shortcut block");
+    }
+    if (positive(wr, "num_residuals") != 3 || wr.value("wide_embedding", false)) {
+        refuse("wide residual: three streams from one embedding");
+    }
+    const auto pattern = r.at("hybrid_layer_pattern").get<std::string>();
+    if (pattern.size() != positive(r, "n_layers")) { refuse("the pattern must cover n_layers"); }
+
+    OJson c                      = OJson::object();
+    c["model_type"]              = "nemochonk";
+    c["hidden_size"]             = positive(r, "dim");
+    c["vocab_size"]              = positive(r, "vocab_size");
+    c["num_hidden_layers"]       = positive(r, "n_layers");
+    c["max_position_embeddings"] = positive(r, "max_position_embeddings");
+    c["rms_norm_eps"]            = real(r, "norm_eps");
+    c["num_attention_heads"]     = positive(r, "n_heads");
+    c["num_key_value_heads"]     = positive(r, "n_kv_heads");
+    c["head_dim"]                = positive(r, "head_dim");
+    c["attention_scale"]         = static_cast<double>(
+        static_cast<float>(1.0 / std::sqrt(static_cast<double>(positive(r, "head_dim")))));
+    c["intermediate_size"]   = positive(r, "hidden_dim");
+    c["relu2_clamp"]         = r.value("squared_relu_tanh_clamp_scale", 0.0);
+    c["layer_types"]         = layer_kinds(pattern);
+    c["tie_word_embeddings"] = r.value("tied_embeddings", false);
+    c["gdp"]                 = OJson{{"heads", positive(g, "n_qk_heads")},
+                                     {"key_head_dim", positive(g, "qk_head_dim")},
+                                     {"value_head_dim", positive(g, "v_head_dim")},
+                                     {"householder", positive(g, "num_householder")},
+                                     {"conv_kernel", 4}};
+    c["moe"]                 = OJson{{"num_experts", positive(m, "num_experts")},
+                                     {"num_experts_per_tok", positive(m, "num_experts_per_tok")},
+                                     {"moe_intermediate_size", positive(m, "expert_hidden_dim")},
+                                     {"latent_size", positive(m, "expert_latent_dim")},
+                                     {"shared_intermediate_size", positive(m, "expert_hidden_dim")},
+                                     {"routed_scaling_factor", real(m, "routed_scale")},
+                                     {"scoring", "sigmoid"},
+                                     {"renormalize", true},
+                                     {"activation", "relu2"}};
+    const auto& dsa          = r.at("dsa");
+    c["indexer"]             = OJson{{"heads", positive(dsa, "n_heads")},
+                                     {"head_dim", positive(dsa, "head_dim")},
+                                     {"top_k", positive(dsa, "topk")},
+                                     {"norm_eps", real(dsa, "norm_eps")}};
+    c["wide_residual"] =
+        OJson{{"streams", 3}, {"max_forget", real(wr.at("retention"), "max_forget")}};
+    return c;
+}
+
+Model build_nemochonk_model(const Checkpoint& base, const ResourceOverrides& overrides) {
+    Model model;
+    model.components["text"]["config"] = nemochonk_text_config(base.config());
+    load_resources(model, base.root(), model.config()["vocab_size"].get<std::uint64_t>(), overrides,
+                   nullptr, resource_fallbacks(base));
+    const auto& c = model.config();
+    Builder b(model, base);
+    const auto h = c["hidden_size"].get<std::uint64_t>();
+    const auto v = c["vocab_size"].get<std::uint64_t>();
+    const auto f = c["intermediate_size"].get<std::uint64_t>();
+    b.matrix("text/token_embedding", "tok_embeddings.weight", {v, h}, {});
+    b.matrix("text/output_head", "output.weight", {v, h}, {"text/final_hidden"}, "output");
+    b.vector("text/final_norm", "norm.weight", {h});
+    b.vector("text/readout", "wide_residual_readout.read_logit", {3}, QType::FP32);
+    const auto& kinds = c["layer_types"];
+    for (std::size_t i = 0; i < kinds.size(); ++i) {
+        const auto kind = kinds[i].get<std::string>();
+        if (kind == "none") { continue; }
+        const auto p = "text/layers/" + std::to_string(i) + "/";
+        const auto s = "layers." + std::to_string(i);
+        if (kind == "mlp") {
+            port(b, p + "ffn_port", s + ".ffn_connection", true);
+            b.vector(p + "ffn_norm", s + ".ffn_norm.weight", {h});
+            b.matrix(p + "mlp/up", s + ".ffn.ffn.w1.weight", {f, h}, {p + "ffn_input"},
+                     s + ".ffn.ffn.w1");
+            b.matrix(p + "mlp/down", s + ".ffn.ffn.w2.weight", {h, f}, {p + "mlp/product"},
+                     s + ".ffn.ffn.w2");
+            continue;
+        }
+        port(b, p + "mixer_port", s + ".attention_connection", true);
+        b.vector(p + "mixer_norm", s + ".attention_norm.weight", {h});
+        if (kind == "gdp" || kind == "gdp_moe") {
+            gdp(b, c, p, s);
+        } else {
+            attention(b, c, p, s);
+        }
+        if (kind == "gdp_moe" || kind == "attention_moe") {
+            port(b, p + "ffn_port", s + ".ffn_connection", true);
+            b.vector(p + "ffn_norm", s + ".ffn_norm.weight", {h});
+            moe(b, model, c, p, s);
+        }
+    }
+    return model;
+}
+
+bool is_nemochonk_recipe(std::string_view name) noexcept { return name == "nemochonk_published"; }
+
+void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
+                            const Checkpoint& base) {
+    if (name != "nemochonk_published" ||
+        model.config().value("model_type", std::string()) != "nemochonk") {
+        throw std::runtime_error("nemochonk_published requires a NemoChonk text model");
+    }
+    for (const auto bank : model.expert_banks) {
+        const auto& members = model.packing_groups[bank];
+        for (const auto index : members) {
+            const auto& parameter = model.parameters[index];
+            const auto kept =
+                kept_encoding(base, parameter.probe_leaf, parameter.shape[0], parameter.shape[1]);
+            if (!kept || kept->format != QType::MXFP4) {
+                throw std::runtime_error(parameter.name + ": the expert is not MXFP4 as published");
+            }
+            recipe.assign(index, QType::MXFP4, Method::ImportEncoded,
+                          parameter.encoded_source(base, MatrixFormat::Mxfp4));
+            recipe.set_policy(index, kept_block_policy(QType::MXFP4));
+        }
+        recipe.explicit_groups.push_back(members);
+    }
+}
+
+std::string default_nemochonk_recipe(const OJson& config) {
+    (void)nemochonk_text_config(config);
+    return "nemochonk_published";
+}
+
+} // namespace ninferno::convert

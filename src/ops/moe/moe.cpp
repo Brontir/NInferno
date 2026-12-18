@@ -348,6 +348,10 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
     if (c.activation == MoeActivation::ClampedSwiGlu && !(c.limit > 0.0F)) {
         fail("ClampedSwiGlu needs a positive limit");
     }
+    if (!(c.relu2_clamp >= 0.0F) ||
+        (c.relu2_clamp > 0.0F && c.activation != MoeActivation::Relu2)) {
+        fail("relu2_clamp is a non-negative soft cap of the Relu2 activation only");
+    }
     if (c.activation == MoeActivation::Situ && !(c.alpha > 0.0F && c.limit > 0.0F)) {
         fail("Situ needs positive gate and up caps (alpha, limit)");
     }
@@ -1856,6 +1860,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.bias         = w.gate_up_bias.data;
         args.bias_bf16    = w.gate_up_bias.dtype == DType::BF16;
         args.activation   = static_cast<int>(c.activation);
+        args.relu2_clamp       = c.activation == MoeActivation::Relu2 ? c.relu2_clamp : 0.0F;
         args.alpha        = c.alpha;
         args.limit        = c.limit;
         args.out_bf16     = ws.mid.data;
