@@ -1,4 +1,5 @@
 #include "models/common/expert_cache.h"
+#include "models/nemotron_h/pass_nemochonk.h"
 #include "models/nemotron_h/program_family.h"
 
 #include "core/device_class.h"
@@ -75,6 +76,7 @@ public:
             throw std::invalid_argument("nemotron_h public token domain exceeds the embedding rows");
         }
         if (mtp_ != nullptr) { mtp_pass_.emplace(model, *mtp_, device); }
+        multiprocessors_ = device.multiprocessor_count();
     }
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
@@ -155,6 +157,20 @@ public:
             }
             const auto batch = static_cast<std::int32_t>(rows.size());
             const std::int32_t width    = records.spec.width;
+            if (c_.variant == Variant::NemoChonk) {
+                // The GDP layers (pass_nemochonk.cu gdp_verify_fold), eager, on one scratch.
+                const std::size_t need = gdp_fold_scratch_bytes(c_, width);
+                if (fold_scratch_.bytes < need) { fold_scratch_ = DeviceBuffer(need); }
+                const DeviceSpan scratch{fold_scratch_.p, fold_scratch_.bytes};
+                for (const auto& layer : model_.weights().layers) {
+                    if (!layer.gdp) { continue; }
+                    gdp_verify_fold(c_, *layer.gdp,
+                                    records.layer(static_cast<std::int32_t>(layer.index), batch),
+                                    width, rows, linear, layer.index, scratch,
+                                    {stream, multiprocessors_});
+                }
+                return;
+            }
             const std::int32_t columns  = width * batch;
             const std::int32_t channels = c_.mamba.conv_channels();
             for (const auto& layer : model_.weights().layers) {
@@ -496,6 +512,8 @@ private:
     }
 
     const Model& model_;
+    mutable DeviceBuffer fold_scratch_; // NemoChonk: the GDP fold's scratch (replay_fold)
+    std::int32_t multiprocessors_ = 0;
     const Config& c_;
     Pass pass_;
     const MtpWeights* mtp_ = nullptr;

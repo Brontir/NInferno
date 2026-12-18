@@ -3,7 +3,10 @@
 
 #include "models/nemotron_h/pass.h"
 
+#include "ninferno/ops/gdn_replay.h"
+
 #include <cstddef>
+#include <span>
 
 namespace ninferno::models::nemotron_h {
 
@@ -19,6 +22,14 @@ void shortcut_moe(DeviceArena& work, const Config& c, const ShortcutMoe& m, cons
                   const Tensor& shared_in, Tensor& u, cudaStream_t stream, bool pdl);
 // The activations and Op capacities NemoChonk's forward adds to Pass::workspace_bytes.
 [[nodiscard]] std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens);
+// The GDP layers' commit of a speculative verify (replay_fold): for every row with a positive
+// commit, its conv window and recurrent state advanced over its accepted columns from the source
+// slot into the destination slot (gdp_block's records). Rows are passed by value (eager).
+[[nodiscard]] std::size_t gdp_fold_scratch_bytes(const Config& c, std::int32_t width);
+void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecordLayer& rec,
+                     std::int32_t width, std::span<const ops::GdnReplayFoldRow> rows,
+                     LinearAttentionStatePool& pool, std::uint32_t layer, DeviceSpan scratch,
+                     DeviceExecutionView exec);
 // Embeds, runs every block, returns final_norm(readout(streams)) carved from `work`.
 Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work, const Tensor& ids,
                          const Tensor& pos, const Bindings& state,

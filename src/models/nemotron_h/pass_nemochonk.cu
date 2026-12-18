@@ -166,6 +166,35 @@ __global__ void gdp_gather_kernel(const __nv_bfloat16* __restrict__ oe, int head
     }
 }
 
+// The beta and decay logits of every column (projection rows [from, from + n)) into rows [0, n) of
+// its value record column (whose q the expansion has read).
+__global__ void gdp_logit_record_kernel(const __nv_bfloat16* __restrict__ proj,
+                                        std::int64_t proj_ld, int from, int n,
+                                        __nv_bfloat16* __restrict__ record,
+                                        std::int64_t record_ld) {
+    const std::int64_t t = blockIdx.x;
+    for (int r = threadIdx.x; r < n; r += blockDim.x) {
+        record[t * record_ld + r] = proj[t * proj_ld + from + r];
+    }
+}
+
+// A row's conv window after `n` accepted inputs: the last 3 of {window[source], u[0..n)}; one
+// thread a channel (in place when source is dest). Windows are BF16 [C, 3] a slot.
+__global__ void gdp_conv_commit_kernel(const __nv_bfloat16* __restrict__ source,
+                                       __nv_bfloat16* __restrict__ dest,
+                                       const __nv_bfloat16* __restrict__ inputs, int channels,
+                                       int n) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= channels) { return; }
+    __nv_bfloat16 out[3];
+    for (int i = 0; i < 3; ++i) {
+        const int at = n + i; // in {window[0..3), u[0..n)}
+        out[i]       = at < 3 ? source[i * channels + c]
+                              : inputs[static_cast<std::int64_t>(at - 3) * channels + c];
+    }
+    for (int i = 0; i < 3; ++i) { dest[i * channels + c] = out[i]; }
+}
+
 // One slot's recurrent state to / from a contiguous buffer (the slot read from the device).
 __global__ void state_copy_kernel(float* __restrict__ pool, std::int64_t slot_floats,
                                   const int* __restrict__ slots, int row, float* __restrict__ tmp,
@@ -280,17 +309,30 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         auto ps = work.scope();
         ops::linear(input, m.in_proj.weight, proj, m.in_proj.policy, work, s);
     }
-    if (state.records != nullptr) {
-        throw std::invalid_argument(
-            "nemochonk: speculative verify of the GDP layers is not built yet");
-    }
+    // A speculative verify (records): the conv writes its outputs into the value records and its
+    // inputs into the conv records, leaving the windows; the GDN runs on copies of the rows'
+    // states. After the expansion has read q, rows [0, beta_rows + heads) of each value record
+    // column take the beta and decay logits (q is not needed to commit): gdp_verify_fold reads k, v
+    // and those.
+    const bool verify                        = state.records != nullptr;
     const LinearAttentionStateLayerView pool = state.mamba->layer_view(layer.index);
     Tensor conv_states                       = pool.conv;
-    Tensor conv_out                          = work.alloc(DType::BF16, {C, t});
-    const Tensor xqkv                        = proj.slice(0, 0, C);
+    Tensor conv_out, input_record;
+    if (verify) {
+        const GdnReplayRecordLayer rec =
+            state.records->layer(static_cast<std::int32_t>(layer.index), state.batch);
+        if (static_cast<std::int64_t>(rec.conv.ne[1]) * state.batch != t) {
+            throw std::invalid_argument("nemochonk verify: record width * batch != T");
+        }
+        input_record = rec.conv.view({C, t});
+        conv_out     = rec.value.view({C, t});
+    } else {
+        conv_out = work.alloc(DType::BF16, {C, t});
+    }
+    const Tensor xqkv = proj.slice(0, 0, C);
     const Tensor no_bias;
     ops::mamba2_conv(xqkv, m.conv_weight, no_bias, conv_states, state.slots, state.batch, conv_out,
-                     s);
+                     s, verify ? &input_record : nullptr);
     const std::int32_t steps      = t * nh;
     Tensor qe                     = work.alloc(DType::BF16, {128, H, steps});
     Tensor ke                     = work.alloc(DType::BF16, {128, H, steps});
@@ -302,7 +344,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     const std::int32_t row_tokens = t / rows;
     // Decode (a token a row, at most 8 rows): step j of every row is one contiguous [128, H, 1, B]
     // plane the batch Op updates in place in the slots; otherwise each row's steps in order.
-    const bool step_major = row_tokens == 1 && rows <= 8;
+    const bool step_major = !verify && row_tokens == 1 && rows <= 8;
     gdp_expand_kernel<<<t * H, 128, 0, s>>>(
         cbf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh, g.value_dim, t,
         step_major, cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve),
@@ -340,9 +382,16 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
                      bb = be.slice(1, r * n, n);
         Tensor o        = oe.slice(2, r * n, n);
         ops::gated_delta_net(q, k, v, gg, bb, scale, true, ws, tmp, o, exec);
-        state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
-            static_cast<float*>(recurrent.data), slot_floats,
-            static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), false);
+        if (!verify) {
+            state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
+                static_cast<float*>(recurrent.data), slot_floats,
+                static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), false);
+        }
+    }
+    if (verify) {
+        const int logits = g.beta_rows() + H;
+        gdp_logit_record_kernel<<<t, 128, 0, s>>>(cbf(proj), g.in_rows(), C, logits, bf(conv_out),
+                                                  C);
     }
     Tensor y = work.alloc(DType::BF16, {g.gate_rows(), t});
     gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, step_major, bf(y));
@@ -351,6 +400,64 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     ops::mamba2_gated_norm(y, z, m.output_norm, g.value_dim, c.rms_norm_eps, gated, s);
     auto os = work.scope();
     ops::linear(gated, m.out_proj.weight, u, m.out_proj.policy, work, s);
+}
+
+std::size_t gdp_fold_scratch_bytes(const Config& c, std::int32_t width) {
+    const auto& g        = c.gdp;
+    const std::int64_t n = std::int64_t(width) * g.householder;
+    return static_cast<std::size_t>(4 * 128LL * g.heads * n * 2 + 2LL * g.heads * n * 4) + 6 * 256 +
+           std::max<std::size_t>(ops::gated_delta_net_workspace_capacity_bytes(
+                                     g.heads, g.heads, 1, static_cast<std::int32_t>(n)),
+                                 256);
+}
+
+void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecordLayer& rec,
+                     std::int32_t width, std::span<const ops::GdnReplayFoldRow> rows,
+                     LinearAttentionStatePool& pool, std::uint32_t layer, DeviceSpan scratch,
+                     DeviceExecutionView exec) {
+    const cudaStream_t s  = exec.stream;
+    const auto& g         = c.gdp;
+    const std::int32_t C  = g.conv_channels();
+    const std::int32_t H  = g.heads;
+    const std::int32_t nh = g.householder;
+    const float scale     = 1.0F / std::sqrt(128.0F);
+    for (std::size_t b = 0; b < rows.size(); ++b) {
+        const std::int32_t n   = rows[b].commit_columns;
+        const std::int32_t src = rows[b].source_state_slot, dst = rows[b].destination_state_slot;
+        if (n <= 0) {
+            if (src != dst) { pool.copy_slot(src, dst, s); }
+            continue;
+        }
+        const std::int64_t col0 = std::int64_t(b) * width;
+        const auto* inputs      = cbf(rec.conv) + col0 * C;
+        const auto* outs        = cbf(rec.value) + col0 * C;
+        Tensor source_window    = pool.conv_slot(layer, src);
+        Tensor dest_window      = pool.conv_slot(layer, dst);
+        gdp_conv_commit_kernel<<<(C + kThreads - 1) / kThreads, kThreads, 0, s>>>(
+            cbf(source_window), bf(dest_window), inputs, C, n);
+        Tensor state = pool.recurrent_slot(layer, dst);
+        if (src != dst) {
+            const Tensor from = pool.recurrent_slot(layer, src);
+            CUDA_CHECK(cudaMemcpyAsync(state.data, from.data, 128ULL * 128 * H * 4,
+                                       cudaMemcpyDeviceToDevice, s));
+        }
+        DeviceArena arena(scratch);
+        const std::int32_t steps = n * nh;
+        Tensor qe                = arena.alloc(DType::BF16, {128, H, steps});
+        Tensor ke                = arena.alloc(DType::BF16, {128, H, steps});
+        Tensor ve                = arena.alloc(DType::BF16, {128, H, steps});
+        Tensor oe                = arena.alloc(DType::BF16, {128, H, steps});
+        Tensor ge                = arena.alloc(DType::FP32, {H, steps});
+        Tensor be                = arena.alloc(DType::FP32, {H, steps});
+        gdp_expand_kernel<<<n * H, 128, 0, s>>>(
+            outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false, cf(m.a_log),
+            cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
+            static_cast<float*>(be.data));
+        WorkspaceArena ws(arena.alloc_bytes(std::max<std::size_t>(
+            ops::gated_delta_net_workspace_capacity_bytes(H, H, steps, steps), 256)));
+        Tensor st = state.view({128, 128, H});
+        ops::gated_delta_net(qe, ke, ve, ge, be, scale, true, ws, st, oe, exec);
+    }
 }
 
 // The routed latent MoE and the shared expert of a shortcut block into U: routed reads `routed_in`
