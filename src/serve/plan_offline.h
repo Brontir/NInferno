@@ -24,6 +24,9 @@ struct OfflinePlan {
     nlohmann::json json; // "ninferno-dry-plan/1"
     bool fits = false;   // the chosen plan fits (exit code 0, else 2)
     std::string reason;  // why it does not ("" when it fits)
+    // The model has routed experts its family runs under --expert-offload (the options a refusal
+    // names).
+    bool expert_offload = false;
 };
 
 // --plan --no-load. Throws std::runtime_error when the model cannot be read (no listing offline,

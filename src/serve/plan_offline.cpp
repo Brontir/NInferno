@@ -795,6 +795,10 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     out.json["source_facts"] = product::plan_facts_json(facts);
     out.fits = planned.plan.fits;
     if (!out.fits) { out.reason = planned.plan.reason; }
+    // Routed experts by the geometry, not their bytes: a split GGUF's first part and a checkpoint's
+    // config give no routed byte count before the download (Codex on #1600).
+    out.expert_offload = facts.model.experts > 1 && facts.model.experts_used > 0 &&
+                         runtime::expert_offload_family(facts.model.model_type);
     if (served) {
         out.json["choice"] = product::choice_json(*served);
         out.text += product::choice_line(*served) + "\n";

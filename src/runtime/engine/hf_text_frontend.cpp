@@ -58,8 +58,9 @@ void refuse_expert_offload(const EngineOptions& options, std::string_view family
     // (Qwen4: models/qwen3_5/load/qwen4.cpp); another family would load them into the Device the
     // plan left to the cache.
     if (options.expert_offload != ExpertOffload::Off) {
-        throw std::invalid_argument("--expert-offload is for Qwen4 models; " + std::string(family) +
-                                    " keeps its experts in device memory: drop it");
+        throw std::invalid_argument(
+            "--expert-offload is for the Qwen 3.5/3.6/3.8 MoE, Qwen4 and Gemma 4 MoE models; " +
+            std::string(family) + " keeps its experts in device memory: drop it");
     }
 }
 

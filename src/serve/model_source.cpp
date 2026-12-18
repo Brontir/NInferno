@@ -58,13 +58,16 @@ void check_fits(const ServeOptions& options, std::optional<std::uint64_t> weight
         plan = plan_without_load(options, weight_bytes);
     } catch (const std::exception&) { return; }
     if (plan.fits) { return; }
-    throw std::runtime_error(options.model_source + " does not fit GPU " +
-                             std::to_string(options.device) + " (nothing was downloaded): " +
-                             plan.reason +
-                             (weight_bytes ? " (the least its conversion writes)" : "") +
-                             ". Options: a smaller quantization (--quant), a shorter context "
-                             "(--max-context), fewer requests (--max-concurrency), or a GPU with "
-                             "more free memory.");
+    throw std::runtime_error(
+        options.model_source + " does not fit GPU " + std::to_string(options.device) +
+        " (nothing was downloaded): " + plan.reason +
+        (weight_bytes ? " (the least its conversion writes)" : "") + ". Options: " +
+        (plan.expert_offload ? "the experts in system RAM with the most used cached on the "
+                               "card (--expert-offload auto), "
+                             : "") +
+        "a smaller quantization (--quant), a shorter context "
+        "(--max-context), fewer requests (--max-concurrency), or a GPU with "
+        "more free memory.");
 }
 
 // Recipes whose artifact is about as large as the checkpoint's weights (nothing quantized); a
