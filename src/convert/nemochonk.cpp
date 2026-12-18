@@ -381,11 +381,13 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
             // moe_recipe reads gpt-oss).
             auto encoded = parameter.encoded_source(base, MatrixFormat::Mxfp4);
             std::optional<QType> kept;
+            std::string why;
             try {
                 kept = encoded->encoded_format();
-            } catch (const std::exception&) {}
+            } catch (const std::exception& error) { why = std::string(": ") + error.what(); }
             if (kept != QType::MXFP4) {
-                throw std::runtime_error(parameter.name + ": the expert is not MXFP4 as published");
+                throw std::runtime_error(parameter.name + ": the expert is not MXFP4 as published" +
+                                         why);
             }
             recipe.assign(index, QType::MXFP4, Method::ImportEncoded, std::move(encoded));
             recipe.set_policy(index, kept_block_policy(QType::MXFP4));
