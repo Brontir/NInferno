@@ -810,6 +810,9 @@ struct Scored {
     // The prefill chunk the plan that admitted it runs, where narrower than the candidate's
     // (OwnContext::chunk; 0: the candidate's): its speed and seconds are priced at it.
     std::uint32_t served_chunk = 0;
+    // The context of the survival rung its plan serves where it holds none of its own
+    // (OwnContext::survival): read by the choice only where no candidate holds the asked one.
+    std::uint32_t survival_context = 0;
     bool fits =
         false; // own_context, or a pool the rule keeps, holds the context the choice settled on
     Speed speed;                   // on the board (an estimate to show)
@@ -851,6 +854,10 @@ struct OwnContext {
     // The prefill chunk the admitting plan runs (0: the candidate's own): score() prices the
     // candidate at it where it is narrower (a rung below the floor quality halves the chunk).
     std::uint32_t chunk = 0;
+    // Where it holds no context of its own: the context of the survival rung its plan serves (0:
+    // none fits). Never a hold (holds() ignores it): the choice reads it only where no candidate
+    // holds the asked context, and takes the one serving the most (#1599).
+    std::uint32_t survival = 0;
 
     [[nodiscard]] bool holds(std::uint32_t context) const noexcept {
         return tokens >= context || (pool_contexts > 0 && pool_context >= context);
