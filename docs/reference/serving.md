@@ -414,8 +414,10 @@ The profile therefore bounds speculation under load, in its `load` table.
   `drafter_load_price` in the `--plan --json` output). One request at a time keeps the profile's
   choice. The Engine runs one drafter for the whole server, so the load table bounds depths only.
 - **Measuring.** `ninferno spec-tune <artifact> --load 2,4,8` measures a table, loading the model
-  once per candidate bound. A concurrency it cannot decide leaves the table marked
-  `load_partial`. It decodes greedy with thinking off unless `--temperature` and `--thinking` say
+  once per candidate bound. A load whose engine does not fit at `--max-context` is planned again
+  on the automatic ladder under it, survival rungs included, as the server plans an automatic
+  context (#1604: Gemma 4 31B at C=8 on an RTX 4090 is served on a survival rung). A concurrency
+  it still cannot decide leaves the table marked `load_partial`. It decodes greedy with thinking off unless `--temperature` and `--thinking` say
   otherwise, times each cell over two corpus passes, takes the fastest bound per load and reports
   a load whose lead is inside the passes' spread. Its depth never rises with load: per-load
   choices that do are noise, and the table takes the non-increasing bounds with the least summed
