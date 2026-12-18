@@ -381,14 +381,13 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
                     // per-row rest past 8 rows), to set against measured rounds.
                     if (std::getenv("NINFERNO_LAB_PRICE_DUMP") != nullptr &&
                         lab.dram_bytes_per_s > 0) {
-                        const double ms = 1e3 / lab.dram_bytes_per_s;
+                        const double ms       = 1e3 / lab.dram_bytes_per_s;
                         const std::int32_t vr = (config.k + 1) * streams;
                         double row = lab.kappa() * 2.0 * facts.target.params, step = 0, rest = 0;
-                        if (const auto* v = lab.verify.get(); v != nullptr && v->covers(vr) &&
-                                                              vr > kPricedVerifyRows) {
+                        if (const auto* v = lab.verify.get();
+                            v != nullptr && v->covers(vr) && vr > kPricedVerifyRows) {
                             const double anchor = v->seconds[kPricedVerifyRows - 1];
-                            const double slope  = v->dram_bytes_per_s *
-                                                 (anchor - v->seconds[0]) /
+                            const double slope  = v->dram_bytes_per_s * (anchor - v->seconds[0]) /
                                                  double(kPricedVerifyRows - 1);
                             step = v->dram_bytes_per_s * std::max(0.0, v->seconds[vr - 1] - anchor);
                             rest = std::max(0.0, row - slope) * double(vr - kPricedVerifyRows);
@@ -398,8 +397,8 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
                                      "weights %.2f, row %.3f, step %.2f, rest %.2f ms\n",
                                      config.label().c_str(), streams, vr,
                                      one / double(sections.size()) * ms,
-                                     joint / double(sections.size()) * ms,
-                                     facts.target.bytes * ms, row * ms, step * ms, rest * ms);
+                                     joint / double(sections.size()) * ms, facts.target.bytes * ms,
+                                     row * ms, step * ms, rest * ms);
                     }
                     // The sections' rounds averaged, as the scale above: one round in plain
                     // steps. (Summed, it was the sections' count of rounds: 4.7 plain steps for
