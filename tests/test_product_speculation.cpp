@@ -785,8 +785,10 @@ int main() {
                     // Below the plan's context floor at an automatic context, beside plain
                     // decode's 11,072 tokens: plain decode, priced or not (RTX 2080 SUPER,
                     // gemma-4-12b Q4_K_M at 8 streams).
-                    const auto floor_rule = [&](bool drafter_below, bool plain_below) {
-                        pr::PoolSize drafter{.contexts = 1, .tokens = 1024, .context = 1024};
+                    const auto floor_rule = [&](bool drafter_below, bool plain_below,
+                                                std::uint32_t drafter_tokens = 1024) {
+                        pr::PoolSize drafter{
+                            .contexts = 1, .tokens = drafter_tokens, .context = drafter_tokens};
                         drafter.below_floor = drafter_below;
                         return pr::pool_rule(
                             subject_of(p), false, 1, 8,
@@ -811,6 +813,12 @@ int main() {
                                           cut.weighed);
                     failures += check(both.weighed.find("context floor") == std::string::npos,
                                       "the floor decided where plain decode is below it too");
+                    // 5,760 tokens hold two requests of the mix: priced, not refused by the floor
+                    // (RTX 5070 Ti, Qwen3.8-27B UD-IQ4_XS at 8 streams).
+                    const auto several = floor_rule(true, false, 5760);
+                    failures += check(several.weighed.find("context floor") == std::string::npos,
+                                      "the floor decided a drafter pool of several requests: " +
+                                          several.weighed);
                 }
             } else {
                 failures += check(false, "no head to price the running MTP's pool as");
