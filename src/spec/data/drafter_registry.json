@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 374,
-  "published": "2026-12-17",
+  "version": 376,
+  "published": "2026-12-18",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -2097,6 +2097,81 @@
           "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4 (partial: C 8 not measured), temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:48:41Z",
           "load_partial": true,
           "revision": "62825802002c"
+        },
+        {
+          "applies_to": [],
+          "measured_repo": "unsloth/gemma-4-31B-it-GGUF",
+          "quant": "Q4_K_M",
+          "default": {
+            "acceptance": 0.5461146496815287,
+            "config": "mtp:5",
+            "drafter": "assistant",
+            "floor_tokens_per_round": 1.281320219696538,
+            "plain_tok_s": 47.654130224364415,
+            "speedup": 2.9519546290529433,
+            "tok_s": 140.67283030930432,
+            "tokens_per_round": 3.840954274353877
+          },
+          "gpu": "NVIDIA GeForce RTX 4090",
+          "gpu_class": "ad102",
+          "measured_on": "unsloth/gemma-4-31B-it-GGUF --quant Q4_K_M --with-drafters artifact, NVIDIA GeForce RTX 4090 (lab stand), built-in corpus",
+          "measured_at": "2026-12-18",
+          "non_thinking": {
+            "acceptance": 0.5573835480673934,
+            "config": "mtp:5",
+            "drafter": "assistant",
+            "floor_tokens_per_round": 1.2822971782920567,
+            "plain_tok_s": 47.659871609678255,
+            "speedup": 2.956443975665064,
+            "tok_s": 140.9037403014037,
+            "tokens_per_round": 3.9725158562367864
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.5461146496815287,
+              "config": "mtp:5",
+              "drafter": "assistant",
+              "floor_tokens_per_round": 1.281320219696538,
+              "plain_tok_s": 47.654130224364415,
+              "speedup": 2.9519546290529433,
+              "tok_s": 140.67283030930432,
+              "tokens_per_round": 3.840954274353877
+            },
+            "non_thinking": {
+              "acceptance": 0.5573835480673934,
+              "config": "mtp:5",
+              "drafter": "assistant",
+              "floor_tokens_per_round": 1.2822971782920567,
+              "plain_tok_s": 47.659871609678255,
+              "speedup": 2.956443975665064,
+              "tok_s": 140.9037403014037,
+              "tokens_per_round": 3.9725158562367864
+            },
+            "thinking": {
+              "acceptance": 0.5258467023172906,
+              "config": "mtp:5",
+              "drafter": "assistant",
+              "floor_tokens_per_round": 1.262802626496311,
+              "plain_tok_s": 47.54530612666457,
+              "speedup": 2.8693683002433077,
+              "tok_s": 136.42499422521524,
+              "tokens_per_round": 3.619893428063943
+            }
+          },
+          "source": "spec-tune 2026-12-18T14:42:34Z (ninferno-spec-1, 351 s)",
+          "thinking": {
+            "acceptance": 0.5258467023172906,
+            "config": "mtp:5",
+            "drafter": "assistant",
+            "floor_tokens_per_round": 1.262802626496311,
+            "plain_tok_s": 47.54530612666457,
+            "speedup": 2.8693683002433077,
+            "tok_s": 136.42499422521524,
+            "tokens_per_round": 3.619893428063943
+          },
+          "load": [],
+          "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant Q4_K_M, NVIDIA GeForce RTX 4090 (lab stand), built-in corpus, context 8192, KV fp8, sliding rings fp8, C 2,4,8, temperature 0, thinking off, 2 passes, ranking inside the noise at C 2, 2026-12-18",
+          "revision": "c26ebc430393"
         },
         {
           "applies_to": [
