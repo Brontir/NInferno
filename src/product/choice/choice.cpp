@@ -670,6 +670,7 @@ OwnContext held_of(const Scored& s) noexcept {
     out.pool_contexts = s.pool_contexts;
     out.pool_context  = s.pool_context;
     out.chunk         = s.served_chunk;
+    out.survival      = s.survival_context;
     return out;
 }
 
@@ -683,6 +684,7 @@ Scored score(const ModelFacts& model, const ModelFacts& reference_model, const C
     s.own_context         = held.tokens;
     s.pool_contexts       = held.pool_contexts;
     s.pool_context        = held.pool_context;
+    s.survival_context    = held.survival;
     // Priced at the chunk the admitting plan runs where it is narrower (OwnContext::chunk): a
     // drafter on a rung below the floor quality prefills in narrower chunks (#1389).
     Candidate priced = c;
@@ -2807,6 +2809,79 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         widened = step;
         settle();
     }
+    // No candidate holds the asked context at the asked streams (#1599: RTX 3090, gemma-4-31B
+    // UD-Q4_K_XL at --max-concurrency 8: the family's bf16 window rings leave no rung, FP8 rings
+    // 15,680 tokens for the 8 lanes): the start is not left on the family's defaults, which hold
+    // nothing; the choice takes the candidate holding the most context per stream up to the asked
+    // one, the better worth among equals: of the eligible ones first, then of any storages beside
+    // any drafter, never plain decode where the model has drafters (speculation stays the
+    // default). Below the asked context the plan's survival rung warns as before.
+    const std::uint32_t asked = task.contexts.empty() ? 0 : task.contexts.back();
+    bool beyond_defaults      = false;
+    // The context each stream is served: its own up to the asked one, else its survival rung's.
+    const auto served_of = [&](const Scored& s) {
+        const OwnContext held = held_of(s);
+        return held.tokens != 0 ? std::min(held.tokens, asked) : held.survival;
+    };
+    if (!chosen) {
+        const auto most = [&](const auto& admitted) -> std::optional<std::size_t> {
+            std::optional<std::size_t> best;
+            for (std::size_t i = 0; i < out.scored.size(); ++i) {
+                const Scored& s         = out.scored[i];
+                const std::uint32_t own = served_of(s);
+                if (own == 0 || !admitted(s)) { continue; }
+                const std::uint32_t best_own = best ? served_of(out.scored[*best]) : 0;
+                if (!best || own > best_own ||
+                    (own == best_own && better(s, i, out.scored[*best], *best))) {
+                    best = i;
+                }
+            }
+            return best;
+        };
+        // The context the pick settles on: the largest asked step it holds, as settle() takes,
+        // else the context it is served. The candidates are scored again at it before the worth
+        // breaks the ties (Codex on #1603: a 1,024-token rung was ranked by the long request of
+        // the last step settle() tried, which it cannot serve).
+        const auto settle_at = [&](std::size_t i) {
+            const OwnContext held = held_of(out.scored[i]);
+            for (const std::uint32_t context : task.contexts) {
+                if (held.holds(context)) { return context; }
+            }
+            return served_of(out.scored[i]);
+        };
+        const auto pick = [&](const auto& admitted) -> std::optional<std::size_t> {
+            const std::optional<std::size_t> first = most(admitted);
+            if (!first) { return first; }
+            settled     = settle_at(*first);
+            Task at     = task;
+            at.contexts = {settled};
+            if (at.long_prompt() != priced.long_prompt()) {
+                for (Scored& s : out.scored) {
+                    s = score(model, reference_model, card, ref, quant, s.candidate, at,
+                              own_context);
+                }
+                priced = at;
+            }
+            return most(admitted);
+        };
+        const auto drafter_taken = [&](const Scored& s) { return s.candidate.drafter != 0; };
+        chosen                   = pick([&](const Scored& s) {
+            return eligible(s) && (model.drafters.empty() || s.candidate.drafter != 0);
+        });
+        if (!chosen) { chosen = pick(drafter_taken); }
+        // Plain decode only for a model without drafters: one whose drafters hold nothing keeps
+        // its defaults (no choice), and the start fits its drafter as before. Plain decode picked
+        // here served RTX 5070 Ti Qwen3.8-27B UD-IQ4_XS at 57 / 199 / 279 tok/s (C1 / C4 / C8)
+        // where mtp:5 on its survival rung ran 113 / 322 / 463 (its default_drafter was 0: the
+        // axis's base plans no drafter there, while the start serves the profile's).
+        if (!chosen && model.drafters.empty()) {
+            chosen = pick([](const Scored&) { return true; });
+        }
+        if (chosen) {
+            beyond_defaults = true;
+            anchor          = *chosen;
+        }
+    }
     const Resolution& band =
         resolution_for(bands, chosen ? out.scored[anchor].decision_basis : SpeedBasis::Own);
     out.resolution         = band.rms;
@@ -2835,7 +2910,10 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     out.resolved_within_resolution = resolved;
     out.anchor                     = anchor;
     out.anchor_worth               = out.scored[anchor].worth;
-    for (Scored& s : out.scored) { s.fits = held_of(s).holds(settled); }
+    for (Scored& s : out.scored) {
+        // Below the asked context, a candidate fits the context settled on as it is served.
+        s.fits = held_of(s).holds(settled) || (beyond_defaults && served_of(s) >= settled);
+    }
     const Scored& c = out.scored[*chosen];
     // The chunk a carried curve predicts (an estimate to verify, never a pick): the widest-chunk
     // candidates of the chosen configuration that hold the settled context, on the board's own
@@ -2889,7 +2967,14 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         (out.chunk_by_speed ? "; chunk " + std::to_string(c.candidate.chunk) +
                                   ": the fastest prefill on the reference card"
                             : "") +
-        (model.drafters.empty() ? std::string() : "; speculation " + c.drafter);
+        (model.drafters.empty() ? std::string() : "; speculation " + c.drafter) +
+        (!beyond_defaults ? std::string()
+         : settled < asked
+             ? "; no candidate holds " + std::to_string(asked) + " tokens for each of " +
+                   std::to_string(task.concurrency) + " streams: the one holding the most"
+             : "; the candidates the rule weighs hold no " + std::to_string(asked) +
+                   " tokens for each of " + std::to_string(task.concurrency) +
+                   " streams: the best that does beyond them");
     // The coupled storages' other values beside the chosen (to explain them; never chosen).
     std::vector<Candidate> variants;
     if (model.recurrent && !pins.state) {

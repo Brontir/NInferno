@@ -72,6 +72,26 @@ priced, never a refusal by its name (DECISIONS 116): a survival rung admits the 
 stream's plan (no automatic pool) admits it at the context as its own, and the candidate's speed
 and seconds are priced at the prefill chunk that rung runs where it is narrower (`served_chunk`).
 
+Where no candidate the rule weighs holds the asked context at the asked streams, the choice does not
+leave the start on the family's defaults, which may hold nothing (#1599: RTX 3090, gemma-4-31B
+UD-Q4_K_XL at `--max-concurrency 8`, bf16 window rings with no rung; FP8 rings serve it). It takes
+the candidate serving the most context per stream up to the asked one, the larger worth among equals,
+in this order:
+
+1. the eligible candidates;
+2. any storages beside any drafter, past the gates listed below (the one exception to them);
+3. any candidate, only for a model without drafters.
+
+Plain decode is never picked this way for a model with drafters: a drafting model whose drafters hold
+nothing keeps its defaults, and the start fits its drafter as before (RTX 5070 Ti, Qwen3.8-27B
+UD-IQ4_XS: plain decode picked here ran at half mtp:5's speed). A candidate's context is its own,
+else the context of the survival rung its plan serves (`OwnContext::survival`, which `holds()` never
+reads), priced at that rung's narrower prefill chunk. The choice settles on the largest asked step the
+pick holds, else on its served context, and scores the candidates again at it before the worth breaks
+ties. The why says which case it was ("the candidates the rule weighs hold no ...: the best that does
+beyond them", or "no candidate holds ...: the one holding the most"); below the asked context the
+plan's survival rung warns as before.
+
 Among the candidates that fit, the largest worth `-ln(T) - lambda * KLD` wins (`T` the seconds of the
 request mix, the geometric mean of the short and the long request weighted 20 : 6, DECISIONS 73;
 `lambda` 25: 0.001 KLD is worth 2.5 % of a request's time). Where two candidates cost about the same, the more accurate
