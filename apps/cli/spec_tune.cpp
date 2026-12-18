@@ -185,7 +185,8 @@ constexpr const char* kLoadPasses      = "2";
 // ninferno spec-tune <artifact> --load 2,4,8 [--load-depths 1,2,3,5] [--temperature 0]
 //   [--top-p 0.95] [--thinking off|on|corpus] [--max-tokens N] [--repeat R] [--min-gain 0.03]
 //   [--tolerance 0] [--passes 2] [--draft-width block|drafts]
-//   [--max-context N] [--prefill-chunk N] [--kv-dtype bf16] [--corpus FILE] [--out FILE.json]
+//   [--max-context N] [--prefill-chunk N] [--kv-dtype bf16] [--sliding-kv-dtype bf16|fp8]
+//   [--corpus FILE] [--out FILE.json]
 //   [--resume FILE.json] [--profile TUNE.json (default: the tune beside the artifact)]
 //   [--publish FILE --gpu-class CLASS --applies-to REPO,... --requires a,b --measured-on TEXT]
 //   [--device N]
@@ -325,6 +326,14 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
 
     const auto max_context     = parse_u32(text("max-context", "4096").c_str(), "max-context");
     const std::string kv_dtype = text("kv-dtype", "bf16");
+    // The sliding-window rings, as ninferno-serve's --sliding-kv-dtype: the server takes FP8 rings
+    // under FP8 KV for Gemma 4 (choice::coupled_storages), and a tune at BF16 rings does not fit
+    // where the server does (#1604: gemma-4-31B at C=8 on an RTX 3090 and an RTX 4090 fit no rung
+    // at 8192 tokens with BF16 rings, and fit at FP8 KV and FP8 rings).
+    const std::string sliding_dtype = text("sliding-kv-dtype", "bf16");
+    if (sliding_dtype != "bf16" && sliding_dtype != "fp8") {
+        throw std::invalid_argument("spec-tune: --sliding-kv-dtype bf16|fp8");
+    }
     // What the cells are measured with: --resume takes an --out's cells only when every field is
     // the same (the concurrencies, --tolerance and --min-gain only decide over the cells).
     nlohmann::json bound_names = nlohmann::json::array();
@@ -353,6 +362,8 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
                             {"prefill_chunk", text("prefill-chunk", "auto")},
                             {"load_depths", text("load-depths", "1,2,3,5")},
                             {"decode_wait", decode_wait}};
+    // Only when named, so an --out measured before the flag existed still resumes.
+    if (flags.contains("sliding-kv-dtype")) { settings["sliding_kv_dtype"] = sliding_dtype; }
     // Only when named, so an --out measured before widths existed still resumes.
     if (width != spec::DraftWidth::Default) {
         settings["draft_width"] = std::string(spec::draft_width_name(width));
@@ -411,6 +422,7 @@ int run_spec_tune_load(const std::string& artifact, const std::map<std::string, 
         options.prefill_chunk                        = chunk;
         options.prefill_chunk_automatic              = !chunk_fixed;
         options.kv_cache                             = kv_storage(kv_dtype);
+        options.sliding_kv_cache                     = kv_storage(sliding_dtype);
         options.context_cache.disable();
         options.speculative                          = speculative;
         // The bound is a launch window from 2 lanes on (the table's own); not one of a single row,
@@ -806,13 +818,17 @@ int run_spec_tune(int argc, char** argv) {
         flags[key.substr(2)] = argv[++i];
     }
     static const std::set<std::string, std::less<>> kKnown = {
-        "applies-to",  "budget-seconds", "configs",     "corpus",           "cuda-sync",
-        "decode-wait", "device",         "draft-width", "drafter-registry", "gpu-class",
-        "kv-dtype",    "load",           "load-depths", "max-context",      "max-tokens",
-        "measured-on", "min-gain",       "out",         "prefill-chunk",    "profile",
-        "passes",      "publish",        "repeat",      "requires",         "resume",
-        "route-dir",   "route-table",    "temperature", "thinking",         "tolerance",
-        "top-p"};
+        "applies-to",       "budget-seconds", "configs",
+        "corpus",           "cuda-sync",      "decode-wait",
+        "device",           "draft-width",    "drafter-registry",
+        "gpu-class",        "kv-dtype",       "load",
+        "load-depths",      "max-context",    "max-tokens",
+        "measured-on",      "min-gain",       "out",
+        "prefill-chunk",    "profile",        "passes",
+        "publish",          "repeat",         "requires",
+        "resume",           "route-dir",      "route-table",
+        "sliding-kv-dtype", "temperature",    "thinking",
+        "tolerance",        "top-p"};
     for (const auto& [key, value] : flags) {
         if (!kKnown.contains(key)) {
             throw std::invalid_argument("spec-tune: unknown flag --" + key);
