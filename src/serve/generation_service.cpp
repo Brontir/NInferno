@@ -727,10 +727,27 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // The plan a gate stopped the last build at; shared with the gate, which the Engine keeps in
     // its options no longer than its construction (Engine::options() drops it).
     const auto gated      = std::make_shared<std::optional<PoolFit>>();
+    // Lab only (#1605): each Engine built whole, as the pool rule reads it after its warm-up.
+    const auto lab_built = [](const ninferno::Engine& engine, const char* what) {
+        if (std::getenv("NINFERNO_LAB_GATE_PLAN") == nullptr) { return; }
+        const ninferno::MemorySummary m = engine.memory_summary();
+        std::fprintf(stderr,
+                     "lab built %s | rung %u/%u selected %u configured %u reserve %s | context %u "
+                     "kv %u chunk %u survival %d | free %.1f MiB weights %.1f MiB\n",
+                     what, m.plan.rung, m.plan.rungs, m.plan.selected_rung, m.plan.configured_rung,
+                     m.plan.reserve.c_str(), static_cast<unsigned>(m.max_context),
+                     static_cast<unsigned>(m.kv_capacity), m.plan.chosen.prefill_chunk,
+                     m.plan.chosen.survival ? 1 : 0, m.plan.free_bytes / 1048576.0,
+                     m.plan.weight_bytes / 1048576.0);
+    };
     const auto new_engine = [&](Gate gate) {
         placed(engine_options);
         ninferno::EngineOptions options = engine_options;
-        if (gate == Gate::None) { return std::make_unique<ninferno::Engine>(std::move(options)); }
+        if (gate == Gate::None) {
+            auto built = std::make_unique<ninferno::Engine>(std::move(options));
+            lab_built(*built, "whole");
+            return built;
+        }
         gated->reset();
         const auto declining            = std::make_shared<bool>(false);
         const std::uint32_t concurrency = options_.max_concurrency;
@@ -769,7 +786,9 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 inner(event);
             };
         }
-        return std::make_unique<ninferno::Engine>(std::move(options));
+        auto built = std::make_unique<ninferno::Engine>(std::move(options));
+        lab_built(*built, "gated");
+        return built;
     };
     // The --plan dry run stops here: the ladder of the first Engine the server would build.
     if (options_.plan_only) {
