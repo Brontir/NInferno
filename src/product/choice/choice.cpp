@@ -2838,31 +2838,48 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             }
             return best;
         };
+        // The context the pick settles on: the largest asked step it holds, as settle() takes,
+        // else the context it is served. The candidates are scored again at it before the worth
+        // breaks the ties (Codex on #1603: a 1,024-token rung was ranked by the long request of
+        // the last step settle() tried, which it cannot serve).
+        const auto settle_at = [&](std::size_t i) {
+            const OwnContext held = held_of(out.scored[i]);
+            for (const std::uint32_t context : task.contexts) {
+                if (held.holds(context)) { return context; }
+            }
+            return served_of(out.scored[i]);
+        };
+        const auto pick = [&](const auto& admitted) -> std::optional<std::size_t> {
+            const std::optional<std::size_t> first = most(admitted);
+            if (!first) { return first; }
+            settled     = settle_at(*first);
+            Task at     = task;
+            at.contexts = {settled};
+            if (at.long_prompt() != priced.long_prompt()) {
+                for (Scored& s : out.scored) {
+                    s = score(model, reference_model, card, ref, quant, s.candidate, at,
+                              own_context);
+                }
+                priced = at;
+            }
+            return most(admitted);
+        };
         const auto drafter_taken = [&](const Scored& s) { return s.candidate.drafter != 0; };
-        chosen                   = most([&](const Scored& s) {
+        chosen                   = pick([&](const Scored& s) {
             return eligible(s) && (model.drafters.empty() || s.candidate.drafter != 0);
         });
-        if (!chosen) { chosen = most(drafter_taken); }
+        if (!chosen) { chosen = pick(drafter_taken); }
         // Plain decode only for a model without drafters: one whose drafters hold nothing keeps
         // its defaults (no choice), and the start fits its drafter as before. Plain decode picked
         // here served RTX 5070 Ti Qwen3.8-27B UD-IQ4_XS at 57 / 199 / 279 tok/s (C1 / C4 / C8)
         // where mtp:5 on its survival rung ran 113 / 322 / 463 (its default_drafter was 0: the
         // axis's base plans no drafter there, while the start serves the profile's).
         if (!chosen && model.drafters.empty()) {
-            chosen = most([](const Scored&) { return true; });
+            chosen = pick([](const Scored&) { return true; });
         }
         if (chosen) {
             beyond_defaults = true;
             anchor          = *chosen;
-            // The largest step it holds of the asked ones, as settle() takes; else its own.
-            const OwnContext held = held_of(out.scored[*chosen]);
-            settled               = served_of(out.scored[*chosen]);
-            for (const std::uint32_t context : task.contexts) {
-                if (held.holds(context)) {
-                    settled = context;
-                    break;
-                }
-            }
         }
     }
     const Resolution& band =

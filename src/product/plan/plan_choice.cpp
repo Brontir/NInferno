@@ -750,6 +750,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         if (kept.pool_contexts == 0 && kept.tokens == 0 && planned.plan.fits) {
             if (const runtime::DryRunRung* rung = planned.plan.chosen()) {
                 kept.survival = rung->rung.max_context;
+                // Its narrower chunk prices its prefill, as pool_kept's does (Codex on #1603).
+                kept.chunk = rung->rung.prefill_chunk;
             }
         }
         return kept;

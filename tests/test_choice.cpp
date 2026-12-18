@@ -1077,6 +1077,13 @@ void chooses(const json& fixture) {
                   chosen(rung).own_context == 0 &&
                   rung.why.find("the one holding the most") != std::string::npos,
               "only survival rungs: the one serving the most, " + rung.why);
+        // The record keeps the survival contexts, so the pick replays (Codex on #1603).
+        const ch::ChoiceRecord rec =
+            ch::record_choice(b.model, b.card, b.quants[0], axes, {}, task, survival, ch::Gates{});
+        const ch::Choice again =
+            ch::replay_choice(nlohmann::ordered_json::parse(rec.inputs.dump()));
+        check(again.chosen && ch::choice_summary(again) == ch::choice_summary(rec.choice),
+              "a pick on a survival rung replays to the same");
     }
 }
 
