@@ -737,6 +737,20 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         options.plan_gate               = [gated, declining, gate, concurrency,
                              planned = engine_options](const ninferno::PlanSummary& plan) {
             const PoolFit fit = pool_fit(plan, planned);
+            // Lab only (#1605): what each gated plan reads, to compare the weighed drafter's plan
+            // with --plan's and the explicit start's.
+            if (std::getenv("NINFERNO_LAB_GATE_PLAN") != nullptr) {
+                std::fprintf(stderr,
+                             "lab gate-plan | rung %u/%u selected %u configured %u reserve %s | "
+                             "context %u kv %u chunk %u survival %d | free %.1f MiB weights %.1f "
+                             "MiB reserve %.1f MiB allowance %.1f MiB | fit contexts %u kv %u\n",
+                             plan.rung, plan.rungs, plan.selected_rung, plan.configured_rung,
+                             plan.reserve.c_str(), plan.chosen.max_context, plan.chosen.kv_tokens,
+                             plan.chosen.prefill_chunk, plan.chosen.survival ? 1 : 0,
+                             plan.free_bytes / 1048576.0, plan.weight_bytes / 1048576.0,
+                             plan.reserve_bytes / 1048576.0, plan.allowance_bytes / 1048576.0,
+                             fit.contexts, fit.kv_tokens);
+            }
             // Outside the pool rule's range (product::pool_rule) the drafter stays: built on.
             if (gate == Gate::Rule && (fit.contexts == 0 || fit.contexts >= concurrency)) {
                 return true;
