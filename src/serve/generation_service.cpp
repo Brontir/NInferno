@@ -955,6 +955,45 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                     build(Gate::None);
                 }
             }
+            // A drafter kept at its plan whose kernel warm-up then took its pool below the plan's
+            // context floor is built again at the profile's depth without its load table, whose
+            // launch windows no plan prices (#1605: RTX 4070 SUPER, Muse-Glimmer-30B UD-IQ3_XXS at
+            // --max-concurrency 8, dflash:3 planned at 8,192 tokens fell to 1,024 after its
+            // warm-up and the server decoded plainly at 46.1 / 170.5 / 238.2 tok/s at C1 / C4 / C8;
+            // the same drafter at its fixed depth kept 8,192 tokens and ran 89.9 / 180.2 / 254.9).
+            // Kept where it holds more tokens; the rule then weighs the pool it got.
+            if (which == PoolBuilt::Drafter && build_it &&
+                !engine_options.speculative.load.empty()) {
+                const PoolFit tabled = pool_fit(engine_->memory_summary());
+                if (tabled.pool.below_floor) {
+                    const SpeculativeOptions with_table           = engine_options.speculative;
+                    const product::ServedSpeculation served_table = *served_speculation_;
+                    engine_.reset();
+                    engine_options.speculative.load.clear();
+                    mark_fit_fallback(engine_options.speculative, "pool_fixed_depth");
+                    std::optional<PoolFit> fixed;
+                    try {
+                        build(Gate::None);
+                        fixed = pool_fit(engine_->memory_summary());
+                    } catch (const ninferno::CapacityError&) {}
+                    if (fixed && fixed->kv_tokens > tabled.kv_tokens) {
+                        served_speculation_->engine.load.clear();
+                        served_speculation_->fit_fallback =
+                            w.drafted_label + "'s load table left the KV pool " +
+                            std::to_string(tabled.kv_tokens) +
+                            " tokens after its kernel warm-up, below the plan's context floor; "
+                            "the profile's depth without it holds " +
+                            std::to_string(fixed->kv_tokens);
+                        w.drafted     = *served_speculation_;
+                        w.speculative = engine_options.speculative;
+                        return *fixed;
+                    }
+                    engine_.reset();
+                    engine_options.speculative = with_table;
+                    *served_speculation_       = served_table;
+                    build(Gate::None);
+                }
+            }
             return pool_fit(engine_->memory_summary());
         };
         w.outcome =

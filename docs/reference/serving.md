@@ -2538,6 +2538,14 @@ whole contexts than `--max-concurrency` and plain decode holds more, the rule ha
   record, whose load table is a literal with no step prices (the RTX 5070 Ti), and any head whose
   load table is a literal.
 
+The rule weighs a drafter's pool at its plan, before the kernel warm-up. A drafter it keeps whose
+warm-up then takes the pool below the plan's context floor (8,192 tokens) is built again at the
+profile's depth without its load table, whose launch windows no plan prices, and serves so where
+that holds more tokens; the startup log warns with both pools (#1605: RTX 4070 SUPER,
+Muse-Glimmer-30B UD-IQ3_XXS at `--max-concurrency 8`, DFlash 3 fell from 8,192 to 1,024 tokens
+with its table and decoded plainly at 46 / 171 / 238 tok/s at C1 / C4 / C8; without it, 8,192
+tokens and 90 / 180 / 255).
+
 **The largest quantization that fits** (`runtime/engine/quant_rule.h`). A hub GGUF repository
 without `--quant` plans every listed quantization at the asked context and `--max-concurrency` on an
 idle card of the device, and the rule picks one. What "fits" means:
