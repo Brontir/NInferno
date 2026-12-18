@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 376,
+  "version": 378,
   "published": "2026-12-18",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -2011,71 +2011,71 @@
           "measured_repo": "unsloth/gemma-4-31B-it-GGUF",
           "quant": "UD-Q4_K_XL",
           "default": {
-            "acceptance": 0.6088454119592174,
+            "acceptance": 0.5458253664754621,
             "config": "mtp:5",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.4078157623053595,
-            "plain_tok_s": 39.406927419215044,
-            "speedup": 2.7300013119344406,
-            "tok_s": 107.58096355376234,
-            "tokens_per_round": 4.206821480406386
+            "floor_tokens_per_round": 1.4097208725228532,
+            "plain_tok_s": 39.56687491990511,
+            "speedup": 2.700637715517104,
+            "tok_s": 106.85579469384355,
+            "tokens_per_round": 3.8338848444738582
           },
           "gpu": "NVIDIA GeForce RTX 3090",
           "gpu_class": "ga102",
-          "measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus",
-          "measured_at": "2026-12-03",
+          "measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 3090 (lab stand), built-in corpus",
+          "measured_at": "2026-12-18",
           "non_thinking": {
-            "acceptance": 0.5603345280764636,
+            "acceptance": 0.5642771325590709,
             "config": "mtp:5",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.4093048524504719,
-            "plain_tok_s": 39.41311307883571,
-            "speedup": 2.701915446740892,
-            "tok_s": 106.49089903185167,
-            "tokens_per_round": 3.9840933191940615
+            "floor_tokens_per_round": 1.4108329044938481,
+            "plain_tok_s": 39.57537046423896,
+            "speedup": 2.707754530494385,
+            "tok_s": 107.1603886705367,
+            "tokens_per_round": 3.997872340425532
           },
           "portable": {
             "default": {
-              "acceptance": 0.6088454119592174,
+              "acceptance": 0.5458253664754621,
               "config": "mtp:5",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.4078157623053595,
-              "plain_tok_s": 39.406927419215044,
-              "speedup": 2.7300013119344406,
-              "tok_s": 107.58096355376234,
-              "tokens_per_round": 4.206821480406386
+              "floor_tokens_per_round": 1.4097208725228532,
+              "plain_tok_s": 39.56687491990511,
+              "speedup": 2.700637715517104,
+              "tok_s": 106.85579469384355,
+              "tokens_per_round": 3.8338848444738582
             },
             "non_thinking": {
-              "acceptance": 0.5603345280764636,
+              "acceptance": 0.5642771325590709,
               "config": "mtp:5",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.4093048524504719,
-              "plain_tok_s": 39.41311307883571,
-              "speedup": 2.701915446740892,
-              "tok_s": 106.49089903185167,
-              "tokens_per_round": 3.9840933191940615
+              "floor_tokens_per_round": 1.4108329044938481,
+              "plain_tok_s": 39.57537046423896,
+              "speedup": 2.707754530494385,
+              "tok_s": 107.1603886705367,
+              "tokens_per_round": 3.997872340425532
             },
             "thinking": {
-              "acceptance": 0.7177996422182469,
+              "acceptance": 0.5135040336723956,
               "config": "mtp:5",
               "drafter": "assistant",
-              "floor_tokens_per_round": 1.3796115930618897,
-              "plain_tok_s": 39.28976769493895,
-              "speedup": 3.3992575852495133,
-              "tok_s": 133.5560408597125,
-              "tokens_per_round": 4.689655172413793
+              "floor_tokens_per_round": 1.38868260908022,
+              "plain_tok_s": 39.406149774903916,
+              "speedup": 2.572711349786797,
+              "tok_s": 101.38064877729374,
+              "tokens_per_round": 3.563922942206655
             }
           },
-          "source": "spec-tune 2026-12-03T13:29:21Z (ninferno-spec-1, 419 s)",
+          "source": "spec-tune 2026-12-18T15:16:03Z (ninferno-spec-1, 435 s)",
           "thinking": {
-            "acceptance": 0.7177996422182469,
+            "acceptance": 0.5135040336723956,
             "config": "mtp:5",
             "drafter": "assistant",
-            "floor_tokens_per_round": 1.3796115930618897,
-            "plain_tok_s": 39.28976769493895,
-            "speedup": 3.3992575852495133,
-            "tok_s": 133.5560408597125,
-            "tokens_per_round": 4.689655172413793
+            "floor_tokens_per_round": 1.38868260908022,
+            "plain_tok_s": 39.406149774903916,
+            "speedup": 2.572711349786797,
+            "tok_s": 101.38064877729374,
+            "tokens_per_round": 3.563922942206655
           },
           "requires": [
             "assistant"
@@ -2083,20 +2083,11 @@
           "load": [
             {
               "depth": 3,
-              "lanes": 2
-            },
-            {
-              "depth": 5,
-              "lanes": 3
-            },
-            {
-              "depth": 3,
               "lanes": 5
             }
           ],
-          "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL --with-drafters artifact, NVIDIA GeForce RTX 3090, built-in corpus, context 8192, NVIDIA GeForce RTX 3090, C 2,4 (partial: C 8 not measured), temperature 1.0, thinking on, built-in corpus x1, wait spin, 2026-12-03T13:48:41Z",
-          "load_partial": true,
-          "revision": "62825802002c"
+          "load_measured_on": "unsloth/gemma-4-31B-it-GGUF --quant UD-Q4_K_XL, NVIDIA GeForce RTX 3090 (lab stand), built-in corpus, context 8192, KV fp8, sliding rings fp8, C 2,4,8, temperature 0, thinking off, 2 passes, made non-increasing, 2026-12-18",
+          "revision": "8f3c570446aa"
         },
         {
           "applies_to": [],
