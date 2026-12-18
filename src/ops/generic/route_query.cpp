@@ -1,4 +1,5 @@
 #include "ops/generic/route_query.h"
+#include "ops/generic/shortlist.h"
 
 #include "core/weight_view.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -167,6 +168,56 @@ resolved_route_query(const DeviceClass& device, QType qtype, LinearPolicy policy
     return resolve_route(
         asked, described.weight,
         engine_call(n, k, tokens, epilogue, workspace_free, x_aligned16, ldx, segments));
+}
+
+std::vector<RelativeCandidate> relative_candidates_query(const DeviceClass& device,
+                                                         const Problem& p, int tokens,
+                                                         std::optional<std::size_t> workspace_free,
+                                                         int lanes, bool prefill, int parent_rows) {
+    if (p.n <= 0 || p.k <= 0 || tokens <= 0 || tokens > 32 || prefill ||
+        (parent_rows != 0 && parent_rows < call_weight_rows(p)))
+        return {};
+    const ScopedDeviceClass scoped(device);
+    const ops::ScopedRoundLanes round(lanes);
+    const ops::ScopedPrefillRoutes profile(prefill);
+    DescribedWeight described;
+    describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
+    const auto& w   = described.weight;
+    auto candidates = relative_candidates(resolve_ask(tokens, prefill), p, w);
+    if (candidates.empty()) return candidates;
+    const auto call     = engine_call(p.n, p.k, tokens, p.epilogue, workspace_free, true, 0, 1);
+    const auto capacity = workspace_capacity_bytes(p, &w, tokens, tokens);
+    std::erase_if(candidates, [&](const RelativeCandidate& candidate) {
+        const auto r = candidate.route;
+        if (!(workspace_free_route(r, p, w, tokens, prefill, workspace_free.has_value()) == r))
+            return true;
+        const auto run = resolve_route(r, w, call);
+        if (run.reason != Demotion::None || !(run.executed == r)) return true;
+        // A short arena can switch R8 from pre-quantized planes to CTA quantization
+        // without changing its schedule name. Its score then describes another launch.
+        if (run.r8_prequantized != r8_prequantized_takes(r, p.qtype, p.k, tokens, capacity))
+            return true;
+        return executed_workspace_bytes(r, run.r8_prequantized, p.k, p.n, p.epilogue, tokens) >
+               workspace_free.value_or(0);
+    });
+    return candidates;
+}
+
+std::vector<Route> shortlist_candidates_query(const DeviceClass& device, const Problem& p,
+                                              int tokens, std::optional<std::size_t> workspace_free,
+                                              int lanes, bool prefill, int parent_rows) {
+    constexpr int max_dim = 1 << 24;
+    if (p.n < 1 || p.n > max_dim || p.k < 1 || p.k > max_dim || (tokens != 1 && tokens != 4) ||
+        prefill || (parent_rows != 0 && parent_rows != call_weight_rows(p)))
+        return {};
+    const ScopedDeviceClass scoped(device);
+    const ops::ScopedRoundLanes round(lanes);
+    const ops::ScopedPrefillRoutes profile(prefill);
+    DescribedWeight described;
+    describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
+    auto ask   = resolve_ask(tokens, prefill);
+    ask.policy = RoutePolicy::Shortlist;
+    return shortlist_candidates(ask, p, described.weight, device, workspace_free);
 }
 
 namespace {

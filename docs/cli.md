@@ -126,12 +126,15 @@ choice. `ninferno`, `ninferno-serve` and the serve bench tools (`tools/bench/run
 `--moe-path`. Details, and what each pin does not reach:
 [route pins](maintainer/environment.md#route-pins).
 
-`--route-policy evidence|legacy` is an A/B setting of the same kind: `evidence` (the default, the
-release's selection since #614 F2) lets the cost model or the rules decide where the route table's
-entry for the call was measured on another board, and `legacy` keeps the first answering authority
-(the selection before F2, without the predicted MoE plans of `routes/moe_pick`). `ninferno`, `ninferno-serve`,
-`ninferno-perplexity` and `ninferno-serve route-tune` take it:
-[route policy](maintainer/environment.md#route-policy).
+`--route-policy evidence|legacy|relative|shortlist` selects the generic route policy.
+The default, `evidence`, lets the cost model or rules decide where a route table entry
+was measured on another board. `legacy` keeps the first answering authority and predates
+the predicted MoE plans of `routes/moe_pick`. The two experimental policies are for
+maintainer comparisons. `relative` ranks supported calls from device and kernel facts.
+`shortlist` requires a measured table in `--route-dir`. Neither option starts a benchmark.
+See [route policy](maintainer/environment.md#route-policy) for the applicable commands
+and [scope and fallback](../tools/bench/shortlist/README.md#scope-and-fallback)
+for the lab restrictions. A plan with `--no-load` cannot verify that a table loads.
 
 ### Speculative decoding
 

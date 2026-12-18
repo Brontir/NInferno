@@ -6,7 +6,12 @@
 #include "core/units.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <mutex>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +35,38 @@ void destroy_graph(cudaGraph_t& graph) noexcept {
 
 std::atomic<std::uint64_t> g_graph_kernels{0};
 std::atomic<std::uint64_t> g_graph_launches{0};
+
+// Optional, write-only lab telemetry. A definition, including each successful update,
+// has a process-local number. Never use a graph address as a persistent identifier.
+thread_local std::uint64_t capture_id = 0;
+
+const char* trace_path() {
+    static const char* path = std::getenv("NINFERNO_GRAPH_RECORD");
+    return path;
+}
+
+std::uint64_t next_trace_id() {
+    const char* path = trace_path();
+    static std::atomic<std::uint64_t> next{1};
+    return path && *path ? next.fetch_add(1, std::memory_order_relaxed) : 0;
+}
+
+struct Recording {
+    std::uint64_t previous;
+
+    explicit Recording(std::uint64_t id) : previous(std::exchange(capture_id, id)) {}
+
+    ~Recording() { capture_id = previous; }
+};
+
+void record_replay(std::uint64_t id) {
+    // Buffer the log until shutdown. The Linux lab reader uses the same monotonic clock.
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    static std::mutex lock;
+    const std::lock_guard guard(lock);
+    static std::ofstream out(trace_path(), std::ios::app);
+    out << std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() << ' ' << id << '\n';
+}
 
 // The kernel nodes of a captured graph (0 when CUDA cannot list them).
 std::uint32_t count_kernel_nodes(cudaGraph_t graph) noexcept {
@@ -70,7 +107,8 @@ void discard_capture(cudaStream_t stream) noexcept {
 DecodeGraphDefinition::~DecodeGraphDefinition() { reset(); }
 
 DecodeGraphDefinition::DecodeGraphDefinition(DecodeGraphDefinition&& other) noexcept
-    : graph_(other.graph_), kernel_nodes_(other.kernel_nodes_) {
+    : graph_(other.graph_), trace_id_(std::exchange(other.trace_id_, 0)),
+      kernel_nodes_(other.kernel_nodes_) {
     other.graph_        = nullptr;
     other.kernel_nodes_ = 0;
 }
@@ -79,6 +117,7 @@ DecodeGraphDefinition& DecodeGraphDefinition::operator=(DecodeGraphDefinition&& 
     if (this == &other) { return *this; }
 
     reset();
+    trace_id_     = std::exchange(other.trace_id_, 0);
     graph_        = other.graph_;
     kernel_nodes_ = other.kernel_nodes_;
 
@@ -93,7 +132,9 @@ void DecodeGraphDefinition::capture(cudaStream_t stream, const std::function<voi
 
     CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
 
+    const auto id = next_trace_id();
     try {
+        const Recording scope(id);
         body();
     } catch (...) {
         discard_capture(stream);
@@ -108,6 +149,7 @@ void DecodeGraphDefinition::capture(cudaStream_t stream, const std::function<voi
         CUDA_CHECK(err);
     }
 
+    trace_id_     = id;
     graph_        = graph;
     kernel_nodes_ = count_kernel_nodes(graph_);
 }
@@ -116,13 +158,15 @@ bool DecodeGraphDefinition::ready() const noexcept { return graph_ != nullptr; }
 
 void DecodeGraphDefinition::reset() noexcept {
     destroy_graph(graph_);
+    trace_id_     = 0;
     kernel_nodes_ = 0;
 }
 
 DecodeGraphExecutable::~DecodeGraphExecutable() { reset(); }
 
 DecodeGraphExecutable::DecodeGraphExecutable(DecodeGraphExecutable&& other) noexcept
-    : exec_(other.exec_), kernel_nodes_(other.kernel_nodes_) {
+    : exec_(other.exec_), trace_id_(std::exchange(other.trace_id_, 0)),
+      kernel_nodes_(other.kernel_nodes_) {
     other.exec_         = nullptr;
     other.kernel_nodes_ = 0;
 }
@@ -131,6 +175,7 @@ DecodeGraphExecutable& DecodeGraphExecutable::operator=(DecodeGraphExecutable&& 
     if (this == &other) { return *this; }
 
     reset();
+    trace_id_           = std::exchange(other.trace_id_, 0);
     exec_               = other.exec_;
     kernel_nodes_       = other.kernel_nodes_;
     other.exec_         = nullptr;
@@ -145,7 +190,7 @@ void DecodeGraphExecutable::instantiate(const DecodeGraphDefinition& definition)
     }
     reset();
 
-    cudaGraphExec_t exec  = nullptr;
+    cudaGraphExec_t exec = nullptr;
     // The nodes' own priorities (an urgent launch's, pdl::launch), not the launch stream's.
     const cudaError_t err = cudaGraphInstantiateWithFlags(&exec, definition.graph_,
                                                           cudaGraphInstantiateFlagUseNodePriority);
@@ -171,6 +216,7 @@ void DecodeGraphExecutable::instantiate(const DecodeGraphDefinition& definition)
         throw std::runtime_error(message);
     }
     exec_         = exec;
+    trace_id_     = definition.trace_id_;
     kernel_nodes_ = definition.kernel_nodes_;
 }
 
@@ -210,6 +256,7 @@ void DecodeGraphExecutable::update(const DecodeGraphDefinition& definition) {
             "CUDA Graph executable update failed: " + std::string(cudaGetErrorName(err)) +
             " (update result " + std::to_string(static_cast<int>(result.result)) + ")");
     }
+    trace_id_     = definition.trace_id_;
     kernel_nodes_ = definition.kernel_nodes_;
 }
 
@@ -226,6 +273,7 @@ bool DecodeGraphExecutable::try_update(const DecodeGraphDefinition& definition) 
         throw CudaError(err, "CUDA Graph executable update failed: " +
                                  std::string(cudaGetErrorName(err)));
     }
+    trace_id_     = definition.trace_id_;
     kernel_nodes_ = definition.kernel_nodes_;
     return true;
 }
@@ -241,9 +289,12 @@ void DecodeGraphExecutable::launch(cudaStream_t stream) {
     nvtx::ScopedRange launch_range(nvtx::Name::CudaGraphLaunch, nvtx::Category::Graph);
     if (!ready()) { throw std::logic_error("cannot launch an empty CUDA Graph executable"); }
     CUDA_CHECK(cudaGraphLaunch(exec_, stream));
+    if (trace_id_ != 0) { record_replay(trace_id_); }
     g_graph_kernels.fetch_add(kernel_nodes_, std::memory_order_relaxed);
     g_graph_launches.fetch_add(1, std::memory_order_relaxed);
 }
+
+std::uint64_t recording_graph_id() noexcept { return capture_id; }
 
 std::uint64_t graph_kernels_launched() noexcept {
     return g_graph_kernels.load(std::memory_order_relaxed);
@@ -255,6 +306,7 @@ bool DecodeGraphExecutable::ready() const noexcept { return exec_ != nullptr; }
 
 void DecodeGraphExecutable::reset() noexcept {
     destroy_graph_exec(exec_);
+    trace_id_     = 0;
     kernel_nodes_ = 0;
 }
 

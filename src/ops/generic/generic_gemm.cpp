@@ -5,6 +5,7 @@
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/common/native_nvfp4.h"
 
+#include "core/decode_graph.h"
 #include "core/device_class.h"
 #include "core/tensor.h"
 #include "core/layout.h"
@@ -232,12 +233,16 @@ RecordedProjections& recorded_projections() {
     return state;
 }
 
+const char* projection_record_path() {
+    static const char* path = std::getenv("NINFERNO_PROJECTION_RECORD");
+    return path;
+}
 
 } // namespace
 
 void record_projection_route(const char* op, const char* route, std::int32_t tokens, std::int32_t n,
                              std::int32_t k) {
-    static const char* path = std::getenv("NINFERNO_PROJECTION_RECORD");
+    const char* path = projection_record_path();
     if (path == nullptr || *path == 0) return;
     RecordedProjections& s = recorded_projections();
     std::lock_guard lock(s.mutex);
@@ -862,8 +867,8 @@ void launch_rmma_codec(WeightCodec codec, int schedule, Epilogue epilogue, const
     }
 }
 
-void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cudaStream_t stream,
-               bool* released) {
+static void run_resolved(Route route, const Call& ordered, WorkspaceArena* workspace,
+                         cudaStream_t stream, bool* released, Route* executed) {
     if (released != nullptr) *released = false;
     validate_call(ordered);
     const Weight& w = *ordered.weight;
@@ -903,7 +908,8 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
                                     .row_begin      = call.row_begin,
                                     .up_offset      = call.up_offset};
     const ResolvedRoute resolved = resolve_route(route, w, layout);
-    route             = resolved.executed;
+    route                        = resolved.executed;
+    if (executed != nullptr) *executed = route;
     const bool r8_pre = resolved.r8_prequantized;
     // A caller that sized its workspace short of ggml's route (said below, with every other
     // demotion) is counted too (ggml_mmq_fallback_count).
@@ -1098,7 +1104,7 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
             note_demotion(route, to, call.rows, args.tokens, w.k, layout.x_aligned16, args.ldx,
                           workspace != nullptr ? workspace->capacity() : 0);
             scope.reset();
-            run_route(to, ordered, workspace, stream, released);
+            run_resolved(to, ordered, workspace, stream, released, executed);
             return;
         }
         launch_tiled(route.schedule, codec, call.epilogue, args, stream);
@@ -1187,16 +1193,36 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
     }
 }
 
+void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cudaStream_t stream,
+               bool* released) {
+    run_resolved(route, ordered, workspace, stream, released, nullptr);
+}
+
 void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
          bool* released) {
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
     tune_dense(problem, call, stream);
-    const Route route =
-        workspace_free_route(select_route(problem, *call.weight, call.x->ne[1], prefill_routes_active()),
-                             problem, *call.weight, call.x->ne[1], prefill_routes_active(),
-                             workspace != nullptr);
-    run_route(route, call, workspace, stream, released);
+    const Route route = workspace_free_route(
+        select_route(problem, *call.weight, call.x->ne[1], prefill_routes_active()), problem,
+        *call.weight, call.x->ne[1], prefill_routes_active(), workspace != nullptr);
+    // Inspect the final route after workspace, layout and alignment demotions. CUDA graph
+    // capture records a distinct call once. Replays do not pass through the host selector.
+    Route executed = route;
+    run_resolved(route, call, workspace, stream, released, &executed);
+    if (const char* path = projection_record_path(); path && *path) {
+        const auto act       = policy == LinearPolicy::AllowA8   ? "a8"
+                               : policy == LinearPolicy::A16Only ? "a16"
+                                                                 : "a4";
+        const std::string op = std::string("generic.") + qtype_name(problem.qtype) + "." + act +
+                               "." + epilogue_name(problem.epilogue) + "." +
+                               (prefill_routes_active() ? "prefill" : "decode") + ".l" +
+                               std::to_string(ops::round_lanes());
+        const auto id  = recording_graph_id();
+        const auto tag = id ? "capture." + std::to_string(id) + "." + op : op;
+        record_projection_route(tag.c_str(), route_name(executed).c_str(), call.x->ne[1], problem.n,
+                                problem.k);
+    }
 }
 
 void linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy policy,

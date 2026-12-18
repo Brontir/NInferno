@@ -27,6 +27,7 @@
 #include "ninferno/ops/route_table.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/types.h"
+#include "ops/generic/shortlist.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/route_options.h"
 #include "ops/route_pins.h"
@@ -185,6 +186,9 @@ std::string warm_up_key_text(const EngineOptions& probe, std::uint32_t round_tok
                                     : "none");
     // The files a started engine's tuner reads, named the same by the dry run (whose tuner stays
     // off), so that `ninferno-serve --plan` reads the record the start reads.
+    if (probe.maintainer.route_policy == RoutePolicy::Shortlist) {
+        line("sources.shortlist", ops::detail::generic::shortlist_source());
+    }
     add("sources", ops::detail::generic::dense_tune_file_sources());
     return text;
 }
@@ -1774,7 +1778,13 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     }
     // --route-policy legacy (#614: evidence is the release's, F2) is a test setting: printed with
     // the pins.
-    if (options.maintainer.route_policy != RoutePolicy::Evidence) {
+    if (options.maintainer.route_policy == RoutePolicy::Shortlist) {
+        summary.route_pins.emplace_back(
+            "--route-policy shortlist: exact lab picks on covered widths, evidence elsewhere");
+    } else if (options.maintainer.route_policy == RoutePolicy::Relative) {
+        summary.route_pins.emplace_back(
+            "--route-policy relative: rank covered decode and verify kernels by relative cost");
+    } else if (options.maintainer.route_policy != RoutePolicy::Evidence) {
         summary.route_pins.push_back(
             std::string("--route-policy ") + route_policy_name(options.maintainer.route_policy) +
             ": route-table entries measured on another board (borrowed, transferred) keep their "

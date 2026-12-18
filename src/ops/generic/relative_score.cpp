@@ -1,0 +1,234 @@
+#include "ops/generic/relative_score.h"
+#include "ops/generic/route_analyzer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+namespace ninferno::ops::detail::generic {
+namespace {
+
+// Only a host query with no driver L2 and a missing registry entry needs this.
+// Estimate the input from the median cache per SM in the build's architecture.
+// Keep this estimate private to ranking, never to layout or workspace sizing.
+double estimated_cache_per_sm() {
+    static const double bytes = [] {
+        std::vector<double> samples;
+        for (const auto& board : gpu_facts_table()) {
+            if (board.major * 10 + board.minor == NINFERNO_BUILD_ARCH && board.sms > 0 &&
+                board.l2_mib > 0)
+                samples.push_back(board.l2_mib * 1048576 / board.sms);
+        }
+        if (samples.empty()) return 0.0;
+        std::sort(samples.begin(), samples.end());
+        return (samples[(samples.size() - 1) / 2] + samples[samples.size() / 2]) / 2;
+    }();
+    return bytes;
+}
+
+// Bytes of 256 encoded weights, including scales. An unsupported decoder must not
+// silently inherit a measured decoder's performance from its bit width alone.
+int block_bytes(QType q) {
+    switch (q) {
+    case QType::BF16:
+        return 512;
+    case QType::Q8_G32_FP16:
+        return 272;
+    case QType::GGML_Q3_K:
+        return 110;
+    case QType::GGML_Q4_K:
+        return 144;
+    case QType::GGML_Q5_K:
+        return 176;
+    case QType::GGML_Q6_K:
+        return 210;
+    case QType::GGML_IQ4_XS:
+        return 136;
+    default:
+        return 0;
+    }
+}
+
+struct Node {
+    float value; // split threshold or leaf contribution
+    std::uint16_t right;
+    std::int16_t feature; // -1 at a leaf, otherwise the left child follows this node
+};
+
+#include "ops/generic/relative_model.inc"
+
+} // namespace
+
+std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Problem& p, int tokens,
+                                              Route r) {
+    const int cc    = d.compute_capability();
+    const int bytes = block_bytes(p.qtype);
+    if ((cc != 86 && cc != 89 && cc != 120) || cc != NINFERNO_BUILD_ARCH ||
+        !d.facts.has_roofline() || !d.features.mma_bf16_native || d.features.mma_slow || !bytes ||
+        d.sms <= 0 || p.n <= 0 || p.k <= 0 || tokens < 1 || tokens > 32)
+        return std::nullopt;
+
+    const double n = p.n, k = p.k, t = tokens, sm = d.sms;
+    const double swiglu = p.epilogue == Epilogue::SwiGlu ? 1 : 0;
+    const double planes = 1 + swiglu;
+    const double bw = d.facts.dram_gbps(), ghz = d.facts.reference_clock_hz() / 1e9;
+    const double cache = static_cast<double>(class_l2_bytes(d));
+    const double l2    = cache > 0 ? cache : estimated_cache_per_sm() * sm;
+    if (!(bw > 0 && ghz > 0 && l2 > 0)) return std::nullopt;
+
+    // Tile geometry, not a route number. MMQ uses a persistent grid, so express its
+    // work in logical row tiles, not in the number of CTAs resident in the launch.
+    double mt = 1, nt = 1, wm = 1, wk = 1, rows = 1, warps = 4, columns = 8, producers = 0;
+    double m    = n;
+    double rmma = 0, r8 = 0, vec = 0, mma_vec = 0, mmq = 0, w4 = 0;
+    switch (r.family) {
+    case Family::RegisterMma: {
+        const auto s = rmma_schedule_info(r.schedule);
+        if (s.cluster != 1) return std::nullopt;
+        rmma    = 1;
+        mt      = s.m_tiles;
+        nt      = s.n_tiles;
+        wm      = s.warps_m;
+        wk      = s.warps_k;
+        rows    = 16 * mt * wm;
+        warps   = wm * wk;
+        columns = 8 * nt;
+        break;
+    }
+    case Family::R8Mma: {
+        const auto s = r8_schedule_info(r.schedule);
+        r8           = 1;
+        warps        = s.warps;
+        mt           = s.rows;
+        rows         = warps * mt;
+        break;
+    }
+    case Family::GgmlVec:
+        vec     = 1;
+        mma_vec = r.schedule == 1 ? 1 : 0;
+        rows    = mma_vec ? 16 : 8;
+        break;
+    case Family::GgmlMmq:
+        mmq     = 1;
+        warps   = 8;
+        rows    = 128;
+        columns = 32;
+        m *= planes;
+        break;
+    case Family::W4a8Mma: {
+        const auto s = w4a8_schedule_info(r.schedule);
+        w4           = 1;
+        producers    = s.producers;
+        rows         = s.block_n;
+        columns      = s.block_m;
+        warps        = (rows == 64 && columns == 64 ? 4 : 8) + producers;
+        m *= planes;
+        break;
+    }
+    default:
+        return std::nullopt;
+    }
+    const double copies    = std::ceil(t / columns);
+    const double grid      = std::ceil(m / rows) * copies;
+    const double waves     = grid / sm;
+    const double weight    = n * planes * k * bytes / 256;
+    const double rate      = bw / (sm * ghz);
+    const double depth     = k / (wk * 256);
+    const double fragments = mt * nt * planes;
+    const double tiles     = n / (16 * sm);
+    const double busy      = std::min(waves, 1.0);
+    const double active    = waves * warps;
+    // Contrast with a fixed reference tile. This uses the counted instruction and
+    // memory costs even on a board without a prior winner for this shape.
+    namespace ra    = route_analyzer;
+    const auto card = ra::card_of(d);
+    const ra::Call call{p.qtype, p.epilogue, p.n, p.k, tokens};
+    const ra::Settings graph{.launch = ra::LaunchMode::Graph};
+    const auto price = [&](std::string_view name) {
+        return card ? ra::price_ns(*card, call, name, graph, true).value_or(0) : 0;
+    };
+    const double reference = price("rmma.m1.n1.w1x4");
+    const double cost      = price(route_name(r));
+    const double stream    = weight / bw;
+    // Rounding at one explicit boundary keeps fitting and native comparisons identical.
+    const std::array raw{double(cc),
+                         rate,
+                         sm,
+                         bw,
+                         ghz,
+                         l2 / sm,
+                         weight / l2,
+                         weight / bw,
+                         tiles,
+                         k,
+                         t,
+                         double(bytes),
+                         swiglu,
+                         p.epilogue == Epilogue::AddResidual ? 1.0 : 0.0,
+                         rmma,
+                         r8,
+                         vec,
+                         mma_vec,
+                         mmq,
+                         w4,
+                         producers,
+                         mt,
+                         nt,
+                         wm,
+                         wk,
+                         rows,
+                         columns,
+                         warps,
+                         fragments,
+                         depth,
+                         copies,
+                         t / (columns * copies),
+                         waves,
+                         active,
+                         waves / std::ceil(waves),
+                         waves / (2 * std::ceil(waves / 2)),
+                         waves / (4 * std::ceil(waves / 4)),
+                         busy * warps,
+                         rate / active,
+                         copies * weight / bw,
+                         depth * fragments,
+                         depth * fragments * std::ceil(waves),
+                         fragments * warps,
+                         k * bytes / (256 * wk),
+                         tiles * planes,
+                         k / (tiles * 256),
+                         reference > 0 ? cost / reference : 0,
+                         cost / stream,
+                         reference / stream,
+                         (cost - reference) / (stream + 1000)};
+    RelativeInputs inputs;
+    static_assert(raw.size() == inputs.size());
+    std::transform(raw.begin(), raw.end(), inputs.begin(), [](double v) { return float(v); });
+    return inputs;
+}
+
+std::optional<float> relative_score(const DeviceClass& d, const Problem& p, int tokens, Route r) {
+    if constexpr (std::string_view(kFitKernels) != NINFERNO_RELATIVE_KERNEL_SHA256)
+        return std::nullopt;
+    const auto x = relative_inputs(d, p, tokens, r);
+    if (!x) return std::nullopt;
+    float sum = 0;
+    for (const auto root : kRoots) {
+        auto i = root;
+        while (kNodes[i].feature >= 0) {
+            const auto& node = kNodes[i];
+            i                = (*x)[node.feature] <= node.value ? i + 1 : node.right;
+        }
+        sum += kNodes[i].value;
+    }
+    // On long grids nearly all SMs can hide latency. Preserve the bandwidth
+    // model's ordering as a soft prior there. Fade it out on underfilled grids.
+    const float saturation = std::clamp(((*x)[8] - 16.0f) / 32.0f, 0.0f, 1.0f);
+    const float ratio      = (*x)[46];
+    const float prior      = ratio > 0 ? std::log(ratio) : 0.2f;
+    return sum + 10.0f * saturation * prior;
+}
+
+} // namespace ninferno::ops::detail::generic

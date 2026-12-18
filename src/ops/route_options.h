@@ -24,13 +24,11 @@ struct RouteDirFile {
     std::filesystem::path path;
 };
 
-// The files the engine reads from --route-dir DIR, in byte order of their relative paths: each
-// DIR/*.json that is a regular file once symlinks are followed (the per-GPU-class tables,
-// ops/route_table.cpp) and DIR/tuner/dense_tune.json (the release's dense-tuner measurements,
-// ops/generic/generic_tune.cpp). Nothing else under DIR is read. Throws std::invalid_argument when
-// DIR is not a directory that can be listed, or one of those names cannot be resolved (the file
-// system's reason: permission denied, a loop of links...), is a dangling symlink or cannot be
-// opened.
+// The ordinary files in --route-dir DIR, sorted by relative path: each regular DIR/*.json
+// (the per-GPU-class tables) and DIR/tuner/dense_tune.json (the dense-tuner measurements).
+// Symlinks are followed. Throws std::invalid_argument if DIR cannot be listed or one of those
+// files cannot be resolved or opened. The shortlist loader checks tuner/shortlist.json separately
+// when the caller requests --route-policy shortlist.
 [[nodiscard]] inline std::vector<RouteDirFile> route_dir_files(const std::filesystem::path& dir) {
     namespace fs      = std::filesystem;
     const auto refuse = [&](const std::string& why) {

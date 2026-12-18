@@ -14,6 +14,7 @@
 #include "ninferno/ops/route_table.h"
 #include "ops/route_options.h"
 #include "ops/route_pins.h"
+#include "ops/generic/shortlist.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/kernel_facts.h"
 #include "runtime/contract/sampling.h"
@@ -67,6 +68,11 @@ void apply_maintainer_options(const MaintainerOptions& m, bool first) {
     }
     if (!first) { return; }
     ops::set_route_pins({m.prefill_route, m.decode_route, m.moe_path});
+    if (m.route_policy == RoutePolicy::Shortlist) {
+        ops::detail::generic::load_shortlist(m.route_dir);
+    } else {
+        ops::detail::generic::clear_shortlist();
+    }
     ops::set_route_policy(m.route_policy);
     ops::detail::generic::set_dense_tune(m.dense_tune, m.tune_cache);
     ops::set_moe_tune(m.moe_tune, m.tune_cache);
@@ -194,6 +200,9 @@ void fingerprint_decisions_or_throw(LoadSummary& load, const EngineOptions& requ
         }
     } else {
         in.sources["route_table"] = "none";
+    }
+    if (requested.maintainer.route_policy == RoutePolicy::Shortlist) {
+        in.sources["shortlist"] = ops::detail::generic::shortlist_source();
     }
     for (auto& [key, value] : ops::detail::generic::dense_tune_sources()) {
         in.sources[key] = std::move(value);

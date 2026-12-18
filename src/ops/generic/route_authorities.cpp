@@ -1,3 +1,4 @@
+#include "ops/generic/shortlist.h"
 #include "ops/generic/route_authorities.h"
 
 #include "core/device_class.h"
@@ -7,6 +8,7 @@
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_select_internal.h"
+#include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_table.h"
 #include "ops/route_pins.h"
@@ -152,6 +154,18 @@ std::optional<RouteAnswer> volta_hmma(const Ask& ask, const Problem& problem,
 std::optional<RouteAnswer> analyzer_entry(const Ask& ask, const Problem& problem,
                                           const Weight& weight) {
     if (ask.prefill()) return std::nullopt;
+    // The opt-in ranking answers only covered speed calls. Otherwise the ordinary analyzer,
+    // tables, dense tuner and rules retain their precedence under the evidence policy.
+    if (ask.policy == RoutePolicy::Shortlist) {
+        if (const auto r = shortlist_route(ask, problem, weight))
+            return measured_here(*r, "shortlist");
+    }
+    if (ask.policy == RoutePolicy::Relative) {
+        if (const auto r = relative_route(ask, problem, weight)) {
+            return RouteAnswer{
+                *r, Evidence{Evidence::Kind::Predicted, Evidence::Ranker::None, "relative"}};
+        }
+    }
     const std::vector<Route> ranked = route_analyzer::device_routes(problem, ask.tokens);
     const auto r                    = analyzer_walk(ranked, ask, problem, weight);
     if (!r) return std::nullopt;

@@ -49,6 +49,9 @@ decision_patterns=(
   src/ops/generic/generic_select.cpp
   src/ops/generic/generic_select_detail.h
   src/ops/generic/generic_cost.cpp
+  src/ops/generic/relative_selector.cpp
+  src/ops/generic/relative_score.cpp
+  src/ops/generic/shortlist.cpp
   src/ops/generic/generic_gates.cpp
   src/ops/generic/generic_resolve.cpp
   src/ops/generic/generic_rmma_decoders.h

@@ -11,3 +11,5 @@
 *.py text eol=lf
 tools/release/ninferno-start text eol=lf
 tools/release/ninferno-update text eol=lf
+# Collapse the generated model by default in code review.
+/src/ops/generic/relative_model.inc linguist-generated=true

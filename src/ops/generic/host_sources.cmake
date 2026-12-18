@@ -49,6 +49,9 @@ add_library(ninferno_ops_host_objects OBJECT
   "${CMAKE_CURRENT_LIST_DIR}/generic_gates.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/generic_cost.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_analyzer.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/relative_selector.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/shortlist.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/resolved_cost.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/tile_work.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/execution_analysis.cpp"
@@ -76,6 +79,27 @@ ninferno_internal_includes(ninferno_ops_host_objects)
 target_include_directories(ninferno_ops_host_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(ninferno_ops_host_objects PRIVATE NINFERNO_HOST_ONLY)
 target_link_libraries(ninferno_ops_host_objects PRIVATE ninferno_core_host ninferno::json)
+# Invalidate the optional relative fit if its kernel sources or resource snapshots
+# change. Normalize CRLF so a Windows checkout of the same tree has the same identity.
+file(GLOB_RECURSE relative_inputs CONFIGURE_DEPENDS
+  RELATIVE "${CMAKE_CURRENT_LIST_DIR}"
+  "${CMAKE_CURRENT_LIST_DIR}/*.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/*.cuh"
+  "${CMAKE_CURRENT_LIST_DIR}/data/kernel_facts/*.txt")
+list(SORT relative_inputs)
+set(relative_manifest "")
+foreach(relative_input IN LISTS relative_inputs)
+  set(relative_path "${CMAKE_CURRENT_LIST_DIR}/${relative_input}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${relative_path}")
+  file(READ "${relative_path}" relative_source)
+  string(REPLACE "\r\n" "\n" relative_source "${relative_source}")
+  string(SHA256 relative_digest "${relative_source}")
+  string(APPEND relative_manifest "${relative_digest}  ${relative_input}\n")
+endforeach()
+string(SHA256 relative_digest "${relative_manifest}")
+set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp" APPEND PROPERTY
+  COMPILE_DEFINITIONS "NINFERNO_RELATIVE_KERNEL_SHA256=\"${relative_digest}\"")
+
 add_library(ninferno_ops_host STATIC $<TARGET_OBJECTS:ninferno_ops_host_objects>)
 target_link_libraries(ninferno_ops_host PUBLIC ninferno_core_host)
 
@@ -98,6 +122,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
                       "${CMAKE_CURRENT_LIST_DIR}/w4a8_unit.cpp"
                       "${CMAKE_CURRENT_LIST_DIR}/price_tool.cpp"
                       "${CMAKE_CURRENT_LIST_DIR}/route_analyzer.cpp"
+                      "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp"
                       "${CMAKE_CURRENT_LIST_DIR}/resolved_cost.cpp"
                       "${CMAKE_CURRENT_LIST_DIR}/execution_analysis.cpp"
                       "${CMAKE_CURRENT_LIST_DIR}/execution_forecast.cpp"

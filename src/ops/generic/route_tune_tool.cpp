@@ -7,8 +7,13 @@
 //                     [--samples 15] [--prefill-chunk 1024] [--prefill-only 1] [--decode-only 1]
 //                     [--points T,T,...] [--rotate 0|1] [--routes-out FILE.csv]
 //                     [--selected-out FILE.csv] [--select-reps N] [--a8-candidates 1]
-//                     [--group-sums-plane 1] [--route-policy evidence|legacy] [--route-dir DIR]
+//                     [--group-sums-plane 1] [--route-policy evidence|legacy|relative|shortlist]
+//                     [--route-dir DIR]
 //                     [--graph 1]
+//   ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv [--samples N] [--graph 1]
+//
+// The lab's PLAN contains "format policy epilogue n k T route" lines. It times exactly those
+// named decode calls, rejecting unsupported or demoted launches, and never writes a route table.
 //
 // FILE holds one problem per line, "<format> <compute> <epilogue> <n> <k>", for example
 // "nvfp4 a4 store 3584 1024" (format bf16|fp8|nvfp4|q4|q5|q6|q8, compute a16|a8|a4, epilogue
@@ -79,13 +84,16 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/mmq_columns.h"
 #include "core/tune_timer.h"
 #include "core/weight_view.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/shortlist.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/random_weight.h"
+#include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
@@ -105,6 +113,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <random>
@@ -134,7 +143,53 @@ struct Problem {
     generic::Epilogue epilogue;
     std::int32_t n;
     std::int32_t k;
+    std::vector<std::pair<std::int32_t, generic::Route>> probes;
 };
+
+// Never construct a host buffer from unchecked plan dimensions. Describe the same
+// aligned weight as random_weight, without touching its bytes or allocating it.
+void preflight(const Problem& p, int rows, int max_tokens) {
+    const std::uint64_t shape[]{static_cast<std::uint64_t>(rows), static_cast<std::uint64_t>(p.k)};
+    WeightParent parent;
+    parent.geometry = weight_geometry(p.qtype, bench::layout_of(p.qtype), shape);
+    if (parent.geometry.bytes > (2ULL << 30) ||
+        2ULL * max_tokens * std::max(p.k, p.n) > (128ULL << 20))
+        throw std::invalid_argument("measurement exceeds 2 GiB weight or 128 MiB tensor limit");
+    parent.data                 = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
+    parent.weight_scale_divisor = 1.0F;
+    const WeightView view{parent.geometry.shape,
+                          {WeightRegion{&parent, 0, parent.geometry.elements}}};
+    const Weight w    = native_weight(view, 4.0F);
+    const auto policy = p.compute == generic::ComputeClass::A8 ? ops::LinearPolicy::AllowA8
+                                                               : ops::LinearPolicy::A16Only;
+    const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
+    for (const auto& [t, r] : p.probes) {
+        if (!generic::supports(w) || !generic::route_admits(r, w, policy) ||
+            !generic::candidate_speed_width(r.family, gp, w, t))
+            throw std::invalid_argument("inadmissible measurement: " + generic::route_name(r) +
+                                        " at T=" + std::to_string(t));
+    }
+}
+
+// A frozen plan is an untrusted request. Check the build, policy, token band and the
+// actual launch variant again on this device before attributing a time to its name.
+bool measurable(generic::Route r, const generic::Problem& p, const Weight& w, std::int32_t t,
+                std::size_t workspace) {
+    if (!generic::route_admits(r, w, p.policy) ||
+        !generic::candidate_speed_width(r.family, p, w, t))
+        return false;
+    const generic::CallLayout layout{.x_aligned16    = true,
+                                     .ldx            = p.k,
+                                     .tokens         = t,
+                                     .rows           = p.n,
+                                     .segments       = 1,
+                                     .epilogue       = p.epilogue,
+                                     .workspace_free = workspace};
+    const auto ran = generic::resolve_route(r, w, layout);
+    return ran.executed == r && ran.reason == generic::Demotion::None &&
+           generic::executed_workspace_bytes(r, ran.r8_prequantized, p.k, p.n, p.epilogue, t) <=
+               workspace;
+}
 
 // Every format the route table names (qtype_name), so a recording of any artifact tunes.
 QType parse_format(const std::string& s) {
@@ -176,14 +231,38 @@ int route_tune_main(int argc, char** argv) {
     try {
         std::map<std::string, std::string> opt;
         for (int i = 1; i + 1 < argc; i += 2) opt[argv[i]] = argv[i + 1];
-        if (!opt.count("--shapes")) {
-            std::cerr << "usage: ninferno-serve route-tune --shapes FILE [--out FILE] "
-                         "[--key chip|variant|arch] [--samples N] [--prefill-chunk C] "
-                         "[--prefill-only 1] [--decode-only 1] [--points T,...] "
-                         "[--routes-out FILE.csv] "
-                         "[--selected-out FILE.csv] [--select-reps N] [--a8-candidates 1] "
-                         "[--rotate 0|1] [--describe 1] [--group-sums-plane 1] "
-                         "[--route-policy evidence|legacy] [--route-dir DIR] [--graph 1]\n";
+        const bool measure_only =
+            opt.count("--measure-only") ||
+            (argc % 2 == 0 && std::string(argv[argc - 1]) == "--measure-only");
+        if (measure_only) {
+            if (!opt.count("--routes-out") || argc % 2 == 0 ||
+                opt.size() != static_cast<std::size_t>(argc / 2))
+                throw std::invalid_argument("--measure-only requires a plan and --routes-out");
+            for (const auto& [name, value] : opt) {
+                if (name != "--measure-only" && name != "--routes-out" && name != "--samples" &&
+                    name != "--graph" && name != "--rotate")
+                    throw std::invalid_argument("unsupported with --measure-only: " + name);
+                if ((name == "--graph" || name == "--rotate") && value != "0" && value != "1")
+                    throw std::invalid_argument("expected 0 or 1 for " + name);
+                if (name == "--samples" &&
+                    value.find_first_not_of("0123456789") != std::string::npos)
+                    throw std::invalid_argument("invalid --samples");
+            }
+            if (std::filesystem::exists(opt["--routes-out"]) &&
+                std::filesystem::equivalent(opt["--measure-only"], opt["--routes-out"]))
+                throw std::invalid_argument("plan and measurement CSV must be different files");
+        } else if (!opt.count("--shapes")) {
+            std::cerr
+                << "usage: ninferno-serve route-tune --shapes FILE [--out FILE] "
+                   "[--key chip|variant|arch] [--samples N] [--prefill-chunk C] "
+                   "[--prefill-only 1] [--decode-only 1] [--points T,...] "
+                   "[--routes-out FILE.csv] "
+                   "[--selected-out FILE.csv] [--select-reps N] [--a8-candidates 1] "
+                   "[--rotate 0|1] [--describe 1] [--group-sums-plane 1] "
+                   "[--route-policy evidence|legacy|relative|shortlist] [--route-dir DIR] [--graph "
+                   "1]\n"
+                   "       ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv "
+                   "[--samples N] [--graph 1]\n";
             return 2;
         }
 
@@ -191,6 +270,7 @@ int route_tune_main(int argc, char** argv) {
         // the release's, evidence, and the shipped tables on return).
         struct PolicyReset {
             ~PolicyReset() {
+                ops::detail::generic::clear_shortlist();
                 ops::set_route_policy(RoutePolicy::Evidence);
                 ops::set_route_table_dir({});
             }
@@ -201,12 +281,17 @@ int route_tune_main(int argc, char** argv) {
                                        : RoutePolicy::Evidence;
         ops::set_route_policy(policy);
         if (opt.count("--route-dir")) ops::set_route_table_dir(opt["--route-dir"]);
+        if (policy == RoutePolicy::Shortlist)
+            ops::detail::generic::load_shortlist(opt["--route-dir"]);
         std::cerr << "route-tune: --route-policy " << route_policy_name(policy) << ", tables "
                   << ops::route_table_dir() << '\n';
         const int samples       = opt.count("--samples") ? std::stoi(opt["--samples"]) : 15;
         const int chunk         = opt.count("--prefill-chunk") ? std::stoi(opt["--prefill-chunk"]) : 1024;
         const bool prefill_only = opt.count("--prefill-only") && opt["--prefill-only"] == "1";
-        const bool decode_only  = opt.count("--decode-only") && opt["--decode-only"] == "1";
+        const bool decode_only =
+            measure_only || (opt.count("--decode-only") && opt["--decode-only"] == "1");
+        if (measure_only && (samples <= 0 || samples == std::numeric_limits<int>::max()))
+            throw std::invalid_argument("invalid --samples for one warm-up and timed samples");
         if (prefill_only && decode_only) {
             throw std::invalid_argument("--prefill-only 1 and --decode-only 1 exclude each other");
         }
@@ -215,6 +300,10 @@ int route_tune_main(int argc, char** argv) {
             generic::set_group_sums_plane_enabled(true);
         }
         const auto& device      = device_class();
+        // On Volta run_route may replace an admitted RMMA schedule with an HMMA
+        // or GEMV after resolution. That time cannot be attributed to the plan.
+        if (measure_only && !device.features.mma_tensor)
+            throw std::invalid_argument("--measure-only requires native tensor MMA");
         const std::string key_kind = opt.count("--key") ? opt["--key"] : "chip";
         if (key_kind != "chip" && key_kind != "variant" && key_kind != "arch") {
             throw std::invalid_argument("--key must be chip, variant or arch");
@@ -307,19 +396,24 @@ int route_tune_main(int argc, char** argv) {
 
         std::vector<Problem> problems;
         {
-            std::ifstream in(opt["--shapes"]);
-            if (!in) throw std::runtime_error("cannot open " + opt["--shapes"]);
-            std::set<std::tuple<int, int, int, int, int>> seen;
+            const auto& input = opt[measure_only ? "--measure-only" : "--shapes"];
+            std::ifstream in(input);
+            if (!in) throw std::runtime_error("cannot open " + input);
+            std::map<std::tuple<int, int, int, int, int>, std::size_t> seen;
             std::string line;
             while (std::getline(in, line)) {
                 if (line.empty() || line[0] == '#') continue;
                 std::istringstream fields(line);
                 std::string fmt, comp, epi;
                 std::int32_t n = 0, k = 0;
-                if (!(fields >> fmt >> comp >> epi >> n >> k)) continue;
+                if (!(fields >> fmt >> comp >> epi >> n >> k)) {
+                    if (measure_only) throw std::invalid_argument("invalid measurement: " + line);
+                    continue;
+                }
                 // The table keys a problem by the compute class the format has (route_table.cpp
                 // refuses the whole file over any other): A4 only on nvfp4, A8 only on fp8.
-                if ((comp == "a4" && fmt != "nvfp4") || (comp == "a8" && fmt != "fp8")) {
+                if (!measure_only &&
+                    ((comp == "a4" && fmt != "nvfp4") || (comp == "a8" && fmt != "fp8"))) {
                     std::cerr << "skipped '" << line << "': " << fmt << " has no " << comp
                               << " table entry\n";
                     continue;
@@ -328,13 +422,41 @@ int route_tune_main(int argc, char** argv) {
                                 comp == "a4"   ? generic::ComputeClass::A4
                                 : comp == "a8" ? generic::ComputeClass::A8
                                                : generic::ComputeClass::A16,
-                                parse_epilogue(epi), n, k};
-                if (seen.insert({static_cast<int>(p.qtype), static_cast<int>(p.compute),
-                                 static_cast<int>(p.epilogue), n, k})
-                        .second) {
-                    problems.push_back(p);
+                                parse_epilogue(epi),
+                                n,
+                                k,
+                                {}};
+                const auto [it, added] =
+                    seen.emplace(std::tuple{static_cast<int>(p.qtype), static_cast<int>(p.compute),
+                                            static_cast<int>(p.epilogue), n, k},
+                                 problems.size());
+                if (added) problems.push_back(p);
+                if (measure_only) {
+                    std::int32_t t = 0;
+                    std::string name, extra;
+                    if (!(fields >> t >> name) || (fields >> extra) ||
+                        (comp != "a16" && comp != "a8") || n <= 0 || k <= 0 || n > (1 << 24) ||
+                        k > (1 << 24) || t <= 0 || t > kCopiesMaxTokens)
+                        throw std::invalid_argument("invalid measurement: " + line);
+                    // Bound the signed launch units used by the MMQ width picker, just
+                    // as analyze_execution does before constructing a projection.
+                    const auto ceil_div = [](std::int64_t x, int b) { return 1 + (x - 1) / b; };
+                    const auto tiles    = ceil_div(n, mmq_columns::kTile) *
+                                       ceil_div(t, mmq_columns::kTilesEverywhere[0]);
+                    if (tiles * ceil_div(k, mmq_columns::kUnitK) > std::numeric_limits<int>::max())
+                        throw std::invalid_argument("measurement exceeds launch indexing range");
+                    const auto route = generic::parse_route(name);
+                    if (!route) throw std::invalid_argument("unknown measurement route: " + name);
+                    auto& probes     = problems[it->second].probes;
+                    const auto probe = std::pair{t, *route};
+                    if (std::find(probes.begin(), probes.end(), probe) != probes.end())
+                        throw std::invalid_argument("duplicate measurement: " + line);
+                    probes.push_back(probe);
+                    custom_points.push_back(t);
                 }
             }
+            if (measure_only && (in.bad() || problems.empty()))
+                throw std::invalid_argument("empty or unreadable measurement plan");
         }
         std::cerr << "device " << device.name << " class " << device.id() << " (table key "
                   << key << "), "
@@ -421,6 +543,7 @@ int route_tune_main(int argc, char** argv) {
         for (const Problem& p : problems) {
             const bool swiglu     = p.epilogue == generic::Epilogue::SwiGlu;
             const std::int32_t rows = swiglu ? 2 * p.n : p.n;
+            if (measure_only) preflight(p, rows, t_max);
             RandomWeight w        = random_weight(p.qtype, rows, p.k, 7U + p.n + p.k);
             // A decode or verify sample is one call on each of `copies` weights in turn, between
             // one event pair, as consecutive decode layers read theirs: up to 64 copies spanning
@@ -481,7 +604,8 @@ int route_tune_main(int argc, char** argv) {
                  generic::route_workspace_bytes({generic::Family::W4a8Mma, 0}, p.k,
                                                 generic::kR8VerifyTokens),
                  generic::ggml_mmq_workspace_bytes(
-                     p.k, rows, a8_sweep ? std::min(t_max, generic::kMmqPrefillSlice) : 16) +
+                     p.k, rows,
+                     a8_sweep || measure_only ? std::min(t_max, generic::kMmqPrefillSlice) : 16) +
                      256,
                  // What a plan reserves for this weight up to t_max, so every route runs the form
                  // it takes in the product: on Volta the tiled route at T >= 17 runs CUTLASS over
@@ -529,6 +653,7 @@ int route_tune_main(int argc, char** argv) {
             // (tools/bench/regret_collect.py refuses a pair twice).
             std::set<std::pair<int, std::int32_t>> written;
             const auto measure = [&](generic::Route r, std::int32_t t) {
+                const auto demotions = measure_only ? generic::route_demotion_count() : 0;
                 Tensor tx(x.p, DType::BF16, {p.k, t});
                 Tensor ty(y.p, DType::BF16, {p.n, t});
                 generic::Call call;
@@ -604,6 +729,9 @@ int route_tune_main(int argc, char** argv) {
                 } else {
                     us_sum = timer.median_us(sample);
                 }
+                if (measure_only && generic::route_demotion_count() != demotions)
+                    throw std::runtime_error("measurement demoted at launch: " +
+                                             generic::route_name(r));
                 const double us = us_sum / static_cast<double>(over_copies ? 1 + spare.size() : 1);
                 if (routes_csv &&
                     written.insert({static_cast<int>(r.family) * 256 + r.schedule, t}).second) {
@@ -692,6 +820,18 @@ int route_tune_main(int argc, char** argv) {
                 if (it != timed.end()) return it->second;
                 return timed[key] = measure(r, t);
             };
+
+            if (measure_only) {
+                const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
+                for (const auto& [t, r] : p.probes) {
+                    if (!measurable(r, gp, w.weight, t, workspace.capacity()))
+                        throw std::invalid_argument(
+                            "inadmissible measurement: " + generic::route_name(r) +
+                            " at T=" + std::to_string(t));
+                    time_route(r, t);
+                }
+                continue;
+            }
 
             generic::RouteEntry entry{p.qtype, p.compute, p.epilogue, p.n, p.k, {}, std::nullopt, {}, false};
             std::vector<std::int32_t> points;
@@ -957,6 +1097,11 @@ int route_tune_main(int argc, char** argv) {
             }
             entries.push_back(std::move(entry));
             std::fflush(stdout);
+        }
+        if (measure_only) {
+            routes_csv.close();
+            if (!routes_csv) throw std::runtime_error("cannot finish measurement CSV");
+            return 0;
         }
         std::ofstream out(out_path);
         out << generic::write_route_table(key, device.name, entries);

@@ -152,7 +152,7 @@ struct Evidence {
 // Whether `policy` demotes an answer of `kind` below the ranker (see the header's comment):
 // Borrowed and Transferred under RoutePolicy::Evidence, nothing under Legacy.
 [[nodiscard]] constexpr bool policy_demotes(RoutePolicy policy, Evidence::Kind kind) noexcept {
-    return policy == RoutePolicy::Evidence &&
+    return policy != RoutePolicy::Legacy &&
            (kind == Evidence::Kind::Borrowed || kind == Evidence::Kind::Transferred);
 }
 

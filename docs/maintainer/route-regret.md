@@ -6,6 +6,121 @@ the band tables of `tools/bench/regret_bands.py` for the production pick and for
 own pick, and the `selection_regret.py` report by board x regime x authority, with the per-case
 rows left out.
 
+## Relative kernel selection
+
+Pass `--route-policy relative` to opt into the host ranker in the inference engine. The release
+default is still `evidence`. The ranker reads canonical board facts and compiled schedules.
+It does no startup benchmarking, online learning, model-name lookup or network access.
+Use a build matching the GPU. Its current scope is generic speed-profile decode and verification
+at 1–16 tokens with verified reference facts on SM 86, 89 and 120, with BF16, Q8_0, Q3_K, Q4_K, Q5_K, Q6_K and IQ4_XS
+weights and the A16 or AllowA8 policy. A16 excludes kernels requiring quantized activations.
+The speed profile can change reduction order and generated tokens. The invariant profile,
+prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain their
+existing path. Grouped experts and attention use their existing selectors.
+
+The host tool accepts the same per-projection query as below with `"relative":true`.
+For example, send this line to `ninferno_route_analyzer_host route-analyzer --execution --launch graph`.
+
+```jsonl
+{"pci_id":10114,"format":"q4k","policy":"a8","n":2048,"k":6144,"tokens":12,"relative":true}
+```
+
+`executed` is the resolved route. `authority` names its selection source. `shortlist` contains
+ranked legal candidates with a parallel `relative_scores` array, lowest first. An empty list
+means abstention. Scores compare candidates of one call only. The existing `rank_ns` and
+`rank_first` still describe the earlier cost model. Explicit workspace constraints can demote
+the selection and filter the list. When both the registry and driver lack L2 capacity,
+`relative_l2_imputed` marks the median cache per SM of the same architecture used for ranking.
+Memory planning never uses this estimate. For diagnostic queries the order is also
+available through width 32 and on extrapolated boards. Outside the serving scope the
+reported execution follows evidence even if the diagnostic list has entries.
+
+The fit records a SHA-256 manifest of the generic CUDA sources, CUDA headers and
+kernel-fact snapshots. CMake recomputes it on changes. A mismatch suppresses all
+relative scores. The host can still export raw features and enumerate physically
+admitted candidates for lab measurements. Refit only against fresh matching races.
+
+The score combines a pairwise tree ranker with an analytical prior for long grids. The features
+encode tile geometry, work per warp, row and token tails, grid waves, encoded weight size,
+cache pressure, bandwidth per SM clock and cost relative to one reference tile. The prior
+fades in from 16 to 48 logical 16-row tiles per SM. A missing analytical price remains
+distinguishable from a zero cost. The score is evaluated only after policy, build, width,
+layout, workspace and launch-variant checks. The host caches at most 512 lists per thread
+and clears the cache on a device change.
+
+### Using a measured shortlist in the engine
+
+Use the [calibration tool](../../tools/bench/shortlist/README.md) to prepare a separate route
+directory on the lab GPU. `--route-policy shortlist` loads its `tuner/shortlist.json`.
+The engine applies a winner only after rechecking the board, layout, lanes and legality.
+The startup fingerprint records the SHA-256 digest of the bytes actually parsed and the
+measured authority for each override. Uncovered calls follow the evidence policy. Measure
+answer quality and service speed separately from projection costs.
+
+### Measuring a shortlist in the lab
+
+For an explicit GPU experiment put the projection above without the `relative` field in
+`calls.jsonl`. Use the host and tuner from the same architecture and build.
+
+```sh
+python3 tools/bench/route_race.py --input calls.jsonl --output run-01 \
+  --relative --analyzer build/tests/ninferno_route_analyzer_host \
+  --tuner build/bench/ninferno_route_tune --stable --samples 15 -k 6
+```
+
+The tool checks the measured device, protocol, requested schedules and unique run identifiers.
+Frozen GPU plans require native tensor MMA. Volta can replace schedules after resolution.
+The tuner rejects weights over 2 GiB and tensors over 128 MiB before filling host buffers.
+It screens the list and rechecks close finalists. In stable mode it repeats each phase with
+reversed order and measures a third time on disagreement above 5%. An unresolved comparison
+keeps the first static candidate. `choices.jsonl` is written before independent verification.
+Read `unstable_choices` and `unstable_checks` alongside the loss. All rows remain in the report.
+Verification here covers the list only. An exhaustive admitted sweep is needed to evaluate
+candidates left off the list. The race writes lab artifacts only and cannot install a route table.
+
+For a new schedule, add `--explore` to an unfrozen `--relative` run. It keeps the first
+`-k` choices, adds a representative of each remaining scored family and includes additional
+resolved register, staged and tiled schedules from the native comparison. This can include
+clustered launches without a trained score. The extra probes cost time and the list can
+exceed `-k`. The tuner still checks the actual GPU and rejects an invalid plan.
+
+### Reproducing the ranker
+
+The fit uses one group per device, format, policy, epilogue, N, K and token count. A candidate
+with latency ratio `r = median_us / best_us` receives relevance `round(8 * exp(-6 * log(min(r, 2.5))))`.
+A common multiplicative timing error cancels. The native feature exporter accepts an independent
+`features_for` array of at most 256 names. An unsupported descriptor yields null. A feature vector
+alone grants no permission to launch. The trainer checks the admitted candidates against the
+measurement set and obtains the features from the matching host executable.
+
+The [reproduction data](../../tools/bench/data/relative/README.md) include `train.jsonl.gz` whose SHA-256 is
+embedded in `src/ops/generic/relative_model.inc`. The file contains 10,176 groups from six
+development GPUs. Each JSON object has an integer `arch`, an execution `query` and a
+`times_us` object keyed by route. Fit with LightGBM 4.7.0 and NumPy in an offline environment.
+
+```sh
+python3 tools/bench/fit_relative_selector.py --races tools/bench/data/relative/train.jsonl.gz \
+  --host 86=build-86/tests/ninferno_route_analyzer_host \
+  --host 89=build-89/tests/ninferno_route_analyzer_host \
+  --host 120=build-120a/tests/ninferno_route_analyzer_host --out reproduced.inc
+cmp reproduced.inc src/ops/generic/relative_model.inc
+```
+
+Run `python3 tools/bench/check_relative_selector.py tools/bench/data/relative/holdout.jsonl.gz` for the frozen decisions,
+or supply the same three `--host` arguments to recompute the order. The held-out records add
+`board`, `group`, the executed baseline `stock`, and the ordered candidate list `order`. Each
+`times_us` value contains three independent medians. The lab replay uses the first two for
+selection and the third for scoring. `top6_bound` is the best possible result within the six
+suggestions, computed with hindsight. The historical `relative` column scores the first ranked candidate for every held
+case, including diagnostic calls outside the current serving scope. The native policy can
+abstain and use Evidence on those calls. These figures do not measure service throughput.
+
+Measure new kernel families before adding a descriptor. A future tile of a known family
+can use its existing geometry descriptor when its launch and decoder semantics agree.
+Hold out entire GPUs and shape groups, keep the same reference set for every policy, and
+report both the mean per-case loss and the ratio of summed times. Record changes to greedy
+outputs and check end-to-end workloads separately.
+
 ## Checking the time of the route that runs
 
 The ranking and the execution answer different questions. A policy can exclude the cheapest

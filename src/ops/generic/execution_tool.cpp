@@ -2,6 +2,8 @@
 
 #include "ninferno/option_enums.h"
 #include "ops/generic/execution_analysis.h"
+#include "ops/generic/relative_score.h"
+#include "ops/route_pins.h"
 
 #include <nlohmann/json.hpp>
 
@@ -395,17 +397,60 @@ LabTiming timing_of(const Json& data) {
     return result;
 }
 
+// Offline feature extraction is independent of route admission and of the active policy.
+// Preserve the caller's order, including repeated names and unsupported feature rows.
+Json features(const Json& names, const DeviceClass& d, const g::Problem& p, int tokens) {
+    if (!names.is_array() || names.size() > 256)
+        throw std::invalid_argument("features_for expects an array of at most 256 route names");
+    auto rows = Json::array();
+    for (const auto& value : names) {
+        if (!value.is_string() || value.get_ref<const std::string&>().size() > 64)
+            throw std::invalid_argument("invalid route name in features_for");
+        const auto route = g::parse_route(value.get_ref<const std::string&>());
+        if (!route) throw std::invalid_argument("unknown route in features_for");
+        const auto inputs = g::relative_inputs(d, p, tokens, *route);
+        rows.push_back(inputs ? Json(*inputs) : Json(nullptr));
+    }
+    return rows;
+}
+
 Json analyze(const Json& row, const ra::Settings& settings, const std::optional<LabTiming>& lab) {
     if (row.contains("work")) {
         if (lab) throw std::invalid_argument("lab timing applies only to projections");
         fields(row, {"pci_id", "subsystem_id", "global_bytes", "cc", "sms", "driver", "work"});
         return analyze_work(device_of(row), row.at("work"));
     }
-    fields(row, {"pci_id", "subsystem_id", "global_bytes", "cc", "sms", "driver", "format",
-                 "epilogue", "n", "k", "tokens", "policy", "lanes", "prefill", "parent_rows",
-                 "workspace_bytes", "prototype", "compare", "finite_launch"});
+    fields(row, {"pci_id",
+                 "subsystem_id",
+                 "global_bytes",
+                 "cc",
+                 "sms",
+                 "driver",
+                 "format",
+                 "epilogue",
+                 "n",
+                 "k",
+                 "tokens",
+                 "policy",
+                 "lanes",
+                 "prefill",
+                 "parent_rows",
+                 "workspace_bytes",
+                 "prototype",
+                 "compare",
+                 "finite_launch",
+                 "relative",
+                 "shortlist_candidates",
+                 "features_for"});
     const auto d = device_of(row);
     auto query   = projection(row);
+    if (row.contains("relative") && !row.at("relative").is_boolean())
+        throw std::invalid_argument("relative must be a boolean");
+    if (row.contains("shortlist_candidates") && !row.at("shortlist_candidates").is_boolean())
+        throw std::invalid_argument("shortlist_candidates must be a boolean");
+    const bool relative = row.value("relative", false);
+    std::optional<ops::ScopedRoutePolicy> policy;
+    if (relative) policy.emplace(RoutePolicy::Relative);
     if (lab) {
         if (d.pci_device_id != static_cast<unsigned>(lab->pci_id) || d.facts.memory_share != 1 ||
             !d.chip_from_pci || row.contains("driver") || row.contains("global_bytes") ||
@@ -430,6 +475,31 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
              {"source", source_name(a.cost.source)},
              {"launch", settings.launch == ra::LaunchMode::Graph ? "graph" : "stream"}};
     if (!a.reason.empty()) out["reason"] = a.reason;
+    const auto& c = query.call;
+    const g::Problem problem{c.qtype, query.policy, c.n, c.k, c.epilogue};
+    if (relative) {
+        auto& routes = out["shortlist"] = Json::array();
+        auto& scores = out["relative_scores"] = Json::array();
+        if (a.execution) {
+            for (const auto& candidate :
+                 g::relative_candidates_query(d, problem, c.tokens, query.workspace_free,
+                                              query.lanes, query.prefill, query.parent_rows)) {
+                routes.push_back(g::route_name(candidate.route));
+                scores.push_back(candidate.score);
+            }
+        }
+        if (!routes.empty() && !class_l2_bytes(d)) out["relative_l2_imputed"] = true;
+    }
+    if (row.value("shortlist_candidates", false)) {
+        auto& menu = out["shortlist_candidates"] = Json::array();
+        for (const auto& route :
+             g::shortlist_candidates_query(d, problem, c.tokens, query.workspace_free, query.lanes,
+                                           query.prefill, query.parent_rows)) {
+            menu.push_back(g::route_name(route));
+        }
+    }
+    if (row.contains("features_for"))
+        out["relative_inputs"] = features(row.at("features_for"), d, problem, c.tokens);
     if (lab) {
         out["timing_source"]     = "lab";
         out["narrow_load_facts"] = lab->card.nr_bank > 0;

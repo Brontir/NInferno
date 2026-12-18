@@ -6,6 +6,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "models/qwen3_5/program/context.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scalar.h"
 #include "ninferno/ops/scatter.h"
@@ -31,6 +32,9 @@ ordinary_decode_body(OrdinaryBatchContext& state, std::int32_t batch_size,
         if (batch_size <= 0 || batch_size > static_cast<std::int32_t>(kMaximumConcurrency)) {
             throw std::logic_error(std::string(family) + " ordinary decode batch is out of range");
         }
+        // Match the decision inventory on both eager runs and CUDA graph capture.
+        // T columns in an ordinary decode are T independent sequences.
+        const ops::ScopedRoundLanes lanes(batch_size);
         ExecutionCore& core              = state.execution;
         const cudaStream_t s             = core.device.stream;
         qwen3_5::OrdinaryDecodeState& io = state.frame;

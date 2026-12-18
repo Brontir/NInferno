@@ -89,6 +89,11 @@ ninferno_add_test(ninferno_generic_routes_host_test LABELS host
   LIBRARIES ninferno_decisions)
 cmake_language(DEFER CALL ninferno_assert_host_only ninferno_generic_routes_host_test)
 
+ninferno_add_test(ninferno_shortlist_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_shortlist.cpp"
+  LIBRARIES ninferno_decisions)
+cmake_language(DEFER CALL ninferno_assert_host_only ninferno_shortlist_test)
+
 # The configuration choice: the speed model reproduces the stand measurements its constants were
 # fitted on (tests/fixtures/choice/speed_measured.json), and the rule picks, keeps the pins and
 # explains. CPU.
@@ -212,6 +217,33 @@ add_test(NAME ninferno_execution_tool_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_tool.py
           $<TARGET_FILE:ninferno_route_analyzer_host>)
 ninferno_label_tests(ninferno_execution_tool_test LABELS host)
+add_test(NAME ninferno_relative_selector_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_relative_selector.py
+          $<TARGET_FILE:ninferno_route_analyzer_host> ${NINFERNO_BUILD_ARCH})
+ninferno_label_tests(ninferno_relative_selector_test LABELS host)
+add_test(NAME ninferno_shortlist_prepare_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_prepare.py
+          --host $<TARGET_FILE:ninferno_route_analyzer_host> --arch ${NINFERNO_BUILD_ARCH})
+ninferno_label_tests(ninferno_shortlist_prepare_test LABELS host)
+add_test(NAME ninferno_shortlist_driver_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_driver.py
+          --host $<TARGET_FILE:ninferno_route_analyzer_host> --arch ${NINFERNO_BUILD_ARCH})
+ninferno_label_tests(ninferno_shortlist_driver_test LABELS host)
+add_test(NAME ninferno_shortlist_rank_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_shiprank.py)
+ninferno_label_tests(ninferno_shortlist_rank_test LABELS host)
+add_test(NAME ninferno_shortlist_qualify_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_qualify.py)
+ninferno_label_tests(ninferno_shortlist_qualify_test LABELS host)
+add_test(NAME ninferno_shortlist_measure_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_measure.py)
+ninferno_label_tests(ninferno_shortlist_measure_test LABELS host)
+add_test(NAME ninferno_shortlist_measure_identity_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/bench/shortlist/test_measure_identity.py)
+ninferno_label_tests(ninferno_shortlist_measure_identity_test LABELS host)
+add_test(NAME ninferno_route_race_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_route_race.py)
+ninferno_label_tests(ninferno_route_race_test LABELS host)
 add_test(NAME ninferno_execution_profile_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_execution_profile.py)
 ninferno_label_tests(ninferno_execution_profile_test LABELS host)
