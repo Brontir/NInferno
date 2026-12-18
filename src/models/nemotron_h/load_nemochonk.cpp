@@ -236,7 +236,6 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         router.shape[0] = router.padded_shape[0] = static_cast<std::int32_t>(lat);
         router.shape[1] = router.padded_shape[1] = static_cast<std::int32_t>(e);
         router.scales                            = nullptr;
-        router.layout                            = QuantLayout::RowSplit;
         s.moe.router                             = router;
         return s;
     };
