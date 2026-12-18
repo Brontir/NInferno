@@ -271,6 +271,9 @@ struct PoolSize {
     // prompt dearer, which the rule prices (pool_head_price's `prefill`). 0: not known (no prefill
     // term).
     std::uint32_t chunk = 0;
+    // An automatic context the plan cut below its floor (plan_ladder.h, kPlanContextFloor): longer
+    // prompts are refused with HTTP 400 there, which no speed prices.
+    bool below_floor = false;
 };
 
 // The loads the pool rule prices a pool at (#1389): a server of `concurrency` streams runs every

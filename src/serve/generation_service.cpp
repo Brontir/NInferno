@@ -6,6 +6,7 @@
 #include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
 #include "core/device_class.h"
+#include "runtime/engine/plan_ladder.h"
 #include "spec/gpu_identity.h"
 #include "spec/offload_price.h"
 #include "spec/pairs.h"
@@ -393,13 +394,15 @@ std::uint32_t pool_contexts(const ninferno::MemorySummary& memory) {
 product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
     const std::uint32_t contexts = whole_contexts(memory);
     if (contexts == 0) { return {}; }
-    return {.contexts = contexts,
-            .tokens   = memory.kv_capacity,
-            .context  = static_cast<std::uint32_t>(memory.max_context),
-            .survival = memory.plan.chosen.survival,
-            .chunk    = memory.plan.chosen.prefill_chunk != 0
-                            ? memory.plan.chosen.prefill_chunk
-                            : static_cast<std::uint32_t>(memory.prefill_chunk)};
+    return {.contexts    = contexts,
+            .tokens      = memory.kv_capacity,
+            .context     = static_cast<std::uint32_t>(memory.max_context),
+            .survival    = memory.plan.chosen.survival,
+            .chunk       = memory.plan.chosen.prefill_chunk != 0
+                               ? memory.plan.chosen.prefill_chunk
+                               : static_cast<std::uint32_t>(memory.prefill_chunk),
+            .below_floor = memory.max_context_automatic &&
+                           memory.max_context < ninferno::runtime::kPlanContextFloor};
 }
 
 // What the pool rule reads of a build (serve/auto_pool.h): from the served Engine's memory, or from
