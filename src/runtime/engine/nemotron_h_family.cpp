@@ -27,7 +27,6 @@ public:
 
 FamilyLoad load_nemotron_h(const EngineOptions& options, DeviceContext& device) {
     refuse_qwen_only_options(options, "Nemotron-H");
-    refuse_expert_offload(options, "Nemotron-H");
     // Before the weights load, as the dense family checks (validate_options repeats it after).
     if (options.speculative.backend != SpeculativeBackend::None &&
         options.speculative.backend != SpeculativeBackend::Mtp) {
@@ -48,7 +47,10 @@ FamilyLoad load_nemotron_h(const EngineOptions& options, DeviceContext& device) 
             models::nemotron_h::Model::load(options.artifact_path, device,
                                             options.activations == ActivationMode::Exact
                                                 ? models::nemotron_h::ActivationProfile::A16
-                                                : models::nemotron_h::ActivationProfile::Artifact);
+                                                : models::nemotron_h::ActivationProfile::Artifact,
+                                            {.mapped = options.expert_offload != ExpertOffload::Off,
+                                             .cache_mib = options.expert_cache_mib,
+                                             .cpu       = options.expert_cpu});
         if (options.speculative.backend == SpeculativeBackend::Mtp) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(

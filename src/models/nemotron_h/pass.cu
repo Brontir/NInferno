@@ -1,4 +1,5 @@
 #include "models/nemotron_h/pass.h"
+#include "models/nemotron_h/pass_nemochonk.h"
 
 #include "core/nvtx.h"
 #include "ninferno/ops/dense_fused.h"
@@ -78,6 +79,7 @@ std::size_t Pass::workspace_bytes(const Model& model, std::int32_t max_context, 
     op = std::max(op, ops::gemma4_attention_workspace_bytes(c.head_dim, c.query_heads, c.kv_heads,
                                                             envelope, 0));
     op = std::max(op, ops::sampling_workspace_capacity_bytes(c.vocab_size, 1, 1));
+    if (c.variant == Variant::NemoChonk) { bytes += nemochonk_workspace_bytes(model, tokens); }
     return bytes + op + (std::size_t(64) << 20);
 }
 
@@ -206,6 +208,9 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, co
     if (state.batch < 1 || t % state.batch != 0 || state.mamba == nullptr ||
         state.attention.size() != c_.count(Block::Attention)) {
         throw std::invalid_argument("nemotron_h forward: bindings do not match the layers or T");
+    }
+    if (c_.variant == Variant::NemoChonk) {
+        return forward_nemochonk(*this, model_, work, ids, pos, state, envelope, device_);
     }
     const auto& w = model_.weights();
     Tensor x      = work.alloc(DType::BF16, {c_.hidden_size, t});

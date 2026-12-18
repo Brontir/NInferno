@@ -1,5 +1,6 @@
 #include "models/common/loading.h"
 #include "models/nemotron_h/load_moe.h"
+#include "models/common/expert_cache.h"
 #include "models/nemotron_h/model.h"
 
 #include "artifact/reader.h"
@@ -74,9 +75,9 @@ struct LayerIds {
 } // namespace
 
 std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceContext& device,
-                                   ActivationProfile profile) {
+                                   ActivationProfile profile, const ExpertOffloadLoad& offload) {
     const artifact::Reader reader(path);
-    return build(reader, &device, profile);
+    return build(reader, &device, profile, offload);
 }
 
 std::unique_ptr<Model> Model::describe(const artifact::Directory& directory,
@@ -86,9 +87,16 @@ std::unique_ptr<Model> Model::describe(const artifact::Directory& directory,
 }
 
 std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContext* device,
-                                    ActivationProfile profile) {
+                                    ActivationProfile profile, const ExpertOffloadLoad& offload) {
     auto model     = std::unique_ptr<Model>(new Model());
     model->config_ = parse_config(loading::open_text_component(reader, "nemotron_h decoder"));
+    if (model->config_.variant == Variant::NemoChonk) {
+        build_nemochonk(*model, reader, device, profile, offload);
+        return model;
+    }
+    if (offload.mapped) {
+        throw std::invalid_argument("--expert-offload: NemotronH models are not offloaded yet");
+    }
     const auto& c  = model->config_;
     const auto h   = static_cast<std::uint64_t>(c.hidden_size);
     const auto v   = static_cast<std::uint64_t>(c.vocab_size);

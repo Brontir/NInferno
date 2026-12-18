@@ -85,6 +85,20 @@ public:
         add(name, shape, tensor_source(base_, tensor, shape), factory, {}, direct, {});
     }
 
+    // Tensors stacked by rows into one parameter (the GDP taps of q, k and v: [C, 4]).
+    void stacked_vector(const std::string& name, const std::vector<std::string>& tensors,
+                        const std::vector<Shape>& shapes, Shape shape) {
+        std::vector<SourcePtr> parts;
+        for (std::size_t i = 0; i < tensors.size(); ++i) {
+            parts.push_back(tensor_source(base_, tensors[i], shapes[i]));
+        }
+        auto factory = [name](const Checkpoint&, MatrixFormat) -> SourcePtr {
+            throw std::runtime_error(name + ": no encoded form");
+        };
+        add(name, shape, concat_source(std::move(parts), shape, name), factory, {}, QType::BF16,
+            {});
+    }
+
     std::size_t group(const std::vector<std::string>& names) {
         return model_.add_packing_group(names);
     }
@@ -135,9 +149,11 @@ void gdp(Builder& b, const OJson& c, const std::string& p, const std::string& s)
     b.matrix(p + "gdp/gate", x + "wo_gate.weight", {hd * dv, h}, {in}, s + ".attention.wo_gate");
     b.group({p + "gdp/query", p + "gdp/key", p + "gdp/value", p + "gdp/beta", p + "gdp/decay",
              p + "gdp/gate"});
-    b.vector(p + "gdp/query_conv", x + "q_conv1d.weight", {hd * dk, 4}, QType::FP32);
-    b.vector(p + "gdp/key_conv", x + "k_conv1d.weight", {nh * hd * dk, 4}, QType::FP32);
-    b.vector(p + "gdp/value_conv", x + "v_conv1d.weight", {nh * hd * dv, 4}, QType::FP32);
+    // The convolution over q, k and v as the packed projection lays them: one [C, 4] tensor.
+    b.stacked_vector(p + "gdp/conv_weight",
+                     {x + "q_conv1d.weight", x + "k_conv1d.weight", x + "v_conv1d.weight"},
+                     {{hd * dk, 4}, {nh * hd * dk, 4}, {nh * hd * dv, 4}},
+                     {hd * dk + nh * hd * dk + nh * hd * dv, 4});
     b.vector(p + "gdp/a_log", x + "decay.A_log", {hd}, QType::FP32);
     b.vector(p + "gdp/dt_bias", x + "decay.dt_bias", {hd}, QType::FP32);
     b.vector(p + "gdp/output_norm", x + "o_norm.weight", {hd * dv});
@@ -285,6 +301,19 @@ OJson nemochonk_text_config(const OJson& source) {
                                      {"head_dim", positive(dsa, "head_dim")},
                                      {"top_k", positive(dsa, "topk")},
                                      {"norm_eps", real(dsa, "norm_eps")}};
+    // The GDP layers' state images in the Mamba2 shape the plan reads (models/nemotron_h
+    // parse_nemochonk): heads x 128 x 128 and a convolution of q, k and v.
+    {
+        const auto heads = positive(g, "n_qk_heads");
+        const auto conv =
+            heads * positive(g, "qk_head_dim") * (1 + positive(g, "num_householder")) +
+            heads * positive(g, "num_householder") * positive(g, "v_head_dim");
+        c["mamba"] = OJson{{"num_heads", heads},
+                           {"head_dim", 128},
+                           {"state_size", 128},
+                           {"n_groups", (conv - heads * 128) / 256},
+                           {"conv_kernel", 4}};
+    }
     c["wide_residual"] =
         OJson{{"streams", 3}, {"max_forget", real(wr.at("retention"), "max_forget")}};
     return c;

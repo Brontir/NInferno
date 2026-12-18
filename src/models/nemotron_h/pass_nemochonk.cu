@@ -1,0 +1,456 @@
+// The NemoChonk forward (Mistral 5, #1608) of models/nemotron_h: the three-stream wide residual,
+// the GDP mixer on the GDN Ops, the NoPE MQA attention, the dense relu^2 FFN and the latent
+// shortcut MoE. The arithmetic is tools/convert's nano_ref.py's (the CPU oracle), block by block:
+//
+//   streams X [H, S, T] FP32, X_k = embedding at the start;
+//   read(r)(X)        = rmsnorm(sum_k sigmoid(r_k) X_k)          (each port's norm)
+//   write(w, g)(X, U) : X_k = (1 - f sigmoid(-g_k)) X_k + 2 sigmoid(w_k) U
+//   shortcut block    : routed = MoE(rmsnorm(read(s)(X)))  before the mixer writes;
+//                       X = write(mixer(read(X))); X = write(routed + shared(read(X)))
+//   head              = final_norm(sum_k sigmoid(readout_k) X_k)
+//
+// GDP: each token's `householder` delta steps are consecutive GDN steps (ML5 gdp.py
+// _expand_householder_updates): the decay on the first step only, q read on the last only; values
+// padded from 64 to the GDN Ops' 128 rows (a zero row of v keeps its state row zero).
+
+#include "models/nemotron_h/pass.h"
+#include "models/nemotron_h/pass_nemochonk.h"
+
+#include "ninferno/ops/embedding.h"
+#include "ninferno/ops/gated_delta_net.h"
+#include "ninferno/ops/linear.h"
+#include "ninferno/ops/linear_add.h"
+#include "ninferno/ops/mamba2.h"
+#include "ninferno/ops/moe.h"
+#include "ninferno/ops/rmsnorm.h"
+
+#include <cuda_bf16.h>
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace ninferno::models::nemotron_h {
+namespace {
+
+constexpr int kThreads = 256;
+
+__device__ __forceinline__ float sigmoidf_(float x) { return 1.0F / (1.0F + expf(-x)); }
+
+// One block a token: mix the streams with sigmoid(logit) weights, RMSNorm with `w`, BF16 out.
+__global__ void wide_read_norm_kernel(const float* __restrict__ x, int h, int s,
+                                      const float* __restrict__ logit,
+                                      const __nv_bfloat16* __restrict__ w, float eps,
+                                      __nv_bfloat16* __restrict__ out) {
+    const int t     = blockIdx.x;
+    const float* xt = x + static_cast<std::size_t>(t) * h * s;
+    __shared__ float red[kThreads / 32];
+    float f[4];
+    for (int k = 0; k < s; ++k) { f[k] = sigmoidf_(logit[k]); }
+    float sq = 0.0F;
+    for (int i = threadIdx.x; i < h; i += blockDim.x) {
+        float m = 0.0F;
+        for (int k = 0; k < s; ++k) { m += f[k] * xt[k * h + i]; }
+        sq += m * m;
+    }
+    for (int o = 16; o > 0; o >>= 1) { sq += __shfl_xor_sync(0xffffffffU, sq, o); }
+    if ((threadIdx.x & 31) == 0) { red[threadIdx.x >> 5] = sq; }
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        float v = threadIdx.x < blockDim.x / 32 ? red[threadIdx.x] : 0.0F;
+        for (int o = 16; o > 0; o >>= 1) { v += __shfl_xor_sync(0xffffffffU, v, o); }
+        if (threadIdx.x == 0) { red[0] = v; }
+    }
+    __syncthreads();
+    const float inv = rsqrtf(red[0] / h + eps);
+    for (int i = threadIdx.x; i < h; i += blockDim.x) {
+        float m = 0.0F;
+        for (int k = 0; k < s; ++k) { m += f[k] * xt[k * h + i]; }
+        out[static_cast<std::size_t>(t) * h + i] =
+            __float2bfloat16(m * inv * __bfloat162float(w[i]));
+    }
+}
+
+// X_k = (1 - f sigmoid(-g_k)) X_k + 2 sigmoid(w_k) U.
+__global__ void wide_write_kernel(float* __restrict__ x, int h, int s, int tokens,
+                                  const float* __restrict__ write,
+                                  const float* __restrict__ retention, float max_forget,
+                                  const __nv_bfloat16* __restrict__ u) {
+    const std::size_t n = static_cast<std::size_t>(h) * tokens;
+    for (std::size_t idx = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x; idx < n;
+         idx += std::size_t(gridDim.x) * blockDim.x) {
+        const std::size_t t = idx / h;
+        const int i         = static_cast<int>(idx % h);
+        const float ui      = __bfloat162float(u[idx]);
+        float* xt           = x + t * h * s;
+        for (int k = 0; k < s; ++k) {
+            const float g = 1.0F - max_forget * sigmoidf_(-retention[k]);
+            xt[k * h + i] = g * xt[k * h + i] + 2.0F * sigmoidf_(write[k]) * ui;
+        }
+    }
+}
+
+// The embedding into every stream (FP32).
+__global__ void wide_init_kernel(const __nv_bfloat16* __restrict__ e, int h, int s, int tokens,
+                                 float* __restrict__ x) {
+    const std::size_t n = static_cast<std::size_t>(h) * tokens;
+    for (std::size_t idx = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x; idx < n;
+         idx += std::size_t(gridDim.x) * blockDim.x) {
+        const std::size_t t = idx / h;
+        const int i         = static_cast<int>(idx % h);
+        const float v       = __bfloat162float(e[idx]);
+        for (int k = 0; k < s; ++k) { x[t * h * s + k * h + i] = v; }
+    }
+}
+
+// relu(c tanh(u / c))^2 in place (c 0: plain relu^2).
+__global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float clamp) {
+    for (std::size_t i = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x; i < n;
+         i += std::size_t(gridDim.x) * blockDim.x) {
+        float v = __bfloat162float(x[i]);
+        if (clamp > 0.0F) { v = clamp * tanhf(v / clamp); }
+        v    = fmaxf(v, 0.0F);
+        x[i] = __float2bfloat16(v * v);
+    }
+}
+
+// GDP -> GDN steps. Columns (t, j) of the expanded call are t * nh + j. q [128, H, T] (conv out
+// rows 0..), k [128, nh, H, T], v [dv, nh, H, T] (rows after q and k), beta [nh, H, T] logits and
+// decay [H, T] (rows of the projection after the conv channels); out q_e/k_e/v_e [128, H, T*nh]
+// BF16, g_e/beta_e [H, T*nh] FP32.
+__global__ void gdp_expand_kernel(const __nv_bfloat16* __restrict__ conv, std::int64_t conv_ld,
+                                  const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld,
+                                  int beta_row, int decay_row, int heads, int nh, int dv,
+                                  int tokens, const float* __restrict__ a_log,
+                                  const float* __restrict__ dt_bias, __nv_bfloat16* __restrict__ qe,
+                                  __nv_bfloat16* __restrict__ ke, __nv_bfloat16* __restrict__ ve,
+                                  float* __restrict__ ge, float* __restrict__ be) {
+    const int t            = blockIdx.x / heads;
+    const int hh           = blockIdx.x % heads;
+    const __nv_bfloat16* c = conv + static_cast<std::int64_t>(t) * conv_ld;
+    const int q_rows       = heads * 128;
+    const int k_rows       = heads * nh * 128;
+    for (int j = 0; j < nh; ++j) {
+        const std::int64_t col = static_cast<std::int64_t>(t) * nh + j;
+        for (int d = threadIdx.x; d < 128; d += blockDim.x) {
+            const std::int64_t o = (col * heads + hh) * 128 + d;
+            qe[o]                = j == nh - 1 ? c[hh * 128 + d] : __float2bfloat16(0.0F);
+            ke[o]                = c[q_rows + (hh * nh + j) * 128 + d];
+            ve[o] = d < dv ? c[q_rows + k_rows + (hh * nh + j) * dv + d] : __float2bfloat16(0.0F);
+        }
+        if (threadIdx.x == 0) {
+            const __nv_bfloat16* p = proj + static_cast<std::int64_t>(t) * proj_ld;
+            be[col * heads + hh]   = sigmoidf_(__bfloat162float(p[beta_row + hh * nh + j]));
+            float g                = 0.0F;
+            if (j == 0) {
+                const float a  = __bfloat162float(p[decay_row + hh]) + dt_bias[hh];
+                const float sp = a > 20.0F ? a : log1pf(expf(a));
+                g              = -expf(a_log[hh]) * sp;
+            }
+            ge[col * heads + hh] = g;
+        }
+    }
+}
+
+// The last step's output of each token, its first dv rows: out_e [128, H, T*nh] -> y [dv*H, T].
+__global__ void gdp_gather_kernel(const __nv_bfloat16* __restrict__ oe, int heads, int nh, int dv,
+                                  int tokens, __nv_bfloat16* __restrict__ y) {
+    const int t            = blockIdx.x / heads;
+    const int hh           = blockIdx.x % heads;
+    const std::int64_t col = static_cast<std::int64_t>(t) * nh + nh - 1;
+    for (int d = threadIdx.x; d < dv; d += blockDim.x) {
+        y[static_cast<std::int64_t>(t) * heads * dv + hh * dv + d] =
+            oe[(col * heads + hh) * 128 + d];
+    }
+}
+
+// One slot's recurrent state to / from a contiguous buffer (the slot read from the device).
+__global__ void state_copy_kernel(float* __restrict__ pool, std::int64_t slot_floats,
+                                  const int* __restrict__ slots, int row, float* __restrict__ tmp,
+                                  bool to_tmp) {
+    float* s = pool + static_cast<std::int64_t>(slots[row]) * slot_floats;
+    for (std::int64_t i = blockIdx.x * std::int64_t(blockDim.x) + threadIdx.x; i < slot_floats;
+         i += std::int64_t(gridDim.x) * blockDim.x) {
+        if (to_tmp) {
+            tmp[i] = s[i];
+        } else {
+            s[i] = tmp[i];
+        }
+    }
+}
+
+int grid_for(std::size_t n) {
+    return static_cast<int>(std::min<std::size_t>((n + kThreads - 1) / kThreads, 4096));
+}
+
+__nv_bfloat16* bf(const Tensor& t) { return static_cast<__nv_bfloat16*>(t.data); }
+
+const __nv_bfloat16* cbf(const Tensor& t) { return static_cast<const __nv_bfloat16*>(t.data); }
+
+const float* cf(const Tensor& t) { return static_cast<const float*>(t.data); }
+
+} // namespace
+
+void wide_read_norm(const Tensor& streams, const Tensor& logit, const Tensor& norm, float eps,
+                    Tensor& out, cudaStream_t s) {
+    const int h = static_cast<int>(out.ne[0]);
+    const int t = static_cast<int>(out.ne[1]);
+    wide_read_norm_kernel<<<t, kThreads, 0, s>>>(cf(streams), h, static_cast<int>(streams.ne[1]),
+                                                 cf(logit), cbf(norm), eps, bf(out));
+}
+
+void wide_write(Tensor& streams, const WidePort& port, float max_forget, const Tensor& u,
+                cudaStream_t s) {
+    const int h = static_cast<int>(u.ne[0]);
+    const int t = static_cast<int>(u.ne[1]);
+    wide_write_kernel<<<grid_for(std::size_t(h) * t), kThreads, 0, s>>>(
+        static_cast<float*>(streams.data), h, static_cast<int>(streams.ne[1]), t, cf(port.write),
+        cf(port.retention), max_forget, cbf(u));
+}
+
+void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
+    const int h = static_cast<int>(embedded.ne[0]);
+    const int t = static_cast<int>(embedded.ne[1]);
+    wide_init_kernel<<<grid_for(std::size_t(h) * t), kThreads, 0, s>>>(
+        cbf(embedded), h, static_cast<int>(streams.ne[1]), t, static_cast<float*>(streams.data));
+}
+
+void relu2_inplace(Tensor& x, float clamp, cudaStream_t s) {
+    const std::size_t n = static_cast<std::size_t>(x.numel());
+    relu2_kernel<<<grid_for(n), kThreads, 0, s>>>(bf(x), n, clamp);
+}
+
+std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
+    const auto& c        = model.config();
+    const std::int64_t t = tokens;
+    const auto& g        = c.gdp;
+    const std::int64_t h = c.hidden_size;
+    std::size_t bytes    = 0;
+    const auto add       = [&](std::int64_t elements, int size) {
+        bytes += static_cast<std::size_t>(elements) * size + 256;
+    };
+    add(h * c.wide.streams * t, 4);                  // streams
+    add(h * t, 2);                                   // normed input
+    add(h * t, 2);                                   // U
+    add(h * t, 2);                                   // routed U
+    add(std::int64_t(g.in_rows()) * t, 2);           // packed GDP projection
+    add(std::int64_t(g.conv_channels()) * t, 2);     // conv out
+    add(3LL * 128 * g.heads * g.householder * t, 2); // q_e, k_e, v_e
+    add(128LL * g.heads * g.householder * t, 2);     // out_e
+    add(2LL * g.heads * g.householder * t, 4);       // g_e, beta_e
+    add(std::int64_t(g.gate_rows()) * 2 * t, 2);     // y, gated
+    add(128LL * 128 * g.heads, 4);                   // one slot's state
+    add(std::max<std::int64_t>(c.mlp_inter, c.moe.shared_inter) * t, 2);
+    add(std::int64_t(c.moe.latent) * 3 * t, 2); // latent in / out / router logits
+    std::size_t op = ops::gated_delta_net_workspace_capacity_bytes(
+        g.heads, g.heads, 1, std::max<std::int32_t>(g.householder * tokens, 1));
+    for (const auto& layer : model.weights().layers) {
+        if (layer.shortcut) {
+            op = std::max(op, ops::moe_workspace_bytes(layer.shortcut->moe, c.moe.op, 1, tokens));
+            op =
+                std::max(op, ops::linear_workspace_capacity_bytes(layer.shortcut->gate, 1, tokens));
+            op = std::max(
+                op, ops::linear_workspace_capacity_bytes(layer.shortcut->shared_up, 1, tokens));
+        }
+        if (layer.gdp) {
+            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.gdp->in_proj, 1, tokens));
+        }
+        if (layer.mlp) {
+            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.mlp->up, 1, tokens));
+        }
+    }
+    return bytes + op;
+}
+
+// The GDP mixer: U [H, T] from the normed input.
+void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Tensor& input,
+               const Bindings& state, Tensor& u, DeviceContext& device) {
+    const cudaStream_t s  = device.stream;
+    const auto& m         = *layer.gdp;
+    const auto& g         = c.gdp;
+    const std::int32_t t  = static_cast<std::int32_t>(input.ne[1]);
+    const std::int32_t C  = g.conv_channels();
+    const std::int32_t nh = g.householder;
+    const std::int32_t H  = g.heads;
+    auto scope            = work.scope();
+    Tensor proj           = work.alloc(DType::BF16, {g.in_rows(), t});
+    {
+        auto ps = work.scope();
+        ops::linear(input, m.in_proj.weight, proj, m.in_proj.policy, work, s);
+    }
+    if (state.records != nullptr) {
+        throw std::invalid_argument(
+            "nemochonk: speculative verify of the GDP layers is not built yet");
+    }
+    const LinearAttentionStateLayerView pool = state.mamba->layer_view(layer.index);
+    Tensor conv_states                       = pool.conv;
+    Tensor conv_out                          = work.alloc(DType::BF16, {C, t});
+    const Tensor xqkv                        = proj.slice(0, 0, C);
+    const Tensor no_bias;
+    ops::mamba2_conv(xqkv, m.conv_weight, no_bias, conv_states, state.slots, state.batch, conv_out,
+                     s);
+    const std::int32_t steps = t * nh;
+    Tensor qe                = work.alloc(DType::BF16, {128, H, steps});
+    Tensor ke                = work.alloc(DType::BF16, {128, H, steps});
+    Tensor ve                = work.alloc(DType::BF16, {128, H, steps});
+    Tensor oe                = work.alloc(DType::BF16, {128, H, steps});
+    Tensor ge                = work.alloc(DType::FP32, {H, steps});
+    Tensor be                = work.alloc(DType::FP32, {H, steps});
+    gdp_expand_kernel<<<t * H, 128, 0, s>>>(
+        cbf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh, g.value_dim, t,
+        cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
+        static_cast<float*>(be.data));
+    const float scale              = 1.0F / std::sqrt(128.0F);
+    Tensor recurrent               = pool.recurrent;
+    const std::int64_t slot_floats = 128LL * 128 * H;
+    const std::int32_t rows        = state.batch;
+    const std::int32_t row_tokens  = t / rows;
+    const DeviceExecutionView exec = device.execution_view();
+    // Each row's state: copied from its slot (the slot index lives on the device), its
+    // row_tokens * nh GDN steps run in place on the copy, written back to the slot.
+    const std::int32_t n = row_tokens * nh;
+    for (std::int32_t r = 0; r < rows; ++r) {
+        auto rs    = work.scope();
+        Tensor tmp = work.alloc(DType::FP32, {128, 128, H});
+        state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
+            static_cast<float*>(recurrent.data), slot_floats,
+            static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), true);
+        WorkspaceArena ws(work.alloc_bytes(
+            std::max<std::size_t>(ops::gated_delta_net_workspace_capacity_bytes(H, H, n, n), 256)));
+        const Tensor q = qe.slice(2, r * n, n), k = ke.slice(2, r * n, n),
+                     v = ve.slice(2, r * n, n), gg = ge.slice(1, r * n, n),
+                     bb = be.slice(1, r * n, n);
+        Tensor o        = oe.slice(2, r * n, n);
+        ops::gated_delta_net(q, k, v, gg, bb, scale, true, ws, tmp, o, exec);
+        state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
+            static_cast<float*>(recurrent.data), slot_floats,
+            static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), false);
+    }
+    Tensor y = work.alloc(DType::BF16, {g.gate_rows(), t});
+    gdp_gather_kernel<<<t * H, 64, 0, s>>>(cbf(oe), H, nh, g.value_dim, t, bf(y));
+    const Tensor z = proj.slice(0, C + g.beta_rows() + H, g.gate_rows());
+    Tensor gated   = work.alloc(DType::BF16, {g.gate_rows(), t});
+    ops::mamba2_gated_norm(y, z, m.output_norm, g.value_dim, c.rms_norm_eps, gated, s);
+    auto os = work.scope();
+    ops::linear(gated, m.out_proj.weight, u, m.out_proj.policy, work, s);
+}
+
+// The routed latent MoE and the shared expert of a shortcut block into U: routed reads `routed_in`
+// (the norm of the shortcut read, taken before the mixer wrote), shared reads `shared_in`.
+void shortcut_moe(DeviceArena& work, const Config& c, const ShortcutMoe& m, const Tensor& routed_in,
+                  const Tensor& shared_in, Tensor& u, cudaStream_t s, bool pdl) {
+    const std::int32_t t   = static_cast<std::int32_t>(routed_in.ne[1]);
+    const std::int32_t lat = c.moe.latent;
+    const std::int32_t e   = c.moe.experts;
+    auto scope             = work.scope();
+    // The router logits in the first E rows of a latent-wide column (the identity router reads
+    // them).
+    Tensor router_in = work.alloc(DType::BF16, {lat, t});
+    cudaMemsetAsync(router_in.data, 0, static_cast<std::size_t>(lat) * t * 2, s);
+    Tensor logits = work.alloc(DType::BF16, {e, t});
+    {
+        auto ls = work.scope();
+        ops::linear(routed_in, m.gate.weight, logits, m.gate.policy, work, s);
+    }
+    cudaMemcpy2DAsync(router_in.data, static_cast<std::size_t>(lat) * 2, logits.data,
+                      static_cast<std::size_t>(e) * 2, static_cast<std::size_t>(e) * 2, t,
+                      cudaMemcpyDeviceToDevice, s);
+    Tensor latent = work.alloc(DType::BF16, {lat, t});
+    {
+        auto ls = work.scope();
+        ops::linear(routed_in, m.latent_down.weight, latent, m.latent_down.policy, work, s);
+    }
+    Tensor routed = work.alloc(DType::BF16, {lat, t});
+    {
+        auto ms = work.scope();
+        WorkspaceArena scratch(work.alloc_bytes(
+            std::max<std::size_t>(ops::moe_workspace_bytes(m.moe, c.moe.op, t, t), 256)));
+        ops::MoeConfig op = c.moe.op;
+        op.pdl            = pdl;
+        ops::moe(latent, m.moe, op, ops::MoeEpilogue::Store, routed, scratch, s, &router_in);
+    }
+    Tensor routed_n = work.alloc(DType::BF16, {lat, t});
+    ops::rmsnorm(routed, m.latent_norm, c.rms_norm_eps, false, routed_n, s);
+    {
+        auto ls = work.scope();
+        ops::linear(routed_n, m.latent_up.weight, u, m.latent_up.policy, work, s);
+    }
+    Tensor mid = work.alloc(DType::BF16, {c.moe.shared_inter, t});
+    {
+        auto ls = work.scope();
+        ops::linear(shared_in, m.shared_up.weight, mid, m.shared_up.policy, work, s);
+    }
+    relu2_inplace(mid, c.moe.op.relu2_clamp, s);
+    auto ls = work.scope();
+    ops::linear_add(mid, m.shared_down.weight, u, m.shared_down.policy, work, s);
+}
+
+Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work, const Tensor& ids,
+                         const Tensor& pos, const Bindings& state,
+                         ops::Gemma4AttentionEnvelope envelope, DeviceContext& device) {
+    const auto& c        = model.config();
+    const auto& w        = model.weights();
+    const cudaStream_t s = device.stream;
+    const std::int32_t t = static_cast<std::int32_t>(ids.ne[0]);
+    const std::int32_t h = c.hidden_size;
+    Tensor streams       = work.alloc(DType::FP32, {h, c.wide.streams, t});
+    {
+        auto es    = work.scope();
+        Tensor emb = work.alloc(DType::BF16, {h, t});
+        ops::embedding(ids, w.token_embedding, emb, s);
+        wide_init(emb, streams, s);
+    }
+    Tensor in = work.alloc(DType::BF16, {h, t});
+    Tensor u  = work.alloc(DType::BF16, {h, t});
+    for (std::int32_t i = 0; i < c.layers; ++i) {
+        const auto& layer = w.layers[i];
+        if (layer.kind == Block::Moe) { continue; }
+        auto scope = work.scope();
+        try {
+            if (layer.kind == Block::Mlp) {
+                wide_read_norm(streams, layer.ffn_port.read, layer.ffn_norm, c.rms_norm_eps, in, s);
+                Tensor mid = work.alloc(DType::BF16, {c.mlp_inter, t});
+                {
+                    auto ls = work.scope();
+                    ops::linear(in, layer.mlp->up.weight, mid, layer.mlp->up.policy, work, s);
+                }
+                relu2_inplace(mid, c.moe.op.relu2_clamp, s);
+                {
+                    auto ls = work.scope();
+                    ops::linear(mid, layer.mlp->down.weight, u, layer.mlp->down.policy, work, s);
+                }
+                wide_write(streams, layer.ffn_port, c.wide.max_forget, u, s);
+                continue;
+            }
+            Tensor routed_in;
+            if (layer.shortcut) {
+                routed_in = work.alloc(DType::BF16, {h, t});
+                wide_read_norm(streams, layer.shortcut->read, layer.shortcut->norm, c.rms_norm_eps,
+                               routed_in, s);
+            }
+            wide_read_norm(streams, layer.mixer_port.read, layer.norm, c.rms_norm_eps, in, s);
+            if (layer.kind == Block::Gdp) {
+                gdp_block(work, c, layer, in, state, u, device);
+            } else {
+                cudaMemsetAsync(u.data, 0, static_cast<std::size_t>(h) * t * 2, s);
+                attention_block(work, c, *layer.attention, in, pos, state.attention[layer.index],
+                                state.batch, envelope, u, s);
+            }
+            wide_write(streams, layer.mixer_port, c.wide.max_forget, u, s);
+            if (layer.shortcut) {
+                wide_read_norm(streams, layer.ffn_port.read, layer.ffn_norm, c.rms_norm_eps, in, s);
+                shortcut_moe(work, c, *layer.shortcut, routed_in, in, u, s,
+                             state.records == nullptr);
+                wide_write(streams, layer.ffn_port, c.wide.max_forget, u, s);
+            }
+        } catch (const std::exception& error) {
+            throw std::runtime_error("text/layers/" + std::to_string(i) +
+                                     " T=" + std::to_string(t) + ": " + error.what());
+        }
+    }
+    (void)pass;
+    wide_read_norm(streams, w.readout, w.final_norm, c.rms_norm_eps, in, s);
+    return in;
+}
+
+} // namespace ninferno::models::nemotron_h

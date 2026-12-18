@@ -602,18 +602,19 @@ void NemotronExecution::mtp_bridge_and_propose(program::PrefillContext& state,
 StateShape state_shape(const Config& config, std::int32_t public_tokens) {
     const auto& g = config.mamba.geometry;
     return StateShape{
-        .family           = StateFamily::NemotronH,
-        .full_layers      = config.count(Block::Attention),
-        .kv_heads         = config.kv_heads,
-        .head_dim         = config.head_dim,
-        .recurrent_layers = config.count(Block::Mamba),
-        .value_heads      = g.heads,
-        .value_dim        = g.head_dim,
-        .key_heads        = g.groups,
-        .key_dim          = g.state,
-        .hidden           = config.hidden_size,
-        .output_rows      = config.vocab_size,
-        .public_tokens    = public_tokens,
+        .family      = StateFamily::NemotronH,
+        .full_layers = config.count(Block::Attention),
+        .kv_heads    = config.kv_heads,
+        .head_dim    = config.head_dim,
+        .recurrent_layers =
+            config.count(config.variant == Variant::NemoChonk ? Block::Gdp : Block::Mamba),
+        .value_heads   = g.heads,
+        .value_dim     = g.head_dim,
+        .key_heads     = g.groups,
+        .key_dim       = g.state,
+        .hidden        = config.hidden_size,
+        .output_rows   = config.vocab_size,
+        .public_tokens = public_tokens,
     };
 }
 

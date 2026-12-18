@@ -70,8 +70,10 @@ target_link_libraries(ninferno_model_runtime PUBLIC ninferno_dense)
 add_library(ninferno_nemotron_h STATIC
   nemotron_h/config.cpp
   nemotron_h/load.cpp
+  nemotron_h/load_nemochonk.cpp
   nemotron_h/load_mtp.cpp
-  nemotron_h/pass.cu)
+  nemotron_h/pass.cu
+  nemotron_h/pass_nemochonk.cu)
 ninferno_internal_includes(ninferno_nemotron_h)
 ninferno_cuda_lineinfo(ninferno_nemotron_h)
 target_link_libraries(ninferno_nemotron_h PUBLIC ninferno_artifact ninferno::ops ninferno::core

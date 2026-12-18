@@ -752,7 +752,7 @@ described_model(const std::shared_ptr<const artifact::Directory>& directory, Pro
 PlanWorkspaceAnswer decoder_workspace(const PlanModelFacts& m, const EngineOptions& options,
                                       const detail::SequencePlanImpl* plan) {
     if (!hf_decoder_family(m.model_type)) { return {}; }
-    const bool dense = m.model_type != "nemotron_h";
+    const bool dense = m.model_type != "nemotron_h" && m.model_type != "nemochonk";
     if (!m.artifact_directory) {
         return {std::nullopt,
                 "the start's weights are a converted artifact's bindings, not in these facts"};

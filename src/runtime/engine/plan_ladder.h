@@ -88,8 +88,8 @@ inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
 // chunk has been checked yet. Nemotron-H and Inkling 2 report their experts since #1483 (4096 by
 // the shares), and the dense loader's MoE (moe_decoder: Qwen3-MoE 128 x 8 would take 2048;
 // gpt-oss saturates at 1024 anyway).
-inline constexpr std::array<std::string_view, 3> kPlanUnwidenedFamilies{
-    "nemotron_h", "inkling2_text", "moe_decoder"};
+inline constexpr std::array<std::string_view, 4> kPlanUnwidenedFamilies{
+    "nemotron_h", "nemochonk", "inkling2_text", "moe_decoder"};
 
 // Whether a family's MoE takes the widest automatic chunk: every family but
 // kPlanUnwidenedFamilies.
