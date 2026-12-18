@@ -2814,8 +2814,8 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     // 15,680 tokens for the 8 lanes): the start is not left on the family's defaults, which hold
     // nothing; the choice takes the candidate holding the most context per stream up to the asked
     // one, the better worth among equals: of the eligible ones first, then of any storages beside
-    // a drafter the choice may take, then of any. Below the asked context the plan's survival rung
-    // warns as before.
+    // a drafter the choice may take, then (a profile that drafts nothing) of any. Below the asked
+    // context the plan's survival rung warns as before.
     const std::uint32_t asked = task.contexts.empty() ? 0 : task.contexts.back();
     bool beyond_defaults      = false;
     // The context each stream is served: its own up to the asked one, else its survival rung's.
@@ -2844,7 +2844,11 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         };
         chosen = most(eligible);
         if (!chosen) { chosen = most(drafter_taken); }
-        if (!chosen) {
+        // Any storages at all only where the profile drafts nothing: a drafting profile whose
+        // drafters hold nothing keeps its defaults (no choice), and the start fits its drafter as
+        // before; plain decode picked here served RTX 5070 Ti Qwen3.8-27B UD-IQ4_XS at 57 / 199 /
+        // 279 tok/s (C1 / C4 / C8) where mtp:5 on its survival rung ran 113 / 322 / 463.
+        if (!chosen && default_drafter == 0) {
             chosen = most([](const Scored&) { return true; });
         }
         if (chosen) {
