@@ -66,6 +66,10 @@ def tokenizer_json(tekken):
     for i in range(len(specials), nspecial):
         added.append({"id": i, "content": f"<SPECIAL_{i}>", "single_word": False, "lstrip": False,
                       "rstrip": False, "normalized": False, "special": True})
+    # The specials in the vocabulary too, at their own ids, so it is dense 0..N-1 (as Transformers
+    # writes a tokenizer.json; ninferno's tokenizer numbers a vocabulary by its ids).
+    special_vocab = {a["content"]: a["id"] for a in added}
+    vocab = {**special_vocab, **vocab}
     return {
         "version": "1.0",
         "truncation": None,
