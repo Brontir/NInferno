@@ -1001,8 +1001,27 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
     if (with_drafter == 0 || with_drafter >= concurrency) { return out; }
     const PoolSize plain = plain_pool();
     out.plain            = plain.contexts;
-    if (out.plain <= with_drafter) { return out; }
+    // No more whole contexts beside plain decode: the drafter stays, unless plain decode's pool
+    // serves more of the streams by the requests its tokens hold (pool_slots), as the price below
+    // weighs them. Whole contexts alone call every pool of a card near its line one context,
+    // whatever its tokens (#1597: RTX 2080 SUPER, gemma-4-12b Q4_K_M at --max-concurrency 8: mtp:5
+    // on a 1,024-token survival rung, plain decode 32,768 tokens, both "1 context": 145 tok/s at
+    // C1, C4 and C8 alike against plain decode's 300 at C8).
+    const bool plain_serves_more =
+        drafted_pool &&
+        std::min(concurrency, pool_slots(plain)) > std::min(concurrency, pool_slots(*drafted_pool));
+    if (out.plain <= with_drafter && !plain_serves_more) { return out; }
     out.keep = PoolKeep::Plain;
+    // A drafter that cut an automatic context below the plan's floor where plain decode holds it
+    // refuses the prompts plain decode serves: plain decode, whatever the speed (#1597: RTX 2080
+    // SUPER, gemma-4-12b Q4_K_M at --max-concurrency 8, mtp:5 on 1,024 tokens priced to pay over
+    // plain decode's 11,072 at the mix, measured 145 tok/s at C8 against plain decode's 300).
+    if (drafted_pool && drafted_pool->below_floor && !plain.below_floor && plain.tokens != 0) {
+        out.weighed = "the drafter's " + std::to_string(drafted_pool->context) +
+                      " tokens a request, below the plan's context floor, plain decode's " +
+                      std::to_string(plain.context);
+        return out;
+    }
     // The head is the model's MTP standing in for a separate drafter (served_head_fallback): its
     // pool priced against plain decode's over the mix (pool_head_price).
     const spec::Profile& priced = head_priced_profile(subject);

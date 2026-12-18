@@ -6,6 +6,7 @@
 #include "product/plan/plan_facts.h"
 #include "product/speculative_options.h"
 #include "core/device_class.h"
+#include "runtime/engine/plan_ladder.h"
 #include "spec/gpu_identity.h"
 #include "spec/offload_price.h"
 #include "spec/pairs.h"
@@ -368,29 +369,40 @@ std::string auto_then_plain_refusal(const std::string& refused, const std::strin
            ") does not fit on this device, and plain decode does not fit either: " + plain;
 }
 
-// The full contexts an automatic KV pool holds (0 when the pool is explicit or the context
-// automatic: the pool was then sized to the context, not the other way round).
-std::uint32_t pool_contexts(const ninferno::MemorySummary& memory) {
-    if (memory.kv_capacity_mode != ninferno::KvCapacityMode::Automatic ||
-        memory.max_context_automatic || memory.max_context == 0) {
+// The full contexts of an automatic KV pool's tokens (0 when the pool is explicit).
+std::uint32_t whole_contexts(const ninferno::MemorySummary& memory) {
+    if (memory.kv_capacity_mode != ninferno::KvCapacityMode::Automatic || memory.max_context == 0) {
         return 0;
     }
-    return memory.kv_capacity / memory.max_context;
+    return static_cast<std::uint32_t>(memory.kv_capacity / memory.max_context);
+}
+
+// The full contexts the pool rule weighs a drafter's pool by (0 where it does not apply): an
+// automatic KV pool's, at an asked context or an automatic one on a survival rung. An automatic
+// context elsewhere was sized with the pool, not the other way round; on a survival rung it fell
+// below the plan's floor beside the drafter, and the rule weighs that pool against plain decode's
+// trial (#1597: RTX 2080 SUPER, gemma-4-12b Q4_K_M at --max-concurrency 8, mtp:5 served on rung
+// 194, 1,024 tokens x 1 context, refusing longer prompts: 145 tok/s at C1, C4 and C8 alike).
+std::uint32_t pool_contexts(const ninferno::MemorySummary& memory) {
+    if (memory.max_context_automatic && !memory.plan.chosen.survival) { return 0; }
+    return whole_contexts(memory);
 }
 
 // The pool as the pool rule reads it: its full contexts, its KV tokens, the asked context and the
 // prefill chunk of its plan's rung (the Program's where no plan says it: a plan read before its
-// build, pool_fit(PlanSummary), has no Program yet) (none where pool_contexts has none).
+// build, pool_fit(PlanSummary), has no Program yet) (none where the pool is explicit).
 product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
-    const std::uint32_t contexts = pool_contexts(memory);
+    const std::uint32_t contexts = whole_contexts(memory);
     if (contexts == 0) { return {}; }
-    return {.contexts = contexts,
-            .tokens   = memory.kv_capacity,
-            .context  = static_cast<std::uint32_t>(memory.max_context),
-            .survival = memory.plan.chosen.survival,
-            .chunk    = memory.plan.chosen.prefill_chunk != 0
-                            ? memory.plan.chosen.prefill_chunk
-                            : static_cast<std::uint32_t>(memory.prefill_chunk)};
+    return {.contexts    = contexts,
+            .tokens      = memory.kv_capacity,
+            .context     = static_cast<std::uint32_t>(memory.max_context),
+            .survival    = memory.plan.chosen.survival,
+            .chunk       = memory.plan.chosen.prefill_chunk != 0
+                               ? memory.plan.chosen.prefill_chunk
+                               : static_cast<std::uint32_t>(memory.prefill_chunk),
+            .below_floor = memory.max_context_automatic &&
+                           memory.max_context < ninferno::runtime::kPlanContextFloor};
 }
 
 // What the pool rule reads of a build (serve/auto_pool.h): from the served Engine's memory, or from

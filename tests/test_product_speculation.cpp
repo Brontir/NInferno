@@ -752,6 +752,66 @@ int main() {
                                           by_mtp.head_price == by_head.head_price,
                                       "a running MTP's pool is not priced as the head's");
                 }
+                // A card near its line: both pools are one context, the drafter's of 1,024 tokens
+                // (a survival rung) and plain decode's of 32,768 (#1597, RTX 5070 Ti gemma-4-26B
+                // at 8 streams). Compared by the chats their tokens hold, plain decode's 8 against
+                // the drafter's 1, the drafter is priced and gives way; the same two pools of
+                // whole contexts' tokens alike keep it.
+                {
+                    const auto weigh = [&](std::uint64_t drafter_tokens) {
+                        return pr::pool_rule(
+                            subject_of(p), false, 1, 8,
+                            [&] {
+                                return pr::PoolSize{
+                                    .contexts = 1, .tokens = 32768, .context = 32768};
+                            },
+                            [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                                return std::nullopt;
+                            },
+                            sp::Mode::Mtp, &*as_head,
+                            pr::PoolSize{.contexts = 1,
+                                         .tokens   = drafter_tokens,
+                                         .context  = static_cast<std::uint32_t>(drafter_tokens)});
+                    };
+                    const auto starved = weigh(1024);
+                    const auto even    = weigh(32768);
+                    failures += check(starved.keep == pr::PoolKeep::Plain &&
+                                          starved.weighed.find("1 contexts") != std::string::npos,
+                                      "a one-context drafter pool of 1,024 tokens kept beside "
+                                      "plain decode's 32,768");
+                    failures += check(even.keep == pr::PoolKeep::Drafter,
+                                      "a drafter pool holding as many chats as plain decode's "
+                                      "gave way");
+                    // Below the plan's context floor at an automatic context, beside plain
+                    // decode's 11,072 tokens: plain decode, priced or not (RTX 2080 SUPER,
+                    // gemma-4-12b Q4_K_M at 8 streams).
+                    const auto floor_rule = [&](bool drafter_below, bool plain_below) {
+                        pr::PoolSize drafter{.contexts = 1, .tokens = 1024, .context = 1024};
+                        drafter.below_floor = drafter_below;
+                        return pr::pool_rule(
+                            subject_of(p), false, 1, 8,
+                            [&] {
+                                pr::PoolSize plain{
+                                    .contexts = 1, .tokens = 11072, .context = 11072};
+                                plain.below_floor = plain_below;
+                                return plain;
+                            },
+                            [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                                return std::nullopt;
+                            },
+                            sp::Mode::Mtp, &*as_head, drafter);
+                    };
+                    const auto cut  = floor_rule(true, false);
+                    const auto both = floor_rule(true, true);
+                    failures += check(cut.keep == pr::PoolKeep::Plain && !cut.head_price &&
+                                          cut.weighed.find("below the plan's context floor") !=
+                                              std::string::npos,
+                                      "a drafter below the context floor kept beside plain "
+                                      "decode's floor: " +
+                                          cut.weighed);
+                    failures += check(both.weighed.find("context floor") == std::string::npos,
+                                      "the floor decided where plain decode is below it too");
+                }
             } else {
                 failures += check(false, "no head to price the running MTP's pool as");
             }
