@@ -16,6 +16,7 @@
 #include "product/logging/pretty_format.h"
 #include "product/logging/startup_log.h"
 #include "product/numeric_options.h"
+#include "product/plan/plan_facts.h"
 
 #include <cstdlib>
 #include <nlohmann/json.hpp>
@@ -345,6 +346,10 @@ int run(const Options& options, const std::shared_ptr<spdlog::logger>& logger,
     if (options.expert_cache_mib) {
         engine_options.expert_offload   = ninferno::ExpertOffload::Fixed;
         engine_options.expert_cache_mib = *options.expert_cache_mib;
+        // As the server places them (serve/generation_service.cpp): the routed layers the host
+        // cannot pin stay in the file (#1574).
+        engine_options.expert_file_layers =
+            ninferno::product::plan_expert_file_layers(engine_options);
     }
     ninferno::Engine engine(std::move(engine_options));
     const ninferno::LoadSummary load = engine.load_summary();
