@@ -612,7 +612,12 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
     const double weight_tiles =
         std::min(resident, std::ceil(nt * std::max(1.0, std::ceil(k / 256.0)) / launch.units));
     const double l2_ns     = resident * (4096.0 * bits + j * 288.0) / (c.l2bpc * resident * clk);
-    const double load      = std::max(4096.0 * bits * weight_tiles / bus, l2_ns) + c.dramlat / clk;
+    // A unit's tile load is either latency-bound (one DRAM trip) or bandwidth-bound (its share of
+    // the bus, or the L2), not the sum: the resident CTAs keep the next tiles' loads in flight, so
+    // with the bus full a trip's latency hides behind the other CTAs' bytes (Little's law, #1537:
+    // the sum priced the 262144 x 3840 q4k head at T 9-16 1.13x (GA106) and 1.32x (GB203) its
+    // measured time and lost it to rmma).
+    const double load = std::max({4096.0 * bits * weight_tiles / bus, l2_ns, c.dramlat / clk});
     // A tile's load and its MMAs overlap in part across the CTA's eight warps: a unit costs
     // hypot(issue, load), the composition the vector kernels and the rmma rounds use (02.12). The
     // form is a selection by measurement among the three compositions, not derived: the sum
