@@ -212,15 +212,6 @@ struct MoeWeights {
     unsigned* fetch_state            = nullptr;
 };
 
-/// Expert offload: the experts `ids` routes (device, `assignments` entries in [0, E)) that the
-/// layer's device cache misses are copied into it (admitted by its clock), nothing computed: a
-/// prefetch of a predicted routing, on its own stream beside another layer's call (whose call
-/// tables, staging and plan it never touches). `ctas` copy CTAs (0: a quarter of the SMs, at
-/// least 16: the link's rate beside the other stream's work). False, nothing launched, where
-/// the layer has no device cache or its banks stay in the file.
-bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int* ids,
-                  int assignments, int ctas, cudaStream_t stream);
-
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,
 /// high, scale}, 0 for a plane the bank lacks; rows / experts rows at the bank's row bytes per
 /// plane. The bank's planes start at qdata, qhigh and scales, expert e's rows of a plane at e times
@@ -266,6 +257,15 @@ struct MoeConfig {
  */
 [[nodiscard]] std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
+
+/// Expert offload: the experts `ids` routes (device, `assignments` entries in [0, E)) that the
+/// layer's device cache misses are copied into it (admitted by its clock), nothing computed: a
+/// prefetch of a predicted routing, on its own stream beside another layer's call (whose call
+/// tables, staging and plan it never touches). `ctas` copy CTAs (0: a quarter of the SMs, at
+/// least 16: the link's rate beside the other stream's work). False, nothing launched, where
+/// the layer has no device cache or its banks stay in the file.
+bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int* ids,
+                  int assignments, int ctas, cudaStream_t stream);
 
 /**
  * Op: moe
