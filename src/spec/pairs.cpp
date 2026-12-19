@@ -393,12 +393,11 @@ void price_joint(Profile& p, const RoundFacts& facts, const Profile& tune,
                             rest = std::max(0.0, row - slope) * double(vr - kPricedVerifyRows);
                         }
                         std::fprintf(stderr,
-                                     "lab round | %s C%d rows %d | R1 %.2f ms RC %.2f ms | "
+                                     "lab round | %s C%d rows %d | R1 %.4f RC %.4f plain steps | "
                                      "weights %.2f, row %.3f, step %.2f, rest %.2f ms\n",
                                      config.label().c_str(), streams, vr,
-                                     one / double(sections.size()) * ms,
-                                     joint / double(sections.size()) * ms, facts.target.bytes * ms,
-                                     row * ms, step * ms, rest * ms);
+                                     one / double(sections.size()), joint / double(sections.size()),
+                                     facts.target.bytes * ms, row * ms, step * ms, rest * ms);
                     }
                     // The sections' rounds averaged, as the scale above: one round in plain
                     // steps. (Summed, it was the sections' count of rounds: 4.7 plain steps for
