@@ -97,6 +97,12 @@ relative_candidates_query(const DeviceClass& device, const Problem& problem, int
                           std::optional<std::size_t> workspace_free, int lanes, bool prefill,
                           int parent_rows);
 
+// The same physical checks with feature eligibility in place of scores, for offline training.
+[[nodiscard]] std::vector<Route>
+relative_fit_candidates_query(const DeviceClass& device, const Problem& problem, int tokens,
+                              std::optional<std::size_t> workspace_free, int lanes, bool prefill,
+                              int parent_rows);
+
 // The lab's launch-admitted T1/T4 menu for a described projection. No relative scores are used.
 [[nodiscard]] std::vector<Route>
 shortlist_candidates_query(const DeviceClass& device, const Problem& problem, int tokens,

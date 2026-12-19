@@ -50,8 +50,8 @@ bool candidate_speed_width(Family family, const Problem& p, const Weight& w, int
 
 namespace {
 
-std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, const Weight& w,
-                                    int tokens) {
+template <class Visit>
+void admitted(const Problem& p, const Weight& w, int tokens, Visit visit) {
     const auto capacity = workspace_capacity_bytes(p, &w, tokens, tokens);
     // As in route_query, select for a contiguous, aligned engine call. The actual launch
     // still resolves its own stride, segments, alignment and remaining arena.
@@ -60,7 +60,6 @@ std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, cons
                           .rows           = p.n,
                           .epilogue       = p.epilogue,
                           .workspace_free = capacity};
-    std::vector<RelativeCandidate> candidates;
     const auto consider = [&](Family family, int schedules) {
         for (int i = 0; i < schedules; ++i) {
             const Route r{family, static_cast<std::uint8_t>(i)};
@@ -71,8 +70,7 @@ std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, cons
             if (executed_workspace_bytes(r, resolved.r8_prequantized, p.k, p.n, p.epilogue,
                                          tokens) > capacity)
                 continue;
-            const auto score = relative_score(d, p, tokens, r);
-            if (score && std::isfinite(*score)) candidates.push_back({r, *score});
+            visit(r);
         }
     };
     // The schedule lists of route_tune_tool.cpp. route_admits checks the compiled tile,
@@ -86,6 +84,15 @@ std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, cons
     consider(Family::Nvfp4TiledMma, nvfp4_tiled_schedule_count());
     consider(Family::GgmlVec, ggml_vec_schedule_count());
     consider(Family::GgmlMmq, 1);
+}
+
+std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, const Weight& w,
+                                    int tokens) {
+    std::vector<RelativeCandidate> candidates;
+    admitted(p, w, tokens, [&](Route r) {
+        const auto score = relative_score(d, p, tokens, r);
+        if (score && std::isfinite(*score)) candidates.push_back({r, *score});
+    });
     std::sort(candidates.begin(), candidates.end(),
               [](const RelativeCandidate& a, const RelativeCandidate& b) {
                   return a.score == b.score ? route_name(a.route) < route_name(b.route)
@@ -100,7 +107,7 @@ int alignment(const void* plane) {
     return plane ? static_cast<int>(reinterpret_cast<std::uintptr_t>(plane) % 16) : 16;
 }
 
-std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, const Weight& w) {
+const DeviceClass* eligible_device(const Ask& ask, const Problem& p, const Weight& w) {
     constexpr int max_dim = 1 << 24; // as in execution_tool: keep the launch indices representable
     if (ask.policy != RoutePolicy::Relative || ask.profile != Profile::Speed || ask.tokens < 1 ||
         ask.tokens > 32 || ask.lanes < 0 || ask.lanes > ask.tokens ||
@@ -131,6 +138,13 @@ std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, cons
     // verify boundary. Elsewhere lanes change neither the launch nor its admission.
     if (ask.lanes > 1 && mmq_verify_rule(w, p.policy, p.n, ask.tokens, ask.lanes)) return {};
 
+    return device;
+}
+
+std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, const Weight& w) {
+    const auto* device = eligible_device(ask, p, w);
+    if (!device) return {};
+    const auto& d = *device;
     // Same shapes recur across layers before graph capture. Bound the thread's cache and
     // discard it on a device change. Substitutes are keyed by content, never by address.
     const auto key = std::tuple{p.qtype,
@@ -166,6 +180,16 @@ std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, cons
 }
 
 } // namespace
+
+std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& p, const Weight& w) {
+    const auto* device = eligible_device(ask, p, w);
+    if (!device) return {};
+    std::vector<Route> routes;
+    admitted(p, w, ask.tokens, [&](Route r) {
+        if (relative_inputs(*device, p, ask.tokens, r)) routes.push_back(r);
+    });
+    return routes;
+}
 
 std::vector<RelativeCandidate> relative_candidates(const Ask& ask, const Problem& problem,
                                                    const Weight& weight) {

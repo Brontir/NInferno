@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
-from relative_fit_digest import RULES, kernel_digest, selected_inputs
+from relative_fit_digest import RULES, fit_menu, kernel_digest, selected_inputs
 
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
 GENERIC = "src/ops/generic"
@@ -23,6 +23,16 @@ class RelativeFitDigestTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
+
+    def test_native_exporter_identity_and_stale_fit(self):
+        digest = "d" * 64
+        reply = dict(fit_arch=89, fit_kernel_sha256=digest, fit_candidates=["a", "b"],
+                     shortlist=[])
+        self.assertEqual(fit_menu(reply, 89, digest), {"a", "b"})
+        for bad in [{}, dict(reply, fit_arch=86), dict(reply, fit_kernel_sha256="e" * 64),
+                    dict(reply, fit_candidates=["a", "a"]), dict(reply, fit_candidates="ab")]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                fit_menu(bad, 89, digest)
 
     def cmake_digest(self, root, *, check=True):
         self.assertIsNotNone(CMAKE)

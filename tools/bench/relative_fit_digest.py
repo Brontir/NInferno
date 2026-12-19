@@ -48,5 +48,16 @@ def kernel_digest(root=ROOT):
     return manifest.hexdigest()
 
 
+def fit_menu(reply, arch, expected_digest):
+    """Reject feature exporters from the wrong architecture or source tree."""
+    if reply.get("fit_arch") != arch or reply.get("fit_kernel_sha256") != expected_digest:
+        raise ValueError(f"feature exporter does not match the current build for SM{arch}")
+    routes = reply.get("fit_candidates")
+    if (not isinstance(routes, list) or not all(isinstance(r, str) and r for r in routes)
+            or len(set(routes)) != len(routes)):
+        raise ValueError("invalid feature admission list")
+    return set(routes)
+
+
 if __name__ == "__main__":
     print(kernel_digest())

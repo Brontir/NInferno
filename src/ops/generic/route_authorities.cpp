@@ -721,27 +721,52 @@ RouteAnswer select_answer(const Problem& problem, const Weight& weight, std::int
     return select_for_ask(resolve_ask(tokens, prefill), problem, weight);
 }
 
+static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
+                                  std::optional<std::size_t> workspace_free) {
+    return {.ldx            = problem.k,
+            .tokens         = tokens,
+            .rows           = problem.n,
+            .epilogue       = problem.epilogue,
+            .workspace_free = workspace_free};
+}
+
+RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, bool prefill,
+                                 const CallLayout& call) {
+    auto ask    = resolve_ask(call.tokens, prefill);
+    auto answer = select_for_ask(ask, problem, weight);
+    if (answer.evidence.source != "shortlist" && answer.evidence.source != "relative") {
+        return answer;
+    }
+
+    const auto r = answer.route;
+    if (workspace_free_route(r, problem, weight, call.tokens, prefill,
+                             call.workspace_free.has_value()) == r) {
+        const auto actual = resolve_route(r, weight, call);
+        if (actual.reason == Demotion::None && actual.executed == r) {
+            // R8's in-CTA and prequantized forms share a schedule name. Compare to the
+            // preparation that the opt-in authorities priced with the ordinary arena.
+            const auto capacity =
+                workspace_capacity_bytes(problem, &weight, call.tokens, call.tokens);
+            const auto priced =
+                resolve_route(r, weight, ordinary_layout(problem, call.tokens, capacity));
+            if (actual.r8_prequantized == priced.r8_prequantized &&
+                actual.group_sums == priced.group_sums) {
+                return answer;
+            }
+        }
+    }
+
+    const auto policy      = ask.policy;
+    ask.policy             = RoutePolicy::Evidence;
+    answer                 = select_for_ask(ask, problem, weight);
+    answer.evidence.policy = policy;
+    return answer;
+}
+
 RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight, std::int32_t tokens,
                                  bool prefill, std::optional<std::size_t> workspace_free) {
-    auto ask     = resolve_ask(tokens, prefill);
-    auto answer  = select_for_ask(ask, problem, weight);
-    const auto r = answer.route;
-    if (r.family != Family::R8Mma || tokens < 2 ||
-        (answer.evidence.source != "shortlist" && answer.evidence.source != "relative"))
-        return answer;
-
-    // An R8 schedule name can denote either in-CTA quantization or a separate preparation.
-    // These authorities priced exactly one of them. A different arena invalidates that
-    // price only if it changes the launch. The Evidence walk may still choose either form.
-    const auto capacity = workspace_capacity_bytes(problem, &weight, tokens, tokens);
-    if (r8_prequantized_takes(r, problem.qtype, problem.k, tokens, workspace_free) !=
-        r8_prequantized_takes(r, problem.qtype, problem.k, tokens, capacity)) {
-        const auto policy      = ask.policy;
-        ask.policy             = RoutePolicy::Evidence;
-        answer                 = select_for_ask(ask, problem, weight);
-        answer.evidence.policy = policy;
-    }
-    return answer;
+    return select_launch_answer(problem, weight, prefill,
+                                ordinary_layout(problem, tokens, workspace_free));
 }
 
 Route select_route(const Problem& problem, const Weight& weight, std::int32_t tokens,

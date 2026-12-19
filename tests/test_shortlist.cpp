@@ -7,11 +7,13 @@
 #include "core/sha256.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/option_enums.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
 #include "ops/route_pins.h"
 #include "support/temp_dir.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <filesystem>
 #include <limits>
 #include <fstream>
@@ -194,6 +196,53 @@ void selection(const Table& table, const DeviceClass& d) {
     fallback(d);
 }
 
+void launch_guard(const Table& table, const DeviceClass& d) {
+    const g::Problem problem{QType::GGML_Q4_K, LinearPolicy::AllowA8, 2048, 4096,
+                             g::Epilogue::Store};
+    alignas(16) static const std::byte codes[16]{};
+    const Weight weight{.qtype  = problem.qtype,
+                        .qdata  = codes,
+                        .n      = problem.n,
+                        .k      = problem.k,
+                        .layout = QuantLayout::GgmlBlocks};
+    const g::CallLayout ordinary{.ldx            = problem.k,
+                                 .tokens         = 4,
+                                 .rows           = problem.n,
+                                 .workspace_free = std::numeric_limits<std::size_t>::max()};
+    const ScopedDeviceClass device(d);
+    const ops::ScopedRoundLanes round(4);
+    const auto ask = [&](RoutePolicy policy, const g::CallLayout& call) {
+        const ops::ScopedRoutePolicy scoped(policy);
+        return g::select_launch_answer(problem, weight, false, call);
+    };
+    const auto check_evidence = [&](const g::CallLayout& call) {
+        const auto evidence = ask(Evidence, call);
+        const auto guarded  = ask(Shortlist, call);
+        check(guarded.evidence.policy == Shortlist && guarded.evidence.source != "shortlist" &&
+                  guarded.route == evidence.route &&
+                  guarded.evidence.source == evidence.evidence.source &&
+                  guarded.evidence.kind == evidence.evidence.kind,
+              "refused lab route did not fall through to Evidence");
+    };
+
+    table.load(document(d, R"(["q4k","a8","store",2048,4096,4,"ggml_vec"])"));
+    check(ask(Shortlist, ordinary).evidence.source == "shortlist",
+          "ample arena did not keep the measured vector route");
+    auto actual = ordinary;
+    actual.workspace_free.reset();
+    check_evidence(actual);
+    actual.workspace_free = 0;
+    check_evidence(actual);
+
+    table.load(document(d, R"(["q4k","a8","store",2048,4096,4,"rmma.m1.n1.w1x4"])"));
+    check(ask(Shortlist, ordinary).evidence.source == "shortlist",
+          "aligned activation did not keep the measured register MMA");
+    actual             = ordinary;
+    actual.x_aligned16 = false;
+    actual.x_aligned8  = false;
+    check_evidence(actual);
+}
+
 void lab_menu(const Table& table, const DeviceClass& d) {
     const g::Problem p{QType::GGML_Q4_K, LinearPolicy::AllowA8, 2048, 4096, g::Epilogue::Store};
     constexpr auto enough = std::numeric_limits<std::size_t>::max();
@@ -284,6 +333,7 @@ int main() try {
     files(table, d);
     if (cc == 80 || cc == 86 || cc == 89 || cc == 120) {
         selection(table, d);
+        launch_guard(table, d);
         lab_menu(table, d);
     } else {
         std::cout << "Parser checks only: no shortlist ranker for this build\n";

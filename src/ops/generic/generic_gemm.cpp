@@ -112,6 +112,19 @@ std::optional<std::size_t> workspace_free(const DeviceArena* workspace) {
     return start <= workspace->capacity() ? workspace->capacity() - start : 0;
 }
 
+CallLayout call_layout(const Call& call, const WorkspaceArena* workspace) {
+    return {.x_aligned16    = aligned_to(call.x->data, 16),
+            .x_aligned8     = aligned_to(call.x->data, 8),
+            .ldx            = call.x->ne[0],
+            .tokens         = call.x->ne[1],
+            .rows           = call.rows,
+            .segments       = call.segments,
+            .epilogue       = call.epilogue,
+            .workspace_free = workspace_free(workspace),
+            .row_begin      = call.row_begin,
+            .up_offset      = call.up_offset};
+}
+
 std::atomic<std::uint64_t> mmq_fallbacks{0};
 
 std::atomic<std::uint64_t> route_demotions{0};
@@ -898,16 +911,7 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
     }
     GemmArgs args                = make_args(call);
     const Route asked            = route;
-    const CallLayout layout      = {.x_aligned16    = aligned_to(args.x, 16),
-                                    .x_aligned8     = aligned_to(args.x, 8),
-                                    .ldx            = args.ldx,
-                                    .tokens         = args.tokens,
-                                    .rows           = call.rows,
-                                    .segments       = args.segments,
-                                    .epilogue       = call.epilogue,
-                                    .workspace_free = workspace_free(workspace),
-                                    .row_begin      = call.row_begin,
-                                    .up_offset      = call.up_offset};
+    const CallLayout layout      = call_layout(call, workspace);
     const ResolvedRoute resolved = resolve_route(route, w, layout);
     route                        = resolved.executed;
     if (executed != nullptr) *executed = route;
@@ -1204,11 +1208,11 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
     tune_dense(problem, call, stream);
-    const Route route = workspace_free_route(
-        select_launch_answer(problem, *call.weight, call.x->ne[1], prefill_routes_active(),
-                             workspace_free(workspace))
-            .route,
-        problem, *call.weight, call.x->ne[1], prefill_routes_active(), workspace != nullptr);
+    const auto layout  = call_layout(call, workspace);
+    const bool prefill = prefill_routes_active();
+    const Route route =
+        workspace_free_route(select_launch_answer(problem, *call.weight, prefill, layout).route,
+                             problem, *call.weight, layout.tokens, prefill, workspace != nullptr);
     // Inspect the final route after workspace, layout and alignment demotions. CUDA graph
     // capture records a distinct call once. Replays do not pass through the host selector.
     Route executed = route;

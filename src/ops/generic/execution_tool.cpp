@@ -441,6 +441,7 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
                  "finite_launch",
                  "relative",
                  "shortlist_candidates",
+                 "fit_candidates",
                  "features_for"});
     const auto d = device_of(row);
     auto query   = projection(row);
@@ -449,6 +450,11 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
     if (row.contains("shortlist_candidates") && !row.at("shortlist_candidates").is_boolean())
         throw std::invalid_argument("shortlist_candidates must be a boolean");
     const bool relative = row.value("relative", false);
+    if (row.contains("fit_candidates") && !row.at("fit_candidates").is_boolean())
+        throw std::invalid_argument("fit_candidates must be a boolean");
+    const bool fit = row.value("fit_candidates", false);
+    if (fit && (!relative || !row.contains("features_for")))
+        throw std::invalid_argument("fit_candidates requires relative and features_for");
     std::optional<ops::ScopedRoutePolicy> policy;
     if (relative) policy.emplace(RoutePolicy::Relative);
     if (lab) {
@@ -489,6 +495,17 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
             }
         }
         if (!routes.empty() && !class_l2_bytes(d)) out["relative_l2_imputed"] = true;
+    }
+    if (fit) {
+        out["fit_kernel_sha256"] = g::relative_kernel_digest();
+        out["fit_arch"]          = NINFERNO_BUILD_ARCH;
+        auto& menu = out["fit_candidates"] = Json::array();
+        if (a.execution) {
+            for (const auto& route :
+                 g::relative_fit_candidates_query(d, problem, c.tokens, query.workspace_free,
+                                                  query.lanes, query.prefill, query.parent_rows))
+                menu.push_back(g::route_name(route));
+        }
     }
     if (row.value("shortlist_candidates", false)) {
         auto& menu = out["shortlist_candidates"] = Json::array();

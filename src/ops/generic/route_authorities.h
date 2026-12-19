@@ -258,8 +258,10 @@ struct NamedAuthority {
 // select_route, auto_route and heuristic_route with the evidence of the answer.
 [[nodiscard]] RouteAnswer select_answer(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens, bool prefill);
-// As select_answer at launch, with the current arena. Decline an opt-in R8 pick whose
-// activation preparation differs from the scored or measured form of the same schedule.
+// Decline an opt-in pick if the actual call would run a different route or preparation.
+// The workspace-only adapter describes an aligned, contiguous, single-segment call.
+[[nodiscard]] RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight,
+                                               bool prefill, const CallLayout& call);
 [[nodiscard]] RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight,
                                                std::int32_t tokens, bool prefill,
                                                std::optional<std::size_t> workspace_free);

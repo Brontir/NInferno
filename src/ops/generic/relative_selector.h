@@ -21,6 +21,11 @@ struct RelativeCandidate {
 [[nodiscard]] std::vector<RelativeCandidate>
 relative_candidates(const Ask& ask, const Problem& problem, const Weight& weight);
 
+// Offline training uses the same admission and feature support even without a current fit.
+// Never pass this unordered set to dispatch.
+[[nodiscard]] std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& problem,
+                                                         const Weight& weight);
+
 // The first candidate, without copying the list on the selection path.
 [[nodiscard]] std::optional<Route> relative_route(const Ask& ask, const Problem& problem,
                                                   const Weight& weight);

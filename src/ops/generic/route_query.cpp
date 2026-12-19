@@ -162,18 +162,22 @@ resolved_route_query(const DeviceClass& device, QType qtype, LinearPolicy policy
     if (!supports(described.weight)) return std::nullopt;
     const Problem problem{qtype, policy, n, k, epilogue};
     // As run() hands it on: a call without workspace takes A16 where its family needs some.
+    const auto call =
+        engine_call(n, k, tokens, epilogue, workspace_free, x_aligned16, ldx, segments);
     const Route asked = workspace_free_route(
-        select_launch_answer(problem, described.weight, tokens, prefill, workspace_free).route,
-        problem, described.weight, tokens, prefill, workspace_free.has_value());
-    return resolve_route(
-        asked, described.weight,
-        engine_call(n, k, tokens, epilogue, workspace_free, x_aligned16, ldx, segments));
+        select_launch_answer(problem, described.weight, prefill, call).route, problem,
+        described.weight, tokens, prefill, workspace_free.has_value());
+    return resolve_route(asked, described.weight, call);
 }
 
-std::vector<RelativeCandidate> relative_candidates_query(const DeviceClass& device,
-                                                         const Problem& p, int tokens,
-                                                         std::optional<std::size_t> workspace_free,
-                                                         int lanes, bool prefill, int parent_rows) {
+namespace {
+
+// Ranking and offline training must agree on the caller's arena and the actual R8 variant.
+template <class Candidate>
+std::vector<Candidate> checked_candidates(
+    const DeviceClass& device, const Problem& p, int tokens,
+    std::optional<std::size_t> workspace_free, int lanes, bool prefill, int parent_rows,
+    std::vector<Candidate> (*enumerate)(const Ask&, const Problem&, const Weight&), auto route_of) {
     if (p.n <= 0 || p.k <= 0 || tokens <= 0 || tokens > 32 || prefill ||
         (parent_rows != 0 && parent_rows < call_weight_rows(p)))
         return {};
@@ -183,12 +187,12 @@ std::vector<RelativeCandidate> relative_candidates_query(const DeviceClass& devi
     DescribedWeight described;
     describe_weight(described, p.qtype, p.epilogue, p.n, p.k, parent_rows);
     const auto& w   = described.weight;
-    auto candidates = relative_candidates(resolve_ask(tokens, prefill), p, w);
+    auto candidates = enumerate(resolve_ask(tokens, prefill), p, w);
     if (candidates.empty()) return candidates;
     const auto call     = engine_call(p.n, p.k, tokens, p.epilogue, workspace_free, true, 0, 1);
     const auto capacity = workspace_capacity_bytes(p, &w, tokens, tokens);
-    std::erase_if(candidates, [&](const RelativeCandidate& candidate) {
-        const auto r = candidate.route;
+    std::erase_if(candidates, [&](const Candidate& candidate) {
+        const auto r = route_of(candidate);
         if (!(workspace_free_route(r, p, w, tokens, prefill, workspace_free.has_value()) == r))
             return true;
         const auto run = resolve_route(r, w, call);
@@ -201,6 +205,25 @@ std::vector<RelativeCandidate> relative_candidates_query(const DeviceClass& devi
                workspace_free.value_or(0);
     });
     return candidates;
+}
+
+} // namespace
+
+std::vector<RelativeCandidate> relative_candidates_query(const DeviceClass& device,
+                                                         const Problem& p, int tokens,
+                                                         std::optional<std::size_t> workspace_free,
+                                                         int lanes, bool prefill, int parent_rows) {
+    return checked_candidates(device, p, tokens, workspace_free, lanes, prefill, parent_rows,
+                              relative_candidates,
+                              [](const RelativeCandidate& c) { return c.route; });
+}
+
+std::vector<Route> relative_fit_candidates_query(const DeviceClass& device, const Problem& p,
+                                                 int tokens,
+                                                 std::optional<std::size_t> workspace_free,
+                                                 int lanes, bool prefill, int parent_rows) {
+    return checked_candidates(device, p, tokens, workspace_free, lanes, prefill, parent_rows,
+                              relative_fit_candidates, [](Route r) { return r; });
 }
 
 std::vector<Route> shortlist_candidates_query(const DeviceClass& device, const Problem& p,

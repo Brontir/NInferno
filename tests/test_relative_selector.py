@@ -159,6 +159,18 @@ class RelativeSelector(unittest.TestCase):
                 if answer["demotion"] != "none":
                     self.assertNotIn(answer["asked"], answer["shortlist"])
 
+    def test_training_menu_uses_unscored_admission(self):
+        cases = [projection(self.pci, relative=True, tokens=t, features_for=[TILE], **options)
+                 for t in (1, 4, 17, 24) for options in ({}, {"workspace_bytes": 0})]
+        for q, reply in zip(cases, self.query([dict(q, fit_candidates=True) for q in cases])):
+            with self.subTest(query=q):
+                self.assertEqual(reply["fit_arch"], next(k for k, v in BOARDS.items()
+                                                         if v == self.pci))
+                self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
+                self.assertTrue(reply["fit_candidates"])
+                self.assertCountEqual(reply["fit_candidates"], reply["shortlist"])
+        self.query([dict(projection(self.pci), fit_candidates=True)], status=2)
+
     def test_features_are_independent_ordered_and_nullable(self):
         names = ["ggml_vec", TILE, "scalar", "ggml_vec"]
         base = projection(self.pci)

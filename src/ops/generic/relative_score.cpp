@@ -209,6 +209,8 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     return inputs;
 }
 
+std::string_view relative_kernel_digest() { return NINFERNO_RELATIVE_KERNEL_SHA256; }
+
 std::optional<float> relative_score(const DeviceClass& d, const Problem& p, int tokens, Route r) {
     if constexpr (std::string_view(kFitKernels) != NINFERNO_RELATIVE_KERNEL_SHA256)
         return std::nullopt;

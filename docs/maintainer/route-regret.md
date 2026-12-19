@@ -95,6 +95,13 @@ A common multiplicative timing error cancels. The native feature exporter accept
 `features_for` array of at most 256 names. An unsupported descriptor yields null. A feature vector
 alone grants no permission to launch. The trainer checks the admitted candidates against the
 measurement set and obtains the features from the matching host executable.
+With `relative: true`, `features_for` and `fit_candidates: true`, the exporter returns
+the unordered set of admitted routes with supported features. This set is independent
+of the stored trees. It remains available for a new fit when stale scores are disabled.
+The trainer rejects a native exporter whose build architecture or kernel digest differs
+from the requested architecture and checkout. It checks the source tree and input archive
+again before writing. These checks cannot establish when or where the timings were measured.
+Keep their original build provenance and collect fresh data after a kernel change.
 
 The [reproduction data](../../tools/bench/data/relative/README.md) include `train.jsonl.gz` whose SHA-256 is
 embedded in `src/ops/generic/relative_model.inc`. The file contains 10,176 groups from six

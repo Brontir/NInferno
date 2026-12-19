@@ -5,6 +5,7 @@
 
 #include <array>
 #include <optional>
+#include <string_view>
 
 namespace ninferno::ops::detail::generic {
 
@@ -12,6 +13,9 @@ namespace ninferno::ops::detail::generic {
 using RelativeInputs = std::array<float, 50>;
 [[nodiscard]] std::optional<RelativeInputs>
 relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route route);
+
+// Build identity of the native feature exporter, independent of the stored model.
+[[nodiscard]] std::string_view relative_kernel_digest();
 
 // Lower is better, only within one call. An absent score defers to the other authorities.
 [[nodiscard]] std::optional<float> relative_score(const DeviceClass& d, const Problem& problem,
