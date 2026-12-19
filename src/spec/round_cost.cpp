@@ -8,6 +8,7 @@
 #include "spec/profile.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <mutex>
@@ -338,6 +339,19 @@ std::optional<double> round_price(const RoundFacts& facts, const SpecConfig& con
                                         ? std::min(draft_facts.rows, config.k + 1)
                                         : draft_facts.rows;
     const double draft = passes * pass_cost(draft_facts.pass, draft_rows, kappa, streams) + head;
+    // LAB (#1604): NINFERNO_LAB_PRICE_PARTS prints the round's parts in ms at the card's DRAM rate
+    // (verify's dram_bytes_per_s): plain, verify, draft (head), the launches of a round and a step.
+    if (std::getenv("NINFERNO_LAB_PRICE_PARTS") != nullptr && verify != nullptr &&
+        verify->dram_bytes_per_s > 0 && tiles) {
+        const double ms = 1e3 / verify->dram_bytes_per_s;
+        const bool lk   = launch_bytes > 0 && launches.known();
+        std::fprintf(stderr,
+                     "lab parts | %s C%d | plain %.3f verify %.3f draft %.3f (head %.3f) "
+                     "launch round %.3f step %.3f ms\n",
+                     config.label().c_str(), streams, plain * ms, verify_pass * ms, draft * ms,
+                     head * ms, lk ? launch_bytes * launches.round * ms : 0.0,
+                     lk ? launch_bytes * launches.step * ms : 0.0);
+    }
     if (launch_bytes > 0 && launches.known()) {
         return (verify_pass + draft + launch_bytes * launches.round) /
                (plain + launch_bytes * launches.step);
