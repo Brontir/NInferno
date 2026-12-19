@@ -307,6 +307,7 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
     add(h * t, 2);                                   // normed input
     add(h * t, 2);                                   // U
     add(h * t, 2);                                   // routed U
+    add(h * t, 2);                                   // the shortcut MoE's output
     add(std::int64_t(g.in_rows()) * t, 2);           // packed GDP projection
     add(std::int64_t(g.conv_channels()) * t, 2);     // conv out
     add(3LL * 128 * g.heads * g.householder * t, 2); // q_e, k_e, v_e
@@ -333,7 +334,16 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
             op = std::max(op, ops::linear_workspace_capacity_bytes(layer.mlp->up, 1, tokens));
         }
     }
-    return bytes + op;
+    // The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower).
+    std::size_t side = 0;
+    if (tokens <= kShortcutOverlapRows) {
+        for (const auto& layer : model.weights().layers) {
+            if (layer.shortcut) {
+                side = std::max(side, shortcut_routed_bytes(c, *layer.shortcut, tokens) + 256);
+            }
+        }
+    }
+    return bytes + op + side;
 }
 
 // The GDP mixer: U [H, T] from the normed input.
@@ -505,8 +515,8 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
 
 // The routed latent MoE and the shared expert of a shortcut block into U: routed reads `routed_in`
 // (the norm of the shortcut read, taken before the mixer wrote), shared reads `shared_in`.
-void shortcut_moe(DeviceArena& work, const Config& c, const ShortcutMoe& m, const Tensor& routed_in,
-                  const Tensor& shared_in, Tensor& u, cudaStream_t s, bool pdl) {
+void shortcut_routed(DeviceArena& work, const Config& c, const ShortcutMoe& m,
+                     const Tensor& routed_in, Tensor& out, cudaStream_t s, bool pdl) {
     const std::int32_t t   = static_cast<std::int32_t>(routed_in.ne[1]);
     const std::int32_t lat = c.moe.latent;
     const std::int32_t e   = c.moe.experts;
@@ -539,18 +549,42 @@ void shortcut_moe(DeviceArena& work, const Config& c, const ShortcutMoe& m, cons
     }
     Tensor routed_n = work.alloc(DType::BF16, {lat, t});
     ops::rmsnorm(routed, m.latent_norm, c.rms_norm_eps, false, routed_n, s);
-    {
-        auto ls = work.scope();
-        ops::linear(routed_n, m.latent_up.weight, u, m.latent_up.policy, work, s);
-    }
-    Tensor mid = work.alloc(DType::BF16, {c.moe.shared_inter, t});
+    auto ls = work.scope();
+    ops::linear(routed_n, m.latent_up.weight, out, m.latent_up.policy, work, s);
+}
+
+void shortcut_shared_add(DeviceArena& work, const Config& c, const ShortcutMoe& m,
+                         const Tensor& shared_in, Tensor& out, cudaStream_t s,
+                         const CudaCompletionEvent* join) {
+    const std::int32_t t = static_cast<std::int32_t>(shared_in.ne[1]);
+    auto scope           = work.scope();
+    Tensor mid           = work.alloc(DType::BF16, {c.moe.shared_inter, t});
     {
         auto ls = work.scope();
         ops::linear(shared_in, m.shared_up.weight, mid, m.shared_up.policy, work, s);
     }
     relu2_inplace(mid, c.moe.op.relu2_clamp, s);
+    if (join != nullptr) { join->wait(s); }
     auto ls = work.scope();
-    ops::linear_add(mid, m.shared_down.weight, u, m.shared_down.policy, work, s);
+    ops::linear_add(mid, m.shared_down.weight, out, m.shared_down.policy, work, s);
+}
+
+void shortcut_moe(DeviceArena& work, const Config& c, const ShortcutMoe& m, const Tensor& routed_in,
+                  const Tensor& shared_in, Tensor& u, cudaStream_t s, bool pdl) {
+    shortcut_routed(work, c, m, routed_in, u, s, pdl);
+    shortcut_shared_add(work, c, m, shared_in, u, s, nullptr);
+}
+
+std::size_t shortcut_routed_bytes(const Config& c, const ShortcutMoe& m, std::int32_t tokens) {
+    const auto t   = static_cast<std::size_t>(tokens);
+    const auto lat = static_cast<std::size_t>(c.moe.latent);
+    const auto e   = static_cast<std::size_t>(c.moe.experts);
+    std::size_t op =
+        std::max<std::size_t>(ops::moe_workspace_bytes(m.moe, c.moe.op, tokens, tokens), 256);
+    op = std::max(op, ops::linear_workspace_capacity_bytes(m.gate, 1, tokens));
+    op = std::max(op, ops::linear_workspace_capacity_bytes(m.latent_down, 1, tokens));
+    op = std::max(op, ops::linear_workspace_capacity_bytes(m.latent_up, 1, tokens));
+    return (4 * lat + e) * t * 2 + op + 8 * 256;
 }
 
 Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work, const Tensor& ids,
@@ -570,6 +604,11 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     }
     Tensor in = work.alloc(DType::BF16, {h, t});
     Tensor u  = work.alloc(DType::BF16, {h, t});
+    // The shortcut MoE's output (its routed half beside the mixer, then its shared half).
+    Tensor ur                     = work.alloc(DType::BF16, {h, t});
+    Model::SideBranch* const side = model.side_branch();
+    const bool overlap            = side != nullptr && t <= kShortcutOverlapRows;
+    const Tensor* pending_u       = &u;
     // Each block's write runs inside the next read (wide_step): `pending` is the port whose write
     // of `u` the next read applies first.
     const WidePort* pending = nullptr;
@@ -577,7 +616,7 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                           const Tensor* nb, Tensor* ob) {
         const WideRead a{&la, &na, &oa};
         const WideRead b{lb, nb, ob};
-        wide_step(streams, pending, pending != nullptr ? &u : nullptr, c.wide.max_forget, a,
+        wide_step(streams, pending, pending != nullptr ? pending_u : nullptr, c.wide.max_forget, a,
                   ob != nullptr ? &b : nullptr, c.rms_norm_eps, s);
         pending = nullptr;
     };
@@ -598,7 +637,8 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                     auto ls = work.scope();
                     ops::linear(mid, layer.mlp->down.weight, u, layer.mlp->down.policy, work, s);
                 }
-                pending = &layer.ffn_port;
+                pending   = &layer.ffn_port;
+                pending_u = &u;
                 continue;
             }
             Tensor routed_in;
@@ -606,6 +646,21 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                 routed_in = work.alloc(DType::BF16, {h, t});
                 read(layer.mixer_port.read, layer.norm, in, &layer.shortcut->read,
                      &layer.shortcut->norm, &routed_in);
+                // The routed half needs only routed_in: on the side stream beside the mixer, on
+                // its own arena (the mixer's scopes reuse `work` while it runs). The arenas share
+                // the ticket page, whose users are MoE and Qwen4 ops: the mixer has none.
+                if (overlap) {
+                    DeviceArena side_work(
+                        work.alloc_bytes(shortcut_routed_bytes(c, *layer.shortcut, t)));
+                    side->fork.record(s);
+                    side->fork.wait(side->stream.get());
+                    shortcut_routed(side_work, c, *layer.shortcut, routed_in, ur,
+                                    side->stream.get(), false);
+                    side->join.record(side->stream.get());
+                } else {
+                    shortcut_routed(work, c, *layer.shortcut, routed_in, ur, s,
+                                    state.records == nullptr);
+                }
             } else {
                 read(layer.mixer_port.read, layer.norm, in, nullptr, nullptr, nullptr);
             }
@@ -616,12 +671,14 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                 attention_block(work, c, *layer.attention, in, pos, state.attention[layer.index],
                                 state.batch, envelope, u, s);
             }
-            pending = &layer.mixer_port;
+            pending   = &layer.mixer_port;
+            pending_u = &u;
             if (layer.shortcut) {
                 read(layer.ffn_port.read, layer.ffn_norm, in, nullptr, nullptr, nullptr);
-                shortcut_moe(work, c, *layer.shortcut, routed_in, in, u, s,
-                             state.records == nullptr);
-                pending = &layer.ffn_port;
+                shortcut_shared_add(work, c, *layer.shortcut, in, ur, s,
+                                    overlap ? &side->join : nullptr);
+                pending   = &layer.ffn_port;
+                pending_u = &ur;
             }
         } catch (const std::exception& error) {
             throw std::runtime_error("text/layers/" + std::to_string(i) +

@@ -29,6 +29,18 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
                const Bindings& state, Tensor& u, DeviceContext& device);
 void shortcut_moe(DeviceArena& work, const Config& c, const ShortcutMoe& m, const Tensor& routed_in,
                   const Tensor& shared_in, Tensor& u, cudaStream_t stream, bool pdl);
+// The shortcut MoE's halves: the routed one (router, latent down, experts, latent norm and up)
+// into `out`, and the shared one added into it (waiting on `join`, when given, before the add).
+void shortcut_routed(DeviceArena& work, const Config& c, const ShortcutMoe& m,
+                     const Tensor& routed_in, Tensor& out, cudaStream_t stream, bool pdl);
+void shortcut_shared_add(DeviceArena& work, const Config& c, const ShortcutMoe& m,
+                         const Tensor& shared_in, Tensor& out, cudaStream_t stream,
+                         const CudaCompletionEvent* join);
+// The routed half's bytes on its own arena (the side branch beside the mixer).
+[[nodiscard]] std::size_t shortcut_routed_bytes(const Config& c, const ShortcutMoe& m,
+                                                std::int32_t tokens);
+// The widest call whose routed half runs beside the mixer (wider: in order, before it).
+constexpr std::int32_t kShortcutOverlapRows = 64;
 // The activations and Op capacities NemoChonk's forward adds to Pass::workspace_bytes.
 [[nodiscard]] std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens);
 // The GDP layers' commit of a speculative verify (replay_fold): for every row with a positive

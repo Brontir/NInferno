@@ -307,6 +307,10 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         offloaded.push_back(&model.embedded_mtp_->shortcut->moe);
     }
     model.offload_ = offload;
+    if (device != nullptr) {
+        model.side_ = std::unique_ptr<Model::SideBranch>(new Model::SideBranch{
+            CudaStream(*device), CudaCompletionEvent(*device), CudaCompletionEvent(*device)});
+    }
     if (offload.mapped && device != nullptr) {
         model.expert_cache_ = std::make_unique<ExpertCache>(
             std::move(offloaded), std::size_t{offload.cache_mib} << 20, offload.cpu,

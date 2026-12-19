@@ -187,6 +187,15 @@ public:
 
     [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
 
+    // NemoChonk: a stream and its fork/join events for the shortcut MoE's routed half, which runs
+    // beside the layer's mixer (its routing is known before the mixer; pass_nemochonk.cu).
+    struct SideBranch {
+        CudaStream stream;
+        CudaCompletionEvent fork, join;
+    };
+
+    [[nodiscard]] SideBranch* side_branch() const noexcept { return side_.get(); }
+
 private:
     std::unique_ptr<ArtifactBacking> backing_;
     Config config_;
@@ -195,6 +204,7 @@ private:
     std::unique_ptr<ExpertCache> expert_cache_;
     std::optional<MtpWeights> embedded_mtp_;
     ExpertOffloadLoad offload_;
+    std::unique_ptr<SideBranch> side_;
 };
 
 // The drafter artifact of the MTP head (a nemotron-h-mtp GGUF converted by itself): its config
