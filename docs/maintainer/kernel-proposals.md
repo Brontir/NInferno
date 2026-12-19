@@ -1865,3 +1865,68 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept, as NemoChonk's only form of the step. Open:
   - an ABBA against the two-pass form, to price the step in the decode law;
   - a T 9-64 cell, for verify widths at C>1.
+
+### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
+- **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
+  start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:
+  - the indexer scores every earlier key, `score(t, s) = sum_h w_h ReLU(q_h . k_s)` (4 heads of
+    128, keys LayerNorm'd);
+  - the column keeps the exact top 2048;
+  - MQA attention runs over those keys only: 16 query heads, 1 KV head, D 256, NoPE.
+
+  The gap map has no row for any of it: the model is new and so is the op.
+- **Law.** Counted per layer at a prefill chunk of T columns over N keys:
+  - scores: 2 T N 512 FLOP;
+  - selection: T N reads of a 4-byte key;
+  - attention: T x 2048 gathered K/V rows of 512 B each, and 2 T 2048 x 16 x 256 x 2 FLOP.
+
+  At T = 8192 and N = 121k the attention is ≈ 275 GFLOP. The gathered rows are 16 GB, and they hit
+  in L2 when columns share keys.
+- **Variants.**
+  1. FP32 CUDA-core kernels for all three (86f86a6f6, dae507386; FP8/INT8 KV rows decoded per row).
+  2. The scorer on tensor cores (162d0c9ba): 64 query rows = 64 / H columns x H heads, against key
+     tiles of 64, m16n8k16 BF16, with the head sum in the fragments.
+  3. The attention on tensor cores (ec0822f38): a column's 16 heads are one m16 tile, with
+     QK^T and PV on mma.sync, V through ldmatrix.trans, the softmax in FP32, and P in BF16.
+- **Prediction.**
+  - Variants 1-2 were not frozen: written after the code.
+  - Variant 3 was frozen in the lab log before its build and measurement, from ncu of variant 1:
+    the 400-column call goes from 3.60 ms to 0.4-0.8 ms (5-9x).
+- **Acceptance.**
+  - `ninferno_dsa_test` against an FP64 host oracle, with BF16 and one-byte KV rows, a column over
+    several tiles and splits, and wide sets.
+  - Full ctest on sm_70, 75, 86, 89 and 120a.
+  - Needle at 7.6k, 30k and 121k.
+  - Perplexity against dense attention at the 32k, 64k and 128k windows.
+  - Short-prompt md5 equal to dense.
+- **Measured.**
+  - **ncu, RTX 4090, the ops test's 400-column call:**
+    - variant 1 attention: 3.60 ms, with SM 71 %, L1/TEX 87 % and DRAM 0.3 % (CUDA-core math and
+      shared-memory traffic, not gathers);
+    - variant 3: **0.54 ms (6.6x, inside the frozen band)**. It is now latency-bound: 234
+      registers, occupancy 16.5 %.
+  - **nsys at 121k:**
+    - RTX 5090, variant 1 against variant 2: score 5.5 s → 1.05 s, TTFT 35.9 s → 31.8 s.
+    - RTX 4090, variant 3: all DSA kernels together are 4.66 s of a 51.5 s TTFT. The prefill there
+      is bound by expert staging.
+  - **Perplexity (FP8 KV):**
+
+    | window | dense | variant 1 | variant 3 |
+    |---|---|---|---|
+    | 32k, RTX 5070 Ti | 6.6266 | 6.5826 | — |
+    | 64k, RTX 3090 | 6.2726 | 6.2187 | 6.2198 (+0.001 for P in BF16) |
+    | 128k, RTX 3090 | 3.7237 | — | 3.6948 |
+
+    At 128k, variant 3 also scores at 1.02k tok/s against dense's 0.82k.
+  - **Needle:** found everywhere it was run: RTX 5090, 5070 Ti, 3060 (at 64k) and 4090.
+  - **Decode A B B A against dense on short prompts (RTX 5090):** −3.5 %, from the indexer key
+    written every step and a 0.5 GiB smaller expert cache.
+- **Decision.** Kept: DSA is the model's own attention, and dense over every key is less accurate
+  past 2048. Open:
+  - the attention's registers and occupancy (queries' fragments out of registers, double-buffered
+    K/V);
+  - the scorer's occupancy (8 %);
+  - the decode cost of the indexer key (fold it into the QKV projection, which needs a converter
+    change);
+  - a union kernel only if the gathers come to dominate. On 30k-121k prompts the union of 16
+    neighbouring columns' sets is 4.1-4.8 x 2048 keys.
