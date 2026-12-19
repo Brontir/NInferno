@@ -77,6 +77,13 @@ public:
         }
         if (mtp_ != nullptr) { mtp_pass_.emplace(model, *mtp_, device); }
         multiprocessors_ = device.multiprocessor_count();
+        // NemoChonk's GDP fold scratch, at load for the widest verify the Engine runs (its MTP
+        // depth + 1): no device allocation while a request runs. About 0.6 MiB (width 8, 24 heads,
+        // 3 Householder steps), inside the plan's kept margin.
+        if (c_.variant == Variant::NemoChonk && mtp_ != nullptr) {
+            fold_scratch_ = DeviceBuffer(
+                gdp_fold_scratch_bytes(c_, spec::engine_support("nemotron_h").mtp_depth + 1));
+        }
     }
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
@@ -160,8 +167,10 @@ public:
             const std::int32_t width    = records.spec.width;
             if (c_.variant == Variant::NemoChonk) {
                 // The GDP layers (pass_nemochonk.cu gdp_verify_fold), eager, on one scratch.
-                const std::size_t need = gdp_fold_scratch_bytes(c_, width);
-                if (fold_scratch_.bytes < need) { fold_scratch_ = DeviceBuffer(need); }
+                if (fold_scratch_.bytes < gdp_fold_scratch_bytes(c_, width)) {
+                    throw std::logic_error(
+                        "nemotron_h: a verify wider than the GDP fold's scratch");
+                }
                 const DeviceSpan scratch{fold_scratch_.p, fold_scratch_.bytes};
                 for (const auto& layer : model_.weights().layers) {
                     if (!layer.gdp) { continue; }
@@ -513,7 +522,7 @@ private:
     }
 
     const Model& model_;
-    mutable DeviceBuffer fold_scratch_; // NemoChonk: the GDP fold's scratch (replay_fold)
+    DeviceBuffer fold_scratch_; // NemoChonk: the GDP fold's scratch (replay_fold), sized at load
     std::int32_t multiprocessors_ = 0;
     const Config& c_;
     Pass pass_;
