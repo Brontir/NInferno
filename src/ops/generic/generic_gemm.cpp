@@ -1210,9 +1210,9 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     tune_dense(problem, call, stream);
     const auto layout  = call_layout(call, workspace);
     const bool prefill = prefill_routes_active();
-    const Route route =
-        workspace_free_route(select_launch_answer(problem, *call.weight, prefill, layout).route,
-                             problem, *call.weight, layout.tokens, prefill, workspace != nullptr);
+    const auto answer  = select_launch_answer(problem, *call.weight, prefill, layout);
+    const Route route  = workspace_free_route(answer.route, problem, *call.weight, layout.tokens,
+                                              prefill, workspace != nullptr);
     // Inspect the final route after workspace, layout and alignment demotions. CUDA graph
     // capture records a distinct call once. Replays do not pass through the host selector.
     Route executed = route;
@@ -1225,8 +1225,11 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
                                "." + epilogue_name(problem.epilogue) + "." +
                                (prefill_routes_active() ? "prefill" : "decode") + ".l" +
                                std::to_string(ops::round_lanes());
-        const auto id  = recording_graph_id();
-        const auto tag = id ? "capture." + std::to_string(id) + "." + op : op;
+        const auto id = recording_graph_id();
+        auto tag      = id ? "capture." + std::to_string(id) + "." + op : op;
+        // A fallback to Evidence can keep an R8 name but change activation preparation.
+        // Only the launch-checked answer can attest that the measured table applied.
+        if (answer.evidence.source == "shortlist" && executed == answer.route) tag += ".table";
         record_projection_route(tag.c_str(), route_name(executed).c_str(), call.x->ne[1], problem.n,
                                 problem.k);
     }

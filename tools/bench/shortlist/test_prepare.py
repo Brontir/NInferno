@@ -17,6 +17,8 @@ PROBLEM = 'routes.q4k allowa8 add 4096x4096 of 4096 ggml_blocks_v1 speed'
 STOCK = 'r8.w4r1'
 KEY = ('q4k', 'a8', 'add', 4096, 4096)
 REPO = 'org/fixture'
+DEVICE = 'GPU-00000000-0000-0000-0000-000000000001'
+OTHER_DEVICE = 'GPU-00000000-0000-0000-0000-000000000002'
 RUN = subprocess.run
 
 
@@ -26,7 +28,7 @@ def event(arch=89):
               'facts.cc_major': arch // 10, 'facts.cc_minor': arch % 10, 'build.arch': arch,
               'facts.chip': chip, 'facts.sms': sms, 'facts.pci_device_id': pci,
               'routes.problems': 1, PROBLEM: f'1-16 {STOCK}; prefill 512 scalar'}
-    return dict(event='server_start', decision=dict(
+    return dict(event='server_start', environment=dict(gpu_uuid=DEVICE), decision=dict(
         canonical=''.join(f'{k}\t{v}\n' for k,v in fields.items())))
 
 
@@ -43,7 +45,10 @@ class Prepare(unittest.TestCase):
         (self.stock/'private.log').write_text('not route data')
         self.target = self.root/'output'
         self.passes = []
-        self.inv = prep.manifest.compact(event())
+        log = self.root/'startup.jsonl'
+        log.write_bytes(prep.encode(event()))
+        self.inv = prep.startup(log)
+        self.tuner_device = DEVICE
 
     def fake_tuner(self, args, **kwargs):
         # Exercise the actual request serialization, CSV validation and reversed pass.
@@ -67,7 +72,8 @@ class Prepare(unittest.TestCase):
                 fields = line.split()
                 # T1 ties, so keep the first candidate. T4 prefers stock only on aggregate.
                 us = 7 if fields[-2]=='1' else ([10, 2][(len(self.passes)-1) % 2] if fields[-1]==STOCK else 8)
-                writer.writerow([*fields, len(self.passes), f"{board['chip']}:{board['sms']}sm",
+                writer.writerow([*fields, len(self.passes),
+                                 f"{board['chip']}:{board['sms']}sm {self.tuner_device}",
                                  board['pci_id'], 7, us, 'graph', 16])
         return subprocess.CompletedProcess(args, 0)
 
@@ -257,6 +263,7 @@ class Prepare(unittest.TestCase):
         self.assertEqual(len(self.passes), 2)
         self.assertEqual(self.passes[0], self.passes[1][::-1])
         self.assertEqual([r['winner'] for r in result['rows']], ['ggml_vec', STOCK])
+        self.assertNotIn(DEVICE, json.dumps(result))
         prep.install(self.stock, self.target, result)
         payload = (self.target/'tuner/shortlist.json').read_bytes()
         self.assertEqual(hashlib.sha256(payload).hexdigest(), result['sha256'])
@@ -292,6 +299,11 @@ class Prepare(unittest.TestCase):
         with patch.object(subprocess, 'run', side_effect=AssertionError('unexpected process')):
             with self.assertRaisesRegex(ValueError, 'unmatched'):
                 prep.fit(Path('server'), self.inv, [1], REPO, dict(observed, inputs_sha256='other'))
+            with self.assertRaisesRegex(ValueError, 'unmatched'):
+                prep.fit(Path('server'), self.inv, [1], REPO, dict(observed, gpu_uuid=OTHER_DEVICE))
+            for identity in (None, '', 'not-a-uuid'):
+                with self.assertRaisesRegex(ValueError, 'startup GPU UUID'):
+                    prep.fit(Path('server'), dict(self.inv, gpu_uuid=identity), [1], REPO)
             with self.assertRaisesRegex(ValueError, 'native build'):
                 prep.fit(Path('server'), dict(self.inv,board=dict(self.inv['board'], build_arch=86)), [1], REPO)
             self.assertFalse(prep.fit(Path('server'), dict(self.inv,protected=True), [1], REPO)['rows'])
@@ -299,6 +311,16 @@ class Prepare(unittest.TestCase):
                 result = prep.fit(Path('server'), self.inv, [1], REPO, observed)
             self.assertFalse(result['rows'])
             self.assertEqual(result['skipped'], [[PROBLEM, 1, 'no shared admitted list']])
+
+    def test_refuses_a_same_sku_tuner_on_another_gpu(self):
+        self.tuner_device = OTHER_DEVICE
+        menu = {(*KEY,1): [STOCK, 'ggml_vec']}
+        with patch.object(prep, 'candidates', return_value=menu), \
+                patch.object(subprocess, 'run', self.fake_tuner):
+            with self.assertRaisesRegex(ValueError, 'GPU mismatch') as error:
+                prep.fit(Path('server'), self.inv, [1], None, exhaustive=True)
+        self.assertEqual(len(self.passes), 1)
+        self.assertNotIn(OTHER_DEVICE, str(error.exception))
 
     def test_corrupt_measurement_aborts_calibration(self):
         for reason, field, value in (('GPU mismatch', 'pci_device_id', '0x2204'),
@@ -325,7 +347,9 @@ class Prepare(unittest.TestCase):
     def test_compiled_host_inventory(self):
         if not self.host or self.arch not in BOARDS:
             self.skipTest('requires --host and a supported --arch')
-        self.inv = prep.manifest.compact(event(self.arch))
+        log = self.root/'native.jsonl'
+        log.write_bytes(prep.encode(event(self.arch)))
+        self.inv = prep.startup(log)
         def run(args, **kwargs):
             return RUN(args, **kwargs) if args[1]=='route-analyzer' else self.fake_tuner(args, **kwargs)
         with patch.object(subprocess, 'run', run):

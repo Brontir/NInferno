@@ -38,7 +38,7 @@ def sha256_json(value):
     return hashlib.sha256((encoded + '\n').encode()).hexdigest()
 
 
-def validate_workload(workload, answers, tokens):
+def validate_workload(workload, answers, tokens, width):
     fields(workload, {'timed', 'qa'}, 'workload')
     common = {'prompt_sha256', 'request_sha256', 'prompt_tokens', 'max_tokens'}
     for kind, details in (('timed', 'completion_tokens'), ('qa', 'accepted_sha256')):
@@ -50,16 +50,20 @@ def validate_workload(workload, answers, tokens):
                     f'invalid {kind} request identity')
             require(all(type(record[key]) is int and record[key] > 0
                         for key in ('prompt_tokens', 'max_tokens')), f'invalid {kind} token count')
-    timed = workload['timed']
+    timed, qa = workload['timed'], workload['qa']
+    require(len(timed) == len(qa) and len(timed) % width == 0,
+            'timed and QA workloads require equal counts of complete batches')
     require(all(type(item['completion_tokens']) is int
                 and item['completion_tokens'] == item['max_tokens'] for item in timed)
             and sum(item['completion_tokens'] for item in timed) == tokens,
             'timed workload did not use the fixed token budgets')
-    qa = workload['qa']
     require(all(digest(item['accepted_sha256']) for item in qa)
             and len(qa) == len(answers)
             and {item['prompt_sha256'] for item in qa} == answers.keys(),
             'QA workload and graded tasks differ')
+    require(all(t['prompt_sha256'] == q['prompt_sha256'] and
+                t['prompt_tokens'] == q['prompt_tokens'] for t, q in zip(timed, qa, strict=True)),
+            'timed and QA prompt identities or prompt token counts differ')
 
 
 def validate_arm(arm, policy, table):
@@ -89,7 +93,7 @@ def validate_arm(arm, policy, table):
             and all(digest(key) and isinstance(route, str) and ROUTE.fullmatch(route)
                     and route != 'none' for key, route in routes.items()),
             'invalid observed decode routes')
-    validate_workload(arm['workload'], answers, arm['tokens'])
+    validate_workload(arm['workload'], answers, arm['tokens'], identity['width'])
 
 
 def compare(stock, selected):

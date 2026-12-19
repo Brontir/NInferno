@@ -219,10 +219,11 @@ def replayed_lines(folder, windows):
     return sorted(lines)
 
 
-def routes_seen(lines, cal, inventory=None):
+def routes_seen(lines, cal, inventory=None, *, expect_table=False):
     """Only unambiguous resolved calls for the requested decode width and lanes."""
     width, = cal['widths']
-    expected = {tuple(row['key']) for row in cal['rows']}
+    covered = {tuple(row['key']) for row in cal['rows']}
+    expected = covered
     if inventory is not None:
         # A trace loses the parent, layout, plane offsets and mode from the startup key.
         # Count all startup aliases, including projections ineligible for calibration.
@@ -238,10 +239,14 @@ def routes_seen(lines, cal, inventory=None):
         if not line.startswith('generic.'):
             continue
         op, route, t, n, k = line.split()
-        _, fmt, act, ep, phase, lanes = op.split('.')
+        _, fmt, act, ep, phase, lanes = op.removesuffix('.table').split('.')
         if phase != 'decode' or int(t) != width or lanes != f'l{width}':
             continue
         key = fmt, act, ep, int(n), int(k), width
+        # A fallback can have the same schedule name with different activation preparation.
+        # An aliased trace cannot prove which call fell back, so decline the entire arm.
+        if expect_table and key in covered and not op.endswith('.table'):
+            raise UnverifiedRoutes('missing launch-checked shortlist authority')
         if key in expected:
             seen[key].add(route)
     if any(len(routes) != 1 for routes in seen.values()):
@@ -316,7 +321,8 @@ def arm(args, name, policy, items, cal, stock, identity):
         require(inv['routes'] == stock['routes'], 'Evidence changed across arms')
     (folder/'windows.json').write_bytes(prepare.encode(windows))
     try:
-        observed = routes_seen(replayed_lines(folder, windows), cal, inv['routes'])
+        observed = routes_seen(replayed_lines(folder, windows), cal, inv['routes'],
+                               expect_table=policy == 'shortlist')
         if policy == 'shortlist':
             for row in cal['rows']:
                 key = hashlib.sha256(prepare.encode(row['key'])).hexdigest()
@@ -345,6 +351,7 @@ def measure(args, workload):
     with server(args, initial, 'evidence'):
         pass
     stock, device = start_record(initial)
+    stock['gpu_uuid'] = device
     identity = dict(model_sha256=model, server_sha256=executable, device=device, width=args.width)
     cal = prepare.fit(args.server, stock, [args.width], None, **{args.strategy: True})
     (args.out/'audit.json').write_text(json.dumps(cal, allow_nan=False) + '\n', encoding='utf-8')

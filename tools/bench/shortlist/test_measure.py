@@ -59,8 +59,9 @@ def request_record(task, fixed):
     return row
 
 
-def launch(route, *, phase='decode', lanes=4, tokens=4, rows=2048):
-    return f'generic.q4k.a8.store.{phase}.l{lanes} {route} {tokens} {rows} 4096'
+def launch(route, *, phase='decode', lanes=4, tokens=4, rows=2048, table=True):
+    source = '.table' if table else ''
+    return f'generic.q4k.a8.store.{phase}.l{lanes}{source} {route} {tokens} {rows} 4096'
 
 
 def completion(*, tokens=3, answer=' yes\n', finish='stop'):
@@ -217,6 +218,19 @@ class RequestTests(unittest.TestCase):
 
 
 class TraceTests(unittest.TestCase):
+    def test_same_name_fallback_vetoes_another_confirmed_change(self):
+        cal = calibration()
+        other = ['q4k', 'a8', 'store', 4096, 4096, 4]
+        cal['rows'].append(dict(key=other, winner='r8.w4r1'))
+        lines = [launch(PICK), launch('r8.w4r1', rows=4096)]
+        self.assertEqual(len(measure.routes_seen(lines, cal, expect_table=True)), 2)
+        lines.append(launch('r8.w4r1', rows=4096, table=False))
+        with self.assertRaisesRegex(measure.UnverifiedRoutes, 'shortlist authority'):
+            measure.routes_seen(lines, cal, expect_table=True)
+        # A trace from the same graph outside the calibrated width does not count.
+        lines[-1] = launch('r8.w4r1', rows=4096, lanes=1, table=False)
+        self.assertEqual(len(measure.routes_seen(lines, cal, expect_table=True)), 2)
+
     def test_resolved_routes_require_matching_decode_width_and_lanes(self):
         cal = calibration()
         key = digest(prepare.encode(KEY))
@@ -291,7 +305,7 @@ class CollectionTests(unittest.TestCase):
     @contextmanager
     def server(self, args, folder, policy):
         folder.mkdir()
-        trace = launch(STOCK if policy == 'evidence' else PICK)
+        trace = launch(STOCK, table=False) if policy == 'evidence' else launch(PICK)
         (folder/'launches.txt').write_text('capture.1.'+trace+'\n'+'capture.2.'+launch(STOCK)+'\n')
         (folder/'replays.txt').write_text('750000000 2\n1250000000 1\n5250000000 2\n')
         yield 1234, 'lab'
@@ -343,7 +357,9 @@ class CollectionTests(unittest.TestCase):
                     for i in group]
             return 1, rows
 
-        for name, calls, why in [('fallback', [launch(STOCK)], 'resolved route mismatch'),
+        for name, calls, why in [('unpriced', [launch(PICK, table=False)],
+                                  'missing launch-checked shortlist authority'),
+                                 ('fallback', [launch(STOCK)], 'resolved route mismatch'),
                                  ('mixed', [launch(PICK), launch(STOCK)], 'ambiguous timed decode route')]:
             with (self.subTest(name=name), patch.object(measure, 'server', self.server),
                   patch.object(measure, 'batch', side_effect=batch),

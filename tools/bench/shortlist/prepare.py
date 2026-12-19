@@ -16,6 +16,7 @@ import tempfile
 import time
 
 import manifest
+from qualify import UUID
 import shapecheck as sc
 import shiprank
 
@@ -96,8 +97,11 @@ def fit(exe, inv, widths, repo, observed=None, *, exhaustive=False, race=False, 
     board = inv['board']
     native = exhaustive or race or five or adaptive
     base, skipped = rows_from_start(inv, widths, native=native)
+    device = inv.get('gpu_uuid')
+    require(isinstance(device, str) and UUID.fullmatch(device), 'missing or invalid startup GPU UUID')
     if observed is not None:
         require(observed['policy'] == 'relative' and board == observed['board']
+                and device == observed.get('gpu_uuid')
                 and inv['inputs_sha256'] == observed['inputs_sha256']
                 and inv['routes'].keys() == observed['routes'].keys(),
                 'unmatched startup inputs')
@@ -136,16 +140,18 @@ def fit(exe, inv, widths, repo, observed=None, *, exhaustive=False, race=False, 
                          extra=extra, options=options, legal=menu, scored_count=len(ranked))
     compile_s = time.monotonic()-start
     selected = {k:r['options'] for k,r in rows.items()}
+    # Bind native timings to this GPU without adding a machine identifier to the table or audit.
+    timing_board = dict(board, gpu_uuid=device)
     if selected and adaptive:
         import race as tournament
-        tournament.adaptive(exe, board, rows)
+        tournament.adaptive(exe, timing_board, rows)
     elif selected and race:
         from race import calibrate
-        calibrate(exe, board, rows)
+        calibrate(exe, timing_board, rows)
     elif selected:
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work).resolve()
-            lab = sc.Lab(exe, folder, folder, board)
+            lab = sc.Lab(exe, folder, folder, timing_board)
             x, y = [lab.measure(selected, i) for i in (1, 2)]
             for key, row in rows.items():
                 row['times'] = {name:[x[key][name], y[key][name]] for name in row['options']}
@@ -223,7 +229,7 @@ def startup(log):
     with log.open(encoding='utf-8') as f:
         events = (json.loads(line) for line in f if line.strip())
         event, = (x for x in events if x.get('event')=='server_start')
-    return manifest.compact(event)
+    return dict(manifest.compact(event), gpu_uuid=event.get('environment', {}).get('gpu_uuid'))
 
 
 def main():

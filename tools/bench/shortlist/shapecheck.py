@@ -74,7 +74,7 @@ class Lab:
     def __init__(self, exe, out, temp, board):
         self.cmd = [str(exe)] + ([] if exe.name == 'ninferno_route_tune' else ['route-tune'])
         self.out, self.tmp, self.board = out, temp, board
-        self.runs, self.device, self.protocols = set(), None, {}
+        self.runs, self.protocols = set(), {}
         self.env = {k:os.environ[k] for k in ('PATH','LD_LIBRARY_PATH','CUDA_VISIBLE_DEVICES')
                     if k in os.environ}
         self.env.update(HOME=str(temp), TMPDIR=str(temp), XDG_CACHE_HOME=str(temp),
@@ -96,6 +96,7 @@ class Lab:
             msg = re.search(r'inadmissible measurement: [\w.]+ at T=\d+',proc.stderr)
             raise RuntimeError(f'{label} failed rc={proc.returncode}'+(' '+msg[0] if msg else ''))
         values, runs = {k:{} for k in keys}, set()
+        expected_device = [f"{self.board['chip']}:{self.board['sms']}sm", self.board['gpu_uuid']]
         with response.open(newline='') as f:
             reader = csv.DictReader(f,strict=True)
             check(reader.fieldnames and len(set(reader.fieldnames)) == len(reader.fieldnames),
@@ -109,10 +110,8 @@ class Lab:
                 name, run, device = row['route'], row['run'], row['device']
                 check(key in values and name not in values[key], 'extra or repeated projection/route')
                 check(run and int(row['samples']) == samples and int(row['pci_device_id'],0) == self.board['pci_id']
-                      and device.split()[0] == f"{self.board['chip']}:{self.board['sms']}sm"
-                      and (self.device is None or device == self.device), 'sample count or GPU mismatch')
+                      and device.split() == expected_device, 'sample count or GPU mismatch')
                 runs.add(run)
-                self.device = device
                 if sweep:
                     values[key][name] = None  # intentionally never read census times or rankings
                     continue

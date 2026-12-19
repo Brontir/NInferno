@@ -19,22 +19,26 @@ IDENTITY = dict(model_sha256='3' * 64, server_sha256='4' * 64, width=4,
 def observations():
     def arm(policy, task_keys):
         baseline = policy == 'evidence'
-        requests = [dict(prompt_sha256=key, request_sha256='5' * 64, prompt_tokens=42,
-                         max_tokens=256) for key in task_keys]
+        prompts = [dict(prompt_sha256=key, prompt_tokens=42) for key in task_keys]
+        timed = [dict(prompt, request_sha256=qualify.sha256_json([prompt, 80]),
+                      max_tokens=80, completion_tokens=80)
+                 for prompt in prompts]
+        qa = [dict(prompt, request_sha256=qualify.sha256_json([prompt, 32]),
+                    max_tokens=32, accepted_sha256='7' * 64)
+              for prompt in prompts]
         return dict(policy=policy, identity=IDENTITY.copy(), table_sha256=None if baseline else TABLE,
-                    tokens=768, seconds=101.0 if baseline else 100.0,
-                    answers=dict(zip(task_keys, (True, True, False), strict=True)),
+                    tokens=80 * len(timed), seconds=101.0 if baseline else 100.0,
+                    answers=dict(zip(task_keys, (True, True, False, False), strict=True)),
                     routes={PROJECTION: 'r8.w4r1' if baseline else 'ggml_vec'},
-                    workload=dict(timed=[dict(request, completion_tokens=256) for request in requests],
-                                  qa=[dict(request, accepted_sha256='6' * 64) for request in requests]))
+                    workload=dict(timed=timed, qa=qa))
 
     def pair(order, task_keys):
         return [arm(policy, task_keys) for policy in order]
 
     evidence_first = ('evidence', 'shortlist')
     shortlist_first = evidence_first[::-1]
-    screen_tasks = [ch * 64 for ch in 'abc']
-    confirm_tasks = [ch * 64 for ch in 'def']
+    screen_tasks = [ch * 64 for ch in 'abcd']
+    confirm_tasks = [ch * 64 for ch in 'ef01']
     return dict(schema=qualify.SCHEMA, table_sha256=TABLE,
                 screen=[pair(evidence_first, screen_tasks), pair(shortlist_first, screen_tasks)],
                 confirm=[pair(shortlist_first, confirm_tasks), pair(evidence_first, confirm_tasks)])
@@ -68,7 +72,7 @@ class Qualification(unittest.TestCase):
 
     def test_explicit_minimum_baseline_answers_applies_to_every_pair(self):
         data = observations()
-        data['confirm'][1][0]['answers']['d' * 64] = False
+        data['confirm'][1][0]['answers']['e' * 64] = False
         result = qualify.qualify(data, minimum_correct=2)
         self.assertEqual(result['policy'], 'evidence')
         self.assertTrue(any('insufficient correct baseline' in reason for reason in result['reasons']))
@@ -102,7 +106,7 @@ class Qualification(unittest.TestCase):
             ('identity', dict(IDENTITY, server_sha256='0' * 64)),
             ('table_sha256', '0' * 64),
             ('policy', 'evidence'),
-            ('tokens', 769),
+            ('tokens', 321),
             ('seconds', float('nan')),
             ('seconds', float('inf')),
             ('seconds', 0),
@@ -127,15 +131,21 @@ class Qualification(unittest.TestCase):
             qualify.qualify(data, minimum_correct=2)
 
     def test_requires_matching_workloads_across_both_pairs(self):
+        def reverse_prompt_order(workload):
+            workload['timed'].reverse()
+            workload['qa'].reverse()
+
+        def change_prompt_tokens(workload):
+            for kind in ('timed', 'qa'):
+                workload[kind][0]['prompt_tokens'] = 21
+
         edits = (
-            lambda w: w['timed'].reverse(),
-            lambda w: w['qa'].reverse(),
-            lambda w: w['timed'][0].update(prompt_sha256='7' * 64),
+            reverse_prompt_order,
             lambda w: w['timed'][0].update(request_sha256='7' * 64),
-            lambda w: w['timed'][0].update(prompt_tokens=21),
+            change_prompt_tokens,
             lambda w: w['qa'][0].update(request_sha256='7' * 64),
             lambda w: w['qa'][0].update(max_tokens=111),
-            lambda w: w['qa'][0].update(accepted_sha256='7' * 64),
+            lambda w: w['qa'][0].update(accepted_sha256='8' * 64),
         )
         for edit in edits:
             data = observations()
@@ -143,6 +153,33 @@ class Qualification(unittest.TestCase):
             for arm in data['screen'][1]:
                 edit(arm['workload'])
             with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, 'workload changed'):
+                qualify.qualify(data, minimum_correct=2)
+
+    def test_requires_equal_counts_of_complete_batches(self):
+        for timed_count, qa_count in ((3, 3), (8, 4)):
+            data = observations()
+            for pair in data['screen']:
+                for arm in pair:
+                    timed, qa = (arm['workload'][kind] for kind in ('timed', 'qa'))
+                    timed[:] = (timed * 2)[:timed_count]
+                    del qa[qa_count:]
+                    arm['tokens'] = sum(record['completion_tokens'] for record in timed)
+                    arm['answers'] = {record['prompt_sha256']: True for record in qa}
+            with self.subTest(timed_count=timed_count), self.assertRaisesRegex(ValueError, 'complete batches'):
+                qualify.qualify(data, minimum_correct=2)
+
+    def test_requires_matching_timed_and_qa_prompts_in_each_arm(self):
+        edits = (
+            lambda w: w['timed'].reverse(),
+            lambda w: w['timed'][0].update(prompt_sha256='9' * 64),
+            lambda w: w['timed'][0].update(prompt_tokens=21),
+        )
+        for edit in edits:
+            data = observations()
+            for pair in data['screen']:
+                for arm in pair:
+                    edit(arm['workload'])
+            with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, 'timed and QA prompt'):
                 qualify.qualify(data, minimum_correct=2)
 
     def test_requires_workload_and_checks_reported_token_and_task_counts(self):

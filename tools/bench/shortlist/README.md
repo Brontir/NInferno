@@ -35,8 +35,13 @@ The service never runs the benchmark on a user request. Keep `evidence` as a con
    ```
 
 Use a new log for each startup. The verification expects a single server_start event.
+Each calibration pass must report the same physical GPU UUID as the inventory startup.
+The portable table retains the board class only. The raw startup log and local tuner
+output contain identifiers and should stay on the lab machine.
 For diagnostics, set `NINFERNO_PROJECTION_RECORD` to an empty log file. The generic entries
 include the actual route after the workspace check, the phase and the sequence count.
+The `.table` suffix records an accepted shortlist authority at launch. An R8 fallback
+can have the same route name and use different activation preparation.
 They describe distinct calls, including graph capture. Graph replays do not append duplicate
 lines. These records cannot be used to estimate the frequency of a projection.
 
@@ -78,8 +83,10 @@ The `audit.json` file describes the calibrated table in `selected/`. Timing wind
 only the fixed-length batches. The collector matches distinct captured routes against
 successful graph launches in those windows using the Linux monotonic clock. It drops
 ambiguous startup keys, eager-only calls, and captures that were never replayed in a
-timing window. If a timed key ran more than one route or a measured winner fell back
-after startup, the collector writes the reason to that arm's `unverified_routes.json` and
+timing window. It cannot certify unobserved or eager-only launches. For an observed
+covered decode shape, a missing `.table` marker in the shortlist arm vetoes the arm
+even when the startup key is ambiguous. If a timed key ran more than one route or
+failed this check, the collector writes the reason to that arm's `unverified_routes.json` and
 discards its entire route comparison. That pair cannot qualify. Missing route changes
 also retain Evidence. Invalid input identities and request counts still abort the run.
 Logs can contain prompt content, paths and hardware identifiers. Store them privately.
@@ -122,7 +129,7 @@ objects. An example shortlist arm with placeholder SHA-256 values follows.
   "workload": {
     "timed": [
       {
-        "prompt_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "prompt_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
         "request_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
         "prompt_tokens": 44,
         "max_tokens": 80,
@@ -133,7 +140,7 @@ objects. An example shortlist arm with placeholder SHA-256 values follows.
       {
         "prompt_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
         "request_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
-        "prompt_tokens": 43,
+        "prompt_tokens": 44,
         "max_tokens": 16,
         "accepted_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       }
@@ -150,10 +157,12 @@ objects. An example shortlist arm with placeholder SHA-256 values follows.
 
 For Evidence, set `policy` to `evidence` and `table_sha256` to `null`.
 Use the same model digest, server binary digest, GPU UUID and width in every arm.
-List timed and QA requests in submission order, including within a concurrent
-batch. Use SHA-256 of the UTF-8 prompt as `prompt_sha256` and as the key in
+List equal numbers of timed and QA requests in the same prompt order. Each
+consecutive group of `width` entries represents one complete batch. At each
+position the two records must have the same prompt and actual prompt token
+count. Use SHA-256 of the UTF-8 prompt as `prompt_sha256` and as the key in
 `answers`, which holds the independently graded pass flag. Use the same
-elapsed-time boundary, and record actual prompt token counts in both lists.
+elapsed-time boundary in each arm.
 Timed completion counts must equal the corresponding request budgets and add up
 to the arm's `tokens`. QA completion lengths may vary.
 
