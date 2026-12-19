@@ -182,7 +182,7 @@ Options parse_options(int argc, char** argv) {
         } else if (option == "--step-tokens") {
             out.step_tokens = parse_count(value("--step-tokens"), "step-tokens");
         } else if (option == "--expert-offload") {
-            const std::string mib = value("--expert-offload");
+            const std::string mib(value("--expert-offload"));
             if (mib.empty() || mib.size() > 7 ||
                 mib.find_first_not_of("0123456789") != std::string::npos) {
                 usage_error("--expert-offload must be a cache size in MiB");
