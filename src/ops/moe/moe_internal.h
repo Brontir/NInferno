@@ -48,8 +48,11 @@ inline constexpr int kPlanWarps = 16;
 // A call of more tokens takes its routing and the expert offload's staging once over all of them
 // and its plan and experts in tiles of this many (moe.cpp run_tiled): one copy of each missed
 // expert a call, and the workspace of a tile (its T x top-k gathered rows). Every token's
-// arithmetic is the same as in one call. The widest prefill chunk the choice takes (kMoeChunks).
-inline constexpr std::int32_t kMoeTileTokens = 4096;
+// arithmetic is the same as in one call. 8192: NemoChonk's segment prefill on the RTX 5090 (chunk
+// 16384, 15K / 30K prompts) ran 9.3 / 9.1K tok/s at 8192 against 8.5 / 8.2K at 4096 (the grouped
+// GEMM's rows an expert: 160 against 80) and 8.0 / 7.8K for one untiled call of 8192; at 16384 the
+// workspace leaves 14K tokens of context (#1608).
+inline constexpr std::int32_t kMoeTileTokens = 8192;
 
 // Most jobs `assignments` slots can make over E experts: every expert's last run may be partial.
 [[nodiscard]] constexpr std::int32_t max_jobs(std::int32_t assignments, std::int32_t experts,
