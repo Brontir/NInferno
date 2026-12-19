@@ -27,6 +27,7 @@
 #include <cuda_bf16.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <optional>
 #include <cmath>
 #include <stdexcept>
@@ -706,7 +707,13 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     // of two buffers), its router, top-16 and copies on the prefetch stream, joined before its
     // routed half. A buffer is read again only after the router two prefetches back has read it
     // (the prefetch stream never holds this stream back on its copies).
-    const bool prefetch = overlap && model.expert_cache() != nullptr;
+    // LAB (#1608): NINFERNO_LAB_PREFETCH_K, the experts a token prefetches (0: none).
+    static const std::int32_t prefetch_k = [] {
+        const char* v = std::getenv("NINFERNO_LAB_PREFETCH_K");
+        return v != nullptr ? std::atoi(v) : kPrefetchTopK;
+    }();
+    const bool prefetch =
+        overlap && model.expert_cache() != nullptr && prefetch_k > 0 && prefetch_k <= kPrefetchTopK;
     Tensor pf_in[2], pf_logits;
     int* pf_ids = nullptr;
     std::optional<DeviceArena> pf_work;
@@ -755,8 +762,8 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
         }
         side->pgate[b].record(ps);
         ++issued;
-        route_topk(pf_logits, sj.moe.selection_bias, kPrefetchTopK, pf_ids, ps);
-        ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * kPrefetchTopK, 0, ps);
+        route_topk(pf_logits, sj.moe.selection_bias, prefetch_k, pf_ids, ps);
+        ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * prefetch_k, 0, ps);
         side->pjoin.record(ps);
         prefetched = j;
     };
