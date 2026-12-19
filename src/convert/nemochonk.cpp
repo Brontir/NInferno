@@ -459,9 +459,12 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
     }
 }
 
+// The trunk in grouped Q6, the head in Q8 (#1608, RTX 5090, quick corpus at 4096 against Q8: mean
+// KLD 0.0062, top-1 96.7 %, perplexity x1.003; plain decode +6.5 % over Q8, which is ~+30 % over
+// the published BF16 trunk). nemochonk_q4 is the faster choice (+22 %, KLD 0.047, top-1 90.7 %).
 std::string default_nemochonk_recipe(const OJson& config) {
     (void)nemochonk_text_config(config);
-    return "nemochonk_published";
+    return "nemochonk_q6";
 }
 
 } // namespace ninferno::convert
