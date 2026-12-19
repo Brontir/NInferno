@@ -5,6 +5,7 @@
 #include "core/ascii.h"
 #include "core/hub_revision.h"
 #include "core/sha256.h"
+#include "spec/engine_support.h"
 #include "spec/fingerprint.h"
 #include "spec/json_fields.h"
 #include "spec/pairs.h"
@@ -146,8 +147,17 @@ const ModelEntry* entry_by_shape(const std::filesystem::path& artifact,
                              json_unsigned(scope, "vocab_size")};
         std::string fingerprint;
         if (const auto fp = artifact_vocab_fingerprint(artifact)) { fingerprint = fp->value; }
-        const auto* entry = Registry::builtin().nearest(
-            engine_for_architecture(architecture), shape, fingerprint, components.contains("mtp"));
+        // The engine by the architecture, else by the model type (a NemoChonk artifact's text
+        // component records model_type "nemochonk" and no architectures, #1614), as the plan names
+        // a family (engine_family_of).
+        std::string engine = engine_for_architecture(architecture);
+        if (engine.empty()) {
+            if (const auto t = scope.find("model_type"); t != scope.end() && t->is_string()) {
+                engine = std::string(engine_family_of(t->get<std::string>()));
+            }
+        }
+        const auto* entry =
+            Registry::builtin().nearest(engine, shape, fingerprint, components.contains("mtp"));
         if (entry == nullptr || shape_distance(entry->geometry, shape) != 0.0) { return nullptr; }
         return entry;
     } catch (const std::exception&) { return nullptr; }
