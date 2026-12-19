@@ -27,7 +27,7 @@ The service never runs the benchmark on a user request. Keep `evidence` as a con
        --max-concurrency 4 --spec none --request-log-jsonl "$PWD/selected.jsonl"
    ```
 
-4. Verify the table digest, board and every accepted route using the two output files.
+4. Verify the loaded table digest, board and inventoried route choices using the two output files.
 
    ```sh
    PYTHONPATH=tools/bench/shortlist python3 -B -c 'import json, prepare as p
@@ -36,14 +36,17 @@ The service never runs the benchmark on a user request. Keep `evidence` as a con
 
 Use a new log for each startup. The verification expects a single server_start event.
 Each calibration pass must report the same physical GPU UUID as the inventory startup.
-The portable table retains the board class only. The raw startup log and local tuner
-output contain identifiers and should stay on the lab machine.
-For diagnostics, set `NINFERNO_PROJECTION_RECORD` to an empty log file. The generic entries
-include the actual route after the workspace check, the phase and the sequence count.
+The portable v1 table retains the board class. The raw startup log and local tuner output
+contain identifiers and should stay on the lab machine.
+
+The startup inventory reports selector answers. To inspect what ran, set
+`NINFERNO_PROJECTION_RECORD` to an empty log file. The generic entries include the actual
+route after the workspace check, the phase and the sequence count.
 The `.table` suffix records an accepted shortlist authority at launch. An R8 fallback
 can have the same route name and use different activation preparation.
-They describe distinct calls, including graph capture. Graph replays do not append duplicate
-lines. These records cannot be used to estimate the frequency of a projection.
+The records describe distinct calls, including graph capture, and omit repeated graph
+replay launches. For timing-window verification use the collector's matching of captured
+routes to successful graph launches.
 
 ## Collect a service comparison
 
@@ -196,17 +199,17 @@ traces, and repeat the check when the deployment or workload changes.
   SM 80, 86, 89 or 120 build with the same PCI product, SM count and chip. The experiment covers
   aligned full projections in the default layout with A16 or AllowA8 and speed mode.
   Prefill, invariant mode, pins, unsupported layouts, attention and grouped experts keep
-  their existing paths. A missing entry or device mismatch leaves the evidence path in charge.
-  A missing or malformed requested table fails startup.
-  On SM80 only measured tables are enabled by this change. A native ranking
-  is not required for full measurement. Use `--adaptive` or `--race` to
-  visit all admitted schedules on an unranked board.
+  their existing paths. Calls that lack an admissible table entry use Evidence.
+  Startup rejects a missing or malformed table and checks the table's compute capability,
+  SM count, PCI product and chip against the bound CUDA device.
+  SM80 supports measured tables without a relative ranker. Use `--adaptive` or `--race`
+  to visit all admitted schedules when the relative fit is inactive.
 * Fused GGML gate/up products use their existing admission policy. Measurements of the
   individual Store projections do not score or control the pair. Startup inventory alone
   cannot establish whether a separate Store call actually ran.
-* The table is a configuration for a board and projection shapes. It has no identity for
-  the particular physical GPU, clock limits, model, driver or binary. Keep it with the
-  audited build and repeat calibration if the deployment changes. Reverting to
+* The v1 table is keyed to a board class and projection shapes. Keep it with the audited
+  GPU, clock settings, model, driver and binary, and repeat calibration if the deployment
+  changes. Reverting to
   `--route-policy evidence --route-dir "$STOCK"` requires no file edits.
 * Speed kernels may change floating-point results, including the generated tokens. Validate
   both accuracy and end-to-end throughput on your own workload before enabling a table.
@@ -214,11 +217,13 @@ traces, and repeat the check when the deployment or workload changes.
 
 ## Candidate generation
 
-The stock startup inventory describes the projections. The execution analyzer enumerates
+The stock startup inventory describes the projection choices. The execution analyzer enumerates
 admitted alternatives without timing them. For an eligible call, benchmark the relative
 winner, the stock choice and at most one different recommendation. Duplicate choices
-collapse. An unsupported stock choice keeps its original path. Each candidate is timed
-in two independent tuner runs with seven samples per run. Choose the smallest sum, keeping
+collapse. The donor-assisted search skips rows without a shared admitted list containing
+both the relative and stock choices. Use a native search for calls without a relative
+ranking. Each candidate is timed in two independent tuner runs with seven samples per run.
+Choose the smallest sum, keeping
 the original order on a tie. Inspect skipped rows, timing protocol and prices in `audit.json`.
 
 `shiprank.db` is a deterministic gzipped JSON snapshot of normalized costs for 753 donor
@@ -272,7 +277,8 @@ The radius is a screening heuristic. It is not a confidence interval.
 
 The analyzer's optional execution query field `shortlist_candidates: true`
 returns the native menu in schedule order. Request `relative: true` in the
-same query to get the scored order separately. Admission checks speed width,
+same query to get the scored order and the build's `relative_fit` status separately.
+An inactive fit leaves the native measurement menu available. Admission checks speed width,
 the build, features, weight layout, pins, alignment, workspace and actual
 resolved kernel. A supported cluster RMMA schedule is now scored using
 its K split and reduction geometry. Admission is independent of model coverage,

@@ -27,23 +27,33 @@ For example, send this line to `ninferno_route_analyzer_host route-analyzer --ex
 {"pci_id":10114,"format":"q4k","policy":"a8","n":2048,"k":6144,"tokens":12,"relative":true}
 ```
 
-`executed` is the resolved route. `authority` names its selection source. `shortlist` contains
-ranked legal candidates with a parallel `relative_scores` array, lowest first. An empty list
-means abstention. Scores compare candidates of one call only. The existing `rank_ns` and
-`rank_first` still describe the earlier cost model. Explicit workspace constraints can demote
-the selection and filter the list. When both the registry and driver lack L2 capacity,
+`executed` is the route resolved for the described call. `authority` names its selection
+source. `relative_fit` reports `active`, `stale` or `unsupported` for the build. `shortlist`
+contains ranked legal candidates with a parallel `relative_scores` array, lowest first.
+An active fit can still abstain on an individual call. Scores compare candidates of one
+call only. The existing `rank_ns` and `rank_first` still describe the earlier cost model.
+Explicit workspace constraints can demote the selection and filter the list. When both the
+registry and driver lack L2 capacity,
 `relative_l2_imputed` marks the median cache per SM of the same architecture used for ranking.
 Memory planning never uses this estimate. For diagnostic queries the order is also
 available through width 32 and on extrapolated boards. Outside the serving scope the
 reported execution follows evidence even if the diagnostic list has entries.
 
-The trainer and CMake use [the same input list](../../src/ops/generic/relative_fit_inputs.txt)
-for the fit's SHA-256. It covers the generic CUDA sources, schedule headers, kernel
-facts, and shared code and data used to enumerate routes and compute features.
-The digest uses repository-relative paths and normalizes CRLF to LF. CMake
-recomputes it on input changes. A mismatch suppresses all
-relative scores. The host can still export raw features and enumerate physically
-admitted candidates for lab measurements. Refit only against fresh matching races.
+The fit identity combines the full build architecture label, selected dense projection
+CUDA sources, the dense sections of the kernel-facts snapshot embedded for that build,
+and a fixed set of native probes. The probes record admitted route names and the float32
+feature values presented to the trees. The trainer and CMake share the source manifest,
+using repository-relative paths and normalized line endings. Unrelated expert sections
+and the snapshot's aggregate source tag are outside the identity. Platform-specific
+snapshots can produce different identities for the same architecture.
+See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
+
+An eligible architecture with no matching fit reports `stale`. An architecture outside
+the fit's scope reports `unsupported`. Both states suppress the relative scores and use
+Evidence for route selection. Startup reports the inactive fit. The analyzer can still
+export raw features and list admitted schedules for lab measurement. The guard checks
+embedded facts and probe output. Verification of locally compiled CUDA kernels is a
+separate check.
 
 The score combines a pairwise tree ranker with an analytical prior for long grids. The features
 encode tile geometry, work per warp, row and token tails, grid waves, encoded weight size,
@@ -60,10 +70,19 @@ and clears the cache on a device change.
 
 Use the [calibration tool](../../tools/bench/shortlist/README.md) to prepare a separate route
 directory on the lab GPU. `--route-policy shortlist` loads its `tuner/shortlist.json`.
-The engine applies a winner only after rechecking the board, layout, lanes and legality.
-The startup fingerprint records the SHA-256 digest of the bytes actually parsed and the
-measured authority for each override. Uncovered calls follow the evidence policy. Measure
-answer quality and service speed separately from projection costs.
+Startup refuses a table for a different compute capability, SM count, PCI product or chip
+than the bound CUDA device. The v1 table is keyed to that board class and projection shapes.
+Use it with the calibrated model and build because v1 has no model or binary identity.
+
+The engine applies a winner only after rechecking the call's layout, lanes and launch
+legality. Uncovered calls follow Evidence. The startup banner counts distinct table rows
+applied to launches and graph captures on the loading thread. This excludes inventory
+queries and subsequent service requests. The startup fingerprint records the SHA-256
+digest of the loaded bytes and the selection authority in the inventory. Establish actual
+dispatch with launch records from the timed workload. A planned Store projection can be
+absorbed into a fused operation, and a resolved launch can use different activation
+preparation under the same route name. Measure answer quality and service speed separately
+from projection costs.
 
 ### Measuring a shortlist in the lab
 
@@ -103,22 +122,41 @@ measurement set and obtains the features from the matching host executable.
 With `relative: true`, `features_for` and `fit_candidates: true`, the exporter returns
 the unordered set of admitted routes with supported features. This set is independent
 of the stored trees. It remains available for a new fit when stale scores are disabled.
-The trainer rejects a native exporter whose build architecture or kernel digest differs
-from the requested architecture and checkout. It checks the source tree and input archive
-again before writing. These checks cannot establish when or where the timings were measured.
-Keep their original build provenance and collect fresh data after a kernel change.
+The exporter returns `fit_arch`, `fit_source_sha256` for the source checkout and
+`fit_kernel_sha256` for the build's projection identity. Record the latter with each
+new race at measurement time and retain the measuring tuner's build and protocol metadata.
+The fitter rejects missing identities, mixed identities within one architecture, or an
+exporter whose architecture, source digest or projection identity differs from its inputs.
+It checks the source tree and archive again before writing. These comparisons depend on the
+recorded measurement provenance. Collect fresh timings when the measured kernels change.
+
+For new training data, run the matching analyzer and tuner on the measured GPU.
+
+```sh
+python3 tools/bench/route_race.py --fit-races --input calls.jsonl --output fit-run-01 \
+  --analyzer build/tests/ninferno_route_analyzer_host \
+  --tuner build/bench/ninferno_route_tune --samples 15
+```
+
+This races the full native fit menu. It times a graph over rotated weights or a single
+L2-flushed call when one weight already fills the rotation budget. It rejects warm timings
+and changes of protocol between passes. It checks the identity reported by the measuring
+tuner against the analyzer and writes independent verification medians, protocol, sample
+and call counts, and identity to `fit-run-01/fit-races.jsonl.gz`. Each run covers one GPU.
+For a fit spanning multiple GPUs, combine their JSONL rows into one gzip archive with
+distinct queries and supply a matching feature exporter for each architecture.
 
 The [reproduction data](../../tools/bench/data/relative/README.md) include `train.jsonl.gz` whose SHA-256 is
 embedded in `src/ops/generic/relative_model.inc`. The file contains 10,176 groups from six
 development GPUs. Each JSON object has an integer `arch`, an execution `query` and a
-`times_us` object keyed by route. For the byte comparison, use the Linux x86-64 Release
-host builds for 86, 89 and 120a with LightGBM 4.7.0 and NumPy. The source digest
-covers both Linux and Windows facts. It cannot certify which snapshots CMake
-embedded. Windows selects its own kernel facts where available. Those can change
-analytical price features and the resulting fit.
+`times_us` object keyed by route. This historical archive predates per-row identities.
+`--replay-historical` requires its exact bytes and matches each exporter against the
+recorded reference identity for that architecture. For the byte comparison, use the
+Linux x86-64 Release host builds for 86, 89 and 120a with LightGBM 4.7.0 and NumPy.
 
 ```sh
-python3 tools/bench/fit_relative_selector.py --races tools/bench/data/relative/train.jsonl.gz \
+python3 tools/bench/fit_relative_selector.py --replay-historical \
+  --races tools/bench/data/relative/train.jsonl.gz \
   --host 86=build-86/tests/ninferno_route_analyzer_host \
   --host 89=build-89/tests/ninferno_route_analyzer_host \
   --host 120=build-120a/tests/ninferno_route_analyzer_host --out reproduced.inc
@@ -151,8 +189,15 @@ outputs and check end-to-end workloads separately.
 
 ### Held field measurements
 
-This study measures the opt-in selector on new runs after freezing the fit.
-The default remains Evidence. The lab table was faster on some models. Its setup cost,
+Across 1,064 held generic projection calls, summed times exceeded the sum of the fastest
+admitted routes by 1.91% for Evidence, 1.73% for the ranked head with Evidence fallback,
+0.51% for the frozen service choice, and 0.01% for the measured table. Each distinct shape
+per profile enters the sum once, without weighting by invocation frequency. The separate
+paired service measurements below estimate throughput for the tested requests.
+
+The field study ran with speculation **off** (`--spec none`) at decode widths 1 and 4, with
+matching lane counts. The throughput results apply to those non-speculative workloads.
+The default remains Evidence. Table setup cost,
 occasional answer changes and uncovered workloads make automatic rollout premature.
 
 The primary engine build was `0f8a3c73c` with GCC 15.2, CUDA 13.4.92, Linux Release and native
@@ -178,16 +223,17 @@ samples. The adaptive search screens the ranked head, Evidence and unscored admi
 then expands uncertain calls. The table and service choice are frozen before four fresh
 passes over the **entire admitted menu**. Regret is the route's median divided by the best
 route median for that call, minus one. The minimum over noisy estimates can be optimistic.
-Rows count distinct shapes per profile, with equal weight. The last column compares the sums
-of their times. Neither metric uses runtime invocation frequency.
+The summed-time gap compares summed route medians with summed per-call minima.
+Mean regret gives the same weight to each percentage loss.
 
-| Policy | Calls | Mean | P95 | Worst | Within 3% | Summed time gap |
+| Policy | Calls | Summed time gap | Mean | P95 | Worst | Within 3% |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Evidence | 1064 | 4.084% | 19.88% | 159.46% | 777 | 1.91% |
-| Measured table | 1064 | 0.018% | 0.00% | 2.16% | 1064 | 0.01% |
-| Frozen service choice | 1064 | 1.088% | 5.56% | 63.44% | 976 | 0.51% |
-| Evidence on scored calls | 690 | 3.782% | 17.90% | 128.34% | 511 | 1.38% |
-| First ranked schedule | 690 | 1.367% | 7.68% | 53.53% | 596 | 1.14% |
+| Evidence | 1064 | 1.91% | 4.084% | 19.88% | 159.46% | 777 |
+| Ranked head with Evidence fallback | 1064 | 1.73% | 2.518% | 13.13% | 159.46% | 862 |
+| Frozen service choice | 1064 | 0.51% | 1.088% | 5.56% | 63.44% | 976 |
+| Measured table | 1064 | 0.01% | 0.018% | 0.00% | 2.16% | 1064 |
+| Evidence on scored calls | 690 | 1.38% | 3.782% | 17.90% | 128.34% | 511 |
+| First ranked schedule on scored calls | 690 | 1.14% | 1.367% | 7.68% | 53.53% | 596 |
 
 The scored subset excludes 374 calls without a ranked candidate. On the same
 690 comparable calls, replaying the pre-cluster ranker (`1e03b5935`) gave
@@ -196,8 +242,21 @@ The scored subset excludes 374 calls without a ranked candidate. On the same
 Scores apply only within a call. A new kernel still needs a legal descriptor, and a new family
 needs measurements before its score can be trusted.
 
-**Service.** Each qualification phase used two pairs of fresh processes, with the arm
-order reversed between pairs. Screen and confirmation each used 16 distinct prompts.
+**Retrospective noise check.** Append `--audit-margin` to the replay command to keep
+Evidence unless the table winner beat it in both directions of the calibration pair.
+The log-time gain must exceed the larger of `log(1.02)` and three median absolute
+deviations of the paired log shifts. This uses the full first sweep where available
+and the initial probe pair for early exits. The comparison uses the archived winner
+before service qualification. Each choice is fixed before scoring the four held passes.
+
+This filter reduced changes from 479 to 313 and slower choices from 11 to zero in
+these measurements. It retained 82.87% of the table's summed time savings over Evidence.
+The gap to the fastest measured routes increased from 0.0095% to 0.3353%. The rule was
+proposed after the study. It has no paired service or answer-quality result. The replay
+keeps the original qualification and dispatch decisions unchanged.
+
+**Service with speculation off.** Each qualification phase used two pairs of fresh processes,
+with the arm order reversed between pairs. Screen and confirmation each used 16 distinct prompts.
 The checks require an actual changed graph route, no lost correct answer, at least eight
 correct Evidence answers in each pair, four speed wins and at least 0.5% geometric mean
 gain in each phase. We then disabled trace collection, used another 16 prompts in four
@@ -206,11 +265,15 @@ paired blocks (EA, AE, AE, EA) and kept all complete profiles. Each arm warmed u
 4,096 context, no speculation and no prefix reuse. Natural answers were scored separately
 with limits of 80 tokens in qualification and 160 on the held panel.
 
-The gate accepted 29 of 57 tables. On the untraced held set, the geometric mean
-throughput change was +1.28% using every table and +1.07% using the frozen
-choice. Giving each physical GPU equal weight yielded +0.98% for the frozen choice.
-An Evidence fallback contributes a ratio of one. Estimated median table preparation time
-was 30.7 seconds. This excludes validation and model loading.
+The gate accepted 29 of 57 tables. On the untraced held set, with profiles weighted equally,
+the geometric mean throughput change was +1.28% using every table and +1.07% using the frozen
+choice. The frozen choice gained +0.85% across 54 profiles after excluding A100 SXM4 and +0.59%
+across 47 profiles after excluding A100 SXM4 and RTX 3090. Giving each physical GPU equal weight
+in the full cohort yielded +0.98% for the frozen choice. An Evidence fallback contributes a
+ratio of one. To reproduce the exclusions, append `--exclude-gpu 'A100 SXM4'` to the replay
+command, then also append `--exclude-gpu 'RTX 3090'` for the smaller cohort.
+
+Estimated median table preparation time was 30.7 seconds, excluding validation and model loading.
 Of 57 tested profiles, 29 saved time in the four-pair basket.
 Among those, the median projected payback including timed qualification was
 77.6 minutes of baseline service under the same mix.

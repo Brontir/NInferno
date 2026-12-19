@@ -131,7 +131,11 @@ The default, `evidence`, lets the cost model or rules decide where a route table
 was measured on another board. `legacy` keeps the first answering authority and predates
 the predicted MoE plans of `routes/moe_pick`. The two experimental policies are for
 maintainer comparisons. `relative` ranks supported calls from device and kernel facts.
-`shortlist` requires a measured table in `--route-dir`. Neither option starts a benchmark.
+It reports an inactive fit at startup and uses `evidence` when the fit does not match the
+build's architecture and projection facts. `shortlist` requires a measured table in
+`--route-dir` and refuses startup if the table's board class differs from the bound CUDA
+device. Calls outside the table's coverage use `evidence`. Both options use existing data
+without running a benchmark.
 See [route policy](maintainer/environment.md#route-policy) for the applicable commands
 and [scope and fallback](../tools/bench/shortlist/README.md#scope-and-fallback)
 for the lab restrictions. A plan with `--no-load` cannot verify that a table loads.

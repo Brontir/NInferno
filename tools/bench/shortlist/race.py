@@ -48,13 +48,18 @@ def scores(times):
             for name, values in times.items()}
 
 
+def confirmation_radius(first):
+    """Return the paired log-time noise radius for a two-pass comparison."""
+    jitter = [math.log(a/b) for a, b in first.values()]
+    center = median(jitter)
+    return max(math.log(1.02), 3 * median(abs(x-center) for x in jitter))
+
+
 def advance(first):
     """Retain the two leaders plus all routes close to the observed noise floor."""
     score = scores(first)
     ordered = sorted(first, key=lambda n: (score[n], n))
-    jitter = [math.log(a/b) for a, b in first.values()]
-    center = median(jitter)
-    radius = max(math.log(1.02), 3 * median(abs(x-center) for x in jitter))
+    radius = confirmation_radius(first)
     return [n for i, n in enumerate(ordered)
             if i < 2 or score[n] - score[ordered[0]] <= radius]
 

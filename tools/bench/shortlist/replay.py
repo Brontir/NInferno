@@ -46,6 +46,18 @@ def frozen_winner(row):
     return race.confirm_choice(row['times'], row['confirmation'])
 
 
+def margin_route(row, winner):
+    """Gate the frozen winner using only its two calibration comparisons."""
+    evidence = row['evidence']
+    if winner == evidence:
+        return evidence
+    prices = row.get('times', row['probes'])
+    radius = race.confirmation_radius(prices)
+    gains = (math.log(base / pick) for base, pick in
+             zip(prices[evidence], prices[winner], strict=True))
+    return winner if all(gain > radius for gain in gains) else evidence
+
+
 def field_panel(arm, qa_budget):
     # The generic validator permits other studies to use different request budgets.
     require(len(arm['answers']) == 16
@@ -54,7 +66,7 @@ def field_panel(arm, qa_budget):
             'wrong field panel size or request budget')
 
 
-def projections(profile, decision):
+def projections(profile, decision, margin_audit=None):
     cal = profile['cal']
     table = hashlib.sha256(prepare.table_bytes(cal)).hexdigest()
     width = decision['identity']['width']
@@ -72,6 +84,8 @@ def projections(profile, decision):
         require(key[-1] == width and key in held, 'unknown or duplicate call')
         winner = frozen_winner(row)
         require(winner == row['winner'], 'recorded winner differs')
+        if margin_audit is not None:
+            margin = margin_route(row, winner)
         encoded = hashlib.sha256(prepare.encode(key)).hexdigest()
         expected[encoded] = dict(evidence=row['evidence'], shortlist=winner)
         values = held.pop(key)
@@ -80,10 +94,16 @@ def projections(profile, decision):
         best = min(prices.values())
         choices = expected[encoded].copy()
         choices['chosen'] = choices[decision['policy']]
+        choices['ranked_or_evidence'] = row['evidence']
         if row['relative'] is not None:
-            choices.update(ranked_head=row['relative'], ranked_evidence=row['evidence'])
+            choices.update(ranked_head=row['relative'], ranked_evidence=row['evidence'],
+                           ranked_or_evidence=row['relative'])
         for label, name in choices.items():
             samples[label].append((prices[name], best))
+        if margin_audit is not None:
+            evidence = row['evidence']
+            margin_audit.append(((winner != evidence, prices[winner]),
+                                 (margin != evidence, prices[margin]), prices[evidence], best))
     # Only a covered, correctly identified launch may count as a route change.
     for phase in qualify.ORDERS:
         for pair in profile['obs'][phase]:
@@ -101,6 +121,26 @@ def regret(samples):
     return dict(calls=len(losses), within_3pct=sum(x <= 3.000000001 for x in losses),
                 mean_pct=mean(losses), p95_pct=losses[math.ceil(.95 * len(losses)) - 1],
                 worst_pct=max(losses), summed_time_pct=100 * (sum(observed) / sum(best) - 1))
+
+
+def margin_summary(samples):
+    original, margin, evidence, fastest = zip(*samples)
+    evidence_time = sum(evidence)
+    fastest_time = sum(fastest)
+
+    def summary(choices):
+        changes, times = zip(*choices)
+        total = sum(times)
+        return evidence_time - total, dict(
+            changed_routes=sum(changes),
+            slower_than_evidence=sum(t > base for t, base in zip(times, evidence, strict=True)),
+            summed_gap_to_fastest_pct=100 * (total / fastest_time - 1))
+
+    original_savings, original_stats = summary(original)
+    margin_savings, margin_stats = summary(margin)
+    return dict(calls=len(samples), original=original_stats, margin=margin_stats,
+                fraction_of_original_savings_retained=(
+                    margin_savings / original_savings if original_savings else None))
 
 
 def service(profile, decision):
@@ -126,9 +166,11 @@ def service(profile, decision):
     return geometric_mean(ratios), lost, gained
 
 
-def replay(profiles):
+def replay(profiles, *, exclude_gpus=(), audit_margin=False):
     samples, per_board = defaultdict(list), defaultdict(list)
+    per_gpu = defaultdict(list)
     selected, measured, seen = [], [], set()
+    margin_audit = [] if audit_margin else None
     accepted = lost = gained = 0
     for profile in profiles:
         decision = qualify.qualify(profile['obs'], minimum_correct=8)
@@ -141,7 +183,7 @@ def replay(profiles):
         key = identity['device'], identity['model_sha256'], identity['width']
         require(key not in seen, 'repeated profile')
         seen.add(key)
-        for label, values in projections(profile, decision).items():
+        for label, values in projections(profile, decision, margin_audit).items():
             samples[label].extend(values)
         ratio, misses, gains = service(profile, decision)
         use_table = decision['policy'] == 'shortlist'
@@ -151,18 +193,38 @@ def replay(profiles):
         measured.append(ratio)
         selected.append(ratio if use_table else 1.0)
         per_board[key[0]].append(selected[-1])
+        if exclude_gpus:
+            per_gpu[profile['gpu']].append(selected[-1])
     require(seen, 'empty archive')
     stats = {k: regret(v) for k, v in samples.items()}
-    return dict(profiles=len(seen), boards=len(per_board), accepted=accepted,
-                projection_regret=stats, shortlist_over_evidence=geometric_mean(measured),
-                chosen_over_evidence=geometric_mean(selected), worst_chosen=min(selected),
-                equal_board_chosen=geometric_mean(geometric_mean(v) for v in per_board.values()),
-                chosen_answers_lost=lost, chosen_answers_gained=gained)
+    result = dict(profiles=len(seen), boards=len(per_board), accepted=accepted,
+                  projection_regret=stats, shortlist_over_evidence=geometric_mean(measured),
+                  chosen_over_evidence=geometric_mean(selected), worst_chosen=min(selected),
+                  equal_board_chosen=geometric_mean(geometric_mean(v) for v in per_board.values()),
+                  chosen_answers_lost=lost, chosen_answers_gained=gained)
+    if margin_audit is not None:
+        result['exploratory_margin_audit'] = margin_summary(margin_audit)
+    if exclude_gpus:
+        excluded = set(exclude_gpus)
+        require(excluded <= per_gpu.keys(), 'excluded GPU model not in archive')
+        remaining = [ratio for gpu, ratios in per_gpu.items() if gpu not in excluded
+                     for ratio in ratios]
+        require(remaining, 'no profiles after GPU exclusions')
+        result['chosen_service_subset'] = dict(
+            excluded_gpus=sorted(excluded), profiles=len(remaining),
+            chosen_over_evidence=geometric_mean(remaining))
+    return result
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archive', type=Path)
-    with gzip.open(parser.parse_args().archive, 'rt', encoding='utf-8') as stream:
-        result = replay(json.loads(line, object_pairs_hook=qualify.unique_fields) for line in stream)
+    parser.add_argument('--exclude-gpu', action='append', default=[], metavar='MODEL',
+                        help='exclude this GPU model from the selected service cohort (repeatable)')
+    parser.add_argument('--audit-margin', action='store_true',
+                        help='report a retrospective calibration margin on projection choices')
+    args = parser.parse_args()
+    with gzip.open(args.archive, 'rt', encoding='utf-8') as stream:
+        result = replay((json.loads(line, object_pairs_hook=qualify.unique_fields) for line in stream),
+                        exclude_gpus=args.exclude_gpu, audit_margin=args.audit_margin)
     print(json.dumps(result, indent=2, allow_nan=False))

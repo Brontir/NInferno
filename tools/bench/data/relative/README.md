@@ -12,11 +12,22 @@ model weights or customer prompts.
 | train.jsonl.gz | `4d144326364025bbb35407c4bf52c70498883243f5f469e193dc06f83d3dba7d` |
 
 Run the tools from the repository root. The reference fit used CPython 3.14.4, NumPy 2.5.5
-and LightGBM 4.7.0. The fitter records the kernel input manifest of the source tree. Use
-matching native Linux feature exporters for each architecture. The original
-holdout order is the pre-cluster reference. Supply the three native hosts to
-evaluate the current fit, which uses the same timings and a different ranking. Changing the fit inputs requires
-new independent evaluation. Keep the final sweep out of the selection rule.
+and LightGBM 4.7.0. Reproduce the checked-in fit with `--replay-historical` and the matching
+native Linux feature exporters for SM 86, 89 and 120a. This flag accepts only the exact frozen
+training archive and the recorded projection identities for those exporters. The archived
+races predate per-row identity records.
+
+Collect new training data with the [fit-race collector](../../../../docs/maintainer/route-regret.md#reproducing-the-ranker).
+New races must carry a `fit_kernel_sha256` recorded at collection and consistent across all
+rows for each architecture. The fitter checks it against the native exporter's identity,
+which covers selected CUDA sources, embedded dense kernel facts, and admission and feature
+probes for that architecture. Keep the original tuner build and measurement provenance with
+the race data. The exporter identifies the inputs it uses. Verifying the CUDA binary that
+ran the measurements requires separate evidence.
+
+The original holdout order is the pre-cluster reference. Supply the three native hosts to
+evaluate the current fit against the same timings. Changing fit inputs requires independent
+evaluation. Keep the final sweep out of the selection rule.
 
 ## Held service profiles
 
