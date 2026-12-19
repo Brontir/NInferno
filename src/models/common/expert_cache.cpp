@@ -217,6 +217,20 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(state_.p, 0, state_.bytes));
     }
+    // The zero expert of every staged call, CPU experts or not: the kernel warm-up's misses read it
+    // (ops::set_moe_warm_up, #1618). One expert's widest plane, zero.
+    if (zero_.p == nullptr) {
+        std::size_t widest_plane = 0;
+        for (const auto& l : layers_) {
+            for (const std::size_t plane : l.plane) {
+                widest_plane = std::max(widest_plane, plane);
+            }
+        }
+        if (widest_plane != 0) {
+            zero_ = DeviceBuffer(widest_plane);
+            CUDA_CHECK(cudaMemset(zero_.p, 0, zero_.bytes));
+        }
+    }
     // The file-resident layers' readers (#1574): a bounce slot per staging slot, 4 readers (a
     // warm page cache serves 2.6 MiB reads at 22 GB/s with 4 threads, about the PCIe rate).
     if (any_file) {
@@ -246,6 +260,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights->stage_plan      = stage_plan_.p;
         l.weights->prefetch_plan   = prefetch_plan_.p;
         l.weights->cpu_layer       = static_cast<int>(&l - layers_.data());
+        l.weights->zero_expert     = static_cast<const std::uint8_t*>(zero_.p);
         if (l.remote) {
             l.weights->fetch_box    = fetch_->device_box();
             l.weights->fetch_bounce = fetch_->device_bounce();

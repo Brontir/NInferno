@@ -1792,6 +1792,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             s.arena_begin   = w.held_begin;
             s.arena_end     = w.held_end;
             s.staging       = w.staging;
+            s.zero          = w.zero_expert;
             s.stats         = w.stage_stats;
             s.plan          = w.stage_plan;
             // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be

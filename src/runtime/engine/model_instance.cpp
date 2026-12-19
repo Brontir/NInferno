@@ -24,6 +24,7 @@
 #include "models/qwen3_5/measurement.h"
 #include "models/qwen3_5/model.h"
 #include "models/qwen3_5/program/program.h"
+#include "ninferno/ops/moe.h"
 #include "ninferno/ops/route_table.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/types.h"
@@ -1594,6 +1595,23 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                     throw std::logic_error("the kernel warm-up text has no tokens");
                 }
                 warm_up.widths_run.reserve(width_set.size());
+
+                // Under expert offload every width's prefill staged each layer's missed experts:
+                // the loop moved the routed banks 288 times (NemoChonk: 4-7 minutes of a start).
+                // It needs each kernel launched, not the bytes: the staged calls read the zero
+                // expert meanwhile (#1618).
+                struct MoeWarmUp {
+                    MoeWarmUp() { ops::set_moe_warm_up(true); }
+
+                    ~MoeWarmUp() {
+                        try {
+                            ops::set_moe_warm_up(false);
+                        } catch (...) {}
+                    }
+
+                    MoeWarmUp(const MoeWarmUp&)            = delete;
+                    MoeWarmUp& operator=(const MoeWarmUp&) = delete;
+                } const moe_warm_up;
                 for (const std::uint32_t width : width_set) {
                     std::vector<TokenId> prompt(width);
                     for (std::uint32_t i = 0; i < width; ++i) {
