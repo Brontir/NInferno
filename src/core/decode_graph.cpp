@@ -60,12 +60,20 @@ struct Recording {
 };
 
 void record_replay(std::uint64_t id) {
-    // Buffer the log until shutdown. The Linux lab reader uses the same monotonic clock.
+    // The Linux lab reader uses the same monotonic clock. Launches are buffered, and handed to
+    // the OS once the buffer is a quarter second old: a process that dies keeps all but the
+    // launches of its last quarter second, at a cost of four writes a second.
+    constexpr std::chrono::milliseconds kFlushEvery{250};
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     static std::mutex lock;
     const std::lock_guard guard(lock);
     static std::ofstream out(trace_path(), std::ios::app);
+    static auto flushed = now;
     out << std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() << ' ' << id << '\n';
+    if (now - flushed >= kFlushEvery) {
+        out.flush();
+        flushed = now;
+    }
 }
 
 // The kernel nodes of a captured graph (0 when CUDA cannot list them).
