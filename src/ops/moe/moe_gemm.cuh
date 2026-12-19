@@ -72,8 +72,8 @@ __device__ __forceinline__ float moe_activation(const GemmArgs& a, float g, floa
         const float uc = fminf(fmaxf(u, -a.limit), a.limit);
         return (uc + 1.0F) * gc * moe_sigmoid(a.alpha * gc);
     }
-    case 3: { // Relu2 (non-gated, Stage::Up: g is the up sum too), soft-capped where asked
-        const float r = fmaxf(a.relu2_clamp > 0.0F ? moe_soft_cap(u, a.relu2_clamp) : u, 0.0F);
+    case 3: { // Relu2 (non-gated, Stage::Up: g is the up sum too)
+        const float r = fmaxf(u, 0.0F);
         return r * r;
     }
     case 4: // Situ (Inkling 2)
@@ -81,6 +81,18 @@ __device__ __forceinline__ float moe_activation(const GemmArgs& a, float g, floa
     default: // SwiGlu
         return g * moe_sigmoid(g) * u;
     }
+}
+
+// A non-gated stage's activation (Stage::Up, u the up sum): Relu2 soft-capped where asked
+// (Mistral 5, #1608), else moe_activation's. Apart from moe_activation, so the gated stages keep
+// their code: the expert-call law prices every instruction outside the K loop, the unexecuted
+// switch arms too, and a soft cap there moved the sealed picks of SwiGLU layers (routes/moe_pick).
+__device__ __forceinline__ float moe_up_activation(const GemmArgs& a, float u) {
+    if (a.activation == 3 && a.relu2_clamp > 0.0F) {
+        const float r = fmaxf(moe_soft_cap(u, a.relu2_clamp), 0.0F);
+        return r * r;
+    }
+    return moe_activation(a, u, u);
 }
 
 inline constexpr int kRouterBatch = 16;

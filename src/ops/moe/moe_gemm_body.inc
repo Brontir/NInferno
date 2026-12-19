@@ -220,7 +220,7 @@ for (int m = 0; m < MT; ++m) {
                 if constexpr (S == Stage::GateUp) {
                     value = moe_activation(a, v0, acc[kSets - 1][m][n][e] * scale1 + bias1);
                 } else if constexpr (S == Stage::Up) {
-                    value = moe_activation(a, v0, v0);
+                    value = moe_up_activation(a, v0);
                 }
                 static_cast<__nv_bfloat16*>(
                     a.out_bf16)[static_cast<std::int64_t>(col0 + c) * a.ldo + l] =
