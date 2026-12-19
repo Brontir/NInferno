@@ -27,6 +27,7 @@
 #include <cuda_bf16.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <cmath>
@@ -438,20 +439,34 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
     add(std::int64_t(c.moe.latent) * 3 * t, 2); // latent in / out / router logits
     std::size_t op = ops::gated_delta_net_workspace_capacity_bytes(
         g.heads, g.heads, 1, std::max<std::int32_t>(g.householder * tokens, 1));
+    // LAB (#1608): NINFERNO_LAB_WORKSPACE_DUMP prints the pieces (the prefill chunk's cost).
+    std::size_t lab_gdn = op, lab_moe = 0, lab_gate = 0, lab_shared = 0, lab_in = 0, lab_up = 0;
     for (const auto& layer : model.weights().layers) {
         if (layer.shortcut) {
-            op = std::max(op, ops::moe_workspace_bytes(layer.shortcut->moe, c.moe.op, 1, tokens));
-            op =
-                std::max(op, ops::linear_workspace_capacity_bytes(layer.shortcut->gate, 1, tokens));
-            op = std::max(
-                op, ops::linear_workspace_capacity_bytes(layer.shortcut->shared_up, 1, tokens));
+            lab_moe  = std::max(lab_moe,
+                                ops::moe_workspace_bytes(layer.shortcut->moe, c.moe.op, 1, tokens));
+            lab_gate = std::max(
+                lab_gate, ops::linear_workspace_capacity_bytes(layer.shortcut->gate, 1, tokens));
+            lab_shared = std::max(lab_shared, ops::linear_workspace_capacity_bytes(
+                                                  layer.shortcut->shared_up, 1, tokens));
         }
         if (layer.gdp) {
-            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.gdp->in_proj, 1, tokens));
+            lab_in = std::max(lab_in,
+                              ops::linear_workspace_capacity_bytes(layer.gdp->in_proj, 1, tokens));
         }
         if (layer.mlp) {
-            op = std::max(op, ops::linear_workspace_capacity_bytes(layer.mlp->up, 1, tokens));
+            lab_up =
+                std::max(lab_up, ops::linear_workspace_capacity_bytes(layer.mlp->up, 1, tokens));
         }
+    }
+    op = std::max({op, lab_moe, lab_gate, lab_shared, lab_in, lab_up});
+    if (std::getenv("NINFERNO_LAB_WORKSPACE_DUMP") != nullptr) {
+        std::fprintf(stderr,
+                     "lab workspace | T %d | activations %.1f MiB | gdn %.1f moe %.1f gate %.1f "
+                     "shared_up %.1f in_proj %.1f mlp_up %.1f MiB\n",
+                     tokens, bytes / 1048576.0, lab_gdn / 1048576.0, lab_moe / 1048576.0,
+                     lab_gate / 1048576.0, lab_shared / 1048576.0, lab_in / 1048576.0,
+                     lab_up / 1048576.0);
     }
     // The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower), and
     // the prefetch's buffers and scratch.
