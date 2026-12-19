@@ -144,6 +144,7 @@ struct Geometry {
     // query heads and key width, and the PLE convolution's history rows (0: no PLE layer).
     std::uint32_t hc_streams = 0, hc_low_rank = 0, indexer_heads = 0, indexer_key = 0;
     std::uint32_t indexer_ratio = 0; // cells a pooled key covers (compress ratio)
+    std::uint32_t nemochonk_index_key = 0; // NemoChonk: the DSA indexer's key width a position
     std::uint32_t ple_conv_rows = 0;
     // The rest of Qwen4's geometry (runtime::PlanQwen4Geometry): the keys the indexer keeps, the
     // PLE n-gram, its heads a gram, a table row's width and the convolution's taps (0: no PLE).
@@ -259,7 +260,8 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
     } else if (type == "gemma4_text") {
         s.family = models::StateFamily::Gemma4;
     } else if (type == "nemotron_h" || type == "nemochonk") {
-        s.family = models::StateFamily::NemotronH;
+        s.family        = models::StateFamily::NemotronH;
+        s.indexer_width = static_cast<std::int32_t>(g.nemochonk_index_key);
     } else if (type == "inkling2_text") {
         s.family = models::StateFamily::Inkling2;
     } else {
@@ -1089,12 +1091,10 @@ Geometry geometry_of_config(const json& config) {
     g.hidden               = u32(number(c, "hidden_size"));
     const double head_dim = number(c, "head_dim", heads > 0 && g.hidden > 0 ? g.hidden / heads : 0);
     g.context             = u32(number(c, "max_position_embeddings"));
-    // NemoChonk's DSA attention runs dense: exact while a query sees at most the indexer's top_k
-    // keys, so a request holds at most that many tokens until the indexer runs (nemotron_h
-    // config.cpp, #1608).
+    // NemoChonk's DSA indexer keeps a key of head_dim values a position beside every attention
+    // layer's keys and values (ninferno/ops/dsa.h, #1608).
     if (type == "nemochonk" && c.contains("indexer") && c["indexer"].is_object()) {
-        const double top_k = number(c["indexer"], "top_k");
-        if (top_k > 0) { g.context = std::min(g.context, u32(top_k)); }
+        g.nemochonk_index_key = u32(number(c["indexer"], "head_dim"));
     }
     g.vocab               = u32(number(c, "vocab_size"));
     double layers         = number(c, "num_hidden_layers");

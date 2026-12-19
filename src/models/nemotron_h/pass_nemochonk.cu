@@ -864,7 +864,9 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
             } else {
                 cudaMemsetAsync(u.data, 0, static_cast<std::size_t>(h) * t * 2, s);
                 attention_block(work, c, *layer.attention, in, pos, state.attention[layer.index],
-                                state.batch, envelope, u, s);
+                                state.batch, envelope, u, s,
+                                layer.indexer ? &*layer.indexer : nullptr,
+                                state.index.empty() ? nullptr : &state.index[layer.index]);
             }
             pending   = &layer.mixer_port;
             pending_u = &u;

@@ -11,6 +11,7 @@
 #include "core/linear_attention_state.h"
 #include "core/tensor.h"
 #include "models/nemotron_h/model.h"
+#include "ninferno/ops/dsa.h"
 #include "ninferno/ops/gemma4_attention.h"
 
 #include <cstddef>
@@ -28,6 +29,8 @@ namespace ninferno::models::nemotron_h {
 // later commits the accepted columns.
 struct Bindings {
     std::span<const ops::Gemma4KvLayer> attention; // one per attention layer, by its index
+    // NemoChonk: the DSA indexer's keys of every attention layer, by its index (empty: none).
+    std::span<const ops::DsaIndexCache> index;
     LinearAttentionStatePool* mamba = nullptr;     // one pool layer per Mamba2 layer
     Tensor slots;                                  // I32 [batch]
     std::int32_t batch = 1;
@@ -36,10 +39,14 @@ struct Bindings {
 
 // One NoPE attention sub-layer (the trunk's and the MTP head's): input [H, T] (normed), keys and
 // values appended through `kv`, the output projection added into residual [H, T] in its epilogue.
+// With `indexer` and `index` (NemoChonk's DSA, ninferno/ops/dsa.h): the call's indexer keys are
+// written, and a call whose queries may see more than the indexer's top_k keys attends to each
+// query's top_k keys only (the dense form is exact up to top_k).
 void attention_block(DeviceArena& work, const Config& c, const AttentionWeights& a,
                      const Tensor& input, const Tensor& pos, const ops::Gemma4KvLayer& kv,
                      std::int32_t batch, ops::Gemma4AttentionEnvelope envelope, Tensor& residual,
-                     cudaStream_t stream);
+                     cudaStream_t stream, const IndexerWeights* indexer = nullptr,
+                     const ops::DsaIndexCache* index = nullptr);
 
 class Pass {
 public:

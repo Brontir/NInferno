@@ -380,10 +380,14 @@ private:
             const auto layers =
                 bindings(state.text_cache, state.text_cache.batch_layer_view(0).block_tables,
                          fb.text_kv_table_rows, fb.target_valid_columns);
+            const auto index =
+                index_bindings(state.text_cache, state.text_cache.batch_layer_view(0).block_tables,
+                               fb.text_kv_table_rows, fb.target_valid_columns);
             const GdnReplayRecords records = core.replay_records->narrowed(width);
             {
                 auto scope = core.work.scope();
                 const Bindings bound{.attention = layers,
+                                     .index     = index,
                                      .mamba     = &core.state_images.linear(),
                                      .slots     = fb.state_source_slots,
                                      .batch     = b,
@@ -466,6 +470,22 @@ private:
         return out;
     }
 
+    // One DSA indexer key binding per attention layer (NemoChonk), on the pages and rows of
+    // bindings(); empty when the cache keeps no indexer plane.
+    [[nodiscard]] static std::vector<ops::DsaIndexCache>
+    index_bindings(const qwen3_5::PagedKVCache& cache, const Tensor& tables, const Tensor& rows,
+                   const Tensor& stored = {}) {
+        std::vector<ops::DsaIndexCache> out;
+        if (cache.indexer_width() == 0) { return out; }
+        for (std::uint32_t i = 0; i < cache.layers(); ++i) {
+            out.push_back({.keys         = cache.indexer_pages(i),
+                           .block_tables = tables,
+                           .rows         = rows,
+                           .stored       = stored});
+        }
+        return out;
+    }
+
     std::function<void()> ordinary_body(program::OrdinaryBatchContext& state,
                                         std::int32_t batch_size,
                                         ops::CausalAttentionExecutionEnvelope envelope) const {
@@ -477,7 +497,11 @@ private:
                 const auto layers =
                     bindings(state.text_cache, state.text_cache.batch_layer_view(0).block_tables,
                              table_rows);
+                const auto index =
+                    index_bindings(state.text_cache,
+                                   state.text_cache.batch_layer_view(0).block_tables, table_rows);
                 const Bindings bound{.attention = layers,
+                                     .index     = index,
                                      .mamba     = &core.state_images.linear(),
                                      .slots     = destinations,
                                      .batch     = batch_size};
@@ -531,12 +555,14 @@ program::PrefillChunkResult NemotronExecution::prefill_text_chunk(
     const Tensor row_table = state.text_kv.layer_view(0).block_table;
     const Tensor table(row_table.data, DType::I32, {row_table.ne[0], 1});
     const auto layers = bindings(state.text_cache, table, rows.slice(0, 0, 1));
+    const auto index  = index_bindings(state.text_cache, table, rows.slice(0, 0, 1));
     ops::set_i32_scalar(core.io.rope_delta, 0, s);
 
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
     {
         auto scope = core.work.scope();
         const Bindings bound{.attention = layers,
+                             .index     = index,
                              .mamba     = &core.state_images.linear(),
                              .slots     = rows.slice(0, 1, 1),
                              .batch     = 1};
@@ -619,10 +645,12 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
         .head_dim    = config.head_dim,
         .recurrent_layers =
             config.count(config.variant == Variant::NemoChonk ? Block::Gdp : Block::Mamba),
-        .value_heads   = g.heads,
-        .value_dim     = g.head_dim,
-        .key_heads     = g.groups,
-        .key_dim       = g.state,
+        .value_heads = g.heads,
+        .value_dim   = g.head_dim,
+        .key_heads   = g.groups,
+        .key_dim     = g.state,
+        // NemoChonk: the DSA indexer's key a position beside every attention layer's keys.
+        .indexer_width = config.variant == Variant::NemoChonk ? config.indexer_dim : 0,
         .hidden        = config.hidden_size,
         .output_rows   = config.vocab_size,
         .public_tokens = public_tokens,
