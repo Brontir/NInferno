@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdlib>
 
 // Private pieces of the generic MoE Op (include/ninferno/ops/moe.h): the kernel arguments, the
 // compiled schedule list, the routing workspace and the launch entry points.
@@ -49,7 +50,15 @@ inline constexpr int kPlanWarps = 16;
 // and its plan and experts in tiles of this many (moe.cpp run_tiled): one copy of each missed
 // expert a call, and the workspace of a tile (its T x top-k gathered rows). Every token's
 // arithmetic is the same as in one call. The widest prefill chunk the choice takes (kMoeChunks).
-inline constexpr std::int32_t kMoeTileTokens = 4096;
+// LAB (#1608): NINFERNO_LAB_MOE_TILE sets the tile (4096 when unset).
+inline std::int32_t moe_tile_tokens() {
+    static const std::int32_t tile = [] {
+        const char* v = std::getenv("NINFERNO_LAB_MOE_TILE");
+        return v != nullptr && std::atoi(v) > 0 ? std::atoi(v) : 4096;
+    }();
+    return tile;
+}
+#define kMoeTileTokens (moe_tile_tokens())
 
 // Most jobs `assignments` slots can make over E experts: every expert's last run may be partial.
 [[nodiscard]] constexpr std::int32_t max_jobs(std::int32_t assignments, std::int32_t experts,

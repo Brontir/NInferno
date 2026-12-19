@@ -656,7 +656,7 @@ int check_tiled(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label + " tiled")) return 0;
     namespace moe           = ops::detail::moe;
     const Layer l           = make_layer(c, seed);
-    const std::int32_t tile = moe::kMoeTileTokens;
+    const std::int32_t tile = moe::moe_tile_tokens();
     const std::int32_t wide = tile + 77;
     const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 41, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 42, -2.0, 2.0);

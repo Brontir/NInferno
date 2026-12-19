@@ -2250,7 +2250,7 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         }
         return;
     }
-    if (t > detail::moe::kMoeTileTokens) {
+    if (t > detail::moe::moe_tile_tokens()) {
         detail::moe::run_tiled(x, w, c, epilogue, out, workspace, stream, prefill_routes_active(),
                                router_input);
         return;
