@@ -267,9 +267,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         } else if (s_miss[i] == -2) {
             dst = src != nullptr ? a.zero : nullptr;
         } else if (s_miss[i] == -6) {
-            // Laid out as a staged expert (a slot, each plane at its offset): the wide calls'
-            // kernels read the slot as a whole.
-            dst = src != nullptr ? a.zero + a.at[q] : nullptr;
+            // Laid out as a staged expert (a slot, each plane at its offset). A plane is there by
+            // its size, not by the table: a file-resident layer's bank entries are all null.
+            dst = a.chunks[q] > 0 ? a.zero + a.at[q] : nullptr;
         }
         a.out[bank][plane * a.experts + e] = dst;
     }
