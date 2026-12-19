@@ -1110,10 +1110,7 @@ enum class GgmlGatedPair : std::uint8_t { Vec, Mmq };
 }
 // The widest call ggml's matrix kernel takes (its 5..16-token band).
 inline constexpr std::int32_t kGgmlMmqMaxTokens = 16;
-// Whether a call of `problem` on `weight` of T tokens takes ggml's vector kernel, the bytes of its
-// q8_1 activation of a [K, T] x (Call::prepared), and that quantization of x.
-[[nodiscard]] bool ggml_vec_takes(const Problem& problem, const Weight& weight,
-                                  std::int32_t tokens);
+// The bytes of the q8_1 activation of a [K, T] x (Call::prepared).
 [[nodiscard]] std::size_t ggml_vec_activation_bytes(std::int32_t k, std::int32_t tokens);
 
 // An activation prepared once for several calls that read one x (#308): what it was made from and
@@ -1160,10 +1157,11 @@ PreparedActivation ggml_vec_quantize(const Tensor& x, void* out, cudaStream_t st
 // one format runs as one gated launch over both weights, a pair of two formats as the gate's
 // product into an FP32 plane and the up product multiplying it in its epilogue (no separate
 // activation kernel, the gate never rounded to BF16). False, with nothing launched, otherwise.
-// ggml_vec_takes for a call of `rows` rows of `weight` from `row` on x, after the dense tuner has
-// timed that problem (the route a call of it alone would take).
+// Whether the slice's launch can reuse the shared activation after the tuner has seen the
+// problem and the activation has been reserved in the workspace.
 [[nodiscard]] bool ggml_vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
-                                        std::int32_t row, std::int32_t rows, cudaStream_t stream);
+                                        std::int32_t row, std::int32_t rows,
+                                        std::size_t workspace_free, cudaStream_t stream);
 
 // The ggml matrix kernel's route for a call of `rows` rows of `weight` from `row` on x after the
 // dense tuner has timed it (ggml_vec_takes_tuned's matrix-kernel counterpart).

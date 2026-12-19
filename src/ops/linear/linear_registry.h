@@ -5,6 +5,7 @@
 #include "ops/common/cta_facts.h"
 #include "ninferno/ops/linear.h" // LinearPolicy
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -16,7 +17,7 @@ namespace ninferno::ops::detail {
 // not registered takes the generic path (ops/generic/generic_gemm.h).
 [[nodiscard]] bool linear_shape_registered(QType qtype, std::int32_t n, std::int32_t k);
 
-// Whether ops::linear(x, weight, out, policy) of `tokens` columns may instead run joined to the
+// Whether ops::linear(x, weight, out, policy) with this scratch capacity may run joined to the
 // call before it in one segmented projection (generic Call::join_previous), as the dense pass's
 // side-by-side projections do: the generic path takes it (no shape-owned table) with the register
 // MMA, in a format the joined launch was measured on (NVFP4, FP8, Q8_G32), or with the R8 decode
@@ -24,8 +25,8 @@ namespace ninferno::ops::detail {
 // launch runs (generic::resolve_route) and joins (generic::launch_overlap). The bytes must
 // equal ops::linear's (tests/ops/linear/test_side_by_side_projection.cpp checks every format
 // against this answer, so a format added here is checked there too).
-[[nodiscard]] bool side_by_side_admits(const Weight& weight, LinearPolicy policy,
-                                       std::int32_t tokens);
+[[nodiscard]] bool side_by_side_admits(const Tensor& x, const Weight& weight, LinearPolicy policy,
+                                       std::size_t workspace_free);
 
 // Why ops::linear runs a call on the generic path or on the shape's own kernels (#306): the one
 // decision dispatch_linear takes. Owned is the shape-owned table's; every other names the first

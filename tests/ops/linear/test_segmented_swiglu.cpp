@@ -7,11 +7,13 @@
 // the FP64 oracle of the unquantized x under the A8 allowance; and, wherever the pair path runs at
 // two widths, each token's bytes equal at both (the vector kernel sums a token alone).
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/segmented_projection.h"
 
 #include "core/arena.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/route_analyzer.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/linear/linear_test_common.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
@@ -116,7 +118,9 @@ Result check(const Pair& p, std::int32_t rows, std::int32_t k, std::int32_t t, b
     weights.slices.push_back({up, 0, rows, policy});
     DeviceArena workspace(ops::segmented_swiglu_workspace_capacity_bytes(weights, t, t));
     const auto takes = [&](const Weight& w) {
-        return generic::ggml_vec_takes({w.qtype, policy, rows, k, generic::Epilogue::Store}, w, t);
+        const generic::Problem problem{w.qtype, policy, rows, k, generic::Epilogue::Store};
+        return generic::select_gated_pair_route(problem, w, t, ops::prefill_routes_active())
+                   .family == generic::Family::GgmlVec;
     };
     // Past the vector kernel's widths the pair is ggml's matrix kernel's, where both halves take
     // it.
@@ -130,6 +134,12 @@ Result check(const Pair& p, std::int32_t rows, std::int32_t k, std::int32_t t, b
     r.paired = t <= generic::kGgmlVecMaxTokens   ? takes(gate) && takes(up)
                : t <= generic::kGgmlMmqMaxTokens ? takes_mmq(gate) && takes_mmq(up)
                                                  : takes_prefill(gate) && takes_prefill(up);
+    if (r.paired && t <= generic::kGgmlVecMaxTokens &&
+        (!generic::ggml_vec_takes_tuned(tx, gate, policy, 0, rows, workspace.capacity(), nullptr) ||
+         generic::ggml_vec_takes_tuned(tx, gate, policy, 0, rows, 0, nullptr))) {
+        std::cerr << label << ": shared vector admission did not account for launch workspace\n";
+        ++r.failures;
+    }
     ops::segmented_swiglu(tx, weights, gelu, tout, workspace, nullptr);
     cuda_check(cudaDeviceSynchronize(), "run");
     r.bits = from_device<std::uint16_t>(out, static_cast<std::size_t>(rows) * t);

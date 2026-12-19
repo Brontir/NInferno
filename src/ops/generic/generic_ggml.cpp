@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace ninferno::ops::detail::generic {
 
@@ -31,12 +32,6 @@ std::size_t ggml_vec_workspace_bytes(std::int32_t k, std::int32_t tokens) {
 }
 
 static_assert(kGgmlVecMaxTokens == ggml_mmq::kVecMaxColumns);
-
-bool ggml_vec_takes(const Problem& problem, const Weight& weight, std::int32_t tokens) {
-    // The callers share one quantized activation of the call's tokens (kGgmlVecMaxTokens at most).
-    return tokens <= kGgmlVecMaxTokens && vec_call(weight, problem.policy, tokens) &&
-           select_route(problem, weight, tokens, prefill_routes_active()).family == Family::GgmlVec;
-}
 
 std::size_t ggml_vec_activation_bytes(std::int32_t k, std::int32_t tokens) {
     return ggml_mmq::vec_activation_bytes(k, tokens);
@@ -144,7 +139,8 @@ bool ggml_mmq_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& 
 }
 
 static bool vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
-                            std::int32_t row, std::int32_t rows, cudaStream_t stream, bool pair) {
+                            std::int32_t row, std::int32_t rows, cudaStream_t stream,
+                            std::optional<std::size_t> projection_workspace) {
     const std::int32_t tokens = x.ne[1];
     if (tokens < 1 || tokens > kGgmlVecMaxTokens || !vec_admits(weight, policy)) return false;
     const Problem problem{weight.qtype, policy, rows, weight.k, Epilogue::Store};
@@ -155,15 +151,28 @@ static bool vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy 
     call.rows      = rows;
     call.epilogue  = Epilogue::Store;
     tune_dense(problem, call, stream);
-    if (!pair) return ggml_vec_takes(problem, weight, tokens);
-    return vec_call(weight, policy, tokens) &&
-           select_gated_pair_route(problem, weight, tokens, prefill_routes_active()).family ==
-               Family::GgmlVec;
+    if (!vec_call(weight, policy, tokens)) return false;
+    const bool prefill = prefill_routes_active();
+    if (!projection_workspace) {
+        return select_gated_pair_route(problem, weight, tokens, prefill).family == Family::GgmlVec;
+    }
+    // Every segment count project() emits is supported by the vector kernel.
+    static_assert(kMaxSegments <= ggml_mmq::kVecMaxSegments);
+    const CallLayout layout{.x_aligned16    = aligned_to(x.data, 16),
+                            .x_aligned8     = aligned_to(x.data, 8),
+                            .ldx            = x.ne[0],
+                            .tokens         = tokens,
+                            .rows           = rows,
+                            .workspace_free = projection_workspace,
+                            .row_begin      = row};
+    const auto selected = select_launch_answer(problem, weight, prefill, layout).route;
+    return resolve_route(selected, weight, layout).executed.family == Family::GgmlVec;
 }
 
 bool ggml_vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
-                          std::int32_t row, std::int32_t rows, cudaStream_t stream) {
-    return vec_takes_tuned(x, weight, policy, row, rows, stream, false);
+                          std::int32_t row, std::int32_t rows, std::size_t workspace_free,
+                          cudaStream_t stream) {
+    return vec_takes_tuned(x, weight, policy, row, rows, stream, workspace_free);
 }
 
 // FUSION-SITE: vec_gated_pair
@@ -180,7 +189,7 @@ bool ggml_vec_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& 
     }
     // The pair runs a dedicated product. Keep its admission independent of isolated overrides.
     const auto takes = [&](const PairHalf& h) {
-        return vec_takes_tuned(x, *h.weight, h.policy, h.row, rows, stream, true);
+        return vec_takes_tuned(x, *h.weight, h.policy, h.row, rows, stream, std::nullopt);
     };
     if (!takes(gate) || !takes(up)) return false;
     if (workspace.used() + ggml_vec_gated_pair_bytes(k, rows, tokens) > workspace.capacity()) {
