@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 376,
+  "version": 377,
   "published": "2026-12-19",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -9756,7 +9756,7 @@
         {
           "gpu_class": "*",
           "applies_to": [],
-          "measured_on": "fallback for unmeasured GPUs: plain. Measured where MTP loses: RTX 5070 Ti (16 GiB, nemochonk_q8 with --expert-offload auto: MTP slower than plain), RTX 5090 on a PCIe 4 x16 host (nemochonk_q6: mtp:1 x1.03, below spec-tune's 3 % bar). The draft's verify rows route experts that miss the cache, so where most experts live on the host a draft costs more than it gains.",
+          "measured_on": "fallback for unmeasured GPUs: plain. Measured where MTP loses: RTX 3090 (nemochonk_q6: mtp:1 12 % slower), RTX 5070 Ti (16 GiB, nemochonk_q8 with --expert-offload auto: MTP slower than plain), RTX 5090 on a PCIe 4 x16 host (nemochonk_q6: mtp:1 x1.03, below spec-tune's 3 % bar). The draft's verify rows route experts that miss the cache, so where most experts live on the host a draft costs more than it gains.",
           "measured_at": "2026-12-19",
           "source": "spec-tune 2026-12-19 (RTX 5090 PCIe 4 host), serve A/B (RTX 5070 Ti), #1608",
           "default": {
@@ -9774,10 +9774,10 @@
             "drafter": "",
             "floor_tokens_per_round": 0.0
           },
-          "revision": "196a2eb7a140"
+          "revision": "e7069c82ed5a"
         }
       ],
-      "evidence": "2026-12-19 (#1608): the checkpoint's own MTP head (the converter's \"mtp\" component, one shortcut-MoE layer) drafting for the nemotron_h engine with the routed experts offloaded (--expert-offload auto). Each drafted token's verify row routes 10 more experts, so the gain falls with the expert misses: the host link and the cache's share of the experts. RTX 5090 (32 GiB) on a PCIe 5 x16 host, nemochonk_q6: mtp:1 x1.11-1.13 over plain (198-202 against 178 tok/s), mtp:2 the same within noise (x1.11 default, mtp:1 on thinking), mtp:3 x1.03; the profile takes mtp:1 (spec-tune's shallowest within 2 %). The same card on a PCIe 4 x16 host: mtp:1 x1.03 (q6), mtp:2 0.95 (q8): mtp:1 is the depth that gains on both. RTX 5070 Ti (16 GiB, most experts on the host): MTP slower than plain; GPUs nobody measured run plain."
+      "evidence": "2026-12-19 (#1608): the checkpoint's own MTP head (the converter's \"mtp\" component, one shortcut-MoE layer) drafting for the nemotron_h engine with the routed experts offloaded (--expert-offload auto). Each drafted token's verify row routes 10 more experts, so the gain falls with the expert misses: the host link and the cache's share of the experts. RTX 5090 (32 GiB) on a PCIe 5 x16 host, nemochonk_q6: mtp:1 x1.11-1.13 over plain (198-202 against 178 tok/s), mtp:2 the same within noise (x1.11 default, mtp:1 on thinking), mtp:3 x1.03; the profile takes mtp:1 (spec-tune's shallowest within 2 %). The same card on a PCIe 4 x16 host: mtp:1 x1.03 (q6), mtp:2 0.95 (q8): mtp:1 is the depth that gains on both. RTX 3090 (24 GiB, nemochonk_q6): mtp:1 12 % slower than plain (58-62 against 66-72 tok/s); RTX 5070 Ti (16 GiB): MTP slower than plain; GPUs nobody measured run plain."
     }
   ],
   "pairs": [
