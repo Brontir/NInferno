@@ -13,7 +13,49 @@
 
 namespace ninferno::models::nemotron_h {
 
-enum class Block : std::uint8_t { Mamba, Attention, Moe };
+// Mistral 5 (NemoChonk, #1608) adds Gdp (a gated delta product mixer, computed on the GDN Ops as
+// `householder` delta steps a token) and Mlp (a dense relu^2 FFN); its MoE rides on a mixer's layer
+// (the shortcut block: Layer::moe beside a Gdp or Attention mixer).
+enum class Block : std::uint8_t { Mamba, Attention, Moe, Gdp, Mlp };
+
+enum class Variant : std::uint8_t { NemotronH, NemoChonk };
+
+// NemoChonk's GDP mixer: per token `householder` delta-rule steps on a [value_dim x key_dim] state
+// a head; the converter's projections are q [heads*key], k [heads*householder*key], v
+// [heads*householder*value] (head-major), beta [heads*householder], decay [heads], gate
+// [heads*value].
+struct GdpSpec {
+    std::int32_t heads       = 0;
+    std::int32_t key_dim     = 0;
+    std::int32_t value_dim   = 0;
+    std::int32_t householder = 0;
+
+    [[nodiscard]] std::int32_t q_rows() const noexcept { return heads * key_dim; }
+
+    [[nodiscard]] std::int32_t k_rows() const noexcept { return heads * householder * key_dim; }
+
+    [[nodiscard]] std::int32_t v_rows() const noexcept { return heads * householder * value_dim; }
+
+    [[nodiscard]] std::int32_t conv_channels() const noexcept {
+        return q_rows() + k_rows() + v_rows();
+    }
+
+    [[nodiscard]] std::int32_t beta_rows() const noexcept { return heads * householder; }
+
+    [[nodiscard]] std::int32_t gate_rows() const noexcept { return heads * value_dim; }
+
+    // The packed projection: [q; k; v; beta; decay; gate].
+    [[nodiscard]] std::int32_t in_rows() const noexcept {
+        return conv_channels() + beta_rows() + heads + gate_rows();
+    }
+};
+
+// NemoChonk's wide residual: `streams` copies of the hidden state, read through sigmoid weights
+// and written as X_k = (1 - max_forget sigmoid(-r_k)) X_k + 2 sigmoid(w_k) U.
+struct WideResidualSpec {
+    std::int32_t streams = 0;
+    float max_forget     = 0;
+};
 
 struct MambaSpec {
     ops::Mamba2Geometry geometry;
@@ -38,6 +80,7 @@ struct MoeSpec {
     std::int32_t input        = 0; ///< the routed up bank's K: hidden, or zero-padded above it
     std::int32_t inter        = 0;
     std::int32_t shared_inter = 0;
+    std::int32_t latent       = 0; ///< NemoChonk: the experts' latent width (0: none)
     ops::MoeConfig op;
 };
 
@@ -54,6 +97,17 @@ struct Config {
     MambaSpec mamba;
     MoeSpec moe;
     std::vector<Block> blocks;
+    // NemoChonk (Variant::NemoChonk): the GDP mixer, the dense FFN's width, the wide residual and
+    // which mixer layers carry a shortcut MoE. `mamba` then only sizes the GDP layers' state
+    // images (heads x 128 values x 128 keys, the GDN layout with values padded to 128, and the
+    // convolution over q, k and v): program_family.cpp state_shape.
+    Variant variant = Variant::NemotronH;
+    GdpSpec gdp;
+    std::int32_t mlp_inter = 0;
+    WideResidualSpec wide;
+    std::vector<bool> shortcut_moe;
+    std::int32_t indexer_heads = 0, indexer_dim = 0, indexer_top_k = 0;
+    std::int32_t mtp_depth = 0; // NemoChonk: the embedded MTP head's depth (0: none)
 
     [[nodiscard]] std::uint32_t count(Block kind) const noexcept;
 };

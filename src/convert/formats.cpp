@@ -1148,6 +1148,12 @@ std::unique_ptr<QuantizedMatrix> probe_quantized(const Checkpoint& checkpoint,
     }
     if (has(".weight")) {
         const auto& weight = get(".weight");
+        // Mistral's consolidated MXFP4 experts (Mistral 5, #1608): .weight U8 [n, k/2] codes and
+        // .weight_scale U8 [n, k/32] E8M0 exponents, the compressed-tensors layout under .weight.
+        if (weight.dtype_name == "U8" && has(".weight_scale") &&
+            get(".weight_scale").dtype_name == "U8") {
+            return std::make_unique<MxMatrix>(checkpoint, weight, get(".weight_scale"), n, k);
+        }
         if (weight.dtype_name == "F8_E4M3") {
             const TensorInfo* scale = optional(".weight_scale_inv");
             if (!scale) { scale = optional(".weight_scale"); }

@@ -3,6 +3,7 @@
 // A loaded NemotronH decoder: its config and every parameter in the form its Op consumes.
 // Immutable; the recurrent and attention state lives in the Program's pools.
 
+#include "core/arena.h"
 #include "core/device.h"
 #include "core/tensor.h"
 #include "core/weight.h"
@@ -17,6 +18,7 @@
 
 namespace ninferno::models {
 struct ArtifactBacking; // models/common/loading.h
+class ExpertCache;      // models/common/expert_cache.h
 } // namespace ninferno::models
 
 namespace ninferno::artifact {
@@ -45,6 +47,50 @@ struct AttentionWeights {
     Projection output;
 };
 
+// NemoChonk (Variant::NemoChonk) ------------------------------------------------------------------
+
+// A wide-residual port: FP32 [streams] logits (WideResidualSpec).
+struct WidePort {
+    Tensor read, write, retention;
+};
+
+// The GDP mixer: one packed projection [q; k; v; beta; decay; gate] (GdpSpec::in_rows), the
+// depthwise convolution over q, k and v (BF16 [4, C], no bias), the decay's A_log and dt_bias (FP32
+// [heads]), the gated RMSNorm over each head's values, the output projection.
+struct GdpWeights {
+    Projection in_proj;
+    Tensor conv_weight;
+    Tensor a_log, dt_bias;
+    Tensor output_norm; // BF16 [heads * value_dim]
+    Projection out_proj;
+};
+
+// The DSA indexer of an attention layer (long contexts past its top-k; dense attention is exact
+// within it): bound now, run once a context passes the top-k.
+struct IndexerWeights {
+    Projection query, key, weights;
+    Tensor key_norm, key_norm_bias, query_input_norm, query_input_norm_bias;
+};
+
+struct MlpWeights {
+    Projection up, down; // relu^2 between, soft-capped (MoeSpec::op.relu2_clamp)
+};
+
+// The shortcut MoE of a block: the router reads norm(read(streams)) before the mixer writes; the
+// routed experts run in the latent (latent_down, then the MoE Op over `latent` values, then
+// latent_norm and latent_up); the shared expert reads the ffn port after the mixer. moe.router is
+// the identity over the router logits laid in the latent's first rows (Model::identity_router_):
+// the real router is `gate`, applied to the 3072-wide routed input outside the Op.
+struct ShortcutMoe {
+    Tensor read;     // FP32 [streams]
+    Tensor norm;     // BF16 [H]
+    Projection gate; // [E, H]
+    Projection latent_down, latent_up;
+    Tensor latent_norm; // BF16 [latent]
+    ops::MoeWeights moe;
+    Projection shared_up, shared_down;
+};
+
 struct Layer {
     Block kind = Block::Mamba;
     Tensor norm;
@@ -52,6 +98,13 @@ struct Layer {
     std::optional<MambaWeights> mamba;
     std::optional<AttentionWeights> attention;
     std::optional<ops::MoeWeights> moe;
+    // NemoChonk: the mixer's or the FFN's port and norms, and the parts of its kind.
+    WidePort mixer_port, ffn_port;
+    Tensor ffn_norm;
+    std::optional<GdpWeights> gdp;
+    std::optional<IndexerWeights> indexer;
+    std::optional<MlpWeights> mlp;
+    std::optional<ShortcutMoe> shortcut;
 };
 
 // The MTP (NextN) head of the published drafter: one block of a NoPE attention and a MoE sub-layer
@@ -68,6 +121,12 @@ struct MtpWeights {
     Tensor final_norm;           // BF16 [H]: LayerNorm weight, no bias
     float rms_norm_eps   = 0;    // the drafter's: enorm, hnorm, attn_norm, post_attention_norm
     float layer_norm_eps = 0;    // the drafter's layer_norm_epsilon: final_norm (as llama.cpp)
+    // NemoChonk's embedded head (pass_nemochonk.cu mtp_forward_nemochonk): the shortcut MoE
+    // (routed from shortcut_norm(x) before the attention, shared from ffn_norm after it) in place
+    // of `moe`, and final_norm an RMSNorm applied in forward (the hidden the chain carries).
+    std::optional<ShortcutMoe> shortcut;
+    Tensor ffn_norm;
+    std::optional<IndexerWeights> indexer;
 };
 
 struct Weights {
@@ -75,14 +134,27 @@ struct Weights {
     Projection output_head;
     Tensor final_norm;
     std::vector<Layer> layers;
+    Tensor readout; // NemoChonk: FP32 [streams], the head's read of the wide residual
 };
 
 enum class ActivationProfile : std::uint8_t { Artifact, A16 };
 
+// Expert offload (models/common/expert_cache.h): the routed experts in mapped pinned host memory
+// and a Device cache of `cache_mib` (NemoChonk; as gemma4::ExpertOffloadLoad).
+struct ExpertOffloadLoad {
+    bool mapped             = false;
+    std::uint32_t cache_mib = 0;
+    bool cpu                = false;
+    // The last file_layers routed layers (the MTP head's last) stay in the artifact's file: the
+    // host could not pin them (LoadOptions::expert_file_layers, #1574).
+    std::uint32_t file_layers = 0;
+};
+
 class Model {
 public:
     static std::unique_ptr<Model> load(const std::filesystem::path& path, DeviceContext& device,
-                                       ActivationProfile profile);
+                                       ActivationProfile profile,
+                                       const ExpertOffloadLoad& offload = {});
     // The model an artifact's directory describes, without its payload or a device (the plan
     // without the weights, #615): the parameters load binds and prepares, each a view of its
     // object at an address that is never read (loading::Demands::describe), so what the start's
@@ -102,10 +174,46 @@ private:
     Model() = default;
     // load and describe: `device` null binds without the payload.
     static std::unique_ptr<Model> build(const artifact::Reader& reader, DeviceContext* device,
-                                        ActivationProfile profile);
+                                        ActivationProfile profile,
+                                        const ExpertOffloadLoad& offload = {});
+    // NemoChonk's bindings (load_nemochonk.cpp), called by build for Variant::NemoChonk.
+    static void build_nemochonk(Model& model, const artifact::Reader& reader, DeviceContext* device,
+                                ActivationProfile profile, const ExpertOffloadLoad& offload);
+
+public:
+    [[nodiscard]] ExpertCache* expert_cache() const noexcept { return expert_cache_.get(); }
+
+    // NemoChonk: the MTP head bound from this artifact (null: none).
+    [[nodiscard]] const MtpWeights* embedded_mtp() const noexcept {
+        return embedded_mtp_ ? &*embedded_mtp_ : nullptr;
+    }
+
+    [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
+
+    // NemoChonk: a stream and its fork/join events for the shortcut MoE's routed half, which runs
+    // beside the layer's mixer (its routing is known before the mixer; pass_nemochonk.cu).
+    // `prefetch`: the next MoE layer's predicted experts copied into its cache beside the current
+    // layer (pfork: its input is read; pgate[b]: its router has read input buffer b; pjoin: its
+    // copies are done).
+    struct SideBranch {
+        CudaStream stream;
+        CudaCompletionEvent fork, join;
+        CudaStream prefetch;
+        CudaCompletionEvent pfork, pjoin;
+        CudaCompletionEvent pgate[2];
+    };
+
+    [[nodiscard]] SideBranch* side_branch() const noexcept { return side_.get(); }
+
+private:
     std::unique_ptr<ArtifactBacking> backing_;
     Config config_;
     Weights weights_;
+    DeviceBuffer identity_router_; // NemoChonk: [I | 0] BF16 [E, latent] (ShortcutMoe)
+    std::unique_ptr<ExpertCache> expert_cache_;
+    std::optional<MtpWeights> embedded_mtp_;
+    ExpertOffloadLoad offload_;
+    std::unique_ptr<SideBranch> side_;
 };
 
 // The drafter artifact of the MTP head (a nemotron-h-mtp GGUF converted by itself): its config

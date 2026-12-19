@@ -208,7 +208,7 @@ for (int i = 0; i < 8; ++i) {
         if constexpr (kGated) {
             value = moe_activation(a, v0, acc[kSets - 1][g][i] + bias1);
         } else if constexpr (St == Stage::Up) {
-            value = moe_activation(a, v0, v0);
+            value = moe_up_activation(a, v0);
         }
         if constexpr (kFirst) {
             // The down stage's f16 activation in the staged order (bf16-rounded, then

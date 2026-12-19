@@ -348,6 +348,10 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
     if (c.activation == MoeActivation::ClampedSwiGlu && !(c.limit > 0.0F)) {
         fail("ClampedSwiGlu needs a positive limit");
     }
+    if (!(c.relu2_clamp >= 0.0F) ||
+        (c.relu2_clamp > 0.0F && c.activation != MoeActivation::Relu2)) {
+        fail("relu2_clamp is a non-negative soft cap of the Relu2 activation only");
+    }
     if (c.activation == MoeActivation::Situ && !(c.alpha > 0.0F && c.limit > 0.0F)) {
         fail("Situ needs positive gate and up caps (alpha, limit)");
     }
@@ -1856,6 +1860,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.bias         = w.gate_up_bias.data;
         args.bias_bf16    = w.gate_up_bias.dtype == DType::BF16;
         args.activation   = static_cast<int>(c.activation);
+        args.relu2_clamp       = c.activation == MoeActivation::Relu2 ? c.relu2_clamp : 0.0F;
         args.alpha        = c.alpha;
         args.limit        = c.limit;
         args.out_bf16     = ws.mid.data;
@@ -2178,6 +2183,12 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
     if (bank.qtype == QType::BF16 && bank.qhigh == nullptr && bank.scales == nullptr) {
         return {rows * k * 2, 0, 0};
     }
+    // MXFP4 (core/weight.h): codes [N, K/2] in one plane, the E8M0 exponents [N, K/32] in the
+    // scale plane; an expert is its rows of each.
+    if (bank.qtype == QType::MXFP4 && bank.scales != nullptr && bank.qhigh == nullptr) {
+        if (k % 32 != 0) { throw std::invalid_argument("moe_expert_plane_bytes: MXFP4 K % 32"); }
+        return {rows * (k / 2), 0, rows * (k / 32)};
+    }
     if (is_ggml_block(bank.qtype)) {
         const auto blocks = k / ggml_block_values(bank.qtype);
         if (bank.layout == QuantLayout::GgmlBlocks ||
@@ -2222,6 +2233,42 @@ std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down, std
         total += ((q < 3 ? g[q] : d[q - 3]) + 255) & ~std::size_t(255);
     }
     return total;
+}
+
+bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, int assignments,
+                  int ctas, cudaStream_t stream) {
+    if (w.gate_up_experts == nullptr || w.device_cache == nullptr || w.prefetch_plan == nullptr ||
+        w.fetch_box != nullptr || w.device_cache->slots <= 0 || assignments <= 0) {
+        return false;
+    }
+    const detail::moe::Geometry g = detail::moe::validate(w, config);
+    detail::moe::StageArgs s;
+    std::array<std::size_t, 6> at{};
+    s.slot_bytes  = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
+    const auto gp = moe_expert_plane_bytes(w.gate_up, g.experts);
+    const auto dp = moe_expert_plane_bytes(w.down, g.experts);
+    for (std::size_t q = 0; q < 6; ++q) {
+        const std::size_t b = q < 3 ? gp[q] : dp[q - 3];
+        if (b % 16 != 0) return false;
+        s.at[q]     = at[q];
+        s.chunks[q] = static_cast<std::int64_t>(b / 16);
+        s.chunks_per_expert += s.chunks[q];
+    }
+    if (g.experts > detail::moe::kStageMaxExperts ||
+        assignments > w.device_cache->admit_assignments) {
+        return false;
+    }
+    s.ids         = ids;
+    s.assignments = assignments;
+    s.experts     = g.experts;
+    s.tables[0]   = w.gate_up_experts;
+    s.tables[1]   = w.down_experts;
+    s.arena_begin = w.held_begin;
+    s.arena_end   = w.held_end;
+    s.cache       = *w.device_cache;
+    s.plan        = w.prefetch_plan;
+    detail::moe::launch_prefetch(s, ctas > 0 ? ctas : std::max(16, device_class().sms / 4), stream);
+    return true;
 }
 
 LinearPolicy moe_policy(LinearPolicy gate_up, LinearPolicy down) {

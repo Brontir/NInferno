@@ -196,6 +196,9 @@ struct MoeWeights {
     /// Prestaging (optional, with staging and the device cache; #1578): the trunk's shared state,
     /// the next MoE layer (null: none) and this layer's bank (its trunk index % 2).
     MoePrestage* prestage           = nullptr;
+    /// A prefetch's plan scratch (moe_prefetch; kStagePlanBytes, its own: a prefetch runs beside
+    /// another layer's call, whose plan is `stage_plan`).
+    void* prefetch_plan             = nullptr;
     const MoeWeights* prestage_next = nullptr;
     int prestage_bank               = 0;
     /// A file-resident layer (#1574; with staging): its banks stay in the artifact's file, its
@@ -239,6 +242,9 @@ struct MoeConfig {
     MoeActivation activation     = MoeActivation::SwiGlu;
     float alpha                    = 1.702F; ///< ClampedSwiGlu; Situ: the gate's soft cap
     float limit                    = 7.0F;   ///< ClampedSwiGlu; Situ: the up's soft cap
+    /// Relu2: when positive, the up sum is soft-capped first, relu(c tanh(u / c))^2 (Mistral 5's
+    /// clamped squared ReLU, c = 16); 0 keeps plain relu(u)^2.
+    float relu2_clamp              = 0.0F;
     MoeGateUpLayout gate_up_layout = MoeGateUpLayout::Concatenated;
     /// Programmatic dependent launches through the decode chain where the device and the layer
     /// take them; false keeps a pass's chain on plain launches (a drafter's: Nemotron 3.5 MTP).
@@ -251,6 +257,15 @@ struct MoeConfig {
  */
 [[nodiscard]] std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
+
+/// Expert offload: the experts `ids` routes (device, `assignments` entries in [0, E)) that the
+/// layer's device cache misses are copied into it (admitted by its clock), nothing computed: a
+/// prefetch of a predicted routing, on its own stream beside another layer's call (whose call
+/// tables, staging and plan it never touches). `ctas` copy CTAs (0: a quarter of the SMs, at
+/// least 16: the link's rate beside the other stream's work). False, nothing launched, where
+/// the layer has no device cache or its banks stay in the file.
+bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int* ids,
+                  int assignments, int ctas, cudaStream_t stream);
 
 /**
  * Op: moe

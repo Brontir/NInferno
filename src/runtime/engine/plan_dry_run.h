@@ -290,7 +290,7 @@ struct PlanQwen4Geometry {
 // plan_facts.cpp (binds_directory) and plan_workspace.cpp (the query and the tokenizer count).
 inline bool hf_decoder_family(std::string_view model_type) {
     return model_type == "dense_decoder" || model_type == "moe_decoder" ||
-           model_type == "nemotron_h";
+           model_type == "nemotron_h" || model_type == "nemochonk";
 }
 
 // The families whose loader binds the routed experts in mapped host memory under --expert-offload
@@ -298,7 +298,7 @@ inline bool hf_decoder_family(std::string_view model_type) {
 // Inkling 2 keep them in device memory and refuse it (refuse_expert_offload, #1593).
 inline bool expert_offload_family(std::string_view model_type) {
     return model_type == "qwen3_5_moe_text" || model_type == "qwen4_moe_text" ||
-           model_type == "gemma4_text";
+           model_type == "gemma4_text" || model_type == "nemochonk";
 }
 
 struct PlanModelFacts {

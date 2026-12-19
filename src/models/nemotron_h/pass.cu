@@ -1,4 +1,5 @@
 #include "models/nemotron_h/pass.h"
+#include "models/nemotron_h/pass_nemochonk.h"
 
 #include "core/nvtx.h"
 #include "ninferno/ops/dense_fused.h"
@@ -78,6 +79,7 @@ std::size_t Pass::workspace_bytes(const Model& model, std::int32_t max_context, 
     op = std::max(op, ops::gemma4_attention_workspace_bytes(c.head_dim, c.query_heads, c.kv_heads,
                                                             envelope, 0));
     op = std::max(op, ops::sampling_workspace_capacity_bytes(c.vocab_size, 1, 1));
+    if (c.variant == Variant::NemoChonk) { bytes += nemochonk_workspace_bytes(model, tokens); }
     return bytes + op + (std::size_t(64) << 20);
 }
 
@@ -207,6 +209,9 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, co
         state.attention.size() != c_.count(Block::Attention)) {
         throw std::invalid_argument("nemotron_h forward: bindings do not match the layers or T");
     }
+    if (c_.variant == Variant::NemoChonk) {
+        return forward_nemochonk(*this, model_, work, ids, pos, state, envelope, device_);
+    }
     const auto& w = model_.weights();
     Tensor x      = work.alloc(DType::BF16, {c_.hidden_size, t});
     Tensor h      = work.alloc(DType::BF16, {c_.hidden_size, t});
@@ -282,7 +287,17 @@ std::size_t MtpPass::workspace_bytes(const Model& target, const MtpWeights& mtp,
         }
     }
     op = std::max(op, ops::linear_add_workspace_capacity_bytes(a.output, 1, tokens));
-    op = std::max(op, ops::moe_workspace_bytes(mtp.moe, c.moe.op, 1, tokens));
+    if (mtp.shortcut) {
+        // NemoChonk: the shortcut MoE's latents and activations (pass_nemochonk.cu shortcut_moe).
+        bytes += 6 * bf16_bytes(std::int64_t(c.moe.latent) * t) +
+                 2 * bf16_bytes(std::int64_t(std::max(c.moe.shared_inter, c.hidden_size)) * t) +
+                 3 * bf16_bytes(h * t) + 8 * 256;
+        op = std::max(op, ops::moe_workspace_bytes(mtp.shortcut->moe, c.moe.op, 1, tokens));
+        op = std::max(op, ops::linear_workspace_capacity_bytes(mtp.shortcut->shared_up, 1, tokens));
+        op = std::max(op, ops::linear_workspace_capacity_bytes(mtp.shortcut->gate, 1, tokens));
+    } else {
+        op = std::max(op, ops::moe_workspace_bytes(mtp.moe, c.moe.op, 1, tokens));
+    }
     op =
         std::max(op, ops::linear_workspace_capacity_bytes(target.weights().output_head, 1, tokens));
     const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context), tokens};
@@ -325,6 +340,25 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
         auto p = work.scope();
         ops::linear(fused, mtp_.eh_proj.weight, out, mtp_.eh_proj.policy, work, s);
     }
+    if (mtp_.shortcut) {
+        // NemoChonk (mtp.py NemotronShortcutMTPLayer, outside the streams): the routed input
+        // before the attention, the shared input after it, both into one residual add, then the
+        // head's RMSNorm, so `out` is the hidden the chain carries and propose() reads.
+        const auto& sc   = *mtp_.shortcut;
+        Tensor routed_in = work.alloc(DType::BF16, {H, t});
+        Tensor normed    = work.alloc(DType::BF16, {H, t});
+        ops::rmsnorm(out, sc.norm, eps, false, routed_in, s);
+        ops::rmsnorm(out, mtp_.attn_norm, eps, false, normed, s);
+        attention_block(work, c_, mtp_.attention, normed, pos, kv, batch, envelope, out, s);
+        ops::rmsnorm(out, mtp_.ffn_norm, eps, false, normed, s);
+        Tensor u = work.alloc(DType::BF16, {H, t});
+        shortcut_moe(work, c_, sc, routed_in, normed, u, s, false);
+        add_inplace(out, u, s);
+        ops::rmsnorm(out, mtp_.final_norm, eps, false, normed, s);
+        CUDA_CHECK(
+            cudaMemcpyAsync(out.data, normed.data, normed.bytes(), cudaMemcpyDeviceToDevice, s));
+        return;
+    }
     Tensor normed = work.alloc(DType::BF16, {H, t});
     ops::rmsnorm(out, mtp_.attn_norm, eps, false, normed, s);
     // u += attention (the output projection's epilogue); normed = rmsnorm(u, post_attention_norm)
@@ -350,7 +384,12 @@ void MtpPass::propose(DeviceArena& work, const Tensor& u, Tensor& logits, Tensor
     Tensor bias          = work.alloc(DType::BF16, {c_.hidden_size});
     CUDA_CHECK(cudaMemsetAsync(bias.data, 0, bias.bytes(), s));
     Tensor normed = work.alloc(DType::BF16, {c_.hidden_size, b});
-    ops::layer_norm(u, mtp_.final_norm, bias, mtp_.layer_norm_eps, normed, s);
+    if (mtp_.shortcut) {
+        // NemoChonk: forward() already normed u.
+        CUDA_CHECK(cudaMemcpyAsync(normed.data, u.data, u.bytes(), cudaMemcpyDeviceToDevice, s));
+    } else {
+        ops::layer_norm(u, mtp_.final_norm, bias, mtp_.layer_norm_eps, normed, s);
+    }
     {
         auto p          = work.scope();
         const auto& out = target_.weights().output_head;

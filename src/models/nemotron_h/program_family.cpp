@@ -1,3 +1,5 @@
+#include "models/common/expert_cache.h"
+#include "models/nemotron_h/pass_nemochonk.h"
 #include "models/nemotron_h/program_family.h"
 
 #include "core/device_class.h"
@@ -74,6 +76,14 @@ public:
             throw std::invalid_argument("nemotron_h public token domain exceeds the embedding rows");
         }
         if (mtp_ != nullptr) { mtp_pass_.emplace(model, *mtp_, device); }
+        multiprocessors_ = device.multiprocessor_count();
+        // NemoChonk's GDP fold scratch, at load for the widest verify the Engine runs (its MTP
+        // depth + 1): no device allocation while a request runs. About 0.6 MiB (width 8, 24 heads,
+        // 3 Householder steps), inside the plan's kept margin.
+        if (c_.variant == Variant::NemoChonk && mtp_ != nullptr) {
+            fold_scratch_ = DeviceBuffer(
+                gdp_fold_scratch_bytes(c_, spec::engine_support("nemotron_h").mtp_depth + 1));
+        }
     }
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
@@ -88,10 +98,24 @@ public:
         });
     }
 
+    // The expert offload's cache (NemoChonk; models/common/expert_cache.h), as Gemma 4's.
+    void between_rounds(cudaStream_t stream) const override {
+        if (ExpertCache* cache = model_.expert_cache()) { cache->between_rounds(stream); }
+    }
+
+    void report_expert_cache(RuntimeStats& out) const noexcept override {
+        if (ExpertCache* cache = model_.expert_cache()) { cache->report(out); }
+    }
+
     [[nodiscard]] models::LoadOptions load_options() const override {
-        return {.purpose     = purpose_,
-                .speculative = mtp_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
-                .activations = invariant_ ? ActivationMode::Exact : ActivationMode::Fast};
+        const ExpertOffloadLoad& offload = model_.expert_offload();
+        return {.purpose            = purpose_,
+                .speculative        = mtp_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
+                .activations        = invariant_ ? ActivationMode::Exact : ActivationMode::Fast,
+                .experts_mapped     = offload.mapped,
+                .expert_cache_mib   = offload.cache_mib,
+                .expert_file_layers = offload.file_layers,
+                .expert_cpu         = offload.cpu};
     }
 
     void validate_options(DeviceContext& device, const EngineOptions& options) const override {
@@ -141,6 +165,22 @@ public:
             }
             const auto batch = static_cast<std::int32_t>(rows.size());
             const std::int32_t width    = records.spec.width;
+            if (c_.variant == Variant::NemoChonk) {
+                // The GDP layers (pass_nemochonk.cu gdp_verify_fold), eager, on one scratch.
+                if (fold_scratch_.bytes < gdp_fold_scratch_bytes(c_, width)) {
+                    throw std::logic_error(
+                        "nemotron_h: a verify wider than the GDP fold's scratch");
+                }
+                const DeviceSpan scratch{fold_scratch_.p, fold_scratch_.bytes};
+                for (const auto& layer : model_.weights().layers) {
+                    if (!layer.gdp) { continue; }
+                    gdp_verify_fold(c_, *layer.gdp,
+                                    records.layer(static_cast<std::int32_t>(layer.index), batch),
+                                    width, rows, linear, layer.index, scratch,
+                                    {stream, multiprocessors_});
+                }
+                return;
+            }
             const std::int32_t columns  = width * batch;
             const std::int32_t channels = c_.mamba.conv_channels();
             for (const auto& layer : model_.weights().layers) {
@@ -160,41 +200,10 @@ public:
     }
 
     [[nodiscard]] WorkspacePlan workspace_plan(const SequencePlanImpl& plan) const override {
-        const auto chunk   = static_cast<std::int32_t>(std::min(plan.prefill_chunk, plan.capacity));
-        const auto context = static_cast<std::int32_t>(plan.capacity);
         // Every capacity query under the route profiles its calls run under
-        // (ninferno/ops/prefill_routes.h): the invariant one under --activations exact, and the
-        // prefill one for a prefill chunk (its MTP alignment and chain included).
+        // (ninferno/ops/prefill_routes.h): the invariant one under --activations exact.
         const ops::ScopedInvariantRoutes routes(invariant_);
-        // The target's own calls (the plan without the weights sizes these the same way).
-        WorkspacePlan out = target_workspace_plan(model_, traits_.public_tokens, plan);
-        if (mtp_ != nullptr) {
-            const auto width = static_cast<std::int32_t>(plan.draft_window) + 1;
-            // A speculative round runs at most the widest speculative launch's rows.
-            const auto rows = static_cast<std::int32_t>(
-                qwen3_5::detail::speculative_round_batches(plan));
-            // The most verify columns a round runs: under a load bound, a batch at least its lanes
-            // wide runs no window deeper than the bound.
-            const auto columns = static_cast<std::int32_t>(
-                qwen3_5::detail::speculative_round_columns(plan));
-            // The prompt's alignment over one chunk (and its draft chain, one column at a time).
-            {
-                const ops::ScopedPrefillRoutes prefill(true);
-                out.mtp_prefill = out.text_prefill +
-                                  MtpPass::workspace_bytes(model_, *mtp_, context, chunk) +
-                                  static_cast<std::size_t>(c_.hidden_size) * 2 * (chunk + 2) + 4096;
-            }
-            // The verify, the acceptance, the alignment over every column and the chain.
-            out.mtp_round =
-                Pass::workspace_bytes(model_, context, columns, columns) +
-                ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
-                    traits_.public_tokens, 1, width - 1, 1, rows) +
-                MtpPass::workspace_bytes(model_, *mtp_, context, columns) + 4096;
-        }
-        out.general_capacity = std::max({out.text_prefill, out.ordinary_round, out.mtp_prefill,
-                                         out.mtp_round, out.causal_score});
-        out.capacity         = out.general_capacity;
-        return out;
+        return nemotron_h::workspace_plan(model_, mtp_, traits_.public_tokens, plan);
     }
 
     [[nodiscard]] std::uint32_t prefill_call_tokens(std::uint32_t chunk, std::uint32_t cursor,
@@ -482,6 +491,8 @@ private:
     }
 
     const Model& model_;
+    DeviceBuffer fold_scratch_; // NemoChonk: the GDP fold's scratch (replay_fold), sized at load
+    std::int32_t multiprocessors_ = 0;
     const Config& c_;
     Pass pass_;
     const MtpWeights* mtp_ = nullptr;
@@ -602,18 +613,19 @@ void NemotronExecution::mtp_bridge_and_propose(program::PrefillContext& state,
 StateShape state_shape(const Config& config, std::int32_t public_tokens) {
     const auto& g = config.mamba.geometry;
     return StateShape{
-        .family           = StateFamily::NemotronH,
-        .full_layers      = config.count(Block::Attention),
-        .kv_heads         = config.kv_heads,
-        .head_dim         = config.head_dim,
-        .recurrent_layers = config.count(Block::Mamba),
-        .value_heads      = g.heads,
-        .value_dim        = g.head_dim,
-        .key_heads        = g.groups,
-        .key_dim          = g.state,
-        .hidden           = config.hidden_size,
-        .output_rows      = config.vocab_size,
-        .public_tokens    = public_tokens,
+        .family      = StateFamily::NemotronH,
+        .full_layers = config.count(Block::Attention),
+        .kv_heads    = config.kv_heads,
+        .head_dim    = config.head_dim,
+        .recurrent_layers =
+            config.count(config.variant == Variant::NemoChonk ? Block::Gdp : Block::Mamba),
+        .value_heads   = g.heads,
+        .value_dim     = g.head_dim,
+        .key_heads     = g.groups,
+        .key_dim       = g.state,
+        .hidden        = config.hidden_size,
+        .output_rows   = config.vocab_size,
+        .public_tokens = public_tokens,
     };
 }
 
@@ -637,6 +649,41 @@ WorkspacePlan target_workspace_plan(const Model& model, std::int32_t public_toke
     }
     out.general_capacity = std::max({out.text_prefill, out.ordinary_round, out.causal_score});
     out.capacity         = out.general_capacity;
+    return out;
+}
+
+WorkspacePlan workspace_plan(const Model& model, const MtpWeights* mtp, std::int32_t public_tokens,
+                             const SequencePlanImpl& plan) {
+    const auto chunk   = static_cast<std::int32_t>(std::min(plan.prefill_chunk, plan.capacity));
+    const auto context = static_cast<std::int32_t>(plan.capacity);
+    // The target's own calls (the plan without the weights sizes these the same way).
+    WorkspacePlan out = target_workspace_plan(model, public_tokens, plan);
+    if (mtp != nullptr) {
+        const auto width = static_cast<std::int32_t>(plan.draft_window) + 1;
+        // A speculative round runs at most the widest speculative launch's rows.
+        const auto rows =
+            static_cast<std::int32_t>(qwen3_5::detail::speculative_round_batches(plan));
+        // The most verify columns a round runs: under a load bound, a batch at least its lanes
+        // wide runs no window deeper than the bound.
+        const auto columns =
+            static_cast<std::int32_t>(qwen3_5::detail::speculative_round_columns(plan));
+        // The prompt's alignment over one chunk (and its draft chain, one column at a time),
+        // under the prefill route profile.
+        {
+            const ops::ScopedPrefillRoutes prefill(true);
+            out.mtp_prefill =
+                out.text_prefill + MtpPass::workspace_bytes(model, *mtp, context, chunk) +
+                static_cast<std::size_t>(model.config().hidden_size) * 2 * (chunk + 2) + 4096;
+        }
+        // The verify, the acceptance, the alignment over every column and the chain.
+        out.mtp_round = Pass::workspace_bytes(model, context, columns, columns) +
+                        ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
+                            public_tokens, 1, width - 1, 1, rows) +
+                        MtpPass::workspace_bytes(model, *mtp, context, columns) + 4096;
+    }
+    out.general_capacity = std::max(
+        {out.text_prefill, out.ordinary_round, out.mtp_prefill, out.mtp_round, out.causal_score});
+    out.capacity = out.general_capacity;
     return out;
 }
 

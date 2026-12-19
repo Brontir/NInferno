@@ -227,13 +227,13 @@ void gated_delta_net_batch_update(const Tensor& q, const Tensor& k, const Tensor
                                   bool normalize_qk, Tensor& ssm_states,
                                   const Tensor& source_state_slots,
                                   const Tensor& destination_state_slots, Tensor& out,
-                                  cudaStream_t stream) {
+                                  cudaStream_t stream, bool state_loads_early) {
     validate_recurrent_batch_update(q, k, v, g, beta, scale, ssm_states, source_state_slots,
                                     destination_state_slots, out);
 
-    detail::gated_delta_net::launch_recurrent_batch_update(q, k, v, g, beta, scale, normalize_qk,
-                                                           ssm_states, source_state_slots,
-                                                           destination_state_slots, out, stream);
+    detail::gated_delta_net::launch_recurrent_batch_update(
+        q, k, v, g, beta, scale, normalize_qk, ssm_states, source_state_slots,
+        destination_state_slots, out, stream, state_loads_early);
 }
 
 void gated_delta_net(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& g,
@@ -246,9 +246,9 @@ void gated_delta_net(const Tensor& q, const Tensor& k, const Tensor& v, const Te
     }
     namespace chunked = detail::gated_delta_net::chunked;
     if (takes_recurrent_path(q.ne[2])) {
-        detail::gated_delta_net::launch_recurrent_inout(q, k, v, g, beta, scale, normalize_qk,
-                                                        ssm_state_in, ssm_state_out, out,
-                                                        execution.stream);
+        detail::gated_delta_net::launch_recurrent_inout(
+            q, k, v, g, beta, scale, normalize_qk, ssm_state_in, ssm_state_out, out,
+            execution.stream, execution.state_loads_early);
         return;
     }
     auto scope         = ws.scope();

@@ -258,7 +258,7 @@ std::string state_of(const Geometry& g, models::StateShape& s) {
         s.family = models::StateFamily::DenseDecoder;
     } else if (type == "gemma4_text") {
         s.family = models::StateFamily::Gemma4;
-    } else if (type == "nemotron_h") {
+    } else if (type == "nemotron_h" || type == "nemochonk") {
         s.family = models::StateFamily::NemotronH;
     } else if (type == "inkling2_text") {
         s.family = models::StateFamily::Inkling2;
@@ -1089,6 +1089,13 @@ Geometry geometry_of_config(const json& config) {
     g.hidden               = u32(number(c, "hidden_size"));
     const double head_dim = number(c, "head_dim", heads > 0 && g.hidden > 0 ? g.hidden / heads : 0);
     g.context             = u32(number(c, "max_position_embeddings"));
+    // NemoChonk's DSA attention runs dense: exact while a query sees at most the indexer's top_k
+    // keys, so a request holds at most that many tokens until the indexer runs (nemotron_h
+    // config.cpp, #1608).
+    if (type == "nemochonk" && c.contains("indexer") && c["indexer"].is_object()) {
+        const double top_k = number(c["indexer"], "top_k");
+        if (top_k > 0) { g.context = std::min(g.context, u32(top_k)); }
+    }
     g.vocab               = u32(number(c, "vocab_size"));
     double layers         = number(c, "num_hidden_layers");
     {
@@ -1190,10 +1197,20 @@ Geometry geometry_of_config(const json& config) {
         const auto& kind = kinds[i];
         if (kind == "sliding_attention" && g.window > 0) {
             add_attention(g, true, own_kv[i], heads, sliding_kv, sliding_dim, sliding_dim);
-        } else if (kind == "full_attention" || kind == "attention" || kind == "sliding_attention") {
+        } else if (kind == "full_attention" || kind == "attention" || kind == "sliding_attention" ||
+                   kind == "attention_moe") {
             add_attention(g, false, own_kv[i], heads, full_kv, full_dim, full_dim, k_eq_v);
-        } else if (kind == "linear_attention" || kind == "mamba") {
+            if (kind == "attention_moe") {
+                ffn_kinds = true;
+                ++ffn_layers;
+            }
+        } else if (kind == "linear_attention" || kind == "mamba" || kind == "gdp" ||
+                   kind == "gdp_moe") {
             ++g.recurrent_layers;
+            if (kind == "gdp_moe") {
+                ffn_kinds = true;
+                ++ffn_layers;
+            }
         } else if (kind == "moe" || kind == "mlp") {
             ffn_kinds = true;
             ++ffn_layers;
@@ -1242,7 +1259,10 @@ Geometry geometry_of_config(const json& config) {
                                 number(c, "moe_shared_expert_intermediate_size",
                                        number(c, "n_shared_experts") * g.expert_ffn));
     }
-    g.ffn_matrices = starts_with(type, "nemotron_h") || g.model_type == "nemotron_h" ? 2 : 3;
+    g.ffn_matrices         = starts_with(type, "nemotron_h") || g.model_type == "nemotron_h" ||
+                             g.model_type == "nemochonk"
+                                 ? 2
+                                 : 3;
     g.dense_beside_experts = g.model_type == "gemma4_text";
     if (g.model_type == "qwen4_moe_text") { qwen4_extras(g, c, "", false); }
     if (g.model_type == "inkling2_text") {
@@ -1262,7 +1282,7 @@ Geometry geometry_of_config(const json& config) {
 bool is_family(std::string_view type) {
     return type == "qwen3_5_text" || type == "qwen3_5_moe_text" || type == "qwen4_moe_text" ||
            type == "gemma4_text" || type == "dense_decoder" || type == "moe_decoder" ||
-           type == "nemotron_h" || type == "inkling2_text";
+           type == "nemotron_h" || type == "nemochonk" || type == "inkling2_text";
 }
 
 std::string normalized_board(std::string_view name) {
