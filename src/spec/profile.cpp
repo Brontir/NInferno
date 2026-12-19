@@ -7,6 +7,7 @@
 #include "core/units.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -706,6 +707,15 @@ std::optional<double> priced_gain(const Profile& profile, const SpecConfig& conf
         const double shallow = geometric_tokens(geometric_rate(tokens, deeper->k), config.k);
         plain += weighted_cost(p->second);
         at += weighted_cost(k) * tokens / shallow * price_ratio;
+        // LAB (#1604): the tokens a round the picker expects at this depth, from the deeper one.
+        if (std::getenv("NINFERNO_LAB_PRICE_DUMP") != nullptr) {
+            std::fprintf(stderr,
+                         "lab tokens | %s from %s | %s | measured %.3f at d%d, rate %.3f -> %.3f "
+                         "at d%d, price ratio %.3f\n",
+                         config.label().c_str(), deeper->label().c_str(), f.c_str(), tokens,
+                         deeper->k, geometric_rate(tokens, deeper->k), shallow, config.k,
+                         price_ratio);
+        }
     }
     if (plain <= 0 || at <= 0) { return std::nullopt; }
     return plain / at;
