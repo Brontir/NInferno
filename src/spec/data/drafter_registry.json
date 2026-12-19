@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 377,
+  "version": 379,
   "published": "2026-12-19",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -9684,74 +9684,147 @@
           ],
           "quant": "nemochonk_q6",
           "default": {
-            "acceptance": 0.7118147170917619,
-            "config": "mtp:1",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.553818980615655,
-            "plain_tok_s": 178.57195644865874,
-            "speedup": 1.1017889271646482,
-            "tok_s": 196.74860431725998,
-            "tokens_per_round": 1.711814717091762
+            "acceptance": 0.0,
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0,
+            "plain_tok_s": 101.32581921611413,
+            "speedup": 1.0,
+            "tok_s": 101.32581921611413,
+            "tokens_per_round": 1.0
           },
           "gpu": "NVIDIA GeForce RTX 5090",
           "gpu_class": "gb202",
-          "measured_on": "mistralai/NemoChonk-Nano-95B-A7B-Preview converted by nemochonk_q6 (the default), --expert-offload auto, NVIDIA GeForce RTX 5090 on a PCIe 5 x16 host, context 4096, built-in corpus",
+          "measured_on": "mistralai/NemoChonk-Nano-95B-A7B-Preview converted by nemochonk_q6 (the default), --expert-offload auto, NVIDIA GeForce RTX 5090 on a PCIe 5 x16 host, context 131072, chunk 8192, built-in corpus",
           "measured_at": "2026-12-19",
           "non_thinking": {
-            "acceptance": 0.7161552346570397,
-            "config": "mtp:1",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.5561032938024961,
-            "plain_tok_s": 178.55859403788642,
-            "speedup": 1.1003315670137794,
-            "tok_s": 196.47365758148484,
-            "tokens_per_round": 1.7161552346570397
+            "acceptance": 0.0,
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0,
+            "plain_tok_s": 101.06812229876807,
+            "speedup": 1.0,
+            "tok_s": 101.06812229876807,
+            "tokens_per_round": 1.0
           },
           "portable": {
             "default": {
-              "acceptance": 0.7118147170917619,
-              "config": "mtp:1",
-              "drafter": "mtp",
-              "floor_tokens_per_round": 1.553818980615655,
-              "plain_tok_s": 178.57195644865874,
-              "speedup": 1.1017889271646482,
-              "tok_s": 196.74860431725998,
-              "tokens_per_round": 1.711814717091762
+              "acceptance": 0.0,
+              "config": "plain",
+              "drafter": "",
+              "floor_tokens_per_round": 0.0,
+              "plain_tok_s": 101.32581921611413,
+              "speedup": 1.0,
+              "tok_s": 101.32581921611413,
+              "tokens_per_round": 1.0
             },
             "non_thinking": {
-              "acceptance": 0.7161552346570397,
-              "config": "mtp:1",
-              "drafter": "mtp",
-              "floor_tokens_per_round": 1.5561032938024961,
-              "plain_tok_s": 178.55859403788642,
-              "speedup": 1.1003315670137794,
-              "tok_s": 196.47365758148484,
-              "tokens_per_round": 1.7161552346570397
+              "acceptance": 0.0,
+              "config": "plain",
+              "drafter": "",
+              "floor_tokens_per_round": 0.0,
+              "plain_tok_s": 101.06812229876807,
+              "speedup": 1.0,
+              "tok_s": 101.06812229876807,
+              "tokens_per_round": 1.0
             },
             "thinking": {
-              "acceptance": 0.703765690376569,
-              "config": "mtp:1",
-              "drafter": "mtp",
-              "floor_tokens_per_round": 1.5103519779762116,
-              "plain_tok_s": 178.82622278466533,
-              "speedup": 1.1302749263775815,
-              "tok_s": 202.1227957923186,
-              "tokens_per_round": 1.703765690376569
+              "acceptance": 0.0,
+              "config": "plain",
+              "drafter": "",
+              "floor_tokens_per_round": 0.0,
+              "plain_tok_s": 106.48445466597451,
+              "speedup": 1.0,
+              "tok_s": 106.48445466597451,
+              "tokens_per_round": 1.0
             }
           },
-          "source": "spec-tune 2026-12-19T05:07:27Z (ninferno-spec-1, 361 s)",
+          "source": "spec-tune 2026-12-19T15:46:09Z (ninferno-spec-1, 718 s)",
           "thinking": {
-            "acceptance": 0.703765690376569,
-            "config": "mtp:1",
-            "drafter": "mtp",
-            "floor_tokens_per_round": 1.5103519779762116,
-            "plain_tok_s": 178.82622278466533,
-            "speedup": 1.1302749263775815,
-            "tok_s": 202.1227957923186,
-            "tokens_per_round": 1.703765690376569
+            "acceptance": 0.0,
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0,
+            "plain_tok_s": 106.48445466597451,
+            "speedup": 1.0,
+            "tok_s": 106.48445466597451,
+            "tokens_per_round": 1.0
           },
-          "mem": ">=24gib",
-          "revision": "264a19292c0a"
+          "revision": "b9010baa1ff1"
+        },
+        {
+          "applies_to": [
+            "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+          ],
+          "quant": "nemochonk_q6",
+          "default": {
+            "acceptance": 0.0,
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0,
+            "plain_tok_s": 46.04321277545431,
+            "speedup": 1.0,
+            "tok_s": 46.04321277545431,
+            "tokens_per_round": 1.0
+          },
+          "gpu": "NVIDIA GeForce RTX 4090",
+          "gpu_class": "ad102",
+          "measured_on": "mistralai/NemoChonk-Nano-95B-A7B-Preview converted by nemochonk_q6 (the default), --expert-offload auto, NVIDIA GeForce RTX 4090 on a PCIe 4 x16 host with 61 GB RAM (6 routed layers in the file), context 131072, chunk 8192, built-in corpus",
+          "measured_at": "2026-12-19",
+          "non_thinking": {
+            "acceptance": 0.0,
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0,
+            "plain_tok_s": 45.87547468285001,
+            "speedup": 1.0,
+            "tok_s": 45.87547468285001,
+            "tokens_per_round": 1.0
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.0,
+              "config": "plain",
+              "drafter": "",
+              "floor_tokens_per_round": 0.0,
+              "plain_tok_s": 46.04321277545431,
+              "speedup": 1.0,
+              "tok_s": 46.04321277545431,
+              "tokens_per_round": 1.0
+            },
+            "non_thinking": {
+              "acceptance": 0.0,
+              "config": "plain",
+              "drafter": "",
+              "floor_tokens_per_round": 0.0,
+              "plain_tok_s": 45.87547468285001,
+              "speedup": 1.0,
+              "tok_s": 45.87547468285001,
+              "tokens_per_round": 1.0
+            },
+            "thinking": {
+              "acceptance": 0.0,
+              "config": "plain",
+              "drafter": "",
+              "floor_tokens_per_round": 0.0,
+              "plain_tok_s": 49.480695511514696,
+              "speedup": 1.0,
+              "tok_s": 49.480695511514696,
+              "tokens_per_round": 1.0
+            }
+          },
+          "source": "spec-tune 2026-12-19T15:11:04Z (ninferno-spec-1, 1625 s)",
+          "thinking": {
+            "acceptance": 0.0,
+            "config": "plain",
+            "drafter": "",
+            "floor_tokens_per_round": 0.0,
+            "plain_tok_s": 49.480695511514696,
+            "speedup": 1.0,
+            "tok_s": 49.480695511514696,
+            "tokens_per_round": 1.0
+          },
+          "revision": "e6701e33e839"
         },
         {
           "gpu_class": "*",
