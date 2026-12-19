@@ -398,8 +398,11 @@ def decide(names, screen, confirm):
     return winner, unstable
 
 
-def repeated(lab, phase, plan, stable):
-    """Reverse order, then break disagreements with an independent third pass."""
+def repeated(lab, phase, plan, stable, passes=None):
+    """Reverse order, then break disagreements with an independent third pass.
+
+    `passes`, when given, receives the two raw passes before they are merged.
+    """
     first = lab.measure(phase, plan)
     count = sum(map(len, plan.values()))
     unresolved = {key: [] for key in plan}
@@ -407,6 +410,8 @@ def repeated(lab, phase, plan, stable):
         return first, unresolved, count
     reverse = {key: names[::-1] for key, names in reversed(list(plan.items()))}
     second = lab.measure(phase + '-reverse', reverse)
+    if passes is not None:
+        passes.append(({key: dict(times) for key, times in first.items()}, second))
     retry = {}
     for key, names in plan.items():
         again = []
@@ -427,6 +432,30 @@ def repeated(lab, phase, plan, stable):
                     unresolved[key].append(name)
             first[key][name] = statistics.median(values)
     return first, unresolved, 2 * count + sum(map(len, retry.values()))
+
+
+def noise_floor(forward, reverse):
+    """What two passes over the same routes say when nothing was chosen between them.
+
+    `repeat` compares each route with itself. `oracle` takes the fastest route of the
+    forward pass and scores it in the reverse pass against that pass's own fastest: the
+    regret a perfect selector is still charged. Both use single passes, so they bound
+    the noise of the merged verification from above.
+    """
+    shifts = sorted(100 * abs(math.log(forward[key][name] / reverse[key][name]))
+                    for key, names in forward.items() for name in names)
+    picked = fastest = 0.
+    losses = []
+    for key, times in forward.items():
+        again = reverse[key]
+        ns, best = again[min(times, key=times.get)], min(again.values())
+        picked += ns
+        fastest += best
+        losses.append(100 * (ns / best - 1))
+    return dict(repeat_median_pct=statistics.median(shifts),
+                repeat_p95_pct=shifts[math.ceil(.95 * len(shifts)) - 1],
+                oracle_mean_regret_pct=statistics.mean(losses),
+                oracle_summed_time_regret_pct=100 * (picked / fastest - 1))
 
 
 def run(args):
@@ -467,8 +496,9 @@ def run(args):
                            protocol=protocol, calls=calls, samples=args.samples)
     write_rows(args.output / 'choices.jsonl', chosen.values())
     # No result from this fresh pass can change or expand the frozen choices.
+    passes = []
     held, verify_noise, checks = repeated(
-        lab, 'verify', {k: names[::-1] for k, names in plans.items()}, args.stable)
+        lab, 'verify', {k: names[::-1] for k, names in plans.items()}, args.stable, passes)
     verified = []
     for key, row in chosen.items():
         times = held[key]
@@ -494,6 +524,11 @@ def run(args):
                 unstable_checks=sum(bool(r['verification_unstable']) for r in verified),
                 exact=sum(g == 0 for g in gaps), within_3pct=sum(g <= 3+1e-8 for g in gaps),
                 mean_regret_pct=statistics.mean(gaps), p95_regret_pct=gaps[math.ceil(.95*len(gaps))-1],
+                # The mean weighs a microsecond call like a millisecond one. This does not.
+                summed_time_regret_pct=100 * (sum(r['verify_ns'] for r in verified) /
+                                              sum(r['fastest_ns'] for r in verified) - 1),
+                # Only --stable repeats the verification. One pass cannot measure its noise.
+                noise_floor=noise_floor(*passes[0]) if passes else None,
                 scope='verified shortlist only')
 
 
