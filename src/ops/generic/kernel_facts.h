@@ -323,6 +323,8 @@ section_rows(std::string_view arch, std::string_view family);
 // fingerprint's facts.kernel_facts_sha256 (#612 step 10) for the label sass_arch() gives, so that
 // two starts whose prices read the same kernel facts say so in their facts sections.
 [[nodiscard]] std::string snapshot_sha256(std::string_view arch);
+// Only the dense families used by relative scoring in this platform's embedded snapshot.
+[[nodiscard]] std::string projection_sha256(std::string_view arch);
 // The facts of one kernel of a label's snapshot; nullopt where the label has no snapshot or the
 // snapshot holds no such kernel (the build then prices by threads alone).
 [[nodiscard]] std::optional<KernelFacts> rmma_facts(std::string_view arch,

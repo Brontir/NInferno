@@ -56,6 +56,21 @@ class RelativeSelector(unittest.TestCase):
         if not matched:
             raise unittest.SkipTest("relative scoring unavailable for this build")
         cls.pci = BOARDS[matched[0]]
+        state = answers[list(BOARDS).index(matched[0])]["relative_fit"]
+        if state == "stale":
+            base = projection(cls.pci)
+            evidence, inactive = cls.query([base, dict(base, relative=True,
+                features_for=[TILE], fit_candidates=True)])
+            if (inactive["shortlist"] or inactive["relative_scores"] or
+                    inactive["executed"] != evidence["executed"] or
+                    inactive["authority"] != evidence["authority"] or
+                    not inactive["fit_candidates"] or inactive["relative_inputs"][0] is None):
+                raise AssertionError("stale fit must preserve Evidence and unscored admission")
+            print("Relative model stale. Verified fallback and raw admission. Skipping ranked cases.",
+                  file=sys.stderr)
+            raise unittest.SkipTest("relative fit is stale, Evidence remains active")
+        if state != "active":
+            raise AssertionError(f"unexpected relative fit state {state}")
 
     def ranked(self, answer, *, diagnostic=False):
         routes, scores = answer["shortlist"], answer["relative_scores"]
@@ -132,6 +147,7 @@ class RelativeSelector(unittest.TestCase):
             with self.subTest(**options):
                 base = projection(self.pci, **options)
                 release, relative = self.query([base, dict(base, relative=True)])
+                self.assertEqual(relative.pop("relative_fit"), "active")
                 self.assertEqual(relative.pop("shortlist"), [])
                 self.assertEqual(relative.pop("relative_scores"), [])
                 self.assertEqual(relative.pop("route_policy"), "relative")

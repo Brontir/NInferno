@@ -484,6 +484,7 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
     const auto& c = query.call;
     const g::Problem problem{c.qtype, query.policy, c.n, c.k, c.epilogue};
     if (relative) {
+        out["relative_fit"] = g::relative_fit_status();
         auto& routes = out["shortlist"] = Json::array();
         auto& scores = out["relative_scores"] = Json::array();
         if (a.execution) {
@@ -497,6 +498,7 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
         if (!routes.empty() && !class_l2_bytes(d)) out["relative_l2_imputed"] = true;
     }
     if (fit) {
+        out["fit_source_sha256"] = g::relative_source_digest();
         out["fit_kernel_sha256"] = g::relative_kernel_digest();
         out["fit_arch"]          = NINFERNO_BUILD_ARCH;
         auto& menu = out["fit_candidates"] = Json::array();

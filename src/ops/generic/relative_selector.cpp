@@ -8,6 +8,7 @@
 #include "ops/generic/relative_score.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -143,7 +144,7 @@ const DeviceClass* eligible_device(const Ask& ask, const Problem& p, const Weigh
 
 std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, const Weight& w) {
     const auto* device = eligible_device(ask, p, w);
-    if (!device) return {};
+    if (!device || relative_fit_status() != "active") return {};
     const auto& d = *device;
     // Same shapes recur across layers before graph capture. Bound the thread's cache and
     // discard it on a device change. Substitutes are keyed by content, never by address.
@@ -180,6 +181,23 @@ std::span<const RelativeCandidate> lookup(const Ask& ask, const Problem& p, cons
 }
 
 } // namespace
+
+void append_relative_probe(std::string& bytes, const DeviceClass& d, const Problem& p,
+                           const Weight& w, int tokens) {
+    // Use float32 bits as consumed by the trees. The byte order is fixed on all hosts.
+    admitted(p, w, tokens, [&](Route route) {
+        const auto inputs = relative_inputs(d, p, tokens, route);
+        if (!inputs) return;
+        bytes += route_name(route);
+        bytes += '\0';
+        for (const auto value : *inputs) {
+            const auto word = std::bit_cast<std::uint32_t>(value);
+            for (int shift = 0; shift < 32; shift += 8)
+                bytes += static_cast<char>((word >> shift) & 255);
+        }
+    });
+    bytes += '\n';
+}
 
 std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& p, const Weight& w) {
     const auto* device = eligible_device(ask, p, w);

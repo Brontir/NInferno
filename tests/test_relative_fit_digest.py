@@ -11,7 +11,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
-from relative_fit_digest import RULES, fit_menu, kernel_digest, selected_inputs
+from relative_fit_digest import (RULES, fit_menu, kernel_digest, measurement_identity,
+                                 selected_inputs)
 
 MODULE = ROOT / "src/ops/generic/relative_fit_digest.cmake"
 GENERIC = "src/ops/generic"
@@ -26,13 +27,26 @@ class RelativeFitDigestTest(unittest.TestCase):
 
     def test_native_exporter_identity_and_stale_fit(self):
         digest = "d" * 64
-        reply = dict(fit_arch=89, fit_kernel_sha256=digest, fit_candidates=["a", "b"],
+        reply = dict(fit_arch=89, fit_source_sha256=digest, fit_kernel_sha256="b" * 64,
+                     fit_candidates=["a", "b"],
                      shortlist=[])
-        self.assertEqual(fit_menu(reply, 89, digest), {"a", "b"})
-        for bad in [{}, dict(reply, fit_arch=86), dict(reply, fit_kernel_sha256="e" * 64),
+        self.assertEqual(fit_menu(reply, 89, digest, "b" * 64), {"a", "b"})
+        for bad in [{}, dict(reply, fit_source_sha256="e" * 64), dict(reply, fit_arch=86),
+                    dict(reply, fit_kernel_sha256="e" * 64),
                     dict(reply, fit_candidates=["a", "a"]), dict(reply, fit_candidates="ab")]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                fit_menu(bad, 89, digest)
+                fit_menu(bad, 89, digest, "b" * 64)
+
+    def test_training_rows_cannot_inherit_the_current_exporter_identity(self):
+        for arch in (None, True, 86.0, "86", -1):
+            with self.subTest(arch=arch), self.assertRaisesRegex(ValueError, "architecture"):
+                measurement_identity(dict(arch=arch, fit_kernel_sha256="b" * 64))
+        for value in (None, 42, "a" * 63, "g" * 64):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "measurement"):
+                measurement_identity(dict(arch=86, fit_kernel_sha256=value))
+        self.assertEqual(measurement_identity(dict(arch=86, fit_kernel_sha256="d" * 64)), "d" * 64)
+        with self.assertRaisesRegex(ValueError, "measurement"):
+            measurement_identity(dict(arch=86))
 
     def cmake_digest(self, root, *, check=True):
         self.assertIsNotNone(CMAKE)
@@ -70,18 +84,18 @@ class RelativeFitDigestTest(unittest.TestCase):
 
     def test_checked_in_inputs(self):
         paths = selected_inputs(ROOT)
-        for path in (
-            RULES,
-            f"{GENERIC}/generic_schedules.h",
-            f"{GENERIC}/generic_gemm_launch.cuh",
-            f"{GENERIC}/data/kernel_facts/windows/sm_89.txt",
-            f"{GENERIC}/relative_score.cpp",
-            "src/core/data/gpu_facts.json",
-            "src/core/data/sm_rate_facts.json",
-            "src/ops/common/mma.cuh",
-        ):
+        for path in (RULES, f"{GENERIC}/generic_gemm_launch.cuh", f"{GENERIC}/generic_r8.cu",
+                     f"{GENERIC}/ggml_mmq/ggml_vec.cu", "src/ops/common/mma.cuh",
+                     "src/core/pdl.cuh", f"{GENERIC}/rmma_geometry.h",
+                     "third_party/ggml-quants/src/ggml-cuda/mmq.cuh"):
             self.assertIn(path, paths)
-        self.assertNotIn(f"{GENERIC}/relative_model.inc", paths)
+        # Shared headers and unrelated families changed in #1609. The host checks
+        # the active build's dense snapshot and probes, not the whole source tree.
+        for path in ("src/core/device.h", "src/core/data/gpu_facts.json", "include/ninferno/types.h",
+                     "include/ninferno/ops/moe.h", "src/ops/moe/moe_internal.h",
+                     "src/ops/moe/moe_plan.cpp", f"{GENERIC}/relative_model.inc",
+                     f"{GENERIC}/relative_score.cpp", f"{GENERIC}/data/kernel_facts/sm_86.txt"):
+            self.assertNotIn(path, paths)
         self.assertEqual(paths, sorted(set(paths)))
         self.assert_same_digest(ROOT)
 

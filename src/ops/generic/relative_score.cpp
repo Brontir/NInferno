@@ -1,4 +1,7 @@
 #include "ops/generic/relative_score.h"
+#include "core/sha256.h"
+#include "ops/generic/kernel_facts.h"
+#include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
 
 #include <algorithm>
@@ -215,11 +218,34 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     return inputs;
 }
 
-std::string_view relative_kernel_digest() { return NINFERNO_RELATIVE_KERNEL_SHA256; }
+std::string_view relative_source_digest() { return NINFERNO_RELATIVE_KERNEL_SHA256; }
+
+std::string_view relative_kernel_digest() {
+    static const std::string identity = [] {
+        const auto arch  = kernel_facts::build_arch();
+        const auto facts = kernel_facts::projection_sha256(arch);
+        if (facts.empty()) return std::string{};
+        return sha256_hex(std::string("projection-fit/2\n") + std::string(arch) + "\n" +
+                          std::string(relative_source_digest()) + "\n" + facts + "\n" +
+                          relative_probe_digest());
+    }();
+    return identity;
+}
+
+std::string_view relative_fit_status() {
+    if constexpr (NINFERNO_BUILD_ARCH != 86 && NINFERNO_BUILD_ARCH != 89 &&
+                  NINFERNO_BUILD_ARCH != 120)
+        return "unsupported";
+    static const bool active = [] {
+        const auto actual = relative_kernel_digest();
+        return !actual.empty() && std::find(std::begin(kFitKernels), std::end(kFitKernels),
+                                            actual) != std::end(kFitKernels);
+    }();
+    return active ? "active" : "stale";
+}
 
 std::optional<float> relative_score(const DeviceClass& d, const Problem& p, int tokens, Route r) {
-    if constexpr (std::string_view(kFitKernels) != NINFERNO_RELATIVE_KERNEL_SHA256)
-        return std::nullopt;
+    if (relative_fit_status() != "active") return std::nullopt;
     const auto x = relative_inputs(d, p, tokens, r);
     if (!x) return std::nullopt;
     float sum = 0;

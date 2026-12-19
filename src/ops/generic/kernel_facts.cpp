@@ -431,6 +431,33 @@ std::string snapshot_sha256(std::string_view arch) {
     return {};
 }
 
+std::string projection_sha256(std::string_view arch) {
+    for (const auto& snapshot : embedded::kKernelFactsSnapshots) {
+        if (snapshot.arch != arch) continue;
+        // The global source line covers all ops, including unrelated expert kernels.
+        // Keep the build flags, compiler, section metadata and every dense fact row.
+        std::string kept;
+        bool dense = true; // the leading register-MMA section
+        auto text  = snapshot.text;
+        while (!text.empty()) {
+            const auto nl   = text.find('\n');
+            const auto line = text.substr(0, nl);
+            text.remove_prefix(nl == text.npos ? text.size() : nl + 1);
+            if (line.starts_with("family ")) {
+                const auto family = line.substr(7);
+                dense = family == "mmq" || family == "w4a8" || family == "r8" || family == "vec" ||
+                        family == "vecmma";
+            }
+            if (dense && !line.empty() && line.front() != '#' && !line.starts_with("source ")) {
+                kept.append(line);
+                kept += '\n';
+            }
+        }
+        return sha256_hex(kept);
+    }
+    return {};
+}
+
 std::optional<SnapshotHeader> snapshot_header(std::string_view arch) {
     const Snapshot* s = find(arch);
     if (s == nullptr) return std::nullopt;

@@ -221,6 +221,9 @@ add_test(NAME ninferno_relative_selector_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_relative_selector.py
           $<TARGET_FILE:ninferno_route_analyzer_host> ${NINFERNO_BUILD_ARCH})
 ninferno_label_tests(ninferno_relative_selector_test LABELS host)
+# A stale fit still has to pass the Evidence fallback and raw-admission checks.
+set_tests_properties(ninferno_relative_selector_test PROPERTIES
+  SKIP_REGULAR_EXPRESSION "Relative model stale. Verified fallback and raw admission")
 add_test(NAME ninferno_relative_fit_digest_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_relative_fit_digest.py
     --cmake ${CMAKE_COMMAND})

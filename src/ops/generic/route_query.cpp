@@ -1,7 +1,9 @@
 #include "ops/generic/route_query.h"
 #include "ops/generic/shortlist.h"
 
+#include "core/sha256.h"
 #include "core/weight_view.h"
+#include "ops/common/route_probe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_select_internal.h"
@@ -93,6 +95,40 @@ CallLayout engine_call(std::int32_t n, std::int32_t k, std::int32_t tokens, Epil
 }
 
 } // namespace
+
+std::string relative_probe_digest() {
+    // A fixed anonymous board avoids looking up a particular card or inheriting
+    // a caller's device, dimensions, clocks, pins or route policy.
+    constexpr int cc = NINFERNO_BUILD_ARCH;
+    const auto d =
+        board_class(BoardClassSpec{.major        = cc / 10,
+                                   .minor        = cc % 10,
+                                   .sms          = 64,
+                                   .global_bytes = 24ULL << 30,
+                                   .driver = BoardDriverView{32U << 20, 2000000, 10000000, 256}});
+    const ScopedDeviceClass device(d);
+    const ops::ScopedInvariantRoutes invariant(false);
+    const ops::ScopedPrefillRoutes prefill(false);
+    const ops::ScopedRoundLanes lanes(1);
+    const RouteProbe probe(0);
+    std::string bytes;
+    const auto sample = [&](QType q, LinearPolicy policy, Epilogue ep, int n, int k, int t) {
+        DescribedWeight w;
+        describe_weight(w, q, ep, n, k, 0);
+        append_relative_probe(bytes, d, Problem{q, policy, n, k, ep}, w.weight, t);
+    };
+    constexpr auto a8  = LinearPolicy::AllowA8;
+    constexpr auto a16 = LinearPolicy::A16Only;
+    sample(QType::BF16, a16, Epilogue::Store, 4096, 4096, 1);
+    sample(QType::Q8_G32_FP16, a8, Epilogue::Store, 8192, 256, 4);
+    sample(QType::GGML_Q3_K, a8, Epilogue::AddResidual, 5120, 6144, 4);
+    sample(QType::GGML_Q4_K, a16, Epilogue::Store, 248320, 5120, 4);
+    sample(QType::GGML_Q4_K, a8, Epilogue::SwiGlu, 2048, 4096, 1);
+    sample(QType::GGML_Q5_K, a8, Epilogue::Store, 4032, 3072, 8);
+    sample(QType::GGML_Q6_K, a8, Epilogue::Store, 4096, 6144, 12);
+    sample(QType::GGML_IQ4_XS, a8, Epilogue::SwiGlu, 4096, 2048, 24);
+    return sha256_hex(bytes);
+}
 
 std::optional<RouteAnswer> route_answer_query(const DeviceClass& device, QType qtype,
                                               LinearPolicy policy, Epilogue epilogue,
