@@ -973,6 +973,9 @@ int test_qwen4_entry() {
     failures += check(engine_for_architecture("Qwen4MoeForConditionalGeneration") == "qwen4" &&
                           engine_for_architecture("Qwen4MoeForCausalLM") == "qwen4",
                       "Qwen4 architectures: the qwen4 engine");
+    failures += check(engine_for_architecture("NemoChonkForCausalLM") == "nemotron_h" &&
+                          engine_for_architecture("NemotronHForCausalLM") == "nemotron_h",
+                      "NemoChonk's architecture: the Nemotron-H engine, as engine_family_of");
     const auto& registry = Registry::builtin();
     const auto* model    = registry.by_repo("Qwen/Qwen4-35B-A3B-FP8");
     failures += check(model != nullptr && registry.by_repo("unsloth/Qwen4-35B-A3B-GGUF") == model,

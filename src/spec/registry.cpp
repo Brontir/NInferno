@@ -214,7 +214,11 @@ std::string engine_for_architecture(std::string_view architecture) {
     // Qwen4 (convert/qwen4.cpp's architectures): its own entry, though the Qwen 3.6 MoE geometry
     // it shares would match that model's drafters.
     if (architecture.starts_with("Qwen4")) { return "qwen4"; }
-    if (architecture == "NemotronHForCausalLM") { return "nemotron_h"; }
+    // NemoChonk (convert/nemochonk.cpp) serves in the Nemotron-H family (engine_family_of):
+    // without it a converted artifact found no entry and started the built-in mtp:3 (#1614).
+    if (architecture == "NemotronHForCausalLM" || architecture == "NemoChonkForCausalLM") {
+        return "nemotron_h";
+    }
     // Inkling 2: the converter takes both checkpoint classes (convert/inkling2.cpp).
     if (architecture == "Inkling2LoopForCausalLM" ||
         architecture == "Inkling2LoopForConditionalGeneration") {
