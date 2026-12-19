@@ -810,7 +810,12 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
         side->pgate[b].record(ps);
         ++issued;
         route_topk(pf_logits, sj.moe.selection_bias, prefetch_k, pf_ids, ps);
-        ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * prefetch_k, 0, ps);
+        // LAB (#1608): NINFERNO_LAB_PREFETCH_ADMIT=0 predicts but admits nothing.
+        static const bool admit = [] {
+            const char* v = std::getenv("NINFERNO_LAB_PREFETCH_ADMIT");
+            return v == nullptr || v[0] != '0';
+        }();
+        if (admit) { ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * prefetch_k, 0, ps); }
         side->pjoin.record(ps);
         prefetched = j;
     };

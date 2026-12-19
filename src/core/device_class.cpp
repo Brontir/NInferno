@@ -5,6 +5,7 @@
 #include "core/sys.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -178,6 +179,10 @@ std::unique_ptr<DeviceClass> query(int device) {
     out->chip_from_pci     = gpu_chip_by_pci(out->pci_device_id, prop.major, prop.minor);
     out->facts             = machine_facts_of(*out);
     out->features.mma_slow = board_mma_slow(out->facts, prop.major, prop.minor, out->chip);
+    // LAB (#1608): NINFERNO_LAB_NO_PDL=1 launches nothing as a programmatic dependent.
+    if (const char* v = std::getenv("NINFERNO_LAB_NO_PDL"); v != nullptr && v[0] == '1') {
+        out->features.pdl = false;
+    }
     // A driver that cannot say which board (a paravirtual or vGPU one) leaves it unknown, sorted
     // last; the engine still starts.
     try {
