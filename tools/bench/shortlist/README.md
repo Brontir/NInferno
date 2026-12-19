@@ -36,7 +36,8 @@ The service never runs the benchmark on a user request. Keep `evidence` as a con
 
 Use a new log for each startup. The verification expects a single server_start event.
 Each calibration pass must report the same physical GPU UUID as the inventory startup.
-The portable v1 table retains the board class. The raw startup log and local tuner output
+The portable table retains the board class, the dense kernel identity of the binary and the
+model's source identity (a content digest, no path). The raw startup log and local tuner output
 contain identifiers and should stay on the lab machine.
 
 The startup inventory reports selector answers. To inspect what ran, set
@@ -207,9 +208,14 @@ traces, and repeat the check when the deployment or workload changes.
 * Fused GGML gate/up products use their existing admission policy. Measurements of the
   individual Store projections do not score or control the pair. Startup inventory alone
   cannot establish whether a separate Store call actually ran.
-* The v1 table is keyed to a board class and projection shapes. Keep it with the audited
-  GPU, clock settings, model, driver and binary, and repeat calibration if the deployment
-  changes. Reverting to
+* The table is keyed to a board class and projection shapes. A `ninferno-shortlist/2`
+  table also names the dense kernel build that timed it and the model it was prepared with.
+  Startup refuses it on a binary with other dense kernels and for another model's artifact.
+  Prepare a new table after either changes. Clock settings and the driver are not part of the
+  identity: keep the table with the audited GPU and repeat calibration if they change.
+  A `ninferno-shortlist/1` table states no kernel build or model, loads on any build of its
+  board and reports that in the startup line. The tool still writes one when the binary
+  reports no dense kernel identity. Reverting to
   `--route-policy evidence --route-dir "$STOCK"` requires no file edits.
 * Speed kernels may change floating-point results, including the generated tokens. Validate
   both accuracy and end-to-end throughput on your own workload before enabling a table.
@@ -222,7 +228,9 @@ admitted alternatives without timing them. For an eligible call, benchmark the r
 winner, the stock choice and at most one different recommendation. Duplicate choices
 collapse. The donor-assisted search skips rows without a shared admitted list containing
 both the relative and stock choices. Use a native search for calls without a relative
-ranking. Each candidate is timed in two independent tuner runs with seven samples per run.
+ranking. When the build's relative fit is stale or unsupported it ranks nothing, and the
+donor-assisted search stops with that reason. `audit.json` records the state as
+`relative_fit` and the table's `identity`. Each candidate is timed in two independent tuner runs with seven samples per run.
 Choose the smallest sum, keeping
 the original order on a tie. Inspect skipped rows, timing protocol and prices in `audit.json`.
 
@@ -287,7 +295,7 @@ path currently covers register MMA, R8 and GGML vector schedules only.
 An entirely new kernel family still needs an admission rule, schedule enumeration,
 name parsing, a correct workspace contract and tuner support. Keep the analyzer,
 tuner and server on the same build. Check the logged digest and actual dispatch.
-Neither the output table format nor the default serving policy changes.
+The default serving policy does not change.
 
 Calibration uses individual synthetic projections. It cannot reproduce the actual
 sequence of layers, shared activation preparation, device-side launch dependencies,

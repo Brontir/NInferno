@@ -22,6 +22,10 @@ import shiprank
 
 DB = Path(__file__).with_name('shiprank.db')
 SCHEMA = 'ninferno-shortlist/1'
+# The bound table adds the dense kernel build that timed it and, when known, the model
+# it was prepared for. The engine refuses either mismatch (src/ops/generic/shortlist.cpp).
+BOUND = 'ninferno-shortlist/2'
+SHA256 = re.compile(r'[0-9a-f]{64}')
 BITS = {1: 16, 4: 35}
 
 
@@ -51,17 +55,21 @@ def rows_from_start(inv, widths, *, native=False):
     return base, skipped
 
 
-def candidates(exe, board, keys, *, unscored=False, ranking=None):
-    """Ask the compiled host selector, without making a preliminary timing pass."""
+def candidates(exe, board, keys, *, unscored=False, ranking=None, build=None):
+    """Ask the compiled host selector, without making a preliminary timing pass.
+
+    `build`, a dict, receives what the answers say of the binary: under `kernels` the set of
+    dense kernel identities (None from a binary that predates the field) and under
+    `relative_fit` the set of ranker states (`active`, `stale`, `unsupported`).
+    """
     if not keys:
         return {}
     replay = {k: board[k] for k in ('driver', 'global_bytes') if k in board}
     queries = [dict(replay, pci_id=board['pci_id'], cc=board['cc'], sms=board['sms'], format=fmt,
-                    policy=act, epilogue=ep, n=n, k=k, tokens=t, lanes=t, relative=True)
+                    policy=act, epilogue=ep, n=n, k=k, tokens=t, lanes=t, relative=True,
+                    # The native menu's answer also names the build's dense kernels.
+                    shortlist_candidates=True)
                for fmt, act, ep, n, k, t in keys]
-    if unscored:
-        for query in queries:
-            query['shortlist_candidates'] = True
     proc = subprocess.run([exe, 'route-analyzer', '--execution', '--launch', 'graph'],
                           input=b''.join(map(encode, queries)), capture_output=True, timeout=180)
     require(proc.returncode == 0, 'route-analyzer failed on the recorded board')
@@ -69,6 +77,9 @@ def candidates(exe, board, keys, *, unscored=False, ranking=None):
     result = {}
     for key, a in zip(keys, answers, strict=True):
         require((a['chip'], a['sms']) == (board['chip'], board['sms']), 'device class mismatch')
+        if build is not None:
+            build.setdefault('kernels', set()).add(a.get('kernel_sha256') or None)
+            build.setdefault('relative_fit', set()).add(a.get('relative_fit'))
         names = [x for x in a['shortlist'] if sc.ROUTE.fullmatch(x) and sc.eligible(key,x,board['cc'])]
         require(len(names) == len(set(names)), 'duplicate candidates')
         if unscored:
@@ -85,6 +96,20 @@ def candidates(exe, board, keys, *, unscored=False, ranking=None):
             names = list(dict.fromkeys(names + admitted))
         result[key] = names
     return result
+
+
+def binding(kernels, model):
+    """The kernel build and model a table may serve, or None for an unbound v1 table."""
+    require(len(kernels) <= 1, 'analyzer answers disagree on the dense kernel identity')
+    digest = next(iter(kernels), None)
+    if digest is None:
+        return None
+    require(isinstance(digest, str) and SHA256.fullmatch(digest), 'malformed dense kernel identity')
+    bound = dict(kernels=digest)
+    if model is not None:
+        require(isinstance(model, str) and SHA256.fullmatch(model), 'malformed model identity')
+        bound['model'] = model
+    return bound
 
 
 def choose(row):
@@ -109,9 +134,16 @@ def fit(exe, inv, widths, repo, observed=None, *, exhaustive=False, race=False, 
     sources = None if native else shiprank.load(DB)
     if not native:
         shiprank._repo(repo)
-    ranking = {}
+    ranking, build = {}, {}
     legal = {} if inv['protected'] else candidates(
-        exe, board, sorted(base), unscored=native, ranking=ranking)
+        exe, board, sorted(base), unscored=native, ranking=ranking, build=build)
+    kernels, fits = build.get('kernels', set()), build.get('relative_fit', set()) - {None}
+    require(len(fits) <= 1, 'analyzer answers disagree on the relative fit')
+    # The donor search needs the ranked head. Without it every row would be skipped for
+    # 'no shared admitted list', which names a symptom. Name the cause.
+    require(native or fits <= {'active'},
+            f"the relative fit is {''.join(fits)} in this build and ranks nothing: "
+            'use --race, --adaptive, --five or --exhaustive')
     rows = {}
     for key, (name, stock) in sorted(base.items()):
         menu = legal.get(key, [])
@@ -160,6 +192,11 @@ def fit(exe, inv, widths, repo, observed=None, *, exhaustive=False, race=False, 
     result = dict(schema=SCHEMA, board=board, widths=list(widths), rows=list(rows.values()),
                   skipped=skipped, enumeration_s=compile_s, total_s=time.monotonic()-start,
                   database_sha256=None if native else hashlib.sha256(DB.read_bytes()).hexdigest())
+    # Timings belong to the binary that produced them, and qualification to one model.
+    if identity := binding(kernels, inv.get('source_identity')):
+        result.update(schema=BOUND, identity=identity)
+    if fits:
+        result['relative_fit'] = ''.join(fits)
     if adaptive:
         result['search'] = 'adaptive'
     if five:
@@ -174,8 +211,13 @@ def fit(exe, inv, widths, repo, observed=None, *, exhaustive=False, race=False, 
 
 def table_bytes(result):
     b = result['board']
-    return encode([SCHEMA, [b['cc'], b['sms'], b['pci_id'], b['chip']],
-                   [r['key']+[r['winner']] for r in result['rows']]])
+    table = [SCHEMA, [b['cc'], b['sms'], b['pci_id'], b['chip']],
+             [r['key']+[r['winner']] for r in result['rows']]]
+    if identity := result.get('identity'):
+        require(isinstance(identity, dict) and identity == binding(
+            {identity.get('kernels')}, identity.get('model')), 'invalid table identity')
+        table = [BOUND, *table[1:], identity]
+    return encode(table)
 
 
 def install(stock, target, result):
@@ -204,6 +246,9 @@ def verify_loaded(inv, result):
     require(inv['policy']=='shortlist' and inv['board']==result['board']
             and inv['shortlist_source']=='shortlist.json sha256:'+result['sha256'],
             'server did not use this shortlist')
+    model = (result.get('identity') or {}).get('model')
+    require(model is None or inv.get('source_identity') == model,
+            'server loaded a model other than the one the table names')
     expected = {(r['problem'],BITS[r['key'][-1]]):r['winner'] for r in result['rows']}
     require(len(expected)==len(result['rows'])
             and hashlib.sha256(table_bytes(result)).hexdigest()==result['sha256']

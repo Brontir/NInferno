@@ -174,9 +174,14 @@ def compact(event):
             shortlist_masks[key] = sum(1 << i for i, active in enumerate(short) if active)
             _check(not (protected and (masks[key] or shortlist_masks[key])), "override on protected board")
     count = len(routes) if routes is not None else None
+    # A content digest of what the artifact was converted from. No path or machine identifier.
+    model = c.get("options.source_identity")
+    if not (isinstance(model, str) and re.fullmatch(r"[0-9a-f]{64}", model)):
+        model = None
     return dict(policy=policy, board=board, inputs_sha256=_digest(c), problems=count,
                 scope="generic_startup",
                 status="missing" if count is None else "empty" if count == 0 else "ok",
-                model_identified=bool(c.get("options.source_identity")), protected=protected,
+                model_identified=bool(c.get("options.source_identity")), source_identity=model,
+                protected=protected,
                 prefill_chunk=chunk, routes=routes, relative_masks=masks,
                 shortlist_masks=shortlist_masks, shortlist_source=digest)

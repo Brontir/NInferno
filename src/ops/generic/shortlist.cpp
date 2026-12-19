@@ -6,6 +6,7 @@
 #include "core/weight_view.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_select_internal.h"
+#include "ops/generic/relative_score.h"
 #include "ops/generic/relative_selector.h"
 #include "ops/route_pins.h"
 
@@ -31,6 +32,10 @@ struct Picks {
     std::uint32_t pci;
     std::string chip;
     std::string source;
+    // ninferno-shortlist/2: the dense kernel build that timed the picks and, optionally, the
+    // source identity of the model they were prepared for. Both empty in a /1 table.
+    std::string kernels;
+    std::string model;
     std::map<Key, Route> entries;
 
     [[nodiscard]] bool matches(const DeviceClass& device) const {
@@ -59,6 +64,28 @@ void require_matching_device(const Picks& picks, const DeviceClass& device) {
         board_name(device.compute_capability(), device.sms, device.pci_device_id, device.chip));
 }
 
+void require_matching_build(const Picks& picks) {
+    if (picks.kernels.empty()) return;
+    const auto built = relative_kernel_digest();
+    if (picks.kernels == built) return;
+    throw std::invalid_argument(
+        "table was timed with dense kernels " + picks.kernels + ". This build has " +
+        (built.empty() ? std::string("no dense kernel identity") : std::string(built)) +
+        ". Prepare the table again with this binary");
+}
+
+std::string sha256_field(const Json& identity, const char* name) {
+    const auto& value = identity.at(name);
+    require(value.is_string(), "expected a SHA-256 identity");
+    auto text = value.get<std::string>();
+    require(
+        text.size() == 64 &&
+            std::all_of(text.begin(), text.end(),
+                        [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }),
+        "expected a SHA-256 identity");
+    return text;
+}
+
 int positive(const Json& value, unsigned limit) {
     require(value.is_number_unsigned(), "expected an unsigned integer");
     const auto n = value.get<std::uint64_t>();
@@ -68,11 +95,22 @@ int positive(const Json& value, unsigned limit) {
 
 Picks parse(const Json& doc) {
     // Arrays give each field exactly one position, including in hand-edited files.
-    require(doc.is_array() && doc.size() == 3 && doc[0] == "ninferno-shortlist/1",
-            "expected ninferno-shortlist/1");
+    require(doc.is_array() && !doc.empty(), "expected ninferno-shortlist/1 or /2");
+    const bool bound = doc[0] == "ninferno-shortlist/2";
+    require(bound ? doc.size() == 4 : (doc.size() == 3 && doc[0] == "ninferno-shortlist/1"),
+            "expected ninferno-shortlist/1 or /2");
     const auto& board = doc[1];
     require(board.is_array() && board.size() == 4, "expected [CC, SMs, PCI product, chip]");
     Picks out{};
+    if (bound) {
+        const auto& identity = doc[3];
+        const bool model     = identity.is_object() && identity.contains("model");
+        require(identity.is_object() && identity.contains("kernels") &&
+                    identity.size() == (model ? 2U : 1U),
+                "expected {kernels[, model]}");
+        out.kernels = sha256_field(identity, "kernels");
+        if (model) out.model = sha256_field(identity, "model");
+    }
     out.cc   = positive(board[0], 999);
     out.sms  = positive(board[1], 4096);
     out.pci  = static_cast<std::uint32_t>(positive(board[2], 65535));
@@ -176,6 +214,7 @@ void load_shortlist(const std::filesystem::path& dir, const DeviceClass* device)
                 "short read");
         auto table = std::make_shared<Picks>(parse(Json::parse(bytes)));
         if (device) require_matching_device(*table, *device);
+        require_matching_build(*table);
         table->source = named_bytes_sha256(path, bytes);
         current.store(std::move(table));
     } catch (const std::exception& e) {
@@ -195,6 +234,19 @@ void validate_shortlist_device(const DeviceClass& device) {
 }
 
 void clear_shortlist() noexcept { current.store(nullptr); }
+
+std::string shortlist_model() {
+    const auto picks = current.load();
+    return picks ? picks->model : std::string();
+}
+
+std::string shortlist_binding() {
+    const auto picks = current.load();
+    if (!picks) return "none";
+    if (picks->kernels.empty()) return "the board alone (v1, no kernel build or model identity)";
+    return picks->model.empty() ? "the board and the kernel build"
+                                : "the board, the kernel build and the model";
+}
 
 std::string shortlist_source() {
     const auto picks = current.load();

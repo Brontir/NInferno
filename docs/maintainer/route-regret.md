@@ -71,8 +71,18 @@ and clears the cache on a device change.
 Use the [calibration tool](../../tools/bench/shortlist/README.md) to prepare a separate route
 directory on the lab GPU. `--route-policy shortlist` loads its `tuner/shortlist.json`.
 Startup refuses a table for a different compute capability, SM count, PCI product or chip
-than the bound CUDA device. The v1 table is keyed to that board class and projection shapes.
-Use it with the calibrated model and build because v1 has no model or binary identity.
+than the bound CUDA device. The table is keyed to that board class and projection shapes.
+
+A table prepared by the current tool has the schema `ninferno-shortlist/2` and carries an
+identity object as its fourth element. `kernels` is the build's dense kernel identity, the
+same digest that gates the `relative` fit: the dense kernel-facts sections, the dense CUDA
+sources and the native admission and feature probes. Startup refuses a table whose `kernels` differs
+from the loading binary, since its timings belong to other kernels. `model`, present when
+the startup log named one, is the source identity of the artifact the table was prepared
+with. The Engine refuses another artifact before it loads weights, because a table is
+qualified on one model's answers while its rows are matched by shape. A `ninferno-shortlist/1`
+table has neither field and still loads. The startup line then says it is bound to the
+board alone, and keeping it with its model and build is the operator's job.
 
 The engine applies a winner only after rechecking the call's layout, lanes and launch
 legality. Uncovered calls follow Evidence. The startup banner counts distinct table rows

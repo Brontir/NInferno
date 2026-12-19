@@ -70,7 +70,7 @@ def projections(profile, decision, margin_audit=None, halves=None):
     cal = profile['cal']
     table = hashlib.sha256(prepare.table_bytes(cal)).hexdigest()
     width = decision['identity']['width']
-    require(cal['schema'] == prepare.SCHEMA and cal['search'] == 'adaptive'
+    require(cal['schema'] in (prepare.SCHEMA, prepare.BOUND) and cal['search'] == 'adaptive'
             and cal['widths'] == [width] and cal['rows'], 'wrong calibration')
     require(table == cal['sha256'] == decision['table_sha256'], 'table digest mismatch')
     require(qualify.sha256_json([cal, decision['policy'], table]) == profile['seal'],
