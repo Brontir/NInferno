@@ -149,6 +149,116 @@ Hold out entire GPUs and shape groups, keep the same reference set for every pol
 report both the mean per-case loss and the ratio of summed times. Record changes to greedy
 outputs and check end-to-end workloads separately.
 
+### Held field measurements
+
+This study measures the opt-in selector on new runs after freezing the fit.
+The default remains Evidence. The lab table was faster on some models. Its setup cost,
+occasional answer changes and uncovered workloads make automatic rollout premature.
+
+The primary engine build was `0f8a3c73c` with GCC 15.2, CUDA 13.4.92, Linux Release and native
+architectures 80, 86, 89 and 120a. Of 59 assigned profiles, 57 completed on
+22 physical devices across 13 GPU models and 24 weight sets from 17 repositories.
+A profile fixes a physical device, server binary, exact source weights and concurrency (1 or 4).
+Two downloads on one RTX 4090 failed SHA-256 verification. Those attempts have no timing.
+Both model configurations completed on a different RTX 4090. Repeated devices and shapes
+are correlated. The devices were a convenience sample of available single-GPU rentals.
+
+Run the following command at the repository root to replay the aggregate projection
+and held service results. The [archive](../../tools/bench/data/relative/README.md) contains complete
+primary profiles, including rejected tables and unchanged decisions.
+
+```sh
+python3 -B tools/bench/shortlist/replay.py tools/bench/data/relative/field.jsonl.gz
+```
+
+For new runs follow the [service collector instructions](../../tools/bench/shortlist/README.md).
+The inventory comes from real model startups. Isolated generic projections use generated
+data and the graph or flushed protocol recorded per shape. Each timing pass uses seven
+samples. The adaptive search screens the ranked head, Evidence and unscored admissions,
+then expands uncertain calls. The table and service choice are frozen before four fresh
+passes over the **entire admitted menu**. Regret is the route's median divided by the best
+route median for that call, minus one. The minimum over noisy estimates can be optimistic.
+Rows count distinct shapes per profile, with equal weight. The last column compares the sums
+of their times. Neither metric uses runtime invocation frequency.
+
+| Policy | Calls | Mean | P95 | Worst | Within 3% | Summed time gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Evidence | 1064 | 4.084% | 19.88% | 159.46% | 777 | 1.91% |
+| Measured table | 1064 | 0.018% | 0.00% | 2.16% | 1064 | 0.01% |
+| Frozen service choice | 1064 | 1.088% | 5.56% | 63.44% | 976 | 0.51% |
+| Evidence on scored calls | 690 | 3.782% | 17.90% | 128.34% | 511 | 1.38% |
+| First ranked schedule | 690 | 1.367% | 7.68% | 53.53% | 596 | 1.14% |
+
+The scored subset excludes 374 calls without a ranked candidate. On the same
+690 comparable calls, replaying the pre-cluster ranker (`1e03b5935`) gave
+3.260% mean regret against 1.367% for the new head. The change improved
+81 calls and worsened 39. Both used the same held times. The old ranker comparison is a separate analysis.
+Scores apply only within a call. A new kernel still needs a legal descriptor, and a new family
+needs measurements before its score can be trusted.
+
+**Service.** Each qualification phase used two pairs of fresh processes, with the arm
+order reversed between pairs. Screen and confirmation each used 16 distinct prompts.
+The checks require an actual changed graph route, no lost correct answer, at least eight
+correct Evidence answers in each pair, four speed wins and at least 0.5% geometric mean
+gain in each phase. We then disabled trace collection, used another 16 prompts in four
+paired blocks (EA, AE, AE, EA) and kept all complete profiles. Each arm warmed up for
+24 tokens and timed 80 generated tokens per request. The server used greedy generation,
+4,096 context, no speculation and no prefix reuse. Natural answers were scored separately
+with limits of 80 tokens in qualification and 160 on the held panel.
+
+The gate accepted 29 of 57 tables. On the untraced held set, the geometric mean
+throughput change was +1.28% using every table and +1.07% using the frozen
+choice. Giving each physical GPU equal weight yielded +0.98% for the frozen choice.
+An Evidence fallback contributes a ratio of one. Estimated median table preparation time
+was 30.7 seconds. This excludes validation and model loading.
+Of 57 tested profiles, 29 saved time in the four-pair basket.
+Among those, the median projected payback including timed qualification was
+77.6 minutes of baseline service under the same mix.
+This lower bound omits cold starts and grading. Rejected tables also incur setup costs.
+
+| GPU | Profiles | Tables accepted | Calls | Mean Evidence gap | Mean table gap | Chosen service throughput change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A100 SXM4 | 3 | 3 | 64 | 13.07% | 0.072% | +5.08% |
+| RTX 3060 | 2 | 0 | 13 | 1.32% | 0.015% | +0.00% |
+| RTX 3070 | 3 | 1 | 24 | 3.12% | 0.065% | +0.79% |
+| RTX 3080 | 3 | 1 | 30 | 0.71% | 0.000% | +0.30% |
+| RTX 3090 | 7 | 7 | 142 | 7.24% | 0.025% | +2.65% |
+| RTX 4060 Ti | 2 | 1 | 72 | 1.70% | 0.000% | +0.44% |
+| RTX 4090 | 6 | 0 | 147 | 2.43% | 0.012% | +0.00% |
+| RTX 5060 Ti | 2 | 1 | 69 | 2.55% | 0.010% | +0.92% |
+| RTX 5070 | 3 | 1 | 52 | 1.28% | 0.001% | +0.29% |
+| RTX 5070 Ti | 6 | 6 | 168 | 3.85% | 0.005% | +1.37% |
+| RTX 5080 | 6 | 1 | 100 | 4.83% | 0.018% | +0.17% |
+| RTX 5090 | 12 | 6 | 172 | 2.91% | 0.022% | +0.90% |
+| RTX PRO 6000 WS | 2 | 1 | 11 | 1.48% | 0.000% | +0.32% |
+
+For example, Qwen3.8 27B with one request changed by +9.33% on A100 SXM4 and
++4.16% on RTX 3090. On RTX PRO 6000 WS, gpt-oss 120B already had the best
+measured schedules for all three eligible calls. That does not cover grouped experts.
+Llama 3.3 70B on the same board changed by +0.64% at concurrency one.
+
+**Quality and limits.** Across 3,648 paired held answers, the selected policy lost
+0 and gained 0 correct answers. Longer tests exposed disagreements.
+Of 8,712 additional paired short-answer observations it lost
+4 and gained 7. The baseline was correct on
+1,431 of these under strict grading. These trials include repetitions and length limits.
+
+The separate public checks used all 1,172 ARC-Challenge test items and a preselected
+128-item GSM8K test subset. Two repeats per policy used exact matches with natural stops.
+Counts below reflect the frozen choice compared with Evidence. A persistent change requires
+both repeats to agree within each policy. Variable-length generation is excluded from
+the throughput claims. These additional checks are summarized separately from the compact replay.
+
+| Test | Profiles | Profile-item pairs | Repeat 1 lost / gained | Repeat 2 lost / gained | Persistent lost / gained |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ARC-Challenge | 24 | 28,128 | 8 / 10 | 10 / 6 | 1 / 1 |
+| GSM8K | 24 | 3,072 | 3 / 4 | 0 / 1 | 0 / 0 |
+
+On Qwen4 35B at concurrency four, ARC item `Mercury_7221620` changed from correct to
+a 64-token cutoff in both measured-table runs on one RTX 3090. On another RTX 3090
+the accuracy change went the other way in both repeats. Even a repeat-stable disagreement
+on one device does not establish a general quality effect. Keep exact mode for invariants.
+
 ## Checking the time of the route that runs
 
 The ranking and the execution answer different questions. A policy can exclude the cheapest

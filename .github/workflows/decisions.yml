@@ -42,6 +42,9 @@ jobs:
         arch: ["120a", "89", "75", "70"]
     steps:
       - uses: actions/checkout@v4
+      - name: Replay the independent field measurements on CPU
+        if: matrix.arch == '120a'
+        run: python3 -B tools/bench/shortlist/test_replay.py
       - name: System packages
         run: |
           sudo apt-get update -q

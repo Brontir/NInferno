@@ -17,3 +17,25 @@ matching native Linux feature exporters for each architecture. The original
 holdout order is the pre-cluster reference. Supply the three native hosts to
 evaluate the current fit, which uses the same timings and a different ranking. Changing the fit inputs requires
 new independent evaluation. Keep the final sweep out of the selection rule.
+
+## Held service profiles
+
+`field.jsonl.gz` is a separate evaluation set. Keep it out of the fit and the selection rule.
+Its SHA-256 is `5d069e4b7f7557c45a069da0f5c264db5ffbacdbb9e952a22b8fd6ba1515c2b6`.
+
+Each JSON line records a completed profile with model revision and weight file hashes,
+calibration probes, the frozen table and decision, four full-menu validation passes,
+paired qualification observations and four held service blocks. The 57 profiles include
+all rejections. Two failed weight downloads produced no profile. Device identifiers
+are local ordinals in UUID syntax. The file contains hashes and recorded answer grades.
+It omits weight contents, prompt and answer text, and rental details.
+
+Run this CPU replay with Python 3.11 or later from the repository root.
+
+```sh
+python3 -B tools/bench/shortlist/replay.py tools/bench/data/relative/field.jsonl.gz
+```
+
+The replay checks the choice and reports aggregate regret, throughput ratios and changed
+grades. It cannot independently grade the missing text. See the [field study](../../../../docs/maintainer/route-regret.md#held-field-measurements)
+for sampling, limitations and separate follow-up experiments.
