@@ -17,6 +17,7 @@
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_table.h"
+#include "ops/generic/shortlist.h"
 #include "ops/route_pins.h"
 
 #include <cuda_bf16.h>
@@ -1217,6 +1218,8 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     // capture records a distinct call once. Replays do not pass through the host selector.
     Route executed = route;
     run_resolved(route, call, workspace, stream, released, &executed);
+    if (answer.evidence.policy == RoutePolicy::Shortlist)
+        ShortlistCoverage::record(problem, layout.tokens, answer, executed);
     if (const char* path = projection_record_path(); path && *path) {
         const auto act       = policy == LinearPolicy::AllowA8   ? "a8"
                                : policy == LinearPolicy::A16Only ? "a16"

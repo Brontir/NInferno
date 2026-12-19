@@ -7,6 +7,7 @@
 #include "core/sha256.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/option_enums.h"
+#include "ops/generic/relative_score.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
 #include "ops/route_pins.h"
@@ -60,23 +61,28 @@ std::string document(const DeviceClass& d, const std::string& rows) {
 
 const std::string one = R"(["q4k","a8","store",4096,4096,1,"ggml_vec"])";
 
-void rejects(const std::filesystem::path& dir, std::string_view what) {
+void rejects(const std::filesystem::path& dir, const DeviceClass& device, std::string_view what,
+             std::string_view diagnostic = {}) {
     try {
-        g::load_shortlist(dir);
-    } catch (const std::invalid_argument&) { return; }
+        g::load_shortlist(dir, &device);
+    } catch (const std::invalid_argument& error) {
+        check(std::string_view{error.what()}.find(diagnostic) != std::string_view::npos,
+              "wrong shortlist error");
+        return;
+    }
     throw std::runtime_error("accepted invalid shortlist: " + std::string(what));
 }
 
 void files(const Table& table, const DeviceClass& d) {
-    rejects({}, "no directory");
-    rejects(table.dir.path(), "missing file");
+    rejects({}, d, "no directory");
+    rejects(table.dir.path(), d, "missing file");
     for (const char* bad : {"", "[", "{}", R"(["ninferno-shortlist/2",[89,128,9860,"ad102"],[]])",
                             R"(["ninferno-shortlist/1",[89,128,0,"ad102"],[]])",
                             R"(["ninferno-shortlist/1",[89,128,9860,""],[]])",
                             R"(["ninferno-shortlist/1",[89,128,9860,"ad102"],{}])",
                             R"(["ninferno-shortlist/1",[89,128,9860,"ad102"],[],1])"}) {
         table.write(bad);
-        rejects(table.dir.path(), bad);
+        rejects(table.dir.path(), d, bad);
     }
     // A malformed later row must not publish the valid prefix.
     for (const char* bad : {R"(["q4k","a8","store",4096,4096,1,"ggml_vec"])",
@@ -93,10 +99,38 @@ void files(const Table& table, const DeviceClass& d) {
                             R"(["q4k","a8","store",4096,4096,4,"bogus"])",
                             R"(["q4k","a8","store",4096,4096,4,"ggml_vec",0])"}) {
         table.write(document(d, one + "," + bad));
-        rejects(table.dir.path(), bad);
+        rejects(table.dir.path(), d, bad);
         check(g::shortlist_source() == "none", "a rejected table published its prefix");
     }
-    table.load(document(d, ""));
+    const auto bytes = document(d, "");
+    table.write(bytes);
+    for (int field = 0; field < 4; ++field) {
+        DeviceClass other = d;
+        if (field == 0) ++other.minor;
+        if (field == 1) ++other.sms;
+        if (field == 2) ++other.pci_device_id;
+        if (field == 3) other.chip += "x";
+        rejects(table.dir.path(), other, "wrong board", "Bound CUDA device");
+        check(g::shortlist_source() == "none", "a wrong-board table was published");
+    }
+    g::load_shortlist(table.dir.path(), &d);
+    const auto source = named_bytes_sha256(table.path, bytes);
+    check(g::shortlist_source() == source, "matching board table was not installed");
+
+    DeviceClass other = d;
+    ++other.sms;
+    table.write(document(other, one));
+    rejects(table.dir.path(), d, "wrong-board replacement", "Bound CUDA device");
+    g::validate_shortlist_device(d);
+    bool wrong_board = false;
+    try {
+        g::validate_shortlist_device(other);
+    } catch (const std::invalid_argument& error) {
+        wrong_board =
+            std::string_view{error.what()}.find("Bound CUDA device") != std::string_view::npos;
+    }
+    check(wrong_board, "a shared wrong-board shortlist was accepted");
+    check(g::shortlist_source() == source, "a rejected replacement changed the installed table");
 }
 
 struct Call {
@@ -122,9 +156,9 @@ g::RouteAnswer query(const DeviceClass& d, RoutePolicy policy, Call call = {}) {
     return *a;
 }
 
-void fallback(const DeviceClass& d, Call call = {}) {
+void fallback(const DeviceClass& d, Call call = {}, RoutePolicy policy = Shortlist) {
     const auto base = query(d, Evidence, call);
-    const auto a    = query(d, Shortlist, call);
+    const auto a    = query(d, policy, call);
     check(a.route == base.route && a.evidence.source == base.evidence.source &&
               a.evidence.kind == base.evidence.kind && a.evidence.source != "shortlist",
           "miss did not preserve the evidence walk");
@@ -146,13 +180,31 @@ void selection(const Table& table, const DeviceClass& d) {
         g::route_name(before.route) == "ggml_vec" ? "rmma.m1.n1.w1x4" : "ggml_vec";
     const auto bytes = document(d, one + R"(,["q4k","a8","store",4096,4096,4,")" + pick + "\"]");
     table.load(bytes);
+    {
+        g::ShortlistCoverage coverage;
+        const g::Problem p{QType::GGML_Q4_K, LinearPolicy::AllowA8, 4096, 4096, g::Epilogue::Store};
+        const auto answer = query(d, Shortlist, {4, 4});
+        g::ShortlistCoverage::record(p, 4, before, before.route);
+        g::ShortlistCoverage::record(p, 4, answer, before.route);
+        check(coverage.total() == 2 && coverage.applied() == 0,
+              "inventory, Evidence or a demoted choice counted as a table launch");
+        g::ShortlistCoverage::record(p, 4, answer, answer.route);
+        g::ShortlistCoverage::record(p, 4, answer, answer.route);
+        check(coverage.applied() == 1, "repeated row counted twice");
+        {
+            g::ShortlistCoverage nested;
+            check(nested.applied() == 0, "nested start inherited the previous ledger");
+        }
+        const auto single = query(d, Shortlist);
+        g::ShortlistCoverage::record(p, 1, single, single.route);
+        check(coverage.applied() == 2, "distinct widths did not count independently");
+    }
     hit(d, {1, 0}, "ggml_vec");
     hit(d, {1, 1}, "ggml_vec");
     hit(d, {4, 4}, pick);
     check(query(d, Evidence, {4, 4}).route == before.route, "pick leaked into evidence");
-    if (d.compute_capability() == 80)
-        check(query(d, Relative).route == query(d, Evidence).route,
-              "unscored measurement changed the relative fallback");
+    if (d.compute_capability() == 80 || g::relative_fit_status() != "active")
+        fallback(d, {}, Relative);
     else
         check(query(d, Relative).evidence.source == "relative", "pick leaked into relative");
     for (int lanes : {0, 1, 2, 3}) fallback(d, {4, lanes});
@@ -314,9 +366,14 @@ void lab_menu(const Table& table, const DeviceClass& d) {
         {
             const ops::ScopedRoutePolicy relative(Relative);
             const auto ranks = g::relative_candidates_query(d, p, 4, enough, 4, false, 0);
-            check(std::ranges::any_of(
-                      ranks, [&](const g::RelativeCandidate& r) { return r.route == *paired; }),
-                  "compiled cluster missing from the scored candidates");
+            if (g::relative_fit_status() == "active") {
+                check(std::ranges::any_of(
+                          ranks, [&](const g::RelativeCandidate& r) { return r.route == *paired; }),
+                      "compiled cluster missing from the scored candidates");
+            } else {
+                check(ranks.empty(), "an inactive fit ranked a compiled cluster");
+                fallback(d, {.t = 4, .lanes = 4, .n = 2048}, Relative);
+            }
         }
         check(
             has(g::shortlist_candidates_query(d, p, 1, enough, 1, false, 0), "rmma.m1.n1.w1x8.c8"),

@@ -28,6 +28,7 @@
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/types.h"
 #include "ops/generic/shortlist.h"
+#include "ops/generic/relative_score.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/route_options.h"
 #include "ops/route_pins.h"
@@ -655,6 +656,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     validate_engine_options(options);
     const auto start    = Clock::now();
     ops::clear_route_pin_ledger(); // this model's calls only (ops/route_pins.h)
+    std::optional<ops::detail::generic::ShortlistCoverage> coverage;
+    if (options.maintainer.route_policy == RoutePolicy::Shortlist) coverage.emplace();
     FamilyLoad loaded   = load(options, device);
     LoadSummary summary = std::move(loaded.summary);
     if (!loaded.execution || !loaded.make_frontend) {
@@ -1778,12 +1781,22 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     }
     // --route-policy legacy (#614: evidence is the release's, F2) is a test setting: printed with
     // the pins.
-    if (options.maintainer.route_policy == RoutePolicy::Shortlist) {
+    if (coverage) {
         summary.route_pins.emplace_back(
-            "--route-policy shortlist: exact lab picks on covered widths, evidence elsewhere");
+            "--route-policy shortlist: " + std::to_string(coverage->applied()) + " of " +
+            std::to_string(coverage->total()) +
+            " table rows applied during startup (including graph capture), evidence elsewhere");
     } else if (options.maintainer.route_policy == RoutePolicy::Relative) {
-        summary.route_pins.emplace_back(
-            "--route-policy relative: rank covered decode and verify kernels by relative cost");
+        const auto status = ops::detail::generic::relative_fit_status();
+        if (status == "active") {
+            summary.route_pins.emplace_back(
+                "--route-policy relative: rank covered decode and verify kernels by relative cost");
+        } else {
+            const auto shapes = ops::detail::generic::seen_problems().size();
+            summary.route_pins.emplace_back(
+                "--route-policy relative: model " + std::string(status) + ", inactive (0 of " +
+                std::to_string(shapes) + " observed projection shapes ranked), using evidence");
+        }
     } else if (options.maintainer.route_policy != RoutePolicy::Evidence) {
         summary.route_pins.push_back(
             std::string("--route-policy ") + route_policy_name(options.maintainer.route_policy) +

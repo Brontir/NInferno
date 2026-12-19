@@ -32,12 +32,31 @@ struct Picks {
     std::string chip;
     std::string source;
     std::map<Key, Route> entries;
+
+    [[nodiscard]] bool matches(const DeviceClass& device) const {
+        return cc == device.compute_capability() && sms == device.sms &&
+               pci == device.pci_device_id && chip == device.chip;
+    }
 };
 
 std::atomic<std::shared_ptr<const Picks>> current;
+thread_local ShortlistCoverage* coverage = nullptr;
 
 void require(bool ok, const char* message) {
     if (!ok) throw std::invalid_argument(message);
+}
+
+std::string board_name(int cc, int sms, std::uint32_t pci, const std::string& chip) {
+    return chip + " (SM " + std::to_string(cc) + ", " + std::to_string(sms) + " SMs, PCI product " +
+           std::to_string(pci) + ")";
+}
+
+void require_matching_device(const Picks& picks, const DeviceClass& device) {
+    if (picks.matches(device)) return;
+    throw std::invalid_argument(
+        "table is for " + board_name(picks.cc, picks.sms, picks.pci, picks.chip) +
+        ". Bound CUDA device " + std::to_string(device.device) + " is " +
+        board_name(device.compute_capability(), device.sms, device.pci_device_id, device.chip));
 }
 
 int positive(const Json& value, unsigned limit) {
@@ -129,7 +148,21 @@ bool shortlist_launch_admits(Route r, const Problem& p, const Weight& w, int tok
 
 } // namespace
 
-void load_shortlist(const std::filesystem::path& dir) {
+ShortlistCoverage::ShortlistCoverage() : previous_(coverage) {
+    if (const auto picks = current.load()) total_ = picks->entries.size();
+    coverage = this;
+}
+
+ShortlistCoverage::~ShortlistCoverage() { coverage = previous_; }
+
+void ShortlistCoverage::record(const Problem& p, int tokens, const RouteAnswer& answer,
+                               Route executed) {
+    if (coverage && answer.evidence.source == "shortlist" && executed == answer.route) {
+        coverage->applied_.emplace(p.qtype, p.policy, p.epilogue, p.n, p.k, tokens);
+    }
+}
+
+void load_shortlist(const std::filesystem::path& dir, const DeviceClass* device) {
     const auto path = dir / "tuner" / "shortlist.json";
     try {
         require(!dir.empty(), "supply --route-dir with a prepared shortlist");
@@ -141,12 +174,23 @@ void load_shortlist(const std::filesystem::path& dir) {
         in.seekg(0);
         require(static_cast<bool>(in.read(bytes.data(), static_cast<std::streamsize>(size))),
                 "short read");
-        auto table    = std::make_shared<Picks>(parse(Json::parse(bytes)));
+        auto table = std::make_shared<Picks>(parse(Json::parse(bytes)));
+        if (device) require_matching_device(*table, *device);
         table->source = named_bytes_sha256(path, bytes);
         current.store(std::move(table));
     } catch (const std::exception& e) {
         throw std::invalid_argument("--route-policy shortlist (" + utf8_path(path) +
                                     "): " + e.what());
+    }
+}
+
+void validate_shortlist_device(const DeviceClass& device) {
+    const auto picks = current.load();
+    try {
+        require(picks != nullptr, "no shortlist is loaded");
+        require_matching_device(*picks, device);
+    } catch (const std::invalid_argument& error) {
+        throw std::invalid_argument(std::string("--route-policy shortlist: ") + error.what());
     }
 }
 
@@ -186,10 +230,7 @@ std::optional<Route> shortlist_route(const Ask& ask, const Problem& p, const Wei
     try {
         d = &device_class();
     } catch (const std::exception&) { return std::nullopt; }
-    if (picks->cc != d->compute_capability() || picks->sms != d->sms ||
-        picks->pci != d->pci_device_id || picks->chip != d->chip ||
-        !shortlist_call_admits(ask, p, w, *d))
-        return std::nullopt;
+    if (!picks->matches(*d) || !shortlist_call_admits(ask, p, w, *d)) return std::nullopt;
     const auto capacity = workspace_capacity_bytes(p, &w, ask.tokens, ask.tokens);
     if (!shortlist_launch_admits(it->second, p, w, ask.tokens, capacity, capacity))
         return std::nullopt;

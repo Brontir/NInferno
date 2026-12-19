@@ -53,10 +53,16 @@ namespace {
 using runtime::ProcessOptionsLease;
 
 // The maintainer options, on the device just bound. `first`: no other engine is alive, so every
-// process-wide value is set afresh; otherwise they are already this engine's, and only an
-// explicit route table still has to be loaded on this device. The defaults leave the release's
-// behaviour: the shipped route tables, no timing, no debug aid.
-void apply_maintainer_options(const MaintainerOptions& m, bool first) {
+// process-wide value is set afresh. A shared shortlist must also match this Engine's device.
+void apply_maintainer_options(const MaintainerOptions& m, const DeviceContext& device, bool first) {
+    if (m.route_policy == RoutePolicy::Shortlist) {
+        const auto& board = device.device_class();
+        if (first) {
+            ops::detail::generic::load_shortlist(m.route_dir, &board);
+        } else {
+            ops::detail::generic::validate_shortlist_device(board);
+        }
+    }
     if (first) {
         // Every device back to the default lookup in --route-dir (an earlier engine's explicit
         // table dropped), before this engine's own table, if any, loads.
@@ -68,11 +74,7 @@ void apply_maintainer_options(const MaintainerOptions& m, bool first) {
     }
     if (!first) { return; }
     ops::set_route_pins({m.prefill_route, m.decode_route, m.moe_path});
-    if (m.route_policy == RoutePolicy::Shortlist) {
-        ops::detail::generic::load_shortlist(m.route_dir);
-    } else {
-        ops::detail::generic::clear_shortlist();
-    }
+    if (m.route_policy != RoutePolicy::Shortlist) { ops::detail::generic::clear_shortlist(); }
     ops::set_route_policy(m.route_policy);
     ops::detail::generic::set_dense_tune(m.dense_tune, m.tune_cache);
     ops::set_moe_tune(m.moe_tune, m.tune_cache);
@@ -111,7 +113,7 @@ DeviceContext initialize_device(const EngineOptions& options, ProcessOptionsLeas
     StartupPhaseScope phase(options.startup_observer, StartupPhase::CudaInitialize);
     DeviceContext device(options.device, options.pacing.cuda_sync);
     refuse_pins_off_device(options.maintainer);
-    apply_maintainer_options(options.maintainer, lease.first());
+    apply_maintainer_options(options.maintainer, device, lease.first());
     lease.applied();
     phase.complete();
     return device;
