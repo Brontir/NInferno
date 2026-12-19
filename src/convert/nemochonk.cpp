@@ -375,9 +375,6 @@ Model build_nemochonk_model(const Checkpoint& base, const ResourceOverrides& ove
     // mtp_linear, one shortcut MoE attention block outside the streams, mtp_norm. Its own "mtp"
     // component, as Qwen 3.5's: the product finds a built-in drafter by its component.
     if (c.contains("mtp_depth") && base.has("mtp_layers.0.attention.wq.weight")) {
-        model.components["mtp"] =
-            OJson{{"config", OJson{{"architectures", OJson::array({"NemoChonkMTP"})}}},
-                  {"target", "text"}};
         const std::string p = "mtp/";
         const std::string s = "mtp_layers.0";
         b.vector(p + "embedding_norm", "mtp_norm_e.weight", {h});
@@ -388,6 +385,10 @@ Model build_nemochonk_model(const Checkpoint& base, const ResourceOverrides& ove
         attention(b, c, p, s);
         b.vector(p + "ffn_norm", s + ".ffn_norm.weight", {h});
         moe(b, model, c, p, s, false);
+        // Last: c refers into model.components, which an insertion moves.
+        model.components["mtp"] =
+            OJson{{"config", OJson{{"architectures", OJson::array({"NemoChonkMTP"})}}},
+                  {"target", "text"}};
     }
     return model;
 }
