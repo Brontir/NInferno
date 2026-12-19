@@ -14,6 +14,7 @@ describe the tested calls only. No route table or product setting is changed.
 """
 import argparse
 import csv
+import gzip
 import json
 import math
 from pathlib import Path
@@ -256,6 +257,40 @@ def prepare(args, pci, queries):
     return {k: names[:args.k] for k, names in queries.items()}
 
 
+def fit_identity(arch, digest):
+    if (type(arch) is not int or arch <= 0
+            or not isinstance(digest, str) or re.fullmatch(r'[0-9a-f]{64}', digest) is None):
+        raise ValueError('missing or malformed fit identity')
+    return arch, digest
+
+
+def prepare_fit(args, pci, queries):
+    if not args.analyzer or args.launch != 'graph' or args.explore:
+        raise ValueError('--fit-races requires --analyzer and graph launch, without --explore')
+    cmd = [args.analyzer, 'route-analyzer', '--execution', '--launch', 'graph']
+    body = ''.join(json.dumps(dict(zip(KEYS, key), pci_id=pci, relative=True,
+                                   features_for=[], fit_candidates=True)) + '\n' for key in queries)
+    reply = subprocess.run(cmd, input=body, stdout=subprocess.PIPE, text=True, check=True)
+    plans = {}
+    expected = None
+    for (key, frozen), line in zip(queries.items(), reply.stdout.splitlines(), strict=True):
+        answer = json.loads(line)
+        if not isinstance(answer, dict) or 'error' in answer or answer.get('launch') != 'graph':
+            raise ValueError(f'{key}: invalid fit analyzer result')
+        identity = fit_identity(answer.get('fit_arch'), answer.get('fit_kernel_sha256'))
+        if expected is not None and identity != expected:
+            raise ValueError(f'{key}: mixed fit analyzer identities')
+        expected = identity
+        names = answer.get('fit_candidates')
+        validate_names(names, key)
+        if not 2 <= len(names) <= 256:
+            raise ValueError(f'{key}: a fit race requires 2 to 256 launch-admitted candidates')
+        if frozen is not None and set(frozen) != set(names):
+            raise ValueError(f'{key}: frozen shortlist differs from the native fit menu')
+        plans[key] = names if frozen is None else frozen
+    return plans, expected
+
+
 def write_rows(path, rows):
     with path.open('x', encoding='utf-8') as file:
         for row in rows:
@@ -264,9 +299,11 @@ def write_rows(path, rows):
 
 class Lab:
     """One process per pass, one fresh run id, one physical device throughout."""
-    def __init__(self, args, pci):
+    def __init__(self, args, pci, expected_fit=None):
         self.args = args
         self.pci = pci
+        self.expected_fit = expected_fit
+        self.measured_fit = None
         self.device = None
         self.runs = set()
         self.protocols = {}
@@ -286,6 +323,8 @@ class Lab:
             cmd.append('route-tune')
         cmd += ['--measure-only', request, '--routes-out', result, '--samples', str(args.samples),
                 '--graph', '1' if args.launch == 'graph' else '0']
+        if self.expected_fit is not None:
+            cmd += ['--fit-races', '1']
         subprocess.run(cmd, check=True)
         prices = {k: {} for k in plan}
         runs = set()
@@ -299,6 +338,14 @@ class Lab:
                 ns = float(row['median_us'])*1000
                 device, run = row['device'], row['run']
                 protocol, calls = row['protocol'], int(row['calls'])
+                if self.expected_fit is not None:
+                    observed = fit_identity(int(row.get('fit_arch') or 0),
+                                            row.get('fit_kernel_sha256'))
+                    if observed != self.expected_fit:
+                        raise ValueError(f'{phase}: measurement and fit analyzer differ for {key}')
+                    if protocol not in ('graph', 'flushed'):
+                        raise ValueError(f'{phase}: expected graph or L2-flushed timing for {key}')
+                    self.measured_fit = observed
                 rotated = 'graph' if args.launch == 'graph' else 'copies'
                 if (not math.isfinite(ns) or ns <= 0 or int(row['samples']) != args.samples
                         or not run or not device or int(row['pci_device_id'], 0) != self.pci
@@ -384,7 +431,11 @@ def repeated(lab, phase, plan, stable):
 
 def run(args):
     pci, queries = read_queries(args.input)
-    plans = prepare(args, pci, queries)
+    fitting = getattr(args, 'fit_races', False)
+    if fitting:
+        plans, expected_fit = prepare_fit(args, pci, queries)
+    else:
+        plans, expected_fit = prepare(args, pci, queries), None
     args.output.mkdir(parents=True, exist_ok=True)
     if any(args.output.iterdir()):
         raise ValueError('use a new or empty output directory for each race')
@@ -392,7 +443,7 @@ def run(args):
     write_rows(args.output / 'shortlist.jsonl', frozen.values())
     if args.plan_only:
         return {'cases': len(plans), 'plan_only': True}
-    lab = Lab(args, pci)
+    lab = Lab(args, pci, expected_fit)
     first, noisy, screens = repeated(lab, 'screen', plans, args.stable)
     pairs = {k: p for k, names in plans.items() if (p := finalists(names, first[k]))}
     if args.stable:
@@ -427,6 +478,15 @@ def run(args):
                              verification_unstable=verify_noise[key],
                              regret_pct=100*(ns/times[best]-1)))
     write_rows(args.output / 'verified.jsonl', verified)
+    if fitting:
+        arch, digest = lab.measured_fit
+        with gzip.open(args.output / 'fit-races.jsonl.gz', 'xt', encoding='utf-8') as file:
+            for key, times in held.items():
+                protocol, calls = lab.protocols[key]
+                row = dict(query=dict(zip(KEYS, key), pci_id=pci), arch=arch, fit_kernel_sha256=digest,
+                           protocol=protocol, calls=calls, samples=args.samples,
+                           times_us={name: ns / 1000 for name, ns in times.items()})
+                print(json.dumps(row, allow_nan=False, sort_keys=True), file=file)
     gaps = sorted(r['regret_pct'] for r in verified)
     return dict(cases=len(plans), device=lab.device, confirmed=len(pairs),
                 selection_probes=screens + confirms, verification_probes=checks,
@@ -445,6 +505,8 @@ def main():
     parser.add_argument('--relative', action='store_true', help='request native relative shortlist')
     parser.add_argument('--explore', action='store_true',
                         help='extend the native top k with other families and unscored schedules')
+    parser.add_argument('--fit-races', action='store_true',
+                        help='measure the full fit menu and export fit-races.jsonl.gz')
     parser.add_argument('--tuner', help='ninferno_route_tune executable or ninferno-serve with --serve')
     parser.add_argument('--serve', action='store_true', help='invoke the tuner as a route-tune subcommand')
     parser.add_argument('--plan-only', action='store_true', help='freeze the list without running a tuner')

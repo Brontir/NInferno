@@ -1,5 +1,6 @@
 """CPU-only tests for the explicit route race. Never invoke a GPU tuner."""
 import csv
+import gzip
 import json
 from pathlib import Path
 import subprocess
@@ -20,6 +21,7 @@ D = 'ggml_mmq'
 QUERY = dict(pci_id=0x2782, format='q4k', n=4096, k=4096, tokens=24)
 KEY = ('q4k', 'a8', 'store', 4096, 4096, 24)
 HEADER = 'format compute epilogue n k T route median_us run device protocol calls samples pci_device_id'.split()
+DIGEST = 'a' * 64
 
 
 class RaceTest(unittest.TestCase):
@@ -34,7 +36,7 @@ class RaceTest(unittest.TestCase):
         self.queries.write_text(''.join(json.dumps(r)+'\n' for r in rows), encoding='utf-8')
         args = dict(input=self.queries, output=self.out, tuner='lab', launch='graph', samples=7,
                     k=6, analyzer=None, relative=False, serve=False, plan_only=False, stable=False,
-                    explore=False)
+                    explore=False, fit_races=False)
         return race.argparse.Namespace(**dict(args, **kw))
 
     def test_bad_queries(self):
@@ -141,7 +143,7 @@ class RaceTest(unittest.TestCase):
         self.assertEqual(noisy[KEY], [C])
         self.assertEqual(count, 8)
 
-    def fake_tuner(self, cmd, mutate=None, **_):
+    def fake_tuner(self, cmd, mutate=None, fit=False, **_):
         self.assertNotIn('--out', cmd)
         self.assertNotIn('--shapes', cmd)
         plan = Path(cmd[cmd.index('--measure-only')+1])
@@ -150,17 +152,23 @@ class RaceTest(unittest.TestCase):
         times = {'screen':{A:12., B:8., C:10.}, 'confirm':{B:8.1,C:10.2},
                  'verify':{A:4., B:8., C:10.}}[phase]
         if phase == 'verify':
-            pick = json.loads((self.out/'choices.jsonl').read_text())
+            pick = json.loads((output.parent/'choices.jsonl').read_text())
             self.assertEqual(pick['route'], B)
         rows = []
         for line in plan.read_text().splitlines():
             fields = line.split()
             rows.append(dict(zip(HEADER, fields+[times[fields[-1]],phase,'fixture','graph',2,7,
                                                  '0x2782'],strict=True)))
+        header = HEADER
+        if fit:
+            self.assertEqual(cmd[cmd.index('--fit-races') + 1], '1')
+            header = HEADER + ['fit_arch', 'fit_kernel_sha256']
+            for row in rows:
+                row.update(fit_arch=89, fit_kernel_sha256=DIGEST)
         if mutate:
             mutate(phase, rows)
         with output.open('w', newline='') as fp:
-            writer = csv.DictWriter(fp, fieldnames=HEADER)
+            writer = csv.DictWriter(fp, fieldnames=header)
             writer.writeheader()
             writer.writerows(rows)
 
@@ -175,6 +183,80 @@ class RaceTest(unittest.TestCase):
         final = json.loads((self.out/'verified.jsonl').read_text())
         self.assertEqual((final['route'],final['fastest_verified']), (B,A))
         self.assertEqual(final['regret_pct'], 100)
+        self.assertFalse((self.out/'fit-races.jsonl.gz').exists())
+
+    def fit_analyzer(self, cmd, **kw):
+        requests = [json.loads(line) for line in kw['input'].splitlines()]
+        for request in requests:
+            self.assertTrue(request['relative'] and request['fit_candidates'])
+            self.assertEqual(request['features_for'], [])
+        row = dict(launch='graph', fit_arch=89, fit_kernel_sha256=DIGEST,
+                   shortlist=[], fit_candidates=[A, B, C])
+        return subprocess.CompletedProcess(cmd, 0, stdout=(json.dumps(row)+'\n')*len(requests))
+
+    def test_fit_races_export_all_independent_medians(self):
+        args = self.args([QUERY], fit_races=True, analyzer='host', k=1)
+
+        def runner(cmd, **kw):
+            if cmd[0] == 'host':
+                return self.fit_analyzer(cmd, **kw)
+            return self.fake_tuner(cmd, fit=True, **kw)
+
+        with patch.object(race.subprocess, 'run', side_effect=runner):
+            race.run(args)
+        with gzip.open(self.out/'fit-races.jsonl.gz', 'rt', encoding='utf-8') as file:
+            rows = list(map(json.loads, file))
+        self.assertEqual(rows, [dict(query=dict(QUERY, policy='a8', epilogue='store'), arch=89,
+                                     fit_kernel_sha256=DIGEST, protocol='graph', calls=2, samples=7,
+                                     times_us={A:4., B:8., C:10.})])
+
+    def test_fit_races_record_single_call_flush(self):
+        args = self.args([QUERY], fit_races=True, analyzer='host')
+
+        def runner(cmd, **kw):
+            if cmd[0] == 'host':
+                return self.fit_analyzer(cmd, **kw)
+
+            def flush(_, rows):
+                for row in rows:
+                    row.update(protocol='flushed', calls=1)
+
+            return self.fake_tuner(cmd, fit=True, mutate=flush, **kw)
+
+        with patch.object(race.subprocess, 'run', side_effect=runner):
+            race.run(args)
+        with gzip.open(self.out/'fit-races.jsonl.gz', 'rt', encoding='utf-8') as file:
+            row = json.loads(file.readline())
+        self.assertEqual((row['protocol'], row['calls']), ('flushed', 1))
+
+    def test_fit_races_reject_unverified_measurement_identity(self):
+        for i, bad in enumerate([{}, {'fit_arch': 86}, {'fit_kernel_sha256': 'b'*64},
+                                 {'fit_kernel_sha256': 'bad'}, {'protocol':'warm', 'calls':1},
+                                 {'protocol':'flushed', 'calls':1}]):
+            args = self.args([QUERY], fit_races=True, analyzer='host', output=self.root/str(i))
+
+            def runner(cmd, **kw):
+                if cmd[0] == 'host':
+                    return self.fit_analyzer(cmd, **kw)
+
+                def mutate(phase, rows):
+                    if phase == 'verify':
+                        rows[0].update(bad)
+
+                return self.fake_tuner(cmd, fit=bool(bad), mutate=mutate, **kw)
+
+            with self.subTest(bad=bad), patch.object(race.subprocess, 'run', side_effect=runner):
+                with self.assertRaises(ValueError):
+                    race.run(args)
+                self.assertFalse((args.output/'fit-races.jsonl.gz').exists())
+
+    def test_fit_races_require_full_native_menu(self):
+        args = self.args([dict(QUERY, shortlist=[A, B])], fit_races=True, analyzer='host')
+        with patch.object(race.subprocess, 'run', side_effect=self.fit_analyzer) as run:
+            with self.assertRaisesRegex(ValueError, 'differs from the native fit menu'):
+                race.run(args)
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(self.out.exists())
 
     def test_singleton_still_verified_via_serve(self):
         args = self.args([dict(QUERY, shortlist=[B])], serve=True)

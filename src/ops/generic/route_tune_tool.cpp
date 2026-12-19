@@ -93,6 +93,7 @@
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 #include "ops/generic/random_weight.h"
+#include "ops/generic/relative_score.h"
 #include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_authorities.h"
@@ -120,6 +121,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -234,13 +236,18 @@ int route_tune_main(int argc, char** argv) {
         const bool measure_only =
             opt.count("--measure-only") ||
             (argc % 2 == 0 && std::string(argv[argc - 1]) == "--measure-only");
+        const bool fit_races = opt.count("--fit-races") != 0;
+        if (fit_races && (!measure_only || opt.at("--fit-races") != "1" || !opt.count("--graph") ||
+                          opt.at("--graph") != "1")) {
+            throw std::invalid_argument("--fit-races 1 requires --measure-only and --graph 1");
+        }
         if (measure_only) {
             if (!opt.count("--routes-out") || argc % 2 == 0 ||
                 opt.size() != static_cast<std::size_t>(argc / 2))
                 throw std::invalid_argument("--measure-only requires a plan and --routes-out");
             for (const auto& [name, value] : opt) {
                 if (name != "--measure-only" && name != "--routes-out" && name != "--samples" &&
-                    name != "--graph" && name != "--rotate")
+                    name != "--graph" && name != "--rotate" && name != "--fit-races")
                     throw std::invalid_argument("unsupported with --measure-only: " + name);
                 if ((name == "--graph" || name == "--rotate") && value != "0" && value != "1")
                     throw std::invalid_argument("expected 0 or 1 for " + name);
@@ -262,7 +269,7 @@ int route_tune_main(int argc, char** argv) {
                    "[--route-policy evidence|legacy|relative|shortlist] [--route-dir DIR] [--graph "
                    "1]\n"
                    "       ninferno-serve route-tune --measure-only PLAN --routes-out FILE.csv "
-                   "[--samples N] [--graph 1]\n";
+                   "[--samples N] [--graph 1] [--fit-races 1]\n";
             return 2;
         }
 
@@ -304,6 +311,14 @@ int route_tune_main(int argc, char** argv) {
         // or GEMV after resolution. That time cannot be attributed to the plan.
         if (measure_only && !device.features.mma_tensor)
             throw std::invalid_argument("--measure-only requires native tensor MMA");
+        std::string_view fit_kernel;
+        if (fit_races) {
+            fit_kernel = generic::relative_kernel_digest();
+            if (device.compute_capability() != NINFERNO_BUILD_ARCH || fit_kernel.empty()) {
+                throw std::invalid_argument(
+                    "--fit-races requires a matching build with a fit identity");
+            }
+        }
         const std::string key_kind = opt.count("--key") ? opt["--key"] : "chip";
         if (key_kind != "chip" && key_kind != "variant" && key_kind != "arch") {
             throw std::invalid_argument("--key must be chip, variant or arch");
@@ -375,7 +390,9 @@ int route_tune_main(int argc, char** argv) {
             if (!routes_csv) throw std::runtime_error("cannot open " + opt["--routes-out"]);
             routes_csv << "format,compute,epilogue,n,k,T,route,median_us,model_us,registers,"
                           "local_bytes,weight_bytes,activation_bytes,output_bytes,run,device,"
-                          "protocol,calls,samples,pci_device_id,ctas,threads\n";
+                          "protocol,calls,samples,pci_device_id,ctas,threads";
+            if (fit_races) routes_csv << ",fit_arch,fit_kernel_sha256";
+            routes_csv << '\n';
         }
         // The route the production path runs at each band point (#301): select_route's choice
         // with the tables this device loads, resolved for the contiguous call and this workspace,
@@ -694,6 +711,8 @@ int route_tune_main(int argc, char** argv) {
                 // A graph sample is the copies' one: a call without spare copies (--rotate 0, or
                 // one weight past 2x L2) keeps the flushed single call, and its row says so.
                 const bool graphed = graph && over_copies && !spare.empty();
+                if (fit_races && !graphed && !timer.flushes())
+                    throw std::invalid_argument("--fit-races requires graph or L2-flushed timing");
                 double us_sum      = 0.0;
                 if (graphed) {
                     // One eager pass first: a route's lazy setup (its workspace, a table read)
@@ -802,6 +821,7 @@ int route_tune_main(int argc, char** argv) {
                     } else {
                         routes_csv << ',';
                     }
+                    if (fit_races) routes_csv << ',' << NINFERNO_BUILD_ARCH << ',' << fit_kernel;
                     routes_csv << '\n';
                 }
                 return us; // microseconds
@@ -828,6 +848,15 @@ int route_tune_main(int argc, char** argv) {
                         throw std::invalid_argument(
                             "inadmissible measurement: " + generic::route_name(r) +
                             " at T=" + std::to_string(t));
+                    if (fit_races && r.family == generic::Family::R8Mma) {
+                        const auto ordinary =
+                            generic::workspace_capacity_bytes(gp, &w.weight, t, t);
+                        if (generic::r8_prequantized_takes(r, p.qtype, p.k, t, ordinary) !=
+                            generic::r8_prequantized_takes(r, p.qtype, p.k, t,
+                                                           workspace.capacity()))
+                            throw std::invalid_argument(
+                                "fit race would time a different R8 variant");
+                    }
                     time_route(r, t);
                 }
                 continue;
