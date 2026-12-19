@@ -372,9 +372,13 @@ Model build_nemochonk_model(const Checkpoint& base, const ResourceOverrides& ove
         }
     }
     // The MTP head (mtp.py NemotronShortcutMTPLayer): [mtp_norm_e(e); mtp_norm_h(h)] through
-    // mtp_linear, one shortcut MoE attention block outside the streams, mtp_norm.
+    // mtp_linear, one shortcut MoE attention block outside the streams, mtp_norm. Its own "mtp"
+    // component, as Qwen 3.5's: the product finds a built-in drafter by its component.
     if (c.contains("mtp_depth") && base.has("mtp_layers.0.attention.wq.weight")) {
-        const std::string p = "text/mtp/";
+        model.components["mtp"] =
+            OJson{{"config", OJson{{"architectures", OJson::array({"NemoChonkMTP"})}}},
+                  {"target", "text"}};
+        const std::string p = "mtp/";
         const std::string s = "mtp_layers.0";
         b.vector(p + "embedding_norm", "mtp_norm_e.weight", {h});
         b.vector(p + "hidden_norm", "mtp_norm_h.weight", {h});
@@ -409,7 +413,7 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
         for (std::size_t i = 0; i < model.parameters.size(); ++i) {
             const auto& p = model.parameters[i];
             if (expert[i] || !p.projection() ||
-                !(p.name.starts_with("text/layers/") || p.name.starts_with("text/mtp/") ||
+                !(p.name.starts_with("text/layers/") || p.name.starts_with("mtp/") ||
                   p.name == "text/output_head") ||
                 p.name.ends_with("/moe/router")) {
                 continue;

@@ -100,7 +100,7 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
     };
     // Routed layers in order (the trunk's shortcut layers, then the MTP head's): the last
     // offload.file_layers of them stay in the file (#1574).
-    const bool has_mtp = c.mtp_depth > 0 && demands.has("text/mtp/eh_proj");
+    const bool has_mtp = c.mtp_depth > 0 && demands.has("mtp/eh_proj");
     const auto routed_layers =
         static_cast<std::uint32_t>(std::count(c.shortcut_moe.begin(), c.shortcut_moe.end(), true)) +
         (has_mtp ? 1U : 0U);
@@ -165,11 +165,11 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         }
         if (c.shortcut_moe[i]) { demand_shortcut(l, p, true); }
     }
-    // The embedded MTP head (converter: text/mtp/), when the artifact has it.
+    // The embedded MTP head (converter: the "mtp" component), when the artifact has it.
     ChonkIds mtp_ids;
     Id mtp_enorm = 0, mtp_hnorm = 0, mtp_eh = 0, mtp_final = 0;
     if (has_mtp) {
-        const std::string p = "text/mtp/";
+        const std::string p = "mtp/";
         mtp_enorm           = demands.direct(p + "embedding_norm", {h}, QType::BF16);
         mtp_hnorm           = demands.direct(p + "hidden_norm", {h}, QType::BF16);
         mtp_eh              = demands.matrix(p + "eh_proj", {h, 2 * h}, p + "fused");
