@@ -30,6 +30,52 @@ class ReplayTests(unittest.TestCase):
         self.assertAlmostEqual(result['chosen_over_evidence'], 1.0106971922)
         self.assertEqual((result['chosen_answers_lost'], result['chosen_answers_gained']), (0, 0))
 
+    def test_released_study_noise_floor(self):
+        with gzip.open(ARCHIVE, 'rt', encoding='utf-8') as stream:
+            result = replay.replay(json.loads(line, object_pairs_hook=qualify.unique_fields)
+                                   for line in stream)
+        floor = result['noise_floor']
+        service = floor['service']
+        # Evidence against Evidence is unbiased, and far below the selected service gain.
+        self.assertEqual((service['profiles'], service['accepted_within_own_placebo']), (57, 1))
+        self.assertAlmostEqual(service['geometric_mean'], 0.9998230880)
+        self.assertAlmostEqual(service['median_abs_log_pct'], 0.0595697565)
+        projection = floor['projection']
+        self.assertEqual(projection['calls'], 1064)
+        self.assertAlmostEqual(projection['evidence_repeat']['summed_time_pct'], 0.0908774428)
+        # The table's remaining gap is what a split-half oracle is charged by noise alone.
+        self.assertAlmostEqual(projection['oracle']['summed_time_pct'], 0.0083790732)
+        self.assertAlmostEqual(result['projection_regret']['shortlist']['summed_time_pct'],
+                               0.0094773359)
+
+    def test_noise_floor_reads_no_route_and_changes_no_decision(self):
+        before = replay.replay([self.data])
+        for block in self.data['hold']:
+            block['E']['seconds'] *= 2 if block is self.data['hold'][0] else 1
+        after = replay.replay([self.data])
+        self.assertEqual(after['accepted'], before['accepted'])
+        self.assertAlmostEqual(after['noise_floor']['service']['geometric_mean'],
+                               before['noise_floor']['service']['geometric_mean'] / 2 ** .5)
+        self.assertEqual(after['noise_floor']['projection'], before['noise_floor']['projection'])
+
+    def test_projection_noise_splits_the_held_passes(self):
+        halves = [('stock', {'stock': (10., 11.), 'other': (9., 12.)}),
+                  ('stock', {'stock': (20., 20.), 'other': (30., 30.)})]
+        noise = replay.projection_noise(halves)
+        self.assertAlmostEqual(noise['evidence_repeat']['summed_time_pct'], 100 * (30 / 31 - 1))
+        # The first-half winner 'other' costs 12 against the second-half best 11.
+        self.assertAlmostEqual(noise['oracle']['summed_time_pct'], 100 * (32 / 31 - 1))
+        self.assertAlmostEqual(noise['oracle']['mean_pct'], 50 * (12 / 11 - 1))
+
+    def test_service_placebo_cancels_linear_drift(self):
+        hold = [dict(E=dict(tokens=8, seconds=s)) for s in (1.00, 1.03, 1.05, 1.08)]
+        # Blocks EA, AE, AE, EA put Evidence at steps 0, 3, 5 and 7 of a steady drift.
+        self.assertAlmostEqual(replay.service_placebo(dict(hold=hold)),
+                               (1.03 / 1.00 * 1.05 / 1.08) ** .5)
+        hold[2]['E']['tokens'] = 9
+        with self.assertRaisesRegex(ValueError, 'held token counts differ'):
+            replay.service_placebo(dict(hold=hold))
+
     def test_selected_service_cohort_sensitivity(self):
         with gzip.open(ARCHIVE, 'rt', encoding='utf-8') as stream:
             profiles = [json.loads(line, object_pairs_hook=qualify.unique_fields) for line in stream]
