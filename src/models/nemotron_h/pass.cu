@@ -226,6 +226,23 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
                     cudaMemcpy(idx.data(), selected.data, idx.size() * 4, cudaMemcpyDeviceToHost));
                 CUDA_CHECK(cudaMemcpy(cnt.data(), selected_count.data, cnt.size() * 4,
                                       cudaMemcpyDeviceToHost));
+                // The last column's set: how it spreads over its keys (degenerate if it is the
+                // first top_k positions, as all-equal scores would make it).
+                {
+                    const int c = t - 1, n = cnt[c];
+                    const std::int32_t* set = idx.data() + std::ptrdiff_t(c) * top_k;
+                    const int keys          = n > 0 ? set[n - 1] + 1 : 0;
+                    int below_top = 0, recent = 0;
+                    for (int i = 0; i < n; ++i) {
+                        if (set[i] < top_k) ++below_top;
+                        if (set[i] >= keys - 512) ++recent;
+                    }
+                    std::fprintf(stderr,
+                                 "LAB dsa_set call %d t %d count %d first %d median %d last %d "
+                                 "below_top_k %d last512 %d\n",
+                                 lab_calls, t, n, n ? set[0] : -1, n ? set[n / 2] : -1,
+                                 n ? set[n - 1] : -1, below_top, recent);
+                }
                 for (const int g : {4, 8, 16, 32}) {
                     double unions = 0, groups = 0, full = 0;
                     std::vector<std::int32_t> all;
