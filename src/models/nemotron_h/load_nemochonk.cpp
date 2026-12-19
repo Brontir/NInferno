@@ -9,6 +9,7 @@
 #include "core/weight_view.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <array>
 #include <cstdio>
 #include <optional>
@@ -235,10 +236,16 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         s.moe.expert_policy  = loading::expert_policy(*up, *down);
         s.moe.selection_bias = prepare.tensor(l.selection_bias);
         // The router: the gate's BF16 form over the identity's bytes and the latent's width.
-        Weight router        = s.gate.weight;
-        router.qtype         = QType::BF16;
-        router.qdata         = model.identity_router_.p;
-        router.payload       = model.identity_router_.p;
+        Weight router = s.gate.weight;
+        router.qtype  = QType::BF16;
+        // A described model (no device, the plan without the weights) has no identity bytes: an
+        // address never read, as loading::Demands::describe gives its views, so the MoE op's
+        // capacity query sees a router (#1608: the plan fell back to its formula without one).
+        void* const identity = device != nullptr
+                                   ? model.identity_router_.p
+                                   : reinterpret_cast<void*>(std::uintptr_t{0xFFFF} << 32);
+        router.qdata         = identity;
+        router.payload       = identity;
         router.payload_bytes = e * lat * 2;
         router.priced_bytes  = 0;
         router.n             = static_cast<std::int32_t>(e);
