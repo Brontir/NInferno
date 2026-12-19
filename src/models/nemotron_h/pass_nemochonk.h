@@ -45,8 +45,10 @@ constexpr std::int32_t kShortcutOverlapRows = 64;
 // streams one sublayer early cover 85 % of its real top-10 (oracle, 28 layers; top-10: 73 %).
 // kPrefetchTopK bounds the buffers; the default takes 6: v5a (RTX 5090, PCIe5, plain) k 0 / 6 /
 // 10 / 16 -> 141 / 143 / 140 / 121 tok/s mean, the wrong guesses' copies cost the main stream.
+// 3090 49.8 / 51.4, 4090 +6.5 % at 6 (19.12, #1608).
 constexpr std::int32_t kPrefetchTopK     = 16;
 constexpr std::int32_t kPrefetchDefaultK = 6;
+static_assert(kPrefetchDefaultK > 0 && kPrefetchDefaultK <= kPrefetchTopK);
 // The prefetch's router scratch (the widest gate's linear workspace).
 [[nodiscard]] std::size_t nemochonk_prefetch_scratch_bytes(const Model& model, std::int32_t tokens);
 // Each token's k largest sigmoid(logit) + bias (the router's selection) into ids [T][k].
