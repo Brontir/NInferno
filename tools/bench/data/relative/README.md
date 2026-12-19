@@ -13,5 +13,7 @@ model weights or customer prompts.
 
 Run the tools from the repository root. The reference fit used CPython 3.14.4, NumPy 2.5.5
 and LightGBM 4.7.0. The fitter records the kernel input manifest of the source tree. Use
-matching native feature exporters for each architecture. Changing the fit inputs requires
+matching native Linux feature exporters for each architecture. The original
+holdout order is the pre-cluster reference. Supply the three native hosts to
+evaluate the current fit, which uses the same timings and a different ranking. Changing the fit inputs requires
 new independent evaluation. Keep the final sweep out of the selection rule.

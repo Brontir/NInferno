@@ -47,8 +47,11 @@ admitted candidates for lab measurements. Refit only against fresh matching race
 
 The score combines a pairwise tree ranker with an analytical prior for long grids. The features
 encode tile geometry, work per warp, row and token tails, grid waves, encoded weight size,
-cache pressure, bandwidth per SM clock and cost relative to one reference tile. The prior
-fades in from 16 to 48 logical 16-row tiles per SM. A missing analytical price remains
+cache pressure, bandwidth per SM clock and cost relative to one reference tile.
+For register MMA a cluster of CTAs shares the output tile. Count the CTAs in
+the launch grid, split the K work per CTA and expose both full-cluster waves
+and a reduction-work proxy. The same scoring path handles one CTA.
+The prior fades in from 16 to 48 logical 16-row tiles per SM. A missing analytical price remains
 distinguishable from a zero cost. The score is evaluated only after policy, build, width,
 layout, workspace and launch-variant checks. The host caches at most 512 lists per thread
 and clears the cache on a device change.
@@ -86,7 +89,7 @@ candidates left off the list. The race writes lab artifacts only and cannot inst
 For a new schedule, add `--explore` to an unfrozen `--relative` run. It keeps the first
 `-k` choices, adds a representative of each remaining scored family and includes additional
 resolved register, staged and tiled schedules from the native comparison. This can include
-clustered launches without a trained score. The extra probes cost time and the list can
+admitted variants without a trained score. The extra probes cost time and the list can
 exceed `-k`. The tuner still checks the actual GPU and rejects an invalid plan.
 
 ### Reproducing the ranker
@@ -130,6 +133,15 @@ selection and the third for scoring. `top6_bound` is the best possible result wi
 suggestions, computed with hindsight. The historical `relative` column scores the first ranked candidate for every held
 case, including diagnostic calls outside the current serving scope. The native policy can
 abstain and use Evidence on those calls. These figures do not measure service throughput.
+
+The stored order predates the cluster features. Preserve it as a control.
+The cluster-aware fit uses 217,466 candidates from the same training groups.
+On the unchanged 4,000 development replay cases it changes 3,921 lists.
+The first choice's mean loss went from 1.8406% to 1.7508%. The two-pass
+race among six choices went from 0.1661% to 0.0549%, with 3,994 cases
+within 3% of the fastest measured schedule. The recorded Evidence mean loss
+was 7.0261%. These replay results informed the design, so assess generalization
+on separate, newly acquired runs.
 
 Measure new kernel families before adding a descriptor. A future tile of a known family
 can use its existing geometry descriptor when its launch and decoder semantics agree.

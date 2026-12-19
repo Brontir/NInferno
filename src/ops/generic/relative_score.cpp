@@ -81,12 +81,14 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     // Tile geometry, not a route number. MMQ uses a persistent grid, so express its
     // work in logical row tiles, not in the number of CTAs resident in the launch.
     double mt = 1, nt = 1, wm = 1, wk = 1, rows = 1, warps = 4, columns = 8, producers = 0;
-    double m    = n;
+    double m = n, cluster = 1;
     double rmma = 0, r8 = 0, vec = 0, mma_vec = 0, mmq = 0, w4 = 0;
     switch (r.family) {
     case Family::RegisterMma: {
         const auto s = rmma_schedule_info(r.schedule);
-        if (s.cluster != 1) return std::nullopt;
+        // Each cooperating CTA handles one K slice. The group retires one
+        // output tile and reduces its partial accumulators across the cluster.
+        cluster = s.cluster;
         rmma    = 1;
         mt      = s.m_tiles;
         nt      = s.n_tiles;
@@ -131,11 +133,11 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
         return std::nullopt;
     }
     const double copies    = std::ceil(t / columns);
-    const double grid      = std::ceil(m / rows) * copies;
+    const double grid      = std::ceil(m / rows) * copies * cluster;
     const double waves     = grid / sm;
     const double weight    = n * planes * k * bytes / 256;
     const double rate      = bw / (sm * ghz);
-    const double depth     = k / (wk * 256);
+    const double depth     = k / (wk * cluster * 256);
     const double fragments = mt * nt * planes;
     const double tiles     = n / (16 * sm);
     const double busy      = std::min(waves, 1.0);
@@ -196,13 +198,17 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
                          depth * fragments,
                          depth * fragments * std::ceil(waves),
                          fragments * warps,
-                         k * bytes / (256 * wk),
+                         k * bytes / (256 * wk * cluster),
                          tiles * planes,
                          k / (tiles * 256),
                          reference > 0 ? cost / reference : 0,
                          cost / stream,
                          reference / stream,
-                         (cost - reference) / (stream + 1000)};
+                         (cost - reference) / (stream + 1000),
+                         cluster,
+                         waves / cluster,
+                         std::ceil(grid / cluster) / std::max(1.0, std::floor(sm / cluster)),
+                         (cluster - 1) * fragments / depth};
     RelativeInputs inputs;
     static_assert(raw.size() == inputs.size());
     std::transform(raw.begin(), raw.end(), inputs.begin(), [](double v) { return float(v); });

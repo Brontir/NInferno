@@ -118,7 +118,8 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual(any(r.startswith("ggml_vec") for r in names), a8 and t <= 8)
                 self.assertEqual(any(r.startswith("r8.") for r in names), a8 and t <= 8)
                 self.assertEqual(any(r.startswith("w4a8") for r in names), a8 and t >= 17)
-                self.assertFalse(any(".c" in r for r in names))
+                if self.pci != BOARDS[120]:
+                    self.assertFalse(any(".c" in r for r in names))
         # MMQ requires whole 128-row tiles. Use a slice of a larger parent.
         partial, = self.query([projection(self.pci, relative=True, n=4032, parent_rows=8192,
                                           tokens=24, epilogue="swiglu")])
@@ -141,6 +142,26 @@ class RelativeSelector(unittest.TestCase):
             projection(self.pci, relative=True, tokens=4, lanes=4)])
         self.ranked(single)
         self.ranked(concurrent)
+
+    def test_cluster_work_and_per_cta_depth(self):
+        names = ["rmma.m1.n1.w1x8", "rmma.m1.n1.w1x8.c2", "rmma.m1.n1.w1x8.c8"]
+        query = projection(self.pci, n=2048, lanes=4, relative=True, features_for=names,
+                           shortlist_candidates=True)
+        result, = self.query([query])
+        vectors = result["relative_inputs"]
+        base = vectors[0]
+        self.assertEqual(base[50], 1)
+        self.assertEqual(base[53], 0)
+        for width, name, vector in zip((2, 8), names[1:], vectors[1:]):
+            if name not in result["shortlist_candidates"]:
+                self.assertNotIn(name, result["shortlist"])
+                continue
+            self.assertIn(name, result["shortlist"])
+            self.assertEqual(vector[50], width)
+            self.assertEqual(vector[29] * width, base[29])
+            self.assertAlmostEqual(vector[32], base[32] * width)
+            self.assertEqual(vector[51], base[51])
+            self.assertGreater(vector[53], 0)
 
     def test_workspace_filters_without_rescoring(self):
         for tokens in (4, 24):
@@ -185,7 +206,7 @@ class RelativeSelector(unittest.TestCase):
         self.assertEqual(vectors[0], vectors[3])
         self.assertNotEqual(vectors[0], vectors[1])
         for vector in vectors[:2]:
-            self.assertEqual(len(vector), 50)
+            self.assertEqual(len(vector), 54)
             self.assertTrue(all(map(finite, vector)))
         self.assertIsNone(vectors[2])
         self.assertEqual(unsupported["relative_inputs"], [None] * len(names))

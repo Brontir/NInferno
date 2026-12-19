@@ -75,7 +75,7 @@ def dataset(source, hosts, expected_digest):
             labels.extend(y)
             sizes.append(len(x))
     x = np.asarray(features, dtype=np.float32)
-    if x.ndim != 2 or x.shape[1] != 50 or not np.isfinite(x).all():
+    if x.ndim != 2 or x.shape[1] != 54 or not np.isfinite(x).all():
         raise ValueError("bad feature matrix")
     return x, np.asarray(labels), np.asarray(sizes)
 
@@ -102,7 +102,7 @@ def export(model, digest, inputs):
             # The selector minimizes. LambdaRank assigns larger scores to faster kernels.
             nodes[index] = (-tree["leaf_value"], 0, -1)
         else:
-            if tree["decision_type"] != "<=" or not 0 <= tree["split_feature"] < 50:
+            if tree["decision_type"] != "<=" or not 0 <= tree["split_feature"] < 54:
                 raise ValueError("unsupported split")
             t = tree["threshold"]
             split = np.float32(t)

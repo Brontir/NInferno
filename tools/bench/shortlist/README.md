@@ -265,8 +265,9 @@ The analyzer's optional execution query field `shortlist_candidates: true`
 returns the native menu in schedule order. Request `relative: true` in the
 same query to get the scored order separately. Admission checks speed width,
 the build, features, weight layout, pins, alignment, workspace and actual
-resolved kernel. In particular a cluster RMMA schedule on a supported build
-may be measurable even when the relative model cannot score it. The measured
+resolved kernel. A supported cluster RMMA schedule is now scored using
+its K split and reduction geometry. Admission is independent of model coverage,
+so an unscored schedule can still be measured. The measured
 path currently covers register MMA, R8 and GGML vector schedules only.
 An entirely new kernel family still needs an admission rule, schedule enumeration,
 name parsing, a correct workspace contract and tuner support. Keep the analyzer,

@@ -10,7 +10,7 @@
 namespace ninferno::ops::detail::generic {
 
 // Shared by offline fitting and the host selector. No timing, GPU name or model identity.
-using RelativeInputs = std::array<float, 50>;
+using RelativeInputs = std::array<float, 54>;
 [[nodiscard]] std::optional<RelativeInputs>
 relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route route);
 

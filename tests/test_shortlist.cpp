@@ -314,11 +314,9 @@ void lab_menu(const Table& table, const DeviceClass& d) {
         {
             const ops::ScopedRoutePolicy relative(Relative);
             const auto ranks = g::relative_candidates_query(d, p, 4, enough, 4, false, 0);
-            check(!ranks.empty() && std::none_of(ranks.begin(), ranks.end(),
-                                                 [&](const g::RelativeCandidate& r) {
-                                                     return r.route == *paired;
-                                                 }),
-                  "cluster unexpectedly changed the relative ranker");
+            check(std::ranges::any_of(
+                      ranks, [&](const g::RelativeCandidate& r) { return r.route == *paired; }),
+                  "compiled cluster missing from the scored candidates");
         }
         check(
             has(g::shortlist_candidates_query(d, p, 1, enough, 1, false, 0), "rmma.m1.n1.w1x8.c8"),
