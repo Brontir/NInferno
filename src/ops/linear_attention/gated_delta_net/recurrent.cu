@@ -44,7 +44,7 @@ template <bool NormalizeQK, class StateT>
 void launch_recurrent_direct_fixed(const Tensor& q, const Tensor& k, const Tensor& v,
                                    const Tensor& g, const Tensor& beta, float scale,
                                    const Tensor& state_read, Tensor& state_write, Tensor& out,
-                                   cudaStream_t stream) {
+                                   cudaStream_t stream, bool state_loads_early) {
     const auto heads = head_map::of(q.ne[1], v.ne[1]);
     const dim3 grid(static_cast<unsigned>(v.ne[1]), 1, static_cast<unsigned>(kStateDim / kBlockDv));
     const dim3 block(kWarpSize, kNumWarps, 1);
@@ -61,8 +61,9 @@ void launch_recurrent_direct_fixed(const Tensor& q, const Tensor& k, const Tenso
     const auto kernel = q.ne[2] >= kDirectStageMinTokens
                             ? recurrent_bf16_staged_kernel<NormalizeQK, StateT>
                             : recurrent_bf16_direct_kernel<NormalizeQK, StateT>;
-    CUDA_CHECK(pdl::launch({grid, block, 0, stream}, device_class().features.pdl, false, kernel,
-                           qp, kp, vp, gp, bp, sr, sw, op, q.ne[2], heads, scale));
+    CUDA_CHECK(pdl::launch({grid, block, 0, stream},
+                           device_class().features.pdl && state_loads_early, false, kernel, qp, kp,
+                           vp, gp, bp, sr, sw, op, q.ne[2], heads, scale));
 }
 
 template <bool NormalizeInputs, class StateT>
@@ -70,7 +71,7 @@ void launch_recurrent_batch_update_fixed(const Tensor& q, const Tensor& k, const
                                          const Tensor& g, const Tensor& beta, float scale,
                                          Tensor& ssm_states, const Tensor& source_state_slots,
                                          const Tensor& destination_state_slots, Tensor& out,
-                                         cudaStream_t stream) {
+                                         cudaStream_t stream, bool state_loads_early) {
     const auto heads = head_map::of(q.ne[1], v.ne[1]);
     const dim3 grid(static_cast<unsigned>(v.ne[1]), static_cast<unsigned>(q.ne[3]),
                     static_cast<unsigned>(kStateDim / kBlockDv));
@@ -92,8 +93,11 @@ void launch_recurrent_batch_update_fixed(const Tensor& q, const Tensor& k, const
         state_slot_stride,
         scale,
     };
-    // Where the device has PDL the state loads go out under the previous kernel's tail.
-    CUDA_CHECK(pdl::launch({grid, block, 0, stream}, device_class().features.pdl, false,
+    // Where the device has PDL the state loads go out under the previous kernel's tail, unless
+    // that kernel writes them (state_loads_early false: NemoChonk's consecutive Householder steps
+    // of one slot, #1608).
+    CUDA_CHECK(pdl::launch({grid, block, 0, stream},
+                           device_class().features.pdl && state_loads_early, false,
                            recurrent_batch_update_kernel<NormalizeInputs, StateT>, access));
 }
 
@@ -145,15 +149,17 @@ void launch_recurrent(const Tensor& q, const Tensor& k, const Tensor& v, const T
 void launch_recurrent_inout(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& g,
                             const Tensor& beta, float scale, bool normalize_qk,
                             const Tensor& ssm_state_in, Tensor& ssm_state_out, Tensor& out,
-                            cudaStream_t stream) {
+                            cudaStream_t stream, bool state_loads_early) {
     with_state_type(ssm_state_in.dtype, [&](auto* tag) {
         using StateT = std::remove_pointer_t<decltype(tag)>;
         if (normalize_qk) {
             launch_recurrent_direct_fixed<true, StateT>(q, k, v, g, beta, scale, ssm_state_in,
-                                                        ssm_state_out, out, stream);
+                                                        ssm_state_out, out, stream,
+                                                        state_loads_early);
         } else {
             launch_recurrent_direct_fixed<false, StateT>(q, k, v, g, beta, scale, ssm_state_in,
-                                                         ssm_state_out, out, stream);
+                                                         ssm_state_out, out, stream,
+                                                         state_loads_early);
         }
     });
 }
@@ -163,17 +169,17 @@ void launch_recurrent_batch_update(const Tensor& q, const Tensor& k, const Tenso
                                    bool normalize_qk, Tensor& ssm_states,
                                    const Tensor& source_state_slots,
                                    const Tensor& destination_state_slots, Tensor& out,
-                                   cudaStream_t stream) {
+                                   cudaStream_t stream, bool state_loads_early) {
     with_state_type(ssm_states.dtype, [&](auto* tag) {
         using StateT = std::remove_pointer_t<decltype(tag)>;
         if (normalize_qk) {
-            launch_recurrent_batch_update_fixed<true, StateT>(q, k, v, g, beta, scale, ssm_states,
-                                                              source_state_slots,
-                                                              destination_state_slots, out, stream);
+            launch_recurrent_batch_update_fixed<true, StateT>(
+                q, k, v, g, beta, scale, ssm_states, source_state_slots, destination_state_slots,
+                out, stream, state_loads_early);
         } else {
             launch_recurrent_batch_update_fixed<false, StateT>(
                 q, k, v, g, beta, scale, ssm_states, source_state_slots, destination_state_slots,
-                out, stream);
+                out, stream, state_loads_early);
         }
     });
 }

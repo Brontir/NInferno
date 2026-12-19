@@ -579,8 +579,10 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         const Tensor q = plane(qe), k = plane(ke), v = plane(ve), gg = scalars(ge),
                      bb = scalars(be);
         Tensor o        = plane(oe);
+        // Step j > 0 reads the states step j - 1 just wrote: its state loads wait for it (#1608:
+        // under PDL they went out under that step's tail, nondeterministic decode).
         ops::gated_delta_net_batch_update(q, k, v, gg, bb, scale, true, recurrent, state.slots,
-                                          state.slots, o, s);
+                                          state.slots, o, s, j == 0);
     }
     // Each row's state: copied from its slot (the slot index lives on the device), its
     // row_tokens * nh GDN steps run in place on the copy, written back to the slot.
@@ -597,7 +599,10 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
                      v = ve.slice(2, r * n, n), gg = ge.slice(1, r * n, n),
                      bb = be.slice(1, r * n, n);
         Tensor o        = oe.slice(2, r * n, n);
-        ops::gated_delta_net(q, k, v, gg, bb, scale, true, ws, tmp, o, exec);
+        // The state copy just above wrote tmp: the GDN's state loads wait for it.
+        DeviceExecutionView after_copy = exec;
+        after_copy.state_loads_early   = false;
+        ops::gated_delta_net(q, k, v, gg, bb, scale, true, ws, tmp, o, after_copy);
         if (!verify) {
             state_copy_kernel<<<grid_for(slot_floats), kThreads, 0, s>>>(
                 static_cast<float*>(recurrent.data), slot_floats,

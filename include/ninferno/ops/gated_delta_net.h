@@ -80,12 +80,14 @@ void gated_delta_net(const Tensor& q, const Tensor& k, const Tensor& v, const Te
  * destination_state_slots[b]; selectors may be equal for an in-place row. Destination slots are
  * distinct across active rows. This form uses no arena allocation.
  */
+// state_loads_early false: the kernel before this call wrote the states it reads (another step
+// of the same slots), so its state loads wait for that kernel (no programmatic early start).
 void gated_delta_net_batch_update(const Tensor& q, const Tensor& k, const Tensor& v,
                                   const Tensor& g, const Tensor& beta, float scale,
                                   bool normalize_qk, Tensor& ssm_states,
                                   const Tensor& source_state_slots,
                                   const Tensor& destination_state_slots, Tensor& out,
-                                  cudaStream_t stream);
+                                  cudaStream_t stream, bool state_loads_early = true);
 
 /**
  * Op: gated_delta_net_replay_record
