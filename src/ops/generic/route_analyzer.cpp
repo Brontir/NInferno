@@ -529,9 +529,17 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         }
         return 0.5 * (lo + hi);
     };
+    // LAB (#1537): NINFERNO_LAB_RMMA_OUTSIDE=1 exposes a round's code outside the loop whole: the
+    // round's CTAs start together and leave their loops together, so their prologues and
+    // epilogues line up instead of hiding under each other's loops (unset: hidden but one CTA's).
+    static const bool outside_whole = [] {
+        const char* v = std::getenv("NINFERNO_LAB_RMMA_OUTSIDE");
+        return v != nullptr && v[0] == '1';
+    }();
     const auto sides = [&](double cps, double nc, double o) {
         const double x = share_of(cps, nc);
-        return std::pair{nc * bcta * pattern(cps) / (x * bus), o / std::max(cps, 1.0)};
+        return std::pair{nc * bcta * pattern(cps) / (x * bus),
+                         outside_whole ? o : o / std::max(cps, 1.0)};
     };
     const auto rnd = [&](double cps, double nc, double o) {
         const auto [bytes, outside] = sides(cps, nc, o);
