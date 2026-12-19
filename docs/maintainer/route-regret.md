@@ -17,6 +17,8 @@ weights and the A16 or AllowA8 policy. A16 excludes kernels requiring quantized 
 The speed profile can change reduction order and generated tokens. The invariant profile,
 prefill, explicit pins, protected multi-lane MMQ cases and unsupported calls retain their
 existing path. Grouped experts and attention use their existing selectors.
+Fused gate/up admission and the lab dense tuner's shared cache keep the Evidence
+policy for both opt-ins. Isolated Store timings cannot price that fused product.
 
 The host tool accepts the same per-projection query as below with `"relative":true`.
 For example, send this line to `ninferno_route_analyzer_host route-analyzer --execution --launch graph`.
@@ -106,7 +108,11 @@ Keep their original build provenance and collect fresh data after a kernel chang
 The [reproduction data](../../tools/bench/data/relative/README.md) include `train.jsonl.gz` whose SHA-256 is
 embedded in `src/ops/generic/relative_model.inc`. The file contains 10,176 groups from six
 development GPUs. Each JSON object has an integer `arch`, an execution `query` and a
-`times_us` object keyed by route. Fit with LightGBM 4.7.0 and NumPy in an offline environment.
+`times_us` object keyed by route. For the byte comparison, use the Linux x86-64 Release
+host builds for 86, 89 and 120a with LightGBM 4.7.0 and NumPy. The source digest
+covers both Linux and Windows facts. It cannot certify which snapshots CMake
+embedded. Windows selects its own kernel facts where available. Those can change
+analytical price features and the resulting fit.
 
 ```sh
 python3 tools/bench/fit_relative_selector.py --races tools/bench/data/relative/train.jsonl.gz \

@@ -671,12 +671,23 @@ RouteAnswer auto_answer(const Ask& ask, const Problem& problem, const Weight& we
     return under_policy(std::move(answer), asked, demoted ? &*demoted : nullptr);
 }
 
+// A gated pair has no isolated projection price. Its admission also reads the dense
+// tuner's shared cache, whose key has no policy or shortlist identity. Keep both that
+// decision and the widths written to the cache independent of isolated overrides.
+static Ask without_isolated_overrides(Ask ask) {
+    if (ask.policy == RoutePolicy::Relative || ask.policy == RoutePolicy::Shortlist) {
+        ask.policy = RoutePolicy::Evidence;
+    }
+    return ask;
+}
+
 // A round of several sequences (mmq_verify_rule reads any lane count but 1 as one).
 constexpr int kSeveralLanes = 2;
 
 bool answered_before_tuner(const Problem& problem, const Weight& weight, std::int32_t tokens,
                            bool prefill, Route ranked) {
-    const Ask asked = nvfp4_promoted(ask_below_profiles(tokens, prefill), problem, weight);
+    const Ask asked = nvfp4_promoted(
+        without_isolated_overrides(ask_below_profiles(tokens, prefill)), problem, weight);
     // The analyzer's list answers in the select list, ahead of the tuner's entry: its widths are
     // not timed.
     if (analyzer_entry(asked, problem, weight)) return true;
@@ -723,10 +734,7 @@ RouteAnswer select_answer(const Problem& problem, const Weight& weight, std::int
 
 Route select_gated_pair_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
                               bool prefill) {
-    auto ask = resolve_ask(tokens, prefill);
-    if (ask.policy == RoutePolicy::Relative || ask.policy == RoutePolicy::Shortlist) {
-        ask.policy = RoutePolicy::Evidence;
-    }
+    const Ask ask = without_isolated_overrides(resolve_ask(tokens, prefill));
     return select_for_ask(ask, problem, weight).route;
 }
 

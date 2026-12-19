@@ -248,6 +248,16 @@ void launch_guard(const Table& table, const DeviceClass& d) {
     check(ask(Shortlist, ordinary).evidence.source == "shortlist",
           "aligned activation did not keep the measured register MMA");
     check(fusion(Shortlist) == paired, "isolated register MMA changed gated pair admission");
+    // The local tuner caches one result per width for both pairs and standalone projections.
+    const auto tuner_skip = [&](RoutePolicy policy) {
+        const ops::ScopedRoutePolicy scoped(policy);
+        const auto base = g::heuristic_route(problem, weight, 4, false);
+        return g::answered_before_tuner(problem, weight, 4, false, base);
+    };
+    const bool skip = tuner_skip(Evidence);
+    check(tuner_skip(Shortlist) == skip && tuner_skip(Relative) == skip,
+          "an isolated override changed the shared dense tuner cache");
+
     actual             = ordinary;
     actual.x_aligned16 = false;
     actual.x_aligned8  = false;
