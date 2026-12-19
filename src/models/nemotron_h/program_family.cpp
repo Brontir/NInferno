@@ -107,8 +107,8 @@ public:
                 .activations        = invariant_ ? ActivationMode::Exact : ActivationMode::Fast,
                 .experts_mapped     = offload.mapped,
                 .expert_cache_mib   = offload.cache_mib,
-                .expert_cpu         = offload.cpu,
-                .expert_file_layers = offload.file_layers};
+                .expert_file_layers = offload.file_layers,
+                .expert_cpu         = offload.cpu};
     }
 
     void validate_options(DeviceContext& device, const EngineOptions& options) const override {
