@@ -54,7 +54,7 @@ add_executable(ninferno-perplexity
   perplexity/kld.cpp)
 ninferno_internal_includes(ninferno-perplexity)
 target_link_libraries(ninferno-perplexity PRIVATE
-  ninferno_engine ninferno_product_logging ninferno::json)
+  ninferno_engine ninferno_product_logging ninferno_product_plan ninferno::json)
 
 # The release's entry point: installed as bin/ninferno-serve, it starts bin/ninferno-serve-sm<tag>, the
 # engine built for the GPU the command runs on (dispatch/main.cpp). No CUDA code: one for every tree.

@@ -245,12 +245,14 @@ private:
         jobs_.push_back(std::move(job));
     }
 
-    // Whether every parameter is a routed expert of one layer (artifact/routed_experts.h).
+    // Whether every parameter is a routed expert of one layer (artifact/routed_experts.h). An MTP
+    // component's experts (layer "mtp") keep the layout they had before that naming counted them
+    // (#1608): the layout change is a separate, measured step.
     bool expert_bank(const std::vector<std::size_t>& names) const {
         std::optional<std::string> first;
         for (const auto name : names) {
             const auto layer = artifact::routed_expert_layer(model_.parameters[name].name);
-            if (!layer || (first && *first != *layer)) { return false; }
+            if (!layer || *layer == "mtp" || (first && *first != *layer)) { return false; }
             first = layer;
         }
         return first.has_value();
