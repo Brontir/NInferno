@@ -455,11 +455,7 @@ MoeRouterKernel router_kernel(const MoeWeights& w, const Geometry& g, const MoeP
 
 // What one run() of a call does: all of it, or for a call of more than kMoeTileTokens tokens
 // (run_tiled) its routing and staging over every token, then each tile's plan and experts.
-enum class CallPart {
-    Whole,
-    Route,
-    Tile
-};
+enum class CallPart { Whole, Route, Tile };
 
 template <class Arena>
 Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int32_t tokens,
