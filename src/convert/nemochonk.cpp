@@ -398,8 +398,9 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
         model.config().value("model_type", std::string()) != "nemochonk") {
         throw std::runtime_error(std::string(name) + " requires a NemoChonk text model");
     }
-    // nemochonk_q8: every BF16 projection of the layers but the routers in grouped Q8 (half the
-    // trunk's bytes a token); the head, embedding and vectors stay as published.
+    // nemochonk_q8: every BF16 projection of the layers but the routers, and the output head, in
+    // grouped Q8 (half the trunk's bytes a token; the BF16 head alone was 0.95 ms of an RTX
+    // 5090's ~7 ms token at the link's rate); the embedding and vectors stay as published.
     if (name == "nemochonk_q8") {
         std::vector<bool> expert(model.parameters.size(), false);
         for (const auto bank : model.expert_banks) {
@@ -408,7 +409,8 @@ void apply_nemochonk_recipe(std::string_view name, Model& model, Recipe& recipe,
         for (std::size_t i = 0; i < model.parameters.size(); ++i) {
             const auto& p = model.parameters[i];
             if (expert[i] || !p.projection() ||
-                !(p.name.starts_with("text/layers/") || p.name.starts_with("text/mtp/")) ||
+                !(p.name.starts_with("text/layers/") || p.name.starts_with("text/mtp/") ||
+                  p.name == "text/output_head") ||
                 p.name.ends_with("/moe/router")) {
                 continue;
             }
