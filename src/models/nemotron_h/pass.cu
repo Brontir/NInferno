@@ -200,10 +200,6 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
         }
         const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
         if (max_keys > top_k) {
-            if (kv.k_scale.data != nullptr) {
-                throw std::invalid_argument(
-                    "NemoChonk's sparse attention reads BF16 keys and values (--kv-dtype bf16)");
-            }
             selected          = work.alloc(DType::I32, {top_k, t});
             selected_count    = work.alloc(DType::I32, {t});
             auto select_scope = work.scope();

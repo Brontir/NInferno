@@ -6,6 +6,7 @@
 #include "core/device.h"
 #include "ninferno/ops/dsa.h"
 #include "ops/op_tester.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,8 +38,48 @@ std::vector<float> randoms(std::size_t n, std::uint32_t seed, float lo, float hi
     return v;
 }
 
+// The value of one row code (the build's codec: INT8, or E4M3 without NaN codes), unscaled.
+double code_value(std::uint8_t c) {
+    if (ops::kGemma4RowInt8) return static_cast<double>(static_cast<std::int8_t>(c));
+    const int sign = c >> 7, e = (c >> 3) & 15, m = c & 7;
+    const double v = e == 0 ? std::ldexp(m / 8.0, -6) : std::ldexp(1.0 + m / 8.0, e - 7);
+    return sign ? -v : v;
+}
+
+// Random one-byte KV rows of D codes with a scale a row: the codes, the scales and the values
+// they stand for.
+struct CodedRows {
+    std::vector<std::uint8_t> codes;
+    std::vector<float> scales;
+    std::vector<float> values;
+};
+
+CodedRows coded_rows(std::size_t rows, std::uint32_t seed) {
+    std::mt19937 rng(seed);
+    CodedRows out;
+    out.codes.resize(rows * kD);
+    out.scales.resize(rows);
+    out.values.resize(rows * kD);
+    std::uniform_real_distribution<float> scale(0.002F, 0.02F);
+    for (std::size_t r = 0; r < rows; ++r) {
+        out.scales[r] = scale(rng);
+        for (int d = 0; d < kD; ++d) {
+            std::uint8_t c = 0;
+            if (ops::kGemma4RowInt8) {
+                c = static_cast<std::uint8_t>(static_cast<std::int8_t>(int(rng() % 255) - 127));
+            } else {
+                do { c = static_cast<std::uint8_t>(rng() & 0xF7U); } while ((c & 0x7F) == 0x77);
+            }
+            out.codes[r * kD + d]  = c;
+            out.values[r * kD + d] = float(code_value(c) * out.scales[r]);
+        }
+    }
+    return out;
+}
+
 // One case: B rows of `keys` positions each; W query columns a row at the last W positions.
-void run_case(int keys, int width, int top_k, std::uint32_t seed) {
+// coded: the attention reads one-byte row codes (--kv-dtype fp8).
+void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = false) {
     constexpr int kBatch = 2;
     const int t          = width * kBatch;
     const int capacity   = keys;
@@ -136,15 +177,27 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed) {
         check(highest_out <= lowest_in + 1e-5 * std::max(big, 1.0), "top-k", c, 0);
     }
     // Attention over the selected keys.
-    const auto kv_k  = randoms(std::size_t(kD) * capacity * kBatch, seed + 5, -1.0F, 1.0F);
-    const auto kv_v  = randoms(std::size_t(kD) * capacity * kBatch, seed + 6, -1.0F, 1.0F);
-    const auto qa    = randoms(std::size_t(kD) * kHq * t, seed + 7, -1.0F, 1.0F);
-    DeviceBuffer d_k = to_device_bf16(kv_k), d_v = to_device_bf16(kv_v), d_qa = to_device_bf16(qa);
+    const std::size_t kv_rows = std::size_t(capacity) * kBatch;
+    const CodedRows ck        = coded ? coded_rows(kv_rows, seed + 8) : CodedRows{};
+    const CodedRows cv        = coded ? coded_rows(kv_rows, seed + 9) : CodedRows{};
+    const auto kv_k           = coded ? ck.values : randoms(kD * kv_rows, seed + 5, -1.0F, 1.0F);
+    const auto kv_v           = coded ? cv.values : randoms(kD * kv_rows, seed + 6, -1.0F, 1.0F);
+    const auto qa             = randoms(std::size_t(kD) * kHq * t, seed + 7, -1.0F, 1.0F);
+    DeviceBuffer d_k          = coded ? to_device(ck.codes) : to_device_bf16(kv_k);
+    DeviceBuffer d_v          = coded ? to_device(cv.codes) : to_device_bf16(kv_v);
+    DeviceBuffer d_ks         = coded ? to_device_f32(ck.scales) : DeviceBuffer();
+    DeviceBuffer d_vs         = coded ? to_device_f32(cv.scales) : DeviceBuffer();
+    DeviceBuffer d_qa         = to_device_bf16(qa);
     DeviceBuffer d_out(std::size_t(kD) * kHq * t * 2);
     ops::Gemma4KvLayer kv;
-    kv.k    = Tensor(d_k.p, DType::BF16, {kD, capacity, 1, kBatch});
-    kv.v    = Tensor(d_v.p, DType::BF16, {kD, capacity, 1, kBatch});
-    kv.rows = Tensor(d_rows.p, DType::I32, {kBatch});
+    const DType plane = coded ? ops::kGemma4RowDtype : DType::BF16;
+    kv.k              = Tensor(d_k.p, plane, {kD, capacity, 1, kBatch});
+    kv.v              = Tensor(d_v.p, plane, {kD, capacity, 1, kBatch});
+    kv.rows           = Tensor(d_rows.p, DType::I32, {kBatch});
+    if (coded) {
+        kv.k_scale = Tensor(d_ks.p, DType::FP32, {capacity, 1, kBatch});
+        kv.v_scale = Tensor(d_vs.p, DType::FP32, {capacity, 1, kBatch});
+    }
     Tensor out(d_out.p, DType::BF16, {kD, kHq, t});
     const float attn_scale = 0.0625F;
     DeviceArena attn_arena(ops::dsa_sparse_attention_workspace_bytes(t, kHq) + (1 << 20));
@@ -181,8 +234,8 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed) {
             }
         }
     }
-    std::printf("dsa keys %d width %d top_k %d: %s\n", keys, width, top_k,
-                failures == 0 ? "ok" : "FAILED");
+    std::printf("dsa keys %d width %d top_k %d%s: %s\n", keys, width, top_k,
+                coded ? " (one-byte KV rows)" : "", failures == 0 ? "ok" : "FAILED");
 }
 
 } // namespace
@@ -193,6 +246,7 @@ int main() {
     run_case(700, 3, 64, 21U);      // top 64 of 698..700
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
+    run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;

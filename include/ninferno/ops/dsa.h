@@ -74,8 +74,9 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
 
 /**
  * Op: multi-query attention over each column's selected keys. q is dsa's query layout, BF16
- * [D, Hq, T] (dense_qkv_prepare's q_out, D = 256, Hq <= 16); kv is the layer's BF16 KV with one
- * head (Gemma4KvLayer, window 0, the call's keys and values appended first); indices and counts
+ * [D, Hq, T] (dense_qkv_prepare's q_out, D = 256, Hq <= 16); kv is the layer's KV with one head
+ * (Gemma4KvLayer, window 0, BF16 planes or one-byte row codes with their scales, the call's keys
+ * and values appended first); indices and counts
  * are dsa_select's. For column t and head h:
  *
  *   out[:, h, t] = sum_{s in S(t)} softmax_s(scale * q[:, h, t] . K_s) V_s

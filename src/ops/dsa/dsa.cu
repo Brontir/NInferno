@@ -4,6 +4,7 @@
 
 #include "core/device.h"
 #include "ops/common/warp.cuh"
+#include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
 #include <cuda_bf16.h>
@@ -263,16 +264,37 @@ __global__ __launch_bounds__(kSelectThreads) void select_kernel(const std::int32
 
 // ---- attention --------------------------------------------------------------------------------
 
+// Eight values of position p's row (lane's eighth of D) as BF16, from BF16 planes or one-byte row
+// codes times the row's scale (gemma4_attention.h: the build's row codec).
+template <bool Fp8>
+__device__ __forceinline__ uint4 load_row8(const void* plane, const float* scales,
+                                           const Gemma4KvAddress& a, int binding, int p, int lane) {
+    const std::int64_t row = gemma4_kv_plane_offset(a, binding) +
+                             static_cast<std::int64_t>(gemma4_kv_slot(a, binding, p)) * kAttnDim;
+    if constexpr (Fp8) {
+        const uint2 w  = *reinterpret_cast<const uint2*>(static_cast<const std::uint8_t*>(plane) +
+                                                         row + lane * 8);
+        const float sc = scales[row / kAttnDim];
+        const uint2 lo = gemma4_fp8x4_to_bf16(w.x, sc), hi = gemma4_fp8x4_to_bf16(w.y, sc);
+        return make_uint4(lo.x, lo.y, hi.x, hi.y);
+    } else {
+        return *reinterpret_cast<const uint4*>(static_cast<const __nv_bfloat16*>(plane) + row +
+                                               lane * 8);
+    }
+}
+
 // A part of one column a block (grid (splits, T)), every query head: the part's tiles of
-// kAttnTile selected keys, online softmax in FP32. One part: the output; more: each part's max,
-// sum and unnormalised output into `partial` ([T, splits] records of heads x (2 + D) floats),
-// merged by combine_kernel.
+// kAttnTile selected keys (keys and values staged as BF16), online softmax in FP32. One part: the
+// output; more: each part's max, sum and unnormalised output into `partial` ([T, splits] records of
+// heads x (2 + D) floats), merged by combine_kernel.
+template <bool Fp8>
 __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
-    const __nv_bfloat16* q, int heads, int width, Gemma4KvAddress a, const __nv_bfloat16* k,
-    const __nv_bfloat16* v, const std::int32_t* indices, const std::int32_t* counts, int top_k,
-    float scale, __nv_bfloat16* out, float* partial) {
-    __shared__ float sq[kAttnMaxHeads][kAttnDim + 1];
-    __shared__ __nv_bfloat16 sk[kAttnTile][kAttnDim + 8];
+    const __nv_bfloat16* q, int heads, int width, Gemma4KvAddress a, const void* k, const void* v,
+    const float* k_scale, const float* v_scale, const std::int32_t* indices,
+    const std::int32_t* counts, int top_k, float scale, __nv_bfloat16* out, float* partial) {
+    __shared__ __align__(16) __nv_bfloat16 sq[kAttnMaxHeads][kAttnDim + 8];
+    __shared__ __align__(16) __nv_bfloat16 sk[kAttnTile][kAttnDim + 8];
+    __shared__ __align__(16) __nv_bfloat16 sv[kAttnTile][kAttnDim + 8];
     __shared__ float sp[kAttnMaxHeads][kAttnTile];
     __shared__ float sm[kAttnMaxHeads], sl[kAttnMaxHeads], salpha[kAttnMaxHeads];
     const int t = blockIdx.y, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -286,8 +308,7 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     const int binding       = gemma4_kv_binding(a, b);
     const std::int32_t* set = indices + static_cast<std::int64_t>(t) * top_k;
     for (int i = tid; i < heads * kAttnDim; i += kAttnThreads) {
-        sq[i / kAttnDim][i % kAttnDim] =
-            __bfloat162float(q[(static_cast<std::int64_t>(t) * heads) * kAttnDim + i]) * scale;
+        sq[i / kAttnDim][i % kAttnDim] = q[(static_cast<std::int64_t>(t) * heads) * kAttnDim + i];
     }
     if (tid < kAttnMaxHeads) {
         sm[tid] = -INFINITY;
@@ -299,14 +320,16 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     __syncthreads();
     for (int base = begin; base < n; base += kAttnTile) {
         const int tile = min(kAttnTile, n - base);
-        // The tile's keys: a warp a key row at a time (32 lanes x 8 values).
+        // The tile's keys and values: a warp a row at a time (32 lanes x 8 values).
         for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
-            uint4 packed = make_uint4(0, 0, 0, 0);
+            uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
             if (r < tile) {
-                const __nv_bfloat16* row = row_at(k, a, binding, set[base + r], kAttnDim);
-                packed                   = *reinterpret_cast<const uint4*>(row + lane * 8);
+                const int p = set[base + r];
+                kp          = load_row8<Fp8>(k, k_scale, a, binding, p, lane);
+                vp          = load_row8<Fp8>(v, v_scale, a, binding, p, lane);
             }
-            *reinterpret_cast<uint4*>(&sk[r][lane * 8]) = packed;
+            *reinterpret_cast<uint4*>(&sk[r][lane * 8]) = kp;
+            *reinterpret_cast<uint4*>(&sv[r][lane * 8]) = vp;
         }
         __syncthreads();
         // Logits: heads x tile dot products, a warp each (lanes over D).
@@ -314,10 +337,10 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
             const int h = pair / kAttnTile, r = pair % kAttnTile;
             float dot = 0.0F;
             for (int d = lane; d < kAttnDim; d += 32) {
-                dot = fmaf(sq[h][d], __bfloat162float(sk[r][d]), dot);
+                dot = fmaf(__bfloat162float(sq[h][d]), __bfloat162float(sk[r][d]), dot);
             }
             dot = warp_sum(dot);
-            if (lane == 0) sp[h][r] = r < tile ? dot : -INFINITY;
+            if (lane == 0) sp[h][r] = r < tile ? dot * scale : -INFINITY;
         }
         __syncthreads();
         // Online softmax a head at a time (a warp a head).
@@ -341,11 +364,7 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
         // Values: thread tid owns dimension tid of every head.
         float vals[kAttnTile];
 #pragma unroll
-        for (int r = 0; r < kAttnTile; ++r) {
-            vals[r] = r < tile
-                          ? __bfloat162float(row_at(v, a, binding, set[base + r], kAttnDim)[tid])
-                          : 0.0F;
-        }
+        for (int r = 0; r < kAttnTile; ++r) vals[r] = __bfloat162float(sv[r][tid]);
 #pragma unroll
         for (int h = 0; h < kAttnMaxHeads; ++h) {
             if (h < heads) {
@@ -552,18 +571,20 @@ void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t
     }
     if (kv.window != 0) fail(op, "the layer must be a full layer");
     const detail::Gemma4KvBinding binding = detail::gemma4_kv_binding(kv, kAttnDim, 1, op);
-    if (binding.fp8) fail(op, "BF16 KV only");
-    const auto top_k = static_cast<std::int32_t>(indices.numel() / t);
-    const int splits = attention_splits(t);
-    auto scope       = workspace.scope();
-    float* partial   = nullptr;
+    const auto top_k                      = static_cast<std::int32_t>(indices.numel() / t);
+    const int splits                      = attention_splits(t);
+    auto scope                            = workspace.scope();
+    float* partial                        = nullptr;
     if (splits > 1) {
         partial = static_cast<float*>(
             workspace.alloc(DType::FP32, {(2 + kAttnDim) * heads, splits, t}).data);
     }
-    sparse_attention_kernel<<<dim3(splits, t), kAttnThreads, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(q.data), heads, t / batch, binding.address,
-        static_cast<const __nv_bfloat16*>(kv.k.data), static_cast<const __nv_bfloat16*>(kv.v.data),
+    auto* const kernel =
+        binding.fp8 ? sparse_attention_kernel<true> : sparse_attention_kernel<false>;
+    kernel<<<dim3(splits, t), kAttnThreads, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(q.data), heads, t / batch, binding.address, kv.k.data,
+        kv.v.data, binding.fp8 ? static_cast<const float*>(kv.k_scale.data) : nullptr,
+        binding.fp8 ? static_cast<const float*>(kv.v_scale.data) : nullptr,
         static_cast<const std::int32_t*>(indices.data),
         static_cast<const std::int32_t*>(counts.data), top_k, scale,
         static_cast<__nv_bfloat16*>(out.data), partial);
