@@ -264,8 +264,12 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             if (q == 0) plan->dst[s_miss[i]] = s_dst[i];
         } else if (s_miss[i] == -5) {
             dst = src != nullptr ? s_dst[i] + a.at[q] : nullptr;
-        } else if (s_miss[i] == -2 || s_miss[i] == -6) {
+        } else if (s_miss[i] == -2) {
             dst = src != nullptr ? a.zero : nullptr;
+        } else if (s_miss[i] == -6) {
+            // Laid out as a staged expert (a slot, each plane at its offset): the wide calls'
+            // kernels read the slot as a whole.
+            dst = src != nullptr ? a.zero + a.at[q] : nullptr;
         }
         a.out[bank][plane * a.experts + e] = dst;
     }

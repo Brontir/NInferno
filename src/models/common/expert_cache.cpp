@@ -218,16 +218,15 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         CUDA_CHECK(cudaMemset(state_.p, 0, state_.bytes));
     }
     // The zero expert of every staged call, CPU experts or not: the kernel warm-up's misses read it
-    // (ops::set_moe_warm_up, #1618). One expert's widest plane, zero.
-    if (zero_.p == nullptr) {
-        std::size_t widest_plane = 0;
+    // as a staged expert, a whole slot (ops::set_moe_warm_up, #1618); the CPU path one plane of it.
+    {
+        std::size_t widest = zero_.bytes;
         for (const auto& l : layers_) {
-            for (const std::size_t plane : l.plane) {
-                widest_plane = std::max(widest_plane, plane);
-            }
+            widest = std::max(widest, l.slot);
+            for (const std::size_t plane : l.plane) { widest = std::max(widest, plane); }
         }
-        if (widest_plane != 0) {
-            zero_ = DeviceBuffer(widest_plane);
+        if (widest > zero_.bytes) {
+            zero_ = DeviceBuffer(widest);
             CUDA_CHECK(cudaMemset(zero_.p, 0, zero_.bytes));
         }
     }
