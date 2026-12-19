@@ -164,7 +164,6 @@ struct GemmArgs {
     int activation   = 0; // MoeActivation
     float alpha      = 1.0F;
     float limit      = 0.0F;
-    float relu2_clamp = 0.0F;    // Relu2's soft cap (MoeConfig::relu2_clamp)
     float* out_f32   = nullptr; // Router: [T, E]
     void* out_bf16   = nullptr; // GateUp / Down: [slot, ldo]
     int ldo          = 0;
@@ -188,6 +187,10 @@ struct GemmArgs {
     // keep master's parameter offsets and the plain kernels master's code (#1571).
     const std::uint8_t* const* expert_codes = nullptr;
     int table_experts                       = 0;
+    // Relu2's soft cap (MoeConfig::relu2_clamp; the Up stage only, moe_up_activation). After the
+    // relocation fields for the same reason: on sm_120a a field above moved the down stage's
+    // code (#1608).
+    float relu2_clamp = 0.0F;
 };
 
 // The compiled schedule list: (warps_m, warps_k, m_tiles, n_tiles) of the register MMA.
