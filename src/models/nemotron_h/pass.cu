@@ -14,6 +14,8 @@
 #include "ninferno/ops/sampling.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -214,6 +216,42 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
             const float scale = 1.0F / std::sqrt(static_cast<float>(id) * static_cast<float>(ih));
             ops::dsa_select(query.view({id, ih, t}), weights, scale, pos, batch, *index, top_k,
                             max_keys, scratch, selected, selected_count, s);
+            // LAB (#1608 plan): how much G neighbouring columns' sets overlap.
+            static int lab_calls = 0;
+            if (std::getenv("NINFERNO_LAB_DSA_UNION") != nullptr && t >= 64 && lab_calls < 60) {
+                ++lab_calls;
+                CUDA_CHECK(cudaStreamSynchronize(s));
+                std::vector<std::int32_t> idx(static_cast<std::size_t>(top_k) * t), cnt(t);
+                CUDA_CHECK(cudaMemcpy(idx.data(), selected.data, idx.size() * 4,
+                                      cudaMemcpyDeviceToHost));
+                CUDA_CHECK(cudaMemcpy(cnt.data(), selected_count.data, cnt.size() * 4,
+                                      cudaMemcpyDeviceToHost));
+                for (const int g : {4, 8, 16, 32}) {
+                    double unions = 0, groups = 0, full = 0;
+                    std::vector<std::int32_t> all;
+                    for (int c0 = 0; c0 + g <= t; c0 += g) {
+                        bool sparse = true;
+                        all.clear();
+                        for (int c = c0; c < c0 + g; ++c) {
+                            if (cnt[c] < top_k) sparse = false;
+                            all.insert(all.end(), idx.begin() + std::ptrdiff_t(c) * top_k,
+                                       idx.begin() + std::ptrdiff_t(c) * top_k + cnt[c]);
+                        }
+                        if (!sparse) continue;
+                        std::sort(all.begin(), all.end());
+                        unions += double(std::unique(all.begin(), all.end()) - all.begin());
+                        groups += 1;
+                        full += double(g) * top_k;
+                    }
+                    if (groups > 0) {
+                        std::fprintf(stderr,
+                                     "LAB dsa_union call %d t %d max_keys %d G %d groups %.0f "
+                                     "union/(G*top_k) %.3f union/top_k %.2f\n",
+                                     lab_calls, t, max_keys, g, groups, unions / full,
+                                     unions / groups / top_k);
+                    }
+                }
+            }
         }
     }
     // NoPE, no q/k norm: the prepare only lays the queries out and appends the keys and values.
