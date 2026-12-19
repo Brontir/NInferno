@@ -8,6 +8,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
+#include "ops/generic/route_authorities.h"
 #include <cuda_bf16.h>
 #include <algorithm>
 #include <cstddef>
@@ -55,7 +56,8 @@ bool ggml_mmq_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy po
     call.rows      = rows;
     call.epilogue  = Epilogue::Store;
     tune_dense(problem, call, stream);
-    return select_route(problem, weight, tokens, prefill_routes_active()).family == Family::GgmlMmq;
+    return select_gated_pair_route(problem, weight, tokens, prefill_routes_active()).family ==
+           Family::GgmlMmq;
 }
 
 std::size_t ggml_mmq_gated_pair_bytes(std::int32_t k, std::int32_t rows, std::int32_t tokens) {
@@ -91,8 +93,8 @@ bool ggml_mmq_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& 
         }
         const Problem problem{h.weight->qtype, h.policy, rows, k, Epilogue::Store};
         return (rows % ggml_mmq::kRowMultiple) == 0 && mmq_admits(*h.weight, h.policy) &&
-               select_route(problem, *h.weight, tokens, prefill_routes_active()).family ==
-                   Family::GgmlMmq;
+               select_gated_pair_route(problem, *h.weight, tokens, prefill_routes_active())
+                       .family == Family::GgmlMmq;
     };
     if (!takes(gate) || !takes(up)) return false;
     const std::int32_t slice = std::min(tokens, kMmqPrefillSlice);
@@ -141,15 +143,11 @@ bool ggml_mmq_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& 
     return true;
 }
 
-bool ggml_vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
-                          std::int32_t row, std::int32_t rows, cudaStream_t stream) {
+static bool vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
+                            std::int32_t row, std::int32_t rows, cudaStream_t stream, bool pair) {
+    const std::int32_t tokens = x.ne[1];
+    if (tokens < 1 || tokens > kGgmlVecMaxTokens || !vec_admits(weight, policy)) return false;
     const Problem problem{weight.qtype, policy, rows, weight.k, Epilogue::Store};
-    if (!ggml_vec_takes(problem, weight, x.ne[1])) {
-        // The tuner may still put the kernel in for the heuristic's route; time the call first.
-        if (!vec_admits(weight, policy) || x.ne[1] < 1 || x.ne[1] > kGgmlVecMaxTokens) {
-            return false;
-        }
-    }
     Call call;
     call.x         = &x;
     call.weight    = &weight;
@@ -157,7 +155,15 @@ bool ggml_vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy po
     call.rows      = rows;
     call.epilogue  = Epilogue::Store;
     tune_dense(problem, call, stream);
-    return ggml_vec_takes(problem, weight, x.ne[1]);
+    if (!pair) return ggml_vec_takes(problem, weight, tokens);
+    return vec_call(weight, policy, tokens) &&
+           select_gated_pair_route(problem, weight, tokens, prefill_routes_active()).family ==
+               Family::GgmlVec;
+}
+
+bool ggml_vec_takes_tuned(const Tensor& x, const Weight& weight, LinearPolicy policy,
+                          std::int32_t row, std::int32_t rows, cudaStream_t stream) {
+    return vec_takes_tuned(x, weight, policy, row, rows, stream, false);
 }
 
 // FUSION-SITE: vec_gated_pair
@@ -172,9 +178,9 @@ bool ggml_vec_gated_pair(const Tensor& x, const PairHalf& gate, const PairHalf& 
         out.dtype != DType::BF16 || !x.is_contiguous() || !out.is_contiguous()) {
         return false;
     }
-    // Each half's route as a call of it alone gets it: the tuner times the problem first.
+    // The pair runs a dedicated product. Keep its admission independent of isolated overrides.
     const auto takes = [&](const PairHalf& h) {
-        return ggml_vec_takes_tuned(x, *h.weight, h.policy, h.row, rows, stream);
+        return vec_takes_tuned(x, *h.weight, h.policy, h.row, rows, stream, true);
     };
     if (!takes(gate) || !takes(up)) return false;
     if (workspace.used() + ggml_vec_gated_pair_bytes(k, rows, tokens) > workspace.capacity()) {

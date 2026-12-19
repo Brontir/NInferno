@@ -332,7 +332,32 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(scores, dict.fromkeys(result['answers'], digest(b'yes')))
         verify.assert_called_once_with(inv, self.cal)
 
-    def test_arm_rejects_identity_and_resolved_route_drift(self):
+    def test_arm_declines_an_unverified_launch_without_losing_observations(self):
+        self.args.out.mkdir()
+        items = workload()['screen']
+        inv = dict(self.stock, policy='shortlist')
+
+        def batch(_pool, endpoint, group, fixed):
+            rows = [dict(start=1.0, stop=2.0, tokens=fixed or 3, task=digest(i['prompt'].encode()),
+                         ok=True, answer=digest(b'yes'), workload=request_record(i, fixed))
+                    for i in group]
+            return 1, rows
+
+        for name, calls, why in [('fallback', [launch(STOCK)], 'resolved route mismatch'),
+                                 ('mixed', [launch(PICK), launch(STOCK)], 'ambiguous timed decode route')]:
+            with (self.subTest(name=name), patch.object(measure, 'server', self.server),
+                  patch.object(measure, 'batch', side_effect=batch),
+                  patch.object(measure, 'start_record', return_value=(inv, DEVICE)),
+                  patch.object(measure, 'replayed_lines', return_value=calls),
+                  patch.object(measure.prepare, 'verify_loaded')):
+                arm = measure.arm(self.args, name, 'shortlist', items, self.cal,
+                                  self.stock, self.identity)
+                self.assertEqual(arm['routes'], {})
+                self.assertEqual(len(arm['answers']), len(items))
+                note = json.loads((self.args.out/name/'unverified_routes.json').read_bytes())
+                self.assertEqual(note, {'reason': why})
+
+    def test_arm_rejects_identity_drift(self):
         self.args.out.mkdir()
         items = workload()['screen']
         inv = dict(self.stock, policy='shortlist')
@@ -340,9 +365,7 @@ class CollectionTests(unittest.TestCase):
                  ('inputs', dict(inv, inputs_sha256=digest(b'other')), DEVICE, self.cal,
                   'device, decision inputs or policy'),
                  ('artifact', dict(inv, artifact_id='b' * 32), DEVICE, self.cal,
-                  'loaded native artifact changed'),
-                 ('override', inv, DEVICE, dict(self.cal, rows=[dict(key=KEY, winner=STOCK)]),
-                  'resolved route mismatch')]
+                  'loaded native artifact changed')]
         for name, inventory, device, table, error in cases:
             with (self.subTest(name=name), patch.object(measure, 'server', self.server),
                   patch.object(measure, 'batch', return_value=(1, [dict(

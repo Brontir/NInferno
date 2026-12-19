@@ -24,6 +24,10 @@ import qualify
 from qualify import require
 
 
+class UnverifiedRoutes(ValueError):
+    """The timed arm cannot establish that the isolated picks ran."""
+
+
 class Endpoint(NamedTuple):
     port: int
     model_id: str
@@ -240,7 +244,8 @@ def routes_seen(lines, cal, inventory=None):
         key = fmt, act, ep, int(n), int(k), width
         if key in expected:
             seen[key].add(route)
-    require(all(len(routes) == 1 for routes in seen.values()), 'ambiguous timed decode route')
+    if any(len(routes) != 1 for routes in seen.values()):
+        raise UnverifiedRoutes('ambiguous timed decode route')
     return {hashlib.sha256(prepare.encode(key)).hexdigest(): next(iter(routes))
             for key, routes in seen.items()}
 
@@ -310,12 +315,18 @@ def arm(args, name, policy, items, cal, stock, identity):
     else:
         require(inv['routes'] == stock['routes'], 'Evidence changed across arms')
     (folder/'windows.json').write_bytes(prepare.encode(windows))
-    observed = routes_seen(replayed_lines(folder, windows), cal, inv['routes'])
-    if policy == 'shortlist':
-        for row in cal['rows']:
-            key = hashlib.sha256(prepare.encode(row['key'])).hexdigest()
-            if key in observed:
-                require(observed[key] == row['winner'], 'resolved route mismatch')
+    try:
+        observed = routes_seen(replayed_lines(folder, windows), cal, inv['routes'])
+        if policy == 'shortlist':
+            for row in cal['rows']:
+                key = hashlib.sha256(prepare.encode(row['key'])).hexdigest()
+                if key in observed and observed[key] != row['winner']:
+                    raise UnverifiedRoutes('resolved route mismatch')
+    except UnverifiedRoutes as error:
+        # A legal fallback can occur after startup, e.g. with a smaller arena during
+        # capture. Disqualify the whole arm even if another key still shows a win.
+        observed = {}
+        (folder/'unverified_routes.json').write_bytes(prepare.encode({'reason': str(error)}))
     (folder/'answers.json').write_bytes(prepare.encode(actual))
     return dict(policy=policy, identity=identity, tokens=tokens, seconds=seconds, answers=answers,
                  routes=observed, workload=workload,

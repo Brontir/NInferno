@@ -78,7 +78,10 @@ The `audit.json` file describes the calibrated table in `selected/`. Timing wind
 only the fixed-length batches. The collector matches distinct captured routes against
 successful graph launches in those windows using the Linux monotonic clock. It drops
 ambiguous startup keys, eager-only calls, and captures that were never replayed in a
-timing window. If route changes cannot be established, the decision remains Evidence.
+timing window. If a timed key ran more than one route or a measured winner fell back
+after startup, the collector writes the reason to that arm's `unverified_routes.json` and
+discards its entire route comparison. That pair cannot qualify. Missing route changes
+also retain Evidence. Invalid input identities and request counts still abort the run.
 Logs can contain prompt content, paths and hardware identifiers. Store them privately.
 
 The collector writes `decision.json` and leaves the original route tree unchanged. It does
@@ -189,6 +192,9 @@ traces, and repeat the check when the deployment or workload changes.
   On SM80 only measured tables are enabled by this change. A native ranking
   is not required for full measurement. Use `--adaptive` or `--race` to
   visit all admitted schedules on an unranked board.
+* Fused GGML gate/up products use their existing admission policy. Measurements of the
+  individual Store projections do not score or control the pair. Startup inventory alone
+  cannot establish whether a separate Store call actually ran.
 * The table is a configuration for a board and projection shapes. It has no identity for
   the particular physical GPU, clock limits, model, driver or binary. Keep it with the
   audited build and repeat calibration if the deployment changes. Reverting to

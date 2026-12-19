@@ -228,6 +228,16 @@ void launch_guard(const Table& table, const DeviceClass& d) {
     table.load(document(d, R"(["q4k","a8","store",2048,4096,4,"ggml_vec"])"));
     check(ask(Shortlist, ordinary).evidence.source == "shortlist",
           "ample arena did not keep the measured vector route");
+    const auto fusion = [&](RoutePolicy policy) {
+        const ops::ScopedRoutePolicy scoped(policy);
+        const auto route = g::select_gated_pair_route(problem, weight, 4, false);
+        check(ops::route_policy() == policy, "fusion selection changed the active policy");
+        return route;
+    };
+    const auto paired = fusion(Evidence);
+    check(paired == ask(Evidence, ordinary).route && fusion(Shortlist) == paired &&
+              fusion(Relative) == paired && fusion(Legacy) == ask(Legacy, ordinary).route,
+          "isolated vector measurement changed gated pair admission");
     auto actual = ordinary;
     actual.workspace_free.reset();
     check_evidence(actual);
@@ -237,6 +247,7 @@ void launch_guard(const Table& table, const DeviceClass& d) {
     table.load(document(d, R"(["q4k","a8","store",2048,4096,4,"rmma.m1.n1.w1x4"])"));
     check(ask(Shortlist, ordinary).evidence.source == "shortlist",
           "aligned activation did not keep the measured register MMA");
+    check(fusion(Shortlist) == paired, "isolated register MMA changed gated pair admission");
     actual             = ordinary;
     actual.x_aligned16 = false;
     actual.x_aligned8  = false;

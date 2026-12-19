@@ -721,6 +721,15 @@ RouteAnswer select_answer(const Problem& problem, const Weight& weight, std::int
     return select_for_ask(resolve_ask(tokens, prefill), problem, weight);
 }
 
+Route select_gated_pair_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
+                              bool prefill) {
+    auto ask = resolve_ask(tokens, prefill);
+    if (ask.policy == RoutePolicy::Relative || ask.policy == RoutePolicy::Shortlist) {
+        ask.policy = RoutePolicy::Evidence;
+    }
+    return select_for_ask(ask, problem, weight).route;
+}
+
 static CallLayout ordinary_layout(const Problem& problem, std::int32_t tokens,
                                   std::optional<std::size_t> workspace_free) {
     return {.ldx            = problem.k,

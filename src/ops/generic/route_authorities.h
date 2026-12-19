@@ -258,6 +258,9 @@ struct NamedAuthority {
 // select_route, auto_route and heuristic_route with the evidence of the answer.
 [[nodiscard]] RouteAnswer select_answer(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens, bool prefill);
+// Gate/up pairs have their own kernels. Isolated Store timings cannot decide their fusion.
+[[nodiscard]] Route select_gated_pair_route(const Problem& problem, const Weight& weight,
+                                            std::int32_t tokens, bool prefill);
 // Decline an opt-in pick if the actual call would run a different route or preparation.
 // The workspace-only adapter describes an aligned, contiguous, single-segment call.
 [[nodiscard]] RouteAnswer select_launch_answer(const Problem& problem, const Weight& weight,
