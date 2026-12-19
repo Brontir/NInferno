@@ -119,16 +119,27 @@ std::string published_source(const std::string& origin, const Json& published) {
            (revision.empty() ? std::string() : ", revision " + revision) + ")";
 }
 
-// The registry entry of the model an artifact is, found by what it is (Registry::nearest: its
-// engine, vocabulary and geometry) and only at the entry's own shape: a requantization or an
-// undeclared fine-tune of the entry's model, every drafter of which applies. The artifact's
-// component names into `components`. nullptr: nothing to read, or no entry of its shape.
+// The registry entry of the model an artifact is: the one that lists the hub repository it was
+// converted from (`repo`, sets *by_repo), as a conversion plans its drafters (plan_drafters: repo,
+// then shape), else by what it is (Registry::nearest: its engine, vocabulary and geometry) and only
+// at the entry's own shape: a requantization or an undeclared fine-tune of the entry's model, every
+// drafter of which applies. Two entries of one shape (Muse Glimmer 1.0 and 1.5, #1617) are told
+// apart only by the repository. The artifact's component names into `components`. nullptr:
+// nothing to read, or no entry of its repository or shape.
 const ModelEntry* entry_by_shape(const std::filesystem::path& artifact,
-                                 std::set<std::string>& components) {
+                                 std::set<std::string>& components, std::string_view repo,
+                                 bool& by_repo) {
+    by_repo = false;
     try {
         const artifact::Reader reader(artifact);
         for (const auto& [name, component] : reader.directory().components) {
             components.insert(name);
+        }
+        if (!repo.empty()) {
+            if (const auto* listed = Registry::builtin().by_repo(repo)) {
+                by_repo = true;
+                return listed;
+            }
         }
         const auto found = reader.directory().components.find("text");
         if (found == reader.directory().components.end() || !found->second.config.is_object()) {
@@ -839,7 +850,8 @@ void resolve_manifest_profile(const SpeculationManifest& manifest,
 // first, as resolve_manifest_profile takes it.
 void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>& components,
                            const GpuKey& gpu, ResolvedSpeculation& out, std::string_view quant = {},
-                           const Json* chosen = nullptr, std::string_view repo = {}) {
+                           const Json* chosen = nullptr, std::string_view repo = {},
+                           std::string_view how = "by the artifact's shape") {
     const std::string gpu_class = gpu.chain.empty() ? std::string("*") : gpu.chain.front();
     // A GGUF converted with its MTP layers or DFlash drafter built in, never attached: the
     // entry's profile rather than the built-in drafter's untuned default.
@@ -899,7 +911,7 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
     }
     if (published == nullptr) {
         if (measured == nullptr) {
-            out.notes.push_back("registry " + entry.id + " (by the artifact's shape) has no " +
+            out.notes.push_back("registry " + entry.id + " (" + std::string(how) + ") has no " +
                                 "profile for " + gpu_class +
                                 " along its similarity chain over the built-in drafters");
         }
@@ -920,7 +932,7 @@ void resolve_entry_profile(const ModelEntry& entry, const std::set<std::string>&
                                 "' is neither attached nor built into the artifact");
         }
     }
-    out.source  = published_source("registry " + entry.id + " by the artifact's shape", *published);
+    out.source  = published_source("registry " + entry.id + " " + std::string(how), *published);
     out.sha256  = Registry::builtin().source_sha256();
     out.profile = std::move(p);
     attach_class_load(entry.profiles, gpu, served, out, quant, chosen);
@@ -975,6 +987,7 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
     // entry of the artifact's shape usually does): otherwise the start is unchanged by it.
     bool missing                  = false;
     const ModelEntry* shape_entry = nullptr; // the registry entry of the artifact's shape, if any
+    bool entry_by_repo            = false;   // ... found by the repository it was converted from
     {
         std::string why;
         manifest = read_manifest(manifest_path(artifact), &why);
@@ -1070,15 +1083,17 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
                                 hub_repo_of_artifact(artifact), out);
         }
     } else if (std::set<std::string> components;
-               const auto* entry = entry_by_shape(artifact, components)) {
+               const auto* entry = entry_by_shape(artifact, components,
+                                                  hub_repo_of_artifact(artifact), entry_by_repo)) {
         shape_entry = entry;
         if (resolve_entry_pair(*entry, components, artifact, gpu, out, gave_way_to)) {
             const std::string hub = hub_repo_of_artifact(artifact);
             attach_class_load(entry->profiles, gpu, served_repo(hub, nullptr), out, quant);
             return out;
         }
-        resolve_entry_profile(*entry, components, gpu, out, quant, gave_way_to,
-                              hub_repo_of_artifact(artifact));
+        resolve_entry_profile(
+            *entry, components, gpu, out, quant, gave_way_to, hub_repo_of_artifact(artifact),
+            entry_by_repo ? "by the artifact's repository" : "by the artifact's shape");
     }
     if (!out.found() && missing) {
         const std::string name = manifest_path(artifact).filename().string();

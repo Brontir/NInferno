@@ -1142,6 +1142,19 @@ int test_registry_and_corpus() {
     failures += check(version(R"({"schema": 1, "models": []})") == 0 &&
                           version(R"({"schema": 1, "version": 7, "models": []})") == 7,
                       "a registry without a version reads as 0");
+    // Muse Glimmer 1.5 (#1617): the 1.0 shape and vocabulary, its own entry by repository, and
+    // a DFlash2 drafter the dense family does not run yet (a start serves plain, not 1.0's DFlash:
+    // 0 of 112 drafts accepted on 1.5).
+    {
+        const auto* glimmer15 = registry.by_repo("meta-models/Muse-Glimmer-1.5-30B-GGUF");
+        failures +=
+            check(glimmer15 != nullptr && glimmer15->id == "muse-glimmer-1.5-30b" &&
+                      registry.by_repo("unsloth/Muse-Glimmer-1.5-30B-GGUF") == glimmer15 &&
+                      registry.by_repo("unsloth/Muse-Glimmer-30B-GGUF") != glimmer15 &&
+                      glimmer15->drafters.size() == 1 && glimmer15->drafters[0].kind == "dflash2" &&
+                      !registry.supported("dflash2", "dense"),
+                  "Muse Glimmer 1.5 has its own entry, with a DFlash2 drafter");
+    }
     // Muse Glimmer: the dense engine's DFlash, its drafter published only as a GGUF file.
     if (const auto* muse = registry.by_repo("unsloth/Muse-Glimmer-30B-GGUF")) {
         failures += check(muse->engine == "dense" && registry.supported("dflash", "dense") &&
