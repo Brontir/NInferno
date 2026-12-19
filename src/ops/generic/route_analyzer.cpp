@@ -494,10 +494,19 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
         // cover another's latency here, a lower bound on the exposure (per-wait clamp: #1310).
         const double tau = chain + std::max(0.0, wl.waits * c.latency_ns(x) - gap) +
                            nc * bcta / bus / static_cast<double>(B) / trips;
+        // LAB (#1537): NINFERNO_LAB_RMMA_PIPE=1 bounds the trip by the tensor pipe too (a
+        // partition retires one MMA every c.hmma clocks: isa_facts); =2 also takes every
+        // instruction's issue, as `issue` does, whether or not the caller asked for it.
+        static const int lab_pipe = [] {
+            const char* v = std::getenv("NINFERNO_LAB_RMMA_PIPE");
+            return v != nullptr ? std::atoi(v) : 0;
+        }();
+        const double pipe_mma =
+            lab_pipe >= 1 && !emulated ? cps * warps * mma * c.hmma / kPartitions / clk : 0.0;
         const double issued =
             std::max({red * cps * warps * iint / kPartitions / clk,
-                      issue ? cps * warps * tot / kPartitions / clk : 0.0,
-                      emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0});
+                      issue || lab_pipe >= 2 ? cps * warps * tot / kPartitions / clk : 0.0,
+                      emu > 0 ? cm * warps * (tot + emu) / kPartitions / clk : 0.0, pipe_mma});
         const double sm_rate = cps * warps * b / c.p_sm;
         return std::max({tau, issued, sm_rate});
     };
