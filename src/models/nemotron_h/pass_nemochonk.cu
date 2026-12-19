@@ -803,19 +803,27 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
         wide_step(streams, nullptr, nullptr, c.wide.max_forget, r, nullptr, c.rms_norm_eps, s);
         side->pfork.record(s);
         side->pfork.wait(ps);
-        {
+        // LAB (#1608): NINFERNO_LAB_PREFETCH_STAGE stops the prediction after its read (1), its
+        // router GEMV (2) or its top-k (3); unset: all of it.
+        static const int stage = [] {
+            const char* v = std::getenv("NINFERNO_LAB_PREFETCH_STAGE");
+            return v != nullptr ? std::atoi(v) : 4;
+        }();
+        if (stage >= 2) {
             auto ls = pf_work->scope();
             ops::linear(pf_in[b], sj.gate.weight, pf_logits, sj.gate.policy, *pf_work, ps);
         }
         side->pgate[b].record(ps);
         ++issued;
-        route_topk(pf_logits, sj.moe.selection_bias, prefetch_k, pf_ids, ps);
+        if (stage >= 3) route_topk(pf_logits, sj.moe.selection_bias, prefetch_k, pf_ids, ps);
         // LAB (#1608): NINFERNO_LAB_PREFETCH_ADMIT=0 predicts but admits nothing.
         static const bool admit = [] {
             const char* v = std::getenv("NINFERNO_LAB_PREFETCH_ADMIT");
             return v == nullptr || v[0] != '0';
         }();
-        if (admit) { ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * prefetch_k, 0, ps); }
+        if (admit && stage >= 4) {
+            ops::moe_prefetch(sj.moe, c.moe.op, pf_ids, t * prefetch_k, 0, ps);
+        }
         side->pjoin.record(ps);
         prefetched = j;
     };
