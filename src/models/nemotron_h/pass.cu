@@ -222,8 +222,8 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
                 ++lab_calls;
                 CUDA_CHECK(cudaStreamSynchronize(s));
                 std::vector<std::int32_t> idx(static_cast<std::size_t>(top_k) * t), cnt(t);
-                CUDA_CHECK(cudaMemcpy(idx.data(), selected.data, idx.size() * 4,
-                                      cudaMemcpyDeviceToHost));
+                CUDA_CHECK(
+                    cudaMemcpy(idx.data(), selected.data, idx.size() * 4, cudaMemcpyDeviceToHost));
                 CUDA_CHECK(cudaMemcpy(cnt.data(), selected_count.data, cnt.size() * 4,
                                       cudaMemcpyDeviceToHost));
                 for (const int g : {4, 8, 16, 32}) {
