@@ -1,0 +1,442 @@
+// ninferno::ops - DeepSeek sparse attention as Mistral 5 runs it (ninferno/ops/dsa.h, #1608): the
+// indexer's keys, each query column's top-k key set, multi-query attention over that set.
+#include "ninferno/ops/dsa.h"
+
+#include "core/device.h"
+#include "ops/common/warp.cuh"
+#include "ops/softmax_attention/gemma4/kv_address.h"
+
+#include <cuda_bf16.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+
+namespace ninferno::ops {
+namespace detail::dsa {
+namespace {
+
+constexpr int kDim            = kDsaIndexDim;
+constexpr int kSelectThreads  = 1024;
+constexpr int kAttnDim        = 256;
+constexpr int kAttnThreads    = 256;
+constexpr int kAttnMaxHeads   = 16; // static shared memory: 16 heads x 256 FP32 queries
+constexpr int kAttnTile       = 32; // keys a tile
+constexpr std::size_t kBudget = std::size_t{128} << 20; // the scores a tile of columns holds
+
+[[noreturn]] void fail(const char* op, const std::string& what) {
+    throw std::invalid_argument(std::string(op) + ": " + what);
+}
+
+// The index cache as a one-head KV layer (kv_address.h computes every row address).
+Gemma4KvLayer as_layer(const DsaIndexCache& c) {
+    Gemma4KvLayer l;
+    l.k            = c.keys;
+    l.v            = c.keys;
+    l.block_tables = c.block_tables;
+    l.rows         = c.rows;
+    l.stored       = c.stored;
+    return l;
+}
+
+__device__ __forceinline__ const __nv_bfloat16*
+row_at(const __nv_bfloat16* base, const Gemma4KvAddress& a, int binding, int p, int dim) {
+    return base + gemma4_kv_plane_offset(a, binding) +
+           static_cast<std::int64_t>(gemma4_kv_slot(a, binding, p)) * dim;
+}
+
+// ---- keys -------------------------------------------------------------------------------------
+
+__global__ __launch_bounds__(kDim) void index_keys_kernel(const __nv_bfloat16* k_raw,
+                                                          const __nv_bfloat16* weight,
+                                                          const __nv_bfloat16* bias, float eps,
+                                                          const std::int32_t* positions, int width,
+                                                          Gemma4KvAddress a, __nv_bfloat16* keys) {
+    __shared__ float scratch[kDim / 32];
+    const int t = blockIdx.x, d = threadIdx.x;
+    const int b = t / width, j = t % width;
+    if (!gemma4_kv_stores(a, b, j)) return;
+    const float x    = __bfloat162float(k_raw[static_cast<std::int64_t>(t) * kDim + d]);
+    const auto total = [&](float v) {
+        v = warp_sum(v);
+        __syncthreads();
+        if ((d & 31) == 0) scratch[d >> 5] = v;
+        __syncthreads();
+        return scratch[0] + scratch[1] + scratch[2] + scratch[3];
+    };
+    const float mean = total(x) / kDim;
+    const float diff = x - mean;
+    const float var  = total(diff * diff) / kDim;
+    const float y =
+        diff * rsqrtf(var + eps) * __bfloat162float(weight[d]) + __bfloat162float(bias[d]);
+    const int binding  = gemma4_kv_binding(a, b);
+    __nv_bfloat16* row = keys + gemma4_kv_plane_offset(a, binding) +
+                         static_cast<std::int64_t>(gemma4_kv_slot(a, binding, positions[t])) * kDim;
+    row[d] = __float2bfloat16(y);
+}
+
+// ---- selection --------------------------------------------------------------------------------
+
+// A float's order as an unsigned key: larger floats, larger keys.
+__device__ __forceinline__ std::uint32_t order_key(float f) {
+    const std::uint32_t u = __float_as_uint(f);
+    return (u & 0x80000000U) != 0 ? ~u : (u | 0x80000000U);
+}
+
+// Exclusive scan of one value a thread over the block (kSelectThreads); returns the thread's
+// prefix and writes the block's total to *total.
+__device__ __forceinline__ int block_exclusive_scan(int v, int* warp_sums, int* total) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    int x = v;
+#pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        const int y = __shfl_up_sync(0xFFFFFFFFU, x, o);
+        if (lane >= o) x += y;
+    }
+    __syncthreads();
+    if (lane == 31) warp_sums[warp] = x;
+    __syncthreads();
+    if (warp == 0) {
+        int w = lane < kSelectThreads / 32 ? warp_sums[lane] : 0;
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int y = __shfl_up_sync(0xFFFFFFFFU, w, o);
+            if (lane >= o) w += y;
+        }
+        warp_sums[lane] = w; // inclusive
+    }
+    __syncthreads();
+    const int before = warp == 0 ? 0 : warp_sums[warp - 1];
+    *total           = warp_sums[kSelectThreads / 32 - 1];
+    return before + x - v;
+}
+
+// One column a block: its scores into its scratch row, the exact top_k by an 8-bit radix select
+// over the order keys (most significant byte first), then the set in increasing key position.
+__global__ __launch_bounds__(kSelectThreads) void select_kernel(
+    const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int heads,
+    const std::int32_t* positions, int width, int column0, Gemma4KvAddress a,
+    const __nv_bfloat16* keys, int top_k, float* scores, int score_stride, std::int32_t* indices,
+    std::int32_t* counts) {
+    __shared__ float sq[kDsaMaxIndexHeads][kDim];
+    __shared__ float sw[kDsaMaxIndexHeads];
+    __shared__ int hist[256];
+    __shared__ int warp_sums[32];
+    __shared__ std::uint32_t s_prefix;
+    __shared__ int s_need;
+    const int t       = column0 + blockIdx.x;
+    const int tid     = threadIdx.x;
+    const int b       = t / width;
+    const int n       = positions[t] + 1;
+    std::int32_t* out = indices + static_cast<std::int64_t>(t) * top_k;
+    if (n <= top_k) {
+        for (int i = tid; i < top_k; i += kSelectThreads) out[i] = i < n ? i : -1;
+        if (tid == 0) counts[t] = n;
+        return;
+    }
+    for (int i = tid; i < heads * kDim; i += kSelectThreads) {
+        sq[i / kDim][i % kDim] =
+            __bfloat162float(q[(static_cast<std::int64_t>(t) * heads) * kDim + i]);
+    }
+    if (tid < heads) {
+        sw[tid] = weight_scale *
+                  __bfloat162float(head_weights[static_cast<std::int64_t>(t) * heads + tid]);
+    }
+    __syncthreads();
+    const int binding = gemma4_kv_binding(a, b);
+    float* row_scores = scores + static_cast<std::int64_t>(blockIdx.x) * score_stride;
+    for (int s = tid; s < n; s += kSelectThreads) {
+        const __nv_bfloat16* key = row_at(keys, a, binding, s, kDim);
+        float dot[kDsaMaxIndexHeads];
+#pragma unroll
+        for (int h = 0; h < kDsaMaxIndexHeads; ++h) dot[h] = 0.0F;
+        for (int d = 0; d < kDim; d += 8) {
+            const uint4 packed         = *reinterpret_cast<const uint4*>(key + d);
+            const __nv_bfloat162* pair = reinterpret_cast<const __nv_bfloat162*>(&packed);
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                const float2 kv = __bfloat1622float2(pair[e]);
+#pragma unroll
+                for (int h = 0; h < kDsaMaxIndexHeads; ++h) {
+                    if (h < heads) {
+                        dot[h] = fmaf(sq[h][d + 2 * e], kv.x, dot[h]);
+                        dot[h] = fmaf(sq[h][d + 2 * e + 1], kv.y, dot[h]);
+                    }
+                }
+            }
+        }
+        float score = 0.0F;
+#pragma unroll
+        for (int h = 0; h < kDsaMaxIndexHeads; ++h) {
+            if (h < heads) score = fmaf(sw[h], fmaxf(dot[h], 0.0F), score);
+        }
+        row_scores[s] = score;
+    }
+    // Radix select: the key of the top_k-th largest score, and how many keys equal to it to take.
+    if (tid == 0) {
+        s_prefix = 0;
+        s_need   = top_k;
+    }
+    std::uint32_t mask = 0;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        if (tid < 256) hist[tid] = 0;
+        __syncthreads();
+        const std::uint32_t prefix = s_prefix;
+        for (int s = tid; s < n; s += kSelectThreads) {
+            const std::uint32_t k = order_key(row_scores[s]);
+            if ((k & mask) == prefix) atomicAdd(&hist[(k >> shift) & 255U], 1);
+        }
+        __syncthreads();
+        if (tid == 0) {
+            int need = s_need, bin = 255;
+            for (; bin > 0; --bin) {
+                if (hist[bin] >= need) break;
+                need -= hist[bin];
+            }
+            s_need   = need;
+            s_prefix = prefix | (static_cast<std::uint32_t>(bin) << shift);
+        }
+        mask |= 255U << shift;
+        __syncthreads();
+    }
+    const std::uint32_t threshold = s_prefix;
+    const int ties                = s_need; // keys equal to the threshold to take, lowest first
+    // The set in increasing position: every key above the threshold, and the first `ties` equal.
+    int written = 0, ties_seen = 0;
+    for (int base = 0; base < n; base += kSelectThreads) {
+        const int s           = base + tid;
+        const std::uint32_t k = s < n ? order_key(row_scores[s]) : 0U;
+        const bool above      = s < n && k > threshold;
+        const bool equal      = s < n && k == threshold;
+        int equal_total       = 0;
+        const int tie_rank    = block_exclusive_scan(equal ? 1 : 0, warp_sums, &equal_total);
+        const bool take       = above || (equal && ties_seen + tie_rank < ties);
+        int taken_total       = 0;
+        const int slot        = block_exclusive_scan(take ? 1 : 0, warp_sums, &taken_total);
+        if (take) out[written + slot] = s;
+        written += taken_total;
+        ties_seen += equal_total;
+    }
+    for (int i = written + tid; i < top_k; i += kSelectThreads) out[i] = -1;
+    if (tid == 0) counts[t] = written;
+}
+
+// ---- attention --------------------------------------------------------------------------------
+
+// One column a block, every query head: tiles of kAttnTile selected keys, online softmax in FP32.
+__global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
+    const __nv_bfloat16* q, int heads, int width, Gemma4KvAddress a, const __nv_bfloat16* k,
+    const __nv_bfloat16* v, const std::int32_t* indices, const std::int32_t* counts, int top_k,
+    float scale, __nv_bfloat16* out) {
+    __shared__ float sq[kAttnMaxHeads][kAttnDim + 1];
+    __shared__ __nv_bfloat16 sk[kAttnTile][kAttnDim + 8];
+    __shared__ float sp[kAttnMaxHeads][kAttnTile];
+    __shared__ float sm[kAttnMaxHeads], sl[kAttnMaxHeads], salpha[kAttnMaxHeads];
+    const int t = blockIdx.x, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int b             = t / width;
+    const int n             = counts[t];
+    const int binding       = gemma4_kv_binding(a, b);
+    const std::int32_t* set = indices + static_cast<std::int64_t>(t) * top_k;
+    for (int i = tid; i < heads * kAttnDim; i += kAttnThreads) {
+        sq[i / kAttnDim][i % kAttnDim] =
+            __bfloat162float(q[(static_cast<std::int64_t>(t) * heads) * kAttnDim + i]) * scale;
+    }
+    if (tid < kAttnMaxHeads) {
+        sm[tid] = -INFINITY;
+        sl[tid] = 0.0F;
+    }
+    float acc[kAttnMaxHeads];
+#pragma unroll
+    for (int h = 0; h < kAttnMaxHeads; ++h) acc[h] = 0.0F;
+    __syncthreads();
+    for (int base = 0; base < n; base += kAttnTile) {
+        const int tile = min(kAttnTile, n - base);
+        // The tile's keys: a warp a key row at a time (32 lanes x 8 values).
+        for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
+            uint4 packed = make_uint4(0, 0, 0, 0);
+            if (r < tile) {
+                const __nv_bfloat16* row = row_at(k, a, binding, set[base + r], kAttnDim);
+                packed                   = *reinterpret_cast<const uint4*>(row + lane * 8);
+            }
+            *reinterpret_cast<uint4*>(&sk[r][lane * 8]) = packed;
+        }
+        __syncthreads();
+        // Logits: heads x tile dot products, a warp each (lanes over D).
+        for (int pair = warp; pair < heads * kAttnTile; pair += kAttnThreads / 32) {
+            const int h = pair / kAttnTile, r = pair % kAttnTile;
+            float dot = 0.0F;
+            for (int d = lane; d < kAttnDim; d += 32) {
+                dot = fmaf(sq[h][d], __bfloat162float(sk[r][d]), dot);
+            }
+            dot = warp_sum(dot);
+            if (lane == 0) sp[h][r] = r < tile ? dot : -INFINITY;
+        }
+        __syncthreads();
+        // Online softmax a head at a time (a warp a head).
+        for (int h = warp; h < heads; h += kAttnThreads / 32) {
+            float x  = lane < kAttnTile ? sp[h][lane] : -INFINITY;
+            float mx = x;
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xFFFFFFFFU, mx, o));
+            const float m_new = fmaxf(sm[h], mx);
+            const float p     = lane < tile ? __expf(x - m_new) : 0.0F;
+            const float sum   = warp_sum(p);
+            if (lane < kAttnTile) sp[h][lane] = p;
+            if (lane == 0) {
+                const float alpha = __expf(sm[h] - m_new);
+                salpha[h]         = alpha;
+                sl[h]             = sl[h] * alpha + sum;
+                sm[h]             = m_new;
+            }
+        }
+        __syncthreads();
+        // Values: thread tid owns dimension tid of every head.
+        float vals[kAttnTile];
+#pragma unroll
+        for (int r = 0; r < kAttnTile; ++r) {
+            vals[r] = r < tile
+                          ? __bfloat162float(row_at(v, a, binding, set[base + r], kAttnDim)[tid])
+                          : 0.0F;
+        }
+#pragma unroll
+        for (int h = 0; h < kAttnMaxHeads; ++h) {
+            if (h < heads) {
+                float x = acc[h] * salpha[h];
+#pragma unroll
+                for (int r = 0; r < kAttnTile; ++r) x = fmaf(sp[h][r], vals[r], x);
+                acc[h] = x;
+            }
+        }
+        __syncthreads();
+    }
+#pragma unroll
+    for (int h = 0; h < kAttnMaxHeads; ++h) {
+        if (h < heads) {
+            const float y = n > 0 ? acc[h] / sl[h] : 0.0F;
+            out[(static_cast<std::int64_t>(t) * heads + h) * kAttnDim + tid] = __float2bfloat16(y);
+        }
+    }
+}
+
+std::int32_t columns_per_tile(std::int32_t max_keys, std::int32_t tokens) {
+    const std::size_t per = static_cast<std::size_t>(std::max(max_keys, 1)) * sizeof(float);
+    return static_cast<std::int32_t>(
+        std::clamp<std::size_t>(kBudget / per, 1, static_cast<std::size_t>(std::max(tokens, 1))));
+}
+
+void require_bf16(const Tensor& x, const char* op, const char* name) {
+    if (x.dtype != DType::BF16 || !x.is_contiguous()) {
+        fail(op, std::string(name) + " must be contiguous BF16");
+    }
+}
+
+} // namespace
+} // namespace detail::dsa
+
+void dsa_index_keys(const Tensor& k_raw, const Tensor& norm_weight, const Tensor& norm_bias,
+                    float eps, const Tensor& positions, std::int32_t batch,
+                    const DsaIndexCache& cache, cudaStream_t stream) {
+    using namespace detail::dsa;
+    constexpr const char* op = "dsa_index_keys";
+    require_bf16(k_raw, op, "k_raw");
+    require_bf16(norm_weight, op, "norm_weight");
+    require_bf16(norm_bias, op, "norm_bias");
+    const auto t = static_cast<std::int32_t>(k_raw.ne[1]);
+    if (k_raw.ne[0] != kDim || norm_weight.numel() != kDim || norm_bias.numel() != kDim) {
+        fail(op, "keys, weight and bias must be 128 wide");
+    }
+    if (batch < 1 || t % batch != 0 || positions.dtype != DType::I32 || positions.numel() != t) {
+        fail(op, "positions must be I32 [T] with T a multiple of the batch");
+    }
+    if (t == 0) return;
+    const detail::Gemma4KvBinding binding = detail::gemma4_kv_binding(as_layer(cache), kDim, 1, op);
+    if (binding.fp8) fail(op, "the index cache is BF16");
+    index_keys_kernel<<<t, kDim, 0, stream>>>(static_cast<const __nv_bfloat16*>(k_raw.data),
+                                              static_cast<const __nv_bfloat16*>(norm_weight.data),
+                                              static_cast<const __nv_bfloat16*>(norm_bias.data),
+                                              eps, static_cast<const std::int32_t*>(positions.data),
+                                              t / batch, binding.address,
+                                              static_cast<__nv_bfloat16*>(cache.keys.data));
+    CUDA_CHECK(cudaGetLastError());
+}
+
+std::size_t dsa_select_workspace_bytes(std::int32_t max_keys, std::int32_t tokens) {
+    using namespace detail::dsa;
+    return static_cast<std::size_t>(columns_per_tile(max_keys, tokens)) *
+               static_cast<std::size_t>(std::max(max_keys, 1)) * sizeof(float) +
+           256;
+}
+
+void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
+                const Tensor& positions, std::int32_t batch, const DsaIndexCache& cache,
+                std::int32_t top_k, std::int32_t max_keys, WorkspaceArena& workspace,
+                Tensor& indices, Tensor& counts, cudaStream_t stream) {
+    using namespace detail::dsa;
+    constexpr const char* op = "dsa_select";
+    require_bf16(q, op, "q");
+    require_bf16(head_weights, op, "head_weights");
+    const auto heads = static_cast<std::int32_t>(head_weights.ne[0]);
+    const auto t     = static_cast<std::int32_t>(head_weights.ne[1]);
+    if (heads < 1 || heads > kDsaMaxIndexHeads ||
+        q.numel() != static_cast<std::int64_t>(kDim) * heads * t) {
+        fail(op, "q must be [128, H, T] beside head_weights [H, T], H <= 8");
+    }
+    if (batch < 1 || t % batch != 0 || positions.dtype != DType::I32 || positions.numel() != t) {
+        fail(op, "positions must be I32 [T] with T a multiple of the batch");
+    }
+    if (top_k < 1 || indices.dtype != DType::I32 || indices.numel() != std::int64_t{top_k} * t ||
+        counts.dtype != DType::I32 || counts.numel() != t) {
+        fail(op, "indices must be I32 [top_k, T] and counts I32 [T]");
+    }
+    if (max_keys < 1) fail(op, "max_keys must be positive");
+    if (t == 0) return;
+    const detail::Gemma4KvBinding binding = detail::gemma4_kv_binding(as_layer(cache), kDim, 1, op);
+    if (binding.fp8) fail(op, "the index cache is BF16");
+    const std::int32_t tile = columns_per_tile(max_keys, t);
+    auto scope              = workspace.scope();
+    Tensor scores = workspace.alloc(DType::F32, {static_cast<std::int64_t>(max_keys), tile});
+    for (std::int32_t c0 = 0; c0 < t; c0 += tile) {
+        const std::int32_t cols = std::min(tile, t - c0);
+        select_kernel<<<cols, kSelectThreads, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(q.data),
+            static_cast<const __nv_bfloat16*>(head_weights.data), weight_scale, heads,
+            static_cast<const std::int32_t*>(positions.data), t / batch, c0, binding.address,
+            static_cast<const __nv_bfloat16*>(cache.keys.data), top_k,
+            static_cast<float*>(scores.data), max_keys, static_cast<std::int32_t*>(indices.data),
+            static_cast<std::int32_t*>(counts.data));
+        CUDA_CHECK(cudaGetLastError());
+    }
+}
+
+void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t batch,
+                          const Tensor& indices, const Tensor& counts, float scale, Tensor& out,
+                          cudaStream_t stream) {
+    using namespace detail::dsa;
+    constexpr const char* op = "dsa_sparse_attention";
+    require_bf16(q, op, "q");
+    require_bf16(out, op, "out");
+    if (q.ne[0] != kAttnDim || q.ne[1] < 1 || q.ne[1] > kAttnMaxHeads) {
+        fail(op, "q must be BF16 [256, Hq, T], Hq <= 16");
+    }
+    const auto heads = static_cast<std::int32_t>(q.ne[1]);
+    const auto t     = static_cast<std::int32_t>(q.ne[2]);
+    if (out.numel() != q.numel()) fail(op, "out must be shaped as q");
+    if (batch < 1 || t % batch != 0 || counts.dtype != DType::I32 || counts.numel() != t ||
+        indices.dtype != DType::I32 || t == 0 || indices.numel() % t != 0) {
+        fail(op, "indices must be I32 [top_k, T] and counts I32 [T]");
+    }
+    if (kv.window != 0) fail(op, "the layer must be a full layer");
+    const detail::Gemma4KvBinding binding = detail::gemma4_kv_binding(kv, kAttnDim, 1, op);
+    if (binding.fp8) fail(op, "BF16 KV only");
+    const auto top_k = static_cast<std::int32_t>(indices.numel() / t);
+    sparse_attention_kernel<<<t, kAttnThreads, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(q.data), heads, t / batch, binding.address,
+        static_cast<const __nv_bfloat16*>(kv.k.data), static_cast<const __nv_bfloat16*>(kv.v.data),
+        static_cast<const std::int32_t*>(indices.data),
+        static_cast<const std::int32_t*>(counts.data), top_k, scale,
+        static_cast<__nv_bfloat16*>(out.data));
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace ninferno::ops
