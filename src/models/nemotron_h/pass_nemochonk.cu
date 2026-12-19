@@ -41,11 +41,15 @@ __device__ __forceinline__ float sigmoidf_(float x) { return 1.0F / (1.0F + expf
 
 // One block a token, single pass: an optional write X_k = (1 - f sigmoid(-g_k)) X_k + 2
 // sigmoid(w_k) U, then one or two reads of the written streams, each RMSNormed with its own weight
-// (the decode round's write -> read pairs in one launch; each thread keeps its kWideMaxPer
-// elements).
+// (the decode round's write -> read pairs in one launch). Each thread keeps its PER elements (h <=
+// kWideThreads * PER) and issues every global load (streams, U, both norms' weights) before the
+// first use: at one token the kernel is one block, its time the loads' round trips (the norm
+// weights were read after the reduction, a second trip; RTX 5090: 6.4 us a launch, 100 a token).
 constexpr int kWideThreads = 1024;
 constexpr int kWideMaxPer  = 8;
+constexpr int kWideStreams = 4;
 
+template <int PER>
 __global__ void __launch_bounds__(kWideThreads)
     wide_step_kernel(float* __restrict__ x, int h, int s, const float* __restrict__ write,
                      const float* __restrict__ retention, float max_forget,
@@ -56,30 +60,51 @@ __global__ void __launch_bounds__(kWideThreads)
     const int t = blockIdx.x;
     float* xt   = x + static_cast<std::size_t>(t) * h * s;
     __shared__ float red[2][kWideThreads / 32];
-    float fw[4], g[4], fa[4], fb[4];
-    for (int k = 0; k < s; ++k) {
-        fw[k] = u != nullptr ? 2.0F * sigmoidf_(write[k]) : 0.0F;
-        g[k]  = u != nullptr ? 1.0F - max_forget * sigmoidf_(-retention[k]) : 1.0F;
-        fa[k] = sigmoidf_(logit_a[k]);
-        fb[k] = out_b != nullptr ? sigmoidf_(logit_b[k]) : 0.0F;
+    float xv[kWideStreams][PER], uv[PER], wa[PER], wb[PER];
+#pragma unroll
+    for (int j = 0; j < PER; ++j) {
+        const int i = threadIdx.x + j * kWideThreads;
+        uv[j] = wa[j] = wb[j] = 0.0F;
+#pragma unroll
+        for (int k = 0; k < kWideStreams; ++k) { xv[k][j] = 0.0F; }
+        if (i < h) {
+#pragma unroll
+            for (int k = 0; k < kWideStreams; ++k) {
+                if (k < s) { xv[k][j] = xt[k * h + i]; }
+            }
+            if (u != nullptr) { uv[j] = __bfloat162float(u[static_cast<std::size_t>(t) * h + i]); }
+            wa[j] = __bfloat162float(w_a[i]);
+            if (out_b != nullptr) { wb[j] = __bfloat162float(w_b[i]); }
+        }
     }
-    float ma[kWideMaxPer], mb[kWideMaxPer];
+    float fw[kWideStreams], g[kWideStreams], fa[kWideStreams], fb[kWideStreams];
+#pragma unroll
+    for (int k = 0; k < kWideStreams; ++k) {
+        if (k < s) {
+            fw[k] = u != nullptr ? 2.0F * sigmoidf_(write[k]) : 0.0F;
+            g[k]  = u != nullptr ? 1.0F - max_forget * sigmoidf_(-retention[k]) : 1.0F;
+            fa[k] = sigmoidf_(logit_a[k]);
+            fb[k] = out_b != nullptr ? sigmoidf_(logit_b[k]) : 0.0F;
+        }
+    }
+    float ma[PER], mb[PER];
     float sa = 0.0F, sb = 0.0F;
 #pragma unroll
-    for (int j = 0; j < kWideMaxPer; ++j) {
+    for (int j = 0; j < PER; ++j) {
         const int i = threadIdx.x + j * kWideThreads;
         ma[j] = mb[j] = 0.0F;
         if (i < h) {
-            const float ui =
-                u != nullptr ? __bfloat162float(u[static_cast<std::size_t>(t) * h + i]) : 0.0F;
-            for (int k = 0; k < s; ++k) {
-                float v = xt[k * h + i];
-                if (u != nullptr) {
-                    v             = g[k] * v + fw[k] * ui;
-                    xt[k * h + i] = v;
+#pragma unroll
+            for (int k = 0; k < kWideStreams; ++k) {
+                if (k < s) {
+                    float v = xv[k][j];
+                    if (u != nullptr) {
+                        v             = g[k] * v + fw[k] * uv[j];
+                        xt[k * h + i] = v;
+                    }
+                    ma[j] += fa[k] * v;
+                    mb[j] += fb[k] * v;
                 }
-                ma[j] += fa[k] * v;
-                mb[j] += fb[k] * v;
             }
             sa += ma[j] * ma[j];
             sb += mb[j] * mb[j];
@@ -110,14 +135,12 @@ __global__ void __launch_bounds__(kWideThreads)
     const float ia = rsqrtf(red[0][0] / h + eps);
     const float ib = rsqrtf(red[1][0] / h + eps);
 #pragma unroll
-    for (int j = 0; j < kWideMaxPer; ++j) {
+    for (int j = 0; j < PER; ++j) {
         const int i = threadIdx.x + j * kWideThreads;
         if (i < h) {
             const std::size_t o = static_cast<std::size_t>(t) * h + i;
-            out_a[o]            = __float2bfloat16(ma[j] * ia * __bfloat162float(w_a[i]));
-            if (out_b != nullptr) {
-                out_b[o] = __float2bfloat16(mb[j] * ib * __bfloat162float(w_b[i]));
-            }
+            out_a[o]            = __float2bfloat16(ma[j] * ia * wa[j]);
+            if (out_b != nullptr) { out_b[o] = __float2bfloat16(mb[j] * ib * wb[j]); }
         }
     }
 }
@@ -333,15 +356,34 @@ void wide_step(Tensor& streams, const WidePort* port, const Tensor* u, float max
     const int h = static_cast<int>(a.out->ne[0]);
     const int t = static_cast<int>(a.out->ne[1]);
     const int k = static_cast<int>(streams.ne[1]);
-    if (h > kWideThreads * kWideMaxPer || k > 4) {
+    if (h > kWideThreads * kWideMaxPer || k > kWideStreams) {
         throw std::invalid_argument("wide_step: hidden or stream count past the kernel's bounds");
     }
-    wide_step_kernel<<<t, kWideThreads, 0, s>>>(
-        static_cast<float*>(streams.data), h, k, port != nullptr ? cf(port->write) : nullptr,
-        port != nullptr ? cf(port->retention) : nullptr, max_forget,
-        u != nullptr ? cbf(*u) : nullptr, cf(*a.logit), cbf(*a.norm), bf(*a.out),
-        b != nullptr ? cf(*b->logit) : nullptr, b != nullptr ? cbf(*b->norm) : nullptr,
-        b != nullptr ? bf(*b->out) : nullptr, eps);
+    const auto launch = [&](auto kernel) {
+        kernel<<<t, kWideThreads, 0, s>>>(
+            static_cast<float*>(streams.data), h, k, port != nullptr ? cf(port->write) : nullptr,
+            port != nullptr ? cf(port->retention) : nullptr, max_forget,
+            u != nullptr ? cbf(*u) : nullptr, cf(*a.logit), cbf(*a.norm), bf(*a.out),
+            b != nullptr ? cf(*b->logit) : nullptr, b != nullptr ? cbf(*b->norm) : nullptr,
+            b != nullptr ? bf(*b->out) : nullptr, eps);
+    };
+    switch ((h + kWideThreads - 1) / kWideThreads) {
+    case 1:
+        launch(wide_step_kernel<1>);
+        break;
+    case 2:
+        launch(wide_step_kernel<2>);
+        break;
+    case 3:
+        launch(wide_step_kernel<3>);
+        break;
+    case 4:
+        launch(wide_step_kernel<4>);
+        break;
+    default:
+        launch(wide_step_kernel<kWideMaxPer>);
+        break;
+    }
 }
 
 void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
