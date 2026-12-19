@@ -95,7 +95,9 @@ std::size_t Pass::workspace_bytes(const Model& model, std::int32_t max_context, 
         add(std::int64_t(c.indexer_heads) * c.indexer_dim * t);
         add(std::int64_t(c.indexer_heads) * t);
         add(std::int64_t(c.indexer_dim) * t);
-        bytes += ops::dsa_select_workspace_bytes(max_context, tokens) + 256;
+        bytes += std::max(ops::dsa_select_workspace_bytes(max_context, tokens),
+                          ops::dsa_sparse_attention_workspace_bytes(tokens, c.query_heads)) +
+                 256;
     }
     return bytes + op + (std::size_t(64) << 20);
 }
@@ -227,8 +229,11 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
     ops::dense_qkv_prepare(prep, s);
     Tensor context = work.alloc(DType::BF16, {d, c.query_heads, t});
     if (selected.data != nullptr) {
+        auto attention_scope = work.scope();
+        WorkspaceArena scratch(work.alloc_bytes(std::max<std::size_t>(
+            ops::dsa_sparse_attention_workspace_bytes(t, c.query_heads), 256)));
         ops::dsa_sparse_attention(prep.q_out, prep.cache, batch, selected, selected_count,
-                                  c.attention_scale, context, s);
+                                  c.attention_scale, scratch, context, s);
     } else {
         auto attention_scope = work.scope();
         WorkspaceArena scratch(work.alloc_bytes(

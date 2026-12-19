@@ -147,8 +147,9 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed) {
     kv.rows = Tensor(d_rows.p, DType::I32, {kBatch});
     Tensor out(d_out.p, DType::BF16, {kD, kHq, t});
     const float attn_scale = 0.0625F;
+    DeviceArena attn_arena(ops::dsa_sparse_attention_workspace_bytes(t, kHq) + (1 << 20));
     ops::dsa_sparse_attention(Tensor(d_qa.p, DType::BF16, {kD, kHq, t}), kv, kBatch, idx, cnt,
-                              attn_scale, out, nullptr);
+                              attn_scale, attn_arena, out, nullptr);
     cuda_synchronize();
     const auto got = from_device_bf16(d_out, std::size_t(kD) * kHq * t);
     for (int c = 0; c < t; ++c) {
@@ -188,9 +189,10 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed) {
 
 int main() {
     if (cuda_unavailable()) return 0;
-    run_case(40, 3, 64, 11U);     // every column sees at most top_k keys: all of them
-    run_case(700, 3, 64, 21U);    // top 64 of 698..700
-    run_case(3000, 2, 2048, 31U); // the model's top_k
+    run_case(40, 3, 64, 11U);       // every column sees at most top_k keys: all of them
+    run_case(700, 3, 64, 21U);      // top 64 of 698..700
+    run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
+    run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     if (failures != 0) {
         std::printf("dsa: %d failures\n", failures);
         return 1;

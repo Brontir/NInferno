@@ -61,7 +61,8 @@ void dsa_index_keys(const Tensor& k_raw, const Tensor& norm_weight, const Tensor
  * top_k s < N of largest score, equal scores taken lowest s first. indices (I32 [top_k, T])
  * receives the set in increasing s, then -1; counts (I32 [T]) its size. max_keys bounds N over
  * every column of every call under the same workspace (it sizes the workspace, never a mask).
- * Launches per tile of columns; CUDA Graph capturable for fixed shapes.
+ * Scores by tiles of 32 keys x 8 columns over the whole grid, then a radix select a column;
+ * launches per tile of columns; CUDA Graph capturable for fixed shapes.
  */
 void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
                 const Tensor& positions, std::int32_t batch, const DsaIndexCache& cache,
@@ -79,11 +80,17 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
  *
  *   out[:, h, t] = sum_{s in S(t)} softmax_s(scale * q[:, h, t] . K_s) V_s
  *
- * over S(t) = indices[0 .. counts[t]), in FP32 with online softmax, rounded to BF16. One launch;
- * CUDA Graph capturable. Columns with counts 0 write zeros.
+ * over S(t) = indices[0 .. counts[t]), in FP32 with online softmax, rounded to BF16. A narrow call
+ * splits each column's set over several blocks (two waves of the SMs) and merges the parts. CUDA
+ * Graph capturable. Columns with counts 0 write zeros.
  */
 void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t batch,
-                          const Tensor& indices, const Tensor& counts, float scale, Tensor& out,
-                          cudaStream_t stream);
+                          const Tensor& indices, const Tensor& counts, float scale,
+                          WorkspaceArena& workspace, Tensor& out, cudaStream_t stream);
+
+/// The workspace dsa_sparse_attention takes for T columns of `heads` query heads (a narrow call
+/// splits each column's keys over several blocks and merges their parts).
+[[nodiscard]] std::size_t dsa_sparse_attention_workspace_bytes(std::int32_t tokens,
+                                                               std::int32_t heads);
 
 } // namespace ninferno::ops
