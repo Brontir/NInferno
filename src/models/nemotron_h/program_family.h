@@ -40,4 +40,12 @@ make_program_execution(const Model& model, const MtpWeights* mtp, DeviceContext&
 target_workspace_plan(const Model& model, std::int32_t public_tokens,
                       const qwen3_5::detail::SequencePlanImpl& plan);
 
+// The execution's whole plan: target_workspace_plan with the MTP head's prefill alignment and
+// speculative round added when `mtp` is given (a drafter's or the artifact's own,
+// Model::embedded_mtp). The start sizes its arena with it; the plan without the weights calls it
+// over a described model, whose embedded head is described too.
+[[nodiscard]] qwen3_5::detail::WorkspacePlan
+workspace_plan(const Model& model, const MtpWeights* mtp, std::int32_t public_tokens,
+               const qwen3_5::detail::SequencePlanImpl& plan);
+
 } // namespace ninferno::models::nemotron_h
