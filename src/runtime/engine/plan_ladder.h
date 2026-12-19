@@ -75,13 +75,22 @@ inline constexpr std::uint32_t kPlanFloorQualityChunk = 1024;
 // 32K tokens), so it keeps that chunk.
 inline constexpr std::uint32_t kPlanSaturatedTokensPerExpert = 128;
 inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
+// Under expert offload (EngineOptions::expert_offload) a prefill call copies its layer's
+// non-resident experts once whatever its width, so the prefill keeps growing with the width past
+// saturation: the widest automatic chunk is this one, for every MoE family (NemoChonk q6, RTX 5090:
+// 4096 -> 8192 took 3.53k -> 5.6k tok/s on PCIe 4, 5.93k -> 8.9k on PCIe 5; 16384 lost 18 % of the
+// expert cache and fell back to 4.1-4.5k, #1608). The ladder still gives the width back before the
+// context.
+inline constexpr std::uint32_t kPlanWidestOffloadChunk = 8192;
 
 // The widest automatic chunk of a model: none (0) for a dense model (experts 0), whose configured
 // chunk stays the top; else the narrowest power of two from the floor quality's chunk at which
 // every routed expert takes
 // kPlanSaturatedTokensPerExpert tokens on average, at most kPlanWidestAutomaticChunk.
+// Under expert offload (`offload`): kPlanWidestOffloadChunk for any MoE.
 [[nodiscard]] std::uint32_t plan_widest_chunk(std::uint32_t experts,
-                                              std::uint32_t experts_per_token) noexcept;
+                                              std::uint32_t experts_per_token,
+                                              bool offload = false) noexcept;
 
 // The families (family_registry.cpp model types; a test holds each to that table, so a rename fails
 // it instead of widening again) whose MoE keeps its configured chunk: no real start at the wide
