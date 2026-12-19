@@ -110,7 +110,8 @@ static_assert(
     "engine_family_of is engine_family_support's inverse for every model type an Engine runs");
 
 // Whether an engine family serves a drafter of `kind` (the registry's kinds): a family's own
-// format (Qwen's MTP layers, Gemma 4's assistant, NemotronH's MTP block) on that family, a DFlash
+// format (Qwen's and NemoChonk's MTP layers inside the checkpoint, Gemma 4's assistant, NemotronH's
+// published MTP block) on that family, a DFlash
 // drafter (it reads any target's tapped layers) on any, and either only where the family's Engine
 // runs its mode. The one answer to what a drafter serves with: the drafter plan fetches by it, the
 // registry's entries and profiles are held to it, and the Engine families check this table
@@ -118,7 +119,10 @@ static_assert(
 [[nodiscard]] constexpr bool engine_runs_kind(std::string_view engine,
                                               std::string_view kind) noexcept {
     const EngineSupport s = engine_family_support(engine);
-    if (kind == "mtp") { return (engine == "qwen3_5" || engine == "qwen4") && s.mtp_depth > 0; }
+    if (kind == "mtp") {
+        return (engine == "qwen3_5" || engine == "qwen4" || engine == "nemotron_h") &&
+               s.mtp_depth > 0;
+    }
     if (kind == "gemma4_assistant") { return engine == "gemma4" && s.mtp_depth > 0; }
     if (kind == "nemotron_h_mtp") { return engine == "nemotron_h" && s.mtp_depth > 0; }
     if (kind == "dflash") { return s.dflash_depth > 0; }
