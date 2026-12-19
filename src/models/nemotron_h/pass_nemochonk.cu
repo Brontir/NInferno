@@ -791,7 +791,12 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
         const std::int32_t j = next_layer(i);
         if (!prefetch || j >= c.layers || !w.layers[j].shortcut) return;
         const ShortcutMoe& sj = *w.layers[j].shortcut;
-        const cudaStream_t ps = side->prefetch.get();
+        // LAB (#1608): NINFERNO_LAB_PREFETCH_SERIAL=1 runs the prefetch on the main stream.
+        static const bool serial = [] {
+            const char* v = std::getenv("NINFERNO_LAB_PREFETCH_SERIAL");
+            return v != nullptr && v[0] == '1';
+        }();
+        const cudaStream_t ps = serial ? s : side->prefetch.get();
         const int b           = issued % 2;
         if (issued >= 2) side->pgate[b].wait(s); // the router two prefetches back has read it
         const WideRead r{&sj.read, &sj.norm, &pf_in[b]};
