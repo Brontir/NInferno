@@ -236,14 +236,20 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
             out.attached_drafters = std::move(declared.attached);
             manifest              = std::move(declared.manifest);
         } else {
-            // No manifest (a GGUF hub model without --with-drafters): the registry entry of its
-            // shape (spec::resolve_speculation's third source), its vocabulary unread.
-            const spec::Geometry geometry = geometry_of(facts);
-            entry = spec::Registry::builtin().nearest(engine, geometry, "", facts.shape.builtin_mtp);
-            if (entry != nullptr &&
-                (geometry.hidden_size == 0 || geometry.num_hidden_layers == 0 ||
-                 spec::shape_distance(entry->geometry, geometry) != 0.0)) {
-                entry = nullptr;
+            // No manifest (a GGUF hub model without --with-drafters): the registry entry that
+            // lists its repository, else the one of its shape (spec::resolve_speculation's third
+            // source), its vocabulary unread. Two entries of one shape (Muse Glimmer 1.0 and 1.5,
+            // #1617) are told apart only by the repository.
+            if (!target.repo.empty()) { entry = spec::Registry::builtin().by_repo(target.repo); }
+            if (entry == nullptr) {
+                const spec::Geometry geometry = geometry_of(facts);
+                entry = spec::Registry::builtin().nearest(engine, geometry, "",
+                                                          facts.shape.builtin_mtp);
+                if (entry != nullptr &&
+                    (geometry.hidden_size == 0 || geometry.num_hidden_layers == 0 ||
+                     spec::shape_distance(entry->geometry, geometry) != 0.0)) {
+                    entry = nullptr;
+                }
             }
         }
         out.resolved = spec::resolve_planned_speculation(manifest, entry, out.components, gpu,

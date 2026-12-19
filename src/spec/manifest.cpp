@@ -135,8 +135,9 @@ const ModelEntry* entry_by_shape(const std::filesystem::path& artifact,
         for (const auto& [name, component] : reader.directory().components) {
             components.insert(name);
         }
-        if (!repo.empty()) {
-            if (const auto* listed = Registry::builtin().by_repo(repo)) {
+        // The repository without its commit (hub_repo_of_artifact gives org/name@commit).
+        if (const auto name = repo.substr(0, repo.find('@')); !name.empty()) {
+            if (const auto* listed = Registry::builtin().by_repo(name)) {
                 by_repo = true;
                 return listed;
             }
@@ -1200,7 +1201,10 @@ ResolvedSpeculation resolve_planned_speculation(const std::optional<SpeculationM
             resolve_other_kinds(*manifest, label, gpu, weights, quant, repo, out);
         }
     } else if (entry != nullptr) {
-        resolve_entry_profile(*entry, components, gpu, out, quant, gave_way_to, repo);
+        const std::string_view name = repo.substr(0, repo.find('@'));
+        const bool listed           = !name.empty() && Registry::builtin().by_repo(name) == entry;
+        resolve_entry_profile(*entry, components, gpu, out, quant, gave_way_to, repo,
+                              listed ? "by the model's repository" : "by the artifact's shape");
     } else {
         out.notes.push_back("no drafter manifest would be written and no registry entry has this "
                             "model's shape");
